@@ -9,6 +9,13 @@ cd "${repo_root}"
 
 manifest="rust/Cargo.toml"
 
+# Line tables keep file and line in a panic's backtrace at a fraction of the size of full
+# debug information. With full debug information this job's build folder, which the checks
+# cache, packed to 10.9 GB: more than GitHub keeps for all of the repository's caches (10 GB),
+# so each save evicted every other job's cache.
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-line-tables-only}"
+
 # Flip these to 1 after the workspace hygiene pass formats and clears
 # lint warnings across the pre-existing crates.
 BFE_CI_STRICT_FMT="${BFE_CI_STRICT_FMT:-0}"
