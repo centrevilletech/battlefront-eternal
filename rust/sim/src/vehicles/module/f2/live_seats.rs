@@ -1639,6 +1639,7 @@ pub(crate) fn f2_bodies_in(world_ctx: &mut crate::world::owner::World) {
 
 /// riderBody chooses the animal frame by HealthType, not the movement base.
 pub(crate) fn animal_in(fleet: &mut crate::vehicles::module::Fleet, hull: Ref<Vehicle>) -> bool { seats_state(&mut fleet.seats).animal(hull) }
+pub(crate) fn set_level_seat_pitch_in(fleet: &mut crate::vehicles::module::Fleet, enabled: bool) { seats_state(&mut fleet.seats).owner.hulls.level_seat_pitch = enabled; }
 // Vehicles.syncRider skips body writeback when no actor exists. Keep
 // that foreign construction fact separate from whether a clip is visible;
 // a hidden cockpit can still have a soldier body to carry.

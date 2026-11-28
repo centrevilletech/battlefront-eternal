@@ -188,8 +188,12 @@ impl Swbf2Director {
 }
 
 impl Phase {
-    /// Returns true if the logical stream group containing `stream` has a free playback slot.
+    /// Returns true if the logical stream group containing `stream` has a free playback slot
+    /// and the global stream ceiling allows another active stream.
     fn swbf2_logical_free(&self, stream: usize) -> bool {
+        if self.streams.max_active > 0 && self.streams.active_count() >= self.streams.max_active {
+            return false;
+        }
         let Some(swbf2) = self.swbf2() else { return false };
         let group = stream_group_of(&swbf2.director.stream_groups, stream);
         let Some(def) = self.streams.definitions.get(group) else {
@@ -201,63 +205,79 @@ impl Phase {
         active < def.slots
     }
 
-    /// Queues a VO sound respecting 2005 logical stream-group sharing (`AudioStreamAppendSegments`).
-    pub(crate) fn swbf2_queue_vo(&mut self, sound: usize, position: Option<Point>, positional: bool) -> bool {
-        if !self.streams.has_playable_segment(&self.engine, sound) {
-            return false;
-        }
-        let stream = match self.engine.sounds.get(sound) {
-            Some(s) if s.kind == 4 && s.stream != NONE => s.stream,
-            _ => return false,
+    /// Computes a 2005 VO stream's priority score; inaudible 3D or muted-bus lines score 0.0
+    /// so distant chatter never consumes a slot or bumps closer/higher-priority lines.
+    fn swbf2_vo_score(&self, sound: usize, position: Option<Point>) -> f64 {
+        let Some(s) = self.engine.sounds.get(sound) else {
+            return 0.0;
         };
-        let (group, has_group) = match self.swbf2() {
-            Some(swbf2) => {
-                let g = stream_group_of(&swbf2.director.stream_groups, stream);
-                (g, g < swbf2.director.logical_queues.len())
+        let mut level = (s.gain * self.engine.bus_gain(s.bus)).min(1.0);
+        if s.mode3d {
+            if let Some(p) = position {
+                level *= s.curve.gain(length(sub(p, self.engine.listener.ear)));
             }
-            None => (stream, false),
-        };
-        if !has_group {
-            let mut opts = Options::new(sound, VOICE);
-            opts.ask.position = position;
-            opts.spatial = positional;
-            return self.streams.queue(&mut self.engine, opts);
         }
-        let s = &mut self.engine.sounds[sound];
-        let Some(segment) = s.pick(self.engine.time, &mut self.engine.random) else {
-            return false;
-        };
-        if !s.gate(self.engine.time, &mut self.engine.random) {
-            return false;
+        if level <= 0.000001 {
+            return 0.0;
         }
-        let (mode3d, gain, bus, curve, bias, priority) =
-            (s.mode3d, s.gain, s.bus, s.curve, s.bias, s.priority);
-        let pos_for_score = if mode3d { position } else { None };
-        let mut level = (gain * self.engine.bus_gain(bus)).min(1.0);
-        if let Some(p) = pos_for_score {
-            level *= curve.gain(length(sub(p, self.engine.listener.ear)));
-        }
-        let score = (1.0 - bias) * level + bias * priority;
-        if score <= 0.0 {
-            return false;
-        }
-        let mut options = Options::new(sound, VOICE);
-        options.segment = segment;
-        options.ask.position = position;
-        options.spatial = positional;
+        (1.0 - s.bias) * level + s.bias * s.priority
+    }
 
+    /// Returns true if `sound` is currently playing on a stream or waiting in its logical queue.
+    pub(crate) fn swbf2_vo_active_or_queued(&self, sound: usize) -> bool {
+        if sound == NONE {
+            return false;
+        }
+        if self.streams.has_active_sound(sound) {
+            return true;
+        }
+        let Some(stream) = self.engine.sounds.get(sound).filter(|s| s.kind == 4).map(|s| s.stream) else {
+            return false;
+        };
+        if stream == NONE {
+            return false;
+        }
+        let Some(swbf2) = self.swbf2() else { return false };
+        let group = stream_group_of(&swbf2.director.stream_groups, stream);
+        swbf2
+            .director
+            .logical_queues
+            .get(group)
+            .is_some_and(|q| q.iter().flatten().any(|req| req.options.ask.sound == sound))
+    }
+
+    /// Removes queued entries for `sound` from its logical queue and fades out any live stream voice.
+    pub(crate) fn swbf2_cancel_vo_sound(&mut self, sound: usize, fade: f64) {
+        if sound == NONE {
+            return;
+        }
+        if let Some(stream) = self.engine.sounds.get(sound).filter(|s| s.kind == 4).map(|s| s.stream) {
+            if stream != NONE {
+                if let Some(swbf2) = self.swbf2_mut() {
+                    let group = stream_group_of(&swbf2.director.stream_groups, stream);
+                    if let Some(q) = swbf2.director.logical_queues.get_mut(group) {
+                        let mut kept = [None; 4];
+                        let mut n = 0;
+                        for item in q.iter().copied().flatten() {
+                            if item.options.ask.sound != sound {
+                                kept[n] = Some(item);
+                                n += 1;
+                            }
+                        }
+                        *q = kept;
+                    }
+                }
+            }
+        }
+        self.streams.stop_sound(&mut self.engine, sound, fade);
+    }
+
+    fn swbf2_insert_logical(&mut self, group: usize, options: Options, score: f64, mode3d: bool) -> bool {
         let old = self.swbf2().unwrap().director.logical_queues[group];
         let mut list = [None; 5];
         let mut n = 0;
         for req in old.into_iter().flatten() {
-            let rs = &self.engine.sounds[req.options.ask.sound];
-            let mut rlvl = (rs.gain * self.engine.bus_gain(rs.bus)).min(1.0);
-            if rs.mode3d {
-                if let Some(p) = req.options.ask.position {
-                    rlvl *= rs.curve.gain(length(sub(p, self.engine.listener.ear)));
-                }
-            }
-            let rscore = (1.0 - rs.bias) * rlvl + rs.bias * rs.priority;
+            let rscore = self.swbf2_vo_score(req.options.ask.sound, req.options.ask.position);
             if rscore > 0.0 {
                 list[n] = Some(LogicalQueued { score: rscore, ..req });
                 n += 1;
@@ -281,6 +301,114 @@ impl Phase {
             swbf2.director.logical_queues[group].copy_from_slice(&list[..4]);
         }
         accepted
+    }
+
+    /// Queues a VO sound respecting 2005 logical stream-group sharing (`AudioStreamAppendSegments`).
+    pub(crate) fn swbf2_queue_vo(&mut self, sound: usize, position: Option<Point>, positional: bool) -> bool {
+        if !self.streams.has_playable_segment(&self.engine, sound) {
+            return false;
+        }
+        let (stream, mode3d) = match self.engine.sounds.get(sound) {
+            Some(s) if s.kind == 4 && s.stream != NONE => (s.stream, s.mode3d),
+            _ => return false,
+        };
+        let score = self.swbf2_vo_score(sound, position);
+        if score <= 0.0 {
+            return false;
+        }
+        let (group, has_group) = match self.swbf2() {
+            Some(swbf2) => {
+                let g = stream_group_of(&swbf2.director.stream_groups, stream);
+                (g, g < swbf2.director.logical_queues.len())
+            }
+            None => (stream, false),
+        };
+        if !has_group {
+            let mut opts = Options::new(sound, VOICE);
+            opts.ask.position = position;
+            opts.spatial = positional;
+            return self.streams.queue(&mut self.engine, opts);
+        }
+        // Check PlayInterval/PlayProbability gate before picking a segment so rejected
+        // ticks never advance CyclePlayback or consume per-segment intervals.
+        if !self.engine.sounds[sound].gate(self.engine.time, &mut self.engine.random) {
+            return false;
+        }
+        let Some(mut segment) = self.engine.sounds[sound].pick(self.engine.time, &mut self.engine.random) else {
+            return false;
+        };
+        if self.streams.is_unavailable(&self.engine, segment) {
+            let Some(alt) = self.streams.first_playable(&self.engine, sound) else {
+                return false;
+            };
+            segment = alt;
+        }
+        let mut options = Options::new(sound, VOICE);
+        options.segment = segment;
+        options.ask.position = position;
+        options.spatial = positional;
+        self.swbf2_insert_logical(group, options, score, mode3d)
+    }
+
+    /// Plays an immediate 2D VO line (such as local-player chatter) on its logical stream group,
+    /// interrupting an active line in the same group only when its score is at least as high,
+    /// and otherwise queueing behind higher-priority announcer VO.
+    pub(crate) fn swbf2_say_vo(&mut self, sound: usize) {
+        if !self.streams.has_playable_segment(&self.engine, sound) {
+            return;
+        }
+        let stream = match self.engine.sounds.get(sound) {
+            Some(s) if s.kind == 4 && s.stream != NONE => s.stream,
+            _ => return,
+        };
+        let score = self.swbf2_vo_score(sound, None);
+        if score <= 0.0 {
+            return;
+        }
+        let (group, has_group) = match self.swbf2() {
+            Some(swbf2) => {
+                let g = stream_group_of(&swbf2.director.stream_groups, stream);
+                (g, g < swbf2.director.logical_queues.len())
+            }
+            None => (stream, false),
+        };
+        if !has_group {
+            self.streams.say(&mut self.engine, Options::new(sound, VOICE));
+            return;
+        }
+        if !self.engine.sounds[sound].gate(self.engine.time, &mut self.engine.random) {
+            return;
+        }
+        let Some(mut segment) = self.engine.sounds[sound].pick(self.engine.time, &mut self.engine.random) else {
+            return;
+        };
+        if self.streams.is_unavailable(&self.engine, segment) {
+            let Some(alt) = self.streams.first_playable(&self.engine, sound) else {
+                return;
+            };
+            segment = alt;
+        }
+        let mut options = Options::new(sound, VOICE);
+        options.segment = segment;
+        if self.swbf2_logical_free(stream) {
+            self.streams.play(&mut self.engine, options);
+            return;
+        }
+        let victim = {
+            let groups = &self.swbf2().unwrap().director.stream_groups;
+            self.streams.lowest_active_in_group(
+                |s| stream_group_of(groups, s) == group,
+                |snd, pos| self.swbf2_vo_score(snd, pos),
+            )
+        };
+        if let Some((victim_id, victim_score)) = victim {
+            if score >= victim_score {
+                self.streams.stop_voice_id(&mut self.engine, victim_id, 0.05);
+                self.streams.play(&mut self.engine, options);
+                return;
+            }
+        }
+        self.swbf2_insert_logical(group, options, score, false);
     }
 
     pub(crate) fn swbf2_drain_logical_queues(&mut self) {
@@ -394,6 +522,9 @@ impl Phase {
                     self.force_stop_track(id);
                 }
                 self.end_battle();
+                if let Some(swbf2) = self.swbf2_mut() {
+                    swbf2.director.logical_queues.fill([None; 4]);
+                }
                 self.stop_swbf2_sabers();
                 self.stop_swbf2_vehicles();
                 self.stop_swbf2_weapons();

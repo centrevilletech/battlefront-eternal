@@ -4,6 +4,7 @@
 pub mod presented;
 mod preview;
 mod mission_flashes;
+mod infantry2;
 use super::index::Index;
 use crate::{online::receiver::Receiver, render_bridge::Bridge};
 use bfe_content_native::{
@@ -142,6 +143,8 @@ pub struct Looks {
     pub rain: bool,
     pub environment: bool,
     pub destruction: bool,
+    /// exhaustEffects: Enhanced craft exhaust (2005 Space) only when it says "enhanced".
+    pub exhaust: bool,
 }
 pub struct Replicas {
     /// A Space battle's rounds, hits, explosions, thrust and damage
@@ -236,6 +239,8 @@ pub struct Replicas {
     walker_flash: Option<[f64; 3]>,
     // Each registry weapon's ChargeUpEffect group, where the library has it.
     charge_effects: Vec<Option<usize>>,
+    // Active 2005 Characters ChargeUpEffect glow handles: (unit, handle, seen).
+    swbf2_glows: Vec<((u32, u32), u32, bool)>,
     bound: Index,
     pub visible: usize,
     /// BFE_AI_TRACE: the drawn soldiers' census, beside the world's.
@@ -630,7 +635,8 @@ impl Replicas {
         }
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let replay = Some(super::replay::Replay::new(content)?);
+        let replay = Some(super::replay::Replay::admit(content).await?);
+        bridge.r.core.state.reset();
         let mut preview_held=Vec::new();
         let mut budget = crate::loading_work::Budget::new();
         for weapon in &defs.weapons {
@@ -691,7 +697,7 @@ impl Replicas {
         let items = Box::new(super::items::Views::new(content, bridge, textures, resources.collision.clone(), resources.world, wire_bounds).await?);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let turrets = Box::new(super::turrets::Turrets::new(content, bridge, textures, &combat.effect_names, registry.classes.len() + 1)?);
+        let turrets = Box::new(super::turrets::Turrets::new(content, bridge, textures, &combat.effect_names, registry.classes.len() + 1).await?);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         let buildings = super::buildings::Buildings::new(content, bridge, textures, &combat.effect_names, registry.classes.len() + 1).await?;
@@ -718,7 +724,19 @@ impl Replicas {
         let charge_effects = guns
             .charge_effects
             .iter()
-            .map(|name| name.as_ref().and_then(|name| combat.effect_names.iter().find(|(known, _)| known == name).map(|(_, group)| *group)))
+            .map(|name| {
+                name.as_ref().and_then(|name| {
+                    if family == bfe_family::GameFamily::Swbf2 {
+                        combat.find_effect_group(name)
+                    } else {
+                        combat
+                            .effect_names
+                            .iter()
+                            .find(|(known, _)| known == name)
+                            .map(|(_, group)| *group)
+                    }
+                })
+            })
             .collect();
         sound.ahead = (guns.ahead.clone(), guns.ids.clone());
         let (collision, world) = (resources.collision.clone(), resources.world);
@@ -729,7 +747,10 @@ impl Replicas {
             shadow_cascades,
             collision.clone(),
             world,
-        )?;
+        )
+        .await?;
+        bridge.r.core.state.reset();
+        crate::loading_work::checkpoint().await;
         bridge.r.core.state.reset();
         let shields = Box::new(super::shields::Shields::new(
             content,
@@ -867,6 +888,7 @@ impl Replicas {
             eye_flash: (-1., 0.),
             walker_flash: None,
             charge_effects,
+            swbf2_glows: Vec::with_capacity(64),
             bound: Index::new(POOL),
             visible: 0,
             census: std::env::var_os("BFE_AI_TRACE").map(|_| Box::default()),
@@ -893,7 +915,13 @@ impl Replicas {
         self.own_feet = None;
         self.hud.frame(bridge, receiver, prediction, dt);
         if let (Some(effects), Some(history)) = (&mut self.space_effects, &receiver.space) {
-            effects.frame(history, receiver.clock.shown, &mut self.combat);
+            let own = prediction.space.as_ref().and_then(|s| s.override_pose.as_ref());
+            let (collision, world) = (&self.collision, self.world);
+            let mut probe = |from: [f64; 3]| {
+                let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: 0., dy: -1., dz: 0. };
+                collision.borrow_mut().ray_hit(world, ray, super::combat::swbf2::space::DECK_REACH, -1).map(|(_, hit)| hit.distance)
+            };
+            effects.frame(history, receiver.clock.shown, own, &mut probe, &mut self.combat);
         }
         self.combat.frame(receiver, tick, dt);
         // The player's own rounds fired in this frame's replay are drawn
@@ -1684,7 +1712,7 @@ impl Replicas {
         self.arcs.finish(&mut casts, projection, height, bridge);
         self.combat.present_sniper(camera, projection, height, bridge);
         self.presented.shown[12] = self.combat.total_streaks;
-        self.present_flashes(receiver, dt, bridge);
+        self.present_flashes(receiver, None, false, dt, bridge);
         self.present_jets(dt, characters, bridge);
     }
     /// Step 2005 emitter power bursts, bone smolders, and queued lightning bolts after
@@ -1724,6 +1752,7 @@ impl Replicas {
         &mut self,
         receiver: &Receiver,
         characters: &mut crate::characters::Characters,
+        arms_visible: bool,
         dt: f64,
         camera: &Matrix4,
         projection: &[f64],
@@ -1762,7 +1791,7 @@ impl Replicas {
         self.arcs.finish(&mut casts, projection, height, bridge);
         self.combat.present_sniper(camera, projection, height, bridge);
         self.presented.shown[12] = self.combat.total_streaks;
-        self.present_flashes(receiver, dt, bridge);
+        self.present_flashes(receiver, Some(characters), arms_visible, dt, bridge);
         self.present_jets(dt, Some(characters), bridge);
     }
     // updateJetFlame for every body drawn: a soldier jetting and
@@ -1902,19 +1931,20 @@ impl Replicas {
             }
         }
     }
-    fn present_flashes(&mut self, receiver: &Receiver, dt: f64, bridge: &mut Bridge) {
+    fn present_flashes(
+        &mut self,
+        receiver: &Receiver,
+        characters: Option<&mut crate::characters::Characters>,
+        arms_visible: bool,
+        dt: f64,
+        bridge: &mut Bridge,
+    ) {
         if self.combat.mission_effects.is_none() {
             self.present_rig_flashes(receiver, dt, bridge);
             return;
         }
         self.present_mission_rig_flashes(receiver, bridge);
-        let combat = &mut *self.combat;
-        if let Some(mission) = &combat.mission_effects {
-            let slots = &self.slots;
-            self.presented.shown[10] += mission.draw_barrel_flashes(self.tick, &mut combat.particles, bridge, |owner| {
-                slots.iter().any(|s| s.active && s.identity == Some(owner) && s.flash.1 >= 0. && s.flash_lit == s.flash.1)
-            });
-        }
+        self.present_swbf2_barrel_flashes(receiver, characters, arms_visible, bridge);
     }
     /// The looks the player's settings choose them.
     /// A class registry id's name ("" when unknown).
@@ -1970,6 +2000,9 @@ impl Replicas {
             self.combat.destruction.clear();
         }
         self.combat.destruction.enhanced = looks.destruction;
+        if let Some(mission) = &mut self.combat.mission_effects {
+            mission.set_enhanced_exhaust(looks.exhaust);
+        }
     }
     /// The softParticles setting: particles and arcs fade where they meet
     /// the scene, which needs the frame's depth copy.

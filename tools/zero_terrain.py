@@ -214,9 +214,9 @@ def refresh_weights(name):
     if record is None:
         print(f"{name}: no terrain")
         return
-    from zero_paths import GAME
+    from zero_paths import GAME, resolve
 
-    data = (GAME / name[:3].upper() / f"{name}.lvl").read_bytes()
+    data = resolve(GAME, name[:3].upper(), f"{name}.lvl").read_bytes()
     terrain = None
     at = data.find(b"tern")
     while at >= 0 and terrain is None:

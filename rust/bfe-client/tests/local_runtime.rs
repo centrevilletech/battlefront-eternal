@@ -488,7 +488,9 @@ fn local_tick_publishes_only_after_completion_and_close_is_once() {
             scale: 1.,
             ..Default::default()
         };
+        local.ticks = u32::MAX;
         assert_eq!(local.step(&command, &look, &flight).is_err(), reject);
+        assert_eq!(local.ticks, u32::MAX);
         assert_eq!(local.tick(), if reject { 0. } else { 1. });
         local.close();
         local.close();

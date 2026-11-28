@@ -9,13 +9,13 @@
 //   offer payload:   {"udp": 1, "nonce": <32 hex>, "candidates": [{address, port, kind}]}
 //   from the master: {"from": <server id>, "type": "answer" | "candidate", "payload": <json text>}
 
-use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, WebSocket};
+use crate::signal_socket::SignalSocket;
+use tungstenite::Message;
 
 use crate::identity::is_lower_hex_64;
 use crate::master::MasterClient;
@@ -197,7 +197,7 @@ pub fn local_address(toward: SocketAddr) -> Option<IpAddr> {
 
 /// The master's signalling socket for one join.
 pub struct Signalling {
-    socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    socket: SignalSocket,
 }
 
 impl Signalling {
@@ -205,9 +205,7 @@ impl Signalling {
     pub fn open(master: &MasterClient) -> Result<Self, String> {
         let ticket = master.signal_ticket()?;
         let url = signal_url(master.base_url(), &ticket.ticket)?;
-        let (mut socket, _) =
-            tungstenite::connect(url.as_str()).map_err(|e| format!("signalling connect failed: {e}"))?;
-        set_read_timeout(&mut socket, Some(Duration::from_millis(50)));
+        let socket = SignalSocket::open(&url)?;
         Ok(Self { socket })
     }
 
@@ -234,7 +232,7 @@ impl Signalling {
                 }
                 Ok(Message::Close(_)) => return Err("the online service closed signalling".to_string()),
                 Ok(_) => {}
-                Err(tungstenite::Error::Io(ref e))
+                Err(ref e)
                     if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
                 Err(e) => return Err(format!("signalling failed: {e}")),
             }
@@ -245,20 +243,7 @@ impl Signalling {
     }
 
     pub fn close(mut self) {
-        let _ = self.socket.close(None);
-        let _ = self.socket.flush();
-    }
-}
-
-fn set_read_timeout(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, timeout: Option<Duration>) {
-    match socket.get_mut() {
-        MaybeTlsStream::Plain(stream) => {
-            let _ = stream.set_read_timeout(timeout);
-        }
-        MaybeTlsStream::Rustls(stream) => {
-            let _ = stream.get_mut().set_read_timeout(timeout);
-        }
-        _ => {}
+        self.socket.close();
     }
 }
 

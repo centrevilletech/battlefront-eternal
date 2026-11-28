@@ -60,7 +60,7 @@ from zero_spawn_screen import display_text
 from zero_texture import decode_texture, safe_name
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, write_text_lf  # noqa: E402
+from zero_paths import GAME, resolve, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 
@@ -685,7 +685,7 @@ def write_load_pictures(screen, maps, game=GAME, public=PUBLIC):
         names = {Path(stage["image"]).stem for stage in entry["stages"]}
         if entry["planetTexture"]:
             names.add(Path(entry["planetTexture"]).stem)
-        wanted.setdefault(game / zero_family.profile().load_dir / f"{map_id}.lvl", set()).update(names)
+        wanted.setdefault(resolve(game, zero_family.profile().load_dir, f"{map_id}.lvl"), set()).update(names)
     written = []
     for archive, names in wanted.items():
         missing = {name for name in names if not (out / f"{name}.png").exists()}

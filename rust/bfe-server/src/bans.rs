@@ -3,7 +3,6 @@
 use crate::identity::{verify, write_mode_600};
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -48,6 +47,7 @@ pub struct BanCache<R: BanRequester> {
     bans: Vec<BanItem>,
     expires: u64,
     key: Option<String>,
+    key_error: Option<String>,
 }
 
 impl<R: BanRequester> BanCache<R> {
@@ -56,17 +56,25 @@ impl<R: BanRequester> BanCache<R> {
     /// If `file` (`master-ban-key`) already exists on disk, reads and trims the pinned base64 SPKI
     /// public key (`existsSync(file) ? readFileSync(file, 'utf8').trim() : null`).
     pub fn new(master: Arc<R>, file: PathBuf) -> Self {
-        let key = fs::read_to_string(&file)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let (key, key_error) = match bfe_content::files::read_text(&file, 8192) {
+            Ok(raw) if !raw.trim().is_empty() => (Some(raw.trim().into()), None),
+            Ok(_) => (None, Some("empty master ban signing key".into())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+            Err(e) => (None, Some(format!("cannot read master ban signing key: {e}"))),
+        };
         Self {
             master,
             file,
             bans: Vec::new(),
             expires: 0,
-            key,
+            key, key_error,
         }
+    }
+
+    /// Verify a replacement list without holding the lock used for player admission.
+    pub(crate) fn for_refresh(&self) -> Self {
+        Self { master: Arc::clone(&self.master), file: self.file.clone(), key: self.key.clone(), key_error: self.key_error.clone(),
+            expires: 0, bans: Vec::new() }
     }
 
     /// Returns the currently pinned master ban-signing SPKI public key (base64), if any.
@@ -93,6 +101,7 @@ impl<R: BanRequester> BanCache<R> {
     /// Deterministic implementation of `BanCache.refresh()` in `src/bans.js` parameterized by
     /// `now_ms` (`Date.now()`).
     pub fn refresh_at(&mut self, now_ms: u64) -> Result<(), String> {
+        if let Some(error) = &self.key_error { return Err(error.clone()); }
         let text = self.master.request_text("/v1/bans")?;
         let document: SignedBans =
             serde_json::from_str(&text).map_err(|_| "Invalid ban list signature".to_string())?;
@@ -133,9 +142,9 @@ impl<R: BanRequester> BanCache<R> {
             .and_then(Value::as_u64)
             .ok_or_else(|| "Invalid ban list lifetime".to_string())?;
         if bans_arr.len() > 10_000
-            || issued > now_ms + 60_000
+            || issued > now_ms.saturating_add(60_000)
             || expires < now_ms
-            || expires > now_ms + 600_000
+            || expires > now_ms.saturating_add(600_000)
         {
             return Err("Invalid ban list lifetime".to_string());
         }

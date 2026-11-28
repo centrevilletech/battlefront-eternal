@@ -1,22 +1,24 @@
 //! Slint multiplayer screen model & action wiring (`rust/bfe-ui/ui/screens/mp.slint`).
 //!
-//! Feeds `MultiplayerScreen`, `HostDialogModal`, `DirectConnectModal`, and
+//! Feeds `MultiplayerScreen`, `HostScreen`, `DirectConnectModal`, and
 //! `OnlineNoticeModal` via `MpModel` from `ShellHost` (`ShellApp` + `LiveServerBrowser`)
 //! and routes UI callbacks back to the existing shell state machine.
 use super::{
     slint_models::sync_rows,
+    slint_pictures::PictureLookup,
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
-    slint_ui::{BrowserRowItem, FactItem, MpModel, SlintHost, UiAction},
+    slint_ui::{BrowserRowItem, FactItem, HostLine, ListEntry, MpModel, PickTick, SettingRow, SlintHost, UiAction},
 };
 use crate::audio::SharedAudioRouter;
 use bfe_online::{default_consent_path, write_online_consent, ONLINE_NOTICE_VERSION};
 use bfe_online::browser::{
-    compatible, country_of, era_label, row_tag, mode_label, ping_quality, BrowserState, FilterUpdate,
-    MapCatalogEntry, PingFilter, ServerBrowserService, ServerContract, SortColumn, Source,
+    add_game_label, compatible, country_of, current_game, era_label, games_badge, join_for, join_sentence, join_tag, mode_label, ping_quality,
+    playlist_games, swbf2_battle_title, BrowserState, FilterUpdate, JoinFor, MapCatalogEntry, PingFilter, ServerBrowserService,
+    ServerContract, SortColumn, Source,
 };
-use bfe_shell::screens::{HostControl, MultiplayerKind, PopupState, ScreenId};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use bfe_shell::screens::{host, match_pages, picker, HostControl, MultiplayerKind, PopupState, ScreenId};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
 /// The persistent list models behind `MpModel`'s repeaters. Each is created once and set into the
@@ -28,10 +30,23 @@ pub(super) struct MpModels {
     pub(super) server_rows: Rc<VecModel<BrowserRowItem>>,
     pub(super) info_chips: Rc<VecModel<SharedString>>,
     pub(super) info_facts: Rc<VecModel<FactItem>>,
-    pub(super) host_visibility: Rc<VecModel<SharedString>>,
-    pub(super) host_map: Rc<VecModel<SharedString>>,
-    pub(super) host_side: Rc<VecModel<SharedString>>,
-    pub(super) host_connection: Rc<VecModel<SharedString>>,
+    pub(super) host_network: Rc<VecModel<SharedString>>,
+    pub(super) host_relay: Rc<VecModel<SharedString>>,
+    pub(super) host_game: Rc<VecModel<SharedString>>,
+    pub(super) host_maps: Rc<VecModel<ListEntry>>,
+    pub(super) host_maps_shown: std::cell::RefCell<Vec<Vec<String>>>,
+    pub(super) host_modes: Rc<VecModel<PickTick>>,
+    pub(super) host_eras: Rc<VecModel<PickTick>>,
+    pub(super) host_playlist: Rc<VecModel<ListEntry>>,
+    pub(super) host_playlist_shown: std::cell::RefCell<Vec<Vec<String>>>,
+    pub(super) host_ready: Rc<VecModel<SharedString>>,
+    pub(super) host_lines: Rc<VecModel<HostLine>>,
+    pub(super) host_pages: Rc<VecModel<SharedString>>,
+    pub(super) host_settings: Rc<VecModel<SettingRow>>,
+    /// The Host Server map picture last applied (`(path, ready)`), decoded off-thread once.
+    pub(super) host_picture: std::cell::RefCell<Option<(String, bool)>>,
+    /// The last map still applied to GAME INFO (`("<game>/<map>", ready)`).
+    pub(super) preview_still: Option<(String, bool)>,
     /// Map count the filter's map options were built for: the extracted-map list only changes
     /// with the content index, so it is rebuilt when that count changes, not every frame.
     pub(super) map_options_key: Option<usize>,
@@ -46,10 +61,21 @@ impl MpModels {
             server_rows: Rc::new(VecModel::default()),
             info_chips: Rc::new(VecModel::default()),
             info_facts: Rc::new(VecModel::default()),
-            host_visibility: Rc::new(VecModel::default()),
-            host_map: Rc::new(VecModel::default()),
-            host_side: Rc::new(VecModel::default()),
-            host_connection: Rc::new(VecModel::default()),
+            host_network: Rc::new(VecModel::default()),
+            host_relay: Rc::new(VecModel::default()),
+            host_game: Rc::new(VecModel::default()),
+            host_maps: Rc::new(VecModel::default()),
+            host_maps_shown: Default::default(),
+            host_modes: Rc::new(VecModel::default()),
+            host_eras: Rc::new(VecModel::default()),
+            host_playlist: Rc::new(VecModel::default()),
+            host_playlist_shown: Default::default(),
+            host_ready: Rc::new(VecModel::default()),
+            host_lines: Rc::new(VecModel::default()),
+            host_pages: Rc::new(VecModel::default()),
+            host_settings: Rc::new(VecModel::default()),
+            host_picture: Default::default(),
+            preview_still: None,
             map_options_key: None,
         };
         let mp = root.global::<MpModel>();
@@ -58,12 +84,41 @@ impl MpModels {
         mp.set_server_rows(ModelRc::from(models.server_rows.clone()));
         mp.set_info_chips(ModelRc::from(models.info_chips.clone()));
         mp.set_info_facts(ModelRc::from(models.info_facts.clone()));
-        mp.set_host_visibility_options(ModelRc::from(models.host_visibility.clone()));
-        mp.set_host_map_options(ModelRc::from(models.host_map.clone()));
-        mp.set_host_side_options(ModelRc::from(models.host_side.clone()));
-        mp.set_host_connection_options(ModelRc::from(models.host_connection.clone()));
+        mp.set_host_network_options(ModelRc::from(models.host_network.clone()));
+        mp.set_host_relay_options(ModelRc::from(models.host_relay.clone()));
+        mp.set_host_game_options(ModelRc::from(models.host_game.clone()));
+        mp.set_host_maps(ModelRc::from(models.host_maps.clone()));
+        mp.set_host_modes(ModelRc::from(models.host_modes.clone()));
+        mp.set_host_eras(ModelRc::from(models.host_eras.clone()));
+        mp.set_host_playlist(ModelRc::from(models.host_playlist.clone()));
+        mp.set_host_ready_options(ModelRc::from(models.host_ready.clone()));
+        mp.set_host_lines(ModelRc::from(models.host_lines.clone()));
+        mp.set_host_pages(ModelRc::from(models.host_pages.clone()));
+        mp.set_host_settings(ModelRc::from(models.host_settings.clone()));
         models
     }
+}
+
+/// Brings a list model to `next` (each row its cells) row by row, comparing what is shown, so an
+/// unchanged row is never rewritten (a row's cell model is new each time it is built).
+pub(super) fn sync_cells(model: &VecModel<ListEntry>, shown: &std::cell::RefCell<Vec<Vec<String>>>, next: Vec<Vec<String>>) {
+    let mut shown = shown.borrow_mut();
+    let entry = |cells: &[String]| ListEntry {
+        cells: ModelRc::new(VecModel::from(cells.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
+        badge: "".into(),
+        disabled: false,
+    };
+    for (row, cells) in next.iter().enumerate() {
+        match shown.get(row) {
+            Some(old) if old == cells => {}
+            Some(_) => model.set_row_data(row, entry(cells)),
+            None => model.push(entry(cells)),
+        }
+    }
+    for row in (next.len()..shown.len()).rev() {
+        model.remove(row);
+    }
+    *shown = next;
 }
 
 /// Labels of a `host_choices` list as Slint strings.
@@ -74,8 +129,115 @@ fn choice_labels(choices: &[(String, String)]) -> Vec<SharedString> {
         .collect()
 }
 
+/// Resolves a server's current battle still source `(cache_key, root_dir, rel_path)` from
+/// the player's prepared files so [`super::slint_pictures::AsyncPictureCache`] can decode it
+/// off the render thread.
+fn still_source(
+    shell: &ShellHost,
+    server: &bfe_online::browser::ServerEntry,
+) -> Option<(String, std::path::PathBuf, String)> {
+    let family = current_game(server)?;
+    let map = server
+        .battle
+        .as_ref()
+        .map(|b| b.map.as_str())
+        .filter(|m| !m.is_empty())?;
+    let data = &shell.app.data;
+    let content = shell.content_dir.as_ref()?;
+    if !data.prepared_games()[usize::from(family == bfe_family::GameFamily::Swbf2)] {
+        return None;
+    }
+    let (root, path) = match family {
+        bfe_family::GameFamily::Swbf2 => {
+            let bare = bfe_family::swbf2::bare_map(map).unwrap_or(map);
+            (
+                bfe_shell::data::swbf2_dir(content),
+                data.swbf2_pictures.get(bare)?.clone(),
+            )
+        }
+        bfe_family::GameFamily::Swbf1 => {
+            let shown = data
+                .maps
+                .iter()
+                .find(|m| m.family == family && m.has_browser_id(map))?;
+            let url = data.textures.get(&shown.preview_still())?;
+            (
+                bfe_content::layout::family_dir(content, family),
+                url.trim_start_matches('/').to_string(),
+            )
+        }
+    };
+    Some((format!("{}/{map}", family.as_str()), root, path))
+}
+
+/// A playlist's rows as the shared picker shows them: the game, the map's
+/// name, the mode and the era, both games in one list.
+pub(super) fn playlist_cells(data: &bfe_shell::data::ShellData, playlist: &[bfe_shell::launch::PlaylistEntry]) -> Vec<Vec<String>> {
+    let known: Vec<picker::PickMap> = [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2]
+        .into_iter()
+        .flat_map(|family| picker::maps_of(data, family))
+        .collect();
+    playlist
+        .iter()
+        .map(|entry| {
+            let game = match entry.family {
+                bfe_family::GameFamily::Swbf1 => "BF",
+                bfe_family::GameFamily::Swbf2 => "BFII",
+            };
+            let map = known.iter().find(|m| m.family == entry.family && m.id == entry.map);
+            let name = map.map_or_else(|| entry.map.to_uppercase(), |m| m.name.clone());
+            let mode = map
+                .and_then(|m| m.modes.iter().find(|mode| mode.code == entry.mode))
+                .map_or_else(|| entry.mode.to_uppercase(), |mode| mode.label.clone());
+            let era = host::era_short(entry.era.as_deref().unwrap_or("cw")).to_string();
+            vec![game.to_string(), name, mode, era]
+        })
+        .collect()
+}
+
+/// A settings control as its row shows it.
+pub(super) fn setting_row(control: &match_pages::Control, values: &match_pages::Values) -> SettingRow {
+    let value = match_pages::value(values, control.id);
+    let (slider, fraction) = match control.kind {
+        match_pages::Kind::Slider { min, max, .. } if max > min => (true, (value - min) as f32 / (max - min) as f32),
+        match_pages::Kind::Slider { .. } => (true, 0.0),
+        match_pages::Kind::Choice(_) => (false, 0.0),
+    };
+    SettingRow {
+        label: control.label.into(),
+        value: match_pages::shown(values, control.id).into(),
+        slider,
+        fraction,
+        wired: control.wired,
+        help: control.help.into(),
+    }
+}
+
+/// The value a control takes when its row is stepped (arrows, keys): a slider moves one step,
+/// a choice goes round its names.
+pub(super) fn stepped_value(control: &match_pages::Control, values: &match_pages::Values, delta: i32) -> i32 {
+    let value = match_pages::value(values, control.id);
+    match control.kind {
+        match_pages::Kind::Slider { step, .. } => value + delta * step.max(1),
+        match_pages::Kind::Choice(names) => (value + delta).rem_euclid(names.len().max(1) as i32),
+    }
+}
+
+/// The value a slider takes when it is dragged to `fraction` of its track.
+pub(super) fn moved_value(control: &match_pages::Control, fraction: f32) -> Option<i32> {
+    match control.kind {
+        match_pages::Kind::Slider { min, max, .. } => Some(min + ((max - min) as f32 * fraction.clamp(0.0, 1.0)).round() as i32),
+        match_pages::Kind::Choice(_) => None,
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum MpAction {
+    /// The password prompt's field, tick and buttons.
+    /// The prompt's password as typed (a `Secret`: its Debug prints nothing).
+    PasswordEdited(bfe_shell::screens::password::Secret),
+    PasswordSubmit,
+    PasswordCancel,
     TabCreate,
     SourceSelected(i32),
     SearchEdited(String),
@@ -95,11 +257,24 @@ pub(super) enum MpAction {
     Back,
     OpenSponsorUrl(String),
     HostNameEdited(String),
-    HostVisibilitySelected(i32),
+    /// The page's password as typed (a `Secret`: its Debug prints nothing).
+    HostPasswordEdited(bfe_shell::screens::password::Secret),
+    HostNetworkSelected(i32),
+    HostRelaySelected(i32),
+    HostGameSelected(i32),
     HostMapSelected(i32),
-    HostSideSelected(i32),
-    HostPlayersEdited(String),
-    HostConnectionSelected(i32),
+    HostSelectAll,
+    HostModeToggled(i32),
+    HostEraToggled(i32),
+    HostAdd,
+    HostPlaylistSelected(i32),
+    HostRemove,
+    HostRemoveAll,
+    HostMove(i32),
+    HostReadySelected(i32),
+    HostPageChosen(i32),
+    HostSettingStepped(i32, i32),
+    HostSettingMoved(i32, f32),
     HostSubmit,
     HostClose,
     DirectAddressEdited(String),
@@ -244,39 +419,33 @@ impl SlintHost {
         }
         {
             let q = actions.clone();
-            mp.on_host_visibility_selected(move |idx| {
-                q.borrow_mut()
-                    .push(UiAction::Mp(MpAction::HostVisibilitySelected(idx)));
+            mp.on_host_password_edited(move |val| {
+                let typed = bfe_shell::screens::password::Secret::new(val.as_str());
+                q.borrow_mut().push(UiAction::Mp(MpAction::HostPasswordEdited(typed)));
             });
         }
-        {
-            let q = actions.clone();
-            mp.on_host_map_selected(move |idx| {
-                q.borrow_mut()
-                    .push(UiAction::Mp(MpAction::HostMapSelected(idx)));
-            });
+        macro_rules! host_callback {
+            ($setter:ident, |$($arg:ident),*| $action:expr) => {{
+                let q = actions.clone();
+                mp.$setter(move |$($arg),*| q.borrow_mut().push(UiAction::Mp($action)));
+            }};
         }
-        {
-            let q = actions.clone();
-            mp.on_host_side_selected(move |idx| {
-                q.borrow_mut()
-                    .push(UiAction::Mp(MpAction::HostSideSelected(idx)));
-            });
-        }
-        {
-            let q = actions.clone();
-            mp.on_host_players_edited(move |val| {
-                q.borrow_mut()
-                    .push(UiAction::Mp(MpAction::HostPlayersEdited(val.into())));
-            });
-        }
-        {
-            let q = actions.clone();
-            mp.on_host_connection_selected(move |idx| {
-                q.borrow_mut()
-                    .push(UiAction::Mp(MpAction::HostConnectionSelected(idx)));
-            });
-        }
+        host_callback!(on_host_network_selected, |idx| MpAction::HostNetworkSelected(idx));
+        host_callback!(on_host_relay_selected, |idx| MpAction::HostRelaySelected(idx));
+        host_callback!(on_host_game_selected, |idx| MpAction::HostGameSelected(idx));
+        host_callback!(on_host_map_selected, |idx| MpAction::HostMapSelected(idx));
+        host_callback!(on_host_select_all, | | MpAction::HostSelectAll);
+        host_callback!(on_host_mode_toggled, |idx| MpAction::HostModeToggled(idx));
+        host_callback!(on_host_era_toggled, |idx| MpAction::HostEraToggled(idx));
+        host_callback!(on_host_add, | | MpAction::HostAdd);
+        host_callback!(on_host_playlist_selected, |idx| MpAction::HostPlaylistSelected(idx));
+        host_callback!(on_host_remove, | | MpAction::HostRemove);
+        host_callback!(on_host_remove_all, | | MpAction::HostRemoveAll);
+        host_callback!(on_host_move, |delta| MpAction::HostMove(delta));
+        host_callback!(on_host_ready_selected, |idx| MpAction::HostReadySelected(idx));
+        host_callback!(on_host_page_chosen, |idx| MpAction::HostPageChosen(idx));
+        host_callback!(on_host_setting_stepped, |idx, delta| MpAction::HostSettingStepped(idx, delta));
+        host_callback!(on_host_setting_moved, |idx, fraction| MpAction::HostSettingMoved(idx, fraction));
         {
             let q = actions.clone();
             mp.on_host_submit(move || {
@@ -317,6 +486,21 @@ impl SlintHost {
                 q.borrow_mut().push(UiAction::Mp(MpAction::DirectCancel));
             });
         }
+        {
+            let q = actions.clone();
+            mp.on_password_edited(move |val| {
+                let typed = bfe_shell::screens::password::Secret::new(val.as_str());
+                q.borrow_mut().push(UiAction::Mp(MpAction::PasswordEdited(typed)));
+            });
+        }
+        {
+            let q = actions.clone();
+            mp.on_password_submit(move || q.borrow_mut().push(UiAction::Mp(MpAction::PasswordSubmit)));
+        }
+        {
+            let q = actions.clone();
+            mp.on_password_cancel(move || q.borrow_mut().push(UiAction::Mp(MpAction::PasswordCancel)));
+        }
 
         // Online privacy notice callbacks
         {
@@ -345,6 +529,40 @@ impl SlintHost {
             || mp.get_notice_active()
     }
 
+    /// The shared picker's game or ready-made list is open, on the host page or in Instant Action.
+    pub(super) fn picker_list_open(&self) -> bool {
+        let (mp, ia) = (self.root.global::<MpModel>(), self.root.global::<super::slint_ui::IaModel>());
+        // Only on the screen that shows the picker: a list left open on a screen that has gone
+        // never takes another screen's Escape.
+        (mp.get_host_active() && (mp.get_host_games_open() || mp.get_host_ready_open()))
+            || (self.root.get_active_screen() == "ia" && (ia.get_setup_games_open() || ia.get_setup_ready_open()))
+    }
+
+    /// Closes the shared picker's open lists (Escape), leaving the screen as it is.
+    pub(super) fn close_picker_lists(&self) {
+        let (mp, ia) = (self.root.global::<MpModel>(), self.root.global::<super::slint_ui::IaModel>());
+        mp.set_host_games_open(false);
+        mp.set_host_ready_open(false);
+        ia.set_setup_games_open(false);
+        ia.set_setup_ready_open(false);
+    }
+
+    /// One of the server browser's lists (INTERNET or LAN, maps, eras, ping) is open on the browser.
+    pub(super) fn browser_list_open(&self) -> bool {
+        let mp = self.root.global::<MpModel>();
+        mp.get_browser_active()
+            && (mp.get_source_open() || mp.get_map_open() || mp.get_era_open() || mp.get_ping_open())
+    }
+
+    /// Closes the server browser's lists (Escape, or the browser leaving the window).
+    pub(super) fn close_browser_lists(&self) {
+        let mp = self.root.global::<MpModel>();
+        mp.set_source_open(false);
+        mp.set_map_open(false);
+        mp.set_era_open(false);
+        mp.set_ping_open(false);
+    }
+
     pub(super) fn mp_text_focused(&self) -> bool {
         self.root.global::<MpModel>().get_any_input_focused()
     }
@@ -352,6 +570,7 @@ impl SlintHost {
     /// The shell is not drawn (a battle is loading, running or being hosted): none of the multiplayer
     /// screens or dialogs may stay on, and their state starts fresh the next time the shell shows.
     pub(super) fn hide_mp(&mut self) {
+        self.close_browser_lists();
         let mp = self.root.global::<MpModel>();
         mp.set_browser_active(false);
         mp.set_modal_open(false);
@@ -418,8 +637,7 @@ impl SlintHost {
             }
             _ => (false, 0, None),
         };
-        let any_modal = host_active
-            || direct_active
+        let any_modal = direct_active
             || notice_active
             || shell.app.popup.is_some()
             || shell.app.profile.editing
@@ -427,7 +645,12 @@ impl SlintHost {
             || shell.steam_offer.open;
 
         let mp = self.root.global::<MpModel>();
-        mp.set_browser_active(mp_active);
+        // A list left open on a browser that has gone is closed: it never opens with the browser again.
+        if !(mp_active && !host_active) {
+            self.close_browser_lists();
+        }
+        // The Host Server screen is a page of its own: the browser is not drawn under it.
+        mp.set_browser_active(mp_active && !host_active);
         mp.set_modal_open(any_modal);
         mp.set_host_active(host_active);
         mp.set_direct_active(direct_active);
@@ -455,6 +678,36 @@ impl SlintHost {
         }
         if direct_active {
             self.sync_mp_direct(shell);
+        }
+        self.sync_mp_password(shell);
+    }
+
+    /// The password prompt: open while the shell holds one; the typed text stays the
+    /// field's own (never read back from the model), the note says why it is asked again.
+    fn sync_mp_password(&mut self, shell: &ShellHost) {
+        let mp = self.root.global::<MpModel>();
+        let prompt = shell.app.password_prompt.as_ref();
+        let open = prompt.is_some();
+        if mp.get_password_active() != open {
+            mp.set_password_active(open);
+            // A prompt starts empty; a closed one keeps nothing.
+            mp.set_password_draft("".into());
+        }
+        let (server, note) = prompt.map_or((String::new(), String::new()), |p| {
+            (p.server_name.clone(), p.message.clone().unwrap_or_default())
+        });
+        // Each ask (also a refused password asked again after a battle that never drew this page)
+        // starts with an empty field.
+        let ask = shell.app.password_asks as i32;
+        if mp.get_password_ask() != ask {
+            mp.set_password_ask(ask);
+            mp.set_password_draft("".into());
+        }
+        if mp.get_password_server().as_str() != server {
+            mp.set_password_server(server.into());
+        }
+        if mp.get_password_note().as_str() != note {
+            mp.set_password_note(note.into());
         }
     }
 
@@ -538,7 +791,12 @@ impl SlintHost {
         let mut selected_idx: i32 = -1;
         let mut row_items = Vec::with_capacity(rows.len());
         let mut total_players: u32 = 0;
+        // The games this player has prepared, `[2004, 2005]`: what each row's
+        // join is measured against.
+        let prepared = shell.app.data.prepared_games();
 
+        let catalog: Vec<MapCatalogEntry> =
+            shell.app.data.maps.iter().map(bfe_shell::data::ShellMap::browser_catalog_entry).collect();
         for (idx, s) in rows.iter().enumerate() {
             total_players += s.players;
             if selected_id == Some(s.id.as_str()) {
@@ -547,7 +805,9 @@ impl SlintHost {
             let b = s.battle.as_ref();
             let map_name_str = b
                 .map(|v| {
-                    if !v.map_name.is_empty() {
+                    if let Some(title) = swbf2_battle_title(s, &catalog) {
+                        title
+                    } else if !v.map_name.is_empty() {
                         v.map_name.clone()
                     } else if let Some(m) = shell.app.data.maps.iter().find(|m| m.has_browser_id(&v.map)) {
                         m.name.clone()
@@ -562,6 +822,8 @@ impl SlintHost {
                 .map(|v| {
                     if v.mode.is_empty() {
                         "-".into()
+                    } else if current_game(s) == Some(bfe_family::GameFamily::Swbf2) {
+                        swbf2_mode_name(&shell.app.data, &v.map, &v.era, &v.mode)
                     } else {
                         mode_label(&v.mode)
                     }
@@ -587,7 +849,14 @@ impl SlintHost {
             } else {
                 0.0
             };
-            let is_compat = compatible(s, &contract);
+            // JOIN works for a server of this version whose playlist has a
+            // battle the player can play (the battles of a game not prepared are
+            // sat out); a server only of such a game offers ADD instead.
+            let join = join_for(s, &contract, prepared);
+            let is_compat = compatible(s, &contract) && !matches!(join, JoinFor::NeedsGame(_));
+            let games = playlist_games(s);
+            // A 2004-only player hears of the 2005 game only where a playlist needs it.
+            let games_text = if prepared[1] || games[1] { games_badge(games) } else { "" };
 
             row_items.push(BrowserRowItem {
                 id: s.id.clone().into(),
@@ -612,7 +881,9 @@ impl SlintHost {
                 .into(),
                 country: country_of(s).into(),
                 compatible: is_compat,
-                tag: row_tag(s, &contract).into(),
+                tag: join_tag(join).into(),
+                games: games_text.into(),
+                locked: s.password,
             });
         }
 
@@ -658,13 +929,6 @@ impl SlintHost {
 
         // Selected server `GAME INFO` panel + map preview texture
         if let Some(selected) = browser.selected() {
-            let catalog: Vec<MapCatalogEntry> = shell
-                .app
-                .data
-                .maps
-                .iter()
-                .map(bfe_shell::data::ShellMap::browser_catalog_entry)
-                .collect();
             let info = browser.describe(selected, &catalog);
             mp.set_has_selected_server(true);
             mp.set_preview_caption(info.preview_caption.into());
@@ -676,13 +940,33 @@ impl SlintHost {
                 })
                 .into(),
             );
-            mp.set_info_description(selected.description.clone().into());
+            // Which games its playlist needs, and, when that limits this player's
+            // join, why, in one sentence before the server's own description.
+            let prepared = shell.app.data.prepared_games();
+            let games = playlist_games(selected);
+            let join = join_for(selected, &ServerContract::current(), prepared);
+            let description = match join {
+                JoinFor::Now => selected.description.clone(),
+                _ if selected.description.is_empty() => join_sentence(join),
+                _ => format!("{} {}", join_sentence(join), selected.description),
+            };
+            mp.set_info_description(description.into());
 
-            let chips: Vec<SharedString> = info
+            let mut chips: Vec<SharedString> = info
                 .chips
                 .iter()
                 .map(|c| SharedString::from(c.as_str()))
                 .collect();
+            // A 2005 battle's mode mark in words, as on its row.
+            if let (Some(battle), Some(bfe_family::GameFamily::Swbf2)) = (selected.battle.as_ref(), current_game(selected)) {
+                let code = mode_label(&battle.mode);
+                if let Some(chip) = chips.iter_mut().find(|chip| chip.as_str() == code) {
+                    *chip = swbf2_mode_name(&shell.app.data, &battle.map, &battle.era, &battle.mode).into();
+                }
+            }
+            if prepared[1] || games[1] {
+                chips.push(games_badge(games).into());
+            }
             sync_rows(&self.mp_models.info_chips, &chips);
 
             let facts: Vec<FactItem> = info
@@ -719,6 +1003,7 @@ impl SlintHost {
                 .any(|l| l.frame.is_some());
             let [tw, th] = shell.preview_texture.size();
             if has_frame && tw > 0 && th > 0 {
+                self.mp_models.preview_still = None;
                 // SAFETY: `shell.preview_texture.texture.0` is a valid `GL_TEXTURE_2D` RGBA8
                 // texture owned by the same OpenGL context and kept alive by `ShellHost`.
                 let img = unsafe {
@@ -730,15 +1015,64 @@ impl SlintHost {
                 };
                 mp.set_preview_image(img);
                 mp.set_has_preview_image(true);
+                mp.set_preview_mark("".into());
             } else {
-                mp.set_has_preview_image(false);
+                let fallback_mark = match current_game(selected) {
+                    Some(bfe_family::GameFamily::Swbf1) => "BATTLEFRONT\n(2004)",
+                    Some(bfe_family::GameFamily::Swbf2) => "BATTLEFRONT\nII\n(2005)",
+                    None => "",
+                };
+                if let Some((key, root, rel_path)) = still_source(shell, selected) {
+                    let already_ready = self
+                        .mp_models
+                        .preview_still
+                        .as_ref()
+                        .is_some_and(|(cur, ready)| *ready && *cur == key);
+                    if !already_ready {
+                        match self.pictures.get_still(&key, &root, &rel_path) {
+                            PictureLookup::Ready(Some(still)) => {
+                                mp.set_preview_image(still);
+                                mp.set_has_preview_image(true);
+                                mp.set_preview_mark("".into());
+                                self.mp_models.preview_still = Some((key, true));
+                            }
+                            PictureLookup::Ready(None) => {
+                                mp.set_has_preview_image(false);
+                                mp.set_preview_mark(fallback_mark.into());
+                                self.mp_models.preview_still = Some((key, true));
+                            }
+                            PictureLookup::Pending => {
+                                if self
+                                    .mp_models
+                                    .preview_still
+                                    .as_ref()
+                                    .map(|(cur, _)| cur.as_str())
+                                    != Some(key.as_str())
+                                {
+                                    mp.set_has_preview_image(false);
+                                    mp.set_preview_mark(fallback_mark.into());
+                                    self.mp_models.preview_still = Some((key, false));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    self.mp_models.preview_still = None;
+                    mp.set_has_preview_image(false);
+                    mp.set_preview_mark(fallback_mark.into());
+                }
             }
 
-            mp.set_join_enabled(info.compatible);
+            mp.set_join_enabled(matches!(join, JoinFor::Now | JoinFor::SitsOut(_) | JoinFor::NeedsGame(_)));
+            mp.set_join_label(match join {
+                JoinFor::NeedsGame(family) => add_game_label(family),
+                _ => "JOIN",
+            }.into());
         } else {
             mp.set_has_selected_server(false);
             mp.set_has_preview_image(false);
             mp.set_join_enabled(false);
+            mp.set_join_label("JOIN".into());
         }
 
         mp.set_footer_focus(shell.page.browser.focus as i32);
@@ -747,64 +1081,140 @@ impl SlintHost {
     fn sync_mp_host(&mut self, shell: &ShellHost) {
         let mp = self.root.global::<MpModel>();
         let app = &shell.app;
+        let form = &app.host_form;
+        let config = &app.host_config;
 
-        if !mp.get_host_name_focused() && mp.get_host_name().as_str() != app.host_config.server_name
-        {
-            mp.set_host_name(app.host_config.server_name.clone().into());
+        // The field keeps what is typed; the model's password (memory only) fills it when the page
+        // opens again before the game is closed.
+        if !mp.get_host_password_focused() && mp.get_host_password().as_str() != config.password.reveal() {
+            mp.set_host_password(config.password.reveal().into());
+        }
+        if !mp.get_host_name_focused() && mp.get_host_name().as_str() != config.server_name {
+            mp.set_host_name(config.server_name.clone().into());
+        }
+        let index_of = |field: usize| {
+            app.host_choices(field).iter().position(|(v, _)| v == app.host_value(field)).unwrap_or(0) as i32
+        };
+        let upper = |choices: Vec<(String, String)>| -> Vec<SharedString> {
+            choices.iter().map(|(_, label)| SharedString::from(label.to_uppercase())).collect()
+        };
+        sync_rows(&self.mp_models.host_network, &upper(app.host_choices(1)));
+        mp.set_host_network_index(index_of(1));
+        sync_rows(&self.mp_models.host_relay, &upper(app.host_choices(5)));
+        mp.set_host_relay_index(index_of(5));
+        sync_rows(&self.mp_models.host_game, &choice_labels(&app.host_choices(9)));
+        mp.set_host_game_index(index_of(9));
+
+        // MAP, MODE and ERA: every map of the game shown, every mode and era it offers.
+        let maps = app.host_maps();
+        let picker = &form.picker;
+        let rows: Vec<Vec<String>> = maps
+            .iter()
+            .map(|m| if m.any_playable() { vec![m.name.clone()] } else { vec![m.name.clone(), "NOT YET".to_string()] })
+            .collect();
+        sync_cells(&self.mp_models.host_maps, &self.mp_models.host_maps_shown, rows);
+        mp.set_host_map_index(picker.map.min(maps.len().saturating_sub(1)) as i32);
+        mp.set_host_all_maps(picker.all);
+        let modes: Vec<PickTick> = picker
+            .modes(&maps)
+            .iter()
+            .map(|m| PickTick { label: m.label.clone().into(), ticked: picker.mode_ticked(&maps, &m.code), playable: !m.playable.is_empty() })
+            .collect();
+        sync_rows(&self.mp_models.host_modes, &modes);
+        let eras: Vec<PickTick> = picker
+            .eras(&maps)
+            .into_iter()
+            .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: label.into(), playable })
+            .collect();
+        sync_rows(&self.mp_models.host_eras, &eras);
+        let (title, line) = if maps.is_empty() {
+            (host::game_name(picker.family).to_string(), host::catalog_note(picker.family).to_string())
+        } else {
+            picker::description(picker, &maps)
+        };
+        mp.set_host_desc_title(title.into());
+        mp.set_host_desc_line(line.into());
+        let picture = picker::picture(picker, &maps);
+        // Without a picture, the frame names the map's game (as GAME INFO does), never an empty box.
+        let mark = match (&picture, maps.get(picker.map)) {
+            (None, Some(map)) if !picker.all => host::game_name(map.family),
+            _ => "",
+        };
+        if mp.get_host_picture_mark().as_str() != mark {
+            mp.set_host_picture_mark(mark.into());
+        }
+        let mut host_shown = self.mp_models.host_picture.borrow_mut();
+        match picture {
+            None => {
+                if host_shown.is_some() {
+                    mp.set_host_has_picture(false);
+                    mp.set_host_picture(Default::default());
+                    *host_shown = None;
+                }
+            }
+            Some(path) => {
+                let already_ready = host_shown
+                    .as_ref()
+                    .is_some_and(|(cur, ready)| *ready && *cur == path);
+                if !already_ready {
+                    match self.pictures.get_file(&path) {
+                        PictureLookup::Ready(image) => {
+                            mp.set_host_has_picture(image.is_some());
+                            mp.set_host_picture(image.unwrap_or_default());
+                            *host_shown = Some((path, true));
+                        }
+                        PictureLookup::Pending => {
+                            if host_shown.as_ref().map(|(cur, _)| cur.as_str())
+                                != Some(path.as_str())
+                            {
+                                mp.set_host_has_picture(false);
+                                mp.set_host_picture(Default::default());
+                                *host_shown = Some((path, false));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        drop(host_shown);
+
+        // PLAYLIST: each battle with its game, both games in one list.
+        let rows = playlist_cells(&app.data, &config.playlist);
+        sync_cells(&self.mp_models.host_playlist, &self.mp_models.host_playlist_shown, rows);
+        mp.set_host_playlist_index(picker.entry as i32);
+        mp.set_host_playlist_summary(host::playlist_summary(&config.playlist).into());
+        let mut ready: Vec<SharedString> = vec!["TAKE A READY-MADE LIST".into()];
+        ready.extend(host::ReadyMade::ALL.iter().map(|r| SharedString::from(r.label())));
+        sync_rows(&self.mp_models.host_ready, &ready);
+        mp.set_host_ready_index(0);
+
+        // SETTINGS: the pages down the left and the controls of the one shown.
+        let pages = match_pages::Page::of(true);
+        let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(p.label())).collect();
+        sync_rows(&self.mp_models.host_pages, &labels);
+        mp.set_host_page_index(form.page.and_then(|page| pages.iter().position(|p| *p == page)).map_or(-1, |i| i as i32));
+        if let Some(page) = form.page {
+            let settings: Vec<SettingRow> = match_pages::controls(page)
+                .map(|c| setting_row(c, &config.settings))
+                .collect();
+            sync_rows(&self.mp_models.host_settings, &settings);
         }
 
-        let vis_choices = app.host_choices(1);
-        let vis_idx = vis_choices
-            .iter()
-            .position(|(v, _)| v == app.host_value(1))
-            .unwrap_or(0);
-        let vis_options = choice_labels(&vis_choices);
-        sync_rows(&self.mp_models.host_visibility, &vis_options);
-        mp.set_host_visibility_index(vis_idx as i32);
+        // CONNECTION: how players reach this host, in plain words.
+        let lines: Vec<HostLine> = host::connection_lines(&form.connection)
+            .into_iter()
+            .map(|l| HostLine { label: l.label.into(), text: l.text.into(), warn: l.warn })
+            .collect();
+        sync_rows(&self.mp_models.host_lines, &lines);
 
-        let map_choices = app.host_choices(2);
-        let map_idx = map_choices
-            .iter()
-            .position(|(v, _)| v == app.host_value(2))
-            .unwrap_or(0);
-        let map_options = choice_labels(&map_choices);
-        sync_rows(&self.mp_models.host_map, &map_options);
-        mp.set_host_map_index(map_idx as i32);
-
-        let side_choices = app.host_choices(3);
-        let side_idx = side_choices
-            .iter()
-            .position(|(v, _)| v == app.host_value(3))
-            .unwrap_or(0);
-        let side_options = choice_labels(&side_choices);
-        sync_rows(&self.mp_models.host_side, &side_options);
-        mp.set_host_side_index(side_idx as i32);
-
-        if !mp.get_host_players_focused() && mp.get_host_players().as_str() != app.host_form.players
-        {
-            mp.set_host_players(app.host_form.players.clone().into());
-        }
-
-        let conn_choices = app.host_choices(5);
-        let conn_idx = conn_choices
-            .iter()
-            .position(|(v, _)| v == app.host_value(5))
-            .unwrap_or(0);
-        let conn_options = choice_labels(&conn_choices);
-        sync_rows(&self.mp_models.host_connection, &conn_options);
-        mp.set_host_connection_index(conn_idx as i32);
-
-        let (status_text, status_err) = match &app.host_form.error {
-            Some(err) => (err.as_str(), true),
-            None => (
-                "Hosting uses this computer and your imported game. It keeps running when minimized.",
-                false,
-            ),
+        let (status_text, status_err) = match &form.error {
+            Some(err) => (err.clone(), true),
+            None => (String::new(), false),
         };
         mp.set_host_status_text(status_text.into());
         mp.set_host_status_error(status_err);
         mp.set_host_busy(false);
-        mp.set_host_focus(app.host_form.focus as i32);
+        mp.set_host_focus(form.focus as i32);
     }
 
     fn sync_mp_direct(&mut self, shell: &ShellHost) {
@@ -922,14 +1332,7 @@ impl SlintHost {
                     sh.browser.select(Some(&server.id));
                     sh.page.browser.focus = 0;
                     sh.sync_page_browser();
-                    if compatible(&server, &ServerContract::current()) {
-                        let kind = if sh.browser.source() == Source::Lan {
-                            MultiplayerKind::Lan
-                        } else {
-                            MultiplayerKind::Online
-                        };
-                        sh.app.join_browser_server(server, kind, &mut sh.browser);
-                    }
+                    sh.join_or_add_game(server);
                 }
             }
             MpAction::ReviewNotice => {
@@ -952,25 +1355,53 @@ impl SlintHost {
                 sh.app.host_config.server_name = val;
                 sh.app.host_form.error = None;
             }
-            MpAction::HostVisibilitySelected(idx) => {
+            MpAction::HostPasswordEdited(typed) => {
+                sh.app.host_config.password = typed;
+                sh.app.host_form.error = None;
+            }
+            MpAction::HostNetworkSelected(idx) => {
                 sh.app.host_form.choice = Some(1);
                 sh.app.host_control(HostControl::Choice(idx.max(0) as usize));
             }
-            MpAction::HostMapSelected(idx) => {
-                sh.app.host_form.choice = Some(2);
-                sh.app.host_control(HostControl::Choice(idx.max(0) as usize));
-            }
-            MpAction::HostSideSelected(idx) => {
-                sh.app.host_form.choice = Some(3);
-                sh.app.host_control(HostControl::Choice(idx.max(0) as usize));
-            }
-            MpAction::HostPlayersEdited(val) => {
-                sh.app.host_form.players = val;
-                sh.app.host_form.error = None;
-            }
-            MpAction::HostConnectionSelected(idx) => {
+            MpAction::HostRelaySelected(idx) => {
                 sh.app.host_form.choice = Some(5);
                 sh.app.host_control(HostControl::Choice(idx.max(0) as usize));
+            }
+            MpAction::HostGameSelected(idx) => {
+                sh.app.host_form.choice = Some(9);
+                sh.app.host_control(HostControl::Choice(idx.max(0) as usize));
+            }
+            MpAction::HostMapSelected(idx) => sh.app.host_control(HostControl::Map(idx.max(0) as usize)),
+            MpAction::HostSelectAll => sh.app.host_control(HostControl::SelectAll),
+            MpAction::HostModeToggled(idx) => sh.app.host_control(HostControl::Mode(idx.max(0) as usize)),
+            MpAction::HostEraToggled(idx) => sh.app.host_control(HostControl::Era(idx.max(0) as usize)),
+            MpAction::HostAdd => sh.app.host_control(HostControl::AddMaps),
+            MpAction::HostPlaylistSelected(idx) => sh.app.host_control(HostControl::Entry(idx.max(0) as usize)),
+            MpAction::HostRemove => sh.app.host_control(HostControl::Remove),
+            MpAction::HostRemoveAll => sh.app.host_control(HostControl::RemoveAll),
+            MpAction::HostMove(delta) => sh.app.host_control(HostControl::Move(delta as isize)),
+            MpAction::HostReadySelected(idx) => {
+                // The select's first row is its prompt; the lists follow it.
+                if idx > 0 {
+                    sh.app.host_form.choice = Some(10);
+                    sh.app.host_control(HostControl::Choice(idx as usize - 1));
+                }
+            }
+            MpAction::HostPageChosen(idx) => {
+                sh.app.host_control(HostControl::Page(usize::try_from(idx).ok()));
+            }
+            MpAction::HostSettingStepped(idx, delta) => {
+                let control = sh.app.host_form.page.and_then(|page| match_pages::controls(page).nth(idx.max(0) as usize));
+                if let Some(control) = control {
+                    let value = stepped_value(control, &sh.app.host_config.settings, delta);
+                    sh.app.host_control(HostControl::Setting(control.id.to_string(), value));
+                }
+            }
+            MpAction::HostSettingMoved(idx, fraction) => {
+                let control = sh.app.host_form.page.and_then(|page| match_pages::controls(page).nth(idx.max(0) as usize));
+                if let Some((control, value)) = control.and_then(|c| moved_value(c, fraction).map(|v| (c, v))) {
+                    sh.app.host_control(HostControl::Setting(control.id.to_string(), value));
+                }
             }
             MpAction::HostSubmit => {
                 sh.app.host_control(HostControl::Start);
@@ -997,6 +1428,9 @@ impl SlintHost {
             MpAction::DirectCancel => {
                 sh.app.back();
             }
+            MpAction::PasswordEdited(typed) => sh.app.password_edited(typed.reveal()),
+            MpAction::PasswordSubmit => sh.app.password_submit(),
+            MpAction::PasswordCancel => sh.app.password_cancel(),
             MpAction::NoticeAccept(version) => {
                 // The earlier build refuses a notice whose version differs from the one
                 // it was opened for (`onlineNotice`).
@@ -1072,4 +1506,18 @@ impl SlintHost {
         }
         sh.flush_events(settings, audio_router)
     }
+}
+
+
+/// A 2005 battle's mode as the browser names it: in the game's own words, from
+/// the player's prepared strings or, without them, the game's names
+/// (`bfe_family::swbf2::mode_name`), else its code.
+fn swbf2_mode_name(data: &bfe_shell::data::ShellData, map: &str, era: &str, mode: &str) -> String {
+    let id = bfe_family::swbf2::bare_map(map).unwrap_or(map);
+    let ours = data.maps.iter()
+        .find(|m| m.family == bfe_family::GameFamily::Swbf2 && m.id == id)
+        .and_then(|m| m.eras.get(era))
+        .and_then(|e| e.modes.iter().find(|m| m.code == mode))
+        .map(|m| m.label.clone());
+    ours.unwrap_or_else(|| bfe_family::swbf2::mode_name(mode).unwrap_or(mode).to_ascii_uppercase())
 }

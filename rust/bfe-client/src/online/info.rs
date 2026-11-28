@@ -1,7 +1,7 @@
 //! Direct joins read bounded public metadata before signing a game hello.
 //! Gameplay policy remains in bfeserver; the client checks its own content and
 //! the engine's generated contract independently of the advertised digest.
-use std::{io::{Read,Write},net::{TcpStream,ToSocketAddrs},path::{Path,PathBuf},time::{Duration,Instant}};
+use std::{io::Write,net::{TcpStream},path::{Path,PathBuf},time::{Duration,Instant}};
 use serde::Deserialize;
 use bfe_content::GameFamily;
 use bfe_transport::{crypto::{Identity,random},layout::network_contract as contract};
@@ -12,25 +12,39 @@ pub struct Server{
     #[serde(default)]pub name:String,
     /// Set while the battle is over and the next one is announced (the end table).
     #[serde(default)]pub next:Option<NextBattle>,
+    /// The server asks joining players for a password (only JSON `true` locks; a released
+    /// server sends no such key).
+    #[serde(default,deserialize_with="locked")]pub password:bool,
     /// What the reply names beside its query, read by a pass of its own over the reply's
     /// bytes (`Server::parse`; see `selection`), never by this reader.
     #[serde(skip)]pub statements:Statements,
 }
 pub use bfe_online::declared::NextBattle;
+fn locked<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<bool,D::Error>{
+    Ok(serde_json::Value::deserialize(deserializer)?==serde_json::Value::Bool(true))
+}
+/// The server's words when a join without a password meets a locked server.
+pub const NEEDS_PASSWORD:&str="This server needs a password.";
+/// A locked server joined without a password: the join ends at its `/info` reply, before any
+/// content is read or any handshake made, with the words the server itself would send, so the
+/// prompt opens at once instead of after the battle has loaded.
+pub fn asks_first(server:&Server,password:Option<&str>)->Option<&'static str>{
+    (server.password&&password.is_none_or(str::is_empty)).then_some(NEEDS_PASSWORD)
+}
 impl Server{
     // Discovery is connection-time HTTP only. Bound the body before parsing
     // so an endpoint cannot make the native admission buffer unbounded.
     pub fn read(address:&str)->Result<Self,String>{
         if address.len()>255||address.bytes().any(|b|b.is_ascii_control()){return Err("invalid server address".into());}
-        let addresses=address.to_socket_addrs().map_err(|e|format!("cannot resolve server: {e}"))?;let mut socket=None;
-        for target in addresses.take(16){if let Ok(s)=TcpStream::connect_timeout(&target,Duration::from_secs(3)){socket=Some(s);break;}}
-        let mut socket=socket.ok_or("cannot reach server information endpoint")?;socket.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e|e.to_string())?;socket.set_write_timeout(Some(Duration::from_secs(5))).map_err(|e|e.to_string())?;
+        let deadline=Instant::now()+Duration::from_secs(3);let addresses=bfe_transport::resolve::address(address,deadline).map_err(|e|format!("cannot resolve server: {e}"))?;let mut socket=None;
+        for target in addresses{let left=deadline.saturating_duration_since(Instant::now());if left.is_zero(){break;}if let Ok(s)=TcpStream::connect_timeout(&target,left){socket=Some(s);break;}}
+        let mut socket=socket.ok_or("cannot reach server information endpoint")?;socket.set_write_timeout(Some(Duration::from_secs(5))).map_err(|e|e.to_string())?;
         // One write: a request split over several segments can be answered and closed before its
         // end arrives, which resets the connection.
         let request=format!("GET /info HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/json\r\n\r\n");
         socket.write_all(request.as_bytes()).map_err(|e|format!("{INTERRUPTED}: {e}"))?;
-        let mut bytes=Vec::with_capacity(8192);socket.take(131073).read_to_end(&mut bytes).map_err(|e|format!("{INTERRUPTED}: {e}"))?;
-        if bytes.len()>131072{return Err("server information exceeds bounds".into());}
+        let bytes=bfe_transport::tcp::read_reply(&mut socket,Instant::now()+Duration::from_secs(5),131072)
+            .map_err(|e|if e.kind()==std::io::ErrorKind::InvalidData{"server information exceeds bounds".into()}else{format!("{INTERRUPTED}: {e}")})?;
         let body=response(&bytes)?;let info=Server::parse(&body)?;
         info.validate()?;Ok(info)
     }
@@ -68,6 +82,12 @@ impl Server{
     pub fn hello(content:&str,name:&str)->Vec<u8>{
         let name=name.chars().filter(|c|!c.is_control()).take(32).collect::<String>();
         serde_json::to_vec(&serde_json::json!({"protocol":contract::PROTOCOL,"profile":contract::PROFILE,"simulation":contract::SIMULATION,"content":content,"name":name})).expect("bounded client hello")
+    }
+    // The hello of a join that sits a 2004 battle out: the released fields with
+    // no content, and the request to sit out, which no released client sends.
+    pub fn sit_out_hello(name:&str)->Vec<u8>{
+        let name=name.chars().filter(|c|!c.is_control()).take(32).collect::<String>();
+        serde_json::to_vec(&serde_json::json!({"protocol":contract::PROTOCOL,"profile":contract::PROFILE,"simulation":contract::SIMULATION,"content":null,"name":name,"sitOut":true})).expect("bounded client hello")
     }
 }
 // Which side is behind, in the player's words. Simulation names end in their revision.
@@ -120,7 +140,7 @@ pub fn default_identity()->Result<PathBuf,String>{
 // Key creation is exclusive so simultaneous windows cannot overwrite a
 // profile. A partial or invalid key requires an explicit user-side repair.
 pub fn identity(path:&Path)->Result<Identity,String>{
-    match std::fs::read(path){
+    match bfe_content::files::read_file(path, 32){
         Ok(bytes)=>{let seed=bytes.as_slice().try_into().map_err(|_|"invalid identity seed file")?;return Ok(Identity::from_seed(seed));},
         Err(e)if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(format!("cannot read identity: {e}")),
     }
@@ -129,15 +149,57 @@ pub fn identity(path:&Path)->Result<Identity,String>{
     #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
     // A simultaneous window may have created the same profile. Read that key;
     // neither overwrite it nor silently replace an invalid identity file.
-    match options.open(path){Ok(mut file)=>{file.write_all(&seed).map_err(|e|e.to_string())?;file.sync_all().map_err(|e|e.to_string())?;Ok(Identity::from_seed(seed))},Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>identity(path),Err(e)=>Err(format!("cannot save identity: {e}"))}
+    match options.open(path){Ok(mut file)=>{file.write_all(&seed).map_err(|e|e.to_string())?;file.sync_all().map_err(|e|e.to_string())?;Ok(Identity::from_seed(seed))},Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>{
+        let bytes=bfe_content::files::read_file(path,32).map_err(|e|format!("cannot read identity: {e}"))?;
+        Ok(Identity::from_seed(bytes.as_slice().try_into().map_err(|_|"invalid identity seed file")?))
+    },Err(e)=>Err(format!("cannot save identity: {e}"))}
 }
 #[cfg(test)]mod tests{
+    // The password rides in the hello as `password` only when the player gave one;
+    // otherwise the hello is the one a released server always read.
+    #[test]
+    fn a_join_hello_carries_the_password_only_when_one_was_given() {
+        let hello=super::Server::hello("bfe-content-sha256-x","Pilot");
+        assert_eq!(super::with_password(hello.clone(),None),hello);
+        assert_eq!(super::with_password(hello.clone(),Some("")),hello);
+        let mut sent:serde_json::Value=serde_json::from_slice(&super::with_password(hello.clone(),Some("hunter2"))).unwrap();
+        assert_eq!((sent["password"].as_str(),sent["name"].as_str()),(Some("hunter2"),Some("Pilot")));
+        // The password is the only difference: every other field and value is the released hello's.
+        sent.as_object_mut().unwrap().remove("password");
+        assert_eq!(sent,serde_json::from_slice::<serde_json::Value>(&hello).unwrap());
+    }
+    // A locked server's reply (only JSON true locks; a released server sends no key) ends a join
+    // that has no password before any content or handshake, in the server's own words.
+    // A check is the join's own hello, flagged: nothing more, nothing less.
+    #[test]
+    fn a_password_check_is_the_joins_hello_flagged_as_a_check() {
+        let hello=super::with_password(super::Server::hello("bfe-content-sha256-x","Pilot"),Some("hunter2"));
+        let checked:serde_json::Value=serde_json::from_slice(&super::checked_hello(&hello)).unwrap();
+        let mut plain:serde_json::Value=serde_json::from_slice(&hello).unwrap();
+        plain["check"]=true.into();
+        assert_eq!(checked,plain);
+    }
+
+    #[test]
+    fn a_locked_reply_asks_for_the_password_before_anything_loads() {
+        let reply=|lock:&str|format!(r#"{{"id":"{}","protocol":1,"profile":"p","simulation":"s","content":"c","query":"q"{lock}}}"#,"ab".repeat(32));
+        let locked=super::Server::parse(reply(r#","password":true"#).as_bytes()).unwrap();
+        assert!(locked.password);
+        assert_eq!(super::asks_first(&locked,None),Some(super::NEEDS_PASSWORD));
+        assert_eq!(super::asks_first(&locked,Some("")),Some(super::NEEDS_PASSWORD));
+        assert_eq!(super::asks_first(&locked,Some("hunter2")),None);
+        for open in ["", r#","password":false"#, r#","password":"yes""#] {
+            let server=super::Server::parse(reply(open).as_bytes()).unwrap();
+            assert!(!server.password && super::asks_first(&server,None).is_none());
+        }
+        assert!(crate::online::info::NEEDS_PASSWORD.contains("needs a password"), "the prompt's reader knows these words");
+    }
     #[test]
     fn scripted_session_requires_its_explicit_family_map_and_mission() {
         let mut server = super::Server {
             id: String::new(), protocol: 0, profile: String::new(), simulation: String::new(),
             content: "advertised".into(), query: String::new(), name: String::new(), next: None,
-            statements: Default::default(),
+            password: false, statements: Default::default(),
         };
         for query in ["?map=vale&mission=dawn", "?family=swbf2&mission=dawn", "?family=swbf2&map=vale",
             "?family=swbf1&family=swbf2&map=vale&mission=dawn"] {
@@ -148,6 +210,32 @@ pub fn identity(path:&Path)->Result<Identity,String>{
     }
 
     use super::*;
+    // One rule for both games: a battle whose map the player has not prepared
+    // is sat out. A 2004 battle without it asks for that role in a hello that
+    // is otherwise the released one with no content; with the map the join is
+    // the released one, reading the map for its fingerprint.
+    #[test]fn a_2004_battle_whose_map_is_not_prepared_is_sat_out_and_one_whose_map_is_goes_on_as_released(){
+        let dir=std::env::temp_dir().join(format!("bfe-sit-2004-{}",random::<8>().unwrap().iter().map(|b|format!("{b:02x}")).collect::<String>()));
+        let token="5eed0000000000000000000000000000";
+        let server:Server=serde_json::from_value(serde_json::json!({"id":"ab".repeat(32),"protocol":3,"profile":"p","simulation":"s","content":"c",
+            "query":format!("?map=kam1&side=cw&ai=enhanced&seed=1&match={token}")})).unwrap();
+        // Only the 2005 game prepared.
+        std::fs::create_dir_all(GameFamily::Swbf2.content_dir(&dir).join("maps").join("kam1")).unwrap();
+        let mut selection=server.selection().unwrap();
+        let hello:serde_json::Value=serde_json::from_slice(&join_hello(&dir,&server,&mut selection,"Pilot",bfe_family::Gate::BUILT).unwrap()).unwrap();
+        assert!(selection.family==GameFamily::Swbf1&&selection.sits_out());
+        assert_eq!(selection.join,Some(super::super::match2005::Expected{mode:"conquest".into(),map:"kam1".into(),token:token.into(),content:None}));
+        assert_eq!(hello,serde_json::json!({"protocol":contract::PROTOCOL,"profile":contract::PROFILE,"simulation":contract::SIMULATION,
+            "content":null,"name":"Pilot","sitOut":true}));
+        assert!(!dir.join("maps").exists(),"a battle sat out reads no content");
+        // The map prepared (an unreadable one here): the released join, which reads it for the fingerprint.
+        std::fs::create_dir_all(dir.join("maps").join("kam1")).unwrap();
+        std::fs::write(dir.join("maps").join("kam1").join("map.json"),b"{").unwrap();
+        let mut selection=server.selection().unwrap();
+        assert!(join_hello(&dir,&server,&mut selection,"Pilot",bfe_family::Gate::BUILT).is_err());
+        assert!(!selection.sits_out()&&selection.join.is_none());
+        let _=std::fs::remove_dir_all(&dir);
+    }
     fn answer(from:&str,kind:&str,payload:serde_json::Value)->String{serde_json::json!({"from":from,"type":kind,"payload":payload.to_string()}).to_string()}
     #[test]fn a_listed_join_loads_the_battle_the_server_names_not_a_stale_listing(){
         let id="ab".repeat(32);let nonces=vec!["1".repeat(32)];
@@ -250,7 +338,7 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         let id=std::env::var("BFE_PROBE_SERVER").expect("BFE_PROBE_SERVER");let content=std::env::var("BFE_PROBE_CONTENT").expect("BFE_PROBE_CONTENT");
         let key=std::env::temp_dir().join(format!("bfe-probe-{}.key",std::process::id()));
         let started=std::time::Instant::now();
-        let (server,_,mut endpoint)=super::prepare_listed(&id,Path::new(&content),&key,"PROBE",bfe_family::Gate::BUILT,&mut |_|{}).expect("prepare");
+        let (server,_,mut endpoint)=super::prepare_listed(&id,Path::new(&content),&key,"PROBE",None,bfe_family::Gate::BUILT,&mut |_|{}).expect("prepare");
         eprintln!("PROBE prepared {} in {} ms",server.name,started.elapsed().as_millis());
         // The client pumps the endpoint only once the battle has loaded: BFE_PROBE_LOAD_MS stands for that load.
         let load=std::env::var("BFE_PROBE_LOAD_MS").ok().and_then(|v|v.parse::<u64>().ok()).unwrap_or(0);
@@ -278,14 +366,51 @@ pub fn identity(path:&Path)->Result<Identity,String>{
 // A battle the reply names that this build will not join is a `Refused` error: final for
 // the match, as another address of the same server names the same battle. `gate` decides
 // whether a 2005 battle is played or sat out.
-pub fn prepare(address:&str,root:&Path,path:&Path,name:&str,expected:Option<&str>,gate:bfe_family::Gate)->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),PrepareError>{
+pub fn prepare(address:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,expected:Option<&str>,gate:bfe_family::Gate)->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),PrepareError>{
     let server=Server::read(address)?;
     if expected.is_some_and(|id|!id.eq_ignore_ascii_case(&server.id)){return Err("The server at the listed address is not the listed server. Refresh the list and try again.".to_string().into());}
+    if let Some(words)=asks_first(&server,password){return Err(PrepareError::Refused(words.to_string()));}
     // The battle's game, and the next one's while it is announced, before any content.
     let mut selection=server.selection().map_err(PrepareError::Refused)?;
-    let hello=join_hello(root,&server,&mut selection,name,gate)?;
+    let hello=with_password(join_hello(root,&server,&mut selection,name,gate)?,password);
+    // A locked server says whether the typed password is right before anything loads.
+    if server.password{check_password(address,path,&server,&hello)?;}
     let endpoint=Box::new(bfe_transport::endpoint::Endpoint::connect(address,identity(path)?,server.identity()?,&hello).map_err(|e|e.to_string())?);
     Ok((server,selection,endpoint))
+}
+
+/// How long the password check waits for the server's answer; without one the join goes on as
+/// before (the server still refuses a wrong password once the battle opens its connection).
+pub const CHECK_WAIT:Duration=Duration::from_secs(4);
+/// The server's answer to a right password in a check (bfe-server's `PASSWORD_ACCEPTED`).
+pub const PASSWORD_ACCEPTED:&str="Password accepted.";
+
+/// The join's hello as a password check: the same fields (the password among them), flagged
+/// `"check": true`, which the server answers by closing it instead of admitting it.
+pub fn checked_hello(hello:&[u8])->Vec<u8>{
+    let Ok(serde_json::Value::Object(mut fields))=serde_json::from_slice::<serde_json::Value>(hello) else{return hello.to_vec()};
+    fields.insert("check".into(),serde_json::Value::Bool(true));
+    serde_json::to_vec(&fields).unwrap_or_else(|_|hello.to_vec())
+}
+
+/// Asks a locked server whether the hello's password is right, before anything loads: a handshake
+/// of its own (fresh keys, the hello sealed to the server's pinned identity as in any join) whose
+/// hello is flagged as a check; the server answers it with its close and keeps nothing. "Password
+/// accepted." lets the join go on; any other refusal ("Wrong password.", a version) ends it here,
+/// in its own words, within a second; no answer in [`CHECK_WAIT`] leaves the join as before.
+pub fn check_password(address:&str,path:&Path,server:&Server,hello:&[u8])->Result<(),PrepareError>{
+    let mut endpoint=bfe_transport::endpoint::Endpoint::connect(address,identity(path)?,server.identity()?,&checked_hello(hello)).map_err(|e|e.to_string())?;
+    let Err(error)=endpoint.establish(CHECK_WAIT,&mut |_,_,_,_|{}) else{return Ok(())};
+    let answer=endpoint.failure(error);
+    if answer.contains(PASSWORD_ACCEPTED)||!answer.starts_with("server closed connection"){return Ok(());}
+    Err(PrepareError::Refused(answer))
+}
+
+/// Whether a join plays the battle of `family` on `map`: this build plays that
+/// game and the player prepared the map. One rule for both games: a battle
+/// without it is sat out, reading none of that game's content.
+pub fn plays_battle(root:&Path,family:GameFamily,map:&str,gate:bfe_family::Gate)->bool{
+    gate.plays(family)&&family.content_dir(root).join("maps").join(map).join("map.json").is_file()
 }
 
 /// The hello of a join, for the battle the server's fresh reply names. A 2004
@@ -295,10 +420,18 @@ pub fn prepare(address:&str,root:&Path,path:&Path,name:&str,expected:Option<&str
 /// 2005 content folder, so that the server gives the battle role, or no
 /// fingerprint, for the sit-out role: a client whose gate does not open the
 /// 2005 game, or that lacks the map, reads no 2005 content and sits the battle
-/// out. The selection keeps that match for the check of the signed answer.
+/// out. A 2004 battle whose map the player has not prepared (a player with
+/// only the 2005 game) is sat out the same way: its hello asks for that role.
+/// The selection keeps the match a sitting-out join asks for, and a 2005
+/// match's for the check of the signed answer.
 pub fn join_hello(root:&Path,server:&Server,selection:&mut super::selection::Selection,name:&str,gate:bfe_family::Gate)->Result<Vec<u8>,String>{
     use bfe_family::GameFamily;
+    let token=bfe_content::mission::Query::parse(&server.query).get("match").to_string();
     if selection.family==GameFamily::Swbf1{
+        if !selection.map.is_empty()&&!plays_battle(root,GameFamily::Swbf1,&selection.map,gate){
+            selection.join=Some(super::match2005::Expected{mode:bfe_family::CONQUEST.into(),map:selection.map.clone(),token,content:None});
+            return Ok(Server::sit_out_hello(name));
+        }
         let files=bfe_content::files::DirFiles::new(root,GameFamily::Swbf1);
         let hash=bfe_content_native::fingerprint::hash(&files,&server.query)?;
         return Ok(Server::hello(&hash,name));
@@ -307,7 +440,7 @@ pub fn join_hello(root:&Path,server:&Server,selection:&mut super::selection::Sel
     let folder=GameFamily::Swbf2.content_dir(root);
     // The digest offered is computed once, from files read once: the scene is
     // later loaded from those same bytes (`Selection::pinned`).
-    let content=match gate.plays(GameFamily::Swbf2)&&folder.join("maps").join(&selection.map).join("map.json").is_file(){
+    let content=match plays_battle(root,GameFamily::Swbf2,&selection.map,gate){
         true=>{
             let disk=bfe_content::files::DirFiles::from_resolved_root(&folder,GameFamily::Swbf2);
             let recorder=bfe_content::files::Recorder::new(&disk);
@@ -317,11 +450,20 @@ pub fn join_hello(root:&Path,server:&Server,selection:&mut super::selection::Sel
         }
         false=>None,
     };
-    let token=bfe_content::mission::Query::parse(&server.query).get("match").to_string();
     let expected=super::match2005::Expected{mode:selection.mode.clone(),map:GameFamily::Swbf2.qualify(&selection.map),token,content};
     let hello=super::match2005::hello(&expected,name);
     selection.join=Some(expected);
     Ok(hello)
+}
+
+/// A join's hello with the server's password, when the player gave one (`password`,
+/// at most 64 characters). The hello travels inside the transport's encrypted
+/// handshake; a server without a password ignores the field.
+pub fn with_password(hello:Vec<u8>,password:Option<&str>)->Vec<u8>{
+    let Some(password)=password.filter(|p|!p.is_empty()) else{return hello};
+    let Ok(serde_json::Value::Object(mut fields))=serde_json::from_slice::<serde_json::Value>(&hello) else{return hello};
+    fields.insert("password".into(),serde_json::Value::String(password.chars().take(64).collect()));
+    serde_json::to_vec(&fields).unwrap_or(hello)
 }
 
 /// Why `prepare` stopped.
@@ -349,7 +491,7 @@ pub fn listed_server(master:&bfe_online::master::MasterClient,server_id:&str)->R
         stated:battle.family.clone(),mode:Some(battle.mode.clone())
     }).unwrap_or_default();
     let server=Server{id:listing.id.clone(),protocol:listing.protocol.unwrap_or(0) as usize,profile:contract::PROFILE.to_string(),simulation:listing.simulation.clone().unwrap_or_default(),
-        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,statements};
+        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,password:listing.password,statements};
     server.validate()?;Ok((server,listing))
 }
 // The battle a server's answer to our offer names ("battle"), and the next one while it is
@@ -504,7 +646,7 @@ fn listed_match_wait(stop:&std::sync::atomic::AtomicBool,version:&mut dyn FnMut(
 }
 // `on_battle` hears the battle the server names (the next one while it is announced), for the
 // loading screen to show.
-pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,gate:bfe_family::Gate,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
+pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,gate:bfe_family::Gate,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
     use bfe_online::rendezvous::{self as rv,Candidate,Signalling};
     use std::net::{SocketAddr,UdpSocket};
     // The game identity first: it creates the key file in the game's format.
@@ -512,7 +654,9 @@ pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,gate:bfe_fa
     let player=bfe_online::identity::PlayerIdentity::load_or_create(path)?;
     let master=bfe_online::master::MasterClient::new(bfe_online::master::resolve_master_url(),player);
     let (mut server,listing)=listed_server(&master,server_id)?;
+    if let Some(words)=asks_first(&server,password){return Err(words.to_string());}
     let id=listing.id.to_ascii_lowercase();
+    if id.len()!=64||!id.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid server identity".into());}
     if listing.relay_policy.as_deref()==Some("never"){return Err("This server is listed without an address. Refresh the list.".into());}
     // A rotation or query in the directory can predate the current battle. Only a game this
     // build does not know, or two games, end the join here: a 2005 battle is played or sat
@@ -522,7 +666,7 @@ pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,gate:bfe_fa
     let credentials=master.relay_credentials(Some(&id));
     if let Err(error)=&credentials{eprintln!("online join: no relay credentials ({error}); trying without them");}
     let stun_host=credentials.as_ref().ok().and_then(|c|rv::stun_from_turn_urls(&c.urls)).unwrap_or_else(||rv::DEFAULT_STUN.to_string());
-    let stun=stun_host.to_socket_addrs().ok().and_then(|mut a|a.find(SocketAddr::is_ipv4));
+    let stun=bfe_transport::resolve::address(&stun_host,Instant::now()+Duration::from_secs(3)).ok().and_then(|mut a|a.find(SocketAddr::is_ipv4));
     let v4=UdpSocket::bind("0.0.0.0:0").map_err(|e|format!("cannot open UDP socket: {e}"))?;
     let mut offered=Vec::with_capacity(4);
     let port=v4.local_addr().map_err(|e|e.to_string())?.port();
@@ -617,7 +761,11 @@ pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,gate:bfe_fa
             }
             match signalling.receive(Duration::from_millis(200)){
                 Ok(Some(text))=>if let Some(paths)=rv::parse_answer(&text,&id,&nonces){
-                    for path in paths{if !known.contains(&path){eprintln!("online join: further candidate {path}");known.push(path);}if found.send(path).is_err(){break;}}
+                    for path in paths{
+                        if known.len()>=16||known.contains(&path){continue;}
+                        known.push(path);
+                        if found.send(path).is_err(){break;}
+                    }
                 },
                 Ok(None)=>{},
                 Err(error)=>{eprintln!("online join: {error}");break;},
@@ -625,7 +773,7 @@ pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,gate:bfe_fa
         }
         signalling.close();
     }).map_err(|e|e.to_string())?;
-    let hello=join_hello(root,&server,&mut selection,name,gate)?;
+    let hello=with_password(join_hello(root,&server,&mut selection,name,gate)?,password);
     let endpoint=bfe_transport::endpoint::Endpoint::rendezvous(sockets,transport,server.identity()?,&hello,
         bfe_transport::endpoint::Rendezvous{candidates,start:Some(start),alive}).map_err(|e|e.to_string())?;
     Ok((server,selection,Box::new(endpoint)))

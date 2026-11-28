@@ -1,7 +1,6 @@
-//! `JsMap` and `JsSet`: JavaScript's `Map` and `Set` with V8's
-//! ordered-hash-table semantics, which the sim observes everywhere:
+//! Insertion-ordered maps with SameValueZero number keys.
 
-/// A key a `JsMap`/`JsSet` can hold, with SameValueZero spelled out.
+/// A key a `JsMap` can hold, with SameValueZero spelled out.
 pub trait JsKey: Clone {
     /// SameValueZero equality.
     fn svz_eq(&self, other: &Self) -> bool;
@@ -416,89 +415,6 @@ impl<K: JsKey, V: Clone> JsMap<K, V> {
     }
 }
 
-/// JavaScript's `Set`, ordered: a `JsMap` whose values are its keys,
-/// as the spec models it.
-pub struct JsSet<K: JsKey> {
-    map: JsMap<K, ()>,
-}
-
-impl<K: JsKey> Default for JsSet<K> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<K: JsKey> Clone for JsSet<K> {
-    fn clone(&self) -> Self {
-        JsSet { map: self.map.clone() }
-    }
-}
-
-impl<K: JsKey + core::fmt::Debug> core::fmt::Debug for JsSet<K> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_set().entries(self.values()).finish()
-    }
-}
-
-impl<K: JsKey> JsSet<K> {
-    /// `new Set()`.
-    pub fn new() -> Self {
-        JsSet { map: JsMap::new() }
-    }
-
-    /// `set.size`.
-    pub fn size(&self) -> usize {
-        self.map.size()
-    }
-
-    /// `set.add(value)`: whether it was new (JavaScript returns the
-    /// set).
-    pub fn add(&mut self, value: K) -> bool {
-        self.map.set(value, ()).is_none()
-    }
-
-    /// `set.has(value)`.
-    pub fn has(&self, value: &K) -> bool {
-        self.map.has(value)
-    }
-
-    /// `set.delete(value)`.
-    pub fn delete(&mut self, value: &K) -> bool {
-        self.map.delete(value)
-    }
-
-    /// `set.clear()`.
-    pub fn clear(&mut self) {
-        self.map.clear();
-    }
-
-    /// The values, in iteration order. A -0 added reads back as +0.
-    pub fn values(&self) -> Vec<K> {
-        self.map.keys()
-    }
-
-    /// One step of a Set iterator: see [`JsMap::next_after`].
-    pub fn next_after(&self, cursor: usize) -> Option<(usize, K)> {
-        self.map.next_after(cursor).map(|(i, k, _)| (i, k))
-    }
-
-    /// `set.forEach(callback)` with the visiting rules.
-    pub fn for_each_value(&mut self, f: impl FnMut(&mut Self, K)) {
-        // Run over the inner map, handing the set back to the body.
-        let mut f = f;
-        let mut cursor = 0usize;
-        loop {
-            match self.map.next_after(cursor) {
-                None => return,
-                Some((i, key, _)) => {
-                    cursor = i + 1;
-                    f(self, key);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,34 +467,6 @@ mod tests {
             }
         }
         assert_eq!(seen, vec!["a", "c", "d"]);
-    }
-
-    #[test]
-    fn deleted_and_readded_is_visited_again_at_the_end() {
-        let mut s: JsSet<String> = JsSet::new();
-        s.add("a".into());
-        s.add("b".into());
-        let mut seen = Vec::new();
-        let mut cursor = 0;
-        let mut moved = false;
-        while let Some((i, key)) = s.next_after(cursor) {
-            cursor = i + 1;
-            seen.push(key.clone());
-            if key == "a" && !moved {
-                moved = true;
-                s.delete(&"a".to_string());
-                s.add("a".into());
-            }
-        }
-        assert_eq!(seen, vec!["a", "b", "a"]);
-    }
-
-    #[test]
-    fn set_minus_zero_reads_back_plus_zero() {
-        let mut s: JsSet<f64> = JsSet::new();
-        s.add(-0.0);
-        assert_eq!(s.values()[0].to_bits(), 0.0f64.to_bits());
-        assert!(s.has(&0.0));
     }
 
     #[test]

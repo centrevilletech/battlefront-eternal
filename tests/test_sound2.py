@@ -58,3 +58,34 @@ class Sound2Tests(unittest.TestCase):
         outer = ucfb(child, lvl("hidden", parent))
         classes = zero_sound2.class_sounds([], set(), [(outer,[root_section(outer)])])
         self.assertEqual(classes["shuttle"], {"OpenSound":["click","chime"], "BoostSound":"hum","WarmUpTime":"1.25"})
+
+    def test_tsr_region_and_group_extraction(self):
+        tsr_body = (
+            field("Region") + cfg_scop(
+                field("Name", fnv1a("synth_trigger")),
+                field("Group", fnv1a("grp_hi")),
+                field("Group", fnv1a("grp_lo")),
+            )
+            + field("Group") + cfg_scop(
+                field("Name", fnv1a("grp_hi")),
+                field("Reinforcements", 0.75),
+                field("Republic", fnv1a("snd_rep_hi")),
+                field("CIS", fnv1a("snd_cis_hi")),
+                field("Alliance", fnv1a("snd_all_hi")),
+                field("Empire", fnv1a("snd_imp_hi")),
+            )
+        )
+        archive = ucfb(lvl("synth_sub", chunk(b"tsr_", tsr_body)))
+        contents = zero_sound.archive_contents(archive)
+        sub = zero_sound.sublevel_contents(archive, contents["sublevels"][fnv1a("synth_sub")])
+        self.assertEqual([t for t, _, _ in sub["configs"]], ["tsr_"])
+        region, group = zero_sound2.config_objects(archive, sub["configs"])
+        self.assertEqual(region["type"], "Region")
+        self.assertEqual(region["Name"], zero_sound.hexname(fnv1a("synth_trigger")))
+        self.assertEqual(region["Groups"], [zero_sound.hexname(fnv1a("grp_hi")), zero_sound.hexname(fnv1a("grp_lo"))])
+        self.assertEqual(group["type"], "Group")
+        self.assertEqual(group["Reinforcements"], 0.75)
+        self.assertEqual(group["Republic"], zero_sound.hexname(fnv1a("snd_rep_hi")))
+        self.assertEqual(group["CIS"], zero_sound.hexname(fnv1a("snd_cis_hi")))
+        self.assertEqual(group["Alliance"], zero_sound.hexname(fnv1a("snd_all_hi")))
+        self.assertEqual(group["Empire"], zero_sound.hexname(fnv1a("snd_imp_hi")))

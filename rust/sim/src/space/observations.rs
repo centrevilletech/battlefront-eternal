@@ -190,8 +190,13 @@ impl Observations {
         r.active = shot.active;
         r.contact = hit.map(|_| contact);
         let impact_blast = shot.impact_blast();
-        r.blast = hit.is_some() && impact_blast.hurts();
-        if self.wire_enabled && (hit.is_some() || (!shot.active && shot.end_blast(true).outer_radius > 0.)) {
+        r.blast = (hit.is_some() && impact_blast.hurts())
+            || (!shot.active && hit.is_none() && shot.end_blast(true).hurts());
+        let beam_wire_allowed = shot.kind != SpaceOrdnanceKind::Beam || !shot.beam_struck_once;
+        if self.wire_enabled
+            && beam_wire_allowed
+            && (hit.is_some() || (!shot.active && shot.end_blast(true).outer_radius > 0.))
+        {
             let blast = if hit.is_some() {
                 impact_blast.outer_radius > 0.
             } else {
@@ -373,6 +378,31 @@ mod tests {
         obs.tick = 26;
         obs.advance_wire_window();
         assert!(obs.wire_launches.is_empty());
+    }
+
+    #[test]
+    fn expired_flak_round_marks_blast_without_contact() {
+        let mut obs = Observations::new(1);
+        obs.tick = 12;
+        let mut shot = SpaceProjectile {
+            position: [10., 20., 30.],
+            velocity: [0., 0., 100.],
+            active: true,
+            expire_blast: crate::space::SpaceExplosionSpec {
+                damage: 50.,
+                inner_radius: 10.,
+                outer_radius: 20.,
+                scales: [1.; 5],
+                shield_scale: 1.,
+            },
+            ..Default::default()
+        };
+        obs.launch(0, &shot, "flak", None);
+        shot.active = false;
+        obs.sample(0, &shot, None, Contact::default());
+        assert!(!obs.rounds[0].active);
+        assert!(obs.rounds[0].contact.is_none());
+        assert!(obs.rounds[0].blast);
     }
 }
 

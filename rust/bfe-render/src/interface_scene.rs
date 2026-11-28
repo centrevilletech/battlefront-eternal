@@ -89,6 +89,11 @@ impl InterfacePass {
     // and viewport. This includes the holomap's offscreen target and the canvas
     // alpha used over shell movies. Clearing stays at the caller's layer boundary.
     pub fn draw<C: HasContext, M: MultiDraw>(&mut self, core: &mut Core<C, M>, draws: usize) {
+        self.draw_with_color_from(core, draws, 0);
+    }
+
+    /// Earlier records still occlude the luminous surfaces when drawing a bloom mask.
+    pub fn draw_with_color_from<C: HasContext, M: MultiDraw>(&mut self, core: &mut Core<C, M>, draws: usize, first_color: usize) {
         // InterfacePass publishes native appearance handles. Expand before the
         // existing sorter so material identity, raster and ranges stay native.
         for i in 0..draws.min(MAX_DRAWS){let row=&mut self.input[i*STRIDE..(i+1)*STRIDE];if row[PROGRAM]==crate::interface_resource_layout::kind::INTERFACE as f64{if let Some(d)=self.resources.descriptors.get(row[GEOMETRY]as usize){d.publish(row);}else{row[PROGRAM]=u32::MAX as f64;row[COUNT]=0.;}}}
@@ -108,7 +113,7 @@ impl InterfacePass {
                 state.blend_equation(gl, stats, r[EQUATION_RGB] as u32, r[EQUATION_ALPHA] as u32);
                 state.blend_func(gl, stats, r[SRC_RGB] as u32, r[DST_RGB] as u32, r[SRC_ALPHA] as u32, r[DST_ALPHA] as u32);
             }
-            state.color_mask(gl, stats, [true; 4]);
+            state.color_mask(gl, stats, [row >= first_color; 4]);
             state.front_face(gl, stats, if r[FLIP] != 0.0 { glow::CW } else { glow::CCW });
             unsafe {
                 gl.disable(glow::POLYGON_OFFSET_FILL);

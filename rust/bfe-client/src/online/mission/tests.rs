@@ -451,3 +451,80 @@ fn an_online_soldier_leaves_by_his_roster_slots_leaving_state() {
     mission.install(wire::STATE_SCHEMA, id, &field(wire::State::Leaving(wire::Leaving { field: 1, rows: [None; wire::PERSONAL_SLOTS] })).1).unwrap();
     assert_eq!(mission.own_soldier_leaving(&receiver, 400), None, "back inside");
 }
+
+// A weapon's gauge numbers are read as Instant Action's screens read them (ToNumber of its
+// definition's text; a number it does not name is not a number), so both views draw one rule.
+#[test]
+fn a_loadout_reads_the_numbers_its_heat_and_refire_gauges_need() {
+    let record = bfe_content::json::parse(r#"{"displayName":"gun","base":"cannon","HeatPerShot":"0.08","HeatThreshold":"0.3","ShotDelay":"0.6"}"#).unwrap();
+    let loadout = Loadout::of(&record);
+    let n = loadout.gauges;
+    assert_eq!((n.heat_per_shot, n.heat_threshold, n.shot_delay), (0.08, 0.3, 0.6));
+    assert!(n.reload_time.is_nan(), "a reload time the definition does not name");
+    let (heat, overheated, refire) = bfe_sim::units::infantry::screen::gauges(n, 0.65, true, 0., 0.);
+    assert_eq!((heat, overheated, refire), (Some(0.65), true, Some(0.5)), "overheated: half way down to its threshold");
+}
+
+// A flag shows once its place and its look have both come, as their fields say;
+// a removed field takes it off again, and an epoch takes every flag.
+#[test]
+fn a_flag_shows_from_its_place_and_its_look() {
+    let mut mission = mission();
+    let install = |mission: &mut Mission, flag: wire::Flag<'_>| {
+        let mut payload = wire::REVISION.to_le_bytes().to_vec();
+        wire::write_flag(&flag, &mut payload);
+        mission.install(wire::FLAG_SCHEMA, flag.id(), &payload)
+    };
+    let mut sights = Vec::new();
+    let place = wire::Flag::Place { index: 1, position: [10.5, 2.0, -3.25], carrier: Some((5, 2)), dropped: false, home_in: None };
+    install(&mut mission, place).unwrap();
+    mission.flag_sights(&mut sights);
+    assert!(sights.is_empty(), "a place without its look is not shown");
+    install(&mut mission, wire::Flag::Look { index: 1, team: 1, map_scale: Some(0.5), map_icon: "flag_icon", geometry: "flag_carried" }).unwrap();
+    mission.flag_sights(&mut sights);
+    assert_eq!(sights.len(), 1);
+    let flag = &sights[0];
+    assert_eq!((flag.team, flag.position, flag.carrier, flag.dropped, flag.home_in), (1, [10.5, 2.0, -3.25], Some((5, 2)), false, None));
+    assert_eq!((flag.map_icon.as_deref(), flag.map_scale, flag.geometry.as_deref()), (Some("flag_icon"), Some(0.5), Some("flag_carried")));
+    install(&mut mission, wire::Flag::Place { index: 1, position: [1.0, 0.25, 1.0], carrier: None, dropped: true, home_in: Some(4.5) }).unwrap();
+    install(&mut mission, wire::Flag::Look { index: 1, team: 1, map_scale: None, map_icon: "", geometry: "" }).unwrap();
+    mission.flag_sights(&mut sights);
+    assert_eq!((sights[0].carrier, sights[0].dropped, sights[0].home_in, sights[0].map_scale), (None, true, Some(4.5), None));
+    assert_eq!((sights[0].map_icon.as_deref(), sights[0].geometry.as_deref()), (None, None), "an empty text names nothing");
+    // A field at an id its body does not name is refused, and so is a removal past the flags.
+    let mut payload = wire::REVISION.to_le_bytes().to_vec();
+    wire::write_flag(&place, &mut payload);
+    assert!(mission.install(wire::FLAG_SCHEMA, 0, &payload).is_err());
+    assert!(mission.remove(wire::FLAG_SCHEMA, wire::FLAG_FIELDS as u32).is_err());
+    mission.remove(wire::FLAG_SCHEMA, 0x100 | 1).unwrap();
+    mission.flag_sights(&mut sights);
+    assert!(sights.is_empty(), "the look removed");
+    install(&mut mission, wire::Flag::Look { index: 1, team: 1, map_scale: None, map_icon: "", geometry: "" }).unwrap();
+    mission.reset();
+    mission.flag_sights(&mut sights);
+    assert!(sights.is_empty(), "a new epoch starts without flags");
+}
+
+// A hero offer shows at the offered human's roster slot with the seconds left at the shown tick, until its
+// field is removed; a field at another id than its body names is refused, and an epoch takes every offer.
+#[test]
+fn a_hero_offer_shows_its_seconds_left_until_its_field_goes() {
+    let mut mission = mission();
+    let offer = wire::HeroOffer { slot: 3, due: 2_400, hero: "Mesa Rider", class: "mesa_rider" };
+    let mut payload = wire::REVISION.to_le_bytes().to_vec();
+    wire::write_hero_offer(&offer, &mut payload);
+    assert!(mission.install(wire::HERO_OFFER_SCHEMA, 4, &payload).is_err());
+    mission.install(wire::HERO_OFFER_SCHEMA, 3, &payload).unwrap();
+    let mut sights = Vec::new();
+    mission.hero_offer_sights(1_200, &mut sights);
+    assert_eq!(sights, [bfe_sim::battle::rules::hero_award::HeroOfferSight { place: 3, hero: "Mesa Rider".into(), class: "mesa_rider".into(), seconds: 20.0 }]);
+    mission.hero_offer_sights(2_500, &mut sights);
+    assert_eq!(sights[0].seconds, 0.0, "past its end it shows none left");
+    mission.remove(wire::HERO_OFFER_SCHEMA, 3).unwrap();
+    mission.hero_offer_sights(1_200, &mut sights);
+    assert!(sights.is_empty());
+    mission.install(wire::HERO_OFFER_SCHEMA, 3, &payload).unwrap();
+    mission.reset();
+    mission.hero_offer_sights(1_200, &mut sights);
+    assert!(sights.is_empty(), "a new epoch starts without offers");
+}

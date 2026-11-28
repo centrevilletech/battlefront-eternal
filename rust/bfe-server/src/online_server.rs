@@ -2,10 +2,10 @@
 //! rendezvous signaling.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -159,6 +159,8 @@ pub struct OnlineServer {
     master_stun: Mutex<Option<(String, u16)>>,
     /// Local addresses the system sends from towards the STUN server (see [`Self::natted`]).
     route_addresses: Mutex<Vec<String>>,
+    /// Whether the directory accepted the latest registration or heartbeat (see [`Self::reachability`]).
+    listed: AtomicBool,
     udp: Option<Arc<Mutex<UdpGameServer>>>,
     browser: Arc<dyn Fn() -> BrowserInfo + Send + Sync>,
     is_banned: Arc<dyn Fn(&str) -> bool + Send + Sync>,
@@ -224,6 +226,7 @@ impl OnlineServer {
             relays: Mutex::new(HashMap::new()),
             master_stun: Mutex::new(None),
             route_addresses: Mutex::new(Vec::new()),
+            listed: AtomicBool::new(false),
             udp,
             browser,
             is_banned,
@@ -258,6 +261,7 @@ impl OnlineServer {
             None => ((self.browser)(), self.content.clone(), self.config.rotation.clone()),
         };
         drop(battle);
+        let games = crate::config::published_games(&rotation);
         let mut obj = serde_json::json!({
             "name": self.config.name,
             "protocol": self.wire.protocol,
@@ -271,6 +275,9 @@ impl OnlineServer {
             "endpoints": endpoints,
             "fingerprint": self.identity.fingerprint,
         });
+        if let (Some(map), Some(games)) = (obj.as_object_mut(), games) {
+            map.insert("games".to_string(), serde_json::json!(games));
+        }
         if let (Some(map), Ok(Value::Object(browser_map))) =
             (obj.as_object_mut(), serde_json::to_value(browser))
         {
@@ -335,6 +342,21 @@ impl OnlineServer {
             .unwrap_or(false)
     }
 
+    fn refresh_bans(&self) -> Result<(), String> {
+        let mut next = self.bans.lock().map_err(|_| "ban cache unavailable")?.for_refresh();
+        next.refresh()?;
+        *self.bans.lock().map_err(|_| "ban cache unavailable")? = next;
+        if let Some(udp) = &self.udp {
+            let mut udp = udp.lock().map_err(|_| "game port unavailable")?;
+            for id in udp.players() {
+                if self.globally_banned(&id) {
+                    udp.kick(&id, "You are banned from online play.");
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the STUN `(host, port)` pair (`OnlineServer.stunServer()`): the configured one,
     /// else the relay host the master names (so a server registered with another master asks
     /// that master's relay), else the default.
@@ -379,7 +401,7 @@ impl OnlineServer {
         let (host, port) = self.stun_server();
         let mut addrs_v4 = None;
         let mut addrs_v6 = None;
-        if let Ok(iter) = (host.as_str(), port).to_socket_addrs() {
+        if let Ok(iter) = bfe_transport::resolve::host(&host, port, Instant::now() + Duration::from_secs(3)) {
             for addr in iter {
                 match addr {
                     SocketAddr::V4(_) if addrs_v4.is_none() => addrs_v4 = Some(addr),
@@ -470,18 +492,7 @@ impl OnlineServer {
     /// The host's own addresses are the game socket's bound address and the local address the
     /// system routes to the STUN server from (a socket bound to every interface names none).
     pub fn natted(&self) -> bool {
-        let mut hosts: HashSet<String> = self
-            .udp
-            .as_ref()
-            .and_then(|u| {
-                u.lock()
-                    .ok()
-                    .map(|g| g.candidates().into_iter().map(|c| c.address).collect())
-            })
-            .unwrap_or_default();
-        if let Ok(routes) = self.route_addresses.lock() {
-            hosts.extend(routes.iter().cloned());
-        }
+        let hosts = self.host_addresses();
         let reflexive = self
             .reflexive
             .lock()
@@ -495,6 +506,39 @@ impl OnlineServer {
             mapped.push(v6);
         }
         mapped.is_empty() || mapped.iter().any(|entry| !hosts.contains(&entry.address))
+    }
+
+    // This computer's own addresses: the game socket's bound address and the local addresses
+    // the system sends from towards the STUN server.
+    fn host_addresses(&self) -> HashSet<String> {
+        let mut hosts: HashSet<String> = self
+            .udp
+            .as_ref()
+            .and_then(|u| {
+                u.lock()
+                    .ok()
+                    .map(|g| g.candidates().into_iter().map(|c| c.address).collect())
+            })
+            .unwrap_or_default();
+        if let Ok(routes) = self.route_addresses.lock() {
+            hosts.extend(routes.iter().cloned());
+        }
+        hosts
+    }
+
+    /// What this server knows about how players reach it, for the operator's status: see
+    /// [`reachability_json`].
+    pub fn reachability(&self) -> Value {
+        let reflexive = self.reflexive.lock().map(|g| g.clone()).unwrap_or_default();
+        let mut status = reachability_json(
+            &self.config.relay_policy,
+            self.listed.load(Ordering::Relaxed),
+            &reflexive,
+            &self.host_addresses(),
+        );
+        let drops = self.master.signal_drops.load(Ordering::Relaxed);
+        if drops != 0 { status["signalQueueRefused"] = Value::from(drops); }
+        status
     }
 
     /// Assembles up to 8 direct (`host` + `srflx`) UDP candidates to answer a client's offer
@@ -865,16 +909,15 @@ impl OnlineServer {
     /// 60 s STUN re-discovery, and 3 s reconnect backoff).
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
         if self.config.honor_global_bans {
-            if let Ok(mut bans) = self.bans.lock() {
-                bans.refresh()?;
-            }
+            self.refresh_bans()?;
         }
         let listing = self.listing();
         self.master
             .request("/v1/servers", "POST", Some(&listing), 0)
             .map_err(|e| e.message)?;
+        self.listed.store(true, Ordering::Relaxed);
         self.learn_master_stun();
-        let (events_tx, events_rx): (Sender<MasterEvent>, Receiver<MasterEvent>) = mpsc::channel();
+        let (events_tx, events_rx): (SyncSender<MasterEvent>, Receiver<MasterEvent>) = mpsc::sync_channel(64);
         self.master.connect(events_tx.clone())?;
         self.discover();
 
@@ -922,28 +965,14 @@ impl OnlineServer {
                     let now = Instant::now();
                     if now.duration_since(last_beat) >= Duration::from_secs(20) {
                         last_beat = now;
-                        let _ = server.beat();
+                        let beat = server.beat();
+                        server.listed.store(beat.is_ok(), Ordering::Relaxed);
                     }
                     // 120-second global ban list refresh + active player eviction (`setInterval(..., 120000)`).
                     if now.duration_since(last_ban) >= Duration::from_secs(120) {
                         last_ban = now;
                         if server.config.honor_global_bans {
-                            if let Ok(mut bans) = server.bans.lock() {
-                                if bans.refresh().is_ok() {
-                                    if let Some(udp_arc) = server.udp.as_ref() {
-                                        if let Ok(mut udp) = udp_arc.lock() {
-                                            for id in udp.players() {
-                                                if bans.contains(&id) {
-                                                    udp.kick(
-                                                        &id,
-                                                        "You are banned from online play.",
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            let _ = server.refresh_bans();
                         }
                     }
                     // 60-second STUN reflexive mapping refresh (`setInterval(..., 60000)`).
@@ -1031,8 +1060,7 @@ fn route_address(target: SocketAddr) -> Option<String> {
 
 /// The relay server's address, IPv4 first.
 fn resolve_relay(host: &str, port: u16) -> Result<SocketAddr, String> {
-    let addresses: Vec<SocketAddr> = (host, port)
-        .to_socket_addrs()
+    let addresses: Vec<SocketAddr> = bfe_transport::resolve::host(host, port, Instant::now() + Duration::from_secs(3))
         .map_err(|e| format!("relay address {host}: {e}"))?
         .collect();
     addresses
@@ -1062,4 +1090,53 @@ fn query_param(query: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The operator status's `network` object: the relay policy, whether the directory has the
+/// listing, and for IPv4 and IPv6 the public address and port the relay service's address check
+/// (STUN, sent from the game port) saw, with `own` when that address is one of this computer's
+/// (players can reach the port directly unless a firewall stops them) and not a router's in
+/// front of it (players then come through the relay unless the router forwards the port). A
+/// family the check did not answer for is `null`.
+pub fn reachability_json(policy: &str, listed: bool, reflexive: &ReflexiveMap, hosts: &HashSet<String>) -> Value {
+    let family = |entry: &Option<CandidateEntry>| match entry {
+        Some(e) => serde_json::json!({ "address": e.address, "port": e.port, "own": hosts.contains(&e.address) }),
+        None => Value::Null,
+    };
+    serde_json::json!({
+        "relayPolicy": policy,
+        "listed": listed,
+        "ipv4": family(&reflexive.ipv4),
+        "ipv6": family(&reflexive.ipv6),
+    })
+}
+
+#[cfg(test)]
+mod reachability_tests {
+    use super::*;
+
+    fn entry(address: &str, port: u16) -> Option<CandidateEntry> {
+        Some(CandidateEntry { address: address.into(), port, kind: Some("srflx".into()) })
+    }
+
+    #[test]
+    fn the_status_says_which_public_addresses_belong_to_this_computer() {
+        let reflexive = ReflexiveMap { ipv4: entry("198.51.100.4", 40211), ipv6: entry("2001:db8::7", 18461) };
+        let hosts: HashSet<String> = ["203.0.113.9".to_string(), "2001:db8::7".to_string()].into_iter().collect();
+        let status = reachability_json("auto", true, &reflexive, &hosts);
+        assert_eq!(status["relayPolicy"], "auto");
+        assert_eq!(status["listed"], true);
+        assert_eq!(status["ipv4"]["address"], "198.51.100.4");
+        assert_eq!(status["ipv4"]["port"], 40211);
+        assert_eq!(status["ipv4"]["own"], false, "behind a router: the public IPv4 address is not this computer's");
+        assert_eq!(status["ipv6"]["own"], true, "the IPv6 address is this computer's own");
+    }
+
+    #[test]
+    fn a_family_the_check_did_not_answer_for_is_null() {
+        let status = reachability_json("never", false, &ReflexiveMap::default(), &HashSet::new());
+        assert!(status["ipv4"].is_null() && status["ipv6"].is_null());
+        assert_eq!(status["listed"], false);
+        assert_eq!(status["relayPolicy"], "never");
+    }
 }

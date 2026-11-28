@@ -123,15 +123,14 @@ Prepared content for Star Wars: Battlefront (2004) (`swbf1`) stays directly
 under the content root (`<content>/{maps,sides,common,audio,.prepare.json}`),
 where earlier releases keep it, so released and newer builds share one folder
 in either direction without moving files (including read-only folders).
-Prepared content for Star Wars: Battlefront II (2005) (`swbf2`, not yet enabled
-in the player UI) lives in `<content>/swbf2/.content/`: the same internal
+Prepared content for Star Wars: Battlefront II (2005) (`swbf2`) lives in `<content>/swbf2/.content/`: the same internal
 folders, `scripts/` and whatever else its preparation writes, the record
 `.prepare-swbf2.json`, and the marker `.bfe-family.json`, which is only ever in
 that inner folder. Released builds skip folders whose names start with a dot
-when they search for content, so they do not find the 2005 tree by themselves.
-A released client can still be pointed at the inner folder by an explicit path.
-When the only recorded content is Battlefront II, setup explains that the
-game is not available in this build.
+when they search for content, so builds from before Battlefront II support do
+not find the 2005 tree by themselves. When the only prepared game is
+Battlefront II, the main menu opens and the 2004 game can be added from there
+(below, "Both games").
 This build treats a folder as 2005 content when it holds a regular 2005 record,
 or when it is the physical `swbf2/.content` interior and holds the marker,
 unless a 2004 record the released reader accepts as current lies beside it.
@@ -139,7 +138,8 @@ Every other folder keeps its released 2004 selection, including a flat 2004
 folder named `swbf2` with an obsolete marker or a missing, damaged or extended
 record. Pre-change `.bfepack` archives
 import directly into `<content>/` as `swbf1`; 2005 exports use format
-`battlefront-eternal-swbf2-content`, which released builds decline.
+`battlefront-eternal-swbf2-content`, which builds from before Battlefront II
+support decline.
 
 `tools/content-version.json` is shared by the Python preparer and the desktop
 startup check (`rust/bfe-desktop`). Increase its map, side or common generation
@@ -247,9 +247,8 @@ and decides, in order (`rust/bfe-desktop/src/discover.rs`):
 
 1. `--content-dir=<folder>` or `BFE_CONTENT_DIR`, or a data folder the player
    chose: used as it is.
-2. The Steam copy of Star Wars: Battlefront (2004), app `1058020` (`bfe-desktop`
-   also supports discovering Star Wars: Battlefront II (2005), app `6060`, for
-   upcoming `swbf2` support), found by
+2. The Steam copy of Star Wars: Battlefront (2004), app `1058020` (and
+   Star Wars: Battlefront II (2005), app `6060`, beside it), found by
    discovering the platform's Steam roots (the registry on
    Windows; native, Flatpak and Snap installs on Linux; on macOS also the
    Windows Steam client's folder inside Wine bottles, see "macOS" below), every library in
@@ -265,8 +264,9 @@ and decides, in order (`rust/bfe-desktop/src/discover.rs`):
    2005 tree is never accepted as 2004), while 2005 requires
    `GameData/BattlefrontII.exe` and `common.lvl`, `core.lvl`, `mission.lvl`,
    `ingame.lvl`, `shell.lvl` directly under `GameData/data/_lvl_pc/` beside
-   `side/` (no `AddOn` folder required). The desktop UI currently runs startup
-   and folder-picker checks for the 2004 game; when the app's own `game-data`
+   `side/` (no `AddOn` folder required). The desktop UI runs startup and
+   folder-picker checks for the 2004 game, and for the 2005 game beside it
+   where the build plays that game (below, "Both games"); when the app's own `game-data`
    folder (in its user data folder) was completely prepared from that copy,
    with the add-ons it has now, the main menu opens; otherwise the app asks
    before preparing (below, "Asking first").
@@ -280,23 +280,110 @@ and decides, in order (`rust/bfe-desktop/src/discover.rs`):
    a folder whose name says Battlefront where GOG games usually go:
    `GOG Games` and `GOG Galaxy\Games` on each Windows drive,
    `~/Games/Heroic`, and those Windows folders inside Wine prefixes
-   (`~/.wine`, Lutris's in `~/Games`, CrossOver's and Whisky's bottles, the
-   prefixes Heroic gives its games). Steam's copy wins
+   (`~/.wine`, Lutris's in `~/Games`, CrossOver's and Whisky's bottles,
+   Bottles prefixes, the prefixes Heroic gives its games). After Steam and
+   GOG, discovery also checks Heroic's Amazon Games (`nile`) library,
+   Windows and Wine registry records for retail disc (LucasArts), Origin /
+   EA App, and Amazon Games installs, and the standard `LucasArts`,
+   `Origin Games`, `EA Games`, and `Amazon Games/Library` folders on Windows
+   drives, in the home folder, and inside Wine prefixes. Steam's copy wins
    when there are both, as the project's reference edition.
 4. With no copy to prepare from: the app's `game-data` folder if it has data,
    then extracted data elsewhere (a checkout's `public/`, a `game-data`
    folder beside the executable or AppImage, `battlefront-eternal/public` in
    the usual code folders, then a bounded home folder search).
-5. Nothing: the loader offers IMPORT CONTENT EXPORT, CHOOSE GAME FOLDER,
-   GET IT ON STEAM, GET IT ON GOG and SEARCH AGAIN. Import accepts a
-   `.bfepack` export; the folder picker accepts a game installation from any
-   store or disc (the folder holding `GameData`, or `GameData` itself) or
-   prepared data. An installation chosen there is shown on the confirm screen
+5. Nothing: the loader offers CHOOSE GAME FOLDER, COPY FROM ANOTHER
+   COMPUTER, SEARCH AGAIN, STEAM STORE and GOG STORE (the stores open both
+   games' pages where the build plays both; GET IT ON STEAM and GET IT ON GOG
+   for the 2004 game otherwise). The copy accepts a `.bfepack` export; the
+   folder picker accepts a game installation from any store or disc (the
+   folder holding `GameData`, any nested subfolder down to `_LVL_PC`, or a
+   mounted disc or direct folder whose readable `Data/_LVL_PC` or `_LVL_PC`
+   archives sit at its root) or prepared data. Choosing an unrecognized folder
+   explains what is missing (or why an installer disc, console disc, or
+   unsupported layout cannot be read). An installation chosen there is
+   shown on the confirm screen
    first. The 2004 installation the player prepares from is kept in top-level
    `gameDir` (and preparation records in top-level `preparations`) in
    `desktop-settings.json`, unchanged from earlier releases, and looked at
    before Steam's and GOG's. Non-2004 game families store their own entries
    under `games.<family>` (such as `games.swbf2`) when used.
+
+### Both games
+
+Where the build plays the 2005 game, startup looks for it beside the 2004
+game (`rust/bfe-client/src/app/games.rs`; the 2004 search is unchanged) and
+looks at the 2005 tree of the content folder. Either game prepared opens the
+main menu; the other is added from there (`add_game`), without a restart. The
+first-run screens say in words what was found and where ("Battlefront (2004)
+found in your Steam library. Battlefront II (2005) not found: that is fine, you
+can add it later from the main menu."), what happens next and about how long,
+and keep the folders behind SHOW FOLDERS. One PREPARE prepares every copy whose
+check passed, the 2004 game first, in one run: the preparing screen names the
+game, the games before and after it, what the player can do meanwhile and what
+closing the window does, a bar of the expected work with its named steps, and
+the time left for this game and in all. The time left blends the expected step
+times (corrected by this computer's measured speed) with the time the work done
+took; the shown value counts down with the clock, eases to a lower estimate
+within seconds and holds still while a higher one stands: it never rises. A
+step that runs past its expected time is said to be taking longer than
+expected. The found card says what decides the time: this computer's processor
+and its cores.
+
+The time comes from this computer (`rust/bfe-client/src/app/pace.rs`). The
+client measures one core (a short integer loop) and counts the cores while it
+looks for the games. Each kind of step (an army, a map, a battle's sound, ...)
+has a pace: the seconds a step takes and how many run at once, the steps of a
+kind's first wave apart from the rest where they differ. A kind's reference
+time follows the threads its steps get on this computer. The first 2005 battle
+sounds make the sound every bank shares: their time is that work (from the
+sound still to make, which the plan's step sizes give) spread over the threads
+the first wave gets; the rest of the game's first twelve banks are paced apart
+on a computer that runs fewer at once. A kind's pace is what this run
+measured, else what this computer measured in its earlier preparations
+(`prepare-pace.json` in the user data folder, written after every game), else a
+reference computer's measured pace scaled by the one-core speed and by how
+this run compares with it. The time left is the remaining steps run through the
+tools' own order: as many at once as there are cores, each kind's own limit,
+and the kinds each kind waits for (the 2005 tools run maps and armies two at a
+time on every computer). A 2005 map runs about twice as long while the effects
+packs run beside it, so the simulation slows it while they run and a map
+measured beside them counts by its time alone. The 2005 tools report a finished
+step without its time, so the client times it from its start. A long step can say
+how far it is: `prepare.py` asks the tools a step runs for progress
+(`BFE_STEP_PROGRESS`) and passes their `@@` progress lines on as that step's
+progress; the battle sound tool counts the sound it has made by length. The
+estimate trusts a step's own rate more as it comes along, and reads progress
+as time gone where few steps run at once; where many queue for the same files
+a tool's progress runs behind its time, and the estimate allows for that.
+
+The installation check names an archive that is shorter than its header
+declares (cut off, as an unfinished download leaves it; every archive of both
+games is exactly as long as it declares) and a preparation refuses to start on
+one: the archive readers stop at the cut, so a cut army would otherwise be
+prepared in part without a word. For the 2005 game the check records every
+mission of the game's own list, so its counts (and the first screen's time and
+space) are the whole game's.
+
+A 2005 preparation needs the mission recorder: the client is that recorder
+(`bfe-client --mission-recorder`, the same commands as `bfe-script-tool`) and
+passes itself to the tools (`BFE_SCRIPT_TOOL`, `BFE_SCRIPT_TOOL_ARG`) unless one
+is named already.
+
+Before a fresh preparation the app checks that it can write its `game-data`
+folder and that the drive has room for the expected output (the check's map,
+army and battle-sound counts times the measured bytes of each); a full drive met
+during preparation is recognised from the tools' own words. Each stop says what
+happened, what was kept and the one thing to do. A preparation that did not
+finish, or content an update made out of date for the same copy, continues by
+itself on the next start once the copy is checked. The first start of a new
+release that has prepared sound files shows UPDATING SOUND FILES before the
+menu (recorded in `sound-maintenance.json` in the user data folder); later
+starts go straight to the menu. While the app looks for the games (under 0.7 s)
+and while the menu loads, the page shows its logo alone. The log names when the
+window, the first frame, the first screen to act on and the menu appeared, and
+the longest wait between two frames (`startup:` lines), and the preparation's
+progress every half minute (`preparation:` lines).
 
 ### Asking first
 
@@ -316,10 +403,9 @@ run would trip over, in plain words, with paths from `GameData` on:
 
 - a folder or archive the tools read that is missing, empty, or isn't a
   game archive (every one starts `ucfb`): the shell's archives, every stock
-  map's world, every army its battles field and every battle's sound;
-- a name spelled otherwise than the tools spell it (`_lvl_pc` for `_LVL_PC`,
-  `Side` for `SIDE`): Linux matches names exactly, so such a copy would fail
-  part way. Only the topmost folder is reported;
+  map's world, every army its battles field and every battle's sound. Folder
+  and archive names match without regard to letter case on Linux as well,
+  checking the exact canonical spelling first;
 - a `Common` or `Shell` folder in which no language folder (`ENG`, `FRE`,
   whatever its name) holds the archive, or a front end archive with no list
   of the game's maps (a copy left with only the one-picture language
@@ -817,7 +903,7 @@ Windows copy can be:
   is, for example a copy brought over from a PC or an external drive.
 
 When nothing is found the loader says so and offers CHOOSE GAME FOLDER and
-IMPORT CONTENT EXPORT (data prepared on another computer, see "Moving
+COPY FROM ANOTHER COMPUTER (data prepared on another computer, see "Moving
 prepared content to another computer").
 
 **Downloading the copy you own, without a PC.** Valve's SteamCMD downloads

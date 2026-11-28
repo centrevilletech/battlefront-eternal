@@ -289,7 +289,10 @@ fn mission_producers(world: &World, players: usize) -> Vec<crate::wire::bounds::
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::CLASSES_FIELDS), m::CLASSES_BYTES),
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::LEAVING_FIELDS), m::LEAVING_BYTES),
         state(1, m::CLASS_ROOM_BYTES),
-        state(m::OBJECTIVE_FIELDS, m::OBJECTIVES_BYTES), Producer { schema: m::SYSTEM_SCHEMA, count: m::SYSTEMS, largest: m::SYSTEM_BYTES }]
+        state(m::OBJECTIVE_FIELDS, m::OBJECTIVES_BYTES), Producer { schema: m::SYSTEM_SCHEMA, count: m::SYSTEMS, largest: m::SYSTEM_BYTES },
+        Producer { schema: m::FLAG_SCHEMA, count: 2 * m::FLAG_FIELDS, largest: m::FLAG_LOOK_BYTES },
+        // One open offer a team at most.
+        Producer { schema: m::HERO_OFFER_SCHEMA, count: 2, largest: m::HERO_OFFER_BYTES }]
 }
 
 /// Whether a side of the battle carries `class` as a soldier.

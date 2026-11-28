@@ -57,6 +57,8 @@ impl<const TRACK_LIVE: bool> Default for Allocator<TRACK_LIVE> {
 thread_local! {
     /// Allocation calls on this thread (`alloc`, `alloc_zeroed`, `realloc`).
     static TOTAL: Cell<u32> = const { Cell::new(0) };
+    /// Requested bytes on this thread (`alloc`, `alloc_zeroed`, `realloc`).
+    static TOTAL_BYTES: Cell<u32> = const { Cell::new(0) };
     /// Size to watch, or 0 for none, and the calls of exactly that size.
     static WATCH: Cell<u32> = const { Cell::new(0) };
     static WATCHED: Cell<u32> = const { Cell::new(0) };
@@ -80,6 +82,7 @@ fn small(size: usize) -> u32 {
 fn note_call(size: usize) {
     let size = small(size);
     let _ = TOTAL.try_with(|t| t.set(t.get().wrapping_add(1)));
+    let _ = TOTAL_BYTES.try_with(|b| b.set(b.get().wrapping_add(size)));
     let _ = WATCH.try_with(|w| {
         if w.get() != 0 && w.get() == size {
             let _ = WATCHED.try_with(|n| n.set(n.get().wrapping_add(1)));
@@ -175,6 +178,22 @@ pub fn measure_thread<R>(f: impl FnOnce() -> R) -> (R, u32) {
     let before = thread_allocations();
     let out = f();
     (out, thread_allocations().wrapping_sub(before))
+}
+
+/// Run `f` and return its result plus the allocation calls and requested bytes it made on this thread.
+pub fn measure_thread_totals<R>(f: impl FnOnce() -> R) -> (R, Totals) {
+    let before_calls = thread_allocations();
+    let before_bytes = TOTAL_BYTES.try_with(Cell::get).unwrap_or(0);
+    let out = f();
+    let after_calls = thread_allocations();
+    let after_bytes = TOTAL_BYTES.try_with(Cell::get).unwrap_or(0);
+    (
+        out,
+        Totals {
+            allocations: after_calls.wrapping_sub(before_calls),
+            bytes: after_bytes.wrapping_sub(before_bytes),
+        },
+    )
 }
 
 /// Like [`measure_thread`] but counting only calls whose requested size is exactly `size`

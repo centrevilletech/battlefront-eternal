@@ -6,6 +6,7 @@ pub mod geometry;
 mod inspection;
 pub mod loader;
 pub mod map;
+pub mod missions;
 pub mod textures;
 pub mod units;
 pub use bfe_content::GameFamily;

@@ -75,3 +75,7 @@ To prevent IP spoofing and amplification attacks before allocating session state
 # Run Rust transport unit, loopback, interop, and adversarial tests
 cargo test --locked -p bfe-transport
 ```
+
+The game port processes up to 256 direct datagrams per simulation turn and up
+to 32 per relay socket. Remaining datagrams stay in the socket queues so a
+busy path cannot hold the world clock in its receive loop.

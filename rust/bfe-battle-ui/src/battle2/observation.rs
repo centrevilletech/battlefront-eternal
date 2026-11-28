@@ -88,6 +88,11 @@ impl<'a> BattleView<'a> {
             events: &[],
             scores: &[],
             leaving: false,
+            flags: &[],
+            markers: &[],
+            hero_offer: None,
+            names: &[],
+            enter_prompt: None,
         }
     }
 }

@@ -3,7 +3,6 @@
 //! `Quaternion` here is just the four numbers, as in three when
 //! nothing registered a callback.
 
-use jsrt::v8math;
 
 use crate::euler::{Euler, EulerOrder};
 use crate::mathutils::clamp;

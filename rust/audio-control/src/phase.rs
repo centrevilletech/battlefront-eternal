@@ -80,9 +80,7 @@ impl Phase {
     pub(crate) fn published_room(&self) -> Room {
         if self.family == bfe_family::GameFamily::Swbf2 && self.engine.enhanced {
             if let Some(swbf2) = self.swbf2.as_deref() {
-                if swbf2.ambience.current_space.is_some() {
-                    return swbf2.ambience.rendered_room;
-                }
+                return swbf2.ambience.rendered_room;
             }
         }
         if self.engine.enhanced { self.acoustics.room } else { self.original_room }
@@ -210,7 +208,15 @@ impl Phase {
     pub(crate) fn apply_handle(&mut self, handle: u64) {
         let Some(id) = self.engine.resolve(handle) else { return; };
         let v = &self.engine.voices[id];
-        let shape = if self.engine.enhanced { self.acoustics.shape(v.category, v.mode3d, v.distance, v.occluded.unwrap_or(0.0)) } else { Shape { send: self.space_send, ..Shape::default() } };
+        let shape = if self.engine.enhanced {
+            if self.family == bfe_family::GameFamily::Swbf2 {
+                self.acoustics.shape_swbf2(v.category, v.mode3d, v.distance, v.curve, v.occluded.unwrap_or(0.0))
+            } else {
+                self.acoustics.shape(v.category, v.mode3d, v.distance, v.occluded.unwrap_or(0.0))
+            }
+        } else {
+            Shape { send: self.space_send, ..Shape::default() }
+        };
         self.engine.apply(id,shape);
     }
     /// ports GameAudio.update's engine tail. Delayed groups and voices share
@@ -375,9 +381,17 @@ impl Phase {
             }
             k::CHATTER => {
                 let sound = self.class_properties.get(class).and_then(|pairs| pairs.iter().find(|(k, _)| *k == row[ev::SOUND] as u32)).map_or(NONE, |(_, id)| *id);
-                let mut options = crate::streams::Options::new(sound, VOICE);
-                if row[ev::POSITIONAL] == 0.0 { self.streams.say(&mut self.engine, options); }
-                else { options.ask.position = position; options.spatial = true; self.streams.queue(&mut self.engine, options); }
+                if self.family == bfe_family::GameFamily::Swbf2 {
+                    if row[ev::POSITIONAL] == 0.0 {
+                        self.swbf2_say_vo(sound);
+                    } else {
+                        self.swbf2_queue_vo(sound, position, true);
+                    }
+                } else {
+                    let mut options = crate::streams::Options::new(sound, VOICE);
+                    if row[ev::POSITIONAL] == 0.0 { self.streams.say(&mut self.engine, options); }
+                    else { options.ask.position = position; options.spatial = true; self.streams.queue(&mut self.engine, options); }
+                }
             }
             k::POST => { if row[ev::SECONDS] < 3.0 { self.post_event(owner, row[ev::VALUE] as usize, row[ev::SECONDS] == 0.0); } }
             k::LEAVING => self.line(self.director.bounds[self.frame[f::TEAM] as usize]),

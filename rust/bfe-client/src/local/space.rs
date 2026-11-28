@@ -218,6 +218,7 @@ pub(crate) struct Aim {
     pub yaw_rate: f32,
     pub pitch_rate: f32,
     pub alive: bool,
+    pub health: Option<f32>,
     pub held: bool,
     pub fired: bool,
     pub firing: bool,
@@ -500,7 +501,9 @@ impl Frame {
         self.turrets.clear();
         self.turrets.extend(space.buildings.iter().enumerate().filter_map(|(att_idx, b)| {
             let t = b.turret.as_ref()?;
-            let alive = world.space_building_snapshot(b.building_index).is_some_and(|s| s.alive);
+            let snap = world.space_building_snapshot(b.building_index);
+            let alive = snap.as_ref().is_some_and(|s| s.alive);
+            let health = snap.map(|s| s.health as f32);
             let held = match t.pilot_type {
                 SpaceTurretPilotType::Remote => alive && t.remote_operator.is_some(),
                 SpaceTurretPilotType::SelfPiloted => alive,
@@ -531,6 +534,7 @@ impl Frame {
                 yaw_rate: t.turn_rate as f32,
                 pitch_rate: t.pitch_rate as f32,
                 alive,
+                health,
                 held,
                 fired,
                 firing,
@@ -540,6 +544,7 @@ impl Frame {
                 heat_threshold: t.weapon.heat_threshold as f32,
             })
         }));
+        self.turrets.sort_unstable_by_key(|t| t.building);
         self.rounds.clear();
         if let Some(obs) = &space.ordnance.observations {
             self.rounds.extend(obs.rounds.iter().copied().enumerate()

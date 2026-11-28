@@ -17,7 +17,7 @@ pub fn triangle_bounds(positions: &[f32], indices: &[u32]) -> Vec<f32> {
     let mut out = vec![0f32; indices.len() * 2];
     let corner = |i: Option<&u32>, k: usize| -> f64 {
         match i {
-            Some(&i) => positions.get(i as usize * 3 + k).map(|&f| f as f64).unwrap_or(f64::NAN),
+            Some(&i) => usize::try_from(i).ok().and_then(|i| i.checked_mul(3)).and_then(|i| i.checked_add(k)).and_then(|i| positions.get(i)).map(|&f| f as f64).unwrap_or(f64::NAN),
             None => f64::NAN,
         }
     };
@@ -59,7 +59,10 @@ pub struct TriangleGrid {
 }
 
 impl TriangleGrid {
-    pub fn new(positions: &[f32], indices: &[u32]) -> TriangleGrid {
+    pub fn new(positions: &[f32], indices: &[u32]) -> Result<TriangleGrid, String> {
+        if indices.len() > 4 * 1024 * 1024 * 3 || !indices.len().is_multiple_of(3) {
+            return Err("invalid terrain triangle count".into());
+        }
         let count = indices.len() as f64 / 3.0;
         let bounds = triangle_bounds(positions, indices);
         let (mut min_x, mut min_z, mut max_x, mut max_z, mut area) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0f64);
@@ -83,30 +86,31 @@ impl TriangleGrid {
         let max_x0 = min_x0 + nx * size;
         let max_z0 = min_z0 + nz * size;
         let cell = |v: f64, min: f64, n: f64| js_min(n - 1.0, js_max(0.0, ((v - min) / size).floor()));
+        if !(1.0..=(4 * 1024 * 1024) as f64).contains(&(nx * nz)) || !size.is_finite() {
+            return Err("terrain grid dimensions exceed limit".into());
+        }
         let cells_n = (nx * nz) as usize;
         let mut start = vec![0u32; cells_n + 1];
         let triangles = count.ceil() as usize;
-        let each = |f: &mut dyn FnMut(usize, usize)| {
+        let each = |f: &mut dyn FnMut(usize, usize)| -> Result<(), String> {
+            let mut remaining = 16 * 1024 * 1024usize;
             for t in 0..triangles {
                 let o = t * 6;
-                let x0 = cell(b(o) - pad, min_x0, nx);
-                let x1 = cell(b(o + 3) + pad, min_x0, nx);
-                let z0 = cell(b(o + 2) - pad, min_z0, nz);
-                let z1 = cell(b(o + 5) + pad, min_z0, nz);
-                let mut z = z0;
-                while z <= z1 {
-                    let mut x = x0;
-                    while x <= x1 {
-                        f((z * nx + x) as usize, t);
-                        x += 1.0;
-                    }
-                    z += 1.0;
+                let x0 = cell(b(o) - pad, min_x0, nx) as usize;
+                let x1 = cell(b(o + 3) + pad, min_x0, nx) as usize;
+                let z0 = cell(b(o + 2) - pad, min_z0, nz) as usize;
+                let z1 = cell(b(o + 5) + pad, min_z0, nz) as usize;
+                let entries = (z1 - z0 + 1).checked_mul(x1 - x0 + 1).ok_or("terrain grid coverage overflow")?;
+                remaining = remaining.checked_sub(entries).ok_or("terrain grid coverage exceeds limit")?;
+                for z in z0..=z1 {
+                    for x in x0..=x1 { f(z * nx as usize + x, t); }
                 }
             }
+            Ok(())
         };
-        each(&mut |c, _| start[c + 1] = start[c + 1].wrapping_add(1));
+        each(&mut |c, _| start[c + 1] += 1)?;
         for c in 0..cells_n {
-            start[c + 1] = start[c + 1].wrapping_add(start[c]);
+            start[c + 1] += start[c];
         }
         let mut fill: Vec<u32> = start[..cells_n].to_vec();
         let mut cells = vec![0u32; start[cells_n] as usize];
@@ -115,9 +119,9 @@ impl TriangleGrid {
             if at < cells.len() {
                 cells[at] = to_uint32(t as f64);
             }
-            fill[c] = fill[c].wrapping_add(1);
-        });
-        TriangleGrid { min_x: min_x0, min_z: min_z0, max_x: max_x0, max_z: max_z0, size, nx, nz, cells, start }
+            fill[c] += 1;
+        })?;
+        Ok(TriangleGrid { min_x: min_x0, min_z: min_z0, max_x: max_x0, max_z: max_z0, size, nx, nz, cells, start })
     }
 }
 
@@ -190,7 +194,7 @@ impl MapCollision {
         let terrain_indices: Rc<[u32]> = Rc::from(u32s(ground_index).map_err(|e| e.to_string())?);
         let has_terrain = !terrain_indices.is_empty();
         let tri_bounds = triangle_bounds(&positions, &indices);
-        let grid = if terrain_indices.is_empty() { None } else { Some(TriangleGrid::new(&terrain_positions, &terrain_indices)) };
+        let grid = if terrain_indices.is_empty() { None } else { Some(TriangleGrid::new(&terrain_positions, &terrain_indices)?) };
         let mut kill_y = KILL_Y;
         let mut i = 1;
         while i < terrain_positions.len() {
@@ -302,7 +306,7 @@ impl MapCollision {
         let grid = if terrain_indices.is_empty() {
             None
         } else {
-            Some(TriangleGrid::new(&terrain_positions, &terrain_indices))
+            Some(TriangleGrid::new(&terrain_positions, &terrain_indices)?)
         };
         let mut kill_y = KILL_Y;
         if has_terrain {

@@ -142,7 +142,10 @@ pub const LIGHT2_REGION_AMB_TOP: usize = 92;
 pub const LIGHT2_REGION_AMB_BOT: usize = 108;
 pub const LIGHT2_REGION_DIR: usize = 124;
 pub const LIGHT2_REGION_DIR_COL: usize = 140;
-pub const LIGHT2_FLOATS: usize = 156;
+pub const LIGHT2_NEAR_FOG_COLOR: usize = 156;
+pub const LIGHT2_NEAR_FOG_RANGE: usize = 160;
+pub const LIGHT2_TERRAIN_LIGHT: usize = 164;
+pub const LIGHT2_FLOATS: usize = 168;
 pub const MAX_LIGHT_REGIONS: usize = 4;
 
 const LIGHT2_BLOCK: &str = "layout(std140) uniform BfeLight2 {
@@ -155,6 +158,9 @@ const LIGHT2_BLOCK: &str = "layout(std140) uniform BfeLight2 {
   vec4 bfeRegionAmbBot[4];
   vec4 bfeRegionDir[4];
   vec4 bfeRegionDirCol[4];
+  vec4 bfeNearFogColor;
+  vec4 bfeNearFogRange;
+  vec4 bfeTerrainLight;
 };
 ";
 

@@ -101,7 +101,7 @@ fn chair_seat(desc: &bfe_content::Value, models: &bfe_content::Value) -> Option<
     let (node, pose) = (text("PilotPosition")?, text("PilotAnimation")?);
     let rig = models.get(desc.get("model").and_then(Value::as_str)?)?;
     let def = bfe_pose::rig::content::hull_records(&Value::Null, rig, &[], vec![], false);
-    let mut rig = bfe_pose::rig::hull::HullRig::new(&def);
+    let mut rig = bfe_pose::rig::hull::HullRig::try_new(&def).ok()?;
     rig.tree.update_matrix_world(rig.root, true);
     let id = rig.named(Some(node))?;
     Some((rig.tree.node(id).matrix_world, pose.to_string()))

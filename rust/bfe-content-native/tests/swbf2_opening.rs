@@ -1943,13 +1943,17 @@ fn verify_mutation_sensitivity(root: &Path, baseline: &RunSummary) {
         baseline.digest, m1.digest
     );
 
-    // Mutation 2: swap two unit classes' definitions in `sides/all/units.json`.
+    // Mutation 2: swap two loaded unit classes' definitions in `sides/all/units.json`.
     let raw_units: serde_json::Value =
         serde_json::from_slice(&dir.read("sides/all/units.json").unwrap()).unwrap();
     let mut mut_units = raw_units.clone();
     if let Some(units) = mut_units.get_mut("units").and_then(serde_json::Value::as_object_mut) {
-        let keys: Vec<String> = units.keys().cloned().collect();
-        assert!(keys.len() >= 2, "expected at least two classes in sides/all/units.json");
+        let keys: Vec<String> = units
+            .keys()
+            .filter(|k| baseline.spawned_classes.contains(k.as_str()))
+            .cloned()
+            .collect();
+        assert!(keys.len() >= 2, "expected at least two spawned classes in sides/all/units.json");
         let a = units.get(&keys[0]).unwrap().clone();
         let b = units.get(&keys[1]).unwrap().clone();
         units.insert(keys[0].clone(), b);

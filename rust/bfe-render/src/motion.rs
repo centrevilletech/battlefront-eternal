@@ -265,7 +265,6 @@ impl<C: HasContext> MotionPass<C> {
             for &(buffer, floats) in &extra.attributes {
                 unsafe {
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                    crate::core::spare_view_slot();
                     gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes(&self.extra_values[at..at + instances * floats]));
                 }
                 at += instances * floats;
@@ -384,7 +383,6 @@ impl<C: HasContext> MotionPass<C> {
                 self.tex_height = new_height;
                 stats.gl_calls += 1;
             }
-            crate::core::spare_view_slot();
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, tex_width as i32, upload_height as i32, glow::RGBA, glow::FLOAT,
                 glow::PixelUnpackData::Slice(Some(bytes(&self.rows[..upload_height * tex_width * 4]))));
             stats.gl_calls += 1;
@@ -392,7 +390,6 @@ impl<C: HasContext> MotionPass<C> {
                 state.bind_texture(gl, stats, unit, Some(texture));
                 if n > 0 {
                     let rows = (n * 4).div_ceil(self.bone_texels);
-                    crate::core::spare_view_slot();
                     gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, self.bone_texels as i32, rows as i32, glow::RGBA, glow::FLOAT,
                         glow::PixelUnpackData::Slice(Some(bytes(&data[..rows * self.bone_texels * 4]))));
                     stats.gl_calls += 1;
@@ -408,7 +405,7 @@ impl<C: HasContext> MotionPass<C> {
         // Runs of consecutive records drawn alike, one instanced draw each, in
         // the client's order.
         let key = |rec: &[f64]| [rec[REC_KIND], rec[REC_PROGRAM], rec[REC_GEOMETRY], rec[REC_FIRST], rec[REC_COUNT], rec[REC_SIDE]];
-        #[cfg(target_arch = "wasm32")] let mut set: Vec<usize> = Vec::with_capacity(4); #[cfg(not(target_arch = "wasm32"))] let mut set = crate::core::NativeProgramSet::new();
+        let mut set = crate::core::NativeProgramSet::new();
         let mut i = 0;
         while i < records {
             let rec = &self.input[IN_RECORDS + i * REC_STRIDE..IN_RECORDS + (i + 1) * REC_STRIDE];

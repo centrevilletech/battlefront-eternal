@@ -124,6 +124,40 @@ fn num(v: Option<&Value>) -> f64 {
     }
 }
 
+/// Bounds the tree before parent indices are used by pose builders.
+pub fn validate_bone_parents(count: usize, parent: impl Fn(usize) -> f64) -> Result<(), String> {
+    const MAX_DEPTH: u16 = 128;
+    if count > 4096 { return Err("skeleton bone count exceeds limit".into()); }
+    let mut depths = vec![0u16; count];
+    let mut path = Vec::new();
+    for start in 0..count {
+        let mut index = start;
+        while depths[index] == 0 {
+            if path.len() >= usize::from(MAX_DEPTH) { return Err("skeleton parent depth exceeds limit".into()); }
+            let p = parent(index);
+            path.push(index);
+            // Missing parents in legacy records are roots.
+            if p.is_nan() || p < 0.0 { break; }
+            if p.fract() != 0.0 || p >= count as f64 { return Err(format!("bone {index}: parent {p} out of range")); }
+            depths[index] = u16::MAX;
+            index = p as usize;
+        }
+        let mut depth = depths[index];
+        if depth == u16::MAX { return Err(format!("skeleton parent cycle at bone[{index}]")); }
+        while let Some(bone) = path.pop() {
+            depth += 1;
+            if depth > MAX_DEPTH { return Err("skeleton parent depth exceeds limit".into()); }
+            depths[bone] = depth;
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_rig(rig: &Value) -> Result<(), String> {
+    let records = rig.get("bones").and_then(Value::as_array).unwrap_or(&[]);
+    validate_bone_parents(records.len(), |i| num(records[i].get("parent")))
+}
+
 /// A rig's bone records (vehicles.json / props.json models[name].bones).
 pub struct RigBone {
     pub name: String,
@@ -149,7 +183,7 @@ pub fn rig_bones(rig: &Value) -> Vec<RigBone> {
 
 /// Each bone's world matrix as `resolve` in vehicleMuzzleTips makes it:
 /// the parent's (a fresh identity at a root) times the bone's local.
-pub fn rig_world(bones: &[RigBone]) -> Vec<Matrix4> {
+fn rig_world(bones: &[RigBone]) -> Vec<Matrix4> {
     fn resolve(i: usize, bones: &[RigBone], world: &mut Vec<Option<Matrix4>>) -> Matrix4 {
         if let Some(m) = world[i] {
             return m;
@@ -166,7 +200,8 @@ pub fn rig_world(bones: &[RigBone]) -> Vec<Matrix4> {
 
 /// vehicleMuzzleTips(rig, parts): bone name (lower case) ->
 /// muzzle, in the rig's bone order.
-pub fn vehicle_muzzle_tips(rig: &Value, parts: &[Part]) -> Vec<(String, [f64; 3])> {
+pub fn vehicle_muzzle_tips(rig: &Value, parts: &[Part]) -> Result<Vec<(String, [f64; 3])>, String> {
+    validate_rig(rig)?;
     let bones = rig_bones(rig);
     let world = rig_world(&bones);
     let inverse: Vec<Matrix4> = world.iter().map(Matrix4::inverted).collect();
@@ -221,7 +256,7 @@ pub fn vehicle_muzzle_tips(rig: &Value, parts: &[Part]) -> Vec<(String, [f64; 3]
         center.z = bounds.max.z;
         tips.push((name, center.to_array()));
     }
-    tips
+    Ok(tips)
 }
 
 /// 1973-1983: each wheel bone's radius, half the larger of
@@ -315,4 +350,21 @@ pub fn droideka_guns(actor: &Actor, weapons: Option<&Value>) -> Vec<DroidekaGun>
             DroidekaGun { bone: gun, tips: if tips.is_empty() { None } else { Some(tips) } }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod parent_tests {
+    use super::validate_bone_parents;
+
+    #[test]
+    fn bounds_ancestry_before_building_a_pose() {
+        let forward = [2.0, 0.0, -1.0, 2.0];
+        assert!(validate_bone_parents(4, |i| forward[i]).is_ok());
+        assert!(validate_bone_parents(2, |i| (1 - i) as f64).is_err());
+        assert!(validate_bone_parents(1, |_| 7.0).is_err());
+        assert!(validate_bone_parents(2, |_| 0.5).is_err());
+        assert!(validate_bone_parents(128, |i| i as f64 - 1.0).is_ok());
+        assert!(validate_bone_parents(129, |i| i as f64 - 1.0).is_err());
+        assert!(validate_bone_parents(4097, |_| -1.0).is_err());
+    }
 }

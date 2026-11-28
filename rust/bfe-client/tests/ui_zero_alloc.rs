@@ -15,13 +15,12 @@ use std::hint::black_box;
 static GLOBAL: Counting = Counting::new();
 
 fn counted(mut frame: impl FnMut()) -> u32 {
-    bfe_test_alloc::measure_all(|| {
+    bfe_test_alloc::measure_thread(|| {
         for _ in 0..1000 {
             frame();
         }
     })
     .1
-    .allocations
 }
 
 #[test]

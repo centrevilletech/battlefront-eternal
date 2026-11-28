@@ -544,6 +544,8 @@ pub enum Origin {
 /// JavaScript makes them; generator A's draws are [`Draws`].
 pub trait World: Draws {
     // ---- the battle's clock and settings
+    /// Whether the battle is a 2005 mission (its soldiers walk by that game's navigation).
+    fn uses_swbf2(&self) -> bool { false }
     /// `world.time ?? 0`.
     fn now(&self) -> f64;
     fn settings(&self) -> &Settings;

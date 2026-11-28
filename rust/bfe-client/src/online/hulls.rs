@@ -42,7 +42,7 @@ fn camera_angles(quaternion: &three::Quaternion, flying: bool) -> three::Euler {
     angles.set_from_quaternion(quaternion, Some(order));
     angles
 }
-fn hull_heading(row: &[f64]) -> f64 {
+pub(super) fn hull_heading(row: &[f64]) -> f64 {
     // Vehicle records carry a quaternion, not the soldier yaw field.
     let q = &row[r::QUATERNION..r::QUATERNION + 4];
     let mut angles = three::Euler::default();
@@ -207,8 +207,10 @@ impl Hulls {
             let records: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             let nodes = records["nodes"].as_array().ok_or("invalid vehicle node records")?;
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
-            let parts: Vec<_> = t
-                .parts
+            // A 2005 pack holds no drawn parts (its vehicles' rigs are the
+            // presentation's own): their parts are drawn on the template's rig.
+            let (drawn_model, drawn_parts) = bfe_content::content::CraftRig::drawn_parts(&t.name, &t.parts, &content.craft_rigs);
+            let parts: Vec<_> = drawn_parts
                 .iter()
                 .map(|p| {
                     let mut v = authored_json(&p.record);
@@ -232,10 +234,10 @@ impl Hulls {
                 placements.parts.push(Part {
                     instance: 0,
                     attachment: None,
-                    model: t.name.clone(),
+                    model: drawn_model.clone(),
                     source: array(&b["part"])?,
                     colours: None,
-                    geometry_key: format!("{}/{}", t.name, b["part"]),
+                    geometry_key: format!("{}/{}", drawn_model, b["part"]),
                     matrix: Matrix4::default().elements,
                     positions: array(&b["positions"])?,
                     normals: array(&b["normals"])?,
@@ -249,7 +251,13 @@ impl Hulls {
                     radius: array(&b["radius"])?,
                 });
             }
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             let admission = crate::static_scene::props(bridge, content, textures, placements, shadow_cascades, false)?;
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             let base = class.record.get("base").and_then(bfe_content::Value::as_str).unwrap_or("hover");
             let flying = base == "flyer";
             let walking = base == "walker" || base == "commandwalker";
@@ -436,6 +444,9 @@ impl Hulls {
         } else { None };
         for (model, m) in models.iter().enumerate() {
             for _ in 0..(POOL / models.len().max(1)).max(1) {
+                if crate::loading_work::checkpoint().await {
+                    bridge.r.core.state.reset();
+                }
                 let rig = owner.add_rig(array(&descriptors[model])?);
                 let foot = match &m.feet {
                     Some((content, _, _)) => Some(feet.add(array(content)?)),

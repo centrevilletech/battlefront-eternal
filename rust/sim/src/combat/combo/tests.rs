@@ -1762,7 +1762,7 @@ pub(super) fn flat_move_world() -> (u32, crate::collision::State) {
     let terrain = build(Positions::F32(&floor), &indices);
     let map = MapCollision {
         tri_bounds: triangle_bounds(&positions, &indices),
-        grid: Some(TriangleGrid::new(&floor, &indices)),
+        grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
         positions: positions.into(),
         indices: indices.clone().into(),
         polygons: vec![0, 1].into(),
@@ -3191,4 +3191,25 @@ fn airborne_animated_move_clamps_acceleration_and_latches_gravity_targets() {
     let imp1 = step(GameFamily::Swbf2, &m, &mut imp_st, &ComboInput::default(), &body_hi, &mut imp_life, &tuning, false, DT);
     assert_eq!(imp1.movement.vertical_impulse, None);
     assert!((imp1.movement.gravity_scale - 1.0).abs() < 1e-9);
+}
+
+// An invented claw weapon whose edges have no length of their own (their
+// attacks give one) loads; a negative or unreadable length, or no width,
+// still refuses.
+#[test]
+fn a_weapon_edge_may_have_no_length_of_its_own() {
+    let claw = |length: f64, width: f64| WeaponMeleeSpec {
+        num_edges: 2,
+        edges: [
+            EdgeSpec { default_length: length, default_width: 0.07 },
+            EdgeSpec { default_length: 0.0, default_width: width },
+            EdgeSpec::default(),
+            EdgeSpec::default(),
+        ],
+        ..WeaponMeleeSpec::default()
+    };
+    assert!(claw(0.0, 0.07).validate().is_ok());
+    assert!(claw(-0.5, 0.07).validate().is_err());
+    assert!(claw(f64::NAN, 0.07).validate().is_err());
+    assert!(claw(0.0, 0.0).validate().is_err());
 }

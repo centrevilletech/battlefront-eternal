@@ -23,14 +23,11 @@ run ended, at idle CPU and disk priority:
    `resources/toolchain/`, each file checked against the signed manifest.
    Files an installed version already has are hard-linked, so a typical
    release downloads a few megabytes.
-3. **Prepare its game data** from the owned game at `retail` (the folder
-   holding `GameData`): the release's `tools/prepare.py --core-only`, run by
-   its own toolchain as the server's user into an empty folder,
-   `<root>/data/<key>`. The key is a hash of the tools and the Python they
-   run on, so releases that change neither share the data, and data is never
-   refreshed in place. On a 4-core VM with one job this takes about 45
-   minutes, while the server keeps playing. A run whose preparation fails
-   three times for the same key gives up until a newer release.
+3. **Prepare its game data** from the installation selected by `retail`.
+   Set it to one installation or a folder holding both. The release's tools
+   run under the server's user and write to a new `<root>/data/<key>`.
+   Releases can share the same prepared library when its inputs match.
+   The existing server keeps playing during preparation.
 4. **Check** the release: its network contract (`bfeserver --contract`) and
    that every map of each server's rotation is prepared.
 5. **Swap, once nobody plays.** The player count comes from the game port's
@@ -101,16 +98,21 @@ the servers it set up. Removing a drop-in and restarting the unit puts that
 server back on what its unit names.
 
 The archive can also run without systemd (a container, LinuxGSM): with it
-unpacked into `<bfe>`, prepare the 2004 data into `<data>` and start the server
-pointing at `<data>` (2005 preparation by hand is not supported yet):
+unpacked into `<bfe>`, run the bundled preparation tool on your installation,
+then start the server. For both games, use the folder that holds both
+installation folders as `<retail>`. You can also reuse the app's prepared
+Battlefront II data by copying its `swbf2/.content` folder to
+`<data>/swbf2/.content`.
 
 ```sh
-BFE_FAMILY=swbf1 BFE_GAME_DIR=<retail> BFE_CONTENT_DIR=<data> <bfe>/toolchain/python/bin/python3 <bfe>/tools/prepare.py --core-only
+<bfe>/toolchain/python/bin/python3 <bfe>/tools/prepare_server.py prepare --game <retail> --data <data> --server <bfe>/bfeserver
 BFE_DATA_DIR=<data> BFE_STATE_DIR=<state> <bfe>/bfeserver --serve
 ```
 
-The data only needs preparing again when a release changes `tools/` or
-`toolchain/`: compare their entries in `bfe-tree.json`.
+The updater identifies prepared data by its tools and toolchain. For
+Battlefront II it also checks the games selected and the executable that
+records its mission scripts. Existing server identity, ports, playlist and
+operator settings carry over when a release changes.
 
 ## Layout
 
@@ -122,7 +124,7 @@ The data only needs preparing again when a release changes `tools/` or
 | `<root>/instances/<name>/` | Another server's `server`, `engine` and `game-data` links |
 | `<root>/versions/<version>/` | Installed releases (`.bfe-install.json` written last) |
 | `<root>/data/<key>/` | Prepared game data (flat root for `swbf1`, `swbf2/.content/` subfolder for `swbf2`), owned by root, readable by the server |
-| `<root>/retail/` | The owned game, read only by the preparation |
+| `<root>/retail/` | One owned game installation or a folder holding both, read only by the preparation |
 | `<root>/node/` | Node.js, which runs the updater and the launcher |
 | `/etc/bfeserver-update.json` | Configuration |
 

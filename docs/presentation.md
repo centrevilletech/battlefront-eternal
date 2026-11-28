@@ -65,8 +65,12 @@ particles finish their tracks when the source stops.
 The native view keeps the Battlefront II mission effects beside the battle
 content used to assign network IDs. An observed mounted shot can name the
 firing weapon and its ordnance slot.
-The view draws its bolt on the display clock using the same Classic or
-Enhanced style as a replicated shot. A recorded terminal supplies its tick,
+The view draws its bolt on the display clock using the Battlefront II Classic or
+Enhanced style. Battlefront II styles clamp `LaserLength`, `GlowLength` and
+`BlurLength` at 128 m, treat `LaserWidth` and beam glow width directly as strip
+half-widths in Classic mode with a single `2 * LaserWidth` glow pass, and scale
+Enhanced core width without the infantry 0.11 m cap so wide ship and turret
+bolts stay proportional. A recorded terminal supplies its tick,
 contact point, surface and optional normal. The visual styles do not occupy
 network definition IDs.
 The battle names a saber contact's effect itself and sends it as its named-effect
@@ -98,9 +102,11 @@ Visible blur batches use one color copy of the current view, with the strength
 and sampling level selected by the emitter. Its authored lifetime, size and
 orientation still run through the shared CPU particle player.
 
-Battlefront II muzzle presets select the mesh radius, flash duration and light
-color. Weapons can override these and the mesh tint. Posed guns and observed
-fire points resolve the same settings and fade on the fractional display tick.
+Battlefront II muzzle presets select the mesh radius (`small_muzzle_flash`
+0.15 m, `med_muzzle_flash` 0.25 m, `large_muzzle_flash` 0.45 m), flash duration
+and light color. Weapons can override these and the mesh tint. Posed guns and
+observed fire points resolve the same settings and fade on the fractional
+display tick.
 
 Battlefront II can display up to 4,096 particles. Combat uses the pool first
 each frame. Exhaust, contrails and damage effects can use the smaller of the
@@ -150,8 +156,9 @@ collision step supplies the contact position and its normal when available.
 The drawn flight ends at that position, inside the tick when it lies between two
 steps: the fastest rounds cross hundreds of metres in one. A contact plays its
 surface effect and the explosion its round names, including one that does no
-damage. Fading rounds use the sniper trace, which has room for every round a
-frame can draw.
+damage. Mounted, turret, space and tracer bolts with `FadeOutTime` fade as
+ordinary bolts rather than sniper rails, leaving the sniper trace for infantry
+sniper rifles.
 Fighter exhaust follows the mounted model and its throttle or boost input.
 Each hull and each mounted round is one `ship_state` body per fixed step at
 its published end point, retired on the fixed step its life ends. Rocket

@@ -66,6 +66,33 @@ class SoftSkinParts(unittest.TestCase):
         self.assertEqual(rigged[0]["local_positions"][1], (0.0, 1.0, 0.0), "where it is, not carried into a bone's space")
         self.assertEqual(len(rigged[0]["skinJoints"]), 9)
 
+    def test_hard_skinned_part_spanning_bones_stays_whole_when_requested(self):
+        # One triangle spanning bone_a (1) and bone_b (2), plus a rigid single-bone part.
+        spanning = {
+            "texture": "hide",
+            "positions": [(0.0, 1.0, 0.0), (1.0, 1.0, 0.0), (0.0, 2.0, 0.0)],
+            "normals": [(0.0, 0.0, 1.0)] * 3,
+            "uvs": [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)],
+            "indices": [0, 1, 2],
+            "joints": [1, 2, 2],
+            "additive": False,
+            "transparent": False,
+            "material": {"flags": 1},
+        }
+        single = {**spanning, "joints": [1, 1, 1]}
+        # Default splits by each triangle's first vertex bone.
+        split = rig_parts([spanning], self.skeleton)
+        self.assertEqual(len(split), 1)
+        self.assertEqual(split[0]["bone"], "bone_a")
+        # keep_hard_skin preserves multi-bone parts whole in model space with per-vertex joints,
+        # while still placing single-bone parts in their bone's space.
+        kept = rig_parts([spanning, single], self.skeleton, keep_hard_skin=True)
+        self.assertEqual(len(kept), 2)
+        self.assertIsNone(kept[0]["bone"])
+        self.assertEqual(kept[0]["joints"], [1, 2, 2])
+        self.assertEqual(kept[0]["local_positions"], spanning["positions"])
+        self.assertEqual(kept[1]["bone"], "bone_a")
+
 
 class PlacedAttachments(unittest.TestCase):
     def setUp(self):

@@ -484,7 +484,8 @@ slot, what DETAILS and AWARDS need:
 - **On each vehicle destroyed:** a point for whoever hurt it last,
   whatever his team. Turrets and droidekas don't count.
 - **Every world tick,** for every bot (waiting to respawn included) and
-  for the player from his spawn until his spawn screen opens:
+  for the player from his spawn until his body leaves play. Time spent
+  choosing a team, class or post before deployment earns no class or life time.
   - time in his class, and this life's length;
   - with a body: time with his weapon and in his vehicle, time within
     10 m of one spot, and his health. Under 10% and then back to full is a

@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -115,7 +115,7 @@ impl OperatorStore {
     /// Appends an entry to the `audit` table (`OperatorStore.audit(action, id, reason)`
     ///). Reasons are truncated to 240 characters.
     pub fn audit(&self, action: &str, id: Option<&str>, reason: &str) {
-        let guard = self.db.lock().unwrap();
+        let Ok(guard) = self.db.lock() else { return };
         let Some(conn) = guard.as_ref() else {
             return;
         };
@@ -142,7 +142,7 @@ impl OperatorStore {
         };
         let clipped: String = reason.chars().take(240).collect();
         {
-            let guard = self.db.lock().unwrap();
+            let guard = self.db.lock().map_err(|_| "operator database unavailable")?;
             let conn = guard
                 .as_ref()
                 .ok_or_else(|| "operator database closed".to_string())?;
@@ -163,7 +163,7 @@ impl OperatorStore {
             return Err("Invalid identity".to_string());
         }
         {
-            let guard = self.db.lock().unwrap();
+            let guard = self.db.lock().map_err(|_| "operator database unavailable")?;
             let conn = guard
                 .as_ref()
                 .ok_or_else(|| "operator database closed".to_string())?;
@@ -177,7 +177,7 @@ impl OperatorStore {
     /// Returns `true` if `id` is currently banned (`expires == 0 || expires > Date.now()`)
     /// (`OperatorStore.banned(id)`).
     pub fn banned(&self, id: &str) -> bool {
-        let guard = self.db.lock().unwrap();
+        let Ok(guard) = self.db.lock() else { return true };
         let Some(conn) = guard.as_ref() else {
             return false;
         };
@@ -199,7 +199,7 @@ impl OperatorStore {
     /// Lists up to 1000 active bans ordered by `id`
     /// (`OperatorStore.bans()`).
     pub fn bans(&self) -> Vec<LocalBan> {
-        let guard = self.db.lock().unwrap();
+        let Ok(guard) = self.db.lock() else { return Vec::new() };
         let Some(conn) = guard.as_ref() else {
             return Vec::new();
         };
@@ -230,7 +230,7 @@ impl OperatorStore {
         if match_id.len() > 64 || players.len() > 128 {
             return Err("Invalid scores".to_string());
         }
-        let mut guard = self.db.lock().unwrap();
+        let mut guard = self.db.lock().map_err(|_| "operator database unavailable")?;
         let conn = guard
             .as_mut()
             .ok_or_else(|| "operator database closed".to_string())?;
@@ -279,7 +279,7 @@ impl OperatorStore {
                 return Err("Invalid identity".to_string());
             }
         }
-        let guard = self.db.lock().unwrap();
+        let guard = self.db.lock().map_err(|_| "operator database unavailable")?;
         let Some(conn) = guard.as_ref() else {
             return Ok(Vec::new());
         };
@@ -319,7 +319,7 @@ impl OperatorStore {
 
     /// Explicitly closes the underlying SQLite connection (`OperatorStore.close()`).
     pub fn close(&self) {
-        let mut guard = self.db.lock().unwrap();
+        let Ok(mut guard) = self.db.lock() else { return };
         if let Some(conn) = guard.take() {
             let _ = conn.close();
         }
@@ -337,15 +337,19 @@ impl Drop for OperatorStore {
 pub fn operator_token(dir: &Path) -> Result<String, String> {
     fs::create_dir_all(dir).map_err(|e| format!("failed to create state dir: {e}"))?;
     let file = dir.join("operator-token");
-    if let Ok(existing) = fs::read_to_string(&file) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&file, fs::Permissions::from_mode(0o600));
+    match bfe_content::files::read_text(&file, 8192) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot read operator token: {e}")),
+        Err(_) => {},
+        Ok(existing) => {
+            let trimmed = existing.trim();
+            if !trimmed.is_empty() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&file, fs::Permissions::from_mode(0o600));
+                }
+                return Ok(trimmed.to_string());
             }
-            return Ok(trimmed.to_string());
         }
     }
     let bytes = random::<32>().map_err(|e| e.to_string())?;
@@ -395,6 +399,11 @@ pub trait OperatorControl: Send + Sync {
     fn players(&self) -> Vec<Value>;
     /// Transport-level counters (`received`, `sent`, `sessionsActive`, etc.), optionally reset.
     fn transport_metrics(&self, reset: bool) -> Option<Value>;
+    /// How players reach the server (see `online_server::reachability_json`); `null` while it
+    /// is not listed online (a network-only server, or before its online service starts).
+    fn network(&self) -> Value {
+        Value::Null
+    }
     /// Kicks a connected player by 64-character hex identity with a reason string.
     fn kick(&self, id: &str, reason: &str);
     /// Broadcasts a server-wide administrative chat message (`admin: true`).
@@ -482,12 +491,12 @@ fn handle_operator_connection(
     store: &Arc<OperatorStore>,
     control: &Arc<dyn OperatorControl>,
 ) -> std::io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
     let header_end = loop {
-        let n = stream.read(&mut chunk)?;
+        let n = bfe_transport::tcp::read_before(&mut stream, &mut chunk, deadline)?;
         if n == 0 {
             return Ok(());
         }
@@ -572,7 +581,7 @@ fn handle_operator_connection(
         return write_json_response(&mut stream, 400, &json!({"error": "Request too large"}));
     }
     while buf.len() < body_start + content_length {
-        let n = stream.read(&mut chunk)?;
+        let n = bfe_transport::tcp::read_before(&mut stream, &mut chunk, deadline)?;
         if n == 0 {
             break;
         }
@@ -626,6 +635,7 @@ pub fn execute_admin_command(
             "bans": store.bans(),
             "players": control.players(),
             "transport": control.transport_metrics(false),
+            "network": control.network(),
         })),
         "stop" => {
             control.stop();
@@ -715,15 +725,14 @@ fn write_json_response(
 /// Sends an authenticated JSON command to `http://127.0.0.1:<port>/admin` using the
 /// bearer token from `<dir>/operator-token` (`export async function operatorRequest`).
 pub fn operator_request(dir: &Path, value: &Value, port: u16) -> Result<Value, String> {
-    let token_raw = fs::read_to_string(dir.join("operator-token"))
+    let token_raw = bfe_content::files::read_text(&dir.join("operator-token"), 8192)
         .map_err(|e| format!("failed to read operator-token: {e}"))?;
     let token = token_raw.trim();
     let body = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
         .map_err(|e| format!("failed to connect to operator server on {addr}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
     let host = Ipv4Addr::LOCALHOST;
     write!(
         stream,
@@ -732,8 +741,8 @@ pub fn operator_request(dir: &Path, value: &Value, port: u16) -> Result<Value, S
     )
     .map_err(|e| e.to_string())?;
     stream.write_all(&body).map_err(|e| e.to_string())?;
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
+    let resp = bfe_transport::tcp::read_reply(&mut stream, std::time::Instant::now() + Duration::from_secs(10), 1024 * 1024)
+        .map_err(|e| e.to_string())?;
     let Some(pos) = resp.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("invalid HTTP response from operator server".to_string());
     };

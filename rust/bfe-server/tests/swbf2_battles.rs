@@ -130,7 +130,8 @@ fn a_2005_battle_sprints_and_rolls_through_the_server() {
         jump: row(0.05, 0.05, 0.3), jet: row(0.5, 0.5, 0.5), jetpack: None, roll: row(0.0, 0.0, 0.25),
         tumble: row(0.0, 0.0, 0.1), sprint_accelerate_time: 0.3, energy_capacity: 50.0, energy_floor: 0.0, energy_restore: 5.0,
         energy_restore_idle: 7.5, energy_drain_sprint: 20.0, energy_min_sprint: 10.0, energy_cost_jump: 1.5,
-        energy_cost_jump_sprint: None, energy_cost_roll: 10.0, jump_height: 1.6, jump_forward_speed_factor: 1.2,
+        // A class that names no sprint-jump cost has the 2005 class's own, 30.
+        energy_cost_jump_sprint: Some(30.0), energy_cost_roll: 10.0, jump_height: 1.6, jump_forward_speed_factor: 1.2,
         jump_strafe_speed_factor: 0.8, roll_speed_factor: 1.8, roll_frames: 37, recover_from_tumble: false,
         getup_front_seconds: bfe_sim::movement::soldier::swbf2::DEFAULT_GETUP_FRONT_SECONDS,
         getup_back_seconds: bfe_sim::movement::soldier::swbf2::DEFAULT_GETUP_BACK_SECONDS,
@@ -267,9 +268,8 @@ fn a_2005_battle_sprints_and_rolls_through_the_server() {
     fs::write(&map_json, accepted).unwrap();
     assert!(host.restart_finished_empty().unwrap());
     assert_eq!((host.epoch, host.fingerprint.as_str()), (3, fingerprint.as_str()));
-    // The built gate refuses the same battle before any content is read.
-    assert_eq!(NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, bfe_family::Gate::BUILT).err().as_deref(),
-        Some("Battlefront II (2005) is not available in this build"));
+    // The build's own gate plays the same battle.
+    assert!(NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, bfe_family::Gate::BUILT).is_ok());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -392,6 +392,32 @@ fn a_2005_soldiers_look_is_turned_by_his_state_and_his_clients_replay_names_the_
         assert!(seen.iter().any(|s| (s - row).abs() < 1e-12), "no tick of the run had the scale {row}: {seen:?}");
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+/// A hosted 2005 battle of any mode with a mission is that mission on the server, as in Instant
+/// Action: Conquest, Hunt and CTF too, not only the two opening battles' Assault. Its roster reaches
+/// the clients (the registry's record), so they show its score, and its script ends the battle.
+/// (Before, these modes were admitted without their script: no score for the clients, and the
+/// battle never ended by its tickets, timer or score.)
+#[test]
+fn a_hosted_battle_of_every_mode_runs_its_mission() {
+    use bfe_family::GameFamily;
+    for mode in ["con", "hunt", "ctf"] {
+        let root = temp_dir(&format!("every-mode-{mode}"));
+        let content = GameFamily::Swbf2.content_dir(&root);
+        common::invented_mission_in_mode(&content, "cw", mode);
+        let query = format!("?map=swbf2/yard&side=rep&ai=off&seed=1&mode={mode}");
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, &query, 1, OPEN).unwrap();
+        assert_eq!(host.mission_selection().map(|s| s.mode.clone()), Some(mode.to_string()));
+        assert!(host.registry_message().get("records").is_some(), "{mode}: the mission's roster reaches the clients");
+        let mut now = 1000.;
+        let ended = (1..=1100u32).find(|_| {
+            now += 1000. / 60.;
+            host.step(now, (1_700_000_000_000.0 + now) as _).unwrap();
+            host.ended
+        });
+        assert!(ended.is_some(), "{mode}: the mission's script ends the battle");
+    }
 }
 
 /// A scripted 2005 battle (a mode the script host runs) is admitted through
@@ -671,7 +697,7 @@ fn a_refused_2005_admission_is_the_load_error() {
     let query = "?map=yard&side=rep&ai=off&seed=1&mode=duel&era=cw";
     common::invented_battle_rolling(&root, 25, false);
     assert_eq!(NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, OPEN).err().as_deref(),
-        Some("Session: the Battlefront II class blue_trooper has no movement numbers: missing ControlSpeed"));
+        Some("Session: the Battlefront II class blue_trooper has no movement numbers: invalid infantry property EnergyRestore"));
     common::invented_battle_rolling(&root, 25, true);
     assert!(NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, OPEN).unwrap().world_admitted);
     let _ = fs::remove_dir_all(&root);

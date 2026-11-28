@@ -96,6 +96,20 @@ fn opened(port: &Port) -> SpawnModel {
 }
 
 #[test]
+fn a_missions_first_tab_advances_from_the_highlighted_post() {
+    let mut port = Port::new();
+    port.posts.push(SpawnPostEntry { name: "ridge".into(), ..port.posts[0].clone() });
+    let mut controller = SpawnScreenController::for_mission(600.);
+    let model = &mut controller.model;
+    model.open(&port, OpenReason::Start);
+    assert_eq!(model.post.as_deref(), Some("ford"));
+    assert!(model.cycle_post(&port));
+    assert_eq!(model.post.as_deref(), Some("ridge"));
+    assert!(model.cycle_post(&port));
+    assert_eq!(model.post.as_deref(), Some("ford"));
+}
+
+#[test]
 fn keys_and_clicks_pass_over_a_closed_class() {
     let mut port = Port::new();
     port.close(1, 1, false);
@@ -181,4 +195,28 @@ fn the_controller_moves_off_a_class_that_fills_while_it_is_open() {
     ctrl.update(1.0 / 60.0, &mut port, 600.0, 18.0, false, 0.5);
     assert_eq!(ctrl.model.class_index, 1);
     assert_eq!(ctrl.sounds, [super::view::SpawnSound::SpawnPointChange]);
+}
+
+// Enter deploys, as the SPAWN button's key badge says (preview 390 and before: Enter only clicked
+// at the pointer, so with the pointer where the screen puts it, or over nothing, it did nothing);
+// with the pointer on another control Enter presses that control, as a click does.
+#[test]
+fn enter_deploys_unless_the_pointer_is_on_another_control() {
+    use super::input::{SpawnHitTarget, SpawnInput, SpawnInputAction};
+    let port = Port::new();
+    let mut model = opened(&port);
+    let mut input = SpawnInput::new(768.0);
+    let nothing = |_: &SpawnModel, _: f64, _: f64| None;
+    assert_eq!(input.key(&model, "Enter", true, false, true, |_, _| None), (true, SpawnInputAction::None));
+    assert_eq!(input.update(0.016, &mut model, &port, 0.5, nothing), SpawnInputAction::Spawn, "the pointer where the screen put it");
+    input.move_cursor(100.0, 200.0, 768.0);
+    input.key(&model, "NumpadEnter", true, false, true, |_, _| None);
+    assert_eq!(input.update(0.016, &mut model, &port, 0.5, nothing), SpawnInputAction::Spawn, "the pointer over nothing");
+    input.key(&model, "Enter", true, false, true, |_, _| None);
+    let on_lark = |_: &SpawnModel, _: f64, _: f64| Some(SpawnHitTarget::Class(1));
+    assert_eq!(input.update(0.016, &mut model, &port, 0.5, on_lark), SpawnInputAction::None);
+    assert_eq!(model.class_index, 1, "Enter on a class picks it, as a click does");
+    // A held Enter repeats nothing: one press, one action.
+    input.key(&model, "Enter", true, true, true, |_, _| None);
+    assert_eq!(input.update(0.016, &mut model, &port, 0.5, nothing), SpawnInputAction::None);
 }

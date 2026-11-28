@@ -28,6 +28,8 @@ use crate::layout::{camera_limits as limit, camera_motion as id};
 use serde::Deserialize;
 use three::{Quaternion, Vector3};
 
+mod authored;
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Keys {

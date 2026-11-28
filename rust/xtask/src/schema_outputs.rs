@@ -1,24 +1,4 @@
-// Simulation store schema compiler (part 2): Rust JSON replay harness (`replay.rs`),
-// JavaScript mirror/sync/export/delta/observed codegen (`src/sim/gen/` and
-// `tests/sim-gen/`), HUD and native client input layout emitters, and top-level
-// file verification/writing (`run_sim_schema`).
-//
-// Direct port of the second half of the schema generator.
-//
-// Byte-identical JavaScript and Rust replay formatting rules:
-//   1. Generated JS files use 2-space indentation, double-quoted string literals
-//      via `serde_json`-compatible escaping (`to_json_compact`), and V8 property
-//      order for all object literals and switch tables.
-//   2. `js_zero(f, base, from, to)` emits direct word assignments (`f[base + i] = 0;`)
-//      when `to - from <= 4` and a `for` loop (`for (let z = from; z < to; z++)`)
-//      when `to - from > 4`.
-//   3. `js_file` imports only the runtime helpers (`f32`, `readStr`, `writeStr`,
-//      `sameArray`, `alloc`, etc.) actually referenced in the generated body,
-//      emitted in the exact fixed helper table order.
-//   4. HUD layout (`rust/bfe-render/src/hud_model/layout.rs` and `src/hud-layout.js`)
-//      and native input layout (`rust/bfe-client/src/generated_input.rs` and
-//      `src/sim/gen/client-input.js`) derive their word offsets directly from the
-//      compiled `hud` and `client` schema models.
+//! Generate and check the Rust store fixtures, HUD layout and client input records.
 
 use crate::schema_eval::load_schemas;
 use crate::sim_schema::*;

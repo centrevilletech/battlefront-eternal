@@ -94,19 +94,21 @@ pub fn load_identity(file_path: &Path) -> Result<ServerIdentity, String> {
     if let Some(parent) = file_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("failed to create state dir: {e}"))?;
     }
-    let stored = if let Ok(raw) = fs::read_to_string(file_path) {
-        serde_json::from_str::<StoredIdentity>(&raw)
-            .map_err(|e| format!("invalid identity.json: {e}"))?
-    } else {
-        let generated = ServerIdentity::generate()?;
-        let stored = StoredIdentity {
-            public_key: generated.public_key.clone(),
-            private_key: generated.private_key.clone(),
-        };
-        let json_bytes = serde_json::to_vec(&stored)
-            .map_err(|e| format!("failed to serialize identity.json: {e}"))?;
-        write_mode_600(file_path, &json_bytes)?;
-        stored
+    let stored = match bfe_content::files::read_text(file_path, 8192) {
+        Ok(raw) => serde_json::from_str::<StoredIdentity>(&raw)
+            .map_err(|e| format!("invalid identity.json: {e}"))?,
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot read identity.json: {e}")),
+        Err(_) => {
+            let generated = ServerIdentity::generate()?;
+            let stored = StoredIdentity {
+                public_key: generated.public_key.clone(),
+                private_key: generated.private_key.clone(),
+            };
+            let json_bytes = serde_json::to_vec(&stored)
+                .map_err(|e| format!("failed to serialize identity.json: {e}"))?;
+            write_mode_600(file_path, &json_bytes)?;
+            stored
+        }
     };
     ServerIdentity::from_keypair(&stored.public_key, &stored.private_key)
 }

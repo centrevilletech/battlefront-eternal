@@ -349,12 +349,13 @@ impl SpawnLayout {
             r[3] * ih / self.height,
         ]
     }
-    pub fn class_rect(&self, index: usize, picked: bool) -> [f64; 4] {
+    /// A class card's place. The picked card stays in line with the others (the released
+    /// stylesheet slid it 10 px over the column's clipped right edge, which cut its right side
+    /// off); its colours mark it.
+    pub fn class_rect(&self, index: usize, _picked: bool) -> [f64; 4] {
         let i = index.min(MAX_CLASSES - 1);
-        // .bfe-spawn-class.picked: translateX(10px).
-        let x = self.roster[0] + if picked { 10. } else { 0. };
         let y = self.class_tops[i];
-        [x, y, self.roster[2] + if picked { 10. } else { 0. }, self.class_tops[i + 1] - 0.9 * self.metrics.vh]
+        [self.roster[0], y, self.roster[2], self.class_tops[i + 1] - 0.9 * self.metrics.vh]
     }
 }
 
@@ -384,8 +385,9 @@ mod spawn_layout_tests {
         let l = SpawnLayout::new(1920., 1080., SpawnFacts { look: 2, classes: 5, ..SpawnFacts::default() });
         near(l.edge, 120.);
         near(l.label[1], 144.1);
+        // The browser build slid the picked card 10 px right (to 130); it now stays in line.
         let first = l.class_rect(0, true);
-        near(first[0], 130.);
+        near(first[0], 120.);
         near(first[1], 178.);
         near(first[3] - first[1], 101.);
         near(l.objectives[3] - l.objectives[1], 109.8);
@@ -409,6 +411,8 @@ mod spawn_layout_tests {
         let picked = l.class_rect(2, true);
         let other = l.class_rect(3, false);
         assert!(picked[3] - picked[1] > other[3] - other[1] + 10.);
+        // The picked card stays in line with the others, inside the column.
+        assert_eq!((picked[0], picked[2]), (other[0], other[2]));
         assert!(!SpawnLayout::new(1280., 720., SpawnFacts { look: 1, classes: 5, ..SpawnFacts::default() }).compact);
     }
     #[test]

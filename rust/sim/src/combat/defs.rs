@@ -242,9 +242,11 @@ pub enum K {
     LockOnRange,
     ZoomFirstPerson,
     TriggerAll,
+    WarmUpTime,
+    CoolDownTime,
 }
 
-const KEYS: [&str; 57] = [
+const KEYS: [&str; 59] = [
     "class",
     "base",
     "channel",
@@ -302,6 +304,8 @@ const KEYS: [&str; 57] = [
     "LockOnRange",
     "ZoomFirstPerson",
     "TriggerAll",
+    "WarmUpTime",
+    "CoolDownTime",
 ];
 
 /// PlayerCombat.arc's immutable emitter fields. Resolve names and numeric

@@ -7,12 +7,12 @@
 //   <root>/state.json            launch attempts, failed and healthy versions
 //   <root>/launches/<token>      "my window is up" markers from new launches
 //   <root>/current               Linux: link to the newest healthy version
-import fs from "./fs.js";
+import fs, { readTextFile } from "./fs.js";
 import os from "node:os";
 import path from "node:path";
 import { compareVersions, parseVersion } from "./version.js";
 
-const { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } = fs;
+const { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } = fs;
 
 export const INSTALL_RECORD = ".bfe-install.json";
 // Launches that died before their window came up; then the version is
@@ -44,7 +44,7 @@ export function renameRetry(from, to) {
 
 export function readState(root) {
   let state = {};
-  try { state = JSON.parse(readFileSync(path.join(root, "state.json"), "utf8")) || {}; } catch {}
+  try { state = JSON.parse(readTextFile(path.join(root, "state.json"))) || {}; } catch {}
   const list = (value) => (Array.isArray(value) ? value.filter((item) => parseVersion(item)) : []);
   const attempts = {};
   for (const [version, count] of Object.entries(state.attempts ?? {})) if (parseVersion(version) && Number.isInteger(count)) attempts[version] = count;
@@ -74,7 +74,7 @@ export function installedVersions(root) {
     if (!parseVersion(name)) continue;
     const dir = path.join(versionsDir(root), name);
     try {
-      const record = JSON.parse(readFileSync(path.join(dir, INSTALL_RECORD), "utf8"));
+      const record = JSON.parse(readTextFile(path.join(dir, INSTALL_RECORD)));
       const executable = path.join(dir, ...String(record.executable).split("/"));
       if (record.version === name && existsSync(executable)) found.push({ version: name, dir, executable, record });
     } catch {}

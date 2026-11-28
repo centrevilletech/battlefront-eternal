@@ -19,10 +19,11 @@ use audio_decode::{Decoder, Step};
 use jsrt::hash::fnv1a_engine;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 /// Output sample rate (`48_000 Hz`) for the native shell mixer.
@@ -458,6 +459,27 @@ pub fn decode_audio_file(path: &Path) -> Option<Vec<f32>> {
     }
 }
 
+/// Decoded PCM result returned by the shell audio background preload worker.
+enum DecodedAudioItem {
+    Whoosh {
+        index: usize,
+        pcm: Option<Vec<f32>>,
+    },
+    Music {
+        url: String,
+        pcm: Option<Vec<f32>>,
+    },
+}
+
+/// Optional background audio decode pipeline so whoosh `.flac` clips and
+/// `.opus` shell music tracks never block the render thread.
+struct ShellAudioPreload {
+    music_tx: mpsc::Sender<(String, PathBuf)>,
+    done_rx: mpsc::Receiver<DecodedAudioItem>,
+    in_flight_music: BTreeSet<String>,
+    pending_music: Option<(TrackHandle, String)>,
+}
+
 /// Active voice slot allocation in [`ShellAudioMixer`].
 #[derive(Clone, Copy, Debug)]
 struct ActiveSlot {
@@ -498,6 +520,8 @@ pub struct ShellAudioMixer {
     active_music_slot: Option<(usize, u32, TrackHandle)>,
     /// Pre-allocated buffer of music handles that finished during [`Self::render_interleaved`].
     ended_music_handles: Vec<TrackHandle>,
+    /// Optional background decode worker for whooshes and shell music tracks.
+    preload: Option<ShellAudioPreload>,
     /// Master volume setting (`0.0..=1.0`, default `1.0`).
     pub master_volume: f32,
     /// Music volume setting (`0.0..=1.0`, scaled by `buses::SHELL_MUSIC = 0.6`).
@@ -545,6 +569,7 @@ impl ShellAudioMixer {
             music_cache: BTreeMap::new(),
             active_music_slot: None,
             ended_music_handles: Vec::with_capacity(16),
+            preload: None,
             master_volume: 1.0,
             music_volume: 1.0,
             interface_volume: 1.0,
@@ -557,6 +582,124 @@ impl ShellAudioMixer {
             mixer.preload_sound(name);
         }
         mixer
+    }
+
+    /// Starts a single background decode thread that preloads all transition
+    /// whoosh clips (`shell_transition1..10`) and decodes shell music tracks
+    /// off the render thread. Once started, [`Self::whoosh`] and
+    /// [`Self::apply_music_step`] never perform blocking file decode on the
+    /// caller thread; call [`Self::poll_preloads`] periodically to harvest
+    /// completed PCM buffers and launch any pending music track.
+    pub fn start_background_preload(&mut self) {
+        if self.preload.is_some() || self.content_dir.is_none() {
+            return;
+        }
+        let whoosh_jobs: Vec<(usize, PathBuf)> = self
+            .whooshes
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, pcm))| pcm.is_none())
+            .filter_map(|(index, (url, _))| {
+                self.resolve_content_path(url).map(|path| (index, path))
+            })
+            .collect();
+        let (music_tx, music_rx) = mpsc::channel::<(String, PathBuf)>();
+        let (done_tx, done_rx) = mpsc::channel::<DecodedAudioItem>();
+        let spawned = std::thread::Builder::new()
+            .name("bfe-shell-audio-decode".to_string())
+            .spawn(move || {
+                let drain_music = |tx: &mpsc::Sender<DecodedAudioItem>| -> bool {
+                    while let Ok((url, path)) = music_rx.try_recv() {
+                        let pcm = decode_audio_file(&path);
+                        if tx.send(DecodedAudioItem::Music { url, pcm }).is_err() {
+                            return false;
+                        }
+                    }
+                    true
+                };
+                for (index, path) in whoosh_jobs {
+                    if !drain_music(&done_tx) {
+                        return;
+                    }
+                    let pcm = decode_audio_file(&path);
+                    if done_tx
+                        .send(DecodedAudioItem::Whoosh { index, pcm })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                while let Ok((url, path)) = music_rx.recv() {
+                    let pcm = decode_audio_file(&path);
+                    if done_tx
+                        .send(DecodedAudioItem::Music { url, pcm })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        if spawned.is_ok() {
+            self.preload = Some(ShellAudioPreload {
+                music_tx,
+                done_rx,
+                in_flight_music: BTreeSet::new(),
+                pending_music: None,
+            });
+        }
+    }
+
+    /// Non-blockingly harvests any decoded whoosh or music PCM buffers finished
+    /// by the background preload thread, starting a pending music track as soon
+    /// as its buffer arrives.
+    pub fn poll_preloads(&mut self) {
+        let mut ready_music: Option<(TrackHandle, Vec<f32>)> = None;
+        if let Some(preload) = self.preload.as_mut() {
+            while let Ok(item) = preload.done_rx.try_recv() {
+                match item {
+                    DecodedAudioItem::Whoosh { index, pcm } => {
+                        if let Some(slot) = self.whooshes.get_mut(index) {
+                            if slot.1.is_none() {
+                                slot.1 = pcm;
+                            }
+                        }
+                    }
+                    DecodedAudioItem::Music { url, pcm } => {
+                        preload.in_flight_music.remove(&url);
+                        if let Some(samples) = pcm {
+                            self.music_cache.insert(url.clone(), samples);
+                        }
+                        if preload
+                            .pending_music
+                            .as_ref()
+                            .is_some_and(|(_, pending_url)| *pending_url == url)
+                        {
+                            let Some((handle, _)) = preload.pending_music.take() else {
+                                continue;
+                            };
+                            if let Some(samples) = self.music_cache.get(&url).cloned() {
+                                ready_music = Some((handle, samples));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((handle, pcm)) = ready_music {
+            let now = self.current_time();
+            let (slot, gen) = self.start_pcm(
+                &pcm,
+                TARGET_RATE as f64,
+                1,
+                false,
+                1.0,
+                1.0,
+                now,
+                0.0,
+                Some(handle),
+            );
+            self.active_music_slot = Some((slot, gen, handle));
+        }
     }
 
     /// Applies any queued `FRONT_*` commands in `self.frontend.commands` to the
@@ -714,20 +857,32 @@ impl ShellAudioMixer {
     /// Plays the next transition whoosh sound in turn (`shell_transition1..10`).
     /// Mirrors `ShellAudio.whoosh()`.
     pub fn whoosh(&mut self) -> Option<(usize, u32)> {
+        self.poll_preloads();
         if self.whooshes.is_empty() {
             return None;
         }
-        // Advance round-robin through `shell_transition1..10`, lazily decoding
-        // each `.flac` whoosh clip on first use and caching its 48 kHz PCM buffer.
+        // Advance round-robin through `shell_transition1..10`. When background
+        // preload is active, never block the render thread decoding `.flac`.
         let idx = self.whoosh_index;
         self.whoosh_index = (self.whoosh_index + 1) % self.whooshes.len();
-        if self.whooshes[idx].1.is_none() {
-            let url = self.whooshes[idx].0.clone();
-            if let Some(path) = self.resolve_content_path(&url) {
-                self.whooshes[idx].1 = decode_audio_file(&path);
+        let pcm = if self.preload.is_some() {
+            if let Some(samples) = self.whooshes[idx].1.as_ref() {
+                samples.clone()
+            } else {
+                let len = self.whooshes.len();
+                (1..len)
+                    .find_map(|offset| self.whooshes[(idx + offset) % len].1.as_ref())?
+                    .clone()
             }
-        }
-        let pcm = self.whooshes[idx].1.as_ref()?.clone();
+        } else {
+            if self.whooshes[idx].1.is_none() {
+                let url = self.whooshes[idx].0.clone();
+                if let Some(path) = self.resolve_content_path(&url) {
+                    self.whooshes[idx].1 = decode_audio_file(&path);
+                }
+            }
+            self.whooshes[idx].1.as_ref()?.clone()
+        };
         let now = self.current_time();
         Some(self.start_pcm(
             &pcm,
@@ -749,8 +904,18 @@ impl ShellAudioMixer {
     /// on `shellmusic` bus 1, caching decoded `.opus` PCM by track URL).
     /// Mirrors `startTrack` and `stopTrack`.
     pub fn apply_music_step(&mut self, step: &MusicStep, data: &ShellData) {
+        self.poll_preloads();
         // Stop the currently active music voice slot if its handle matches `step.stopped`.
         if let Some((stopped_handle, _)) = step.stopped {
+            if let Some(preload) = self.preload.as_mut() {
+                if preload
+                    .pending_music
+                    .as_ref()
+                    .is_some_and(|(pending_handle, _)| *pending_handle == stopped_handle)
+                {
+                    preload.pending_music = None;
+                }
+            }
             if let Some((slot, _gen, active_handle)) = self.active_music_slot {
                 if active_handle == stopped_handle {
                     let now = self.current_time();
@@ -768,12 +933,22 @@ impl ShellAudioMixer {
             if let Some(track) = data.music.get(track_idx) {
                 if !self.music_cache.contains_key(&track.url) {
                     if let Some(path) = self.resolve_content_path(&track.url) {
+                        if let Some(preload) = self.preload.as_mut() {
+                            if preload.in_flight_music.insert(track.url.clone()) {
+                                let _ = preload.music_tx.send((track.url.clone(), path));
+                            }
+                            preload.pending_music = Some((handle, track.url.clone()));
+                            return;
+                        }
                         if let Some(pcm) = decode_audio_file(&path) {
                             self.music_cache.insert(track.url.clone(), pcm);
                         }
                     }
                 }
                 if let Some(pcm) = self.music_cache.get(&track.url).cloned() {
+                    if let Some(preload) = self.preload.as_mut() {
+                        preload.pending_music = None;
+                    }
                     let now = self.current_time();
                     let (slot, gen) = self.start_pcm(
                         &pcm,
@@ -1013,5 +1188,24 @@ mod tests {
         mixer.render_interleaved(&mut stereo);
         assert!(stereo.iter().any(|&s| s > 0.0));
         assert_eq!(mixer.take_ended_music(), vec![77]);
+    }
+
+    #[test]
+    fn background_preload_uses_ready_whoosh_without_blocking() {
+        let mut data = read_shell_data(None, None, None);
+        data.whooshes = vec!["/missing_a.flac".into(), "/missing_b.flac".into()];
+        let dir = std::env::temp_dir().join(format!(
+            "bfe-shell-audio-preload-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut mixer = ShellAudioMixer::new(&data, Some(&dir));
+        mixer.start_background_preload();
+        // Inject one ready whoosh buffer in slot 1 while slot 0 is still absent.
+        mixer.whooshes[1].1 = Some(vec![0.5f32; 32]);
+        // Calling whoosh() on slot 0 falls back to already-decoded slot 1 cleanly.
+        assert!(mixer.whoosh().is_some());
+        mixer.poll_preloads();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

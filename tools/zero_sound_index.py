@@ -1,13 +1,13 @@
 """Reconstruct the 2004 battle-to-bank index from completed maps and their mission scripts."""
 import json
 from functools import lru_cache
-import os
 import re
 import struct
 
 from zero_addon import missions
 from zero_lua import calls, load
 from zero_sound import read_mission_audio
+from zero_paths import replace_durably
 import zero_family
 
 
@@ -114,7 +114,5 @@ def restore(root, game):
     staged.unlink(missing_ok=True)
     with staged.open("x", encoding="utf-8", newline="\n") as pending:
         json.dump(desired, pending, indent=1, sort_keys=True)
-        pending.flush()
-        os.fsync(pending.fileno())
-    staged.replace(path)
+    replace_durably(staged, path)
     print(f"Restored the sound index for {len(desired['missions'])} missions.")

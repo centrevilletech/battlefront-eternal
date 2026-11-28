@@ -70,6 +70,31 @@ struct Swbf2Join {
     joined: Option<super::match2005::Joined>,
     held: super::match2005::Held,
 }
+impl Swbf2Join {
+    /// What arrives before the signed answer is checked: held for that check,
+    /// within the held bounds (false past one: the join fails), except while a
+    /// rejoin is pending: the match changed while this join loaded and the
+    /// client follows the server to its current battle, so the old match's
+    /// messages, however many still come, are dropped.
+    fn arrived(&mut self, rejoining: bool, text: bool, lane: Lane, bytes: &[u8], now: f64) -> bool {
+        if rejoining || !(text || lane == Lane::State) {
+            return true;
+        }
+        self.held.hold(text, bytes, now)
+    }
+}
+#[cfg(test)]
+#[test]
+fn a_join_whose_match_changed_drops_the_old_matchs_messages_instead_of_failing() {
+    let expected = super::match2005::Expected { mode: "hunt".into(), map: "swbf2/geo1".into(), token: "5eed".into(), content: None };
+    let mut join = Swbf2Join { expected, joined: None, held: Default::default() };
+    let full = super::match2005::Held::MESSAGES;
+    assert!((0..full).all(|_| join.arrived(false, false, Lane::State, &[1, 2, 3], 0.)), "held for the signed answer's check");
+    assert!(!join.arrived(false, false, Lane::State, &[1, 2, 3], 0.), "past the bound the join fails");
+    join.held = Default::default();
+    assert!((0..10 * full).all(|_| join.arrived(true, false, Lane::State, &[1, 2, 3], 0.)), "while a rejoin is pending nothing fails");
+    assert_eq!(join.held.drain().count(), 0, "and nothing of the old match is kept");
+}
 impl Client {
     // Discovery, identity and DNS finish before the window event loop starts.
     // Handshake retries belong to receive(), so close and paint remain live.
@@ -137,36 +162,24 @@ impl Client {
         let client = super::lobby_client::LobbyClient::resume(endpoint, join.expected, join.held);
         Some(super::sitout::SitOut::new(client, self.target.clone(), self.query.clone(), super::sitout::Why::OtherData))
     }
-    // Packet receipts use the endpoint monotonic clock, not display time.
-    // Poll even when focus pauses generated input, so the lease stays alive.
-    pub fn receive(&mut self, dt: f64) -> Result<(), String> {
-        if self.sat_out { return Ok(()); }
-        self.dt = dt.clamp(0., 8. / 60.);
-        let receiver = &mut *self.receiver;
-        let mut overflow = false;
-        let receipt = match self.swbf2.as_mut().filter(|join| join.joined.is_none()) {
-            // A 2005 join holds what arrives until the signed answer is checked.
-            Some(join) => self.endpoint.pump(&mut |lane, text, bytes, now| {
-                if (text || lane == Lane::State) && !join.held.hold(text, bytes, now) { overflow = true; }
-            }),
-            None => self.endpoint.pump(&mut |lane, text, bytes, now| {
-                if text || lane == Lane::State {
-                    receiver.message(text, bytes, now);
-                }
-            }),
-        }
-        .map_err(|e| self.endpoint.failure(e));
-        if overflow { return Err("the server sent a Battlefront II match's messages before its signed answer".into()); }
+    /// Checks a 2005 join's signed answer once the handshake has it (the
+    /// server's hello, which the handshake authenticated, is in), before or
+    /// after a pump. True when the receive ends here: the match changed while
+    /// joining (a rejoin starts) or the server gave the sit-out role.
+    fn check_answer(&mut self) -> Result<bool, String> {
         // While a rejoin is pending its probe decides; the signed answer that
         // started it is not read again.
-        if let Some(join) = self.swbf2.as_mut().filter(|join| join.joined.is_none() && self.endpoint.ready() && self.rejoin.is_none()) {
+        let answered = !self.endpoint.server_hello.is_empty();
+        if let Some(join) = self.swbf2.as_mut().filter(|join| join.joined.is_none() && answered && self.rejoin.is_none()) {
             let joined = match super::match2005::accept(&self.endpoint.server_hello, &join.expected) {
                 Ok(joined) => joined,
                 // The match ended while joining: look for the server's current battle.
                 Err(super::match2005::Refusal::Changed) => {
+                    // What the old match sent is not read: it is let go now.
+                    join.held = Default::default();
                     let probe = super::rotation::Probe::changed(self.target.clone(), self.query.clone());
                     self.rejoin = Some((probe, self.endpoint.now(), super::match2005::CHANGED.into()));
-                    return Ok(());
+                    return Ok(true);
                 }
                 Err(refusal) => return Err(refusal.text()),
             };
@@ -176,7 +189,7 @@ impl Client {
             // connection and what it held, unread (`hand_over`).
             if joined.role != super::match2005::Role::Battle {
                 self.sat_out = true;
-                return Ok(());
+                return Ok(true);
             }
             // The predictor needs every soldier class's movement numbers, read
             // from this client's copy of the content the server admitted by the
@@ -200,6 +213,37 @@ impl Client {
             self.authenticated = true;
             for (text, bytes, now) in join.held.drain() { self.receiver.message(text, &bytes, now); }
         }
+        Ok(false)
+    }
+    // Packet receipts use the endpoint monotonic clock, not display time.
+    // Poll even when focus pauses generated input, so the lease stays alive.
+    pub fn receive(&mut self, dt: f64) -> Result<(), String> {
+        if self.sat_out { return Ok(()); }
+        self.dt = dt.clamp(0., 8. / 60.);
+        // The signed answer is checked as soon as the handshake has it, before
+        // the next pump: what the match sends after it goes straight to the
+        // receiver, however long the frame before it lasted (a first battle
+        // frame of seconds on a slow machine let more than the hold's bound
+        // arrive in one pump, which ended the join).
+        if self.check_answer()? { return Ok(()); }
+        let receiver = &mut *self.receiver;
+        let mut overflow = false;
+        let rejoining = self.rejoin.is_some();
+        let receipt = match self.swbf2.as_mut().filter(|join| join.joined.is_none()) {
+            // A 2005 join holds what arrives until the signed answer is checked
+            // (`Swbf2Join::arrived`: dropped while a rejoin is pending).
+            Some(join) => self.endpoint.pump(&mut |lane, text, bytes, now| {
+                if !join.arrived(rejoining, text, lane, bytes, now) { overflow = true; }
+            }),
+            None => self.endpoint.pump(&mut |lane, text, bytes, now| {
+                if text || lane == Lane::State {
+                    receiver.message(text, bytes, now);
+                }
+            }),
+        }
+        .map_err(|e| self.endpoint.failure(e));
+        if overflow { return Err("the server sent a Battlefront II match's messages before its signed answer".into()); }
+        if self.check_answer()? { return Ok(()); }
         // The handshake starts only once the battle has loaded. A server that changed battle
         // in the meantime refuses the old battle's content: follow it instead of failing.
         // A 2005 match that ended while joining is refused as changed; both
@@ -288,6 +332,24 @@ impl Client {
         } else {
             Err("Chat could not be sent: server is not connected".into())
         }
+    }
+    /// Declines the hero offer currently open to this player on a 2005 server
+    /// that negotiated `HERO_DECLINE`, so the authority passes the offer on to
+    /// the next eligible teammate on the next tick.
+    pub fn decline_hero_offer(&mut self) -> Result<bool, String> {
+        use bfe_sim::wire::revisions::{record_message, Use, HERO_DECLINE};
+        let negotiated = self
+            .receiver
+            .swbf2_plan
+            .as_ref()
+            .is_some_and(|plan| plan.of(HERO_DECLINE) == Use::Revision(1));
+        if !negotiated {
+            return Ok(false);
+        }
+        let message = record_message(HERO_DECLINE, 1, serde_json::json!({})).to_string();
+        self.endpoint
+            .send(Lane::Events, true, message.as_bytes())
+            .map_err(|e| e.to_string())
     }
     // A queued input and its durable edges share one transport flush.
     // The sender advances delivery accounting only after queue admission.

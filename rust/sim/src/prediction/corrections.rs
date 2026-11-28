@@ -125,28 +125,18 @@ impl<'a> Reader<'a> {
     fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, at: 0 }
     }
-    fn byte(&mut self) -> u8 {
-        let n = self.bytes[self.at];
-        self.at += 1;
-        n
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let field = self.bytes.get(self.at..).and_then(|tail| tail.first_chunk::<N>())
+            .ok_or("truncated correction")?;
+        self.at += N;
+        Ok(*field)
     }
-    fn u16(&mut self) -> usize {
-        let n = u16::from_le_bytes(self.bytes[self.at..self.at + 2].try_into().unwrap());
-        self.at += 2;
-        n as usize
-    }
-    fn u32(&mut self) -> u32 {
-        let n = u32::from_le_bytes(self.bytes[self.at..self.at + 4].try_into().unwrap());
-        self.at += 4;
-        n
-    }
-    fn raw(&mut self) -> f64 {
-        let n = f64::from_le_bytes(self.bytes[self.at..self.at + 8].try_into().unwrap());
-        self.at += 8;
-        n
-    }
+    fn byte(&mut self) -> Result<u8> { Ok(self.fixed::<1>()?[0]) }
+    fn u16(&mut self) -> Result<usize> { Ok(usize::from(u16::from_le_bytes(self.fixed()?))) }
+    fn u32(&mut self) -> Result<u32> { Ok(u32::from_le_bytes(self.fixed()?)) }
+    fn raw(&mut self) -> Result<f64> { Ok(f64::from_le_bytes(self.fixed()?)) }
     fn number(&mut self, error: &'static str, nan: bool) -> Result<f64> {
-        let n = self.raw();
+        let n = self.raw()?;
         if n.is_finite() || nan && n.is_nan() {
             Ok(n)
         } else {
@@ -202,7 +192,7 @@ fn seats(
         value: 0.0,
     }; 6];
     for field in &mut fields {
-        let kind = r.byte();
+        let kind = r.byte()?;
         let value = r.number(number_error, false)?;
         if kind > 2 {
             return Err(tag_error);
@@ -235,11 +225,11 @@ pub fn decode_weapon(bytes: Option<&[u8]>) -> Result<WeaponState> {
         .filter(|b| b.len() == 162 && b[1] <= 127)
         .ok_or("invalid weapon state payload")?;
     let mut r = Reader::new(bytes);
-    let level = r.byte();
-    let flags = r.byte();
+    let level = r.byte()?;
+    let flags = r.byte()?;
     let mut numbers = [0.0; 20];
     for (i, n) in numbers.iter_mut().enumerate() {
-        *n = r.raw();
+        *n = r.raw()?;
         if !n.is_finite() && !(i == 2 && *n == f64::INFINITY) && !(i == 7 && n.is_nan()) {
             return Err("invalid weapon state number");
         }
@@ -367,7 +357,7 @@ pub fn decode_compact_soldier_fixed(bytes: Option<&[u8]>, present: &[bool; 6]) -
         }
         vectors[i] = r.vector("nonfinite Soldier correction")?;
     }
-    let dive_from = if diving { r.byte() } else { bytes[1] };
+    let dive_from = if diving { r.byte()? } else { bytes[1] };
     if dive_from > 2 || !present[4] || !present[3] || !present[5] {
         return Err("invalid Soldier prerequisite");
     }
@@ -415,16 +405,16 @@ pub fn decode_soldier(
     }
     let mut enums = [0; 3];
     for (n, count) in enums.iter_mut().zip([3, 5, 3]) {
-        *n = r.byte();
+        *n = r.byte()?;
         if *n >= count {
             return Err("invalid correction enum");
         }
     }
-    let grounded = r.byte();
+    let grounded = r.byte()?;
     if grounded > 1 {
         return Err("invalid correction boolean");
     }
-    let step = r.byte();
+    let step = r.byte()?;
     if step > 1 {
         return Err("invalid correction boolean");
     }
@@ -551,11 +541,11 @@ pub fn decode_ground(
     let velocity = r.vector("nonfinite ground correction")?;
     let quaternion = r.vector("nonfinite ground correction")?;
     orientation(&quaternion, "invalid ground orientation")?;
-    let alive = r.byte();
+    let alive = r.byte()?;
     if alive > 1 {
         return Err("invalid ground flags");
     }
-    let sleeping = r.byte();
+    let sleeping = r.byte()?;
     if sleeping > 1 {
         return Err("invalid ground flags");
     }
@@ -608,7 +598,7 @@ impl FlightState {
 fn flight_enums(r: &mut Reader<'_>) -> Result<[u8; 6]> {
     let mut values = [0; 6];
     for (value, count) in values.iter_mut().zip(FLIGHT_ENUM_LENGTHS) {
-        *value = r.byte();
+        *value = r.byte()?;
         if *value >= count {
             return Err("invalid flight enum");
         }
@@ -618,7 +608,7 @@ fn flight_enums(r: &mut Reader<'_>) -> Result<[u8; 6]> {
 fn flight_booleans(r: &mut Reader<'_>) -> Result<[u8; 10]> {
     let mut values = [0; 10];
     for value in &mut values {
-        *value = r.byte();
+        *value = r.byte()?;
         if *value > 2 {
             return Err("invalid flight boolean");
         }
@@ -744,11 +734,11 @@ pub fn decode_mounted_fixed(bytes: Option<&[u8]>) -> Result<MountedFixed> {
         .filter(|b| b.len() >= 11)
         .ok_or("truncated mounted control")?;
     let mut r = Reader::new(bytes);
-    let mode = r.byte();
-    let id = r.u32();
-    let generation = r.u32();
-    let index = r.byte();
-    let flags = r.byte();
+    let mode = r.byte()?;
+    let id = r.u32()?;
+    let generation = r.u32()?;
+    let index = r.byte()?;
+    let flags = r.byte()?;
     if ![2, 3, 4].contains(&mode)
         || id == 0
         || generation == 0
@@ -778,15 +768,15 @@ pub fn decode_mounted_fixed(bytes: Option<&[u8]>) -> Result<MountedFixed> {
     r.at = count_at + 1;
     let mut weapons = [MountedWeapon::default(); 2];
     for weapon in &mut weapons[..count as usize] {
-        if r.at + 10 > bytes.len() {
+        if 10 > bytes.len() - r.at {
             return Err("invalid mounted control length");
         }
-        let barrel = r.raw();
+        let barrel = r.raw()?;
         if !safe_integer(barrel) {
             return Err("invalid mounted barrel");
         }
-        let length = r.u16();
-        if r.at + length > bytes.len() {
+        let length = r.u16()?;
+        if length > bytes.len() - r.at {
             return Err("invalid mounted control length");
         }
         *weapon = MountedWeapon {
@@ -1294,7 +1284,7 @@ pub fn decode_arsenal_mask(bytes: Option<&[u8]>) -> Result<u32> {
         .filter(|bytes| bytes.len() >= 6)
         .ok_or("invalid arsenal weapon state")?;
     let mut r = Reader { bytes, at: 2 };
-    let mask = r.u32();
+    let mask = r.u32()?;
     if mask >> 20 != 0 {
         return Err("invalid arsenal weapon mask");
     }
@@ -1373,9 +1363,9 @@ pub fn decode_arsenal_melee(bytes: &[u8], cursor: usize) -> Result<ArsenalMeleeT
         .filter(|&end| end == bytes.len())
         .ok_or("invalid melee weapon state")?;
     let mut r = Reader { bytes, at: cursor };
-    let time = r.raw();
-    let index = r.byte();
-    let active = r.byte();
+    let time = r.raw()?;
+    let index = r.byte()?;
+    let active = r.byte()?;
     if !time.is_finite() || time < -1.0 {
         return Err("invalid melee weapon state");
     }
@@ -1558,8 +1548,9 @@ impl ReconVector {
 /// This phase stays inside the caller's readVector expression so a surrounding
 /// Vector3.fromArray method lookup remains before component reads.
 pub fn decode_recon_vector(bytes: &[u8], cursor: usize, length: usize) -> Result<ReconVector> {
+    if length > bytes.len().saturating_sub(cursor) / 8 { return Err(RECON_BOUNDS); }
     let mut r = ReconReader::new(bytes, cursor);
-    let mut values = Vec::new();
+    let mut values = Vec::with_capacity(length);
     for _ in 0..length {
         values.push(r.number()?);
     }
@@ -1794,5 +1785,28 @@ impl Session {
             _ => return Err(EXCHANGE),
         };
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod correction_extent_tests {
+    use super::*;
+
+    #[test]
+    fn truncated_and_nonfinite_corrections_end_at_the_reader_boundary() {
+        let mut bytes = [0; 640];
+        for (i, word) in bytes.chunks_exact_mut(8).enumerate() {
+            word.copy_from_slice(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.][i % 4].to_le_bytes());
+        }
+        for length in 0..=bytes.len() {
+            let part = &bytes[..length];
+            let _ = decode_weapon(Some(part));
+            let _ = decode_mounted_fixed(Some(part));
+            let _ = decode_compact_soldier_fixed(Some(part), &[true; 6]);
+            let _ = decode_own_player(Some(part), true);
+            assert!(decode_recon_vector(part, 0, usize::MAX).is_err());
+            assert!(decode_recon_payload(part, usize::MAX).is_err());
+        }
+        assert_eq!(decode_recon_vector(&1f64.to_le_bytes(), 0, 1).unwrap().values, [1.]);
     }
 }

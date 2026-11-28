@@ -128,6 +128,20 @@ pub fn unit_payload_into(words: &[f64], strings: &Strings, out: &mut Vec<u8>, re
     Ok(())
 }
 
+// JSON quoting needs the original unit when a surrogate has no partner.
+fn code_point_at(units: &[u16], index: usize) -> Option<u32> {
+    let first = *units.get(index)? as u32;
+    if (0xd800..0xdc00).contains(&first) {
+        if let Some(&second) = units.get(index + 1) {
+            let second = second as u32;
+            if (0xdc00..0xe000).contains(&second) {
+                return Some(0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00));
+            }
+        }
+    }
+    Some(first)
+}
+
 fn escaped_unit(out: &mut Vec<u8>, unit: u16) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.extend_from_slice(b"\\u");
@@ -153,7 +167,7 @@ fn quoted(out: &mut Vec<u8>, units: &[u16]) {
             13 => out.extend_from_slice(b"\\r"),
             0..=31 => escaped_unit(out, unit),
             _ => {
-                let cp = jsrt::text::code_point_at(units, i).unwrap();
+                let cp = code_point_at(units, i).unwrap();
                 if (0xd800..=0xdfff).contains(&cp) {
                     escaped_unit(out, unit);
                 } else {
@@ -182,7 +196,7 @@ fn quoted_length(units: &[u16]) -> usize {
             0x22 | 0x5c | 8 | 9 | 10 | 12 | 13 => 2,
             0..=31 => 6,
             _ => {
-                let cp = jsrt::text::code_point_at(units, at).unwrap();
+                let cp = code_point_at(units, at).unwrap();
                 if (0xd800..=0xdfff).contains(&cp) { 6 }
                 else { if cp >= 0x10000 { at += 1; } char::from_u32(cp).unwrap().len_utf8() }
             }
@@ -498,8 +512,8 @@ pub fn event_payload_into_for_family(
     }
     if input.at != words.len() { return Err((Error::Shape, 0)); }
     let valid_kind = matches!(&kind, EventValue::String(id) if text(strings, *id).is_ok_and(|s| one_of(s, &["weaponAction","endWeaponAction","shot","remoteShot","shieldHit","deathBlast","blowApart","remoteBlast","effect","lightning","vo","bounce","pickup","serve","towAttach","towRelease","squad"])
-        // A Battlefront II power event (cast, hit, throw, block) is that game's alone.
-        || (family == bfe_family::GameFamily::Swbf2 && named(s, "power"))));
+        // Battlefront II power and melee contact events are that game's alone.
+        || (family == bfe_family::GameFamily::Swbf2 && one_of(s, &["power", "contact"]))));
     if !valid_kind { return Err((Error::EventKind, 0)); }
     let clamped = EventValue::Number(jsrt::js_max(-50., amount));
     // Blow-apart replaces only the first amount entry. A missing amount is
@@ -629,6 +643,15 @@ if owner.presentation.get(p as usize).is_none() {return 0;}
 mod tests {
     use super::*;
     #[test]
+    fn raw_code_points_keep_unpaired_surrogates() {
+        let units = [0x61, 0xd83d, 0xde00, 0x62, 0xd800];
+        assert_eq!(code_point_at(&units, 1), Some(0x1f600));
+        assert_eq!(code_point_at(&units, 2), Some(0xde00));
+        assert_eq!(code_point_at(&units, 4), Some(0xd800));
+        assert_eq!(code_point_at(&units, 5), None);
+    }
+
+    #[test]
     fn event_json_clamps_damage_and_preserves_property_and_vector_order() {
         let mut strings = Strings::default();
         let kind = strings.intern_str("blowApart").0 as f64;
@@ -735,6 +758,27 @@ mod tests {
             event_payload_for_family(bfe_family::GameFamily::Swbf2, &bad, &strings),
             Err((Error::EventIdentity, target_gen_key as u32)),
             "a target is a whole identity"
+        );
+        // Melee contact events (hit, throwHit, blocked, deflected) are likewise 2005-only.
+        let contact_kind = strings.intern_str("contact").0 as f64;
+        let name_key = strings.intern_str("name").0 as f64;
+        let left = strings.intern_str("left").0 as f64;
+        let contact_words = [
+            3., contact_kind, 0., 9.,
+            kind_key, 3., contact_kind,
+            action_key, 3., hit,
+            weapon_key, 1., 3_000_000_007.,
+            owner_key, 1., 12.,
+            owner_gen_key, 1., 4.,
+            target_key, 1., 31.,
+            target_gen_key, 1., 2.,
+            pos_key, 4., 3., 1., -5., 1., 0.5, 1., 7.25,
+            name_key, 3., left,
+        ];
+        assert_eq!(event_payload(&contact_words, &strings), Err((Error::EventKind, 0)), "a 2004 battle refuses contact");
+        assert_eq!(
+            event_payload_for_family(bfe_family::GameFamily::Swbf2, &contact_words, &strings).unwrap(),
+            br#"{"kind":"contact","action":"hit","weaponId":3000000007,"ownerId":12,"ownerGeneration":4,"targetId":31,"targetGeneration":2,"position":[-5,0.5,7.25],"name":"left"}"#
         );
     }
     #[test]

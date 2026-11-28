@@ -196,6 +196,20 @@ pub enum Running {
 pub struct Steering {
     pub dest: Option<Vec3>,
     since: Option<f64>,
+    /// When the walk to `dest` was seen failed.
+    failed_at: Option<f64>,
+}
+
+/// Seconds after a failed walk before the same destination is walked to again (the 2005 game's walk retry).
+pub const WALK_RETRY: f64 = 2.0;
+
+/// Whether a walk that failed to the same destination is due again now; `failed_at` remembers when it was seen.
+fn walk_again(failed_at: &mut Option<f64>, failed: bool, now: f64) -> bool {
+    if !failed {
+        *failed_at = None;
+        return false;
+    }
+    now - *failed_at.get_or_insert(now) >= WALK_RETRY
 }
 
 /// What `steer` did.
@@ -225,6 +239,9 @@ pub struct BotView {
     pub generation: f64,
     /// Seated in a vehicle or turret: the released seat policies drive it.
     pub mounted: bool,
+    /// Seated at the controls of a ground hull (a hover, a walker): the goal bots steer it as they steer
+    /// a soldier, and the released seat policies fire its guns.
+    pub driver: bool,
 }
 
 /// The goal bots' narrow view of the controller.
@@ -252,7 +269,7 @@ impl<'a> GoalCore<'a> {
         if w.character(character).human || !s.alive || c.generation != s.generation {
             return None;
         }
-        Some(BotView { ci, unit, generation: s.generation, mounted: c.policy != Policy::None || s.has_lease })
+        Some(BotView { ci, unit, generation: s.generation, mounted: c.policy != Policy::None || s.has_lease, driver: c.policy == Policy::Mobile })
     }
 
     /// The bot's current combat target.
@@ -315,9 +332,13 @@ impl<'a> GoalCore<'a> {
         let result = match to {
             Some(point) => {
                 let far = state.dest.is_none_or(|d| horizontal(d, point) > reroute);
-                if fresh || far {
+                // A failed walk reads as arrived; the same destination is walked to again after a while.
+                let failed = self.core.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_arrived() && a.helper_failed());
+                let again = walk_again(&mut state.failed_at, failed && !fresh && !far, self.core.now(w));
+                if fresh || far || again {
                     self.core.helper_goto(w, ci, point, GotoMode::Route);
                     state.dest = Some(point);
+                    state.failed_at = None;
                     if let Some(AgentKind::Wait { look_point, .. }) = self.core.controllers[ci].agent.as_mut().map(|a| &mut a.kind) {
                         *look_point = point;
                     }
@@ -333,6 +354,7 @@ impl<'a> GoalCore<'a> {
                     self.core.helper_stop(w, ci);
                 }
                 state.dest = None;
+                state.failed_at = None;
                 Steer::Stopped
             }
         };
@@ -349,6 +371,53 @@ impl<'a> GoalCore<'a> {
 
     /// See [`start_attack`].
     pub fn attack(&mut self, ci: usize, target: EntRef) -> Attack { start_attack(&mut self.core.controllers[ci].commands, target) }
+
+    /// Whether `ci` aims and fires on the move as the 2005 flag offense does.
+    pub fn aims_on_move(&self, ci: usize) -> bool { self.core.aim_on_move.get(ci).copied().unwrap_or(false) }
+
+    /// Let `ci`'s walk aim and fire as the 2005 flag offense does, or not.
+    pub fn aim_on_move(&mut self, ci: usize, on: bool) {
+        if self.core.aim_on_move.len() <= ci {
+            if !on {
+                return;
+            }
+            let n = self.core.controllers.len().max(ci + 1);
+            self.core.aim_on_move.resize(n, false);
+        }
+        self.core.aim_on_move[ci] = on;
+    }
+
+    /// Whether `ci` keeps its course (see [`GoalCore::hold_course`]).
+    pub fn holds_course(&self, ci: usize) -> bool { self.core.hold_course.get(ci).copied().unwrap_or(false) }
+
+    /// Keep `ci` on its course, or let it fight again: while held no released
+    /// fight starts on sight, shot or sound, and one running when the hold
+    /// begins hands over to the order it interrupted.
+    pub fn hold_course<W: AiWorld + ?Sized>(&mut self, world: &mut W, draws: &mut dyn Draws, ci: usize, on: bool) {
+        if self.core.hold_course.len() <= ci {
+            if !on {
+                return;
+            }
+            let n = self.core.controllers.len().max(ci + 1);
+            self.core.hold_course.resize(n, false);
+        }
+        self.core.hold_course[ci] = on;
+        let fighting = {
+            let queue = &self.core.controllers[ci].commands;
+            queue.current.kind == goal::COMBAT && !is_goal_attack(&queue.current) && !queue.current_done
+        };
+        if on && fighting {
+            self.core.exit_agent(world, draws, ci);
+            self.core.controllers[ci].target = None;
+            let queue = &mut self.core.controllers[ci].commands;
+            queue.current = SourceGoal::new(goal::NONE);
+            queue.current_done = true;
+            if queue.queue.is_empty() {
+                queue.queue.push(Base::Wait.order());
+            }
+            queue.latch = true;
+        }
+    }
 
     /// See [`cancel_attacks`].
     pub fn cancel_attack<W: AiWorld + ?Sized>(&mut self, world: &mut W, draws: &mut dyn Draws, ci: usize) {
@@ -377,4 +446,20 @@ impl<'a> GoalCore<'a> {
 fn horizontal(a: Vec3, b: Vec3) -> f64 {
     let (x, z) = (a.x - b.x, a.z - b.z);
     v8math::sqrt(x * x + z * z)
+}
+
+#[cfg(test)]
+mod walk_again_tests {
+    use super::walk_again;
+
+    #[test]
+    fn a_failed_walk_to_the_same_destination_is_walked_again_after_two_seconds() {
+        let mut seen = None;
+        assert!(!walk_again(&mut seen, false, 10.0));
+        assert!(!walk_again(&mut seen, true, 17.5), "seen failed: wait");
+        assert!(!walk_again(&mut seen, true, 19.25));
+        assert!(walk_again(&mut seen, true, 19.5), "two seconds on: walk again");
+        assert!(!walk_again(&mut seen, false, 19.6), "walking again clears it");
+        assert_eq!(seen, None);
+    }
 }

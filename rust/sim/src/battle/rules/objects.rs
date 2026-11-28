@@ -39,6 +39,7 @@ pub struct ObjectState {
 pub trait ObjectServices {
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn passage_barrier(&mut self, _name: &str, _enabled: bool) -> bool { false }
+    fn planning_arcs(&mut self, _name: &str, _blocked: bool) -> bool { false }
     /// Follow a named instance across lives. Commands always require the exact life.
     fn current(&self, store: &Store, object: &ObjectHandle) -> RuleResult<ObjectHandle>;
     fn state(&self, store: &Store, object: &ObjectHandle) -> RuleResult<ObjectState>;
@@ -68,6 +69,7 @@ pub struct MissionObjects {
 pub(crate) fn key(object: &ObjectHandle) -> (u8, u32, u32) {
     match object {
         ObjectHandle::Door(instance) => (u8::MAX - 1, *instance, 0),
+        ObjectHandle::Flag(index) => (u8::MAX - 2, *index, 0),
         ObjectHandle::Prop(h) => (h.kind as u8, h.slot, h.generation),
         ObjectHandle::Vehicle { vehicle, .. } => (u8::MAX, vehicle.slot, vehicle.gen),
         ObjectHandle::Post(SpawnPost::Post(r)) => (F4ObjectKind::Post as u8, r.slot, r.gen),

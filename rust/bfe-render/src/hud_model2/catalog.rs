@@ -102,6 +102,23 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// A class card lists every weapon, including one that another trigger draws in play.
+    pub fn loadout_picture(&self, tag: &str, fallback: &str, primary: bool) -> Option<&Path> {
+        let mut bindings = ["player1.weapon1.mesh", "player1.weapon2.mesh"];
+        if !primary {
+            bindings.swap(0, 1);
+        }
+        for key in [tag, fallback] {
+            for binding in bindings {
+                let mesh = self.layout.mesh(binding, key).to_ascii_lowercase();
+                if let Some(path) = self.textures.get(self.meshes.get(&mesh).unwrap_or(&mesh)) {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
     pub fn open(root: &Path, language: &str) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let folder = confined(&root, "common/hud")?;
@@ -197,6 +214,24 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loadout_picture_can_use_the_other_triggers_mesh_binding() {
+        let mut catalog = Catalog::default();
+        catalog.layout = Layout::read(
+            br#"{"file":"1playerhud","entries":[]}"#.as_slice(),
+            br#"{"file":"hudtransforms","entries":[{"name":"TransformNameMesh","values":["group"],"children":[
+                {"name":"EventOutput","values":["player1.weapon1.mesh"]},
+                {"name":"NameMesh","values":["pen","ink"]}]}]}"#.as_slice(),
+        ).unwrap();
+        catalog.meshes.insert("ink".into(), "nib".into());
+        catalog.textures.insert("nib".into(), "nib.png".into());
+        catalog.textures.insert("paper".into(), "paper.png".into());
+        assert_eq!(catalog.loadout_picture("PEN", "paper", false), Some(Path::new("nib.png")));
+        assert_eq!(catalog.loadout_picture("missing", "paper", true), Some(Path::new("paper.png")));
+        assert!(catalog.loadout_picture("missing", "", false).is_none());
+    }
+
     #[test]
     fn fallback_applies_per_string_and_accepts_a_prepared_id() {
         let catalog = Catalog {

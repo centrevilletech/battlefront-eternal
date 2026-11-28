@@ -17,7 +17,7 @@
 mod build;
 mod layouts;
 mod shaders;
-mod sim_schema_js;
+mod schema_outputs;
 
 pub use sim_gen::{json, schema_eval, sim_schema};
 
@@ -44,7 +44,7 @@ fn main() {
     let check = rest.iter().any(|a| a == "--check");
 
     let res = match sub {
-        "schema" | "sim-schema" => sim_schema_js::run_sim_schema(&root, check),
+        "schema" | "sim-schema" => schema_outputs::run_sim_schema(&root, check),
         "shaders" | "render-shaders" => shaders::render_shaders(&root, check),
         "presentation-schema" => layouts::presentation_schema(&root, check),
         "environment-schema" => layouts::environment_schema(&root, check),
@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn all_generators_match_committed_files() {
         let root = repo_root();
-        sim_schema_js::run_sim_schema(&root, true).unwrap();
+        schema_outputs::run_sim_schema(&root, true).unwrap();
         shaders::render_shaders(&root, true).unwrap();
         layouts::presentation_schema(&root, true).unwrap();
         layouts::environment_schema(&root, true).unwrap();

@@ -122,6 +122,16 @@ fn dynamics(name: &str) -> [f64; 6] {
         _ => [-18., 2., 8., 0.025, 0.2, -2.3],
     }
 }
+/// 2005 dynamics profiles: preserve uncompressed dynamic range with unity
+/// makeup in `normal` behind the `-1 dBTP` true-peak limiter, avoiding the
+/// 2004 compressor attenuation and transient squashing.
+fn dynamics_swbf2(name: &str) -> [f64; 6] {
+    match name {
+        "home" => [0., 1., 0., 0.003, 0.25, -6.0],
+        "night" => [-24., 3.5, 8., 0.006, 0.30, 6.0],
+        _ => [0., 1., 0., 0.003, 0.25, 0.0],
+    }
+}
 /// The light mix (Output::light, Classic stereo's cheap path, chosen nowhere
 /// now): the profile is a level ahead of its soft clip, set so a whole battle
 /// played as loud as Enhanced on the same profile (three battles each, within
@@ -137,6 +147,10 @@ fn light_level(name: &str) -> f64 {
 // its output trim, which keeps the A/B with Classic at the same loudness.
 const CLARITY_EQ: [(u32, f32, f32, f32); 3] = [(2, 220., -2., 0.9), (2, 3200., 1.5, 0.8), (3, 8500., 3., 0.7)];
 const CLARITY_LEVEL_DB: f64 = -0.5;
+// 2005 Enhanced clarity EQ preserves low-end body on ambience/engines while
+// lifting speech presence and top-octave air with a slight positive trim.
+const CLARITY_EQ_SWBF2: [(u32, f32, f32, f32); 3] = [(2, 220., -0.6, 0.9), (2, 3400., 1.8, 0.8), (3, 8500., 2.8, 0.7)];
+const CLARITY_LEVEL_DB_SWBF2: f64 = 0.5;
 
 // The layout last configured, for the speaker test and AUDIO DETAILS.
 static CURRENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
@@ -220,13 +234,26 @@ pub struct Rendering {
 }
 
 /// Builds the configured output for `settings` on a device that plays the
-/// widths in `widths` (its own count `device_default`). `room` is the
-/// reverb in force, `volume` the master volume. `decoder` holds the prepared
-/// headphone filters (sixteen ambisonic channels, left then right ear per
-/// channel, at 48 kHz) when present. This allocates: call it off the device
-/// thread and hand the result to `Output::adopt`.
+/// widths in `widths` (its own count `device_default`), using 2004 defaults.
 #[allow(clippy::too_many_arguments)]
 pub fn build(
+    settings: &AudioSettings,
+    device_default: usize,
+    widths: u32,
+    room: Option<(&[f64; audio::reverb::PARAM_COUNT], u32)>,
+    volume: f32,
+    decoder: Option<(&[f32], usize)>,
+) -> (Output, Rendering) {
+    build_for_family(bfe_family::GameFamily::Swbf1, settings, device_default, widths, room, volume, decoder)
+}
+
+/// Builds the configured output for `family` and `settings`.
+/// `GameFamily::Swbf1` matches the 2004 mix chain byte-for-byte.
+/// `GameFamily::Swbf2` uses clean equal-power/VBAP panning without the 2004
+/// OpenAL Soft stereo decoder trim and uses uncompressed `normal` dynamics.
+#[allow(clippy::too_many_arguments)]
+pub fn build_for_family(
+    family: bfe_family::GameFamily,
     settings: &AudioSettings,
     device_default: usize,
     widths: u32,
@@ -238,8 +265,10 @@ pub fn build(
     let channels = layout.speakers.len();
     let headphones = layout.name == "headphones";
     let enhanced = settings.enhanced;
+    let swbf2 = family == bfe_family::GameFamily::Swbf2;
     let binaural = enhanced && headphones && decoder.is_some();
-    let decoder_rows = if !enhanced && !headphones { alsoft(layout.name) } else { None };
+    let use_alsoft = !swbf2 && !enhanced && !headphones;
+    let decoder_rows = if use_alsoft { alsoft(layout.name) } else { None };
     let classic_speakers = decoder_rows.is_some();
     let rate = 48000.;
     // Classic on stereo plays the full original chain with its reverb, as
@@ -247,6 +276,9 @@ pub fn build(
     // path, chosen nowhere now: the A8 laptop holds its audio blocks with
     // the full chain in a full battle at the Minimum preset.
     let mut output = Output::new(rate, channels, enhanced, headphones, binaural, settings.mono, cfg!(target_arch = "x86_64"));
+    if swbf2 {
+        output.voices.set_sinc_resample(true);
+    }
     let rendering = Rendering {
         layout: layout.name,
         asked: asked(&settings.output, device_default).name,
@@ -271,21 +303,23 @@ pub fn build(
     } else {
         mixer::VBAP
     };
-    let center = if headphones { -1 } else { layout.center };
-    let original = 10f64.powf(original_level(layout.name) / 20.) as f32;
+    let center = if headphones || (!enhanced && !classic_speakers) { -1 } else { layout.center };
+    let original = if use_alsoft { 10f64.powf(original_level(layout.name) / 20.) as f32 } else { 1.0 };
     output.layout(law, decoder_rows, layout.speakers, center, layout.lfe, original);
     let clarity = enhanced && settings.clarity;
     if let Some(master) = &mut output.master {
         if clarity {
-            for (kind, frequency, gain, q) in CLARITY_EQ {
+            let eq = if swbf2 { CLARITY_EQ_SWBF2 } else { CLARITY_EQ };
+            let level_db = if swbf2 { CLARITY_LEVEL_DB_SWBF2 } else { CLARITY_LEVEL_DB };
+            for (kind, frequency, gain, q) in eq {
                 master.add_eq(audio::master::kind(kind), frequency.min((rate * 0.45) as f32), gain, q);
             }
-            master.set_clarity(layout.lfe as i64, 10f64.powf(CLARITY_LEVEL_DB / 20.) as f32);
+            master.set_clarity(layout.lfe as i64, 10f64.powf(level_db / 20.) as f32);
         }
         if let Some((params, mask)) = room {
             master.room(params, mask, true);
         }
-        let d = dynamics(&settings.dynamics);
+        let d = if swbf2 { dynamics_swbf2(&settings.dynamics) } else { dynamics(&settings.dynamics) };
         let values = [d[0], d[1], d[2], d[3], d[4], d[5], layout.lfe as f64];
         master.dynamics(&values, (1 << audio::limiter::DYNAMICS_COUNT) - 1);
     }
@@ -334,5 +368,66 @@ mod tests {
         assert!(r.lfe && o.channels == 6);
         let (o, r) = build(&s(false, "7.1.4"), 2, ALL, None, 1., None);
         assert!(!r.lfe && !r.light && o.channels == 12);
+    }
+
+    #[test]
+    fn swbf2_classic_stereo_uses_clean_panpot_and_uncompressed_normal_dynamics() {
+        let classic = AudioSettings { enhanced: false, output: "stereo".into(), dynamics: "normal".into(), mono: false, clarity: true };
+        let (mut sw2, _) = build_for_family(bfe_family::GameFamily::Swbf2, &classic, 2, ALL, None, 1., None);
+        let (mut sw1, _) = build_for_family(bfe_family::GameFamily::Swbf1, &classic, 2, ALL, None, 1., None);
+        // Synthetic 1 kHz sine at -12 dBFS (amplitude 0.25) placed hard right [1, 0, 0].
+        for out in [&mut sw2, &mut sw1] {
+            let pcm = out.voices.sample_storage(0, 4800, 48000.0);
+            for (i, sample) in pcm.iter_mut().enumerate() {
+                *sample = 0.25 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 48000.0).sin();
+            }
+            let cmds = [
+                audio::commands::BIND as f64, 0.0, 1.0,
+                audio::commands::START as f64, 0.0, 0.0, 0.0, 0.0, 1.0, 24000.0, 0.0,
+                audio::commands::GAIN_SET as f64, 0.0, 1.0, 0.0,
+            ];
+            out.commands[..cmds.len()].copy_from_slice(&cmds);
+            out.apply(cmds.len());
+            out.mixer.take(&[0.0, 1.0, 0.0, 0.0, 0.0, 0.0], true);
+        }
+        let mut l2_sq = 0.0f64;
+        let mut r2_sq = 0.0f64;
+        let mut lr2_dot = 0.0f64;
+        for b in 0..20 {
+            sw2.process();
+            if b >= 4 {
+                for i in 0..audio::FRAMES {
+                    let (l2, r2) = (sw2.output[i] as f64, sw2.output[audio::FRAMES + i] as f64);
+                    l2_sq += l2 * l2;
+                    r2_sq += r2 * r2;
+                    lr2_dot += l2 * r2;
+                }
+            }
+        }
+        let r2_rms = (r2_sq / (16 * audio::FRAMES) as f64).sqrt();
+        let expected_rms = 0.25 / std::f64::consts::SQRT_2;
+        assert!(l2_sq < 1e-10, "2005 Classic hard-right must have zero opposite-ear bleed, got l2_sq={l2_sq}");
+        assert!(lr2_dot.abs() < 1e-10, "2005 Classic hard-right must have zero out-of-phase crosstalk");
+        assert!(
+            (r2_rms - expected_rms).abs() < 0.005,
+            "2005 Classic normal dynamics must preserve unity level without -2.3 dB cut: got {r2_rms:.4}, expected {expected_rms:.4}"
+        );
+        // Right-rear [1, 0, 0.2] (~101 deg): 2005 Classic stays in-phase (L >= 0, R >= 0), while 2004 ALSOFT keeps its negative opposite-ear weight.
+        sw2.mixer.take(&[0.0, 1.0, 0.0, 0.2, 0.0, 0.0], true);
+        sw1.mixer.take(&[0.0, 1.0, 0.0, 0.2, 0.0, 0.0], true);
+        let mut lr2_rear = 0.0f64;
+        let mut lr1_rear = 0.0f64;
+        for b in 0..16 {
+            sw2.process();
+            sw1.process();
+            if b >= 4 {
+                for i in 0..audio::FRAMES {
+                    lr2_rear += (sw2.output[i] as f64) * (sw2.output[audio::FRAMES + i] as f64);
+                    lr1_rear += (sw1.output[i] as f64) * (sw1.output[audio::FRAMES + i] as f64);
+                }
+            }
+        }
+        assert!(lr2_rear >= 0.0, "2005 Classic right-rear must stay in-phase: got {lr2_rear}");
+        assert!(lr1_rear < -1e-4, "2004 Classic retains ALSOFT opposite-ear phase behavior unchanged: got {lr1_rear}");
     }
 }

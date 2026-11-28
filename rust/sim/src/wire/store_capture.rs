@@ -62,7 +62,7 @@ pub(crate) fn definitions(values: &[crate::gen::WireStoreDefinition]) -> Result<
     // rather than finding authored names for each mine or weapon every tick.
     // Missing entries remain zero and reject only if an actual sample needs
     // them, preserving captures of maps with extra, unfielded side content.
-    let length = values.iter().map(|v| v.definition as usize).max().map_or(0, |n| n + 1);
+    let length = values.iter().map(|v| v.definition as usize).max().map_or(0, |n| n.saturating_add(1));
     if length > 1_048_576 { return Err("invalid wire definition capacity"); }
     let mut ids = vec![0; length];
     for entry in values {
@@ -76,7 +76,7 @@ pub(crate) fn definitions(values: &[crate::gen::WireStoreDefinition]) -> Result<
 fn transport_ids(values: &[crate::gen::WireStoreName], strings: &Strings) -> Result<Vec<u32>> {
     let mut out = Vec::new();
     for value in values {
-        let name = strings.units(value.name); let prefix = b"transport-";
+        let name = strings.list.get(value.name.0 as usize).ok_or("invalid transport post name")?; let prefix = b"transport-";
         if name.len() <= prefix.len() || !name[..prefix.len()].iter().zip(prefix).all(|(&a, &b)| a == b as u16) { continue; }
         let mut index = 0usize;
         for &c in &name[prefix.len()..] {

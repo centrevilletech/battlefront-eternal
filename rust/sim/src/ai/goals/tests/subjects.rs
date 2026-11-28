@@ -184,12 +184,12 @@ fn recorded_map_centres_survive_rule_replacement_without_a_navigation_graph() {
     a.ops.borrow_mut().push(defend(name("yard")));
     let selection = Selection { family: GameFamily::Swbf2, mode: "arena".into(), parameters: parameters() };
     let map = bfe_content::json::parse(REGIONS).unwrap();
-    let record = rule_selection::encode(&selection, vec![], map.as_array(), |_, name| a.w.sim.strings.intern_str(name));
+    let record = rule_selection::encode(&selection, vec![], map.as_array(), &[], false, |_, name| a.w.sim.strings.intern_str(name));
     rule_selection::apply(&mut a.w, &record).unwrap();
     a.run(60);
     assert!(a.bots().unwrap().goals().any(|g| g.active && g.assigned == 3));
     let ai = a.w.ai.take_battle().unwrap();
-    let empty = rule_selection::encode(&selection, vec![], Some(&[]), |_, name| a.w.sim.strings.intern_str(name));
+    let empty = rule_selection::encode(&selection, vec![], Some(&[]), &[], false, |_, name| a.w.sim.strings.intern_str(name));
     assert!(rule_selection::apply(&mut a.w, &empty).is_err());
     a.w.ai.return_battle(ai);
     a.ops.borrow_mut().push(defend(name("yard")));

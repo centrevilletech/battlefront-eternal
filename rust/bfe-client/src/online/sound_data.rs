@@ -298,6 +298,17 @@ fn import_low_reinforcements_vo(
 // All string maps, bank reads, stream indices and sample allocations are
 // admission work. Runtime receives class ids and metadata; Output receives
 // PCM and rates. Neither performs authored-table lookups during playback.
+/// Static per-class 2005 hero melee audio metadata indexed by 1-based class registry id
+/// (slot 0 unused, matching `actor_limits`). Used online to drive saber hums, ignitions,
+/// blade masks, combo swings, and thrown sabers purely from wire records.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Swbf2HeroAudioClass {
+    pub saber_weapon_hash: u32,
+    pub combo_hash: u32,
+    pub state_hashes: Vec<u32>,
+    pub throw_weapon_hash: u32,
+}
+
 pub struct Prepared {
     pub runtime: Runtime,
     pub output: Output,
@@ -312,6 +323,7 @@ pub struct Prepared {
     pub voice_segments: Vec<bool>,
     pub prediction_weapons: Vec<([f64; weapon::STRIDE], usize)>,
     pub actor_limits: Vec<[f64; 3]>,
+    pub swbf2_hero_classes: Vec<Option<Swbf2HeroAudioClass>>,
     pub streams: super::stream_assets::Assets,
     pub music: Vec<[f64; music_slot::STRIDE]>,
     /// The upscaled samples Enhanced plays when prepared, and the first
@@ -341,6 +353,35 @@ impl SpaceBox {
         (0..3).all(|axis| (d[0] * m[axis * 4] + d[1] * m[axis * 4 + 1] + d[2] * m[axis * 4 + 2]).abs() <= self.size[axis])
     }
 }
+/// The start of every error that a 2004 battle's damaged or missing sound files give: its sound index, its manifest
+/// and its bank. The menus turn such an error into a plain sentence (`app::sound_repair`), and the start-up sound
+/// step repairs the files.
+pub const DAMAGED_SOUND_DATA: &str = "damaged sound data";
+
+fn damaged(path: &str, error: impl std::fmt::Display) -> String {
+    format!("{DAMAGED_SOUND_DATA}: {path}: {error}")
+}
+
+/// The sound bank folder of a battle (its `mission`, else its `map`) and that folder's parsed manifest, read through
+/// `read`; a file that is missing or does not read is a [`DAMAGED_SOUND_DATA`] error naming it.
+fn read_manifest(read: impl Fn(&str) -> Result<Vec<u8>, String>, mission: &str, map: &str) -> Result<(String, Value), String> {
+    const INDEX: &str = "audio/index.json";
+    let index: serde_json::Value =
+        serde_json::from_slice(&read(INDEX).map_err(|e| damaged(INDEX, e))?).map_err(|e| damaged(INDEX, e))?;
+    let level = index["missions"][mission]
+        .as_str()
+        .or_else(|| index["maps"][map].as_str())
+        .ok_or_else(|| damaged(INDEX, "battle has no sound bank"))?
+        .to_owned();
+    let path = format!("audio/{level}/sound.json");
+    let bytes = read(&path).map_err(|e| damaged(&path, e))?;
+    // Ordered JSON retains the position of Inherit inside each object.
+    // Sorting its properties would change which authored values survive.
+    let manifest = bfe_content::json::parse(std::str::from_utf8(&bytes).map_err(|e| damaged(&path, e))?)
+        .map_err(|e| damaged(&path, e))?;
+    Ok((level, manifest))
+}
+
 impl Prepared {
     pub fn new(content: &BattleContent) -> Result<Self, String> {
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
@@ -350,16 +391,12 @@ impl Prepared {
         // SoundData.load does. A server supplies a mission query, never an
         // audio path or code. Every byte below comes from installed content.
         // Missing mandatory bank data fails before a live socket is opened.
-        let index: serde_json::Value = serde_json::from_slice(&content.textures.read("audio/index.json")?).map_err(|e| e.to_string())?;
         let mission_name = content.content.battle.world.get("mission").and_then(|m| m.get("name")).and_then(Value::as_str).unwrap_or("");
         let map = content.content.battle.world.get("name").and_then(Value::as_str).unwrap_or("");
-        let level = index["missions"][mission_name].as_str().or_else(|| index["maps"][map].as_str()).ok_or("battle has no sound bank")?;
-        // Ordered JSON retains the position of Inherit inside each object.
-        // Sorting its properties would change which authored values survive.
-        let manifest = content.textures.read(&format!("audio/{level}/sound.json"))?;
-        let manifest = bfe_content::json::parse(std::str::from_utf8(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let data = Data::new(manifest)?;
-        let pcm = content.textures.read(&format!("audio/{level}/bank.bin"))?;
+        let (level, manifest) = read_manifest(|path| content.textures.read(path), mission_name, map)?;
+        let data = Data::new(manifest).map_err(|e| damaged(&format!("audio/{level}/sound.json"), e))?;
+        let bank = format!("audio/{level}/bank.bin");
+        let pcm = content.textures.read(&bank).map_err(|e| damaged(&bank, e))?;
         let mut runtime = Runtime::new(1);
         let mut output = Output::new(48000., 2, false, false, false, false, cfg!(target_arch = "x86_64"));
         output.reserve_controls(65536);
@@ -1156,6 +1193,7 @@ impl Prepared {
             voice_segments,
             prediction_weapons,
             actor_limits,
+            swbf2_hero_classes: Vec::new(),
             music,
             streams,
             enhanced,
@@ -1170,6 +1208,34 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_or_unreadable_sound_file_is_named_as_damaged_sound_data() {
+        let index = br#"{"missions":{"hill":"quilt"},"maps":{"loom":"quilt"}}"#;
+        let good = br#"{"sublevel":"quilt","objects":[]}"#;
+        let files = |index: &'static [u8], manifest: Option<Vec<u8>>| {
+            move |path: &str| -> Result<Vec<u8>, String> {
+                match path {
+                    "audio/index.json" => Ok(index.to_vec()),
+                    "audio/quilt/sound.json" => manifest.clone().ok_or_else(|| format!("missing {path}")),
+                    _ => Err(format!("missing {path}")),
+                }
+            }
+        };
+        let (level, _) = read_manifest(files(index, Some(good.to_vec())), "hill", "loom").unwrap();
+        assert_eq!(level, "quilt");
+        // Zero-length, cut in half, the right size of zeros (an unflushed write after a power cut), missing.
+        let manifest = format!("{DAMAGED_SOUND_DATA}: audio/quilt/sound.json: ");
+        for bytes in [Some(Vec::new()), Some(good[..good.len() / 2].to_vec()), Some(vec![0; good.len()]), None] {
+            let error = read_manifest(files(index, bytes.clone()), "hill", "loom").unwrap_err();
+            assert!(error.starts_with(&manifest), "{bytes:?}: {error}");
+        }
+        let index_error = format!("{DAMAGED_SOUND_DATA}: audio/index.json: ");
+        for index in [&b""[..], &[0u8; 16][..], &br#"{"missions":{}}"#[..]] {
+            let error = read_manifest(files(index, Some(good.to_vec())), "hill", "loom").unwrap_err();
+            assert!(error.starts_with(&index_error), "{error}");
+        }
+    }
     #[test]
     fn tow_stem_strips_only_an_alphanumeric_tail() {
         assert_eq!(tow_stem("all_weap_fly_snowspeeder_reargun"), "all_weap_fly_snowspeeder");

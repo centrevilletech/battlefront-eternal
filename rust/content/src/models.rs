@@ -134,6 +134,7 @@ fn number(v: Option<&Value>) -> f64 {
 /// modelPack(records, buffer, indexBuffer).
 pub fn model_pack(records: Option<&Value>, floats: &[f32], indices: &[u32]) -> Result<ModelMap, String> {
     let mut models = ModelMap::default();
+    let mut remaining_words = 64 * 1024 * 1024usize;
     let records = match records.filter(|r| r.truthy()).and_then(Value::as_object) {
         Some(o) => o,
         None => return Ok(models),
@@ -146,14 +147,16 @@ pub fn model_pack(records: Option<&Value>, floats: &[f32], indices: &[u32]) -> R
             let vertex_count = number(part.get("vertexCount"));
             let base = vertex_offset / 4.0;
             let (from, to) = relative_range(floats.len(), base, Some(base + vertex_count * 8.0));
-            let data = floats[from..to].to_vec();
             let first = number(part.get("indexOffset")) / 4.0;
             let vertex_base = vertex_offset / 32.0;
             let index_count = number(part.get("indexCount"));
             let length = to_integer_or_infinity(index_count);
-            if !(0.0..=9007199254740991.0).contains(&length) {
+            if length != index_count || !(0.0..=indices.len() as f64).contains(&length) {
                 return Err(format!("model {name}: invalid typed array length"));
             }
+            remaining_words = remaining_words.checked_sub(to - from).and_then(|n| n.checked_sub(length as usize))
+                .ok_or("model geometry exceeds memory limit")?;
+            let data = floats[from..to].to_vec();
             let mut index = vec![0u32; length as usize];
             let mut k = 0usize;
             while (k as f64) < index_count {
@@ -195,6 +198,7 @@ pub fn model_pack_swbf2(
     source: &str,
 ) -> Result<ModelMap, String> {
     let mut models = ModelMap::default();
+    let mut remaining_words = 64 * 1024 * 1024usize;
     let Some(records) = records.filter(|r| !r.is_null()) else {
         return Ok(models);
     };
@@ -250,6 +254,8 @@ pub fn model_pack_swbf2(
             }
             let vertex_base = u32::try_from(vertex_offset / 32)
                 .map_err(|_| format!("{label}: vertex base overflow"))?;
+            remaining_words = remaining_words.checked_sub(slice.len()).and_then(|n| n.checked_sub(index_count))
+                .ok_or("model geometry exceeds memory limit")?;
             let mut index = Vec::with_capacity(index_count);
             for &raw in &indices[idx_start..idx_end] {
                 if raw < vertex_base {

@@ -119,6 +119,8 @@ pub struct OptionsContext {
     pub swbf2_control_strings: HashMap<String, String>,
     /// True when the options menu is opened over a paused battle rather than the front end.
     pub in_battle: bool,
+    /// The game being played when the options menu is opened from a battle.
+    pub battle_family: Option<GameFamily>,
     /// Optional battle camera viewpoint (`Some(true)` for 1st person, `Some(false)` for 3rd person).
     pub viewpoint: Option<bool>,
     /// When true, appends the `SPEAKER TEST` / `AUDIO DETAILS` action row on `AUDIO OPTIONS`.
@@ -159,6 +161,7 @@ impl Default for OptionsContext {
             swbf2_control_strings: HashMap::new(),
             // Front-end shell mode by default (`in_battle: false`).
             in_battle: false,
+            battle_family: None,
             // No active battle camera viewpoint toggle in the front-end shell.
             viewpoint: None,
             // Speaker test panel row is omitted unless explicitly enabled.
@@ -323,6 +326,9 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
 
     // Convert every schema entry belonging to `page` into a formatted `OptionsItem` row.
     for spec in options_for(page) {
+        if spec.key == "exhaustEffects" && ctx.battle_family != Some(GameFamily::Swbf2) {
+            continue;
+        }
         let label = say(&ctx.strings, spec.label_key, spec.label);
         let value_text = format_option_value(spec, settings, &ctx.strings);
         // Compute normalized `[0.0, 1.0]` fill ratio for slider bars.
@@ -1102,6 +1108,15 @@ mod tests {
     use crate::hotkeys::ControlContext;
 
     #[test]
+    fn a_battle_shows_engine_exhaust_only_for_the_2005_game() {
+        for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
+            let context = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
+            let rows = build_option_items("video", &Settings::new(), &context);
+            assert_eq!(rows.iter().any(|row| row.id == "exhaustEffects"), family == Some(GameFamily::Swbf2));
+        }
+    }
+
+    #[test]
     fn controls_selector_gates_pages_and_edits_only_the_selected_game() {
         let mut ctx = OptionsContext::default();
         ctx.strings.insert("ifs.Controls.SoldierTab".into(), "old tab".into());
@@ -1275,17 +1290,18 @@ mod tests {
         ctrl.on_key_down("Escape", false);
         assert_eq!(ctrl.stack.top().ok_or("missing options top")?.id, "options");
 
-        // Open VIDEO OPTIONS and verify all 33 rendering rows (`performancePreset`..`deathCamera`).
+        // Open VIDEO OPTIONS and verify all 33 front-end rendering rows (`performancePreset`..`deathCamera`).
         ctrl.open_page("video");
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            // The browser build's 31 video options in its order, the native RESOLUTION second and
-            // the 2005 game's LIGHT BLOOM after BLOOM AND GLOW.
+            // The browser build's 31 video options in its order, the native RESOLUTION second,
+            // and LIGHT BLOOM after BLOOM AND GLOW.
             assert_eq!(opts.items.len(), 33);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "displayMode");
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
+            assert!(!opts.items.iter().any(|row| row.id == "exhaustEffects"));
             assert_eq!(opts.items[32].id, "deathCamera");
         } else {
             return Err("expected Options widget on videoPage".into());

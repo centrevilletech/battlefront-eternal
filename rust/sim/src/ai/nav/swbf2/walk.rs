@@ -343,6 +343,9 @@ struct Edge {
     after_jump: u8,
     bend: Option<Vec3>,
     length: f64,
+    /// The planning graph's own arc where the survey found no walk: the
+    /// game's planner routes along every arc, so ours keeps it.
+    authored: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Waypoints {
@@ -412,6 +415,9 @@ pub(super) struct Trip {
     pub direct: bool,
     pub direct_arc: Option<usize>,
     pub first_edge: Option<usize>,
+    /// The start was attached by geometry alone: its first leg is walked as
+    /// the game walks it, without the walk pre-test.
+    pub geometric: bool,
     pub result: RouteQuery,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -487,9 +493,41 @@ pub(in crate::ai::nav) fn clear(
         && !barriers.segment_blocked(a, b, r, mask, None)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn edge_barrier_clear(
+    barriers: &mut BarrierSet,
+    bands: &mut [(u8, u8)],
+    edge_idx: usize,
+    from: Vec3,
+    points: &[Vec3],
+    dest: Vec3,
+    radius: f64,
+    mask: u32,
+    band: Option<u8>,
+) -> bool {
+    let mut test = || {
+        std::iter::once(&from)
+            .chain(points)
+            .zip(points.iter().chain(std::iter::once(&dest)))
+            .all(|(&p, &q)| clear(barriers, p, q, radius, mask))
+    };
+    if let Some(bit) = band {
+        let (tested, passed) = &mut bands[edge_idx];
+        if *tested & bit == 0 {
+            *tested |= bit;
+            if test() {
+                *passed |= bit;
+            }
+        }
+        *passed & bit != 0
+    } else {
+        test()
+    }
+}
+
 /// Pure-barrier 1- or 2-corner detour around obstructing barriers between two
 /// clear points, spending zero physical walk probes.
-fn barrier_detour(
+pub(super) fn barrier_detour(
     barriers: &mut BarrierSet,
     from: Vec3,
     to: Vec3,
@@ -893,8 +931,303 @@ impl Floors {
                 }
             }
         }
+        // The game's planner routes along every arc of its graph and tests no
+        // floor or walk. An arc whose hubs the survey could not join by any
+        // walk keeps one edge between the two hubs' floor levels nearest their
+        // authored heights (within plain-arc components whose floor-matched
+        // hubs vary vertically beyond one step) or nearest in height within
+        // coplanar flat-plane components. The planning schema carries no
+        // flat-plane bit, so evaluating elevation variation strictly per
+        // plain-arc component over floor-matched hubs keeps unrelated graph
+        // components independent and handles two-level authored components
+        // without requiring a third elevation (while a genuinely coplanar
+        // single-elevation component remains indistinguishable from a flat
+        // planning plane at that height).
+        let hub_count = graph.hubs.len();
+        let mut parent: Vec<usize> = (0..hub_count).collect();
+        let find = |parent: &mut [usize], mut i: usize| {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        };
+        for arc in graph
+            .arcs
+            .iter()
+            .filter(|a| !a.degenerate && !a.jump() && !a.jet_jump())
+        {
+            if graph.hubs[arc.start].valid && graph.hubs[arc.end].valid {
+                let ra = find(&mut parent, arc.start);
+                let rb = find(&mut parent, arc.end);
+                if ra != rb {
+                    parent[rb] = ra;
+                }
+            }
+        }
+        let plain_comp: Vec<usize> = (0..hub_count).map(|i| find(&mut parent, i)).collect();
+        let mut comp_min_y = vec![f64::INFINITY; hub_count];
+        let mut comp_max_y = vec![f64::NEG_INFINITY; hub_count];
+        for hub in 0..hub_count {
+            let h = &graph.hubs[hub];
+            if !h.valid {
+                continue;
+            }
+            let matched = out.by_hub[hub]
+                .clone()
+                .any(|n| (out.nodes[n].point.y - h.y).abs() <= storey(out.nodes[n].point, h.pos()));
+            if !matched {
+                continue;
+            }
+            let root = plain_comp[hub];
+            comp_min_y[root] = v8math::min(comp_min_y[root], h.y);
+            comp_max_y[root] = v8math::max(comp_max_y[root], h.y);
+        }
+        let comp_authored_y: Vec<bool> = (0..hub_count)
+            .map(|root| comp_min_y[root].is_finite() && comp_max_y[root] - comp_min_y[root] > 0.55)
+            .collect();
+        let on_authored_floor = |node: Node| {
+            let hub = &graph.hubs[node.hub];
+            comp_authored_y[plain_comp[node.hub]]
+                && (node.point.y - hub.y).abs() <= storey(node.point, hub.pos())
+        };
+        let has_authored_floor = |out: &Self, hub: usize| {
+            comp_authored_y[plain_comp[hub]]
+                && out.by_hub[hub]
+                    .clone()
+                    .any(|n| on_authored_floor(out.nodes[n]))
+        };
+        for arc in graph
+            .arcs
+            .iter()
+            .filter(|a| !a.degenerate && !a.jump() && !a.jet_jump())
+        {
+            for (a, b) in [(arc.start, arc.end), (arc.end, arc.start)] {
+                if a == arc.end && arc.one_way() {
+                    continue;
+                }
+                let joined = out.edges.iter().any(|e| {
+                    e.arc == arc.index && out.nodes[e.from].hub == a && out.nodes[e.to].hub == b
+                });
+                if joined {
+                    continue;
+                }
+                let authored_both = has_authored_floor(&out, a) && has_authored_floor(&out, b);
+                let mut best: Option<(u8, f64, f64, usize, usize)> = None;
+                for from in out.by_hub[a].clone() {
+                    for to in out.by_hub[b].clone() {
+                        let (p, q) = (out.nodes[from].point, out.nodes[to].point);
+                        let rise = (q.y - p.y).abs();
+                        if rise > v8math::hypot(q.x - p.x, q.z - p.z) + 1. {
+                            continue;
+                        }
+                        let off_a = (p.y - graph.hubs[a].y).abs();
+                        let off_b = (q.y - graph.hubs[b].y).abs();
+                        let (tier, primary) = if authored_both
+                            && on_authored_floor(out.nodes[from])
+                            && on_authored_floor(out.nodes[to])
+                        {
+                            (0u8, off_a + off_b)
+                        } else {
+                            (1u8, rise)
+                        };
+                        let better = best.is_none_or(|(bt, bp, br, _, _)| {
+                            tier < bt
+                                || (tier == bt
+                                    && (primary < bp - 1e-6
+                                        || ((primary - bp).abs() <= 1e-6 && rise < br)))
+                        });
+                        if better {
+                            best = Some((tier, primary, rise, from, to));
+                        }
+                    }
+                }
+                if let Some((_, _, _, from, to)) = best {
+                    charge()?;
+                    out.add(from, to, arc.index, None, 0)?;
+                    out.edges.last_mut().unwrap().authored = true;
+                }
+            }
+        }
+        // Join each connected floor level of a multi-level hub across every
+        // plain arc that left that level without an edge, whenever the nearest
+        // floor level on the partner hub does not already carry a closer-in-height
+        // partner on the same arc. Repeats to a fixed point so multi-hop ground
+        // corridors under roofs join the main graph while isolated overhangs,
+        // unwalked non-authored rooftops, and cross-storey wall shortcuts stay
+        // refused.
+        let mut connected = vec![false; count];
+        for e in &out.edges {
+            connected[e.from] = true;
+            connected[e.to] = true;
+        }
+        loop {
+            let mut added = false;
+            for arc in graph
+                .arcs
+                .iter()
+                .filter(|a| !a.degenerate && !a.jump() && !a.jet_jump())
+            {
+                for (a, b) in [(arc.start, arc.end), (arc.end, arc.start)] {
+                    if a == arc.end && arc.one_way() {
+                        continue;
+                    }
+                    let authored_b = has_authored_floor(&out, b);
+                    for from in out.by_hub[a].clone() {
+                        if !connected[from] {
+                            continue;
+                        }
+                        if out.edges.iter().any(|e| {
+                            e.arc == arc.index && e.from == from && out.nodes[e.to].hub == b
+                        }) {
+                            continue;
+                        }
+                        let p = out.nodes[from].point;
+                        let mut best: Option<(f64, usize)> = None;
+                        for to in out.by_hub[b].clone() {
+                            let q = out.nodes[to].point;
+                            if !connected[to] && authored_b && !on_authored_floor(out.nodes[to]) {
+                                continue;
+                            }
+                            let rise = (q.y - p.y).abs();
+                            if rise > v8math::hypot(q.x - p.x, q.z - p.z) + 1. {
+                                continue;
+                            }
+                            if best.is_none_or(|(least, _)| rise < least) {
+                                best = Some((rise, to));
+                            }
+                        }
+                        let Some((rise, to)) = best else {
+                            continue;
+                        };
+                        let q = out.nodes[to].point;
+                        let closer_existing = out.edges.iter().any(|e| {
+                            if e.arc != arc.index {
+                                return false;
+                            }
+                            let other = if e.to == to && out.nodes[e.from].hub == a {
+                                Some(e.from)
+                            } else if e.from == to && out.nodes[e.to].hub == a {
+                                Some(e.to)
+                            } else {
+                                None
+                            };
+                            other.is_some_and(|n| (out.nodes[n].point.y - q.y).abs() <= rise + 1e-6)
+                        });
+                        if closer_existing {
+                            continue;
+                        }
+                        charge()?;
+                        out.add(from, to, arc.index, None, 0)?;
+                        out.edges.last_mut().unwrap().authored = true;
+                        connected[to] = true;
+                        added = true;
+                        if !arc.one_way()
+                            && !out.edges.iter().any(|e| {
+                                e.arc == arc.index && e.from == to && e.to == from
+                            })
+                        {
+                            charge()?;
+                            out.add(to, from, arc.index, None, 0)?;
+                            out.edges.last_mut().unwrap().authored = true;
+                        }
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
         out.clear_edges.resize(out.edges.len(), Some(true));
         out.join_groups();
+        // Within plain-arc components whose hubs carry varying floor-matched
+        // elevations, the planning graph keeps one node per hub so authored
+        // floors connected by plain arcs are not meant to split into separate
+        // components. When the multi-floor disc survey splits a hub that sits
+        // over both a walkway and ground below it, Pass 2's closer-partner
+        // guard can leave two authored-floor components disconnected across a
+        // plain arc. Reunite only walk components that carry at least one
+        // node on its hub's authored floor (leaving unauthored roof/void
+        // islands and coplanar flat-plane components untouched).
+        if comp_authored_y.iter().any(|&v| v) {
+            loop {
+                let initial_groups = out.group.clone();
+                let mut comp_authored = vec![false; count];
+                for (n, &node) in out.nodes.iter().enumerate() {
+                    if out.has_edge[n] && on_authored_floor(node) {
+                        comp_authored[initial_groups[n] as usize] = true;
+                    }
+                }
+                let mut added = false;
+                for arc in graph
+                    .arcs
+                    .iter()
+                    .filter(|a| !a.degenerate && !a.jump() && !a.jet_jump())
+                {
+                    if !comp_authored_y[plain_comp[arc.start]]
+                        || !comp_authored_y[plain_comp[arc.end]]
+                    {
+                        continue;
+                    }
+                    for (a, b) in [(arc.start, arc.end), (arc.end, arc.start)] {
+                        if a == arc.end && arc.one_way() {
+                            continue;
+                        }
+                        for from in out.by_hub[a].clone() {
+                            if !out.has_edge[from]
+                                || !comp_authored[initial_groups[from] as usize]
+                            {
+                                continue;
+                            }
+                            if out.edges.iter().any(|e| {
+                                e.arc == arc.index && e.from == from && out.nodes[e.to].hub == b
+                            }) {
+                                continue;
+                            }
+                            let p = out.nodes[from].point;
+                            let mut best: Option<(f64, usize)> = None;
+                            for to in out.by_hub[b].clone() {
+                                if !out.has_edge[to]
+                                    || !comp_authored[initial_groups[to] as usize]
+                                    || initial_groups[from] == initial_groups[to]
+                                {
+                                    continue;
+                                }
+                                let q = out.nodes[to].point;
+                                let rise = (q.y - p.y).abs();
+                                if rise > v8math::hypot(q.x - p.x, q.z - p.z) + 1. {
+                                    continue;
+                                }
+                                if best.is_none_or(|(least, _)| rise < least) {
+                                    best = Some((rise, to));
+                                }
+                            }
+                            let Some((_, to)) = best else {
+                                continue;
+                            };
+                            charge()?;
+                            out.add(from, to, arc.index, None, 0)?;
+                            out.edges.last_mut().unwrap().authored = true;
+                            added = true;
+                            if !arc.one_way()
+                                && !out.edges.iter().any(|e| {
+                                    e.arc == arc.index && e.from == to && e.to == from
+                                })
+                            {
+                                charge()?;
+                                out.add(to, from, arc.index, None, 0)?;
+                                out.edges.last_mut().unwrap().authored = true;
+                            }
+                        }
+                    }
+                }
+                if !added {
+                    break;
+                }
+                out.clear_edges.resize(out.edges.len(), Some(true));
+                out.join_groups();
+            }
+        }
         out.barrier_bands.resize(out.edges.len(), (0, 0));
         out.used.resize(count, false);
         out.approaches
@@ -1006,8 +1339,15 @@ impl Floors {
         if self.nodes.len() > 32 * 64 {
             return true;
         }
-        let entrances = self.groups_near(graph, from, slack[0], mask);
+        let mut entrances = self.groups_near(graph, from, slack[0], mask);
         let exits = self.groups_near(graph, to, slack[1], mask);
+        // A start out of every reach attaches as the game attaches it.
+        if entrances.iter().all(|g| *g == 0) {
+            for a in self.game_attach(graph, from, mask).into_iter().flatten().flatten() {
+                let g = self.group[a.node];
+                entrances[g as usize / 64] |= 1 << (g % 64);
+            }
+        }
         entrances.iter().zip(&exits).any(|(a, b)| a & b != 0)
     }
 
@@ -1062,6 +1402,7 @@ impl Floors {
             after_jump: 0,
             bend,
             length: distance,
+            authored: false,
         });
         Ok(())
     }
@@ -1346,7 +1687,7 @@ impl Floors {
                     .extra
                     .map_or_else(|| Bends::one(edge.bend), |i| self.passages[i as usize]);
                 let points = via.points();
-                let radius = if points.is_empty() {
+                let seg_radius = if points.is_empty() {
                     radius
                 } else {
                     radius + 0.05
@@ -1354,28 +1695,65 @@ impl Floors {
                 let segments = std::iter::once(&from.point)
                     .chain(points)
                     .zip(points.iter().chain(std::iter::once(&dest)));
-                let mut test = || {
-                    segments
-                        .clone()
-                        .all(|(&p, &q)| clear(barriers, p, q, radius, key.mask))
-                };
-                let allowed = if let Some(bit) = band {
-                    let (tested, passed) = &mut self.barrier_bands[i];
-                    if *tested & bit == 0 {
-                        *tested |= bit;
-                        if test() {
-                            *passed |= bit;
-                        }
-                    }
-                    *passed & bit != 0
-                } else {
-                    test()
-                };
+                let allowed = edge_barrier_clear(
+                    barriers,
+                    &mut self.barrier_bands,
+                    i,
+                    from.point,
+                    points,
+                    dest,
+                    seg_radius,
+                    key.mask,
+                    band,
+                );
+                // The game's routing tables route along every unblocked planning
+                // arc and handle barriers live during leg execution. Special
+                // jump and drop edges cannot detour around barriers live, so keep
+                // filtering them here; plain walk edges drop only when this same
+                // (from, nearest, arc) pair already carries a surveyed clear detour.
                 if !allowed {
-                    continue;
+                    if edge.movement != 0 {
+                        continue;
+                    }
+                    let has_clear_detour = self.incoming[nearest].iter().any(|&j| {
+                        if j == i {
+                            return false;
+                        }
+                        let alt = self.edges[j];
+                        if alt.from != edge.from
+                            || alt.arc != edge.arc
+                            || self.clear_edges[j] != Some(true)
+                        {
+                            return false;
+                        }
+                        let alt_via = alt
+                            .extra
+                            .map_or_else(|| Bends::one(alt.bend), |p| self.passages[p as usize]);
+                        let alt_pts = alt_via.points();
+                        let alt_r = if alt_pts.is_empty() {
+                            radius
+                        } else {
+                            radius + 0.05
+                        };
+                        edge_barrier_clear(
+                            barriers,
+                            &mut self.barrier_bands,
+                            j,
+                            from.point,
+                            alt_pts,
+                            dest,
+                            alt_r,
+                            key.mask,
+                            band,
+                        )
+                    });
+                    if has_clear_detour {
+                        continue;
+                    }
                 }
                 let open = match self.clear_edges[i] {
                     Some(open) => open,
+                    None if edge.authored => true,
                     None => {
                         let mut open = true;
                         for (n, (&p, &q)) in segments.enumerate() {
@@ -1958,6 +2336,70 @@ impl Floors {
         result
     }
 
+        /// The game's attachment of a point to its planning graph, by geometry
+    /// alone: the smallest hub whose disc holds the point on the flat, else
+    /// the plain arc whose corridor holds it (its projection between the
+    /// ends, within the ends' radii blended along it), else the nearest arc
+    /// that is not one-way, however far. Nothing tests a barrier, a floor or
+    /// a walk. An arc offers both its ends; each end takes its floor level
+    /// nearest in height to the point.
+    fn game_attach(&self, graph: &Swbf2Graph, p: Vec3, mask: u32) -> Option<Attachments> {
+        let node_of = |hub: usize| -> Option<usize> {
+            self.by_hub.get(hub)?.clone().min_by(|&a, &b| {
+                (self.nodes[a].point.y - p.y).abs().total_cmp(&(self.nodes[b].point.y - p.y).abs())
+            })
+        };
+        let make = |node: usize| Attachment { node, bend: Waypoints::NONE, length: length(p, self.nodes[node].point) };
+        let mut hub = None::<(f64, usize)>;
+        for (i, h) in graph.hubs.iter().enumerate() {
+            if h.mask & mask != 0
+                && !self.by_hub[i].is_empty()
+                && graph.contains_hub_2d(i, p)
+                && hub.is_none_or(|(r, _)| h.radius < r)
+            {
+                hub = Some((h.radius, i));
+            }
+        }
+        if let Some((_, h)) = hub {
+            return node_of(h).map(|n| [Some(make(n)), None, None]);
+        }
+        let along = |a: Vec3, b: Vec3| {
+            let ab = Vec3::new(b.x - a.x, b.y - a.y, b.z - a.z);
+            let len2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+            if len2 <= 0. {
+                return (0., length(p, a));
+            }
+            let t = ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y + (p.z - a.z) * ab.z) / len2;
+            let tc = t.clamp(0., 1.);
+            (t, length(p, Vec3::new(a.x + ab.x * tc, a.y + ab.y * tc, a.z + ab.z * tc)))
+        };
+        let mut corridor = None::<(f64, usize)>;
+        let mut nearest = None::<(f64, usize)>;
+        for (i, arc) in graph.arcs.iter().enumerate() {
+            if arc.filter_flags & mask == 0 || arc.one_way() || arc.degenerate {
+                continue;
+            }
+            if self.by_hub[arc.start].is_empty() && self.by_hub[arc.end].is_empty() {
+                continue;
+            }
+            let (a, b) = (&graph.hubs[arc.start], &graph.hubs[arc.end]);
+            let (t, d) = along(a.pos(), b.pos());
+            if !arc.jump()
+                && !arc.jet_jump()
+                && (0. ..=1.).contains(&t)
+                && d < (1. - t) * a.radius + t * b.radius
+                && corridor.is_none_or(|(r, _)| a.radius + b.radius < r)
+            {
+                corridor = Some((a.radius + b.radius, i));
+            }
+            if nearest.is_none_or(|(n, _)| d < n) {
+                nearest = Some((d, i));
+            }
+        }
+        let arc = &graph.arcs[corridor.or(nearest)?.1];
+        Some([node_of(arc.start).map(make), node_of(arc.end).map(make), None])
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn point_trip(
         &mut self,
@@ -1999,6 +2441,10 @@ impl Floors {
             *initial = Some(found);
             found
         };
+        // No start passes our walk and barrier checks: the game attaches a
+        // route's start by geometry alone and lets the body walk to it.
+        let geometric = starts.iter().all(Option::is_none);
+        let starts = if geometric { self.game_attach(graph, from, mask)? } else { starts };
         if starts.iter().all(Option::is_none)
             || !barriers.point_clear(to, radius, mask).0
             || !probe.walk(to, to, 0)?
@@ -2064,6 +2510,7 @@ impl Floors {
                         direct: true,
                         direct_arc,
                         first_edge: None,
+                        geometric,
                         result: RouteQuery::found(length(from, to), row.hops[start.node].into()),
                     });
                 }
@@ -2073,6 +2520,7 @@ impl Floors {
                     direct: false,
                     direct_arc: None,
                     first_edge: (start.node != end.node).then(|| row.next[start.node]),
+                    geometric,
                     result: RouteQuery::found(d, row.hops[start.node].into()),
                 });
             }
@@ -2091,6 +2539,10 @@ impl Floors {
 
     pub(super) fn point(&self, node: usize) -> Vec3 {
         self.nodes[node].point
+    }
+
+    pub(super) fn hub_of(&self, node: usize) -> usize {
+        self.nodes[node].hub
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn next(
@@ -2115,6 +2567,17 @@ impl Floors {
         let mut check = |a, b, m| spend_check(drives, waiting, || walk(a, b, m));
         let row = self.row_index(graph, barriers, key, &mut check, &mut budget.entries, None)?;
         self.corridor(here, self.rows[row].next[here])
+    }
+
+    /// Whether the edge from `here` to `next` on `arc` is the graph's own
+    /// arc, kept where the survey found no walk.
+    pub(super) fn authored(&self, here: usize, next: usize, arc: usize) -> bool {
+        self.incoming.get(next).is_some_and(|edges| {
+            edges.iter().any(|&e| {
+                let edge = &self.edges[e];
+                edge.from == here && edge.arc == arc && edge.authored
+            })
+        })
     }
 
     pub(super) fn corridor(&self, here: usize, index: usize) -> Option<(usize, Bends, u8, usize, u8)> {

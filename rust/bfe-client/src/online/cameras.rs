@@ -8,6 +8,8 @@ use bfe_presentation::{
     network_layout::{net_kind as k, net_record as r},
 };
 use three::{Matrix4, Quaternion, Vector3};
+
+mod infantry;
 pub struct Cameras {
     owner: Phase,
     gunner: bfe_presentation::camera_effects::Gunner,
@@ -186,6 +188,22 @@ impl Cameras {
             camera.first_person = false;
         }
         camera.set_flight_mode(receiver.uses_flight_controls());
+        self.frame_after_flight(receiver, prediction, hulls, turrets, camera, rider_eye, drawn, dt, lease)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frame_after_flight(
+        &mut self,
+        receiver: &Receiver,
+        prediction: &super::replay::Replay,
+        hulls: &mut Hulls,
+        turrets: &mut super::turrets::Turrets,
+        camera: &mut crate::scene::MapCamera,
+        rider_eye: Option<[f64; 3]>,
+        drawn: DrawnDeath,
+        dt: f64,
+        lease: Option<(u32, u32, usize)>,
+    ) -> f64 {
         // PlayerCombat.usesEyeView also selects eyes for an authored scoped
         // weapon; zooming must not change the player's saved perspective.
         let scoped_eye = receiver.own.zoom > 1.
@@ -414,7 +432,9 @@ impl Cameras {
             eprintln!("camera subject: mount={lease:?} kind={} ignored={ignored}", receiver.own.mount_kind);
         }
         self.ignored = ignored;
-        self.owner.set_near_clearance(receiver.control_family == bfe_family::GameFamily::Swbf2);
+        let swbf2 = receiver.control_family == bfe_family::GameFamily::Swbf2;
+        self.owner.set_near_clearance(swbf2);
+        self.owner.set_authored_pilot_chase(swbf2);
         let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored };
         self.owner.frame::<V8, _>(&mut queries);
         if self.owner.output[o::STATUS] == 0. {

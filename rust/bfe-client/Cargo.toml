@@ -7,6 +7,11 @@ publish = false
 default-run = "bfe-client"
 description = "Window, input and audio device host for the native renderer"
 
+[features]
+# Lets a build for screen pictures stand an invented answer in for the relay service's address check
+# (`BFE_DEV_HOST_CHECK`). Never part of a release.
+host-stills = []
+
 [dependencies]
 arrayvec = "0.7"
 bfe-wide = { path = "../bfe-wide" }
@@ -52,6 +57,8 @@ content = { path = "../content" }
 
 base64 = "0.22"
 bfe-desktop = { path = "../bfe-desktop" }
+# The 2005 mission recorder the preparation tools run (`bfe-client --mission-recorder`).
+bfe-script = { path = "../bfe-script" }
 
 # Native clipboard text only; image support is unnecessary for single-line fields.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
@@ -61,6 +68,10 @@ bfe-test-alloc = { path = "../bfe-test-alloc" }
 # The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
 bfe-server = { path = "../bfe-server" }
 bfe-test-gate = { path = "../bfe-test-gate" }
+
+[target.'cfg(unix)'.dependencies]
+# Free disk space before a preparation starts (statvfs through a safe wrapper).
+rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reuse the Xlib connection behind winit's X11 window; other backends do not load it.

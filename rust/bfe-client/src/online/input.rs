@@ -79,7 +79,7 @@ pub struct Sender {
     pilot_buf: Vec<u8>,
     records_buf: Vec<u8>,
     prev_space_state: Option<State>,
-    last_sent_space_seq: f64,
+    last_sent_swbf2: Option<(f64, u32)>,
     // The newest command's flight settings and pad, sent with its view.
     flight: Option<ClientFlightCommand>,
     pointers: [Pointer; 128],
@@ -279,7 +279,7 @@ impl Sender {
             pilot_buf: Vec::with_capacity(64),
             records_buf: Vec::with_capacity(96),
             prev_space_state: None,
-            last_sent_space_seq: 0.,
+            last_sent_swbf2: None,
             flight: None,
             pointers: [Pointer::default(); 128],
             pointer_at: 0,
@@ -464,7 +464,7 @@ impl Sender {
             self.latest = None;
             self.backup = None;
             self.prev_space_state = None;
-            self.last_sent_space_seq = 0.;
+            self.last_sent_swbf2 = None;
             self.pointer_count = 0;
             self.pointer_at = 0;
             self.infantry_count = 0;
@@ -1484,24 +1484,37 @@ impl Sender {
         Ok(())
     }
     fn swbf2_send(&mut self, endpoint: &mut Endpoint, receiver: &mut Receiver) -> Result<(), String> {
+        let now = endpoint.now();
+        self.swbf2_send_with(now, receiver, |lane, text, bytes| {
+            endpoint.send(lane, text, bytes).map_err(|e| e.to_string())
+        })
+    }
+    pub(crate) fn swbf2_send_with(
+        &mut self,
+        now: f64,
+        receiver: &mut Receiver,
+        mut send: impl FnMut(Lane, bool, &[u8]) -> Result<bool, String>,
+    ) -> Result<(), String> {
         let network = receiver.network.borrow();
         let epoch = network.header[h::EPOCH];
         let ack = network.header[h::ACK_TICK];
         let Some(latest) = self.latest else {
-            if receiver.welcomed && endpoint.now() - self.last_ack >= 100. {
-                self.last_ack = endpoint.now();
+            if receiver.welcomed && now - self.last_ack >= 100. {
+                self.last_ack = now;
                 let mut bytes = [0; 1100];
                 let n = encode(op::ACK, &mut Words::new(&[epoch, ack]), &mut bytes).map_err(str::to_string)?;
-                endpoint.send(Lane::State, false, &bytes[..n]).map_err(|e| e.to_string())?;
+                send(Lane::State, false, &bytes[..n])?;
             }
             return Ok(());
         };
+        // Rendering can run several times between simulation ticks. Retry a pending edge
+        // with the next command, and send a newly generated edge immediately.
+        let sent_key = (latest.sequence, self.edge_id);
+        if self.last_sent_swbf2 == Some(sent_key) && receiver.outcomes.count == 0 {
+            return Ok(());
+        }
         let space_mounted = receiver.space_mounted();
-        if !space_mounted {
-            if !self.owner.allow(latest.tick, self.edge_count, 2) {
-                return Ok(());
-            }
-        } else if latest.sequence <= self.last_sent_space_seq && self.edge_count == 0 {
+        if !space_mounted && !self.owner.allow(latest.tick, self.edge_count, 2) {
             return Ok(());
         }
         let mut count = 0;
@@ -1620,15 +1633,15 @@ impl Sender {
             }
             match encode_swbf2(op::INPUT, &mut Words::new(&x[..at]), &mut bytes, self.inputs.actions().len(), &self.records_buf) {
                 Ok(length) => {
-                    if endpoint.send(Lane::State, false, &bytes[..length]).map_err(|e| e.to_string())? {
+                    if send(Lane::State, false, &bytes[..length])? {
                         self.sent += 1;
                         for st in &states[..commands] {
                             if st.pilot.is_some() {
                                 self.history.mark_space_sent(st.sequence as u32);
                             }
                         }
+                        self.last_sent_swbf2 = Some(sent_key);
                         if space_mounted {
-                            self.last_sent_space_seq = latest.sequence;
                             self.prev_space_state = Some(latest);
                         }
                         let mut result = [0.; 4];
@@ -1663,7 +1676,7 @@ impl Sender {
                 },
             )
             .map_err(|e| e.to_string())?;
-            if endpoint.send(Lane::State, true, &bytes.values[..bytes.at]).map_err(|e| e.to_string())? {
+            if send(Lane::State, true, &bytes.values[..bytes.at])? {
                 receiver.outcomes.count = 0;
             }
         }
@@ -2680,6 +2693,26 @@ mod tests {
         assert!((sender.yaw - stand_dyaw * 0.5).abs() < 1e-12);
     }
 
+    #[test]
+    fn redraws_between_input_ticks_do_not_repeat_an_outstanding_edge() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2));
+        sender.tick(&Default::default(), &Default::default(), &Default::default(), &receiver, 0., 0.);
+        sender.edge(4., sender.latest.unwrap().tick);
+        let mut messages = 0;
+        for accepted in [false, true, true, true] {
+            sender.swbf2_send_with(12., &mut receiver, |_,_,_| { messages += 1; Ok(accepted) }).unwrap();
+        }
+        assert_eq!(messages, 2);
+        sender.edge(4., sender.latest.unwrap().tick);
+        sender.swbf2_send_with(13., &mut receiver, |_,_,_| { messages += 1; Ok(true) }).unwrap();
+        assert_eq!(messages, 3);
+    }
+
     // A 2005 soldier's sprint, block and roll reach the wire on foot as the
     // wire codes and IDs of the two-game contract; a 2004 battle given the
     // same command sends exactly what it sent before.
@@ -2982,7 +3015,7 @@ mod tests {
             let terrain = build(Positions::F32(&floor), &indices);
             let map = MapCollision {
                 tri_bounds: triangle_bounds(&building, &indices),
-                grid: Some(TriangleGrid::new(&floor, &indices)),
+                grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
                 positions: building.into(),
                 indices: indices.clone().into(),
                 polygons: vec![0, 1].into(),

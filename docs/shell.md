@@ -125,8 +125,9 @@ MAIN MENU, not to the Instant Action screen, and so does the port.
   and accept buttons along the bottom, their outer edges on the content's
   (a wide screen's panels, an option page's panel). Instant Action shows
   its lists either side of the highlighted map's flyover, in a frame of its
-  own, the available maps under the game they're from (BATTLEFRONT (2004);
-  the 2005 game's are listed as planned). Option pages, Instant Action and
+  own, the available maps under the game they're from (BATTLEFRONT (2004) and
+  BATTLEFRONT II (2005), each game once it is prepared; a 2005 mission that
+  does not play yet is shown as not playable). Option pages, Instant Action and
   the server browser darken the backdrop behind them. MULTIPLAYER is the
   server browser, all on one screen: JOIN, CREATE (the hosting dialog) and
   LEADERBOARD (planned) tabs; INTERNET or LAN; a search, map, era and ping
@@ -491,11 +492,14 @@ the looks' colours, and the look picked from the menu theme.
   eras, and the era picker offers only its era. A newer import holds every
   battle of the map, and each era plays its own.
 
-With `BFE_DEV_SWBF2_IA=1`, choose Battlefront II (2005) in the Instant Action
-game selector. Its battle menu offers Mos Eisley Hero Assault
-(`swbf2/tat2:gcw:eli`) and Space Mygeeto Space Assault (`swbf2/spa6:cw:ass`).
-Click a battle or use the arrow keys and Enter. Escape returns to the game selector.
-The authority reads the compiled mission under `<content>/swbf2/.content`. Its
+Instant Action's game selector lists each game the player has prepared a map
+of (Battlefront (2004), Battlefront II (2005), or both), and the map list
+shows the chosen game's maps. A 2005 map's entry comes from its prepared
+missions (`<content>/swbf2/.content/maps/<map>/scripts/<era>-<mode>.json`),
+named in the game's own words (`mapname.name.<map>`, `common.era.<era>`,
+`modename.name.<mode>`); ADD opens the era and mode picker when the map has
+more than one prepared mission. The playlist can mix both games' maps; each
+2005 row names its mode. The authority reads the compiled mission under `<content>/swbf2/.content`. Its
 team rosters, landing regions, scores and finish condition govern the battle.
 
 `BFE_DEV_SWBF2_TEAM` selects team 1 or 2. `BFE_DEV_SWBF2_UNIT` selects a

@@ -3,6 +3,10 @@
 extern crate self as bfe_client;
 
 pub mod app;
+
+/// The first argument that makes the client the 2005 mission recorder the preparation tools run
+/// (`bfe-script-tool`'s commands follow it).
+pub const MISSION_RECORDER_ARG: &str = "--mission-recorder";
 pub mod audio;
 pub mod canvas;
 mod canopies;

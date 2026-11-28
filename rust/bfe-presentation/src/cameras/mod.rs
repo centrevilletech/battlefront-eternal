@@ -63,6 +63,7 @@ pub struct Phase {
     pub director: spawn::Director,
     pub skipped: u64,
     near_clearance: bool,
+    authored_pilot_chase: bool,
 }
 // Cold registration refuses a new class with -1. Float-to-usize saturation
 // would otherwise select row zero; rejected and malformed ids use the empty
@@ -166,6 +167,7 @@ impl Phase {
             director: spawn::Director::default(),
             skipped: skipped as u64,
             near_clearance: false,
+            authored_pilot_chase: false,
         }
     }
     /// Enable or disable the 2005 game's round-robin parallel chase pullback
@@ -174,6 +176,14 @@ impl Phase {
     pub fn set_near_clearance(&mut self, enabled: bool) {
         self.near_clearance = enabled;
         self.soldier.near_clearance = enabled;
+    }
+    /// Enable or disable the 2005 game's authored `TrackCenter` / `TrackOffset`
+    /// / `TiltValue` chase camera for ground vehicle pilots (hover, tread, and
+    /// speeder hulls). Defaults to `false` so 2004 ground vehicle chase framing
+    /// stays unchanged.
+    pub fn set_authored_pilot_chase(&mut self, enabled: bool) {
+        self.authored_pilot_chase = enabled;
+        self.vehicle.authored_pilot_chase = enabled;
     }
     // Cold preview/test lifecycle reset, with all linear buffers retained.
     // This mirrors recreating the old camera controllers on a fresh scene.
@@ -186,6 +196,7 @@ impl Phase {
         self.remote = soldier::Soldier::new();
         self.motion = motion::Motion::new();
         self.vehicle = vehicle::Vehicle::new();
+        self.vehicle.authored_pilot_chase = self.authored_pilot_chase;
         self.turret = vehicle::Turret::new();
         self.death = death::Death::default();
         self.shake = shake::Shake::default();

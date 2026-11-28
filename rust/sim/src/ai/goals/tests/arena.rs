@@ -213,7 +213,7 @@ fn install_flat_floor_opt_wall(w: &mut World, wall_at_x0: bool) -> u32 {
         masks: Vec::new().into(),
         has_terrain: true,
         tri_bounds: triangle_bounds(&positions, &indices),
-        grid: Some(TriangleGrid::new(&terrain, &terrain_indices)),
+        grid: Some(TriangleGrid::new(&terrain, &terrain_indices).expect("fixture terrain")),
         positions: positions.into(),
         indices: indices.into(),
         polygons: polygons.into(),

@@ -13,6 +13,8 @@ pub enum ObjectHandle {
     Prop(F4Handle),
     /// Indestructible door, addressed by placement within the current battle.
     Door(u32),
+    /// A Capture the Flag flag, addressed by its index within the current battle.
+    Flag(u32),
     Post(SpawnPost),
     Vehicle { vehicle: Ref<Vehicle>, life: f64 },
 }
@@ -40,17 +42,17 @@ pub enum Event {
     MobilePostOwner { post: Ref<MobilePost>, from: f64, to: f64 },
     MobilePostLost { post: Ref<MobilePost>, from: f64 },
     TimerElapsed { timer: StrId },
-    RegionEntered { region: StrId, unit: F3UnitKey },
-    RegionLeft { region: StrId, unit: F3UnitKey },
-    FlagChanged { flag: StrId, change: FlagChange },
+    /// A character walked into a region a script watches (the battle's region index).
+    RegionEntered { region: u32, character: Ref<Character> },
+    /// A flag of the battle (its index) was taken, dropped or sent home.
+    FlagChanged { flag: u32, change: FlagChange },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlagChange {
-    PickedUp(F3UnitKey),
-    Dropped(F3UnitKey),
-    Returned,
-    Captured { team: f64 },
+    PickedUp(Ref<Character>),
+    Dropped(Ref<Character>),
+    Reset,
 }
 
 /// Events in producer order. The producer and consumer each keep a buffer
@@ -178,6 +180,8 @@ pub trait RuleActions {
     fn end_battle(&mut self, winner: f64) -> bool { self.finish(Outcome::Winner(winner)).is_ok() }
     fn finish(&mut self, _outcome: Outcome) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn character_team(&self, _character: Ref<Character>) -> RuleResult<f64> { Err(RuleError::NotAvailable) }
+    /// The team's characters with a living body, heroes among them.
+    fn team_alive(&self, _team: f64) -> RuleResult<u32> { Err(RuleError::NotAvailable) }
     fn character_class(&self, _character: Ref<Character>) -> RuleResult<StrId> { Err(RuleError::NotAvailable) }
     fn character_is_human(&self, _character: Ref<Character>) -> RuleResult<bool> { Err(RuleError::NotAvailable) }
     fn text(&mut self, _id: StrId) -> RuleResult<&[u16]> { Err(RuleError::NotAvailable) }
@@ -195,6 +199,7 @@ pub trait RuleActions {
     fn object_shields(&mut self, _object: &ObjectHandle) -> RuleResult<(f64, f64, f64)> { Err(RuleError::NotAvailable) }
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_passage_barrier(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn set_planning_arcs(&mut self, _name: &str, _blocked: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_property(&mut self, _object: &ObjectHandle, _property: ObjectProperty) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_health(&mut self, object: &ObjectHandle, value: f64) -> RuleResult<()> {
         self.set_property(object, ObjectProperty::Health(value))
@@ -205,7 +210,19 @@ pub trait RuleActions {
     }
     fn start_timer(&mut self, timer: StrId, seconds: f64) -> bool;
     fn stop_timer(&mut self, _timer: StrId) -> bool { false }
+    /// The battle's flags and watchable regions (Capture the Flag).
+    fn ctf(&self) -> Option<&crate::battle::ctf::Ctf> { None }
+    fn ctf_mut(&mut self) -> Option<&mut crate::battle::ctf::Ctf> { None }
+    /// Send a flag home now, raising its reset for the next delivery.
+    fn reset_flag(&mut self, _flag: u32) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    /// Credit one character's own score without touching his team's.
+    fn award_personal(&mut self, _character: Ref<Character>, _points: i32) -> RuleResult<()> { Err(RuleError::NotAvailable) }
 }
+
+/// The game's personal awards for a flag taken and a flag captured, as its
+/// own points table gives them.
+pub const FLAG_PICKUP_POINTS: i32 = 1;
+pub const FLAG_CAPTURE_POINTS: i32 = 10;
 
 /// A mode receives one batch per active tick, even when it is empty.
 pub trait EventRules {
@@ -265,6 +282,8 @@ pub struct EventDriven {
     /// The goal bots of these rules, installed with them.
     bots: Option<Box<crate::ai::goals::GoalController>>,
     unassigned_inputs: Option<Box<crate::ai::goals::SoldierInputs>>,
+    /// The battle's flags and watchable regions, when its map has flags.
+    ctf: Option<Box<crate::battle::ctf::Ctf>>,
 }
 
 impl EventDriven {
@@ -288,6 +307,7 @@ impl EventDriven {
             score_limit: None,
             objects: MissionObjects::default(),
             bots: None,
+            ctf: None,
             unassigned_inputs: None,
         }
     }
@@ -295,6 +315,7 @@ impl EventDriven {
     pub(crate) fn digest_into(&self, h: &mut super::super::script::state::MissionDigest) {
         h.field(&(self.prepared,self.command_limit,self.timer_limit,self.score_limit));
         h.field(&(&self.scores,self.target_winner,&self.personal,&self.timers,&self.waves));
+        if let Some(ctf) = &self.ctf { ctf.digest_into(h); }
         self.batch.digest_into(h);
     }
 
@@ -314,6 +335,9 @@ impl EventDriven {
     pub fn team_points(&self) -> &[u32; TEAM_COUNT] { &self.scores }
     pub fn score_limit(&self) -> Option<u32> { self.score_limit }
     pub fn personal_points(&self) -> &[PersonalScore] { &self.personal }
+    pub(crate) fn reset_personal_points(&mut self, who: Ref<Character>) {
+        self.personal.retain(|row| row.character != who);
+    }
     /// Armed native deadlines in insertion order, with remaining time in 60 Hz ticks.
     pub fn running_timers(&self) -> impl Iterator<Item=(StrId,f64)> + '_ {
         self.timers.iter().map(|timer| (timer.name,timer.remaining_ticks))
@@ -325,6 +349,13 @@ impl EventDriven {
         self.admit_objects(objects, score_limit);
         self
     }
+
+    /// The flags and regions admitted with the mission's map.
+    pub(crate) fn admit_ctf(&mut self, ctf: Option<Box<crate::battle::ctf::Ctf>>) {
+        self.ctf = ctf;
+    }
+    pub fn ctf(&self) -> Option<&crate::battle::ctf::Ctf> { self.ctf.as_deref() }
+    pub(crate) fn ctf_mut(&mut self) -> Option<&mut crate::battle::ctf::Ctf> { self.ctf.as_deref_mut() }
 
     pub(crate) fn admit_objects(&mut self, objects: MissionObjects, score_limit: Option<u32>) {
         self.objects = objects;
@@ -410,6 +441,8 @@ impl EventDriven {
 
     /// The goal bots, when these rules have a goal table.
     pub(crate) fn goal_bots(&mut self) -> Option<&mut crate::ai::goals::GoalController> { self.bots.as_deref_mut() }
+    /// The goal bots to look at, for tools.
+    pub(crate) fn goal_bots_view(&self) -> Option<&crate::ai::goals::GoalController> { self.bots.as_deref() }
     pub(crate) fn take_goal_bots(&mut self) -> Option<Box<crate::ai::goals::GoalController>> { self.bots.take() }
     pub(crate) fn restore_goal_bots(&mut self, bots: Box<crate::ai::goals::GoalController>) { self.bots = Some(bots); }
     pub(crate) fn accepts_goal_handles(&self, handles: &crate::ai::goals::GoalHandles) -> bool {
@@ -456,12 +489,19 @@ impl EventDriven {
                 objects: &self.objects,
                 timers: &mut self.timers,
                 timer_limit: self.timer_limit,
+                ctf: self.ctf.as_deref_mut(),
             };
+            for event in self.batch.events() {
+                if let Event::FlagChanged { change: FlagChange::PickedUp(character), .. } = event {
+                    let _ = actions.award_personal(*character, FLAG_PICKUP_POINTS);
+                }
+            }
             #[cfg(test)]
             crate::ai::owned::tests::rules_handler(||self.handler.tick(dt,&self.batch,&mut actions));
             #[cfg(not(test))]
             self.handler.tick(dt,&self.batch,&mut actions);
             if let Some(bots) = self.bots.as_deref_mut() {
+                bots.see_flags(self.ctf.as_deref());
                 let table = self.handler.ai_goals().unwrap_or(&crate::ai::goals::NO_GOALS);
                 if bots.resolve_due(table) {
                     if let Some(objects) = world.rule_objects() {
@@ -498,6 +538,7 @@ struct Actions<'a, W: ?Sized> {
     commands_refused: u32,
     timers: &'a mut Vec<Timer>,
     timer_limit: usize,
+    ctf: Option<&'a mut crate::battle::ctf::Ctf>,
 }
 
 fn score_slot(team: f64) -> Option<usize> {
@@ -644,6 +685,13 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn character_team(&self, character: Ref<Character>) -> RuleResult<f64> {
         Ok(self.s.character.get(character).ok_or(RuleError::StaleHandle)?.team)
     }
+    fn team_alive(&self, team: f64) -> RuleResult<u32> {
+        score_slot(team).ok_or(RuleError::InvalidValue)?;
+        let s = &*self.s;
+        Ok(s.battle.characters.iter().filter_map(|r| s.character.get(*r))
+            .filter(|c| c.team == team && c.unit.and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive && !u.combat.dead))
+            .count() as u32)
+    }
     fn character_class(&self, character: Ref<Character>) -> RuleResult<StrId> {
         let c = self.s.character.get(character).ok_or(RuleError::StaleHandle)?;
         c.class_name.or_else(|| self.s.unit.get(c.unit?).map(|u| u.class_name)).ok_or(RuleError::NotAvailable)
@@ -656,6 +704,7 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     }
     fn find_object(&mut self, name: &str) -> RuleResult<ObjectHandle> {
         let object = self.objects.find(name)?;
+        if let ObjectHandle::Flag(_) = object { return Ok(object.clone()); }
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.current(self.s, object)
     }
     fn object_name(&self, object: &ObjectHandle) -> RuleResult<&str> {
@@ -665,6 +714,10 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         self.objects.row(object)?.class.as_deref().ok_or(RuleError::NotAvailable)
     }
     fn object_state(&mut self, object: &ObjectHandle) -> RuleResult<ObjectState> {
+        if let ObjectHandle::Flag(i) = object {
+            let flag = self.ctf.as_deref().and_then(|c| c.flags.get(*i as usize)).ok_or(RuleError::StaleHandle)?;
+            return Ok(ObjectState { alive: true, team: Some(flag.team), health: None });
+        }
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.state(self.s, object)
     }
     fn object_shields(&mut self, object: &ObjectHandle) -> RuleResult<(f64, f64, f64)> {
@@ -684,10 +737,46 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         self.commands_used += 1;
         Ok(())
     }
+    fn set_planning_arcs(&mut self, name: &str, blocked: bool) -> RuleResult<()> {
+        self.check_command()?;
+        if !self.world.rule_objects().is_some_and(|port| port.planning_arcs(name, blocked)) {
+            return Err(RuleError::NotAvailable);
+        }
+        self.commands_used += 1;
+        Ok(())
+    }
     fn set_property(&mut self, object: &ObjectHandle, property: ObjectProperty) -> RuleResult<()> {
         self.check_command()?;
+        if let ObjectHandle::Flag(i) = object {
+            let flag = self.ctf.as_deref_mut().and_then(|c| c.flags.get_mut(*i as usize)).ok_or(RuleError::StaleHandle)?;
+            if let ObjectProperty::Team(team) = property { flag.team = team; }
+            self.commands_used += 1;
+            return Ok(());
+        }
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.change(self.s, object, property)?;
         self.commands_used += 1;
+        Ok(())
+    }
+    fn kill_object(&mut self, object: &ObjectHandle) -> RuleResult<()> {
+        match object {
+            ObjectHandle::Flag(i) => self.reset_flag(*i),
+            _ => self.set_health(object, 0.0),
+        }
+    }
+    fn ctf(&self) -> Option<&crate::battle::ctf::Ctf> { self.ctf.as_deref() }
+    fn ctf_mut(&mut self) -> Option<&mut crate::battle::ctf::Ctf> { self.ctf.as_deref_mut() }
+    fn award_personal(&mut self, character: Ref<Character>, points: i32) -> RuleResult<()> {
+        let team = self.character_team(character)?;
+        self.apply_award(team, Some(character), points, 0).map(|_| ())
+    }
+    fn reset_flag(&mut self, flag: u32) -> RuleResult<()> {
+        self.command()?;
+        let ctf = self.ctf.as_deref_mut().ok_or(RuleError::NotAvailable)?;
+        let mut raised = Vec::new();
+        if !ctf.reset(flag, &mut raised) { return Err(RuleError::StaleHandle); }
+        if let Some(queue) = self.world.rule_events() {
+            for event in raised { queue.push(event); }
+        }
         Ok(())
     }
 

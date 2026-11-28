@@ -1,4 +1,4 @@
-//! Read-only soldier observations for mission battle screens.
+//! Read-only on-foot unit observations for mission battle screens.
 use super::{
     contact::{identity, LifeId},
     World,
@@ -28,6 +28,48 @@ pub struct Equipped<'a> {
     pub heat: Option<f32>,
     pub overheated: bool,
     pub refire: Option<f32>,
+}
+
+/// A mount the local on-foot player can board with the use key right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnterableMount {
+    Vehicle,
+    Turret,
+}
+
+/// The numbers of a weapon's definition its battle screen gauges read
+/// (`HeatPerShot`, `HeatThreshold`, `ReloadTime`, `ShotDelay`; not a number
+/// when the definition has none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GaugeNumbers {
+    pub heat_per_shot: f64,
+    pub heat_threshold: f64,
+    pub reload_time: f64,
+    pub shot_delay: f64,
+}
+
+/// A selected weapon's heat gauge, its overheated mark and its refire gauge,
+/// from its definition's numbers and its state now (heat, overheated, the
+/// reload and the shot wait left): the one rule of Instant Action's screens,
+/// which read the world's weapon, and of an online client's, which read the
+/// predicted one (the server corrects its heat). The heat gauge shows for a
+/// weapon that heats; the refire gauge fills while it cools from an overheat,
+/// reloads, or waits a shot delay of 0.45 s or more.
+pub fn gauges(numbers: GaugeNumbers, heat: f64, overheated: bool, reload_left: f64, wait: f64) -> (Option<f32>, bool, Option<f32>) {
+    let GaugeNumbers { heat_per_shot, heat_threshold, reload_time, shot_delay } = numbers;
+    let uses_heat = (heat_per_shot.is_finite() && heat_per_shot > 0.) || (heat.is_finite() && heat > 0.);
+    let threshold = if heat_threshold.is_finite() { heat_threshold.clamp(0., 0.99) } else { 0. };
+    let refire = if uses_heat && overheated {
+        let span = jsrt::conv::js_max(1. - threshold, 1e-4);
+        Some(((heat - threshold) / span).clamp(0., 1.) as f32)
+    } else if reload_left > 0. && reload_time.is_finite() && reload_time > 0. {
+        Some((1. - reload_left / reload_time).clamp(0., 1.) as f32)
+    } else if wait > 0. && shot_delay.is_finite() && shot_delay >= 0.45 {
+        Some((1. - wait / shot_delay).clamp(0., 1.) as f32)
+    } else {
+        None
+    };
+    (uses_heat.then_some(heat.clamp(0., 1.) as f32), overheated, refire)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,7 +135,7 @@ fn weapon_icons(obj: &JsObj) -> (&str, &str) {
 
 impl World {
     /// Whether this life of the unit holds a seat of a Space craft (its pilot or a gunner).
-    fn in_space_craft(&self, unit: crate::store::Ref<crate::gen::Unit>) -> bool {
+    pub(crate) fn in_space_craft(&self, unit: crate::store::Ref<crate::gen::Unit>) -> bool {
         self.space().is_some_and(|space| {
             space.fighters.iter().filter(|f| f.alive)
                 .flat_map(|f| std::iter::once(f.pilot).chain(f.gunners))
@@ -112,13 +154,16 @@ impl World {
             let Some(unit) = self.sim.store.unit.get(*r) else {
                 continue;
             };
-            let Some(life) = infantry
-                .lives
-                .get(r.slot as usize)
-                .and_then(Option::as_ref)
-                .filter(|l| l.slab == r.gen && l.generation == unit.generation)
-            else {
-                continue;
+            let (energy, max_energy, guarding) = match &unit.soldier {
+                crate::gen::UnitBody::Soldier(_) => {
+                    let Some(life) = infantry.lives.get(r.slot as usize).and_then(Option::as_ref)
+                        .filter(|life| life.slab == r.gen && life.generation == unit.generation)
+                    else { continue };
+                    (life.movement.energy, infantry.classes[life.class].tuning.energy_capacity, life.guard.is_some())
+                }
+                crate::gen::UnitBody::Droideka(walker) => {
+                    walker.shield.as_ref().map_or((0., 0., false), |s| (s.value, s.max, false))
+                }
             };
             // A soldier in a seat, a vehicle's or a Space craft's (its pilot or a
             // gunner), has no body on the battlefield's screens.
@@ -152,23 +197,13 @@ impl World {
                     };
                     let power = level.obj.get("EnergyDrain").num() > 0.
                         || base == "areaeffectweapon";
-                    let heat_per_shot = level.obj.get("HeatPerShot").num();
-                    let uses_heat = (heat_per_shot.is_finite() && heat_per_shot > 0.)
-                        || (w.heat.is_finite() && w.heat > 0.);
-                    let heat_threshold = level.obj.get("HeatThreshold").num();
-                    let threshold = if heat_threshold.is_finite() { heat_threshold.clamp(0., 0.99) } else { 0. };
-                    let reload_time = level.obj.get("ReloadTime").num();
-                    let shot_delay = level.obj.get("ShotDelay").num();
-                    let refire = if uses_heat && w.overheated {
-                        let span = jsrt::conv::js_max(1. - threshold, 1e-4);
-                        Some(((w.heat - threshold) / span).clamp(0., 1.) as f32)
-                    } else if w.reload_left > 0. && reload_time.is_finite() && reload_time > 0. {
-                        Some((1. - w.reload_left / reload_time).clamp(0., 1.) as f32)
-                    } else if w.wait > 0. && shot_delay.is_finite() && shot_delay >= 0.45 {
-                        Some((1. - w.wait / shot_delay).clamp(0., 1.) as f32)
-                    } else {
-                        None
+                    let numbers = GaugeNumbers {
+                        heat_per_shot: level.obj.get("HeatPerShot").num(),
+                        heat_threshold: level.obj.get("HeatThreshold").num(),
+                        reload_time: level.obj.get("ReloadTime").num(),
+                        shot_delay: level.obj.get("ShotDelay").num(),
                     };
+                    let (heat, overheated, refire) = gauges(numbers, w.heat, w.overheated, w.reload_left, w.wait);
                     let (icon, icon_fallback) = weapon_icons(&level.obj);
                     slots[channel] = Some(Equipped {
                         id: w.def.0,
@@ -188,16 +223,13 @@ impl World {
                         },
                         clip: (!unlimited && !w.bottomless && w.clip.is_finite())
                             .then_some(w.clip.clamp(0., 1.) as f32),
-                        heat: uses_heat.then_some(w.heat.clamp(0., 1.) as f32),
-                        overheated: w.overheated,
+                        heat,
+                        overheated,
                         refire,
                     });
                 }
             }
             let pos = unit.position();
-            // The guard that actually answers an attack: the combo state can still say
-            // guarding after a hold dropped it.
-            let guarding = life.guard.is_some();
             observe(Soldier {
                 life: identity(*r, unit),
                 human: unit.human,
@@ -211,8 +243,8 @@ impl World {
                 yaw: unit.aim_yaw(),
                 health: unit.combat.health,
                 max_health: unit.combat.max_health,
-                energy: life.movement.energy,
-                max_energy: infantry.classes[life.class].tuning.energy_capacity,
+                energy,
+                max_energy,
                 guarding,
                 slots,
             });
@@ -396,6 +428,23 @@ impl World {
             health: target.combat.health,
             max_health: target.combat.max_health,
         })
+    }
+
+    /// The vehicle hull or turret currently in reach of the local on-foot player's use key.
+    pub fn screen_local_enterable_mount(&mut self) -> Option<EnterableMount> {
+        let local = {
+            let store = &self.sim.store;
+            store.units.list.iter().find_map(|member| {
+                let Member::Unit(r) = *member else { return None };
+                let u = store.unit.get(r)?;
+                (u.human && u.alive && !u.dead && !u.combat.dead && !u.removed && u.seat.is_none() && !self.in_space_craft(r))
+                    .then_some(r)
+            })
+        }?;
+        match crate::vehicles::module::f2::live_seats::mount_in_reach_in(self, local, true)? {
+            crate::seats::boarding::Mount::Hull(_) => Some(EnterableMount::Vehicle),
+            crate::seats::boarding::Mount::Turret(_) => Some(EnterableMount::Turret),
+        }
     }
 }
 
@@ -586,5 +635,28 @@ mod tests {
             ])),
             ("imp_weap_hero_bobarifle", "imp_weap_inf_rifle")
         );
+    }
+}
+
+#[cfg(test)]
+mod gauge_tests {
+    use super::{gauges, GaugeNumbers};
+
+    const NONE: f64 = f64::NAN;
+
+    // The four gauges' cases: a heating gun, overheated and cooling, a reload, a long shot delay and a short one.
+    #[test]
+    fn a_weapon_shows_its_heat_and_fills_its_refire_gauge_while_it_cools_reloads_or_waits() {
+        let gun = GaugeNumbers { heat_per_shot: 0.1, heat_threshold: 0.4, reload_time: NONE, shot_delay: 0.2 };
+        assert_eq!(gauges(gun, 0.5, false, 0., 0.1), (Some(0.5), false, None), "heating, firing fast: heat only");
+        assert_eq!(gauges(gun, 0.7, true, 0., 0.), (Some(0.7), true, Some(0.5)), "overheated: cooled half way to its threshold");
+        let rifle = GaugeNumbers { heat_per_shot: NONE, heat_threshold: NONE, reload_time: 2., shot_delay: 0.6 };
+        assert_eq!(gauges(rifle, 0., false, 0.5, 0.), (None, false, Some(0.75)), "a reload three quarters done");
+        assert_eq!(gauges(rifle, 0., false, 0., 0.15), (None, false, Some(0.75)), "a long shot delay");
+        let quick = GaugeNumbers { shot_delay: 0.3, ..rifle };
+        assert_eq!(gauges(quick, 0., false, 0., 0.15), (None, false, None), "a short shot delay shows nothing");
+        let none = GaugeNumbers { heat_per_shot: NONE, heat_threshold: NONE, reload_time: NONE, shot_delay: NONE };
+        assert_eq!(gauges(none, 0.2, false, 0., 0.), (Some(0.2), false, None), "heat the definition does not name still shows");
+        assert_eq!(gauges(none, 0., false, 0., 0.), (None, false, None));
     }
 }

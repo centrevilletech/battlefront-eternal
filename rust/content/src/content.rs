@@ -17,6 +17,12 @@ use crate::regions::{death_regions, BuiltRegion};
 use crate::value::{Object, Value};
 use bfe_family::GameFamily;
 use std::collections::HashMap;
+
+/// The clips a droideka walks, rolls and dies by, in both games' banks.
+const DROIDEKA_CLIPS: [&str; 12] = [
+    "idle", "turnl", "turnr", "death01", "idle_to_leftfoot", "walk_leftfoot_rightfoot", "walk_rightfoot_leftfoot",
+    "leftfoot_to_idle", "rightfoot_to_idle", "fold", "roll", "unfold",
+];
 use std::rc::Rc;
 
 /// A vehicle class's template (src/vehicles.js 1971-2000, without the
@@ -95,9 +101,9 @@ pub struct Content {
     pub placed_items: Vec<PlacedItem>,
 }
 
-/// A 2005 starfighter's or gunship's model as a rig (`sides/<side>/craftrigs.json`,
+/// A 2005 craft's or ground vehicle's model as a rig (`sides/<side>/craftrigs.json`,
 /// presentation only: read by the presentation's loader, never by a battle's
-/// admission) and the takeoff clip its class plays on the rig's bones.
+/// admission) and the takeoff clip its class plays on the rig's bones (a flyer's).
 #[derive(Clone, Debug)]
 pub struct CraftRig {
     pub class: String,
@@ -141,6 +147,23 @@ impl CraftRig {
         groups
     }
 
+    /// The model name all of a vehicle's parts are registered under, in their
+    /// order, for the hull pipeline to draw them on its own rig.
+    pub fn hull_name(model: &str) -> String {
+        format!("hullrig:{model}")
+    }
+
+    /// What the hull pipeline draws for the vehicle template of `model` whose
+    /// pack holds `parts`, and the name its materials are registered under:
+    /// those parts when there are any (a 2004 pack always has them), else the
+    /// rig of that model the presentation read (a 2005 vehicle's pack has none).
+    pub fn drawn_parts<'a>(model: &str, parts: &'a [crate::models::Part], rigs: &'a [CraftRig]) -> (String, &'a [crate::models::Part]) {
+        match rigs.iter().find(|r| r.model.eq_ignore_ascii_case(model)).filter(|_| parts.is_empty()) {
+            Some(rig) => (Self::hull_name(&rig.model), &rig.parts),
+            None => (model.to_string(), parts),
+        }
+    }
+
     /// The model name a group's parts are registered and drawn under.
     pub fn group_name(&self, bone: Option<usize>) -> String {
         match bone {
@@ -151,8 +174,9 @@ impl CraftRig {
 }
 
 /// The craft rigs of one 2005 side (`craftrigs.json` and its vertex and index
-/// buffers): each flyer class of the side whose model has a rig, with its
-/// `takeoff` clip from the side's banks bound to the rig's bones by CRC.
+/// buffers): each flyer, hover and walker class of the side whose model has a
+/// rig, with its `takeoff` clip from the side's banks bound to the rig's bones
+/// by CRC (a flyer's; a ground vehicle has none).
 pub fn craft_rigs(battle: &Battle, side: &str, rigs: &Value, buf: &[u8], index: &[u8]) -> Result<Vec<CraftRig>, String> {
     let mut out = Vec::new();
     let Some(units) = battle.sides.iter().find(|s| s.name == side).and_then(|s| s.units.as_object()) else {
@@ -177,7 +201,7 @@ pub fn craft_rigs(battle: &Battle, side: &str, rigs: &Value, buf: &[u8], index: 
         &format!("sides/{side}/craftrigs.json"),
     )?;
     for (class_name, def) in units.entries() {
-        if !matches!(def.get("base").and_then(Value::as_str), Some("flyer" | "commandflyer")) {
+        if !matches!(def.get("base").and_then(Value::as_str), Some("flyer" | "commandflyer" | "hover" | "walker" | "commandwalker")) {
             continue;
         }
         let Some(model) = def.get("model").and_then(Value::as_str).map(str::to_ascii_lowercase) else {
@@ -344,6 +368,7 @@ impl Content {
         let mut body_clips = Vec::new();
         let mut unit_clips = Vec::new();
         let mut unit_anim_stats = Vec::new();
+        let mut swbf2_walker_clips: Vec<(String, Clips)> = Vec::new();
         if let Some(swbf2) = b.swbf2.as_ref() {
             let common_floats = floats(&swbf2.common_anim_bin)?;
             let common_bank_names: Vec<String> = swbf2
@@ -444,6 +469,28 @@ impl Content {
                     unit_anim_stats.push((unit_key, stats));
                 }
             }
+            // A droideka walks by its own bank, as the 2004 game's does: the 2005 bank names its clips
+            // by CRC, so they are found by the walker's clip names.
+            let walker_names: HashMap<String, Vec<String>> = DROIDEKA_CLIPS.iter()
+                .map(|name| (crate::zero_hash::crc_hex(name), vec![(*name).to_string()])).collect();
+            for side in &b.sides {
+                let Some(units) = side.units.as_object() else { continue };
+                let Some((meta, side_fl)) = side_floats.get(side.name.as_str()) else { continue };
+                for (class_name, def) in units.entries() {
+                    if def.get("base").and_then(Value::as_str) != Some("walkerdroid") { continue; }
+                    let Some(model) = def.get("model").and_then(Value::as_str) else { continue };
+                    let body_key = format!("{}/{model}", side.name);
+                    let Some((_, actor)) = actors.iter().find(|(k, _)| *k == body_key) else { continue };
+                    let bank = def.get("properties").and_then(Value::as_array).and_then(|props| props.iter().find_map(|p| {
+                        p.at(0).and_then(Value::as_str).filter(|k| k.eq_ignore_ascii_case("AnimationName"))?;
+                        p.at(1).and_then(Value::as_str)
+                    })).unwrap_or(model);
+                    let (clips, stats) = load_clips_by_crc(meta, side_fl, &[bank.to_string()], &bone_names(actor), &walker_names)?;
+                    if !stats.banks.is_empty() {
+                        swbf2_walker_clips.push((format!("{}/{class_name}", side.name), clips));
+                    }
+                }
+            }
         } else {
             let anim_floats = floats(&b.anim_buf)?;
             let mut banks: Vec<(String, Rc<Clips>)> = Vec::new();
@@ -464,7 +511,7 @@ impl Content {
             }
         }
         // Droideka classes: their own clips on their bodies (buildBody).
-        let mut walker_clips = Vec::new();
+        let mut walker_clips = swbf2_walker_clips;
         for side in &b.sides {
             let Some(units) = side.units.as_object() else { continue };
             for (class, def) in units.entries() {
@@ -498,7 +545,7 @@ impl Content {
                 let shape = json_shape(col);
                 let parts = models.get(name).cloned().unwrap_or_default();
                 let wheel_radii = crate::derived::wheel_radii(&parts);
-                let muzzle_tips = crate::derived::vehicle_muzzle_tips(rig, &parts);
+                let muzzle_tips = crate::derived::vehicle_muzzle_tips(rig, &parts)?;
                 let clips = match def.get("animations").and_then(|a| a.get(name)).filter(|m| m.truthy()) {
                     Some(meta) => {
                         let names: Vec<String> = crate::derived::rig_bones(rig).into_iter().map(|b| b.name).collect();
@@ -732,5 +779,40 @@ impl Content {
 
     pub fn actor(&self, key: &str) -> Option<&Actor> {
         self.actors.iter().find(|(k, _)| k == key).map(|(_, a)| a)
+    }
+}
+
+#[cfg(test)]
+mod craft_rig_tests {
+    use super::*;
+
+    fn part(texture: &str) -> crate::models::Part {
+        crate::models::Part {
+            data: vec![0.0; 8],
+            index: vec![],
+            sphere_center: crate::three::Vector3::new(0.0, 0.0, 0.0),
+            sphere_radius: 0.0,
+            record: crate::json::parse_bytes(format!(r#"{{"texture":"{texture}"}}"#).as_bytes()).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_vehicle_with_no_drawn_parts_in_its_pack_is_drawn_from_its_models_rig() {
+        let rigs = vec![CraftRig {
+            class: "made_up_tank_class".into(),
+            model: "made_up_tank".into(),
+            bones: Value::Null,
+            parts: vec![part("hull"), part("turret")],
+            takeoff: None,
+        }];
+        let (name, drawn) = CraftRig::drawn_parts("Made_Up_Tank", &[], &rigs);
+        assert_eq!((name.as_str(), drawn.len()), ("hullrig:made_up_tank", 2));
+        // A pack with its own parts (every 2004 vehicle) keeps them and its name.
+        let own = vec![part("pack")];
+        let (name, drawn) = CraftRig::drawn_parts("made_up_tank", &own, &rigs);
+        assert_eq!((name.as_str(), drawn.len()), ("made_up_tank", 1));
+        // No rig for the model: nothing new to draw.
+        let (name, drawn) = CraftRig::drawn_parts("made_up_walker", &[], &rigs);
+        assert_eq!((name.as_str(), drawn.len()), ("made_up_walker", 0));
     }
 }

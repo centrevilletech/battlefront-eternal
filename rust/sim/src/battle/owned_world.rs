@@ -17,6 +17,10 @@ pub trait Services: Mounts + Targets {
     fn building_attacker(&mut self, s: &Store, building: Ref<Building>) -> Option<Ref<Character>>;
     fn vehicle_attacker(&mut self, s: &Store, vehicle: Ref<Vehicle>) -> Option<Ref<Character>>;
     fn piloted(&mut self, s: &Store, unit: Ref<Unit>) -> Option<[f64;3]>;
+    /// See [`PhaseWorld::flying`].
+    fn flying(&mut self, _s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) { out.clear(); }
+    /// See [`PhaseWorld::flag_carriers`].
+    fn flag_carriers(&mut self, _s: &Store, _carriers: &[Ref<Character>]) {}
     fn relation(&mut self, a: f64, b: f64) -> f64;
     fn prepare_record(&mut self, s: &mut Store, character: Ref<Character>);
     fn point(&mut self, s: &mut Store, character: Option<Ref<Character>>);
@@ -100,6 +104,16 @@ impl<S: Services> PostsWorld for World<'_, S> {
         super::fleet_posts::spawn_points(s,r,into,|from,direction,span,body| self.services.cast_spawn(from,direction,span,body));
     }
 }
+fn records_time(s: &Store, c: &Character, mission_waves: impl FnOnce() -> bool) -> bool {
+    if !c.human { return true; }
+    match c.unit {
+        Some(body) => s.unit.get(body).is_some_and(|unit| !unit.removed),
+        // A mission wave clears the character's unit until it deploys him.
+        None if c.spawn.is_some() && mission_waves() => false,
+        None => matches!(s.human_spawn.phase, crate::gen::HumanPhase::Alive | crate::gen::HumanPhase::Dying),
+    }
+}
+
 impl<S: Services> RulesWorld for World<'_, S> {
     /// Whose end-of-match record tallies this tick: every bot, and a player
     /// from his spawn until his body is gone and his spawn screen opens. A
@@ -107,7 +121,7 @@ impl<S: Services> RulesWorld for World<'_, S> {
     /// included) never moves the single-player spawn phase, so his body is
     /// the test.
     fn stats_active(&mut self, s: &Store, _: Ref<Character>, c: &Character, _: bool) -> bool {
-        !c.human || c.unit.is_some() || matches!(s.human_spawn.phase, crate::gen::HumanPhase::Alive | crate::gen::HumanPhase::Dying)
+        records_time(s, c, || self.services.rule_events().is_some_and(|events| events.mission_events()))
     }
     fn prepare_record(&mut self, s: &mut Store, r: Ref<Character>) { self.services.prepare_record(s,r); }
     fn relation(&mut self, a: f64, b: f64) -> f64 { self.services.relation(a,b) }
@@ -148,6 +162,7 @@ impl<S: Services> RulesWorld for World<'_, S> {
 }
 impl<S: Services> SpawningWorld for World<'_, S> {
     fn unlimited_reinforcements(&mut self) -> bool { self.services.rule_events().is_some() }
+    fn avoids_hulls(&mut self) -> bool { self.services.rule_events().is_some() }
     fn spawn_goal(&mut self, s: &Store, r: Ref<Character>) -> Option<[f64;3]> {
         if self.prepared.enhanced {spawning::objective_position(s,r,self)}else{None}
     }
@@ -166,6 +181,8 @@ impl<S: Services> PhaseWorld for World<'_, S> {
         let mounted = Self::mounted(s,self.local);
         self.prepared.registry.visit(s,self.local,mounted,self.services,visit);
     }
+    fn flying(&mut self, s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) { self.services.flying(s, out); }
+    fn flag_carriers(&mut self, s: &Store, carriers: &[Ref<Character>]) { self.services.flag_carriers(s, carriers); }
     fn building_attacker(&mut self, s: &Store, building: Ref<Building>) -> Option<Ref<Character>> {
         self.services.building_attacker(s,building)
     }
@@ -207,8 +224,6 @@ impl<S: Services> tail::World for World<'_, S> {
 }
 
 /// The two tail schedulers and their retained buffers form one ownership span.
-/// Human statistics intentionally follow the local spawn phase for every human,
-/// including server humans, matching Game's existing statsActive closure.
 pub struct Owner {
     pub tail: tail::Tail,
     pub prepared: Prepared,
@@ -237,4 +252,49 @@ impl<S: Services + super::stats::TextWorld> super::stats::TextWorld for World<'_
 
 impl<S: Services + spawning::RandomWorld> spawning::RandomWorld for World<'_, S> {
     fn random_next(&mut self, stream: u32) -> f64 { self.services.random_next(stream) }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+    use crate::battle::stats;
+    use crate::store::Strings;
+
+    #[test]
+    fn a_waiting_player_does_not_borrow_another_players_spawn_phase() {
+        let mut store = Store::default();
+        store.human_spawn.phase = crate::gen::HumanPhase::Alive;
+        let waiting = Character { human: true, spawn: Some(crate::gen::Spawn::default()), ..Default::default() };
+        assert!(!records_time(&store, &waiting, || true));
+        assert!(records_time(&store, &waiting, || false));
+    }
+
+    #[test]
+    fn a_retained_body_earns_life_and_class_time_only_in_play() {
+        let mut strings = Strings::default();
+        let mut store = Store::default();
+        let class = strings.intern_str("scout");
+        let body = store.unit.insert(Unit { removed: true, dead: true, ..Default::default() });
+        let mut player = Character { human: true, unit: Some(body), class_name: Some(class), team: 1., ..Default::default() };
+        let advance = |store: &Store, player: &mut Character| {
+            if records_time(store, player, || false) {
+                stats::tick_character(1., player, &strings, None);
+            }
+        };
+        advance(&store, &mut player);
+        player.team = 2.;
+        advance(&store, &mut player);
+        for slot in &stats::record_of(&mut player).slots {
+            assert_eq!((slot.life_best, slot.deaths), (0., 0.));
+            assert!(slot.classes.is_empty());
+        }
+        let unit = store.unit.get_mut(body).unwrap();
+        unit.removed = false;
+        unit.dead = false;
+        unit.alive = true;
+        advance(&store, &mut player);
+        let record = stats::record_of(&mut player);
+        assert_eq!((record.slots[0].life_best, record.slots[1].life_best), (0., 1.));
+        assert_eq!(record.slots[1].classes[0].time, 1.);
+    }
 }

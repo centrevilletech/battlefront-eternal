@@ -17,9 +17,11 @@ fn read_common(path: &Path) -> Option<CommonText> {
 }
 
 pub(super) fn load(content_dir: &Path) -> HashMap<String, String> {
-    // A caller can supply the shared content root or an individual prepared game.
+    // A caller can supply the shared content root (with swbf2/.content or swbf2/)
+    // or an individual prepared game folder.
     let common = Path::new("common/common.json");
-    let Some(pack) = read_common(&content_dir.join("swbf2").join(common))
+    let Some(pack) = read_common(&content_dir.join("swbf2").join(".content").join(common))
+        .or_else(|| read_common(&content_dir.join("swbf2").join(common)))
         .or_else(|| read_common(&content_dir.join(common))) else {
         return HashMap::new();
     };
@@ -93,6 +95,12 @@ mod tests {
         let expected = HashMap::from([(key.to_string(), "test".to_string()), ("NumpadAdd".into(), "test plus".into())]);
         assert_eq!(load(&root), expected);
         assert_eq!(load(&game), expected);
+        let dotted = root.join("swbf2").join(".content");
+        std::fs::create_dir_all(dotted.join("common")).unwrap();
+        let dotted_pack = serde_json::json!({"family":"swbf2","strings":{(&hash):"dotted", (&plus):"dotted plus"}});
+        std::fs::write(dotted.join("common/common.json"), dotted_pack.to_string()).unwrap();
+        let expected_dotted = HashMap::from([(key.to_string(), "dotted".to_string()), ("NumpadAdd".into(), "dotted plus".to_string())]);
+        assert_eq!(load(&root), expected_dotted);
         std::fs::remove_dir_all(&game).unwrap();
         assert!(load(&root).is_empty());
         std::fs::remove_dir_all(root).unwrap();

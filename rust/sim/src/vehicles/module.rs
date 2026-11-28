@@ -94,7 +94,6 @@ pub(crate) struct Fleet {
     seats: Option<f2::live_seats::State>,
     firing: Option<f2::firing::State>,
     riders: f2::riders::Riders,
-    geometry: f2::geometry::Geometry,
 }
 impl Fleet {
     pub(crate) const fn new() -> Self {
@@ -125,7 +124,7 @@ impl Fleet {
             phase_posed: Vec::new(),
             phase_locks: Vec::new(),
             scheduler: f2::Scheduler::new(), seats: None, firing: None,
-            riders: f2::riders::Riders::new(), geometry: f2::geometry::Geometry::new(),
+            riders: f2::riders::Riders::new(),
         }
     }
 }

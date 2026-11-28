@@ -159,6 +159,7 @@ pub struct CollisionOwner {
 impl CollisionOwner {
     pub fn io_mut(&mut self) -> &mut [f64; IO_LEN] { &mut self.io }
     pub fn enabled_mut(&mut self) -> &mut [u8; MAX_BODIES] { &mut self.enabled }
+    pub fn candidates_mut(&mut self) -> &mut [u32; MAX_BODIES] { &mut self.candidates }
     pub const fn new() -> Self {
         Self { state: State { positions: Vec::new(), trees: Vec::new(), grids: Vec::new(), bodies: Vec::new(), worlds: Vec::new(), sets: Vec::new(), fixed_version: 0 },
             io: [0.; IO_LEN], candidates: [0; MAX_BODIES], enabled: [0; MAX_BODIES], gathers: spheres::Gathers::new(),
@@ -851,27 +852,16 @@ impl CollisionOwner {
     /// The host descriptor is separate so a native address never enters io.
     pub fn gather_words(&self) -> &[f64] { &self.gathers.out }
     pub fn terrain_triangles(&self) -> &[u32] { &self.gathers.near }
-    pub fn io_ptr(&mut self) -> *mut f64 { self.io.as_mut_ptr() }
-    pub fn enabled_ptr(&mut self) -> *mut u8 { self.enabled.as_mut_ptr() }
-    pub fn candidates_ptr(&mut self) -> *mut u32 { self.candidates.as_mut_ptr() }
     pub fn positions_new(&mut self, count: u32, wide: u32) -> u32 {
         let s = &mut self.state;
         s.positions.push(if wide != 0 { Corners::F64(vec![0.0; count as usize]) } else { Corners::F32(vec![0.0; count as usize]) });
         (s.positions.len() - 1) as u32
-    }
-    pub fn positions_at(&mut self, id: u32) -> *mut u8 {
-        match &mut self.state.positions[id as usize] {
-            Corners::F32(v) => v.as_mut_ptr() as *mut u8,
-            Corners::F64(v) => v.as_mut_ptr() as *mut u8,
-        }
     }
     pub fn tree_new(&mut self, positions: u32, indices: u32, indirect: u32) -> u32 {
         let s = &mut self.state;
         s.trees.push(Tree { roots: Vec::new(), positions: positions as usize, index: vec![0; indices as usize], indexed: indices > 0, indirect: vec![0; indirect as usize], polygons: Vec::new() });
         (s.trees.len() - 1) as u32
     }
-    pub fn tree_index(&mut self, id: u32) -> *mut u32 { self.state.trees[id as usize].index.as_mut_ptr() }
-    pub fn tree_indirect(&mut self, id: u32) -> *mut u32 { self.state.trees[id as usize].indirect.as_mut_ptr() }
     pub fn tree_root_words(&mut self, id: u32, words: u32) -> &mut [u32] {
         let t = &mut self.state.trees[id as usize];
         t.roots.push(vec![0; words as usize]);
@@ -884,9 +874,6 @@ impl CollisionOwner {
             stamp: vec![0; triangles as usize], serial: 0, min_x: v[0], min_z: v[1], max_x: v[2], max_z: v[3], size: v[4], nx: v[5], nz: v[6] });
         (s.grids.len() - 1) as u32
     }
-    pub fn grid_index(&mut self, id: u32) -> *mut u32 { self.state.grids[id as usize].index.as_mut_ptr() }
-    pub fn grid_cells(&mut self, id: u32) -> *mut u32 { self.state.grids[id as usize].cells.as_mut_ptr() }
-    pub fn grid_start(&mut self, id: u32) -> *mut u32 { self.state.grids[id as usize].start.as_mut_ptr() }
     pub fn body_new(&mut self, tree: u32, moving: u32) -> i32 {
         let s = &mut self.state;
         if s.bodies.len() >= MAX_BODIES { return -1; }

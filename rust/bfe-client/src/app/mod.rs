@@ -27,14 +27,21 @@ mod display_libraries;
 mod loading;
 mod folder_dialog;
 mod gpu_probe;
+mod host_check;
+mod host_watch;
 mod first_run;
+pub mod games;
+mod pace;
 pub(crate) mod instant;
 mod platform_smoke;
 mod slint_battle;
 mod slint_ia;
 mod slint_models;
+mod slint_motion;
+mod slint_pictures;
 mod slint_setup;
 mod slint_ui;
+mod sound_repair;
 mod slint_options;
 mod slint_mp;
 pub mod script;
@@ -229,6 +236,7 @@ pub enum AppState {
 /// Parses command-line arguments first so `--help` / `--version` exit 0 immediately
 /// before touching any display server or audio device, then runs [`run_standalone_game`].
 pub fn run(with_audio: bool) {
+    let _ = frame_log::PROCESS_START.set(Instant::now());
     keep_large_allocations_mapped();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(args) {
@@ -297,6 +305,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     //    and `PersistedPlayerSettings`.
     let paths = current_desktop_paths();
     let mut settings = AppSettingsStore::load(paths);
+    settings.enable_async_player_save();
     bfe_desktop::linux_integration::integrate_in_background();
 
     // 2. Bounded startup update handoff/check before opening the window (<= 1.5s timeout).
@@ -334,8 +343,16 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     host_cfg.online_consent = settings.player.privacy_notice_accepted;
     // A hosted game registers with the master this client lists from.
     host_cfg.master_url = bfe_online::master::resolve_master_url();
-    let host_controller =
-        HostController::new(host_cfg).map_err(|e| format!("host controller init: {e}"))?;
+    // A user folder that cannot be written must not stop the program before its first screen,
+    // which says so in plain words: the hosting state then lives in the system's temporary folder.
+    let host_controller = match HostController::new(host_cfg.clone()) {
+        Ok(controller) => controller,
+        Err(error) => {
+            eprintln!("host controller: {error}; using the temporary folder for hosting state");
+            host_cfg.state_root = std::env::temp_dir().join("battlefront-eternal-server");
+            HostController::new(host_cfg).map_err(|e| format!("host controller init: {e}"))?
+        }
+    };
     if let Err(err) = host_controller.attach() {
         eprintln!("host controller attach warning: {err}");
     }
@@ -381,8 +398,10 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         opts,
         settings,
         host_controller,
+        host_watch: host_watch::HostWatch::default(),
         sound_session: None,
         sound_content: None,
+        menu_after_add: false,
         audio_status,
         audio_router,
         headless_audio,
@@ -421,6 +440,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         started: Instant::now(),
         last_frame: Instant::now(),
         frame_log: frame_log::FrameLog::default(),
+        startup_log: frame_log::StartupLog::default(),
         frame_phase: frame_log::Phase::Other,
         pacer: frame_pacer::FramePacer::new(0.),
         display: Default::default(),
@@ -428,6 +448,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         pace_revision: u64::MAX,
         paced: false,
         swap_waits: false,
+        loading_drawn: 0.,
         wayland: false,
         last_chance: Instant::now(),
         last_present: Instant::now(),
@@ -459,6 +480,24 @@ enum DialogUse {
     Export(PathBuf),
 }
 
+/// Opens a web page in the player's browser.
+fn open_page(url: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    }
+}
+
 /// Whether a content folder was prepared by this version of the importers.
 fn content_is_current(dir: &Path) -> bool {
     bfe_desktop::prepare::checkout_content_version().is_ok_and(|version| {
@@ -486,8 +525,13 @@ struct StandaloneWindowApp {
     settings: AppSettingsStore,
     /// Thread-safe handle to `bfe_desktop::host::HostController` for local server hosting.
     host_controller: Arc<Mutex<HostController>>,
+    /// The hosted server's status as the Host Server screen last read it.
+    host_watch: host_watch::HostWatch,
     sound_session: Option<bfe_desktop::prepare::PrepareSession>,
     sound_content: Option<PathBuf>,
+    /// ADD A GAME opened the first run from the main menu: when the menus are loaded again,
+    /// they open on the main menu, not on the title screen.
+    menu_after_add: bool,
     /// Atomic audio callback health status.
     audio_status: Arc<AudioStatus>,
     /// Shared audio router switching cleanly between `ShellAudioMixer` and battle `Stream`.
@@ -543,6 +587,8 @@ struct StandaloneWindowApp {
     /// Timestamp of the previous rendered frame for computing `dt`.
     last_frame: Instant,
     frame_log: frame_log::FrameLog,
+    /// The frames from the first to the menu (`startup:` lines in the log).
+    startup_log: frame_log::StartupLog,
     frame_phase: frame_log::Phase,
     /// The frameLimit setting's deadlines, and the settings revision they
     /// were read at.
@@ -556,6 +602,8 @@ struct StandaloneWindowApp {
     paced: bool,
     /// Whether the surface's swap waits for the display now.
     swap_waits: bool,
+    /// What drawing and presenting the last battle loading frame took (s).
+    loading_drawn: f64,
     /// A Wayland surface, whose compositor says when a frame can be shown.
     wayland: bool,
     /// The last chance to present a frame and the last frame presented.
@@ -794,9 +842,8 @@ impl StandaloneWindowApp {
     }
 
     fn selected_content_folder(&mut self, folder: PathBuf) {
-        use bfe_desktop::discover::inspect_install;
-        let install =
-            inspect_install(&folder).or_else(|| folder.parent().and_then(inspect_install));
+        use bfe_desktop::discover::resolve_chosen_install;
+        let install = resolve_chosen_install(&folder, bfe_family::GameFamily::Swbf1);
         if let Some(install) = install {
             let copy = bfe_desktop::discover::GameInstall {
                 dir: install.dir,
@@ -808,6 +855,26 @@ impl StandaloneWindowApp {
             self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(
                 first_run::Setup::confirm(vec![copy], &self.settings),
             )));
+        } else if let Some(install) = bfe_family::GameFamily::Swbf2
+            .is_available()
+            .then(|| resolve_chosen_install(&folder, bfe_family::GameFamily::Swbf2))
+            .flatten()
+        {
+            // A 2005 copy chosen by hand joins the 2004 copy already shown, if any.
+            let copy = bfe_desktop::discover::GameInstall {
+                dir: install.dir,
+                family: install.family,
+                source: "chosen".into(),
+                how: "the folder you chose".into(),
+                chosen: true,
+            };
+            let copies = match &self.state {
+                AppState::StartupLoader(StartupContentState::FirstRun(model)) => model.copies.clone(),
+                _ => Vec::new(),
+            };
+            self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(
+                first_run::Setup::confirm_games(copies, vec![copy], &self.settings),
+            )));
         } else if !bfe_content::layout::is_swbf2_marked_dir(&folder)
             && folder.join("common/common.json").is_file()
         {
@@ -816,8 +883,48 @@ impl StandaloneWindowApp {
             let _ = self.settings.save_desktop();
             self.state = AppState::StartupLoader(StartupContentState::begin(None, &self.settings));
         } else {
-            self.folder_dialog = Some(folder_dialog::warning(folder));
+            let reason = bfe_desktop::discover::diagnose_unrecognized_folder(
+                &folder,
+                bfe_family::GameFamily::Swbf2.is_available(),
+            );
+            self.folder_dialog = Some(folder_dialog::warning(reason, folder));
         }
+    }
+
+    /// Opens the first run for `family` from the menu (the launcher's "prepare Battlefront II"):
+    /// its copies are looked for and checked, PREPARE prepares it into the content folder the menu
+    /// plays from, and the menu comes back with that content loaded again; BACK TO MENU leaves
+    /// without a change. No restart.
+    pub(crate) fn add_game(&mut self, family: bfe_family::GameFamily) {
+        let content = self
+            .host_controller
+            .lock()
+            .map(|host| host.config().content_root.clone())
+            .unwrap_or_else(|_| self.settings.paths.managed_content_dir.clone());
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let home = env.get("HOME").or_else(|| env.get("USERPROFILE")).map(PathBuf::from);
+        let platform = settings::current_platform_str();
+        let options = bfe_desktop::discover::FindGameOptions {
+            platform: platform.into(),
+            home: home.clone(),
+            env: env.clone(),
+            extra: self.settings.desktop.game_dir_for(family).map(PathBuf::from).into_iter().collect(),
+        };
+        let found = bfe_desktop::discover::find_game_installs_for(&options, family);
+        let (copies, copies2) = match family {
+            bfe_family::GameFamily::Swbf1 => (found, Vec::new()),
+            bfe_family::GameFamily::Swbf2 => (Vec::new(), found),
+        };
+        let mut setup = if copies.is_empty() && copies2.is_empty() {
+            first_run::Setup::missing(false)
+        } else {
+            first_run::Setup::confirm_games(copies, copies2, &self.settings)
+        };
+        setup.back = Some(content);
+        self.menu_after_add = true;
+        eprintln!("first run: opened from the menu for {}", family.as_str());
+        setup.only = Some(family);
+        self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
     }
 
     fn first_run_action(&mut self, index: usize) {
@@ -840,6 +947,19 @@ impl StandaloneWindowApp {
                 self.folder_dialog = Some(folder_dialog::import_file());
             }
             Action::MainMenu => {
+                // Opened from the menu to add a game: back to the menu, nothing changed.
+                if let Some(content) = model.back.clone() {
+                    self.state = AppState::StartupLoader(StartupContentState::Ready(content));
+                    return;
+                }
+                // One game is ready and the other stopped: the menu opens with the one.
+                if matches!(model.stop, first_run::StopKind::Partial { .. }) {
+                    let content = self.settings.paths.managed_content_dir.clone();
+                    self.settings.desktop.preparing_content_dir = None;
+                    let _ = self.settings.save_desktop();
+                    self.state = AppState::StartupLoader(StartupContentState::Ready(content));
+                    return;
+                }
                 // `play`: reload the menu, with the startup check deciding first.
                 let Some(content) = model.transfer.as_ref().and_then(|t| t.content.clone()) else {
                     return;
@@ -856,17 +976,78 @@ impl StandaloneWindowApp {
             }
             Action::Check => model.recheck(&self.settings),
             Action::Prepare | Action::Retry => {
-                let Some(copy) = model.copies.get(model.selected) else {
-                    return;
+                let games = if model.retry.is_empty() {
+                    model.games_to_prepare()
+                } else {
+                    model.retry.clone()
                 };
-                let game = copy.dir.clone();
-                let target = self.settings.paths.managed_content_dir.clone();
+                if games.is_empty() {
+                    // The released screens: TRY AGAIN after a failure prepares the shown copy.
+                    let Some(copy) = model.copies.get(model.selected) else {
+                        return;
+                    };
+                    let game = copy.dir.clone();
+                    let target = self.settings.paths.managed_content_dir.clone();
+                    self.state = AppState::StartupLoader(
+                        match StartupContentState::start_prepare(&game, &target, &mut self.settings) {
+                            Ok(state) => state,
+                            Err(error) => StartupContentState::FirstRun(Box::new(
+                                first_run::Setup::failure(error, Some(game), Vec::new()),
+                            )),
+                        },
+                    );
+                    return;
+                }
+                let target = model.back.clone().unwrap_or_else(|| self.settings.paths.managed_content_dir.clone());
+                let seconds = |family| model.expected_seconds(family);
+                let needed: f64 = games.iter().map(|(family, _)| model.expected_bytes(*family)).sum();
+                let resumed = model.resume || !model.retry.is_empty();
+                let mut queue = first_run::PrepQueue {
+                    running: games[0].0,
+                    next: games[1..].iter().map(|(f, g)| (*f, g.clone(), seconds(*f))).collect(),
+                    resumed,
+                    expected: seconds(games[0].0),
+                    book: pace::load_book(&self.settings.paths.user_data),
+                    ..Default::default()
+                };
+                if let Err(error) = games::can_write(&target) {
+                    eprintln!("game data folder not writable: {error}");
+                    self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(
+                        first_run::Setup::stopped_with(first_run::StopKind::ReadOnly { folder: target }, vec![error.to_string()]),
+                    )));
+                    return;
+                }
+                // A fresh preparation that cannot fit is stopped before it starts; one that
+                // continues has part of its files already and is judged as it goes.
+                let fresh = !resumed && !target.join(".prepare.json").exists() && !target.join("swbf2").exists();
+                let free = games::free_bytes(&target);
+                eprintln!(
+                    "preparing {}: about {} to write, {} free{}",
+                    games.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(" then "),
+                    games::size_text(needed),
+                    free.map_or_else(|| "unknown".into(), games::size_text),
+                    if fresh { "" } else { " (continuing)" }
+                );
+                queue.needed = model.expected_bytes(games[0].0);
+                if let Some(free) = free.filter(|free| fresh && needed > 0. && *free < needed) {
+                    let mut setup = first_run::Setup::stopped_with(
+                        first_run::StopKind::Space { game: games[0].0, needed: Some(needed), free: Some(free), folder: target, started: false },
+                        Vec::new(),
+                    );
+                    setup.retry = games;
+                    self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
+                    return;
+                }
+                let (family, game) = games[0].clone();
+                queue.running = family;
                 self.state = AppState::StartupLoader(
-                    match StartupContentState::start_prepare(&game, &target, &mut self.settings) {
+                    match StartupContentState::start_games(queue, &game, &target, &mut self.settings) {
                         Ok(state) => state,
-                        Err(error) => StartupContentState::FirstRun(Box::new(
-                            first_run::Setup::failure(error, Some(game), Vec::new()),
-                        )),
+                        Err(error) => {
+                            let mut setup = first_run::Setup::failure(startup::plain_failure(&error), Some(game), Vec::new());
+                            setup.retry = games;
+                            StartupContentState::FirstRun(Box::new(setup))
+                        }
                     },
                 );
             }
@@ -886,25 +1067,24 @@ impl StandaloneWindowApp {
                 model.focus = None;
             }
             Action::Steam | Action::Gog => {
+                let store = usize::from(matches!(action, Action::Gog));
+                // A build that plays both games opens both games' pages; the released one the 2004 game's.
+                if let Some(family) = model.only {
+                    open_page(games::store_pages(family)[store]);
+                    return;
+                }
+                if model.two_games {
+                    for url in [games::store_pages(bfe_family::GameFamily::Swbf1)[store], games::store_pages(bfe_family::GameFamily::Swbf2)[store]] {
+                        open_page(url);
+                    }
+                    return;
+                }
                 let url = if matches!(action, Action::Steam) {
                     "https://store.steampowered.com/app/1058020/"
                 } else {
                     "https://www.gog.com/game/star_wars_battlefront"
                 };
-                #[cfg(target_os = "linux")]
-                {
-                    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = std::process::Command::new("rundll32.exe")
-                        .args(["url.dll,FileProtocolHandler", url])
-                        .spawn();
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
-                }
+                open_page(url);
             }
         }
     }
@@ -1035,6 +1215,7 @@ impl StandaloneWindowApp {
                 bfe_family::GameFamily::Swbf1,
             );
             let mut mixer = ShellAudioMixer::new(&shell.app.data, Some(&family_dir));
+            mixer.start_background_preload();
             mixer.set_volumes(
                 shell.app.settings.master_volume,
                 shell.app.settings.music_volume,
@@ -1181,6 +1362,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 })
                 .map_err(|e| e.to_string())?;
             let window = window.ok_or("window was not created")?;
+            eprintln!("startup: window {:.3} s after start", frame_log::since_start(Instant::now()));
             let raw_handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
             self.wayland = matches!(raw_handle, raw_window_handle::RawWindowHandle::Wayland(_));
             let display = config.display();
@@ -1252,6 +1434,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 surface.clone(),
             )?);
             let modes = display_mode::modes(&window);
+            eprintln!("startup: graphics and interface ready {:.3} s after start", frame_log::since_start(Instant::now()));
             eprintln!("display modes: {} offered (desktop {:?})", modes.len(), display_mode::desktop(&window));
             bfe_interface::options::set_display_modes(&modes, display_mode::desktop(&window));
             self.window = Some(window);
@@ -1313,6 +1496,12 @@ impl ApplicationHandler for StandaloneWindowApp {
                 return;
             }
         }
+        if matches!(event, WindowEvent::RedrawRequested) {
+            self.redraw(event_loop);
+            // After the frame: the client's hit regions are those of the screen just drawn.
+            self.hover_where_the_pointer_is();
+            return;
+        }
         self.sync_slint_setup();
         let consumed = self.slint_ui.as_mut()
             .is_some_and(|ui| ui.event(&event, self.pointer_locked));
@@ -1326,8 +1515,10 @@ impl ApplicationHandler for StandaloneWindowApp {
         }
         self.drain_slint_setup_actions();
         let in_shell = matches!(self.state, AppState::Shell);
-        if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
-            ui.sync_shell(shell, in_shell);
+        if !matches!(event, WindowEvent::CursorMoved { .. }) {
+            if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
+                ui.sync_shell(shell, in_shell);
+            }
         }
         self.sync_slint_setup();
         if self.handle_setup_window_event(&event) {
@@ -1587,10 +1778,6 @@ impl ApplicationHandler for StandaloneWindowApp {
                                     ui.sync_shell(shell, in_shell);
                                 }
                             }
-                            let in_shell = matches!(self.state, AppState::Shell);
-                            if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
-                                ui.sync_shell(shell, in_shell);
-                            }
                         }
                     }
                     AppState::Battle(battle) if battle.options_open => {
@@ -1735,6 +1922,7 @@ impl StandaloneWindowApp {
             }
         }
         self.redraw_asked = None;
+        self.watch_host();
         let free = self.unpaced || self.loading();
         // Where the loop counts the refreshes itself the swap must not wait
         // for one as well: the two together can halve the frame rate.
@@ -1756,14 +1944,14 @@ impl StandaloneWindowApp {
                     self.pacer.set_limit(limit);
                 }
             }
-            let battle = matches!(self.state, AppState::Battle(_));
-            if battle && !self.paced {
+            let paced = matches!(self.state, AppState::Battle(_) | AppState::Shell);
+            if paced && !self.paced {
                 self.pacer.reset();
             }
-            self.paced = battle;
+            self.paced = paced;
             let wall = now.duration_since(self.last_chance).as_secs_f64();
             self.last_chance = now;
-            if battle && self.pacer.advance(wall).is_none() {
+            if paced && self.pacer.advance(wall).is_none() {
                 return;
             }
             if let Some(window) = &self.window {
@@ -1783,6 +1971,35 @@ impl StandaloneWindowApp {
         }
         self.last_present = now;
         self.step_frame(event_loop);
+    }
+
+    /// While the Host Server screen shows, keeps its connection facts current: the
+    /// form's plan before hosting, the running server's own facts while it runs.
+    fn watch_host(&mut self) {
+        let Some(shell) = self.shell.as_mut() else { return };
+        if shell.app.current_screen() != bfe_shell::screens::ScreenId::HostDialog {
+            self.host_watch.leave();
+            return;
+        }
+        self.host_watch.poll(&self.host_controller);
+        let port = self
+            .host_controller
+            .try_lock()
+            .map(|hc| hc.config().game_port)
+            .unwrap_or(bfe_desktop::host::DEFAULT_GAME_PORT);
+        let status = self.host_watch.latest();
+        let running = status.as_ref().is_some_and(|s| s.active);
+        // The check before START: an internet server, the online notice accepted, none running.
+        let wanted = !shell.app.host_config.lan_only && !shell.app.mp_needs_notice && !running;
+        if wanted {
+            self.host_watch.check();
+        }
+        let result = self.host_watch.check_result();
+        let check = wanted.then_some(result.as_ref());
+        let facts = host_watch::connection_facts(&shell.app.host_config, status.as_ref(), port, check);
+        if shell.app.host_form.connection != facts {
+            shell.app.host_form.connection = facts;
+        }
     }
 
     /// Has the surface's swap wait for the display's refresh, or not. On
@@ -1868,16 +2085,21 @@ impl StandaloneWindowApp {
                 // (`BattleRequest::battle_at`); a game this build cannot play is refused
                 // here, before the loading screen reads anything.
                 let planned = request.battle_at(0);
+                // A battle that cannot be played or loaded is named in words; the reason goes to the log.
+                let refuse = |shell: &mut ShellHost, why: &str| {
+                    eprintln!("instant action: {} not played: {why}", planned.map);
+                    shell.app.popup = Some(PopupState::Notice { message: shell.app.cannot_play_message(planned.family, planned.map) });
+                };
                 if let Err(refused) = instant::check(planned) {
                     if let Some(shell) = &mut self.shell {
-                        shell.app.popup = Some(PopupState::Notice { message: format!("ADMISSION FAILED: {refused}") });
+                        refuse(shell, &refused.to_string());
                     }
                     return;
                 }
                 // Configure the planet loading screen and transition to `AppState::BattleLoading`.
                 if let Some(shell) = &mut self.shell {
                     if let Err(message) = shell.prepare_instant_loading(planned, &self.audio_router) {
-                        shell.app.popup = Some(PopupState::Notice { message });
+                        refuse(shell, &message);
                         return;
                     }
                 }
@@ -1970,6 +2192,7 @@ impl StandaloneWindowApp {
                 self.request_app_close(event_loop);
             }
             ShellTransition::ContentTransfer(kind) => self.begin_content_transfer(kind),
+            ShellTransition::AddGame(family) => self.add_game(family),
         }
     }
 
@@ -2053,6 +2276,16 @@ impl StandaloneWindowApp {
         let dt = elapsed_dt.clamp(0.001, 0.1);
         self.last_frame = now;
         self.frame_log.frame(now, self.frame_phase);
+        match &self.state {
+            AppState::StartupLoader(StartupContentState::FirstRun(model)) => {
+                self.startup_log.frame(now, model.primary_action() != first_run::NO_ACTION)
+            }
+            AppState::StartupLoader(StartupContentState::Preparing { .. } | StartupContentState::Transfer(_)) => {
+                self.startup_log.frame(now, true)
+            }
+            AppState::StartupLoader(_) => self.startup_log.frame(now, false),
+            _ => self.startup_log.menu(now),
+        }
         self.frame_phase = match &self.state {
             AppState::BattleLoading { .. } => frame_log::Phase::Loading,
             AppState::Battle(battle) if battle.spawn_ctrl.is_open() => frame_log::Phase::Spawn,
@@ -2269,9 +2502,19 @@ impl StandaloneWindowApp {
                     self.first_run_action(index);
                 }
             }
+            // A preparation stopped before it finished continues by itself once its copies are
+            // checked: the player asked for it already.
+            if let AppState::StartupLoader(StartupContentState::FirstRun(model)) = &self.state {
+                if model.resume_now() {
+                    if let Some(index) = model.actions().iter().position(|(_, a)| matches!(a, first_run::Action::Prepare)) {
+                        self.first_run_action(index);
+                    }
+                }
+            }
             match &mut self.state {
                 AppState::StartupLoader(loader_state) => {
                     // Poll background `PrepareSession` progress and render the loader screen.
+                    let stepped = Instant::now();
                     loader_state.poll(&mut self.settings);
                     let blit_info = if let Some(shell) = &mut self.shell {
                         shell.draw_startup_loader(dt, loader_state);
@@ -2283,13 +2526,17 @@ impl StandaloneWindowApp {
                     } else {
                         None
                     };
+                    let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                     let ready_dir = match loader_state {
                         StartupContentState::Ready(dir) => Some(dir.clone()),
                         _ => None,
                     };
+                    let presented = Instant::now();
                     if let Some((fb, sz)) = blit_info {
                         self.blit_framebuffer_to_window(fb, sz)?;
                     }
+                    let present_ms = presented.elapsed().as_secs_f32() * 1000.;
+                    bench::drawn_menu("setup", "setup", "", step_ms, present_ms);
                     // Once content is ready, load `common.json` / `shell.json` into `ShellHost`
                     // and transition into `AppState::Shell`.
                     if let Some(content_dir) = ready_dir {
@@ -2303,6 +2550,10 @@ impl StandaloneWindowApp {
                                 &self.settings,
                                 &self.audio_router,
                             )?;
+                            // Back from ADD A GAME (prepared or not): the main menu, one step back.
+                            if std::mem::take(&mut self.menu_after_add) {
+                                shell.app.unlock_gate();
+                            }
                             shell.draw_startup_loader(
                                 0.016,
                                 &StartupContentState::Ready(content_dir.clone()),
@@ -2329,17 +2580,26 @@ impl StandaloneWindowApp {
                 AppState::Shell => {
                     // Render the active shell or `bfe-interface` options screen and step `--script ia:<MAP>`.
                     let mut transition = if let Some(shell) = &mut self.shell {
-                        let mut t = shell.step_and_draw(dt, &mut self.settings, &self.audio_router);
+                        let stepped = Instant::now();
+                        let mut t = if let Some(ui) = &mut self.slint_ui {
+                            ui.drain_actions(shell, &mut self.settings, &self.audio_router)
+                        } else {
+                            None
+                        };
+                        shell.prepare_frame(dt, &self.settings);
                         if let Some(ui) = &mut self.slint_ui {
-                            if let Some(ui_t) =
-                                ui.drain_actions(shell, &mut self.settings, &self.audio_router)
-                            {
-                                t = Some(ui_t);
-                            }
-                            ui.sync_shell(shell, true);
+                            ui.sync_shell_frame(shell, true);
                         }
+                        if let Some(shell_t) = shell.draw_and_flush(&mut self.settings, &self.audio_router) {
+                            t = t.or(Some(shell_t));
+                        }
+                        let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
+                        shell.frame_parts[0] = step_ms;
+                        let screen_key = shell.motion.key().unwrap_or("");
+                        let leaving_key = shell.motion.leaving_instance().or_else(|| shell.motion.leaving_panel()).unwrap_or("");
                         let fb = shell.canvas.framebuffer;
                         let sz = shell.size;
+                        let presented = Instant::now();
                         let two_pass = self
                             .slint_ui
                             .as_ref()
@@ -2362,6 +2622,11 @@ impl StandaloneWindowApp {
                         } else {
                             self.blit_framebuffer_to_window(fb, sz)?;
                         }
+                        let present_ms = presented.elapsed().as_secs_f32() * 1000.;
+                        if let Some(shell) = &mut self.shell {
+                            shell.frame_parts[1] = present_ms;
+                        }
+                        bench::drawn_menu("menu", screen_key, leaving_key, step_ms, present_ms);
                         t
                     } else {
                         None
@@ -2478,12 +2743,30 @@ impl StandaloneWindowApp {
                     } else {
                         ScreenId::InstantAction
                     };
+                    let joined = match &*target {
+                        BattleLoadTarget::Online { launch } => Some(launch.clone()),
+                        BattleLoadTarget::InstantAction { .. } => None,
+                    };
+                    // The Instant Action battle being loaded: (game, map), for a refusal in words.
+                    let planned = match &*target {
+                        BattleLoadTarget::InstantAction { request, playlist_index } => {
+                            let battle = request.battle_at(*playlist_index);
+                            Some((battle.family, battle.map.to_string()))
+                        }
+                        BattleLoadTarget::Online { .. } => None,
+                    };
                     let root = self
                         .shell
                         .as_ref()
                         .and_then(|s| s.content_dir.clone())
                         .unwrap_or_else(|| self.settings.paths.content_root.clone());
                     let display = self.context.as_ref().ok_or("missing GL context")?.display();
+                    let pace = loading::Pace {
+                        interval: self.display.interval(),
+                        due: self.shell.as_ref().is_some_and(|shell| shell.battle_loading_complete()),
+                        drawn: self.loading_drawn,
+                        left: self.shell.as_ref().map_or(f64::INFINITY, |shell| shell.battle_loading_left()),
+                    };
                     let result = work.advance(
                         &root,
                         target,
@@ -2491,6 +2774,7 @@ impl StandaloneWindowApp {
                         &self.settings,
                         Arc::clone(&self.audio_router),
                         &self.opts.server_target,
+                        pace,
                         move || unsafe {
                             glow::Context::from_loader_function_cstr(|name| {
                                 display.get_proc_address(name)
@@ -2498,6 +2782,7 @@ impl StandaloneWindowApp {
                         },
                     );
                     let mut handover = None;
+                    let drawing = Instant::now();
                     let frame = if let Some(shell) = &mut self.shell {
                         if let Some((family, map)) = work.map.take() {
                             match family {
@@ -2527,9 +2812,13 @@ impl StandaloneWindowApp {
                     } else {
                         None
                     };
+                    // A swap that waits for the refresh is not drawing; elsewhere
+                    // the swap is where a software renderer draws.
+                    let drawn = drawing.elapsed();
                     if let Some((fb, size)) = frame {
                         self.blit_framebuffer_to_window(fb, size)?;
                     }
+                    self.loading_drawn = if self.swap_waits { drawn } else { drawing.elapsed() }.as_secs_f64();
                     if current_frames == 6 {
                         if let (Some(gate), Some(shell)) = (&mut self.gate, &mut self.shell) {
                             if !gate
@@ -2542,15 +2831,40 @@ impl StandaloneWindowApp {
                         }
                     }
                     if let Err(error) = result {
+                        // A battle whose sound files are damaged says so in plain words, by whether the start-up
+                        // sound step is still repairing them or what would let it; the error itself goes to the log.
+                        let plain = sound_repair::for_failure(
+                            &error,
+                            self.sound_session.is_some(),
+                            &root,
+                            self.settings.desktop.game_dir.as_deref(),
+                        );
                         if self.gate.is_some() {
-                            return Err(format!("battle admission failed: {error}"));
+                            return Err(match plain {
+                                Some(plain) => format!("battle admission failed: {plain} ({error})"),
+                                None => format!("battle admission failed: {error}"),
+                            });
                         }
+                        eprintln!("battle admission failed: {error}");
                         self.restore_shell_audio(&root);
                         if let Some(shell) = &mut self.shell {
                             shell.app.push_screen(error_screen);
-                            shell.app.popup = Some(PopupState::Notice {
-                                message: format!("ADMISSION FAILED: {error}"),
-                            });
+                            // A server that refused the password: its prompt again, saying why.
+                            let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &error));
+                            if !asked {
+                                // Damaged sound files say so in plain words; an Instant Action battle that
+                                // cannot load is named in words and the player is back at the picker; the
+                                // reason goes to the log only.
+                                let message = match (plain, &planned) {
+                                    (Some(plain), _) => plain.to_owned(),
+                                    (None, Some((family, map))) => {
+                                        eprintln!("instant action: {map} not played: {error}");
+                                        shell.app.cannot_play_message(*family, map)
+                                    }
+                                    (None, None) => format!("ADMISSION FAILED: {error}"),
+                                };
+                                shell.app.popup = Some(PopupState::Notice { message });
+                            }
                         }
                         self.state = AppState::Shell;
                     } else if let Some(loading::Handover::SitOut(session, launch)) = handover {
@@ -2638,6 +2952,7 @@ impl StandaloneWindowApp {
                         && self.gate.as_ref().is_none_or(|gate| gate.allows_direct())
                         && self.slint_ui.as_ref().is_some_and(|ui| !ui.battle_overlay_visible());
                     battle.scene.set_direct(false);
+                    let stepped = Instant::now();
                     let transition = match battle.step_and_draw(
                         elapsed_dt,
                         self.focused,
@@ -2667,6 +2982,7 @@ impl StandaloneWindowApp {
                     if let Some(ui) = &mut self.slint_ui {
                         ui.sync_battle(battle);
                     }
+                    let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                     let fb = battle.scene.canvas.framebuffer;
                     let sz = battle.size;
                     let two_pass = self
@@ -2676,6 +2992,8 @@ impl StandaloneWindowApp {
                     if !two_pass {
                         battle.pause_page.modal = None;
                     }
+                    let paused_kept = battle.pause_menu.is_open && battle.pause_page.kept.is_some();
+                    let presented = Instant::now();
                     if battle.scene.direct {
                         battle.scene.resolution_presented(battle.pause_menu.is_open||!self.focused||self.hidden)?;
                         let (Some(surface), Some(context)) = (&self.surface, &self.context) else {
@@ -2686,19 +3004,27 @@ impl StandaloneWindowApp {
                         battle.scene.bridge.r.core.profile.cpu("window swap", swap);
                     } else if two_pass {
                         // Over a kept pause backdrop the dialog's backdrop cannot change either,
-                        // once the menu under it has finished animating.
+                        // once the menu under it and its 4px modal blur fade have settled.
+                        let blur_factor = self
+                            .slint_ui
+                            .as_ref()
+                            .map_or(1.0, |ui| ui.battle_modal_blur());
+                        let settled = blur_factor >= 0.999
+                            && self.slint_ui.as_ref().is_some_and(|ui| !ui.animating());
                         let key = battle.pause_page.kept.clone();
-                        if key.is_some() && battle.pause_page.modal == key {
+                        if settled && key.is_some() && battle.pause_page.modal == key {
                             battle.pause_page.blur.show_blurred(&battle.scene.bridge.r.core.gl, fb);
                         } else {
                             if let Some(ui) = &self.slint_ui {
                                 ui.render_pass(fb, sz, 1)?;
                             }
-                            battle
-                                .pause_page
-                                .blur
-                                .apply(&battle.scene.bridge.r.core.gl, fb, 4.0);
-                            let settled = self.slint_ui.as_ref().is_some_and(|ui| !ui.animating());
+                            let sigma = 4.0 * f64::from(blur_factor);
+                            if sigma > 0.05 {
+                                battle
+                                    .pause_page
+                                    .blur
+                                    .apply(&battle.scene.bridge.r.core.gl, fb, sigma);
+                            }
                             battle.pause_page.modal = key.filter(|_| settled);
                         }
                         battle.scene.bridge.r.core.state.reset();
@@ -2714,6 +3040,10 @@ impl StandaloneWindowApp {
                             .map_err(|e| format!("window presentation failed: {e}"))?;
                     } else {
                         self.blit_framebuffer_to_window(fb, sz)?;
+                    }
+                    if paused_kept {
+                        let present_ms = presented.elapsed().as_secs_f32() * 1000.;
+                        bench::drawn_menu("pause", "pause", "", step_ms, present_ms);
                     }
 
                     if let Some(t) = transition {
@@ -2824,12 +3154,21 @@ impl StandaloneWindowApp {
                                     }
                                 }
                                 self.restore_shell_audio(&content_dir);
+                                let joined = match &self.state {
+                                    AppState::Battle(battle) => battle.online_launch().cloned(),
+                                    _ => None,
+                                };
                                 if let Some(shell) = &mut self.shell {
                                     shell.app.push_screen(ScreenId::Multiplayer);
                                     if let Some(msg) = reason {
-                                        shell.app.popup = Some(PopupState::Notice {
-                                            message: format!("DISCONNECTED: {msg}"),
-                                        });
+                                        // A server that refused the password (its answer comes once the
+                                        // battle opens the connection): its prompt again, saying why.
+                                        let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &msg));
+                                        if !asked {
+                                            shell.app.popup = Some(PopupState::Notice {
+                                                message: format!("DISCONNECTED: {msg}"),
+                                            });
+                                        }
                                     }
                                 }
                                 self.state = AppState::Shell;

@@ -14,11 +14,10 @@ pub struct Part {
     pub material: Material,
 }
 pub struct Edge {
-    pub socket: Matrix4,
+    pub emitter: super::saber::Emitter,
     pub color: [u8; 4],
     pub trail: Option<[u8; 4]>,
-    pub length: f64,
-    pub width: f64,
+    pub turn_on_time: f64,
     pub texture: Option<usize>,
 }
 pub struct Mount {
@@ -29,11 +28,13 @@ pub struct Mount {
 pub struct Loadout {
     pub registry: usize,
     pub mounts: Vec<Mount>,
+    pub fire_point: Option<[f64; 3]>,
 }
 pub struct Model {
     pub class: Class,
     pub registry: usize,
     pub bone_names: Vec<String>,
+    pub attach_joint: Option<usize>,
     pub geometry: Geometry,
     pub materials: Vec<(Group, Material)>,
     /// Cloth pieces: the rest surface drawn skinned, and beside each what moves it.
@@ -113,14 +114,7 @@ fn trail_color(blade: &Value, fallback: Option<&str>) -> Result<Option<[u8; 4]>,
         .transpose()
 }
 
-pub(super) fn image(
-    s: &SideFiles,
-    name: &str,
-    library: &mut bfe_content_native::textures::Library,
-) -> Result<Option<usize>, String> {
-    if name.is_empty() {
-        return Ok(None);
-    }
+fn texture_path_in_side(s: &SideFiles, name: &str) -> Option<String> {
     let path = s
         .units_file
         .get("textures")
@@ -132,8 +126,75 @@ pub(super) fn image(
                     .map(|p| p.1)
             })
         })
-        .and_then(Source::as_str);
-    path.map(|p| library.load(&format!("{}/{}", s.dir.trim_start_matches('/'), p)))
+        .and_then(Source::as_str)?;
+    Some(format!("{}/{}", s.dir.trim_start_matches('/'), path))
+}
+
+pub(super) fn image(
+    s: &SideFiles,
+    name: &str,
+    library: &mut bfe_content_native::textures::Library,
+) -> Result<Option<usize>, String> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    texture_path_in_side(s, name)
+        .map(|p| library.load(&p))
+        .transpose()
+}
+
+fn resolve_texture_path(
+    s: &SideFiles,
+    all_sides: &[SideFiles],
+    texture_paths: &std::collections::BTreeMap<String, String>,
+    name: &str,
+) -> Option<String> {
+    let direct = |candidate: &str| {
+        texture_path_in_side(s, candidate)
+            .or_else(|| all_sides.iter().find_map(|other| texture_path_in_side(other, candidate)))
+            .or_else(|| texture_paths.get(&candidate.to_ascii_lowercase()).cloned())
+    };
+    if let Some(p) = direct(name) {
+        return Some(p);
+    }
+    let lower = name.to_ascii_lowercase();
+    // Some third-person weapon meshes reference `<side>_weap_*` when only the
+    // matching `<side>_1st_weap_*` sheet was shipped in that side archive.
+    if !lower.contains("_1st_") {
+        if let Some(idx) = lower.find("_weap_") {
+            let hi = format!("{}_1st{}", &lower[..idx], &lower[idx..]);
+            if let Some(p) = direct(&hi) {
+                return Some(p);
+            }
+        }
+    }
+    // Native sides can share a weapon mesh whose missing texture names another
+    // side's prefix while the owning side ships the same stem under its own name.
+    if let Some((_, stem)) = lower.split_once('_') {
+        let local = format!("{}_{stem}", s.name.to_ascii_lowercase());
+        if local != lower {
+            if let Some(p) = direct(&local) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn image_with_fallback(
+    s: &SideFiles,
+    all_sides: &[SideFiles],
+    texture_paths: &std::collections::BTreeMap<String, String>,
+    primary: &str,
+    fallback: &str,
+    library: &mut bfe_content_native::textures::Library,
+) -> Result<Option<usize>, String> {
+    let name = if !primary.is_empty() { primary } else { fallback };
+    if name.is_empty() {
+        return Ok(None);
+    }
+    resolve_texture_path(s, all_sides, texture_paths, name)
+        .map(|p| library.load(&p))
         .transpose()
 }
 fn material(rec: Value, diffuse: Option<usize>, bump: Option<usize>) -> Material {
@@ -219,17 +280,104 @@ fn attributed(g: &mut Geometry, def: &Source, bytes: &[u8], bones: usize) -> Res
     }
     Ok(())
 }
+fn find_rigid_records<'a>(
+    s: &'a SideFiles,
+    all_sides: &'a [SideFiles],
+    name: &str,
+) -> Option<(&'a SideFiles, &'a [Source])> {
+    let lookup = |side: &'a SideFiles| -> Option<&'a [Source]> {
+        let models = side.weapons.get("models")?.as_object()?;
+        models
+            .get(name)
+            .or_else(|| {
+                models
+                    .entries()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|p| p.1)
+            })?
+            .as_array()
+    };
+    if let Some(records) = lookup(s) {
+        return Some((s, records));
+    }
+    all_sides
+        .iter()
+        .find_map(|other| lookup(other).map(|records| (other, records)))
+}
+
+fn weapon_property<'a>(raw: &'a Value, key: &str) -> &'a str {
+    raw[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            raw["properties"]
+                .as_array()?
+                .iter()
+                .rev()
+                .find(|p| {
+                    p.get(0)
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| k.eq_ignore_ascii_case(key))
+                })?
+                .get(1)?
+                .as_str()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("")
+}
+
+fn weapon_geometry_name(raw: &Value) -> &str {
+    weapon_property(raw, "GeometryName")
+}
+
+fn weapon_hires_geometry_name(raw: &Value) -> &str {
+    weapon_property(raw, "HighResGeometry")
+}
+
+fn weapon_fire_point(
+    side: &SideFiles,
+    all_sides: &[SideFiles],
+    geom: &str,
+    hires: &str,
+) -> Option<[f64; 3]> {
+    let lookup_in = |s: &SideFiles, name: &str| -> Option<[f64; 3]> {
+        if name.is_empty() {
+            return None;
+        }
+        let fps = s.weapons.get("firePoints")?.as_object()?;
+        let arr = fps
+            .get(name)
+            .or_else(|| {
+                fps.entries()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|p| p.1)
+            })?
+            .as_array()?;
+        if arr.len() < 3 {
+            return None;
+        }
+        let v = [arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?];
+        v.iter().all(|x| x.is_finite()).then_some(v)
+    };
+    let lookup = |name: &str| {
+        lookup_in(side, name).or_else(|| all_sides.iter().find_map(|other| lookup_in(other, name)))
+    };
+    lookup(geom).or_else(|| lookup(hires))
+}
+
 fn rigid(
     s: &SideFiles,
+    all_sides: &[SideFiles],
+    texture_paths: &std::collections::BTreeMap<String, String>,
     name: &str,
     library: &mut bfe_content_native::textures::Library,
 ) -> Result<Vec<Part>, String> {
-    let records = s
-        .weapons
-        .get("models")
-        .and_then(|v| v.get(name))
-        .and_then(Source::as_array)
-        .unwrap_or(&[]);
+    if name.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some((owner, records)) = find_rigid_records(s, all_sides, name) else {
+        return Ok(Vec::new());
+    };
     records
         .iter()
         .map(|source| {
@@ -243,10 +391,25 @@ fn rigid(
                     .ok_or_else(|| format!("invalid held model {key}"))?;
                 rec[key] = Value::from(n as u32);
             }
-            let geometry = Geometry::model(&rec, &s.weapon_buf, &s.weapon_index_buf)
+            let geometry = Geometry::model(&rec, &owner.weapon_buf, &owner.weapon_index_buf)
                 .map_err(|e| format!("{name}: {e}"))?;
-            let diffuse = image(s, rec["texture"].as_str().unwrap_or(""), library)?;
-            let bump = image(s, rec["bump"].as_str().unwrap_or(""), library)?;
+            let missing = rec["material"]["missingTexture"].as_str().unwrap_or("");
+            let diffuse = image_with_fallback(
+                owner,
+                all_sides,
+                texture_paths,
+                rec["texture"].as_str().unwrap_or(""),
+                missing,
+                library,
+            )?;
+            let bump = image_with_fallback(
+                owner,
+                all_sides,
+                texture_paths,
+                rec["bump"].as_str().unwrap_or(""),
+                "",
+                library,
+            )?;
             Ok(Part {
                 geometry,
                 material: material(rec, diffuse, bump),
@@ -332,6 +495,12 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             &mut parts,
             &mut cloth,
         )?;
+        let attach_joint = body
+            .def
+            .get("attach")
+            .and_then(Source::as_str)
+            .and_then(|n| class.animation.rig.joint(n))
+            .or_else(|| class.animation.rig.joint("hp_weapons"));
         let mut gear = Vec::new();
         for w in source
             .get("weapons")
@@ -341,6 +510,9 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             let raw = authored_json(w);
             let mut blade_number = 0;
             let mut mounts = Vec::new();
+            let geom = weapon_geometry_name(&raw);
+            let hires = weapon_hires_geometry_name(&raw);
+            let fire_point = weapon_fire_point(side, &c.content.battle.sides, geom, hires);
             if let Some(hilts) = raw["saberHilts"].as_array().filter(|h| !h.is_empty()) {
                 for h in hilts {
                     let a = &h["attachment"];
@@ -363,32 +535,42 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                         .ok_or_else(|| format!("{}: missing hilt attachment {name}", class.name))?;
                     let parts = rigid(
                         side,
+                        &c.content.battle.sides,
+                        &c.texture_paths,
                         h["model"].as_str().ok_or("missing hilt model")?,
                         &mut c.textures,
                     )?;
                     let mut edges = Vec::new();
                     for b in h["blades"].as_array().ok_or("missing hilt edges")? {
                         edges.push(Edge {
-                            socket: Matrix4 {
-                                elements: serde_json::from_value(b["transform"].clone())
-                                    .map_err(|e| e.to_string())?,
-                            },
                             color: blade_color(b, "color")?,
                             trail: trail_color(
                                 b,
                                 blade_property(&raw, "LightSaberTrailColor", blade_number),
                             )?,
-                            length: dimension(
+                            emitter: super::saber::Emitter {
+                                socket: Matrix4 {
+                                    elements: serde_json::from_value(b["transform"].clone())
+                                        .map_err(|e| e.to_string())?,
+                                },
+                                length: dimension(
+                                    b,
+                                    "length",
+                                    blade_property(&raw, "LightSaberLength", blade_number),
+                                    1.,
+                                )?,
+                                width: dimension(
+                                    b,
+                                    "width",
+                                    blade_property(&raw, "LightSaberWidth", blade_number),
+                                    0.06,
+                                )?,
+                            },
+                            turn_on_time: dimension(
                                 b,
-                                "length",
-                                blade_property(&raw, "LightSaberLength", blade_number),
-                                1.,
-                            )?,
-                            width: dimension(
-                                b,
-                                "width",
-                                blade_property(&raw, "LightSaberWidth", blade_number),
-                                0.06,
+                                "turnOnTime",
+                                blade_property(&raw, "TurnOnTime", blade_number),
+                                super::saber::DEFAULT_TURN_ON_TIME,
                             )?,
 
                             texture: image(
@@ -405,23 +587,14 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                         edges,
                     });
                 }
-            } else if let Some(joint) = body
-                .def
-                .get("attach")
-                .and_then(Source::as_str)
-                .and_then(|n| class.animation.rig.joint(n))
-            {
-                let model = raw["GeometryName"]
-                    .as_str()
-                    .or_else(|| {
-                        raw["properties"]
-                            .as_array()?
-                            .iter()
-                            .find(|p| p[0] == "GeometryName")?[1]
-                            .as_str()
-                    })
-                    .unwrap_or("");
-                let parts = rigid(side, model, &mut c.textures)?;
+            } else if let Some(joint) = attach_joint {
+                let parts = rigid(
+                    side,
+                    &c.content.battle.sides,
+                    &c.texture_paths,
+                    geom,
+                    &mut c.textures,
+                )?;
                 if !parts.is_empty() {
                     mounts.push(Mount {
                         joint,
@@ -440,7 +613,11 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                 .iter()
                 .position(|n| n.eq_ignore_ascii_case(name))
                 .map_or(0, |i| i + 1);
-            gear.push(Loadout { registry, mounts });
+            gear.push(Loadout {
+                registry,
+                mounts,
+                fire_point,
+            });
         }
         let bone_names = body
             .def
@@ -461,6 +638,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             class,
             registry,
             bone_names,
+            attach_joint,
             parts,
             cloth,
             gear,
@@ -556,5 +734,100 @@ mod blade_defaults {
             Some([3, 5, 7, 9])
         );
         assert!(dimension(&json!({"width":-1}), "width", None, 0.06).is_err());
+    }
+
+    #[test]
+    fn weapon_geometry_is_case_insensitive_last_wins_and_falls_back_across_sides() {
+        let raw = json!({
+            "properties": [
+                ["geometryname", "proto_old_carbine"],
+                ["GEOMETRYNAME", "proto_new_carbine"]
+            ]
+        });
+        assert_eq!(weapon_geometry_name(&raw), "proto_new_carbine");
+
+        let empty = bfe_content::json::parse(r#"{}"#).unwrap();
+        let side_a = SideFiles {
+            name: "alpha".into(),
+            dir: "/sides/alpha".into(),
+            units_file: bfe_content::json::parse(r#"{"textures":{}}"#).unwrap(),
+            units: empty.clone(),
+            items: empty.clone(),
+            fire_points: empty.clone(),
+            weapons: bfe_content::json::parse(r#"{"models":{}}"#).unwrap(),
+            weapon_buf: Vec::new().into(),
+            weapon_index_buf: Vec::new().into(),
+            fx: None,
+        };
+        let side_b = SideFiles {
+            name: "beta".into(),
+            dir: "/sides/beta".into(),
+            units_file: bfe_content::json::parse(r#"{"textures":{"Proto_Tex":"textures/proto.png"}}"#).unwrap(),
+            units: empty.clone(),
+            items: empty.clone(),
+            fire_points: empty.clone(),
+            weapons: bfe_content::json::parse(r#"{"models":{"Proto_New_Carbine":[{"vertexCount":3}]}}"#).unwrap(),
+            weapon_buf: Vec::new().into(),
+            weapon_index_buf: Vec::new().into(),
+            fx: None,
+        };
+        let sides = [side_a.clone(), side_b];
+        let (owner, records) = find_rigid_records(&sides[0], &sides, "proto_new_carbine").unwrap();
+        assert_eq!(owner.name, "beta");
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            texture_path_in_side(&sides[1], "proto_tex").as_deref(),
+            Some("sides/beta/textures/proto.png")
+        );
+
+        let local_variants = SideFiles {
+            name: "alpha".into(),
+            dir: "/sides/alpha".into(),
+            units_file: bfe_content::json::parse(
+                r#"{"textures":{"alpha_1st_weap_inf_tube":"textures/alpha_1st_weap_inf_tube.png","alpha_1st_weap_inf_bow":"textures/alpha_1st_weap_inf_bow.png"}}"#,
+            )
+            .unwrap(),
+            units: empty.clone(),
+            items: empty.clone(),
+            fire_points: empty.clone(),
+            weapons: empty,
+            weapon_buf: Vec::new().into(),
+            weapon_index_buf: Vec::new().into(),
+            fx: None,
+        };
+        let empty_paths = std::collections::BTreeMap::new();
+        assert_eq!(
+            resolve_texture_path(&local_variants, &[], &empty_paths, "alpha_weap_inf_tube").as_deref(),
+            Some("sides/alpha/textures/alpha_1st_weap_inf_tube.png")
+        );
+        assert_eq!(
+            resolve_texture_path(&local_variants, &[], &empty_paths, "beta_1st_weap_inf_bow").as_deref(),
+            Some("sides/alpha/textures/alpha_1st_weap_inf_bow.png")
+        );
+
+        let side_fp = SideFiles {
+            name: "gamma".into(),
+            dir: "/sides/gamma".into(),
+            units_file: bfe_content::json::parse(r#"{"textures":{}}"#).unwrap(),
+            units: bfe_content::json::parse(r#"{}"#).unwrap(),
+            items: bfe_content::json::parse(r#"{}"#).unwrap(),
+            fire_points: bfe_content::json::parse(r#"{}"#).unwrap(),
+            weapons: bfe_content::json::parse(
+                r#"{"firePoints":{"Proto_Carbine":[0.05,0.12,0.48],"Proto_HiRes":[0.01,0.02,0.33]}}"#,
+            )
+            .unwrap(),
+            weapon_buf: Vec::new().into(),
+            weapon_index_buf: Vec::new().into(),
+            fx: None,
+        };
+        let fp_sides = [local_variants, side_fp];
+        assert_eq!(
+            weapon_fire_point(&fp_sides[0], &fp_sides, "proto_carbine", "proto_hires"),
+            Some([0.05, 0.12, 0.48])
+        );
+        assert_eq!(
+            weapon_fire_point(&fp_sides[0], &fp_sides, "missing_3p", "proto_hires"),
+            Some([0.01, 0.02, 0.33])
+        );
     }
 }

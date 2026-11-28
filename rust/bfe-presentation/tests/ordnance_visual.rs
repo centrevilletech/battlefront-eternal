@@ -27,7 +27,7 @@ use bfe_presentation::ordnance::Ordnance;
 use bfe_presentation::ordnance_layout::{
     call_kind as ck, net_command as nc, net_flag as nf, net_kind as nk, net_type as nt, ordnance_call as cl, ordnance_flag as fl,
     ordnance_frame as fr, ordnance_header as hd, ordnance_kind as kind, ordnance_limits as lim, ordnance_record as rc,
-    ordnance_style as st, VERSION,
+    ordnance_style as st, ordnance_style_flag as sf, VERSION,
 };
 use bfe_presentation::page_layout::{
     light_command as lc, light_frame as lf, light_header as lh, light_kind as lk,
@@ -437,4 +437,78 @@ fn a_rocket_starts_on_its_path_and_ends_at_its_impact() {
     assert!(present(&mut o, 1, 30.5).is_some());
     assert_eq!(present(&mut o, 0, 31.0), None);
     assert_eq!(present(&mut o, 0, 40.0), None);
+}
+
+#[test]
+fn swbf2_bolts_and_beams_use_half_widths_single_glow_and_skip_sniper_rail_when_flagged() {
+    let mut o = Ordnance::new();
+    // Style 0: 2004 default (flags = 0). Style 1: 2005 mounted/space style (SWBF2 | MOUNTED).
+    register_style(&mut o, 0, 0.4, 8.0, 24.0, 0.5);
+    o.style_input[st::BEAM_GLOW_WIDTH] = 1.0;
+    o.set_style(0);
+    register_style(&mut o, 1, 0.4, 8.0, 24.0, 0.5);
+    o.style_input[st::BEAM_GLOW_WIDTH] = 1.0;
+    o.style_input[st::STYLE_FLAGS] = ((1u32 << sf::SWBF2) | (1u32 << sf::MOUNTED)) as f64;
+    o.set_style(1);
+
+    let present_bolt = |o: &mut Ordnance, style: usize, key: f64, enhanced: bool, sniper: bool| {
+        o.input[fr::VERSION] = VERSION as f64;
+        o.input[fr::ENHANCED_BOLTS] = if enhanced { 1.0 } else { 0.0 };
+        o.input[fr::ENHANCED_SNIPER] = if sniper { 1.0 } else { 0.0 };
+        o.input[fr::RECORDS] = 1.0;
+        o.input[fr::NET_COMMANDS] = 0.0;
+        let at = fr::STRIDE;
+        o.input[at..at + rc::STRIDE].fill(0.0);
+        o.input[at + rc::KIND] = kind::BOLT as f64;
+        o.input[at + rc::KEY] = key;
+        o.input[at + rc::STYLE] = style as f64;
+        o.input[at + rc::ALPHA] = 1.0;
+        o.input[at + rc::FLOWN] = 40.0;
+        o.input[at + rc::DRAWN] = 24.0;
+        o.input[at + rc::FADE] = 1.0;
+        o.input[at + rc::SPEED] = 400.0;
+        o.input[at + rc::MERGE] = 8.0;
+        o.input[at + rc::POSITION + 2] = 40.0;
+        o.input[at + rc::DIRECTION + 2] = 1.0;
+        o.present();
+    };
+
+    // Classic 2004 keeps core half-width = width/2 (0.2) and 2 glow passes.
+    present_bolt(&mut o, 0, 1.0, false, false);
+    assert_eq!((o.counts()[0], o.counts()[1]), (1, 2));
+    assert!((o.quad_arrays()[2][0] - 0.2).abs() < 1e-6);
+
+    // Classic 2005 uses LaserWidth directly as core half-width (0.4) and 1 glow pass at 2 * LaserWidth (0.8).
+    present_bolt(&mut o, 1, 2.0, false, false);
+    assert_eq!((o.counts()[0], o.counts()[1]), (1, 1));
+    let [_, glow_color, shape, _, _, _] = o.quad_arrays();
+    let g1 = lim::QUADS_PER_HANDLE;
+    assert!((shape[0] - 0.4).abs() < 1e-6);
+    assert!((shape[g1 * 4] - 0.8).abs() < 1e-6);
+    assert!((glow_color[g1 * 4] - 1.0).abs() < 1e-6);
+
+    // Classic 2005 beam uses LaserWidth (0.4) and beam_glow_width (1.0) directly as half-widths.
+    o.input[fr::ENHANCED_BOLTS] = 0.0;
+    o.input[fr::ENHANCED_SNIPER] = 0.0;
+    let at = fr::STRIDE;
+    o.input[at..at + rc::STRIDE].fill(0.0);
+    o.input[at + rc::KIND] = kind::BEAM as f64;
+    o.input[at + rc::STYLE] = 1.0;
+    o.input[at + rc::LIFE] = 0.5;
+    o.input[at + rc::END + 2] = 30.0;
+    o.input[at + rc::DIRECTION + 2] = 1.0;
+    o.present();
+    let [_, _, shape, _, _, _] = o.quad_arrays();
+    let b2 = 2 * lim::QUADS_PER_HANDLE;
+    assert!((shape[b2 * 4] - 0.4).abs() < 1e-6);
+    assert!((shape[g1 * 4] - 1.0).abs() < 1e-6);
+
+    // Enhanced sniper mode turns 2004 fading bolts into sniper rail touches (ck::TOUCH),
+    // while MOUNTED keeps mounted/space fading bolts as ordinary Enhanced capsules.
+    present_bolt(&mut o, 0, 3.0, true, true);
+    assert_eq!(o.header[hd::BLASTERS], 0.0);
+    assert_eq!(o.calls()[cl::KIND], ck::TOUCH as f64);
+    present_bolt(&mut o, 1, 4.0, true, true);
+    assert_eq!(o.header[hd::BLASTERS], 1.0);
+    assert_ne!(o.calls()[cl::KIND], ck::TOUCH as f64);
 }

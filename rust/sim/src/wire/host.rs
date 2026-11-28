@@ -421,17 +421,15 @@ pub(crate) fn wire_baselines_in(w: &mut crate::world::owner::World) -> Option<&[
     ))
 }
 pub(crate) fn wire_host_get_in(w: &mut crate::world::owner::World, p: usize, id: u32, field: u32) -> f64 {
-    let owner = w.wire.as_deref_mut().expect("admitted wire owner");
-if owner.hosts.get(p as usize).is_none() {return f64::NAN;}
+    let Some(h) = w.wire.as_deref_mut().and_then(|owner| owner.hosts.get(p)) else { return f64::NAN };
 
-    let h = owner.hosts.get(p as usize).unwrap();
     if field == 0 {
         return h.interval;
     }
     if field == 1 {
         return h.ring.newest_tick() as f64;
     }
-    let c = h.client(id);
+    let Some(c) = h.clients.iter().find(|c| c.id == id) else { return f64::NAN };
     match field {
         2 => c.started as u8 as f64,
         3 => c.ready as u8 as f64,
@@ -446,10 +444,8 @@ if owner.hosts.get(p as usize).is_none() {return f64::NAN;}
 
 }
 pub(crate) fn wire_host_set_in(w: &mut crate::world::owner::World, p: usize, id: u32, field: u32, value: f64) {
-    let owner = w.wire.as_deref_mut().expect("admitted wire owner");
-if owner.hosts.get(p as usize).is_none() {return;}
+    let Some(h) = w.wire.as_deref_mut().and_then(|owner| owner.hosts.get_mut(p)) else { return };
 
-    let h = owner.hosts.get_mut(p as usize).unwrap();
     if field == 0 {
         h.set_interval(value);
         return;
@@ -460,7 +456,7 @@ if owner.hosts.get(p as usize).is_none() {return;}
         if value > 0. { h.budget = value; }
         return;
     }
-    let c = h.client_mut(id);
+    let Some(c) = h.clients.iter_mut().find(|c| c.id == id) else { return };
     match field {
         2 => c.started = value != 0.,
         3 => c.ready = value != 0.,
@@ -474,12 +470,12 @@ if owner.hosts.get(p as usize).is_none() {return;}
 
 }
 pub(crate) fn wire_host_op_in(w: &mut crate::world::owner::World, p: usize, op: u32, id: u32, a: f64, b: f64) -> f64 {
-    let owner = w.wire.as_deref_mut().expect("admitted wire owner");
-if owner.hosts.get(p as usize).is_none() {return f64::NAN;}
+    let Some(h) = w.wire.as_deref_mut().and_then(|owner| owner.hosts.get_mut(p)) else { return f64::NAN };
 
-    let h = owner.hosts.get_mut(p as usize).unwrap();
+    if matches!(op, 4..=9) && !h.clients.iter().any(|c| c.id == id) { return f64::NAN; }
     match op {
         0 => {
+            if h.clients.iter().any(|c| c.id == id) { return f64::NAN; }
             h.add(id, a);
             0.
         }
@@ -489,8 +485,7 @@ if owner.hosts.get(p as usize).is_none() {return f64::NAN;}
         }
         2 => h.due(a) as u8 as f64,
         3 => {
-            h.captured(a).expect("safe snapshot tick");
-            0.
+            if h.captured(a).is_ok() { 0. } else { f64::NAN }
         }
         4 => h.accept_ack(id, a, b) as u8 as f64,
         5 => h.client_mut(id).budget_used(a),
@@ -509,28 +504,24 @@ if owner.hosts.get(p as usize).is_none() {return f64::NAN;}
 
 }
 pub(crate) fn wire_host_held_in(w: &mut crate::world::owner::World, p: usize, id: u32, tick: f64) -> Option<&[f64]> {
-    let owner = w.wire.as_deref_mut().expect("admitted wire owner");
-if owner.hosts.get(p as usize).is_none() {return None;}
-
-    list(&mut w.sim, (owner.hosts.get_mut(p as usize).unwrap()).held(id, tick))
+    let h = w.wire.as_deref_mut()?.hosts.get_mut(p)?;
+    if !h.clients.iter().any(|c| c.id == id) { return None; }
+    list(&mut w.sim, h.held(id, tick))
 
 }
 pub(crate) fn wire_host_stale_in(w: &mut crate::world::owner::World, p: usize, at: f64, seconds: f64) -> Option<&[f64]> {
-    let owner = w.wire.as_deref_mut().expect("admitted wire owner");
-if owner.hosts.get(p as usize).is_none() {return None;}
-
-    list(&mut w.sim, (owner.hosts.get(p as usize).unwrap()).stale(at, seconds))
+    let h = w.wire.as_deref()?.hosts.get(p)?;
+    list(&mut w.sim, h.stale(at, seconds))
 
 }
 pub(crate) fn wire_host_own_in(w: &mut crate::world::owner::World, p: usize, id: u32) -> Option<&[f64]> {
-    let owner = w.wire.as_deref_mut().expect("admitted wire owner");
-if owner.hosts.get(p as usize).is_none() {return None;}
-
+    let h = w.wire.as_deref_mut()?.hosts.get_mut(p)?;
+    if !h.clients.iter().any(|c| c.id == id) { return None; }
     let a = {
         let (row, heap) = w.sim.calls.args();
         OwnInput::take(row, heap)
     };
-    super::module::output(&mut w.sim, (owner.hosts.get_mut(p as usize).unwrap()).prepare_own(id, a))
+    super::module::output(&mut w.sim, h.prepare_own(id, a))
 
 }
 

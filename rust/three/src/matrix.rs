@@ -4,7 +4,6 @@
 //! three's does.
 
 use jsrt::conv::js_max;
-use jsrt::v8math;
 
 use crate::euler::{Euler, EulerOrder};
 use crate::quaternion::Quaternion;

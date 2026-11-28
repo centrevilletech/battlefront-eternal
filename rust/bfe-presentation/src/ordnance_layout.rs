@@ -60,7 +60,8 @@ pub mod ordnance_style {
     pub const FLIGHT: usize = 24;
     pub const GRAVITY: usize = 25;
     pub const BEAM_GLOW_WIDTH: usize = 26;
-    pub const STRIDE: usize = 27;
+    pub const STYLE_FLAGS: usize = 27;
+    pub const STRIDE: usize = 28;
 }
 pub mod net_command {
     pub const KIND: usize = 0;
@@ -311,6 +312,10 @@ pub mod combat_dispatch {
     pub const EXPLOSION: u32 = 3;
     pub const DYNAMIC: u32 = 4;
     pub const PRESENTATION: u32 = 5;
+}
+pub mod ordnance_style_flag {
+    pub const SWBF2: u32 = 0;
+    pub const MOUNTED: u32 = 1;
 }
 pub mod ordnance_limits {
     pub const HANDLES: usize = 64;

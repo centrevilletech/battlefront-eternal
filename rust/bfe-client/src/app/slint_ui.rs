@@ -74,6 +74,9 @@ struct Adapter {
     // The window's size as its last resize gave it (asking the window is a round trip to
     // the X server every time on X11), shared with the underlay copy.
     size: Rc<Cell<winit::dpi::PhysicalSize<u32>>>,
+    /// Suppresses forwarding Slint's internal dirty mark back to `winit::Window::request_redraw`
+    /// during our own `render_pass`, so the host loop's `FramePacer` / `WaitUntil` controls pacing.
+    suppress_redraw: Cell<bool>,
 }
 impl WindowAdapter for Adapter {
     fn window(&self) -> &slint::Window {
@@ -87,7 +90,9 @@ impl WindowAdapter for Adapter {
         slint::PhysicalSize::new(s.width, s.height)
     }
     fn request_redraw(&self) {
-        self.window.request_redraw();
+        if !self.suppress_redraw.get() {
+            self.window.request_redraw();
+        }
     }
     fn set_visible(&self, _: bool) -> Result<(), slint::PlatformError> {
         Ok(())
@@ -273,10 +278,15 @@ pub(super) struct SlintHost {
     battle_lists: super::slint_battle::BattleLists,
     ia_actions: super::slint_ia::IaActionQueue,
     was_profile_editing: bool,
+    /// `BFE_UI_TRACE`: the shell's state as last logged (a scripted walk of the menus reads it).
+    ui_trace: Option<(std::time::Instant, String)>,
     last_shell_dropdown: bool,
     pub(super) mp_models: super::slint_mp::MpModels,
+    pub(super) pictures: super::slint_pictures::AsyncPictureCache,
+    motion: super::slint_motion::MotionModels,
     // The lists the screens repeat over live as long as the host does (slint_models.rs).
     rows: Rc<slint::VecModel<MenuRowItem>>,
+    profile_rows: Rc<slint::VecModel<MenuRowItem>>,
     steam_paragraphs: Rc<slint::VecModel<slint::SharedString>>,
     cursor_position: slint::LogicalPosition,
     pressed: u8,
@@ -305,6 +315,7 @@ impl SlintHost {
             cursor_requests: Cell::new(0),
             ime_requests: Cell::new(0),
             size: window_size.clone(),
+            suppress_redraw: Cell::new(false),
         });
         let pending: Pending = Default::default();
         let quit = Arc::new(AtomicBool::new(false));
@@ -319,6 +330,8 @@ impl SlintHost {
         // Handed to the screens once; `sync_shell` only edits their rows afterwards.
         let rows = Rc::new(slint::VecModel::<MenuRowItem>::default());
         root.set_rows(slint::ModelRc::from(rows.clone()));
+        let profile_rows = Rc::new(slint::VecModel::<MenuRowItem>::default());
+        root.set_profile_rows(slint::ModelRc::from(profile_rows.clone()));
         let steam_paragraphs = Rc::new(slint::VecModel::<slint::SharedString>::default());
         root.set_steam_paragraphs(slint::ModelRc::from(steam_paragraphs.clone()));
         let actions: Rc<RefCell<Vec<UiAction>>> = Rc::new(RefCell::new(Vec::new()));
@@ -469,6 +482,8 @@ impl SlintHost {
             .map_err(|e| format!("UI rendering notifier: {e:?}"))?;
         root.show().map_err(|e| e.to_string())?;
         let mp_models = super::slint_mp::MpModels::install(&root);
+        let pictures = super::slint_pictures::AsyncPictureCache::new(Some(window.clone()));
+        let motion = super::slint_motion::MotionModels::install(&root);
         let mut host = Self {
             root,
             setup: Default::default(),
@@ -483,9 +498,13 @@ impl SlintHost {
             battle_lists,
             ia_actions,
             was_profile_editing: false,
+            ui_trace: std::env::var_os("BFE_UI_TRACE").map(|_| (std::time::Instant::now(), String::new())),
             last_shell_dropdown: false,
             mp_models,
+            pictures,
+            motion,
             rows,
+            profile_rows,
             steam_paragraphs,
             cursor_position: slint::LogicalPosition::default(),
             pressed: 0,
@@ -542,6 +561,7 @@ impl SlintHost {
 
     pub fn sync_battle(&mut self, battle: &mut super::battle::BattleController) {
         super::slint_battle::sync_battle(&self.root, &self.battle_lists, battle);
+        self.motion.sync_battle(&self.root);
     }
 
     pub fn drain_battle_actions(
@@ -553,20 +573,45 @@ impl SlintHost {
     }
 
     pub fn sync_shell(&mut self, shell: &mut ShellHost, visible: bool) {
+        self.sync_shell_inner(shell, visible, false);
+    }
+
+    pub fn sync_shell_frame(&mut self, shell: &mut ShellHost, visible: bool) {
+        self.sync_shell_inner(shell, visible, true);
+    }
+
+    fn sync_shell_inner(&mut self, shell: &mut ShellHost, visible: bool, rendered_frame: bool) {
         self.set_shell_visible(visible);
-        super::slint_ia::sync_ia(&self.root, &self.ia_actions, shell, visible);
+        if let Some((started, last)) = &mut self.ui_trace {
+            let now = ui_state(shell);
+            if now != *last {
+                eprintln!("[ui] {:.2} {now}", started.elapsed().as_secs_f32());
+                *last = now;
+            }
+        }
         if !visible {
+            super::slint_ia::sync_ia(&self.root, &self.ia_actions, shell, &mut self.pictures, false);
             // The shell's multiplayer screens are not on screen while a battle loads, runs or is hosted.
             self.hide_mp();
+            self.motion.hide(&self.root, shell);
             return;
         }
+        self.pictures.poll();
+        // Observe and publish Motion state BEFORE screens or models update so newly created
+        // components capture the exact new Motion.move in their MotionClock.init.
+        self.motion.sync(&self.root, shell, rendered_frame);
+        super::slint_ia::sync_ia(&self.root, &self.ia_actions, shell, &mut self.pictures, true);
         let (menu_theme, theme_idx) = match shell.app.settings.menu_theme.as_str() {
             "bf1" => ("bf1", 0),
             "bf2" => ("bf2", 1),
             _ => ("eternal", 2),
         };
-        self.root.global::<Theme>().set_menu_theme(menu_theme.into());
-        self.root.set_theme_index(theme_idx);
+        if self.root.global::<Theme>().get_menu_theme().as_str() != menu_theme {
+            self.root.global::<Theme>().set_menu_theme(menu_theme.into());
+        }
+        if self.root.get_theme_index() != theme_idx {
+            self.root.set_theme_index(theme_idx);
+        }
 
         if shell.page.dropdown != self.last_shell_dropdown {
             self.root.set_theme_picker_open(shell.page.dropdown);
@@ -588,16 +633,22 @@ impl SlintHost {
             ScreenId::Options | ScreenId::OptionsPage(_) => "options",
             ScreenId::Singleplayer => "sp",
             ScreenId::InstantAction => "ia",
-            ScreenId::InstantActionEra => "ia-era",
+            ScreenId::HostDialog => "host",
             _ => "other",
         };
-        self.root.set_active_screen(screen_str.into());
+        if self.root.get_active_screen().as_str() != screen_str {
+            self.root.set_active_screen(screen_str.into());
+        }
 
-        let pulse = 0.3
-            + 0.7 * ((shell.app.gate_elapsed / 1.4 * std::f64::consts::TAU).cos() + 1.0) / 2.0;
-        self.root.set_prompt_opacity(pulse as f32);
-        self.root
-            .set_version_text(shell.app.version_text.as_str().into());
+        if id == ScreenId::Gate {
+            let pulse = 0.3
+                + 0.7 * ((shell.app.gate_elapsed / 1.4 * std::f64::consts::TAU).cos() + 1.0) / 2.0;
+            self.root.set_prompt_opacity(pulse as f32);
+        }
+        if self.root.get_version_text().as_str() != shell.app.version_text {
+            self.root
+                .set_version_text(shell.app.version_text.as_str().into());
+        }
 
         if matches!(id, ScreenId::Main | ScreenId::Profile) {
             let rows = shell.app.active_rows();
@@ -609,9 +660,15 @@ impl SlintHost {
                     disabled: r.disabled,
                 })
                 .collect();
-            sync_rows(&self.rows, &model);
-            self.root
-                .set_selected_row(shell.app.selected_cached_row_index(id) as i32);
+            // Each screen its own rows: the one being left keeps showing its own while it leaves.
+            let selected = shell.app.selected_cached_row_index(id) as i32;
+            if id == ScreenId::Main {
+                sync_rows(&self.rows, &model);
+                self.root.set_selected_row(selected);
+            } else {
+                sync_rows(&self.profile_rows, &model);
+                self.root.set_profile_selected_row(selected);
+            }
         } else if matches!(id, ScreenId::Options | ScreenId::OptionsPage(_)) {
             super::slint_options::sync(&self.root, shell, &self.options_models);
         }
@@ -696,6 +753,7 @@ impl SlintHost {
             }
         }
         self.sync_mp(shell);
+        self.motion.sync_popup(&self.root, shell);
     }
 
     pub fn drain_actions(
@@ -833,6 +891,9 @@ impl SlintHost {
             && !self.root.get_proof_controls()
             && super::slint_battle::battle_modal_open(&self.root)
     }
+    pub fn battle_modal_blur(&self) -> f32 {
+        self.motion.battle_modal_blur()
+    }
     /// Whether a property animation is running (a picture of the interface would be stale).
     pub fn animating(&self) -> bool {
         self.root.window().has_active_animations()
@@ -848,7 +909,9 @@ impl SlintHost {
             self.root.set_render_pass(pass);
         }
         self.underlay.set(Some((fb, size)));
+        self.adapter.suppress_redraw.set(true);
         self.root.window().request_redraw();
+        self.adapter.suppress_redraw.set(false);
         self.adapter.renderer.render().map_err(|e| e.to_string())?;
         if pass != 0 {
             self.root.set_render_pass(0);
@@ -926,26 +989,6 @@ impl SlintHost {
     }
 
     pub fn event(&mut self, event: &WindowEvent, locked: bool) -> bool {
-        if !locked && self.root.global::<IaModel>().get_choosing_opening() {
-            if let WindowEvent::KeyboardInput { event, is_synthetic, .. } = event {
-                let key = &event.logical_key;
-                let navigation = matches!(key, WinitKey::Named(NamedKey::ArrowUp | NamedKey::ArrowDown
-                    | NamedKey::Enter | NamedKey::Space | NamedKey::Escape))
-                    || matches!(key, WinitKey::Character(c) if c == " ");
-                if navigation {
-                    if !is_synthetic {
-                        if let Some(text) = key_text(key) {
-                            self.root.window().dispatch_event(if event.state == ElementState::Pressed {
-                                UiEvent::KeyPressed { text }
-                            } else {
-                                UiEvent::KeyReleased { text }
-                            });
-                        }
-                    }
-                    return true;
-                }
-            }
-        }
         self.standard_event(event, locked)
     }
 
@@ -1052,6 +1095,29 @@ impl SlintHost {
                         self.text_event(ev);
                     }
                     _ => (),
+                }
+                return true;
+            }
+            // Escape with the shared picker's game or ready-made list open closes that list; the
+            // screen stays (host page and Instant Action).
+            WindowEvent::KeyboardInput { event, .. }
+                if !locked
+                    && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape))
+                    && self.picker_list_open() =>
+            {
+                if event.state == ElementState::Pressed {
+                    self.close_picker_lists();
+                }
+                return true;
+            }
+            // Escape with one of the server browser's lists open closes that list; the browser stays.
+            WindowEvent::KeyboardInput { event, .. }
+                if !locked
+                    && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape))
+                    && self.browser_list_open() =>
+            {
+                if event.state == ElementState::Pressed {
+                    self.close_browser_lists();
                 }
                 return true;
             }
@@ -1248,5 +1314,57 @@ fn is_modifier(key: &WinitKey) -> bool {
                 | NamedKey::Super
                 | NamedKey::AltGraph
         )
+    )
+}
+
+/// The shell's state in one line for `BFE_UI_TRACE`: the screen stack, the popup, the
+/// Instant Action page, the open dialogs and the action waiting for the client.
+fn ui_state(shell: &ShellHost) -> String {
+    use bfe_online::browser::ServerBrowserService;
+    let app = &shell.app;
+    let popup = match &app.popup {
+        None => "-",
+        Some(bfe_shell::screens::PopupState::Notice { .. }) => "notice",
+        Some(bfe_shell::screens::PopupState::ConfirmExit { .. }) => "confirm-exit",
+        Some(bfe_shell::screens::PopupState::OnlineNotice { .. }) => "online-notice",
+        Some(bfe_shell::screens::PopupState::HostClosePrompt { .. }) => "host-close",
+    };
+    let message = match &app.popup {
+        Some(bfe_shell::screens::PopupState::Notice { message }) => message.lines().next().unwrap_or(""),
+        _ => "",
+    };
+    let settings: Vec<String> = app.ia_setup.settings.iter().map(|(id, v)| format!("{id}:{v}")).collect();
+    let browser = &shell.browser;
+    let filters = browser.filters();
+    let sort = browser.sort_spec();
+    format!(
+        "stack={:?} popup={popup} message={message:?} ia-page={:?} ia-game={} ia-map={} ia-entries={} ia-random={} \
+         ia-error={:?} ia-settings=[{}] mp-selected={:?} mp-source={:?} mp-rows={} mp-sort={:?}:{} \
+         mp-filters=[name:{:?},map:{},era:{},ping:{:?},full:{},empty:{}] password={} profile={} discord={} options={} \
+         theme={}",
+        app.stack,
+        app.ia_setup.page,
+        app.ia_setup.picker.family.as_str(),
+        app.ia_setup.picker.map,
+        app.ia_entries.len(),
+        app.ia_random,
+        app.ia_setup.error.as_deref().unwrap_or(""),
+        settings.join(","),
+        browser.selected().map_or("", |s| s.id.as_str()),
+        browser.source(),
+        browser.rows().len(),
+        sort.column,
+        sort.dir,
+        filters.name,
+        filters.map,
+        filters.era,
+        filters.ping,
+        filters.hide_full,
+        filters.hide_empty,
+        app.password_prompt.is_some(),
+        app.profile.editing,
+        shell.page.discord_offer,
+        shell.options_ctrl.stack.screens.last().map_or("-", |s| s.id.as_str()),
+        app.settings.menu_theme,
     )
 }

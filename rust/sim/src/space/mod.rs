@@ -737,6 +737,7 @@ fn build_space_bounds(battle: &bfe_content::battle::Battle) -> SpaceBounds {
     let mut bounds = SpaceBounds::from_world_json(&battle.world);
     if let Some(data) = &battle.swbf2 {
         openings::attach(&mut bounds, &data.map_admission.map_data);
+        bounds.attach_flyer_clear(&data.map_admission.collision);
     }
     bounds
 }
@@ -830,8 +831,32 @@ fn parse_battle_profiles(
     profiles
 }
 
+/// The team a vehicle spawn serves, read in its properties' order as the
+/// 2005 game reads them: `Team` sets it, and `ControlZone` sets it to the
+/// team of the command post it names (one of the battle's posts in `world`);
+/// a zone naming no post leaves it. Some maps' hangar spawns say team 0 and
+/// get their team from their hangar's post alone.
+fn pad_team(obj: &bfe_content::map::PlacedObject, world: &Value) -> i32 {
+    let posts = world.get("commandPosts").and_then(Value::as_array).unwrap_or(&[]);
+    let mut team = obj.team;
+    for (key, value) in &obj.properties {
+        if key.eq_ignore_ascii_case("ControlZone") || key.eq_ignore_ascii_case("447c6db0") {
+            let post = posts.iter().find(|p| p.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(value.trim())));
+            if let Some(t) = post.and_then(|p| p.get("team")).and_then(Value::as_f64).filter(|t| t.is_finite()) {
+                team = t as i32;
+            }
+        } else if key.eq_ignore_ascii_case("Team") || key.eq_ignore_ascii_case("a2fd7d0c") {
+            if let Ok(t) = value.trim().parse::<i32>() {
+                team = t;
+            }
+        }
+    }
+    team
+}
+
 fn parse_vehicle_pads(
     placed: &[bfe_content::map::PlacedObject],
+    world: &Value,
     profiles: &[SpaceFlightProfile],
     collision: &mut CollisionOwner,
     collision_world: usize,
@@ -895,7 +920,7 @@ fn parse_vehicle_pads(
         }
         pads.push(SpaceVehiclePad {
             name: obj.name.clone(),
-            team: obj.team,
+            team: pad_team(obj, world),
             profile_index,
             control_zone,
             position: obj.position,
@@ -978,6 +1003,7 @@ impl SpaceClientData {
         let profiles = parse_battle_profiles(battle, collision, |_| {});
         let (pads, fighter_pad_indices) = parse_vehicle_pads(
             &swbf2.map_admission.placed,
+            &swbf2.map_admission.world,
             &profiles,
             collision,
             collision_world,
@@ -1106,6 +1132,7 @@ impl SpaceBattlefield {
             |swbf2| {
                 parse_vehicle_pads(
                     &swbf2.map_admission.placed,
+                    &swbf2.map_admission.world,
                     &profiles,
                     &mut world.collision,
                     collision_world,
@@ -1584,6 +1611,9 @@ impl SpaceBattlefield {
             blast: SpaceExplosionSpec { damage: blast_damage, inner_radius: blast_radius * 0.5, outer_radius: blast_radius, scales, shield_scale },
             expire_blast: SpaceExplosionSpec::NONE,
             guided_blast_boost: SpaceExplosionSpec::NONE,
+            beam_barrel: 0,
+            beam_reanchor: false,
+            beam_struck_once: false,
         })
     }
 
@@ -1668,6 +1698,7 @@ impl SpaceBattlefield {
                 });
             }
             if destroyed {
+                self.buildings[att_idx].last_alive = false;
                 if let Some(ref mut t) = self.buildings[att_idx].turret {
                     t.remote_operator = None;
                     t.pending_remote_fire = false;
@@ -2040,7 +2071,7 @@ impl SpaceBattlefield {
             }
         }
 
-        // 3. Detect canonical `f3_props` respawns (driven by `f4_live` or repair).
+        // 3. Detect canonical `f3_props` respawns and infantry-driven kills.
         if f3_active {
             for att_idx in 0..self.buildings.len() {
                 let bidx = self.buildings[att_idx].building_index;
@@ -2049,11 +2080,33 @@ impl SpaceBattlefield {
                 };
                 let life = f3_props::owner_in(world, bidx).life;
                 let last = self.buildings[att_idx].last_life;
+                if last.is_some() && self.buildings[att_idx].last_alive && !facts.alive {
+                    self.push_event(SpaceEvent::BuildingDestroyed {
+                        building: bidx,
+                        life,
+                        team: facts.team,
+                        attacker_unit: None,
+                    });
+                    if let Some(exp) = self.buildings[att_idx].death_explosion {
+                        if exp.hurts() {
+                            self.blast_queue.push(PendingBlast {
+                                position: self.buildings[att_idx].center,
+                                blast: exp,
+                                attacker_unit: None,
+                                attacker_team: 0,
+                                attacker_is_ai: true,
+                                emitter: Some(combat::EmittingBody::Building { index: bidx, life }),
+                                weapon_index: 0,
+                                explosion: true,
+                            });
+                        }
+                    }
+                }
                 if last.is_some_and(|seen| seen != life) && facts.alive {
                     f3_props::restore_shield_after_rebuild(&mut world.units, bidx);
                     self.push_event(SpaceEvent::BuildingRespawned {
                         building: bidx,
-                    life: f3_props::owner_in(world, bidx).life,
+                        life,
                         team: facts.team,
                     });
                 }
@@ -2065,6 +2118,7 @@ impl SpaceBattlefield {
                     }
                 }
                 self.buildings[att_idx].last_life = Some(life);
+                self.buildings[att_idx].last_alive = facts.alive;
             }
         }
 
@@ -2369,6 +2423,7 @@ impl SpaceBattlefield {
                             vel: [f64; 3],
                             dist_sq: f64,
                             craft: Option<usize>,
+                            soldier: Option<(f64, bool)>,
                         }
                         let mut best: Option<TurretAimTarget> = None;
 
@@ -2395,6 +2450,7 @@ impl SpaceBattlefield {
                                         vel: f.velocity,
                                         dist_sq: dsq,
                                         craft: Some(f.id),
+                                        soldier: None,
                                     });
                                 }
                             }
@@ -2404,13 +2460,14 @@ impl SpaceBattlefield {
                                 if s.team == 0 || s.team == t_team {
                                     continue;
                                 }
-                                let dsq = dist_sq(t_pos, s.position);
+                                let aim_pos = s.center;
+                                let dsq = dist_sq(t_pos, aim_pos);
                                 if dsq >= min_sq
                                     && dsq <= max_sq
                                     && best.as_ref().is_none_or(|b| dsq < b.dist_sq)
                                     && has_turret_los(
                                         t_pos,
-                                        s.position,
+                                        aim_pos,
                                         t_body,
                                         None,
                                         &mut world.collision,
@@ -2418,10 +2475,11 @@ impl SpaceBattlefield {
                                     )
                                 {
                                     best = Some(TurretAimTarget {
-                                        pos: s.position,
+                                        pos: aim_pos,
                                         vel: s.velocity,
                                         dist_sq: dsq,
                                         craft: None,
+                                        soldier: Some((s.aim_miss_radius, s.is_human)),
                                     });
                                 }
                             }
@@ -2456,6 +2514,7 @@ impl SpaceBattlefield {
                                         vel: [0.0; 3],
                                         dist_sq: dsq,
                                         craft: None,
+                                        soldier: None,
                                     });
                                 }
                             }
@@ -2464,27 +2523,40 @@ impl SpaceBattlefield {
                         if let Some(target) = best {
                             let target_pos = target.pos;
                             let target_vel = target.vel;
-                            // A craft is aimed at off its lead point by its sphere of miss.
-                            let aimed = target.craft.and_then(|i| {
+                            // A craft or soldier is aimed at off its lead point by its sphere of miss.
+                            let aim_point = target.craft.and_then(|i| {
                                 let lead = lead_target_point(t_pos, target_pos, target_vel, lead_speed)?;
                                 let f = &self.fighters[i];
                                 let flying = aim::craft_flying(f);
                                 let ceiling = if flying { 0.0 } else { aim::offset_ceiling(&mut self.rng) };
-                                let point = aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, self.craft_spheres[i].radius,
-                                    aim::human_aboard(f), flying, ceiling, bubble);
-                                let d = [point[0] - t_pos[0], point[1] - t_pos[1], point[2] - t_pos[2]];
+                                Some(aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, self.craft_spheres[i].radius,
+                                    aim::human_aboard(f), flying, ceiling, bubble))
+                            }).or_else(|| {
+                                let (radius, is_human) = target.soldier?;
+                                if !(radius > 0.0) {
+                                    return None;
+                                }
+                                let lead = lead_target_point(t_pos, target_pos, target_vel, lead_speed)?;
+                                let ceiling = aim::offset_ceiling(&mut self.rng);
+                                Some(aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, radius,
+                                    is_human, false, ceiling, bubble))
+                            }).or_else(|| lead_target_point(t_pos, target_pos, target_vel, lead_speed));
+                            let to_aim = aim_point.map(|p| [p[0] - t_pos[0], p[1] - t_pos[1], p[2] - t_pos[2]]);
+                            let dir = to_aim.and_then(|d| {
                                 let len = v8math::hypot3(d[0], d[1], d[2]);
                                 (len > 1e-6).then(|| [d[0] / len, d[1] / len, d[2] / len])
-                            });
-                            if let Some(dir) = aimed.or_else(|| lead_target_direction(t_pos, target_pos, target_vel, lead_speed)) {
+                            }).or_else(|| lead_target_direction(t_pos, target_pos, target_vel, lead_speed));
+                            if let Some(dir) = dir {
+                                let to_aim = to_aim.unwrap_or_else(|| [target_pos[0] - t_pos[0], target_pos[1] - t_pos[1], target_pos[2] - t_pos[2]]);
                                 let fallback_muzzle = [
                                     t_pos[0] + dir[0] * muzzle_standoff,
                                     t_pos[1] + dir[1] * muzzle_standoff,
                                     t_pos[2] + dir[2] * muzzle_standoff,
                                 ];
                                 let fired_info = if let Some(ref mut turret) = self.buildings[att_idx].turret {
-                                    let (aligned, fire_dir) =
+                                    let (_, fire_dir) =
                                         aim_turret_toward(turret, &t_matrix, dir, dt);
+                                    let aligned = objects::turret_fire_aligned(fire_dir, to_aim, target.craft.is_some());
                                     step_turret_fire(
                                         turret,
                                         &t_matrix,
@@ -2618,9 +2690,94 @@ impl SpaceBattlefield {
             }
             let mut proj = self.ordnance.slots[slot_idx];
             proj.previous_position = proj.position;
+            let age_before = proj.age;
             // The last step is as long as the life left.
-            let flown = v8math::min(dt, v8math::max(0.0, proj.life_span - proj.age));
+            let remaining = v8math::max(0.0, proj.life_span - age_before);
+            let beam_done = proj.kind == SpaceOrdnanceKind::Beam && (proj.life_span <= 0.0 || remaining <= dt + 1e-9);
+            let flown = if beam_done { remaining } else { v8math::min(dt, remaining) };
             proj.age += dt;
+
+            // Live beams stay anchored to their emitting turret or craft across
+            // `life_span` and retire immediately if their emitter dies, lands,
+            // or loses its operator.
+            if proj.kind == SpaceOrdnanceKind::Beam && proj.beam_reanchor {
+                let mut alive_emitter = false;
+                let range = v8math::hypot3(proj.velocity[0], proj.velocity[1], proj.velocity[2]);
+                match proj.emitter {
+                    Some(combat::EmittingBody::Building { index, life }) if f3_active => {
+                        if let Some(att_idx) = self.building_slot_by_index.get(index).copied().flatten() {
+                            let alive = building_core(world, index).is_some_and(|b| b.alive)
+                                && f3_props::owner_in(world, index).life == life;
+                            if alive {
+                                alive_emitter = true;
+                                if age_before > 0.0 {
+                                    let att = &self.buildings[att_idx];
+                                    if let Some(turret) = att.turret.as_ref() {
+                                        let dir = objects::barrel_direction(turret, &att.matrix);
+                                        let standoff = att.radius + PROVISIONAL_TURRET_MUZZLE_PAD;
+                                        let fallback = std::array::from_fn(|k| att.center[k] + dir[k] * standoff);
+                                        proj.position = objects::turret_world_muzzle(
+                                            turret,
+                                            &att.matrix,
+                                            usize::from(proj.beam_barrel),
+                                            fallback,
+                                        );
+                                        proj.velocity = dir.map(|v| v * range);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(combat::EmittingBody::Fighter { index, generation }) => {
+                        if let Some(f) = self.fighters.get(index) {
+                            let profile = &self.profiles[f.profile_index];
+                            let spec = profile.weapons.get(usize::from(proj.weapon_index));
+                            if f.alive
+                                && f.generation == generation
+                                && f.state == SpaceFlightState::Flying
+                                && spec.is_some_and(|s| f.occupant(s.seat).is_some())
+                            {
+                                alive_emitter = true;
+                                if age_before > 0.0 {
+                                    let spec = spec.unwrap();
+                                    let dir = if spec.seat == 0 {
+                                        f.forward()
+                                    } else {
+                                        f.seat_input(spec.seat).aim.unwrap_or_else(|| f.forward())
+                                    };
+                                    let origin = if !spec.muzzles.is_empty() {
+                                        let local = spec.muzzles[usize::from(proj.beam_barrel) % spec.muzzles.len()];
+                                        let off = flight::rotate_vec(f.quaternion, local);
+                                        [f.position[0] + off[0], f.position[1] + off[1], f.position[2] + off[2]]
+                                    } else {
+                                        let muzzle_dist = v8math::max(
+                                            combat::PROVISIONAL_MIN_MUZZLE_DISTANCE,
+                                            profile.bounds_max[2] + flight::PROVISIONAL_DEFAULT_MUZZLE_PAD,
+                                        );
+                                        std::array::from_fn(|k| f.position[k] + dir[k] * muzzle_dist)
+                                    };
+                                    proj.position = origin;
+                                    proj.velocity = dir.map(|v| v * range);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if !alive_emitter {
+                    proj.active = false;
+                    if let Some(obs) = &mut self.ordnance.observations {
+                        obs.sample(slot_idx, &proj, None, observations::Contact::default());
+                    }
+                    self.ordnance.slots[slot_idx] = proj;
+                    continue;
+                }
+            }
+            let damage_scale = if proj.kind == SpaceOrdnanceKind::Beam && proj.life_span > 0.0 {
+                v8math::min(1.0, flown / proj.life_span)
+            } else {
+                1.0
+            };
 
             // Boarding timebombs sit in place and detonate on fuse expiry.
             if proj.kind == SpaceOrdnanceKind::TimeBomb {
@@ -2741,7 +2898,7 @@ impl SpaceBattlefield {
                     for _ in 0..MAX_PASSED {
                         let Some(through) = struck.filter(|s| s.thing.lets_beams_through()) else { break; };
                         if !passed[..count].contains(&through.thing) {
-                            self.strike(world, &proj, &through, ff_enabled);
+                            self.strike(world, &proj, &through, ff_enabled, damage_scale);
                             passed[count] = through.thing;
                             count += 1;
                         }
@@ -2761,6 +2918,7 @@ impl SpaceBattlefield {
 
             let mut hit_pos = None;
             let mut contact = observations::Contact::default();
+            let did_strike = struck.is_some();
             if let Some(struck) = struck {
                 if self.ordnance.observations.is_some() {
                     let fighter = match struck.thing { StruckThing::Fighter(f) => Some(f), _ => None };
@@ -2776,11 +2934,19 @@ impl SpaceBattlefield {
                         building,
                     };
                 }
-                self.strike(world, &proj, &struck, ff_enabled);
-                self.enqueue_projectile_blast(&proj, proj.impact_blast(), struck.off_surface(step_vec));
-                proj.active = false;
+                self.strike(world, &proj, &struck, ff_enabled, damage_scale);
+                if proj.kind == SpaceOrdnanceKind::Beam {
+                    if beam_done {
+                        proj.active = false;
+                    }
+                } else {
+                    self.enqueue_projectile_blast(&proj, proj.impact_blast(), struck.off_surface(step_vec));
+                    proj.active = false;
+                }
             } else if proj.kind == SpaceOrdnanceKind::Beam {
-                proj.active = false;
+                if beam_done {
+                    proj.active = false;
+                }
             } else {
                 proj.position[0] += step_vec[0];
                 proj.position[1] += step_vec[1];
@@ -2796,6 +2962,9 @@ impl SpaceBattlefield {
                 }
             }
             if let Some(obs) = &mut self.ordnance.observations { obs.sample(slot_idx, &proj, hit_pos, contact); }
+            if proj.kind == SpaceOrdnanceKind::Beam && did_strike {
+                proj.beam_struck_once = true;
+            }
             self.ordnance.slots[slot_idx] = proj;
         }
 
@@ -2880,8 +3049,9 @@ impl SpaceBattlefield {
     }
 
     /// Deals a round's direct hit to what it struck and records it.
-    fn strike(&mut self, world: &mut World, proj: &SpaceProjectile, struck: &Struck, ff_enabled: bool) {
-        let direct_packet = proj.impact_damage_packet();
+    fn strike(&mut self, world: &mut World, proj: &SpaceProjectile, struck: &Struck, ff_enabled: bool, damage_scale: f64) {
+        let mut direct_packet = proj.impact_damage_packet();
+        direct_packet.raw_damage *= damage_scale;
         let weapon = self.space_weapon(proj.emitter, proj.weapon_index);
         let (target, outcome) = match struck.thing {
             StruckThing::Soldier(soldier) => {
@@ -3124,12 +3294,18 @@ pub(crate) fn step_world_in(world: &mut World, dt: f64) {
             space.soldier_targets_truncated = true;
             break;
         }
+        let center = if unit.bounds.radius > 0.0 {
+            unit.bounds.center
+        } else {
+            [pos[0], pos[1] + 0.9, pos[2]]
+        };
         space.soldier_cache.push(SpaceSoldierTarget {
             unit: unit_ref,
             life: unit.generation,
-            center: unit.bounds.center, radius: unit.bounds.radius,
+            center, radius: unit.bounds.radius,
             team: unit.team as i32,
             is_human: unit.human,
+            aim_miss_radius: world.ai.soldier_aim_miss_radius(unit_ref, unit.generation, unit.controller),
             position: pos,
             velocity: vel,
         });
@@ -4056,12 +4232,18 @@ impl World {
                 UnitBody::Soldier(s) => (s.position, s.velocity),
                 UnitBody::Droideka(d) => (d.position, d.velocity),
             };
+            let center = if unit.bounds.radius > 0.0 {
+                unit.bounds.center
+            } else {
+                [pos[0], pos[1] + 0.9, pos[2]]
+            };
             out.push(SpaceSoldierTarget {
                 unit: unit_ref,
             life: unit.generation,
-            center: unit.bounds.center, radius: unit.bounds.radius,
+            center, radius: unit.bounds.radius,
                 team: unit.team as i32,
                 is_human: unit.human,
+                aim_miss_radius: self.ai.soldier_aim_miss_radius(unit_ref, unit.generation, unit.controller),
                 position: pos,
                 velocity: vel,
             });
@@ -4507,20 +4689,51 @@ pub(crate) mod tests {
     fn a_beam_that_passes_through_hurts_each_craft_and_soldier_on_its_way_once_and_ends_at_a_wall() {
         // Two enemy craft, one of the beam's own side between them and an enemy
         // soldier along the beam before the wall, an enemy craft behind it.
+        // A 0.5 s beam stays active for 30 ticks, dealing 1/30 of base_damage
+        // per tick and summing to base_damage across its full life_span.
         let beam = SpaceProjectile { kind: SpaceOrdnanceKind::Beam, velocity: [0.0, 0.0, 300.0], life_span: 0.5, base_damage: 23.0, ..Default::default() };
         let lost = |bodies: bool, pass_through: bool| {
             let craft = [(2, [0.0, 0.0, 20.0]), (1, [0.5, 0.0, 40.0]), (2, [0.0, 0.5, 60.0]), (2, [0.0, 0.0, 130.0])];
             let mut w = round_scene(SpaceFlightProfile::default(), &craft, bodies, |_| vec![]);
             let soldier = add_synthetic_soldier(&mut w, 2.0, [0.0, 0.0, 75.0]);
             let health = w.space().unwrap().fighters[0].health;
-            let struck = let_fly(&mut w, SpaceProjectile { pass_through, ..beam }).join(" ");
-            let mut lost: Vec<f64> = w.space().unwrap().fighters.iter().map(|f| health - f.health).collect();
-            lost.push(117.0 - w.sim.store.unit.get(soldier).unwrap().combat.health);
-            (lost, struck)
+            w.space_mut().unwrap().ordnance.spawn(SpaceProjectile { active: true, owner_team: 1, pass_through, ..beam });
+            // Tick 1: beam stays active and applies only 1/30 of base_damage.
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+            assert_eq!(w.space().unwrap().ordnance.active_count(), 1, "beam must stay active over its life_span");
+            let tick1_lost = health - w.space().unwrap().fighters[0].health;
+            assert!((tick1_lost - 23.0 / 30.0).abs() < 1e-6, "tick 1 damage {tick1_lost}");
+            let first_tick_struck: Vec<&'static str> = w.space().unwrap().impacts.iter()
+                .filter(|i| matches!(i.cause, SpaceImpactCause::Round { .. }))
+                .map(|i| match i.target {
+                    SpaceImpactTarget::Fighter { .. } => "craft",
+                    SpaceImpactTarget::Soldier => "soldier",
+                    SpaceImpactTarget::Building { .. } => "object",
+                    SpaceImpactTarget::Surface { .. } => "surface",
+                })
+                .collect();
+            let mut ticks = 1usize;
+            while w.space().unwrap().ordnance.active_count() > 0 && ticks < 120 {
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                ticks += 1;
+            }
+            assert_eq!(ticks, 30, "0.5 s beam at 60 Hz should run 30 ticks");
+            assert_eq!(w.space().unwrap().ordnance.active_count(), 0);
+            let mut total: Vec<f64> = w.space().unwrap().fighters.iter().map(|f| health - f.health).collect();
+            total.push(117.0 - w.sim.store.unit.get(soldier).unwrap().combat.health);
+            (total, first_tick_struck.join(" "))
         };
         for bodies in [false, true] {
-            assert_eq!(lost(bodies, true), (vec![23.0, 0.0, 23.0, 0.0, 23.0], "craft craft craft soldier surface".to_string()));
-            assert_eq!(lost(bodies, false), (vec![23.0, 0.0, 0.0, 0.0, 0.0], "craft".to_string()));
+            let (l_pt, s_pt) = lost(bodies, true);
+            assert_eq!(s_pt, "craft craft craft soldier surface");
+            for (got, want) in l_pt.iter().zip([23.0, 0.0, 23.0, 0.0, 23.0]) {
+                assert!((got - want).abs() < 1e-6, "pass_through={bodies} got {l_pt:?}");
+            }
+            let (l_no, s_no) = lost(bodies, false);
+            assert_eq!(s_no, "craft");
+            for (got, want) in l_no.iter().zip([23.0, 0.0, 0.0, 0.0, 0.0]) {
+                assert!((got - want).abs() < 1e-6, "non-pass_through={bodies} got {l_no:?}");
+            }
         }
     }
 
@@ -4547,7 +4760,7 @@ pub(crate) mod tests {
                 base: "armedbuilding".into(), bodies: [Some(body), None, None], animated_index: None,
                 matrix, position: [0.0, 0.0, 4.5], center: [0.0, 0.0, 4.5], local_center_offset: [0.0; 3],
                 radius: 5.0, sphere: None, visible: true, lock_on_enabled: false, ai_damage_threshold: 0.0,
-                damage_category: SpaceDamageCategory::Building, death_explosion: None, last_life: None,
+                damage_category: SpaceDamageCategory::Building, death_explosion: None, last_life: None, last_alive: true,
                 turret: None, terminal: None,
             }]
         });
@@ -4559,10 +4772,11 @@ pub(crate) mod tests {
             ignore_body: Some(turret_body),
             ..beam
         });
-        assert_eq!(struck, ["soldier", "craft", "surface"]);
+        assert_eq!(&struck[..3], ["soldier", "craft", "surface"]);
+        assert_eq!(struck.len(), 3 * 30);
         assert_eq!(2300.0 - w.space_building_snapshot(0).unwrap().health, 0.0);
-        assert_eq!(117.0 - w.sim.store.unit.get(soldier).unwrap().combat.health, 31.0);
-        assert_eq!(craft_hp - w.space().unwrap().fighters[0].health, 31.0);
+        assert!((117.0 - w.sim.store.unit.get(soldier).unwrap().combat.health - 31.0).abs() < 1e-6);
+        assert!((craft_hp - w.space().unwrap().fighters[0].health - 31.0).abs() < 1e-6);
 
         // 2) A gunship fires past a close soldier through its own body toward an enemy craft.
         let mut w = round_scene(SpaceFlightProfile::default(), &[(1, [0.0, 0.0, 5.0]), (2, [0.0, 0.0, 40.0])], true, |_| vec![]);
@@ -4577,18 +4791,22 @@ pub(crate) mod tests {
             ignore_body: own_body,
             ..beam
         });
-        assert_eq!(struck, ["soldier", "craft", "surface"]);
+        assert_eq!(&struck[..3], ["soldier", "craft", "surface"]);
+        assert_eq!(struck.len(), 3 * 30);
         assert_eq!(own_hp - w.space().unwrap().fighters[0].health, 0.0);
-        assert_eq!(117.0 - w.sim.store.unit.get(soldier).unwrap().combat.health, 31.0);
-        assert_eq!(enemy_hp - w.space().unwrap().fighters[1].health, 31.0);
+        assert!((117.0 - w.sim.store.unit.get(soldier).unwrap().combat.health - 31.0).abs() < 1e-6);
+        assert!((enemy_hp - w.space().unwrap().fighters[1].health - 31.0).abs() < 1e-6);
 
         // 3) Two overlapping enemy craft in front of a third craft and a wall.
         let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 20.0]), (2, [0.0, 0.0, 20.0]), (2, [0.0, 0.0, 50.0])], true, |_| vec![]);
         let hp = w.space().unwrap().fighters[0].health;
         let struck = let_fly(&mut w, beam);
         let lost: Vec<f64> = w.space().unwrap().fighters.iter().map(|f| hp - f.health).collect();
-        assert_eq!(struck, ["craft", "craft", "craft", "surface"]);
-        assert_eq!(lost, vec![31.0, 31.0, 31.0]);
+        assert_eq!(&struck[..4], ["craft", "craft", "craft", "surface"]);
+        assert_eq!(struck.len(), 4 * 30);
+        for d in lost {
+            assert!((d - 31.0).abs() < 1e-6, "got {d}");
+        }
     }
 
     #[test]
@@ -5049,6 +5267,7 @@ pub(crate) mod tests {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret: None,
             terminal: None,
         };
@@ -5115,6 +5334,7 @@ pub(crate) mod tests {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret: None,
             terminal: None,
         }
@@ -5293,6 +5513,7 @@ pub(crate) mod tests {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret: None,
             terminal: None,
         };
@@ -5505,7 +5726,7 @@ pub(crate) mod tests {
                 bodies: [None; 3], animated_index: None, matrix: Matrix4::default().elements, position: [0.0; 3],
                 center: [0.0; 3], local_center_offset: [0.0; 3], radius: 2.0, sphere: None, visible: true,
                 lock_on_enabled: false, ai_damage_threshold: 0.0, damage_category: SpaceDamageCategory::Building,
-                death_explosion: None, last_life: None, terminal: None,
+                death_explosion: None, last_life: None, last_alive: true, terminal: None,
                 turret: Some(SpaceTurretState {
                     pilot_type: SpaceTurretPilotType::SelfPiloted,
                     weapon: SpaceWeaponSpec {
@@ -5518,7 +5739,7 @@ pub(crate) mod tests {
                     yaw_min: -std::f64::consts::PI, yaw_max: std::f64::consts::PI, pitch_min: -1.5, pitch_max: 1.5,
                     turn_rate: 60.0, pitch_rate: 60.0,
                     clock: Default::default(), barrage_remaining: 0, barrage_timer: 0.0, trigger_was_held: false,
-                    warm_up: 0.0, heat: 0.0, overheated: false, shots_fired: 0, muzzle_offsets: Vec::new(),
+                    warm_up: 0.0, heat: 0.0, overheated: false, shots_fired: 0, muzzle_offsets: Vec::new(), muzzle_pivot: [0.0; 3],
                     remote_operator: None, pending_remote_aim: None, pending_remote_fire: false,
                     pending_remote_spread_scale: None, kick: Default::default(),
                 }),
@@ -5589,6 +5810,7 @@ pub(crate) mod tests {
                 damage_category: SpaceDamageCategory::Building,
                 death_explosion: None,
                 last_life: None,
+                last_alive: true,
                 turret: Some(SpaceTurretState {
                     pilot_type: pt,
                     weapon: SpaceWeaponSpec {
@@ -5624,6 +5846,7 @@ pub(crate) mod tests {
                     overheated: false,
                     shots_fired: 0,
                     muzzle_offsets: Vec::new(),
+                    muzzle_pivot: [0.0; 3],
                     remote_operator: None,
                     pending_remote_aim: None,
                     pending_remote_fire: false,
@@ -5654,6 +5877,7 @@ pub(crate) mod tests {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret: None,
             terminal: Some(SpaceTerminalState {
                 remote_object_name: String::new(),
@@ -5790,12 +6014,250 @@ pub(crate) mod tests {
         ];
 
         let mut collision = CollisionOwner::new();
-        let (pads, fighter_pad_indices) = parse_vehicle_pads(&placed, &profiles, &mut collision, 0);
+        let (pads, fighter_pad_indices) = parse_vehicle_pads(&placed, &Value::Null, &profiles, &mut collision, 0);
         assert_eq!(pads.len(), 3);
         assert_eq!(fighter_pad_indices, vec![0, 0, 1, 1, 1, 2]);
         assert_eq!(pads[0].position, [-10.0, 2.0, 5.0]);
         assert_eq!(pads[1].position, [10.0, 2.0, 5.0]);
         assert_eq!(pads[2].profile_index, 1);
         assert!((pads[0].spawn_time - 12.5).abs() < 1e-9);
+
+        // An invented hangar spawn of team 0 serves the team of the post its
+        // ControlZone names; a zone naming no post leaves its Team; the last
+        // of the two in property order decides.
+        let world = bfe_content::json::parse(r#"{"commandPosts":[{"name":"Bay_East","team":2},{"name":"bay_west","team":1}]}"#).unwrap();
+        let pad = |props: &[(&str, &str)]| {
+            let mut obj = make_pad(3, "pad_zone", "alpha_fighter", "1", [0.0; 3]);
+            obj.team = 0;
+            obj.properties = props.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            pad_team(&obj, &world)
+        };
+        assert_eq!(pad(&[("Team", "0"), ("ControlZone", "bay_east")]), 2);
+        assert_eq!(pad(&[("Team", "0"), ("447c6db0", "BAY_WEST")]), 1);
+        assert_eq!(pad(&[("Team", "0"), ("ControlZone", "bay_north")]), 0);
+        assert_eq!(pad(&[("ControlZone", "bay_east"), ("Team", "1")]), 1);
+        assert_eq!(pad(&[]), 0);
+    }
+
+    #[test]
+    fn infantry_killing_a_space_turret_emits_building_destroyed_and_death_explosion() {
+        let (mut w, coll_world) = make_synthetic_f3_world();
+        f3::reserve_native_slots_in(&mut w, 8);
+        let owner = add_synthetic_building(&mut w, 0, 1.0, 50.0, [0.0, 4.0, 0.0], [None; 3], false);
+        let bystander = add_synthetic_soldier(&mut w, 2.0, [0.0, 2.0, 0.0]);
+        let start_hp = w.sim.store.unit.get(bystander).unwrap().combat.health;
+        let att = SpaceBuildingAttachment {
+            building_index: 0,
+            instance: 0,
+            name: "roof_gun".into(),
+            class: "inv_roof_gun".into(),
+            base: "armedbuilding".into(),
+            bodies: [None; 3],
+            animated_index: None,
+            matrix: { let mut m = Matrix4::default().elements; m[13] = 4.0; m },
+            position: [0.0, 4.0, 0.0],
+            center: [0.0, 4.0, 0.0],
+            local_center_offset: [0.0; 3],
+            radius: 1.5,
+            sphere: None,
+            visible: true,
+            lock_on_enabled: false,
+            ai_damage_threshold: 0.0,
+            damage_category: SpaceDamageCategory::Building,
+            death_explosion: Some(combat::SpaceExplosionSpec {
+                damage: 25.0,
+                inner_radius: 4.0,
+                outer_radius: 8.0,
+                scales: [1.0; 5],
+                shield_scale: 1.0,
+            }),
+            last_life: None,
+            last_alive: true,
+            turret: None,
+            terminal: None,
+        };
+        let bf = SpaceBattlefield::from_parts(
+            SpaceBounds::from_world_json(&Value::Null),
+            SpaceWorldAnims::default(),
+            Vec::new(), Vec::new(), Vec::new(), vec![att], Vec::new(),
+            coll_world, w.collision.state.bodies.len(),
+        );
+        w.space = Some(Box::new(bf));
+        prepare_synthetic_tail(&mut w);
+        assert!(w.enable_space_wire_observations());
+        // Tick 1: turret is alive; no destruction event yet.
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(!w.space().unwrap().events().iter().any(|e| matches!(e, SpaceEvent::BuildingDestroyed { .. })));
+        // An infantry blaster kills the turret directly through canonical f3_props.
+        f3::with_services_in(&mut w, |w, services| {
+            if let Some(services) = services {
+                f3_props::space_hit_in(w, 0, 90.0, 0.0, 0.0, Attacker::Null, services);
+            }
+        });
+        assert!(!w.space_building_snapshot(0).unwrap().alive);
+        // Tick 2: space layer detects the infantry kill, emits BuildingDestroyed,
+        // records online wire death, and detonates its death_explosion.
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let space = w.space().unwrap();
+        assert!(space.events().iter().any(|e| matches!(*e, SpaceEvent::BuildingDestroyed { building: 0, life, team: 1, .. } if life == owner.life)));
+        assert_eq!(space.ordnance.observations.as_ref().unwrap().wire_deaths().len(), 1);
+        assert!(w.sim.store.unit.get(bystander).unwrap().combat.health < start_hp);
+        // Tick 3: dead turret must not re-emit BuildingDestroyed.
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(!w.space().unwrap().events().iter().any(|e| matches!(e, SpaceEvent::BuildingDestroyed { .. })));
+    }
+
+    #[test]
+    fn self_piloted_turret_aims_at_soldier_center_with_aim_miss_sphere() {
+        let (mut w, coll_world) = make_synthetic_f3_world();
+        add_synthetic_building(&mut w, 0, 1.0, 900.0, [0.0, 6.0, 0.0], [None; 3], false);
+        let gun = SpaceBuildingAttachment {
+            building_index: 0, instance: 0, name: "roof".into(), class: "inv_roof".into(), base: "armedbuilding".into(),
+            bodies: [None; 3], animated_index: None,
+            matrix: { let mut m = Matrix4::default().elements; m[13] = 6.0; m },
+            position: [0.0, 6.0, 0.0], center: [0.0, 6.0, 0.0], local_center_offset: [0.0; 3],
+            radius: 1.5, sphere: None, visible: true, lock_on_enabled: false, ai_damage_threshold: 0.0,
+            damage_category: SpaceDamageCategory::Building, death_explosion: None, last_life: None, last_alive: true, terminal: None,
+            turret: Some(SpaceTurretState {
+                pilot_type: SpaceTurretPilotType::SelfPiloted,
+                weapon: SpaceWeaponSpec {
+                    shot_delay: 0.5, velocity: 400.0, life_span: 1.0, max_damage: 10.0,
+                    ai_bubble: aim::MissBubble { size: 0.5, divider: 20.0, clamp: 3.0 },
+                    ..Default::default()
+                },
+                filter: TurretTargetFilter { target_person: true, target_vehicle: false, target_building: false, min_range: 1.0, max_range: 100.0 },
+                yaw: 0.0, pitch: 0.0, prev_yaw: 0.0, prev_pitch: 0.0,
+                yaw_min: -std::f64::consts::PI, yaw_max: std::f64::consts::PI, pitch_min: -1.0, pitch_max: 0.5,
+                turn_rate: 60.0, pitch_rate: 60.0,
+                clock: Default::default(), barrage_remaining: 0, barrage_timer: 0.0, trigger_was_held: false,
+                warm_up: 0.0, heat: 0.0, overheated: false, shots_fired: 0, muzzle_offsets: Vec::new(), muzzle_pivot: [0.0; 3],
+                remote_operator: None, pending_remote_aim: None, pending_remote_fire: false,
+                pending_remote_spread_scale: None, kick: Default::default(),
+            }),
+        };
+        let bf = SpaceBattlefield::from_parts(
+            SpaceBounds::from_world_json(&Value::Null), SpaceWorldAnims::default(),
+            Vec::new(), Vec::new(), Vec::new(), vec![gun], Vec::new(), coll_world, w.collision.state.bodies.len(),
+        );
+        w.space = Some(Box::new(bf));
+        prepare_synthetic_tail(&mut w);
+        let dummy = add_synthetic_soldier(&mut w, 2.0, [0.0, 0.0, 12.0]);
+        // Step directly with a soldier whose feet are at y=0 and center is at y=1.5.
+        let run = |w: &mut World, miss_radius: f64| -> [f64; 3] {
+            let mut sp = w.space.take().unwrap();
+            sp.soldier_cache.clear();
+            sp.soldier_cache.push(SpaceSoldierTarget {
+                unit: dummy, life: 1.0, center: [0.0, 1.5, 12.0], radius: 0.7,
+                team: 2, is_human: true, aim_miss_radius: miss_radius,
+                position: [0.0, 0.0, 12.0], velocity: [0.0; 3],
+            });
+            for _ in 0..20 { sp.step_in_world(w, SPACE_FIXED_DT); }
+            let dir = objects::barrel_direction(sp.buildings[0].turret.as_ref().unwrap(), &sp.buildings[0].matrix);
+            w.space = Some(sp);
+            dir
+        };
+        // With 0 miss radius, barrel aims directly at torso center (0, 1.5, 12) -> dy = -4.5, dz = 12.
+        let exact = run(&mut w, 0.0);
+        let want_len = v8math::hypot3(0.0, -4.5, 12.0);
+        assert!((exact[1] - (-4.5 / want_len)).abs() < 1e-4, "expected torso pitch, got {exact:?}");
+        // With a non-zero soldier miss sphere, aim deviates off the exact center.
+        let offset = run(&mut w, 4.0);
+        let dot = (exact[0] * offset[0] + exact[1] * offset[1] + exact[2] * offset[2]).clamp(-1.0, 1.0);
+        assert!(v8math::acos(dot) > 0.01, "expected AimMiss deviation, exact={exact:?} offset={offset:?}");
+    }
+
+    #[test]
+    fn a_turret_beam_reanchors_across_its_lifespan_and_retires_when_the_turret_dies() {
+        // Two enemy craft: craft 0 straight ahead (+Z), craft 1 to the right (+X).
+        // A re-anchoring turret beam starts aimed at +Z (600 damage over 0.5 s = 20/tick),
+        // sweeps to +X after 5 ticks, and retires immediately when the turret dies after 10 ticks.
+        let mut turret_life = 0.0f64;
+        let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 40.0]), (2, [40.0, 0.0, 0.0])], false, |w| {
+            turret_life = add_synthetic_building(w, 0, 1.0, 500.0, [0.0, 0.0, 0.0], [None; 3], false).life;
+            let matrix = Matrix4::default().elements;
+            vec![SpaceBuildingAttachment {
+                building_index: 0, instance: 0, name: "beam_turret".into(), class: "test_beam_turret".into(),
+                base: "armedbuilding".into(), bodies: [None; 3], animated_index: None,
+                matrix, position: [0.0; 3], center: [0.0; 3], local_center_offset: [0.0; 3],
+                radius: 2.0, sphere: None, visible: true, lock_on_enabled: false, ai_damage_threshold: 0.0,
+                damage_category: SpaceDamageCategory::Building, death_explosion: None, last_life: None, last_alive: true,
+                terminal: None,
+                turret: Some(SpaceTurretState {
+                    pilot_type: SpaceTurretPilotType::Player,
+                    weapon: SpaceWeaponSpec {
+                        ordnance_kind: SpaceOrdnanceKind::Beam, velocity: 200.0, life_span: 0.5, max_damage: 600.0,
+                        ..Default::default()
+                    },
+                    filter: TurretTargetFilter::default(),
+                    yaw: 0.0, pitch: 0.0, prev_yaw: 0.0, prev_pitch: 0.0,
+                    yaw_min: -std::f64::consts::PI, yaw_max: std::f64::consts::PI, pitch_min: -1.0, pitch_max: 1.0,
+                    turn_rate: 10.0, pitch_rate: 10.0,
+                    clock: Default::default(), barrage_remaining: 0, barrage_timer: 0.0, trigger_was_held: false,
+                    warm_up: 0.0, heat: 0.0, overheated: false, shots_fired: 0,
+                    muzzle_offsets: vec![[0.0, 0.0, 2.5]], muzzle_pivot: [0.0; 3],
+                    remote_operator: None, pending_remote_aim: None, pending_remote_fire: false,
+                    pending_remote_spread_scale: None, kick: Default::default(),
+                }),
+            }]
+        });
+        let hp0 = w.space().unwrap().fighters[0].health;
+        let hp1 = w.space().unwrap().fighters[1].health;
+        w.space_mut().unwrap().ordnance.spawn(SpaceProjectile {
+            active: true, kind: SpaceOrdnanceKind::Beam, owner_team: 1,
+            emitter: Some(combat::EmittingBody::Building { index: 0, life: turret_life }),
+            position: [0.0, 0.0, 2.5], velocity: [0.0, 0.0, 200.0],
+            life_span: 0.5, base_damage: 600.0, beam_barrel: 0, beam_reanchor: true,
+            ..Default::default()
+        });
+        // 5 ticks aimed at +Z: craft 0 loses 100 HP, craft 1 untouched.
+        for _ in 0..5 { assert!(w.space_step_tick(SPACE_FIXED_DT)); }
+        assert!((hp0 - w.space().unwrap().fighters[0].health - 100.0).abs() < 1e-6);
+        assert_eq!(hp1 - w.space().unwrap().fighters[1].health, 0.0);
+        // Slew turret to +X for 5 ticks: beam re-anchors and deals 100 HP to craft 1.
+        w.space_mut().unwrap().buildings[0].turret.as_mut().unwrap().yaw = std::f64::consts::FRAC_PI_2;
+        for _ in 0..5 { assert!(w.space_step_tick(SPACE_FIXED_DT)); }
+        assert!((hp0 - w.space().unwrap().fighters[0].health - 100.0).abs() < 1e-6);
+        assert!((hp1 - w.space().unwrap().fighters[1].health - 100.0).abs() < 1e-6);
+        // Kill the turret: beam retires immediately on the next tick with zero further damage.
+        w.space_damage_building(0, &SpaceDamagePacket {
+            raw_damage: 1000.0,
+            scales: [1.0; 5],
+            shield_scale: 1.0,
+            attacker_unit: None,
+            attacker_team: 2,
+            attacker_is_ai: false,
+        });
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert_eq!(w.space().unwrap().ordnance.active_count(), 0);
+        assert!((hp1 - w.space().unwrap().fighters[1].health - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_beam_strike_keeps_state_digest_identical_with_or_without_observations() {
+        let run = |with_obs: bool| {
+            let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 40.0])], false, |_| Vec::new());
+            if with_obs {
+                assert!(w.enable_space_wire_observations());
+            } else {
+                w.space_mut().unwrap().ordnance.observations = None;
+            }
+            w.space_mut().unwrap().ordnance.spawn(SpaceProjectile {
+                active: true,
+                kind: SpaceOrdnanceKind::Beam,
+                owner_team: 1,
+                position: [0.0, 0.0, 0.0],
+                velocity: [0.0, 0.0, 200.0],
+                life_span: 0.5,
+                base_damage: 300.0,
+                ..Default::default()
+            });
+            for _ in 0..3 {
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+            }
+            let beam_struck = w.space().unwrap().ordnance.slots[0].beam_struck_once;
+            assert!(beam_struck);
+            w.space().unwrap().state_digest(Some(&w))
+        };
+        assert_eq!(run(true), run(false));
     }
 }

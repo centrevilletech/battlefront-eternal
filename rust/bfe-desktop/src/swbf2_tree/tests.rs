@@ -229,6 +229,8 @@ fn outputs() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("common", "firstperson/manifest.json",
             br#"{"version":2,"animsData":"anims.bin","rigs":{"reed":{"file":"rigs/reed.json"}},"textures":{}}"#.to_vec()),
         ("common", "common/anim_banks.json", b"{\"banks\":[]}".to_vec()),
+        ("common", "common/shell/load2.json", b"{\"maps\":{}}".to_vec()),
+        ("common", "common/hud/presentation.json", b"{\"trees\":{}}".to_vec()),
         ("*", BODY_PATH.as_str(), BODY.to_vec()),
         ("*", "audio/index.json", b"{\"banks\":[]}".to_vec()),
         ("*", "audio/zz1sub/sound.json", b"{\"sound\":1}".to_vec()),
@@ -541,6 +543,33 @@ fn toggling_enhanced_sound_keeps_a_completed_tree_usable() {
 /// What a record says must agree with what preparation, verification, export and import
 /// make of it.
 #[test]
+fn a_tree_whose_shared_step_left_out_the_loading_screen_or_the_battle_interface_is_not_complete() {
+    let s = Scratch::new("interface");
+    let game = install(&s.join("game"));
+    for (n, path) in ["common/shell/load2.json", "common/hud/presentation.json"].into_iter().enumerate() {
+        // As tools that wrote neither would leave it: the file absent and unlisted.
+        let dir = swbf2_dir(&s.join(&format!("tree-{n}")));
+        tree(&dir, &game, |r| r["outputs"]["common"].as_array_mut().unwrap().retain(|e| e[0] != path));
+        fs::remove_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        assert_eq!(found(&dir, &game), Swbf2Record::Resumable, "{path}");
+        // A tree of an older generation is brought up to date by the tools anyway.
+        let older = swbf2_dir(&s.join(&format!("older-{n}")));
+        tree(&older, &game, |r| {
+            r["outputs"]["common"].as_array_mut().unwrap().retain(|e| e[0] != path);
+            r.insert("swbf2Version".into(), json!(INTERFACE_GENERATION - 1));
+        });
+        fs::remove_dir_all(older.join(path).parent().unwrap()).unwrap();
+        assert_eq!(found(&older, &game), Swbf2Record::Resumable, "{path}, older");
+    }
+    let whole = swbf2_dir(&s.join("whole"));
+    tree(&whole, &game, same);
+    assert_eq!(found(&whole, &game), Swbf2Record::Complete);
+    // The 2004 shell's catalog beside the loading screen is another game's.
+    put(&whole, "common/shell/shell.json", b"{}");
+    assert!(matches!(found(&whole, &game), Swbf2Record::Foreign(_) | Swbf2Record::Stale(_)));
+}
+
+#[test]
 fn the_record_and_its_inventory_decide_for_start_verify_export_and_import() {
     let s = Scratch::new("records");
     let game = install(&s.join("game"));
@@ -658,6 +687,9 @@ fn the_record_and_its_inventory_decide_for_start_verify_export_and_import() {
         ("the empty file missing", Box::new(|d| fs::remove_file(d.join("maps/zz1/anim_banks.bin")).unwrap()), "resumable"),
         ("an Enhanced Sound file missing", Box::new(|d| fs::remove_file(d.join(ENHANCED)).unwrap()), "complete"),
         ("an unlisted extra file", Box::new(|d| put(d, "maps/zz1/extra.bin", b"more")), "resumable"),
+        ("the menus' mission list the tools write", Box::new(|d| put(d, "missions.json", b"[]")), "complete"),
+        ("a mission list inside a map", Box::new(|d| put(d, "maps/zz1/missions.json", b"[]")), "resumable"),
+        ("a folder named as the mission list", Box::new(|d| put(d, "missions.json/list", b"[]")), "resumable"),
         ("an unfamiliar hidden entry", Box::new(|d| put(d, ".future-render/scene", b"later")), "resumable"),
         ("the record unreadable", Box::new(|d| fs::write(d.join(SWBF2_PREPARE_STATE_FILE), b"{\"family\":").unwrap()), "foreign"),
         ("the record a folder", Box::new(|d| {

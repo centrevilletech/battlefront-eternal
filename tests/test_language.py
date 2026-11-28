@@ -230,13 +230,29 @@ class Check(unittest.TestCase):
         self.assertEqual([(entry["code"], entry["path"]) for entry in found], [("damaged", "GameData/Data/_LVL_PC/Shell/GER/shell.lvl")])
 
     @unittest.skipUnless(EXACT_NAMES, "the file system matches names without regard to case")
-    def test_a_common_folder_spelled_otherwise_is_named_itself(self):
+    def test_a_common_folder_spelled_otherwise_passes_and_records_canonically(self):
         self.rename("Common", "FRE")
         (self.game / "Common").rename(self.game / "common")
-        found = prepare_check.check(self.game)["problems"]
-        self.assertEqual([(entry["code"], entry["path"]) for entry in found], [("misnamed", "GameData/Data/_LVL_PC/Common")])
-        self.assertIn("is spelled common in this copy, where it must be Common", found[0]["message"])
+        (self.game / "Shell").rename(self.game / "shell")
+        report = prepare_check.check(self.game)
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(report["problems"], [])
+        common = zero_language.common_archive(self.game)
+        self.assertEqual(zero_language.recorded(common), "Common/ENG/common.lvl")
+        self.assertEqual(zero_addon.source_name(common, self.game), "Common/ENG/common.lvl")
 
+
+
+class RepeatedKeys(unittest.TestCase):
+    def test_the_2005_reading_keeps_a_keys_first_wording_and_the_2004_reading_its_last(self):
+        from zero_locl import localization
+        def record(key, words):
+            return struct.pack("<IH", fnv1a(key), 6 + 2 * len(words) + 2) + (words + "\0").encode("utf-16-le")
+        body = record("loom.offer", "Weave as %s, press [W]") + record("loom.left", "Left") + record("loom.offer", "Weave as %s? {btna}")
+        data = ucfb(chunk(b"Locl", chunk(b"NAME", b"english\0") + chunk(b"BODY", body)))
+        self.assertEqual(localization(data, first=True)[fnv1a("loom.offer")], "Weave as %s, press [W]")
+        self.assertEqual(localization(data)[fnv1a("loom.offer")], "Weave as %s? {btna}")
+        self.assertEqual(localization(data, first=True)[fnv1a("loom.left")], "Left")
 
 if __name__ == "__main__":
     unittest.main()

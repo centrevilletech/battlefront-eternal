@@ -61,6 +61,11 @@ impl Stage<'_> {
             events: &self.events,
             scores: &self.scores,
             leaving: self.leaving,
+            flags: &[],
+            markers: &[],
+            hero_offer: None,
+            names: &[],
+            enter_prompt: None,
         }
     }
 }

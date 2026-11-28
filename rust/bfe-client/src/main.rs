@@ -7,6 +7,15 @@ fn main() {
     // Started from a terminal (`bfe-client --version`, a scripted run), print there as before.
     #[cfg(windows)]
     attach_parent_console();
+    // The preparation tools run the client as the 2005 mission recorder (`BFE_SCRIPT_TOOL`).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(bfe_client::MISSION_RECORDER_ARG) {
+        if let Err(err) = bfe_script::tool::run(&args[1..]) {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     bfe_client::app::run(true);
 }
 

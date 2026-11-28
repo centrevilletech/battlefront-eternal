@@ -6,6 +6,63 @@
 
 use crate::timeline::Timeline;
 use crate::FRAMES;
+use std::sync::OnceLock;
+
+const LANCZOS_STEPS: usize = 256;
+static LANCZOS4_TABLE: OnceLock<[[f64; 8]; LANCZOS_STEPS + 1]> = OnceLock::new();
+
+fn sinc(x: f64) -> f64 {
+    if x.abs() < 1e-12 {
+        1.0
+    } else {
+        let px = std::f64::consts::PI * x;
+        px.sin() / px
+    }
+}
+
+pub(crate) fn lanczos4_table() -> &'static [[f64; 8]; LANCZOS_STEPS + 1] {
+    LANCZOS4_TABLE.get_or_init(|| {
+        let mut table = [[0.0f64; 8]; LANCZOS_STEPS + 1];
+        for (i, row) in table.iter_mut().enumerate() {
+            if i == 0 {
+                row[3] = 1.0;
+                continue;
+            }
+            if i == LANCZOS_STEPS {
+                row[4] = 1.0;
+                continue;
+            }
+            let f = i as f64 / LANCZOS_STEPS as f64;
+            let mut sum = 0.0;
+            for (t, slot) in row.iter_mut().enumerate() {
+                let x = f - (t as f64 - 3.0);
+                let w = if x.abs() < 4.0 { sinc(x) * sinc(x * 0.25) } else { 0.0 };
+                *slot = w;
+                sum += w;
+            }
+            if sum != 0.0 {
+                for slot in row.iter_mut() {
+                    *slot /= sum;
+                }
+            }
+        }
+        table
+    })
+}
+
+#[inline(always)]
+pub(crate) fn lanczos4_weights_from(table: &[[f64; 8]; LANCZOS_STEPS + 1], frac: f64) -> [f64; 8] {
+    let scaled = frac.clamp(0.0, 1.0) * LANCZOS_STEPS as f64;
+    let idx = (scaled as usize).min(LANCZOS_STEPS - 1);
+    let alpha = scaled - idx as f64;
+    let a = &table[idx];
+    let b = &table[idx + 1];
+    let mut w = [0.0; 8];
+    for t in 0..8 {
+        w[t] = a[t] + alpha * (b[t] - a[t]);
+    }
+    w
+}
 
 /// The command codes the client sends, and how many numbers each takes after
 /// its code (slot first). `at` is the context time the client set it at (its
@@ -89,6 +146,7 @@ impl Default for Voice {
 pub struct Engine {
     rate: f64,
     pub filtered: bool,
+    pub sinc_resample: bool,
     nyquist: f64,
     // The lowpass's Q as its
     // linear resonance.
@@ -147,7 +205,7 @@ fn flush(x: f64) -> f64 {
 // the two frames around it; at the last frame of a sample that does not
 // loop, extrapolated from the last two; a
 // loop wraps to its start keeping the fraction.
-fn source_block(v: &mut Voice, data: &[f32], step: f64, frame: f64, src: &mut [f32; FRAMES]) -> bool {
+fn source_block(v: &mut Voice, data: &[f32], step: f64, frame: f64, src: &mut [f32; FRAMES], sinc_resample: bool) -> bool {
     let len = data.len();
     let end = len as f64;
     // (A rate over the whole sample a frame renders nothing, Chromium's
@@ -164,6 +222,8 @@ fn source_block(v: &mut Voice, data: &[f32], step: f64, frame: f64, src: &mut [f
             pos += (v.start_offset * step).abs();
         }
     }
+    let table = if sinc_resample { Some(lanczos4_table()) } else { None };
+    let len_i = len as isize;
     for (i, out) in src.iter_mut().enumerate() {
         let at = frame + i as f64;
         *out = if v.ended || at < v.start || at >= v.stop {
@@ -171,19 +231,38 @@ fn source_block(v: &mut Voice, data: &[f32], step: f64, frame: f64, src: &mut [f
         } else {
             let k = pos as usize;
             let f = pos - k as f64;
-            let mut k2 = k + 1;
-            if v.looping && (k as f64) < end && (k2 as f64) >= end {
-                let wrapped = pos + 1.0 - end;
-                k2 = if wrapped >= 0.0 { wrapped as usize } else { 0 };
-            } else if k2 >= len {
-                k2 = k;
-            }
-            let (k, k2) = (k.min(len - 1), k2.min(len - 1));
-            let s = if k == k2 && k >= 1 {
-                let (s1, s2) = (data[k - 1] as f64, data[k] as f64);
-                s2 + (s2 - s1) * f
+            let s = if let Some(table) = table {
+                if f == 0.0 {
+                    data[k.min(len - 1)] as f64
+                } else {
+                    let w = lanczos4_weights_from(table, f);
+                    let mut sum = 0.0;
+                    for (t, &wt) in w.iter().enumerate() {
+                        let raw = k as isize + (t as isize - 3);
+                        let idx = if v.looping {
+                            raw.rem_euclid(len_i) as usize
+                        } else {
+                            raw.clamp(0, len_i - 1) as usize
+                        };
+                        sum += wt * data[idx] as f64;
+                    }
+                    sum
+                }
             } else {
-                (1.0 - f) * data[k] as f64 + f * data[k2] as f64
+                let mut k2 = k + 1;
+                if v.looping && (k as f64) < end && (k2 as f64) >= end {
+                    let wrapped = pos + 1.0 - end;
+                    k2 = if wrapped >= 0.0 { wrapped as usize } else { 0 };
+                } else if k2 >= len {
+                    k2 = k;
+                }
+                let (k, k2) = (k.min(len - 1), k2.min(len - 1));
+                if k == k2 && k >= 1 {
+                    let (s1, s2) = (data[k - 1] as f64, data[k] as f64);
+                    s2 + (s2 - s1) * f
+                } else {
+                    (1.0 - f) * data[k] as f64 + f * data[k2] as f64
+                }
             };
             pos += step;
             if pos >= end {
@@ -263,6 +342,7 @@ impl Engine {
         Engine {
             rate,
             filtered: true,
+            sinc_resample: false,
             nyquist: rate / 2.0,
             resonance: v8math::exp(x as f64) as f32 as f64,
             x86,
@@ -276,6 +356,15 @@ impl Engine {
             sends: [0.0; FRAMES],
             src: [0.0; FRAMES],
         }
+    }
+
+    /// Enables or disables 8-tap Lanczos-4 resampling for fractional playback rates,
+    /// pre-initializing the lookup table off the audio thread when enabled.
+    pub fn set_sinc_resample(&mut self, enable: bool) {
+        if enable {
+            let _ = lanczos4_table();
+        }
+        self.sinc_resample = enable;
     }
 
     /// How many of the slots, from the first, have an input of Chromium's
@@ -417,7 +506,7 @@ impl Engine {
     pub fn render(&mut self, inputs: &mut [f32], present: &mut [u8]) {
         present[self.inputs..].fill(0);
         self.send.fill(0.0);
-        let (rate, x86, nyquist, resonance) = (self.rate, self.x86, self.nyquist, self.resonance);
+        let (rate, x86, nyquist, resonance, sinc_resample) = (self.rate, self.x86, self.nyquist, self.resonance, self.sinc_resample);
         let frame = self.frame;
         self.frame += FRAMES as f64;
         let block = frame as u64;
@@ -454,7 +543,7 @@ impl Engine {
             } else {
                 sends.fill(v.send.value());
             }
-            source_block(v, &sample.data[..sample.frames], step, frame, src);
+            source_block(v, &sample.data[..sample.frames], step, frame, src, sinc_resample);
             let out = &mut inputs[slot * FRAMES..(slot + 1) * FRAMES];
             for i in 0..FRAMES {
                 let g = if gain_zero { 0.0 } else { src[i] * gains[i] };
@@ -491,7 +580,7 @@ impl Engine {
     /// params even while it passes silence on); a gain holding 0 without
     /// automation outputs silence, as a silent source makes its gains do.
     pub fn render_light(&mut self, out: &mut [f32]) {
-        let (rate, x86) = (self.rate, self.x86);
+        let (rate, x86, sinc_resample) = (self.rate, self.x86, self.sinc_resample);
         let frame = self.frame;
         self.frame += FRAMES as f64;
         let block = frame as u64;
@@ -507,7 +596,7 @@ impl Engine {
                 continue;
             };
             let step = (sample.rate / rate * v.rate.k_rate(block, rate) as f64).clamp(0.0, 1024.0);
-            let playing = source_block(v, &sample.data[..sample.frames], step, frame, src);
+            let playing = source_block(v, &sample.data[..sample.frames], step, frame, src, sinc_resample);
             for (c, side) in v.sides.iter_mut().enumerate() {
                 let zero = !side.has_events() && side.value() == 0.0;
                 if side.has_events() {
@@ -676,6 +765,61 @@ mod tests {
         e.command_storage(commands.len()).copy_from_slice(&commands);e.apply_commands(commands.len());
         let mut output=[0.0;FRAMES];let mut present=[0];e.render(&mut output,&mut present);
         assert!(output[..8].iter().all(|&v|v==0.25));assert!(output[8..].iter().all(|&v|v==0.0));
+    }
+
+    #[test]
+    fn sinc_resample_preserves_high_frequency_passband_and_suppresses_aliasing() {
+        let render_tone = |sinc: bool, src_rate: f64, freq: f64| -> Vec<f32> {
+            let mut e = Engine::new(48000.0, 1, -3.0103, true);
+            e.filtered = false;
+            e.set_sinc_resample(sinc);
+            let n_src = (src_rate * 0.1) as usize;
+            let pcm = e.sample_storage(0, n_src, src_rate);
+            for (i, s) in pcm.iter_mut().enumerate() {
+                *s = (2.0 * std::f64::consts::PI * freq * i as f64 / src_rate).sin() as f32;
+            }
+            let cmds = [START as f64, 0.0, 0.0, 0.0, 1.0, 1.0, 24000.0, 0.0, GAIN_SET as f64, 0.0, 1.0, 0.0];
+            e.command_storage(cmds.len()).copy_from_slice(&cmds);
+            e.apply_commands(cmds.len());
+            let mut out = Vec::with_capacity(24 * FRAMES);
+            let mut block = [0.0f32; FRAMES];
+            let mut present = [0u8; 1];
+            for _ in 0..24 {
+                e.render(&mut block, &mut present);
+                out.extend_from_slice(&block);
+            }
+            out
+        };
+        let dft_mag = |sig: &[f32], freq: f64| -> f64 {
+            let n = sig.len();
+            let (mut re, mut im, mut wsum) = (0.0, 0.0, 0.0);
+            for (i, &x) in sig.iter().enumerate() {
+                let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+                let ph = 2.0 * std::f64::consts::PI * freq * i as f64 / 48000.0;
+                re += x as f64 * w * ph.cos();
+                im -= x as f64 * w * ph.sin();
+                wsum += w;
+            }
+            2.0 * (re * re + im * im).sqrt() / wsum
+        };
+
+        // 8 kHz sine at 22,050 Hz -> 48,000 Hz; first alias image is at 22,050 - 8,000 = 14,050 Hz.
+        let lin = render_tone(false, 22050.0, 8000.0);
+        let sinc = render_tone(true, 22050.0, 8000.0);
+        let lin_sig_db = 20.0 * dft_mag(&lin[256..2304], 8000.0).log10();
+        let lin_img_dbc = 20.0 * (dft_mag(&lin[256..2304], 14050.0) / dft_mag(&lin[256..2304], 8000.0)).log10();
+        let sinc_sig_db = 20.0 * dft_mag(&sinc[256..2304], 8000.0).log10();
+        let sinc_img_dbc = 20.0 * (dft_mag(&sinc[256..2304], 14050.0) / dft_mag(&sinc[256..2304], 8000.0)).log10();
+
+        assert!(lin_sig_db < -3.0, "expected linear droop > 3 dB at 8 kHz, got {lin_sig_db:.2} dB");
+        assert!(lin_img_dbc > -15.0, "expected linear alias > -15 dBc, got {lin_img_dbc:.2} dBc");
+        assert!(sinc_sig_db > -0.6, "Lanczos-4 must keep 8 kHz passband flat, got {sinc_sig_db:.2} dB");
+        assert!(sinc_img_dbc < -25.0, "Lanczos-4 must suppress 14.05 kHz alias < -25 dBc, got {sinc_img_dbc:.2} dBc");
+
+        // Unity 48 kHz playback matches bit-for-bit regardless of sinc_resample.
+        let unity_lin = render_tone(false, 48000.0, 4000.0);
+        let unity_sinc = render_tone(true, 48000.0, 4000.0);
+        assert_eq!(unity_lin, unity_sinc);
     }
 
 }

@@ -3,31 +3,12 @@
 use bfe_content::bvh::{build, Positions};
 use bfe_sim::{collision::{CollisionOwner, Corners, Tree}, movement::MovementOwner, pose};
 
-use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell};
-thread_local! { static TRACK: Cell<bool> = const { Cell::new(false) }; static ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
-struct Tracking;
-unsafe impl GlobalAlloc for Tracking {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        TRACK.with(|active| if active.get() { ALLOCATIONS.with(|n| n.set(n.get() + 1)); });
-        System.alloc(layout)
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        TRACK.with(|active| if active.get() { ALLOCATIONS.with(|n| n.set(n.get() + 1)); });
-        System.alloc_zeroed(layout)
-    }
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        TRACK.with(|active| if active.get() { ALLOCATIONS.with(|n| n.set(n.get() + 1)); });
-        System.realloc(pointer, layout, size)
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) { System.dealloc(pointer, layout); }
-}
 #[global_allocator]
-static ALLOCATOR: Tracking = Tracking;
+static ALLOCATOR: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
+
 fn without_allocations(run: impl FnOnce()) {
-    ALLOCATIONS.with(|n| n.set(0)); TRACK.with(|active| active.set(true));
-    run();
-    TRACK.with(|active| active.set(false));
-    assert_eq!(ALLOCATIONS.with(Cell::get), 0);
+    let (_, count) = bfe_test_alloc::measure_thread(run);
+    assert_eq!(count, 0);
 }
 
 fn floor(owner: &mut CollisionOwner, height: f32) -> u32 {
@@ -39,24 +20,20 @@ fn floor(owner: &mut CollisionOwner, height: f32) -> u32 {
     let world = owner.world_new(0, -1, -1);
     let set = owner.set_new(0, 2, 0.);
     // The loader's immutable bounds and polygon arrays live in this owner.
-    unsafe {
-        std::slice::from_raw_parts_mut(owner.set_bounds(set), 12).copy_from_slice(&[-4., height, -4., 4., height, 4., -4., height, -4., 4., height, 4.]);
-        std::slice::from_raw_parts_mut(owner.set_polygons(set), 2).copy_from_slice(&[17, 18]);
-    }
+    let fixed = &mut owner.state.sets[set as usize];
+    fixed.bounds.copy_from_slice(&[-4., height, -4., 4., height, 4., -4., height, -4., 4., height, 4.]);
+    fixed.polygons.copy_from_slice(&[17, 18]);
     owner.world_statics(world, set);
     world
 }
 fn cast(owner: &mut CollisionOwner, world: u32) -> f64 {
-    unsafe {
-        let io = std::slice::from_raw_parts_mut(owner.io_ptr(), 64);
-        io[..9].copy_from_slice(&[0., 20., 0., -0., -1., 0., 50., 0., 0.]);
-    }
+    owner.io_mut()[..9].copy_from_slice(&[0., 20., 0., -0., -1., 0., 50., 0., 0.]);
     assert_eq!(owner.world_candidates(world, -1, 0, 0), 0);
     assert_eq!(owner.world_cast(world, 0), -1);
-    unsafe { *owner.io_ptr().add(10) }
+    owner.io_mut()[10]
 }
 fn gather(owner: &mut CollisionOwner, world: u32, cache: u32) -> u32 {
-    unsafe { std::slice::from_raw_parts_mut(owner.io_ptr(), 4).copy_from_slice(&[0., 0., 0., 10.]); }
+    owner.io_mut()[..4].copy_from_slice(&[0., 0., 0., 10.]);
     let count = owner.gather_begin(world, cache as i32, -1, -1);
     owner.gather_end(world, count)
 }
@@ -137,8 +114,8 @@ fn push_wall_scratch_reuses_reserved_probes_and_lends_repeated_caches_sequential
     let world = floor(&mut owner, 0.);
     assert_eq!(owner.cache_new(0.75), 0);
     let probes = 1024;
-    unsafe {
-        let input = std::slice::from_raw_parts_mut(owner.reserve_input(22 + probes * 4).as_mut_ptr(), 22 + probes as usize * 4);
+    {
+        let input = owner.reserve_input(22 + probes * 4);
         input[3] = 1.; input[13] = 10.; input[18] = 0.2; input[20] = -1.;
         // The encoded count can exceed its input span. Missing probes are
         // ignored, and equal cache ids are borrowed one gather at a time.
@@ -146,7 +123,7 @@ fn push_wall_scratch_reuses_reserved_probes_and_lends_repeated_caches_sequential
     }
     owner.push_walls_ray(world);
     without_allocations(|| { for _ in 0..10 { owner.push_walls_ray(world); } });
-    assert_eq!(unsafe { *owner.io_ptr().add(1) }, 10.);
+    assert_eq!(owner.io_mut()[1], 10.);
 }
 
 #[test]

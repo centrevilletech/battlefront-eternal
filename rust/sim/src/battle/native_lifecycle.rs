@@ -247,6 +247,7 @@ pub(crate) fn died(w: &mut Root,
     let character = u.character;
     let team = u.team;
     let mut mission_killer = None;
+    let mut mission_victim = None;
     if let Some(queue) = &mut w.battle.rule_events {
         let s = &w.sim.store;
         let killer_team = match u.combat.last_attacker {
@@ -274,6 +275,7 @@ pub(crate) fn died(w: &mut Root,
                     reflected: strike.is_some_and(|s| s.reflected),
                 };
                 mission_killer = credit;
+                mission_victim = Some((victim.0, victim.1.human));
                 queue.push(Event::MissionSoldierKilled { victim: victim.0, victim_team: team as i32,
                     human: victim.1.human, hero: victim.1.hero == Some(true), credit, death });
             }
@@ -289,6 +291,9 @@ pub(crate) fn died(w: &mut Root,
         }
     }
     if let Some(credit)=mission_killer { super::rules::hero_health::credited_kill(w,credit,team as i32); }
+    if let (Some(credit), Some((victim, human))) = (mission_killer, mission_victim) {
+        super::rules::hero_award::credited_kill(w, credit, victim, human, team as i32);
+    }
     if let Some(r) = character {
         let c = w.sim.store.character.get_mut(r).unwrap();
         c.died_at = Some(f3::tick_in(&w.units) / 60.0);

@@ -54,19 +54,12 @@ pub const LANDING_REGION_BRAKE: f64 = 3.0;
 /// How far a craft taking off or landing looks straight down for the deck under it.
 pub const DECK_RAY_REACH: f64 = 1024.0;
 
-/// Provisional lethal nose-first collision speed threshold (m/s).
-pub const PROVISIONAL_LETHAL_IMPACT_SPEED: f64 = 85.0;
-
 /// Provisional vertical landing gear clearance above the hangar floor (metres).
 pub const PROVISIONAL_GEAR_CLEARANCE_Y: f64 = 0.15;
 
 /// Provisional settling tolerance when transitioning from `TakingOff` or
 /// `Landing` (metres).
 pub const PROVISIONAL_LANDING_SETTLE_EPS: f64 = 0.05;
-
-/// Provisional hull collision damage scale multiplier applied to
-/// `(impact_speed - collision_threshold) * collision_scale`.
-pub const PROVISIONAL_COLLISION_DAMAGE_FACTOR: f64 = 10.0;
 
 /// Provisional forward step past a hangar forcefield plane during flyer sweep
 /// raycasts (metres).
@@ -517,8 +510,12 @@ pub struct SpaceFlightProfile {
     pub trick_strafe_speed: f64,
     pub pilot_skill_repair_scale: f64,
     pub time_required_to_eject: f64,
-    pub collision_scale: f64,
-    pub collision_threshold: f64,
+    /// Directional hull contact damage scale `[c0, c1, c2]` evaluated as
+    /// `c0 + c1 * dot(up, normal) + c2 * dot(forward, normal)`.
+    pub collision_scale: [f64; 3],
+    /// Directional hull contact speed threshold `[c0, c1, c2]` (m/s) evaluated
+    /// as `c0 + c1 * dot(up, normal) + c2 * dot(forward, normal)`.
+    pub collision_threshold: [f64; 3],
     pub spawn_point_count: u32,
     /// All authored `SpawnPointLocation` local offsets on a mobile transport.
     pub spawn_point_offsets: Vec<[f64; 3]>,
@@ -604,8 +601,8 @@ pub const PROVISIONAL_FLIGHT_DEFAULTS: SpaceFlightProfile = SpaceFlightProfile {
             trick_strafe_speed: 30.0,
             pilot_skill_repair_scale: 0.02,
             time_required_to_eject: 2.5,
-            collision_scale: 1.5,
-            collision_threshold: 5.0,
+            collision_scale: [1.5, 0.0, 0.0],
+            collision_threshold: [5.0, 0.0, 0.0],
             spawn_point_count: 0,
             spawn_point_offsets: Vec::new(),
             seat_count: 1,
@@ -1059,6 +1056,58 @@ fn chassis_prop_f64(def: &Value, key: &str, fallback: f64) -> f64 {
         }
     }
     fallback
+}
+
+fn parse_triple_value(v: &Value, defaults: [f64; 3]) -> Option<[f64; 3]> {
+    let mut out = defaults;
+    let mut any = false;
+    match v {
+        Value::Array(items) => {
+            for (i, item) in items.iter().take(3).enumerate() {
+                let n = value_as_f64(item);
+                if n.is_finite() {
+                    out[i] = n;
+                    any = true;
+                }
+            }
+        }
+        Value::Number(n) if n.is_finite() => {
+            out[0] = *n;
+            any = true;
+        }
+        Value::String(s) => {
+            for (i, tok) in s.split_whitespace().take(3).enumerate() {
+                if let Ok(n) = tok.parse::<f64>() {
+                    if n.is_finite() {
+                        out[i] = n;
+                        any = true;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    any.then_some(out)
+}
+
+fn chassis_prop_triple(def: &Value, key: &str, defaults: [f64; 3]) -> [f64; 3] {
+    let mut found: Option<[f64; 3]> = None;
+    for_each_chassis_prop(def, |k, v| {
+        if k.eq_ignore_ascii_case(key) {
+            if let Some(parsed) = parse_triple_value(v, defaults) {
+                found = Some(parsed);
+            }
+        }
+    });
+    if let Some(parsed) = found {
+        return parsed;
+    }
+    if let Some(v) = def.get(key) {
+        if let Some(parsed) = parse_triple_value(v, defaults) {
+            return parsed;
+        }
+    }
+    defaults
 }
 
 fn chassis_prop_all_strs<'a>(def: &'a Value, key: &str) -> Vec<&'a str> {
@@ -1518,11 +1567,8 @@ pub fn parse_flight_profile(side: &str, class_name: &str, def: &Value) -> Option
         0.0,
         chassis_prop_f64(def, "TimeRequiredToEject", p.time_required_to_eject),
     );
-    p.collision_scale = v8math::max(0.0, chassis_prop_f64(def, "CollisionScale", p.collision_scale));
-    p.collision_threshold = v8math::max(
-        0.1,
-        chassis_prop_f64(def, "CollisionThreshold", p.collision_threshold),
-    );
+    p.collision_scale = chassis_prop_triple(def, "CollisionScale", p.collision_scale);
+    p.collision_threshold = chassis_prop_triple(def, "CollisionThreshold", p.collision_threshold);
     p.spawn_point_count = v8math::max(0.0, chassis_prop_f64(def, "SpawnPointCount", 0.0)) as u32;
     for loc in chassis_prop_all_strs(def, "SpawnPointLocation") {
         p.spawn_point_offsets.push(parse_vec3_str(loc, [0.0; 3]));
@@ -2332,33 +2378,30 @@ impl SpaceFighter {
         }
     }
 
-    /// Applies hull contact damage and normal slide after a multi-point sweep
-    /// hits solid geometry.
+    /// Applies directional quadratic hull contact damage and normal slide after
+    /// a multi-point sweep hits solid geometry.
     fn apply_hull_contact(&mut self, h: Hit, safe_d: f64, body: i32, disp: [f64; 3], profile: &SpaceFlightProfile) -> bool {
         self.contacts = self.contacts.wrapping_add(1);
         self.contact_normal = [h.nx, h.ny, h.nz];
         self.contact_body = body;
-        let impact_speed = -(self.velocity[0] * h.nx + self.velocity[1] * h.ny + self.velocity[2] * h.nz);
-        let impact_speed = v8math::max(0.0, impact_speed);
-        let mut destroyed = false;
-        if impact_speed > profile.collision_threshold {
-            let dmg = if impact_speed >= PROVISIONAL_LETHAL_IMPACT_SPEED {
-                self.max_health
-            } else {
-                (impact_speed - profile.collision_threshold)
-                    * profile.collision_scale
-                    * PROVISIONAL_COLLISION_DAMAGE_FACTOR
-            };
-            if self.apply_damage(dmg) {
-                destroyed = true;
-            }
-        }
+        let into = self.velocity[0] * h.nx + self.velocity[1] * h.ny + self.velocity[2] * h.nz;
+        let up_axis = self.up();
+        let fwd_axis = self.forward();
+        let up = up_axis[0] * h.nx + up_axis[1] * h.ny + up_axis[2] * h.nz;
+        let fwd = fwd_axis[0] * h.nx + fwd_axis[1] * h.ny + fwd_axis[2] * h.nz;
+        let dmg = crate::movement::soldier::contact_damage(
+            &profile.collision_threshold,
+            &profile.collision_scale,
+            into,
+            up,
+            fwd,
+        );
+        let destroyed = self.apply_damage(dmg);
         if self.alive {
-            let vn = self.velocity[0] * h.nx + self.velocity[1] * h.ny + self.velocity[2] * h.nz;
-            if vn < 0.0 {
-                self.velocity[0] -= h.nx * vn;
-                self.velocity[1] -= h.ny * vn;
-                self.velocity[2] -= h.nz * vn;
+            if into < 0.0 {
+                self.velocity[0] -= h.nx * into;
+                self.velocity[1] -= h.ny * into;
+                self.velocity[2] -= h.nz * into;
             }
             let dist = v8math::hypot3(disp[0], disp[1], disp[2]);
             if dist > 1e-6 {
@@ -3161,9 +3204,10 @@ pub fn step_vehicle_pads(
             .landing_zones
             .iter()
             .position(|z| z.contains(pad.position));
-        let floor_y = zone_idx
-            .and_then(|idx| bounds.landing_zones[idx].floor_y)
-            .unwrap_or(pad.floor_y);
+        // The game makes a craft at its spawn object, so it rests on the deck
+        // under its own pad, not on the highest surface its hangar's landing
+        // region holds (a rack above some hangars' decks).
+        let floor_y = pad.floor_y;
         let next_gen = fighters[slot_idx].generation.wrapping_add(1);
         let kernel = fighters[slot_idx].kernel_body;
         fighters[slot_idx] = SpaceFighter::spawned_on_pad(
@@ -3203,12 +3247,12 @@ mod tests {
             max: [2000.0, 1600.0, 2000.0],
             center: [0.0, 0.0, 0.0],
             world_extents: 2000.0,
-            boundary_polygon: vec![
+            boundary_polygons: vec![vec![
                 [-2000.0, -2000.0],
                 [2000.0, -2000.0],
                 [2000.0, 2000.0],
                 [-2000.0, 2000.0],
-            ],
+            ]],
             authored_regions: vec![],
             landing_zones: vec![OrientedRegion::from_matrix(
                 "hangar_north".into(),
@@ -3218,6 +3262,7 @@ mod tests {
                 0.0,
             )],
             forcefields: vec![],
+            flyer_clear: vec![],
         };
         bounds.add_landing_region(OrientedRegion::from_matrix(
             "hangar_south".into(),
@@ -3435,6 +3480,77 @@ mod tests {
         // The contact names the body the wingtip struck.
         assert!(fighter.contacts > 0);
         assert_eq!(fighter.contact_body, pillar_body as i32);
+    }
+
+    #[test]
+    fn starfighter_collision_damage_uses_directional_quadratic_formula_with_no_speed_cliff() {
+        // Parse scalar and 3-component directional CollisionThreshold / CollisionScale keys.
+        let scalar_def = parse(r#"{
+            "base":"flyer",
+            "vehicleSections":[{"kind":"chassis","name":"BODY","properties":[["CollisionThreshold","6.5"],["CollisionScale","1.75"]]}]
+        }"#).unwrap();
+        let scalar_p = parse_flight_profile("teal", "scout", &scalar_def).unwrap();
+        assert_eq!(scalar_p.collision_threshold, [6.5, 0.0, 0.0]);
+        assert_eq!(scalar_p.collision_scale, [1.75, 0.0, 0.0]);
+
+        let dir_def = parse(r#"{
+            "base":"commandflyer",
+            "vehicleSections":[{"kind":"chassis","name":"BODY","properties":[["CollisionThreshold","5.0 3.0 -2.0"],["CollisionScale","1.0 0.5 0.25"]]}]
+        }"#).unwrap();
+        let dir_p = parse_flight_profile("teal", "barge", &dir_def).unwrap();
+        assert_eq!(dir_p.collision_threshold, [5.0, 3.0, -2.0]);
+        assert_eq!(dir_p.collision_scale, [1.0, 0.5, 0.25]);
+
+        let pad = SpaceVehiclePad {
+            name: "pad_col".into(), team: 1, profile_index: 0, control_zone: String::new(),
+            position: [0.0; 3], yaw: 0.0, matrix: Matrix4::default().elements,
+            spawn_count: 1, spawn_time: 5.0, expire_time_enemy: 15.0, expire_time_field: 30.0,
+            decay_time: 8.0, respawn_timer: 5.0, floor_y: 0.0,
+        };
+        let hit = |nx: f64, ny: f64, nz: f64| Hit {
+            distance: 0.0, px: 0.0, py: 0.0, pz: 0.0, nx, ny, nz,
+        };
+
+        // Heavy hull (20,000 HP, threshold 5.0, scale 1.5):
+        let heavy = SpaceFlightProfile {
+            max_health: 20_000.0,
+            collision_threshold: [5.0, 0.0, 0.0],
+            collision_scale: [1.5, 0.0, 0.0],
+            ..synthetic_fighter_profile()
+        };
+        let mut craft = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &heavy, 0.0, None, None);
+        craft.state = SpaceFlightState::Flying;
+        // 1) Below threshold (4 m/s into -Z wall): zero damage.
+        craft.velocity = [0.0, 0.0, 4.0];
+        assert!(!craft.apply_hull_contact(hit(0.0, 0.0, -1.0), 0.0, 0, [0.0; 3], &heavy));
+        assert_eq!(craft.health, 20_000.0);
+        // 2) Gentle scrape (9 m/s): 1.5 * (9 - 5)^2 = 24.0 damage.
+        craft.velocity = [0.0, 0.0, 9.0];
+        assert!(!craft.apply_hull_contact(hit(0.0, 0.0, -1.0), 0.0, 0, [0.0; 3], &heavy));
+        assert!((craft.health - (20_000.0 - 24.0)).abs() < 1e-9, "got {}", craft.health);
+        // 3) High-speed impact (90 m/s): 1.5 * (90 - 5)^2 = 10,837.5 damage; survives with no 85 m/s cliff.
+        craft.health = 20_000.0;
+        craft.velocity = [0.0, 0.0, 90.0];
+        assert!(!craft.apply_hull_contact(hit(0.0, 0.0, -1.0), 0.0, 0, [0.0; 3], &heavy));
+        assert!(craft.alive);
+        assert!((craft.health - (20_000.0 - 10_837.5)).abs() < 1e-9, "got {}", craft.health);
+
+        // 4) Directional polynomial components (up = +Y, forward = +Z):
+        //    Floor impact (n = [0, 1, 0], up = 1, fwd = 0): limit = 5 + 3 = 8, scale = 1.0 + 0.5 = 1.5.
+        //    At vy = -18 m/s (into = -18): damage = 1.5 * (-18 + 8)^2 = 150.0.
+        let mut barge = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &dir_p, 0.0, None, None);
+        barge.state = SpaceFlightState::Flying;
+        barge.health = 5000.0;
+        barge.velocity = [0.0, -18.0, 0.0];
+        assert!(!barge.apply_hull_contact(hit(0.0, 1.0, 0.0), 0.0, 0, [0.0; 3], &dir_p));
+        assert!((barge.health - (5000.0 - 150.0)).abs() < 1e-9, "floor damage {}", 5000.0 - barge.health);
+
+        //    Head-on wall impact (n = [0, 0, -1], up = 0, fwd = -1): limit = 5 - (-2) = 7, scale = 1.0 - 0.25 = 0.75.
+        //    At vz = 27 m/s (into = -27): damage = 0.75 * (-27 + 7)^2 = 300.0.
+        barge.health = 5000.0;
+        barge.velocity = [0.0, 0.0, 27.0];
+        assert!(!barge.apply_hull_contact(hit(0.0, 0.0, -1.0), 0.0, 0, [0.0; 3], &dir_p));
+        assert!((barge.health - (5000.0 - 300.0)).abs() < 1e-9, "wall damage {}", 5000.0 - barge.health);
     }
 
     #[test]
@@ -3833,6 +3949,18 @@ mod tests {
         let salvos = |json: &str, human: bool| KickRig::new(json, human).run(180, true).len();
         assert_eq!(salvos(&paced, true), salvos(&gun(""), true));
         assert_eq!((salvos(&paced, true), salvos(&paced, false)), (28, 14));
+    }
+
+    #[test]
+    fn multi_salvo_fighter_barrage_counts_rounds_not_whole_shots() {
+        // An invented 4-salvo gun with BarrageMin = BarrageMax = 3 and BarrageDelay = 2.0 s:
+        // counting rounds exhausts the barrage during the opening 4-round shot so the bot
+        // pauses after 4 rounds rather than firing 3 whole shots (12 rounds).
+        let json = r#"{"class":"test_multi_barrage_gun","properties":[["SalvoCount","4"],["SalvoDelay","0.05"],["ShotDelay","0.2"],["BarrageMin","3"],["BarrageMax","3"],["BarrageDelay","2.0"]]}"#;
+        let mut rig = KickRig::new(json, false);
+        let fired = rig.run(90, true).len();
+        assert_eq!(fired, 4, "expected 1 shot (4 rounds) before 2.0 s barrage pause, got {fired}");
+        assert!(rig.ship.weapons[0].barrage_timer > 0.5, "expected barrage pause active, got {}", rig.ship.weapons[0].barrage_timer);
     }
 
     /// The ticks, of `ticks` with the trigger held, in which `json`'s gun lets a salvo go.
@@ -4410,6 +4538,31 @@ mod tests {
         assert_eq!(fighters[1].state, SpaceFlightState::Landed);
     }
 
+    // An invented hangar whose landing region's sampled floor is a rack 20 m
+    // above the deck: a craft made on a pad rests on the deck under the pad.
+    #[test]
+    fn a_respawned_craft_rests_on_its_pads_deck() {
+        let (mut coll, world_id, mut bounds, mut flags) = synthetic_world();
+        bounds.landing_zones[0].floor_y = Some(20.0);
+        let profile = synthetic_fighter_profile();
+        let pad = SpaceVehiclePad {
+            name: "pad_gamma".into(), team: 1, profile_index: 0, control_zone: String::new(), position: [3.0, 0.5, -2.0],
+            yaw: 0.0, matrix: Matrix4::default().elements, spawn_count: 1, spawn_time: 0.5, expire_time_enemy: 15.0,
+            expire_time_field: 30.0, decay_time: 8.0, respawn_timer: 0.5, floor_y: 0.0,
+        };
+        let mut pads = vec![pad];
+        let mut idle = SpaceFighter::spawned_on_pad(0, 1, 0, &pads[0], 0, &profile, 0.0, Some(0), None);
+        idle.alive = false;
+        let mut fighters = vec![idle];
+        let profiles = vec![profile];
+        for _ in 0..60 {
+            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags);
+        }
+        assert!(fighters[0].alive);
+        let rest = -profiles[0].contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y;
+        assert!((fighters[0].position[1] - rest).abs() < 1e-9, "{}", fighters[0].position[1]);
+    }
+
     #[test]
     fn parse_space_weapon_reads_hud_tag_with_icon_texture_fallback() {
         let mut tagged = bfe_content::Object::new();
@@ -4871,19 +5024,51 @@ mod tests {
         assert!(top < bounds.max[1], "climbed to {top}");
     }
 
-    /// Response curves of every prepared flyer class to steps of the stick,
-    /// roll, throttle and boost, one CSV row per tick. Reads the prepared side
-    /// files named in `BFE_FLIGHT_UNITS` (comma separated) and writes
-    /// `BFE_FLIGHT_TRACE`; fails when they are not set.
+    /// Response curves of flyer classes to steps of the stick, roll, throttle
+    /// and boost, one CSV row per tick. When `BFE_FLIGHT_UNITS` (prepared side
+    /// files, comma separated) and `BFE_FLIGHT_TRACE` (output CSV path) are set,
+    /// writes every prepared flyer class to that file; when neither is set,
+    /// exercises the same eleven curves on the built-in synthetic fighter
+    /// profile and verifies finite, directional responses.
     #[test]
     #[ignore]
     fn flight_response_probe() {
-        let (Ok(files), Ok(out)) = (std::env::var("BFE_FLIGHT_UNITS"), std::env::var("BFE_FLIGHT_TRACE")) else {
-            panic!("the probe needs BFE_FLIGHT_UNITS (prepared side files, comma separated) and BFE_FLIGHT_TRACE (the CSV to write)");
-        };
         use std::io::Write;
-        let mut w = std::io::BufWriter::new(std::fs::File::create(out).unwrap());
-        writeln!(w, "class,scenario,tick,sx,sy,roll,lock,throttle,boost,airspeed,v_left,v_up,v_fwd,fx,fy,fz,ux,uy,uz,yaw_rate,pitch_rate,roll_rate,w_pitch,w_yaw,w_roll,bank").unwrap();
+        let files_var = std::env::var("BFE_FLIGHT_UNITS").ok();
+        let out_var = std::env::var("BFE_FLIGHT_TRACE").ok();
+        let write_trace = match (&files_var, &out_var) {
+            (Some(_), Some(_)) => true,
+            (None, None) => false,
+            _ => panic!("set both BFE_FLIGHT_UNITS (prepared side files, comma separated) and BFE_FLIGHT_TRACE (the CSV to write), or neither"),
+        };
+        let mut profiles: Vec<(String, SpaceFlightProfile)> = Vec::new();
+        if let Some(files) = &files_var {
+            for path in files.split(',') {
+                let text = std::fs::read_to_string(path).unwrap();
+                let units = parse(&text).unwrap();
+                let Some(units) = units.get("units").and_then(Value::as_object) else { continue };
+                let mut names: Vec<_> = units.entries().map(|(k, v)| (k.to_string(), v)).collect();
+                names.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, def) in names {
+                    if let Some(profile) = parse_flight_profile("probe", &name, def) {
+                        profiles.push((name, profile));
+                    }
+                }
+            }
+        } else {
+            let synthetic = synthetic_fighter_profile();
+            profiles.push((synthetic.class_name.clone(), synthetic));
+        }
+
+        let mut csv_buf = Vec::<u8>::new();
+        let mut file_writer = out_var.as_deref().map(|out| std::io::BufWriter::new(std::fs::File::create(out).unwrap()));
+        let header = "class,scenario,tick,sx,sy,roll,lock,throttle,boost,airspeed,v_left,v_up,v_fwd,fx,fy,fz,ux,uy,uz,yaw_rate,pitch_rate,roll_rate,w_pitch,w_yaw,w_roll,bank\n";
+        if let Some(w) = file_writer.as_mut() {
+            w.write_all(header.as_bytes()).unwrap();
+        } else {
+            csv_buf.write_all(header.as_bytes()).unwrap();
+        }
+
         type Step = (u32, SpacePilotInput);
         let input = |sx: f64, sy: f64, roll: f64, lock: bool, throttle: f64, boost: bool| {
             let mut i = SpacePilotInput { stick_x: sx, stick_y: sy, roll, throttle, boost, ..Default::default() };
@@ -4922,51 +5107,76 @@ mod tests {
             floor_y: 0.0,
         };
         let dt = 1.0 / 60.0;
-        for path in files.split(',') {
-            let text = std::fs::read_to_string(path).unwrap();
-            let units = parse(&text).unwrap();
-            let Some(units) = units.get("units").and_then(Value::as_object) else { continue };
-            let mut names: Vec<_> = units.entries().map(|(k, v)| (k.to_string(), v)).collect();
-            names.sort_by(|a, b| a.0.cmp(&b.0));
-            for (name, def) in names {
-                let Some(profile) = parse_flight_profile("probe", &name, def) else { continue };
-                for (scenario, start_speed, steps) in &scenarios {
-                    let mut ship = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &profile, 0.0, None, None);
-                    ship.pilot = Some(SpacePilotId { owner: crate::store::Ref::new(1, 1), team: 1, is_human: true, repair_capable: false });
-                    ship.state = SpaceFlightState::Flying;
-                    ship.position = pad.position;
-                    ship.airspeed = if *start_speed < 0.0 { 0.0 } else { profile.mid_speed };
-                    ship.velocity = [0.0, 0.0, ship.airspeed];
-                    let mut tick = 0u32;
-                    for (count, step) in steps {
-                        for _ in 0..*count {
-                            let before = ship.quaternion;
-                            ship.pending_input = *step;
-                            ship.step_tick(dt, &profile, &pad, &bounds, &mut coll, world_id, &mut flags);
-                            tick += 1;
-                            let (f, u, l) = (ship.forward(), ship.up(), ship.right());
-                            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-                            // Body rates from the attitude change over the tick (local x, y, z).
-                            let mut q0 = to_q(before);
-                            q0.invert();
-                            let mut d = q0;
-                            d.multiply(&to_q(ship.quaternion));
-                            let (s, c) = (v8math::hypot3(d.x, d.y, d.z), d.w);
-                            let angle = 2.0 * v8math::atan2(s, c);
-                            let k = if s > 1e-12 { angle / s / dt } else { 0.0 };
-                            let v = ship.velocity;
-                            writeln!(
-                                w,
-                                "{name},{scenario},{tick},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5}",
-                                step.stick_x, step.stick_y, step.roll, u8::from(step.roll_lock), step.throttle, u8::from(step.boost),
-                                ship.airspeed, dot(v, l), dot(v, u), dot(v, f), f[0], f[1], f[2], u[0], u[1], u[2],
-                                ship.yaw_rate, ship.pitch_rate, ship.roll_rate, d.x * k, d.y * k, d.z * k, ship.bank
-                            )
-                            .unwrap();
+        let mut expected_rows = 0usize;
+        for (name, profile) in &profiles {
+            for (scenario, start_speed, steps) in &scenarios {
+                let mut ship = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, profile, 0.0, None, None);
+                ship.pilot = Some(SpacePilotId { owner: crate::store::Ref::new(1, 1), team: 1, is_human: true, repair_capable: false });
+                ship.state = SpaceFlightState::Flying;
+                ship.position = pad.position;
+                ship.airspeed = if *start_speed < 0.0 { 0.0 } else { profile.mid_speed };
+                ship.velocity = [0.0, 0.0, ship.airspeed];
+                let mut tick = 0u32;
+                let (mut max_pitch, mut max_yaw, mut max_roll, mut max_speed) = (0.0_f64, 0.0_f64, 0.0_f64, ship.airspeed);
+                for (count, step) in steps {
+                    for _ in 0..*count {
+                        let before = ship.quaternion;
+                        ship.pending_input = *step;
+                        ship.step_tick(dt, profile, &pad, &bounds, &mut coll, world_id, &mut flags);
+                        tick += 1;
+                        let (f, u, l) = (ship.forward(), ship.up(), ship.right());
+                        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                        // Body rates from the attitude change over the tick (local x, y, z).
+                        let mut q0 = to_q(before);
+                        q0.invert();
+                        let mut d = q0;
+                        d.multiply(&to_q(ship.quaternion));
+                        let (s, c) = (v8math::hypot3(d.x, d.y, d.z), d.w);
+                        let angle = 2.0 * v8math::atan2(s, c);
+                        let k = if s > 1e-12 { angle / s / dt } else { 0.0 };
+                        let v = ship.velocity;
+                        assert!(
+                            ship.airspeed.is_finite()
+                                && ship.yaw_rate.is_finite()
+                                && ship.pitch_rate.is_finite()
+                                && ship.roll_rate.is_finite()
+                                && f.iter().chain(u.iter()).chain(v.iter()).all(|x| x.is_finite()),
+                            "{name}/{scenario} produced non-finite flight state at tick {tick}"
+                        );
+                        max_pitch = max_pitch.max(ship.pitch_rate.abs());
+                        max_yaw = max_yaw.max(ship.yaw_rate.abs());
+                        max_roll = max_roll.max(ship.roll_rate.abs());
+                        max_speed = max_speed.max(ship.airspeed);
+                        let row = format!(
+                            "{name},{scenario},{tick},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5}\n",
+                            step.stick_x, step.stick_y, step.roll, u8::from(step.roll_lock), step.throttle, u8::from(step.boost),
+                            ship.airspeed, dot(v, l), dot(v, u), dot(v, f), f[0], f[1], f[2], u[0], u[1], u[2],
+                            ship.yaw_rate, ship.pitch_rate, ship.roll_rate, d.x * k, d.y * k, d.z * k, ship.bank
+                        );
+                        if let Some(w) = file_writer.as_mut() {
+                            w.write_all(row.as_bytes()).unwrap();
+                        } else {
+                            csv_buf.write_all(row.as_bytes()).unwrap();
                         }
+                        expected_rows += 1;
+                    }
+                }
+                if !write_trace {
+                    match *scenario {
+                        "pitch" => assert!(max_pitch > 0.1, "expected pitch response, got {max_pitch}"),
+                        "yaw" => assert!(max_yaw > 0.1, "expected yaw response, got {max_yaw}"),
+                        "roll" => assert!(max_roll > 0.1, "expected roll response, got {max_roll}"),
+                        "throttle" => assert!(max_speed > profile.mid_speed + 5.0, "expected throttle acceleration, got {max_speed}"),
+                        "boost" => assert!(max_speed > profile.max_speed + 5.0, "expected boost above max_speed, got {max_speed}"),
+                        "from_rest" => assert!(max_speed > profile.mid_speed, "expected launch from rest, got {max_speed}"),
+                        _ => {}
                     }
                 }
             }
+        }
+        if !write_trace {
+            let text = String::from_utf8(csv_buf).unwrap();
+            assert_eq!(text.lines().count(), 1 + expected_rows);
         }
     }
 }

@@ -545,6 +545,13 @@ impl Weapon {
         let heat_threshold = d.get(K::HeatThreshold).nn(1.0);
         let spread_recover = d.get(K::SpreadRecoverRate).or(0.0);
         let shot_delay = d.get(K::ShotDelay).clone();
+        let warm_up_time = if swbf2 { js_max(d.get(K::WarmUpTime).or(0.0), 0.0) } else { 0.0 };
+        let cool_down_rate = if warm_up_time > 0.0 {
+            let cool = d.get(K::CoolDownTime).or(0.0);
+            if cool > 0.0 { warm_up_time / cool } else { 1.0 }
+        } else {
+            0.0
+        };
         if self.heat >= 1.0 {
             self.overheated = true;
         }
@@ -559,6 +566,9 @@ impl Weapon {
             self.salvos_left = 0.0;
             if self.wait < 0.0 {
                 self.wait = 0.0;
+            }
+            if warm_up_time > 0.0 {
+                self.timer = js_max(0.0, self.timer - cool_down_rate * dt);
             }
             self.firing = false;
             return;
@@ -608,12 +618,18 @@ impl Weapon {
             if self.wait < 0.0 {
                 self.wait = 0.0;
             }
+            if warm_up_time > 0.0 {
+                self.timer = js_max(0.0, self.timer - cool_down_rate * dt);
+            }
             return;
         }
         if !self.can_shoot() || (reload && self.clip < 1.0 && self.reserve >= self.per_shot) {
             self.start_reload(class);
             if self.wait < 0.0 {
                 self.wait = 0.0;
+            }
+            if warm_up_time > 0.0 {
+                self.timer = js_max(0.0, self.timer - cool_down_rate * dt);
             }
             return;
         }
@@ -668,7 +684,27 @@ impl Weapon {
             if self.wait < 0.0 {
                 self.wait = 0.0;
             }
+            if warm_up_time > 0.0 {
+                self.timer = js_max(0.0, self.timer - cool_down_rate * dt);
+            }
             return;
+        }
+        if warm_up_time > 0.0 {
+            if trigger.held {
+                self.timer = js_min(warm_up_time, self.timer + dt);
+                if self.timer < warm_up_time - EPSILON {
+                    if self.wait < 0.0 {
+                        self.wait = 0.0;
+                    }
+                    return;
+                }
+            } else {
+                self.timer = js_max(0.0, self.timer - cool_down_rate * dt);
+                if self.wait < 0.0 {
+                    self.wait = 0.0;
+                }
+                return;
+            }
         }
         if single {
             if trigger.pressed && self.wait <= EPSILON {
@@ -1100,5 +1136,71 @@ mod tests {
         assert_eq!(swbf2.base().kind, WeaponBase::Detonator);
         assert!(swbf2.base().kind.thrown());
         assert!((Weapon::throw_length_for_family(true, swbf2.base()) - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn swbf2_warmup_holds_fire_until_spun_up_and_cools_down() {
+        let fields = [
+            ("base", Js::Str("cannon".into())),
+            ("ShotDelay", Js::Num(0.05)),
+            ("WarmUpTime", Js::Num(0.5)),
+            ("CoolDownTime", Js::Num(1.5)),
+            ("RoundsPerClip", Js::Num(0.0)),
+            ("TriggerSingle", Js::Num(0.0)),
+        ];
+        let fields = fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), WeaponClass::new(Rc::new(JsObj { fields, def: None })));
+        let class = defs.class(DefId(0));
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+
+        // 2004 ignores WarmUpTime and fires on the very first tick.
+        let mut w1 = Weapon::create(DefId(0), &defs, true);
+        let mut out1 = Vec::new();
+        w1.update_for_family(
+            0, class, bfe_family::GameFamily::Swbf1, 1.0 / 60.0, true,
+            &Trigger { held: true, pressed: true, seed: None, late: 0.0 }, false, &aim, &mut Draws, &mut out1,
+        );
+        assert_eq!(out1.len(), 1);
+
+        // 2005 spins up for 0.5 s (30 ticks at 60 Hz) before the first round leaves.
+        let mut w2 = Weapon::create(DefId(0), &defs, true);
+        let mut first_fire = None;
+        for tick in 0..40 {
+            let mut out = Vec::new();
+            w2.update_for_family(
+                0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true,
+                &Trigger { held: true, pressed: tick == 0, seed: None, late: 0.0 }, false, &aim, &mut Draws, &mut out,
+            );
+            if first_fire.is_none() && !out.is_empty() {
+                first_fire = Some(tick);
+            }
+        }
+        assert_eq!(first_fire, Some(29), "0.5 s warm-up reaches full speed on tick 29 (30 * 1/60 s)");
+
+        // Release for half of CoolDownTime (0.75 s = 45 ticks): warm-up drops to half (0.25 s).
+        for _ in 0..45 {
+            let mut out = Vec::new();
+            w2.update_for_family(
+                0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true,
+                &Trigger { held: false, pressed: false, seed: None, late: 0.0 }, false, &aim, &mut Draws, &mut out,
+            );
+            assert!(out.is_empty());
+        }
+        assert!((w2.timer - 0.25).abs() < 1e-6, "half cooled down: timer={}", w2.timer);
+
+        // Holding again only needs 0.25 s (15 ticks) to resume firing.
+        let mut resumed = None;
+        for tick in 0..25 {
+            let mut out = Vec::new();
+            w2.update_for_family(
+                0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true,
+                &Trigger { held: true, pressed: tick == 0, seed: None, late: 0.0 }, false, &aim, &mut Draws, &mut out,
+            );
+            if resumed.is_none() && !out.is_empty() {
+                resumed = Some(tick);
+            }
+        }
+        assert_eq!(resumed, Some(14), "half-warm barrel resumes after 15 ticks");
     }
 }

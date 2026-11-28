@@ -56,6 +56,8 @@ pub use DEFAULT_ASSAULT_SCORE_LIMIT as PROVISIONAL_ASSAULT_SCORE_LIMIT;
 pub const PROVISIONAL_HUNT_SCORE_LIMIT: u32 = 50;
 /// Provisional Instant Action fallback for XL/Uber score limits when unconfigured.
 pub const PROVISIONAL_UBER_SCORE_LIMIT: u32 = 400;
+/// Capture limit returned by `ScriptCB_GetCTFCaptureLimit` when unconfigured.
+pub const DEFAULT_CTF_CAPTURE_LIMIT: u32 = 5;
 /// Provisional Instant Action fallback for Assault bot counts when unconfigured.
 pub const PROVISIONAL_ASSAULT_NUM_BOTS: u32 = 16;
 
@@ -108,6 +110,55 @@ pub enum LifecycleState {
     Loaded,
     Active,
     Faulted,
+}
+
+/// A Conquest battle's own values from the host's settings pages, kept beside
+/// [`ScriptRulesConfig`] so a battle without them keeps its digest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModeLimits {
+    /// Seconds returned by `ScriptCB_GetCONMaxTimeLimit()` (none: 0, no limit).
+    pub conquest_max_time_limit: Option<u32>,
+    /// The percentage the game applies to each team's first reinforcement count a Conquest script
+    /// sets (`SetReinforcementCount`): the launcher's Reinforcements value.
+    pub reinforcement_percent: Option<u32>,
+    /// Teams whose first count has been scaled (bit per team slot): later counts are kept as set.
+    pub scaled_teams: u8,
+}
+
+/// What a script's small-map marker marks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MarkerOn {
+    /// A named object (lower case).
+    Entity(String),
+    /// A region by its index in the battle's flag regions.
+    Region(u32),
+}
+
+/// A small-map marker a mission script set (`MapAddEntityMarker`, `MapAddRegionMarker`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapMarker {
+    pub on: MarkerOn,
+    /// The picture's name in the HUD's art.
+    pub icon: std::sync::Arc<str>,
+    /// Its size: the script's scale times 0.3, as the game takes it.
+    pub size: f64,
+    /// The team that sees it (0: every team).
+    pub team: i32,
+    /// The colour's name as the script gives it (for example `YELLOW`).
+    pub color: std::sync::Arc<str>,
+    /// The call's three switches after the colour, in order (each true when left out).
+    pub switches: [bool; 3],
+}
+
+/// A script's marker where it is now, for a HUD.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkerSight {
+    pub position: [f64; 3],
+    pub icon: std::sync::Arc<str>,
+    pub size: f64,
+    /// The team that sees it (0: every team).
+    pub team: i32,
+    pub color: std::sync::Arc<str>,
 }
 
 /// Configuration for a [`super::ScriptRules`] battle instance.
@@ -442,6 +493,7 @@ impl ScriptTimer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectIdentityKey {
     Door(u32),
+    Flag(u32),
     Prop {
         kind: u8,
         slot: u32,
@@ -464,6 +516,7 @@ impl ObjectIdentityKey {
     pub fn of(handle: &ObjectHandle) -> Self {
         match handle {
             ObjectHandle::Door(i) => Self::Door(*i),
+            ObjectHandle::Flag(i) => Self::Flag(*i),
             ObjectHandle::Prop(h) => Self::Prop {
                 kind: h.kind as u8,
                 slot: h.slot,
@@ -707,6 +760,22 @@ pub enum ListenerFamily {
     ObjectKill,
     ObjectDamage,
     ObjectRespawn,
+    /// `OnEnterRegion`: one region (its number in the listener's timer filter).
+    EnterRegion,
+    FlagPickUp,
+    FlagDrop,
+    FlagReset,
+    /// The command post families a mission's Conquest listens to (served on call).
+    FinishCapture,
+    FinishNeutralize,
+    CommandPostKill,
+    CommandPostRespawn,
+}
+
+impl ListenerFamily {
+    /// The command post families, after the others in every digest.
+    pub(crate) const POSTS: [ListenerFamily; 4] =
+        [Self::FinishCapture, Self::FinishNeutralize, Self::CommandPostKill, Self::CommandPostRespawn];
 }
 
 #[derive(Clone, Debug)]
@@ -768,6 +837,24 @@ pub(crate) enum PendingEvent {
     TimerElapsed {
         timer_id: u32,
         arm_gen: u32,
+    },
+    /// A character walked into a watched region (the battle's region index).
+    RegionEntered {
+        region: u32,
+        character: Ref<Character>,
+        team: i32,
+        human: Option<bool>,
+    },
+    /// A flag was taken or dropped (by a character) or sent home.
+    FlagChanged {
+        flag: u32,
+        family: ListenerFamily,
+        character: Option<(Ref<Character>, i32, Option<bool>)>,
+    },
+    /// A command post captured, neutralized, destroyed or back: to the listeners of its family.
+    Post {
+        object: ObjectHandle,
+        family: ListenerFamily,
     },
 }
 
@@ -927,6 +1014,10 @@ pub struct HostState {
     pub(crate) cached_scores: [u32; TEAM_COUNT],
     pub(crate) cached_reinforcements: [i32; TEAM_COUNT],
     pub(crate) cached_score_limit: Option<u32>,
+    /// A Conquest battle's own values (see [`ModeLimits`]).
+    pub(crate) mode_limits: ModeLimits,
+    /// Capture limit returned to a flag script by `ScriptCB_GetCTFCaptureLimit`, when called.
+    pub(crate) ctf_capture_limit: Option<u32>,
 
     // Shared prepared script chain (first-occurrence ASCII case-insensitive lookup).
     pub(crate) chunks: Rc<[ScriptChunk]>,
@@ -942,7 +1033,19 @@ pub struct HostState {
     pub(crate) listeners_obj_kill: Vec<ListenerSlot>,
     pub(crate) listeners_obj_damage: Vec<ListenerSlot>,
     pub(crate) listeners_obj_respawn: Vec<ListenerSlot>,
+    pub(crate) listeners_region: Vec<ListenerSlot>,
+    pub(crate) listeners_flag_pickup: Vec<ListenerSlot>,
+    pub(crate) listeners_flag_drop: Vec<ListenerSlot>,
+    pub(crate) listeners_flag_reset: Vec<ListenerSlot>,
+    /// Small-map markers the mission script set (`MapAdd*Marker`), at most one per entity or region.
+    pub map_markers: Vec<MapMarker>,
+    pub(crate) listeners_posts: [Vec<ListenerSlot>; 4],
     pub(crate) listener_families: BTreeMap<u32, ListenerFamily>,
+    /// Command post state of the mission's Conquest.
+    pub post_rules: super::conquest::PostRules,
+    /// The hero page's settings for the battle's hero award (`None`: the page as it opens). Admission data the
+    /// award reads once, outside the digests, so a battle without heroes keeps its own.
+    pub hero_settings: Option<crate::battle::rules::hero_award::HeroSettings>,
 
     // Generation-aware character handles & generation/life-aware object bindings.
     pub(crate) characters: Vec<CharacterEntry>,
@@ -1029,6 +1132,8 @@ impl HostState {
             cached_scores: [0; TEAM_COUNT],
             cached_reinforcements: [i32::MIN; TEAM_COUNT],
             cached_score_limit: None,
+            mode_limits: ModeLimits::default(),
+            ctf_capture_limit: None,
             chain_digest: {
                 let mut digest = MissionDigest::new();
                 digest.field(&chain.entry);
@@ -1048,7 +1153,15 @@ impl HostState {
             listeners_obj_kill: Vec::with_capacity(32),
             listeners_obj_damage: Vec::with_capacity(16),
             listeners_obj_respawn: Vec::with_capacity(16),
+            listeners_region: Vec::new(),
+            listeners_flag_pickup: Vec::new(),
+            listeners_flag_drop: Vec::new(),
+            listeners_flag_reset: Vec::new(),
+            map_markers: Vec::new(),
+            listeners_posts: Default::default(),
             listener_families: BTreeMap::new(),
+            post_rules: Default::default(),
+            hero_settings: None,
             characters: Vec::with_capacity(64),
             char_by_ref: BTreeMap::new(),
             object_bindings: Vec::with_capacity(64),
@@ -1168,12 +1281,27 @@ impl HostState {
     }
     pub fn score_limit(&self) -> u32 { self.config.effective_assault_score_limit(self.cached_score_limit) }
 
+    /// The score target the mission's script plays to and shows beside team points:
+    /// `ScriptCB_ShowHuntScoreLimit` (1 Hunt, 2 Assault, 3 XL/Uber), a flag capture
+    /// limit read from `ScriptCB_GetCTFCaptureLimit`, or the admitted limit while team
+    /// points are shown; `None` when the script uses tickets only (Conquest).
+    pub fn score_target(&self, admitted: Option<u32>) -> Option<u32> {
+        match self.match_flags.hud_score_limit_mode {
+            Some(1) => Some(self.config.effective_hunt_score_limit()),
+            Some(2) => Some(self.config.effective_assault_score_limit(admitted)),
+            Some(3) => Some(self.config.effective_uber_score_limit()),
+            _ if self.ctf_capture_limit.is_some() => self.ctf_capture_limit,
+            _ if self.team_points_visible[1] || self.team_points_visible[2] => admitted,
+            _ => None,
+        }
+    }
+
     pub(crate) fn decode_object(&self, tag: u32, payload: Wide) -> Option<ObjectHandle> {
         let mut object = self.object_binding(tag.checked_sub(OBJECT_USERDATA_TAG)?)?.handle.clone();
         match &mut object {
             ObjectHandle::Prop(h) => h.life = payload.to_f64_bits(),
             ObjectHandle::Vehicle { life,.. } => *life = payload.to_f64_bits(),
-            ObjectHandle::Post(_) | ObjectHandle::Door(_) => {}
+            ObjectHandle::Post(_) | ObjectHandle::Door(_) | ObjectHandle::Flag(_) => {}
         }
         Some(object)
     }
@@ -1465,6 +1593,14 @@ impl HostState {
             ListenerFamily::ObjectKill => &self.listeners_obj_kill,
             ListenerFamily::ObjectDamage => &self.listeners_obj_damage,
             ListenerFamily::ObjectRespawn => &self.listeners_obj_respawn,
+            ListenerFamily::EnterRegion => &self.listeners_region,
+            ListenerFamily::FlagPickUp => &self.listeners_flag_pickup,
+            ListenerFamily::FlagDrop => &self.listeners_flag_drop,
+            ListenerFamily::FlagReset => &self.listeners_flag_reset,
+            ListenerFamily::FinishCapture => &self.listeners_posts[0],
+            ListenerFamily::FinishNeutralize => &self.listeners_posts[1],
+            ListenerFamily::CommandPostKill => &self.listeners_posts[2],
+            ListenerFamily::CommandPostRespawn => &self.listeners_posts[3],
         }
     }
 
@@ -1477,10 +1613,20 @@ impl HostState {
             ListenerFamily::ObjectKill => &mut self.listeners_obj_kill,
             ListenerFamily::ObjectDamage => &mut self.listeners_obj_damage,
             ListenerFamily::ObjectRespawn => &mut self.listeners_obj_respawn,
+            ListenerFamily::EnterRegion => &mut self.listeners_region,
+            ListenerFamily::FlagPickUp => &mut self.listeners_flag_pickup,
+            ListenerFamily::FlagDrop => &mut self.listeners_flag_drop,
+            ListenerFamily::FlagReset => &mut self.listeners_flag_reset,
+            ListenerFamily::FinishCapture => &mut self.listeners_posts[0],
+            ListenerFamily::FinishNeutralize => &mut self.listeners_posts[1],
+            ListenerFamily::CommandPostKill => &mut self.listeners_posts[2],
+            ListenerFamily::CommandPostRespawn => &mut self.listeners_posts[3],
         }
     }
 
     pub fn scores(&self) -> &[u32; TEAM_COUNT] { &self.cached_scores }
+    /// How many listeners each command post family has (capture, neutralize, post killed, post back).
+    pub fn post_listeners(&self) -> [usize; 4] { self.listeners_posts.each_ref().map(Vec::len) }
     pub fn reinforcements(&self) -> &[i32; TEAM_COUNT] { &self.cached_reinforcements }
 
     /// Inspect the quiescent script authority, including pending deliveries,
@@ -1502,6 +1648,13 @@ impl HostState {
         if self.target_deadline.is_some() || self.degraded_deadline.is_some() {
             h.field(&(self.target_deadline, self.degraded_deadline));
         }
+        // A battle's own Conquest values only when it has any, so one without them keeps its digest.
+        if self.mode_limits != ModeLimits::default() {
+            h.field(&self.mode_limits);
+        }
+        if let Some(limit) = self.ctf_capture_limit {
+            h.field(&limit);
+        }
         for (id,label) in &self.labels { h.field(&(id.local_key(),label)); }
         for b in &self.object_bindings { h.field(&(&b.handle,b.userdata_ref.map(|r|r.local_key()))); }
         for bucket in [&self.listeners_death,&self.listeners_tickets,&self.listeners_points,&self.listeners_timer,
@@ -1509,6 +1662,20 @@ impl HostState {
             h.field(&bucket.len());
             for s in bucket { h.field(&(s.id,s.callback.local_key(),s.min_seq,s.object,s.timer_id,s.budget_streak,s.peak_work,s.peak_native,s.needs_fresh_tick)); }
         }
+        // Capture the Flag listeners exist only in flag battles: absent, they leave the digest as it was.
+        for bucket in [&self.listeners_region,&self.listeners_flag_pickup,&self.listeners_flag_drop,&self.listeners_flag_reset] {
+            if bucket.is_empty() { continue; }
+            h.field(&bucket.len());
+            for s in bucket { h.field(&(s.id,s.callback.local_key(),s.min_seq,s.object,s.timer_id,s.budget_streak,s.peak_work,s.peak_native,s.needs_fresh_tick)); }
+        }
+        // Command post state enters only once a mission uses it, so one that never does keeps its digest.
+        for bucket in self.listeners_posts.iter().filter(|b| !b.is_empty()) {
+            h.field(&bucket.len());
+            for s in bucket { h.field(&(s.id,s.callback.local_key(),s.min_seq,s.timer_id,s.budget_streak,s.peak_work,s.peak_native,s.needs_fresh_tick)); }
+        }
+        self.post_rules.digest_into(&mut h);
+        // Likewise the script's map markers.
+        if !self.map_markers.is_empty() { h.field(&self.map_markers); }
         h.finish()
     }
 
@@ -1606,6 +1773,27 @@ impl HostState {
                 }
             }
         }
+        // Capture the Flag listeners exist only in flag battles: absent, they leave the digest as it was.
+        for family in [ListenerFamily::EnterRegion, ListenerFamily::FlagPickUp, ListenerFamily::FlagDrop, ListenerFamily::FlagReset] {
+            let bucket = self.listener_bucket(family);
+            if bucket.is_empty() { continue; }
+            mix(&mut h, &[family as u8]);
+            mix_len(&mut h, bucket.len());
+            for slot in bucket {
+                mix_u32(&mut h, slot.id);
+                mix_u32(&mut h, slot.timer_id);
+            }
+        }
+        // The command post families only once a mission listens, so one that never does keeps its digest.
+        for family in ListenerFamily::POSTS {
+            let bucket = self.listener_bucket(family);
+            if bucket.is_empty() { continue; }
+            mix_len(&mut h, bucket.len());
+            for slot in bucket {
+                mix_u32(&mut h, slot.id);
+                mix_count(&mut h, slot.min_seq);
+            }
+        }
 
         // AI goals including typed targets.
         mix_len(&mut h, self.ai_goals.len());
@@ -1628,6 +1816,7 @@ impl HostState {
                         mix(&mut h, &[3]);
                         match ObjectIdentityKey::of(o) {
                             ObjectIdentityKey::Door(instance) => { mix(&mut h, &[4]); mix_u32(&mut h, instance); }
+                            ObjectIdentityKey::Flag(index) => { mix(&mut h, &[5]); mix_u32(&mut h, index); }
                             ObjectIdentityKey::Prop { kind, slot, generation, life_bits } => {
                                 mix(&mut h, &[1, kind]);
                                 mix_u32(&mut h, slot);

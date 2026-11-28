@@ -198,6 +198,8 @@ impl Sample {
         }
     }
     pub fn available(&self, index: usize) -> bool { self.ring.as_ref().is_none_or(|r| index < r.written) }
+    /// Oldest absolute frame still guaranteed unoverwritten in a streamed ring buffer.
+    pub fn ring_read(&self) -> usize { self.ring.as_ref().map_or(0, |r| r.read.get()) }
     // Keep two old frames for pitched interpolation and final extrapolation.
     // Clamp retirement to written data, so silence after an underrun cannot grant
     // a producer credit for frames that were never received.

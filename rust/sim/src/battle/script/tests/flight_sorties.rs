@@ -43,14 +43,18 @@ struct Battle {
 
 impl Battle {
     fn start(class: &str, bots: u32, flying: Flying) -> Self {
+        Self::start_mode("ass", class, bots, flying)
+    }
+
+    fn start_mode(mode: &str, class: &str, bots: u32, flying: Flying) -> Self {
         let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
         let options = Options {
-            family: GameFamily::Swbf2, mode: "ass".into(), practice_target: None, map: "spa6".into(),
+            family: GameFamily::Swbf2, mode: mode.into(), practice_target: None, map: "spa6".into(),
             side: "rep".into(), unit: Some(class.into()), seed: 81, heroes: false, enhanced: false,
             name: None, bots: Bots::default(),
         };
         let selection = MissionSelection {
-            family: GameFamily::Swbf2, map: "spa6".into(), era: "cw".into(), mode: "ass".into(), seed: 81,
+            family: GameFamily::Swbf2, map: "spa6".into(), era: "cw".into(), mode: mode.into(), seed: 81,
         };
         let mut world = World::new();
         let preferences = MissionPreferences { bots_per_team: Some(bots), direct_spawn: true, ..Default::default() };
@@ -834,4 +838,79 @@ fn prepared_marine_delivery_while_both_teams_fly() {
     let run = run_marine(POPULATION, Flying::Both);
     if let Ending::CraftLost { .. } | Ending::NoTransport { .. } | Ending::NotDelivered { .. } = run.ending { return }
     delivered_marine(&run, true);
+}
+
+/// The scripted Republic pilot in the prepared Space one-flag battle: he walks
+/// to the parked V-wing, takes off, flies through the flag floating in open
+/// space (a craft takes it by touch in a space battle) and into his team's
+/// capture region beside its capital ship, where the mission's own script
+/// scores the capture.
+#[test]
+#[ignore = "requires the prepared Space one-flag mission"]
+fn prepared_pilot_takes_the_space_flag_and_captures_it() {
+    if !prepared() { return }
+    let mut b = Battle::start_mode("1flag", PILOT, 0, Flying::Both);
+    b.advance();
+    let key = b.world.space_player_unit(b.admitted.handles.player).unwrap();
+    let character = b.world.sim.store.unit.get(key.reference()).unwrap().character.unwrap();
+    let id = {
+        let space = b.world.space().unwrap();
+        space.fighters.iter()
+            .find(|f| f.alive && f.team == 1 && space.profiles[f.profile_index].class_name.contains("vwing"))
+            .unwrap().id
+    };
+    let (flag_home, goal) = {
+        let ctf = b.world.event_rules().and_then(|r| r.ctf()).expect("a flag battle");
+        let goal = ctf.region(b"1flag_rep_cap").expect("the Republic capture region");
+        (ctf.flags[0].home(), ctf.regions[goal as usize].centre)
+    };
+    let above = [goal[0], flag_home[1] + 150., goal[2]];
+    let home = b.world.space().unwrap().fighters[id].position;
+    let seat = loop {
+        if let Some(s) = b.world.space_board_seat(&key, id, 0) {
+            break s;
+        }
+        assert!(b.tick < 1800, "pilot could not reach the parked fighter on foot");
+        walk_input(&mut b.world, key.reference(), home);
+        b.advance();
+    };
+    let carrier = |b: &Battle| b.world.event_rules().and_then(|r| r.ctf()).and_then(|c| c.flags[0].carrier);
+    let (mut phase, mut took_off, mut taken) = (0, 0, None);
+    let points_before = b.team_points(1);
+    while b.tick < 20_000 && b.team_points(1) == points_before {
+        let f = &b.world.space().unwrap().fighters[id];
+        if b.tick.is_multiple_of(60) || !f.alive {
+            println!("FLAG_RUN tick={} phase={phase} at={:?} health={:.0} to_flag={:.0} to_goal={:.0}", b.tick,
+                f.position.map(|v| v.round()), f.health, distance(f.position, flag_home), distance(f.position, goal));
+        }
+        assert!(f.alive && f.generation == seat.generation, "craft lost on tick {}", b.tick);
+        let input = match phase {
+            0 => { phase = 1; SpacePilotInput { takeoff_or_land: true, ..Default::default() } }
+            1 => {
+                if f.state == SpaceFlightState::Flying { phase = 2; took_off = b.tick; }
+                SpacePilotInput::default()
+            }
+            2 => {
+                if b.tick - took_off >= 110 { phase = 3; }
+                SpacePilotInput { throttle: 1.0, ..Default::default() }
+            }
+            // Through the flag, slowing as he closes on it.
+            3 => {
+                if carrier(&b) == Some(character) { phase = 4; taken = Some(b.tick); }
+                aim(f, flag_home, if distance(f.position, flag_home) < 150. { 0.2 } else { 1. }, false)
+            }
+            // Over the top, well clear of the ships, then down into the region.
+            4 => {
+                if distance(f.position, above) < 80. { phase = 5; }
+                aim(f, above, 1., false)
+            }
+            _ => aim(f, goal, 0.6, false),
+        };
+        assert!(b.world.space_control_seat(seat, input), "pilot seat lost on tick {}", b.tick);
+        b.advance();
+    }
+    let taken = taken.expect("the flag was never taken");
+    println!("SPACE_FLAG taken tick={taken} captured tick={} points={:?}", b.tick, [b.team_points(1), b.team_points(2)]);
+    assert_eq!(b.team_points(1), points_before + 1, "the capture scores one point for the Republic");
+    assert_eq!(carrier(&b), None, "a captured flag goes home");
 }

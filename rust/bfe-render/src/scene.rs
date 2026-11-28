@@ -122,8 +122,8 @@ pub struct SceneRegistry {
     group_stack: Vec<(u32, f64)>,
     selection: Vec<[f64; selected::STRIDE]>,
     pub selected: usize,
-    pub rejected: u64,
-    pub clipped: u64,
+    pub rejected: u32,
+    pub clipped: u32,
 }
 
 impl Default for SceneRegistry {
@@ -210,17 +210,17 @@ impl SceneRegistry {
     pub fn apply_groups(&mut self,count:usize) {
         for i in 0..count.min(self.group_changes.len()/group::STRIDE) {
             let r=&self.group_changes[i*group::STRIDE..(i+1)*group::STRIDE];
-            let Some(slot)=index(r[group::SLOT],self.groups.len()) else{self.rejected+=1;continue;};
-            let Some(owner)=index(r[group::OWNER],self.nodes.len()) else{self.rejected+=1;continue;};
+            let Some(slot)=index(r[group::SLOT],self.groups.len()) else{self.rejected = self.rejected.saturating_add(1);continue;};
+            let Some(owner)=index(r[group::OWNER],self.nodes.len()) else{self.rejected = self.rejected.saturating_add(1);continue;};
             let generation=r[group::GENERATION];
             if generation!=self.nodes[owner].data[row::GENERATION] || generation<1.
-                || bits(self.nodes[owner].data[row::FLAGS])&flags::ALIVE==0 {self.rejected+=1;continue;}
+                || bits(self.nodes[owner].data[row::FLAGS])&flags::ALIVE==0 {self.rejected = self.rejected.saturating_add(1);continue;}
             // Imported material indices cannot address a host array through
             // NaN, a fraction or an overflowing integer. Infinite authored
             // counts remain valid because selection clips against the mesh.
             if [r[group::MATERIAL_ID],r[group::MATERIAL_INDEX]].iter().any(|v|
                 !v.is_finite() || *v<0. || *v>u32::MAX as f64 || v.fract()!=0.)
-                || r[group::FIRST].is_nan() || r[group::COUNT].is_nan() {self.rejected+=1;continue;}
+                || r[group::FIRST].is_nan() || r[group::COUNT].is_nan() {self.rejected = self.rejected.saturating_add(1);continue;}
             self.groups[slot]=Group{owner,generation,material:r[group::MATERIAL_ID],material_index:r[group::MATERIAL_INDEX],
                 visible:r[group::VISIBLE]!=0.,first:r[group::FIRST],count:r[group::COUNT]};
         }
@@ -254,10 +254,10 @@ impl SceneRegistry {
         for r in 0..count {
             let mut data = [0.; row::STRIDE];
             data.copy_from_slice(&self.changes[r * row::STRIDE..(r + 1) * row::STRIDE]);
-            let Some(id) = index(data[row::SLOT], self.nodes.len()) else { self.rejected += 1; continue; };
+            let Some(id) = index(data[row::SLOT], self.nodes.len()) else { self.rejected = self.rejected.saturating_add(1); continue; };
             let generation = data[row::GENERATION];
             if !generation.is_finite() || generation < 1. || generation>u32::MAX as f64 || generation.fract() != 0.
-                || generation < self.nodes[id].data[row::GENERATION] { self.rejected += 1; continue; }
+                || generation < self.nodes[id].data[row::GENERATION] { self.rejected = self.rejected.saturating_add(1); continue; }
             if let Some(world)=self.transforms.world(id,generation){data[row::WORLD..row::WORLD+16].copy_from_slice(&world); }
             // Object3D.remove may leave descendants retained for pooling.
             // Retiring the root must suppress that old subtree immediately;
@@ -266,7 +266,7 @@ impl SceneRegistry {
             let parent = index(data[row::PARENT], self.nodes.len()).unwrap_or(NONE);
             // An unchanged parent cannot introduce a cycle. Pose-only rows
             // must not walk their complete ancestor chain at each publication.
-            if parent != NONE && parent != self.nodes[id].parent && (parent == id || self.cycle(id, parent)) { self.rejected += 1; continue; }
+            if parent != NONE && parent != self.nodes[id].parent && (parent == id || self.cycle(id, parent)) { self.rejected = self.rejected.saturating_add(1); continue; }
             // A newer life invalidates the old parent link before it is admitted.
             // Child links retain their qualified parent generation and stay hidden.
             let old=&self.nodes[id].data;
@@ -390,9 +390,9 @@ impl SceneRegistry {
     pub fn apply_worlds(&mut self,count:usize) {
         for i in 0..count.min(self.world_changes.len()/world_change::STRIDE) {
             let at=i*world_change::STRIDE;
-            let Some(id)=index(self.world_changes[at+world_change::SLOT],self.nodes.len()) else{self.rejected+=1;continue;};
+            let Some(id)=index(self.world_changes[at+world_change::SLOT],self.nodes.len()) else{self.rejected = self.rejected.saturating_add(1);continue;};
             let generation=self.world_changes[at+world_change::GENERATION];
-            if generation<1. || generation!=self.nodes[id].data[row::GENERATION] {self.rejected+=1;continue;}
+            if generation<1. || generation!=self.nodes[id].data[row::GENERATION] {self.rejected = self.rejected.saturating_add(1);continue;}
             let from=at+world_change::WORLD;
             if (0..16).all(|k|self.world_changes[from+k].to_bits()==self.nodes[id].data[row::WORLD+k].to_bits()){continue;}
             self.nodes[id].data[row::WORLD..row::WORLD+16].copy_from_slice(&self.world_changes[from..from+16]);
@@ -634,7 +634,8 @@ impl SceneRegistry {
         let limit=if requested>0{limit.min(requested)}else{limit};
         self.selected = self.selection.len().min(limit).min(self.output.len() / selected::STRIDE);
         self.facts[header::CLIPPED]=self.selection.len().saturating_sub(self.selected) as f64;
-        self.clipped += self.selection.len().saturating_sub(self.selected) as u64;
+        let skipped = self.selection.len().saturating_sub(self.selected);
+        self.clipped = self.clipped.saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX));
         for i in 0..self.selected {
             self.output[i * selected::STRIDE..(i + 1) * selected::STRIDE].copy_from_slice(&self.selection[i]);
         }
@@ -813,7 +814,7 @@ impl SceneRegistry {
     // Its capacity is tied to nodes, including an entirely detached pool.
     fn motion_event(&mut self,id:usize,kind:usize) {
         let at=mh::STRIDE+self.motion_event_count*me::STRIDE;
-        if at+me::STRIDE>self.motion_events.len(){self.clipped+=1;return;}
+        if at+me::STRIDE>self.motion_events.len(){self.clipped = self.clipped.saturating_add(1);return;}
         self.motion_events[at+me::KIND]=kind as f64;self.motion_events[at+me::SLOT]=id as f64;
         self.motion_events[at+me::GENERATION]=self.nodes[id].data[row::GENERATION];
         self.motion_event_count+=1;self.motion_events[mh::EVENTS]=self.motion_event_count as f64;
@@ -823,7 +824,7 @@ impl SceneRegistry {
     // can exceed node count, so even a pre-reserved scene needs this bound.
     // Keeping the earlier prefix matches the existing capped draw consumers.
     fn push(&mut self,row:[f64;selected::STRIDE]) {
-        if self.selection.len()<self.selection.capacity(){self.selection.push(row);}else{self.clipped+=1;}
+        if self.selection.len()<self.selection.capacity(){self.selection.push(row);}else{self.clipped = self.clipped.saturating_add(1);}
     }
 }
 

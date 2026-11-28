@@ -623,7 +623,7 @@ impl OptionSpec {
 }
 
 /// All 57 option specifications in exact `src/menus/options.js` order.
-pub const OPTIONS: [OptionSpec; 59] = [
+pub const OPTIONS: [OptionSpec; 60] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1109,6 +1109,18 @@ pub const OPTIONS: [OptionSpec; 59] = [
         None,
         &CHOICES_CLASSIC,
     ),
+    // `exhaustEffects`: craft engine exhaust (`classic` vs. `enhanced`).
+    // Classic on every preset. Enhanced adds a speed-reactive plume and a boost flare.
+    // Part of `PRESET_KEYS` and applies immediately (`ApplyMode::Live`).
+    OptionSpec::choice(
+        "exhaustEffects",
+        "video",
+        "ENGINE EXHAUST",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_CLASSIC,
+    ),
     // 42. `droidekaEffects`: droideka bubble shield refraction and shimmer (`classic` vs. `enhanced`).
     // Default: `"enhanced"`; switches droideka personal shield envelopes (`CLASSIC` vs. `ENHANCED`).
     // Part of `PRESET_KEYS` and applies immediately (`ApplyMode::Live`).
@@ -1317,7 +1329,7 @@ pub const OPTIONS: [OptionSpec; 59] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 59] = [
+pub const OPTION_KEYS: [&str; 60] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1366,6 +1378,7 @@ pub const OPTION_KEYS: [&str; 59] = [
     "arcCasterEffects",
     "sniperEffects",
     "jetpackEffects",
+    "exhaustEffects",
     "droidekaEffects",
     "destructionEffects",
     "deathCamera",
@@ -1597,7 +1610,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 61);
+        assert_eq!(DEFAULTS.len(), 62);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

@@ -11,7 +11,6 @@ pub mod math;
 // The ordnance owner's world entry points.
 pub mod module;
 pub mod world;
-pub mod resources;
 
 use std::f64::consts::PI;
 

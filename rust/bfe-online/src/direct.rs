@@ -6,7 +6,7 @@
 // (`isIP(value.address) && Number.isInteger(value.port)`), plus `HOST:PORT`
 // Server address resolution.
 
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr};
 
 // Default UDP/HTTP game port for Direct Connect and dedicated servers,
 // matching `DEFAULT_DIRECT_PORT`.
@@ -205,8 +205,7 @@ pub fn resolve_host_port(target: &str) -> Result<(String, SocketAddr), String> {
     if let Some(ip) = parse_strict_ip(host) {
         return Ok((host.to_string(), SocketAddr::new(ip, port)));
     }
-    let addr = (host, port)
-        .to_socket_addrs()
+    let addr = bfe_transport::resolve::host(host, port, std::time::Instant::now() + std::time::Duration::from_secs(3))
         .map_err(|e| format!("{trimmed}: {e}"))?
         .next()
         .ok_or_else(|| format!("{trimmed}: no addresses resolved"))?;

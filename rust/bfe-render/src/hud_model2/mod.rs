@@ -282,9 +282,23 @@ impl Layout {
             3,
             node.numbers("position", [0.; 2])?,
         );
-        let at = std::array::from_fn(|i| parent.at[i] + offset[i] * parent.scale[i]);
+        let mut at = std::array::from_fn(|i| parent.at[i] + offset[i] * parent.scale[i]);
         let local = node.numbers("Scale", [1.; 2])?;
-        let scale = std::array::from_fn(|i| parent.scale[i] * local[i]);
+        let mut scale: [f64; 2] = std::array::from_fn(|i| parent.scale[i] * local[i]);
+        if node.name == "MeshInfo" && node.property("position").len() >= 3 {
+            // Mesh depth is in the 640-wide camera's units. Project around the centre of
+            // the authored picture before its group is pinned to the window edge.
+            let distance = 320. / (std::f64::consts::PI / 6.).tan();
+            let z = node.numbers("position", [0.; 3])?[2];
+            if z >= distance {
+                return Ok(());
+            }
+            let factor = distance / (distance - z);
+            for i in 0..2 {
+                at[i] = PLANE[i] * 0.5 + (at[i] - PLANE[i] * 0.5) * factor;
+                scale[i] *= factor;
+            }
+        }
         let rgb = node
             .numbers("color", [255.; 3])?
             .map(|c| (c / 255.).clamp(0., 1.));
@@ -635,6 +649,22 @@ impl Layout {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_mesh_at_depth_projects_its_position_and_size_together() {
+        let distance = 320. / (std::f64::consts::PI / 6.).tan();
+        let view = json!({"file":"1playerhud","entries":[{"name":"Model3D","values":["rack"],"children":[
+            {"name":"position","values":[0.375,0.625,0,"Viewport"]},
+            {"name":"MeshInfo","values":["quill"],"children":[
+                {"name":"position","values":[0,0,distance / 2.]},{"name":"Scale","values":[0.5,0.25,1]}]},
+            {"name":"MeshInfo","values":["behind"],"children":[{"name":"position","values":[0,0,distance + 1.]}]}]}]});
+        let hud = Layout::read(view.to_string().as_bytes(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+        let quill = hud.mesh_info("rack", "quill").unwrap();
+        assert_eq!(quill.at, [256., 576.]);
+        assert_eq!(quill.scale, [1., 0.5]);
+        assert!(hud.mesh_info("rack", "behind").is_none());
+    }
+
     #[test]
     fn nested_viewport_and_pixel_positions_and_authored_ramp() {
         let view = json!({"file":"1playerhud","entries":[{"name":"group","values":["hinge"],"children":[

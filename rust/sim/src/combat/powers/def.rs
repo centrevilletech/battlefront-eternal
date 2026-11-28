@@ -129,6 +129,8 @@ pub struct Aura {
     pub defense: Option<Buff>,
     /// `BuffHealthTimer` and `BuffHealthRate`: health restored per second.
     pub regen: Option<Buff>,
+    /// `DebuffDamageTimer` and `DebuffDamageRate`: periodic damage per second.
+    pub poison: Option<Buff>,
 }
 
 /// What an area weapon does to a held target.
@@ -337,8 +339,13 @@ fn emitter(reader: &Reader<'_>, ord: &Value) -> Result<Effect, PowerDefError> {
             offense: buff(reader, ord, "BuffOffenseTimer", "BuffOffenseMult")?,
             defense: buff(reader, ord, "BuffDefenseTimer", "BuffDefenseMult")?,
             regen: buff(reader, ord, "BuffHealthTimer", "BuffHealthRate")?,
+            poison: buff(reader, ord, "DebuffDamageTimer", "DebuffDamageRate")?,
         };
-        if aura.offense.is_none() && aura.defense.is_none() && aura.regen.is_none() {
+        if aura.offense.is_none()
+            && aura.defense.is_none()
+            && aura.regen.is_none()
+            && aura.poison.is_none()
+        {
             return Err(reader.error("an area emitter without a timed effect"));
         }
         return Ok(Effect::Aura(aura));

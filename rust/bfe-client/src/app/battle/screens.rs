@@ -1,7 +1,9 @@
 //! Battlefront II presentation entry for either an observed world or a recorded battle.
 mod art;
 mod flight;
+mod ground;
 mod launcher;
+pub(in crate::app) use launcher::HeroRow;
 mod live;
 mod view;
 pub use art::ScreenArt;
@@ -10,10 +12,9 @@ pub(super) use live::Live;
 use super::shortcuts::{Overlays, Route};
 use crate::input::{BattleInput, InputTrigger};
 use bfe_battle_ui::battle2::{
-    open_for_map, Action, BattleView, Hit, Phase, Response, Screens, Seat, SlotKind,
+    open_for_map, Action, BattleView, Hit, Phase, Response, Screens,
 };
 use bfe_family::GameFamily;
-use bfe_interface::hotkeys::ControlContext;
 use std::path::Path;
 use winit::keyboard::KeyCode;
 
@@ -57,26 +58,29 @@ pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interf
     screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
         screens.catalog.localized(key)
     });
+    screens.hero_keys = hero_key_captions(settings, |key| screens.catalog.localized(key));
 }
 
-pub fn context(v: &BattleView<'_>) -> ControlContext {
-    if let Some(vehicle) = v.vehicle {
-        return match vehicle.seat {
-            Seat::Pilot => ControlContext::Starfighter,
-            Seat::Gunner => ControlContext::Turret,
-        };
-    }
-    if v.body
-        .is_some_and(|b| b.slots.iter().flatten().any(|s| s.kind == SlotKind::Saber))
-    {
-        ControlContext::Jedi
-    } else {
-        ControlContext::Infantry
-    }
+/// The player's Accept and Decline keys for the hero offer's text, as the 2005 game captions keys: the key the
+/// game's text names (F1, F2) while it is still bound, else the leading key bound; empty when none is.
+pub(super) fn hero_key_captions<'a>(settings: &bfe_interface::Settings, localized: impl Fn(&str) -> Option<&'a str>) -> [String; 2] {
+    let bindings = bfe_interface::hotkeys::ControlContext::Infantry.bindings(settings);
+    [("presses.accept", "F1"), ("presses.decline", "F2")].map(|(action, named)| {
+        let codes = bindings.get(action).map_or(&[][..], Vec::as_slice);
+        codes
+            .iter()
+            .find(|code| *code == named)
+            .or(codes.first())
+            .map_or_else(String::new, |code| bfe_interface::hotkeys::swbf2_key_caption(code, &localized))
+    })
 }
 
 /// A handled event returns a local UI response. The spawn launcher, shared with
 /// the 2004 game, takes its own keys and buttons while the player chooses.
+/// The input's control context is the receiver's (`swbf2_context`, set by the caller before the event and
+/// again before each step), never read from the view here: a ground hull's seat shows the view no body and
+/// no vehicle of its own, and a second source that answered "soldier" for a seated player threw away every
+/// press the next step's context change found pending (leave, seat change, take-off).
 pub fn device_event(
     screens: &mut Screens,
     input: &mut BattleInput,
@@ -86,7 +90,6 @@ pub fn device_event(
     repeat: bool,
     pointer: [f64; 2],
 ) -> Option<Response> {
-    input.set_context(context(v));
     if trigger == InputTrigger::Key(KeyCode::Escape) && matches!(v.phase, Phase::Ended(_)) {
         return None;
     }
@@ -124,7 +127,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_saved_rebind_refreshes_the_battle_prompt_without_changing_the_other_game() {
-        use bfe_interface::{SettingValue, Settings};
+        use bfe_interface::{hotkeys::ControlContext, SettingValue, Settings};
         let mut settings = Settings::new();
         settings.set(
             "flightBindings",
@@ -216,8 +219,69 @@ impl bfe_battle_ui::BattleUiSurface for Surface<'_> {
 #[cfg(test)]
 mod device_tests {
     use super::*;
+    use bfe_interface::hotkeys::ControlContext;
     use bfe_battle_ui::battle2::{BattleView, Caption, Mode, Phase, Team};
     use bfe_render::hud_model2::catalog::Catalog;
+
+    /// The window's key path for a seated soldier, event by event (`handle_overlay_binding`: the receiver's context,
+    /// the screens' first look at the event, the gameplay key; then `take_step_command`: the receiver's context
+    /// again and the sample): a press made in a seat is a press of that seat's controls. A ground hull's seat shows the
+    /// view no body and no vehicle of its own, so the view cannot be where the context comes from (it answered
+    /// "soldier", and the step's change back to the seat's context threw away the press: no leave, no seat change,
+    /// no take-off in a window while the scripted player, which feeds commands, passed).
+    #[test]
+    fn a_press_made_in_a_seat_reaches_its_command_through_the_windows_key_path() {
+        use crate::generated_input::{ClientAction as Action, ClientFlightAction as FlightAction};
+        use bfe_presentation::network_layout::net_kind;
+        let team = Team { id: 4, name: Caption::Literal("Asters"), icon: "", score: 0, target: None, reinforcements: None, show_score: false };
+        let v = BattleView {
+            tick: 1, phase: Phase::Playing, mode: Mode::Other, player: 8, team: 4, map_name: Caption::Literal("Vale"),
+            map_image: "", teams: [team, Team { id: 6, ..team }], body: None, vehicle: None,
+            aim: bfe_battle_ui::battle2::Aim::default(), target: None, contacts: &[], systems: &[], events: &[],
+            objectives: &[], timers: &[], scores: &[], leaving: false, flags: &[], markers: &[], hero_offer: None, names: &[], enter_prompt: None,
+        };
+        let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        receiver.own.mount_kind = net_kind::VEHICLE;
+        let mut input = BattleInput::default();
+        input.set_profile(GameFamily::Swbf2, &bfe_interface::Settings::new());
+        let mut screens = Screens::new(Catalog::default(), "bf1");
+        let mut tick = 0;
+        // One press and release of `code` as the window delivers it; what the step sampled at the press.
+        let mut tap = |input: &mut BattleInput, receiver: &crate::online::receiver::Receiver, code: KeyCode| {
+            let trigger = InputTrigger::Key(code);
+            let mut sampled = None;
+            for down in [true, false] {
+                input.set_context(super::super::swbf2_context(receiver, &[]));
+                assert!(device_event(&mut screens, input, &v, trigger, down, false, [0.; 2]).is_none());
+                input.key(code, down);
+                input.set_context(super::super::swbf2_context(receiver, &[]));
+                tick += 1;
+                let ((command, _, flight, _), _) = input.sample_battle(tick, 1, true, 1.5, 1., false);
+                if down {
+                    sampled = Some((command.actions, flight.actions));
+                }
+            }
+            sampled.unwrap()
+        };
+        let bit = |action: Action| 1u32 << action as u8;
+        // A ground hull's pilot seat.
+        receiver.own.mount = Some((4, 2, 0));
+        assert_eq!(super::super::swbf2_context(&receiver, &[]), ControlContext::Vehicle);
+        assert_eq!(tap(&mut input, &receiver, KeyCode::KeyE).0 & bit(Action::Use), bit(Action::Use), "leave");
+        assert_eq!(tap(&mut input, &receiver, KeyCode::Digit1).0 & bit(Action::NextPrimary), bit(Action::NextPrimary), "next seat");
+        assert_eq!(tap(&mut input, &receiver, KeyCode::Digit2).0 & bit(Action::PreviousPrimary), bit(Action::PreviousPrimary), "previous seat");
+        // A gunner's seat.
+        receiver.own.mount = Some((4, 2, 1));
+        assert_eq!(super::super::swbf2_context(&receiver, &[]), ControlContext::Turret);
+        assert_eq!(tap(&mut input, &receiver, KeyCode::KeyE).0 & bit(Action::Use), bit(Action::Use), "leave the gunner's seat");
+        // A flyer's pilot seat takes off on the jump key.
+        receiver.own.mount = Some((4, 2, 0));
+        receiver.own.flight = Some(1);
+        assert_eq!(super::super::swbf2_context(&receiver, &[]), ControlContext::Starfighter);
+        let (_, flight) = tap(&mut input, &receiver, KeyCode::Space);
+        assert_eq!(flight & (1 << FlightAction::Takeoff as u8), 1 << FlightAction::Takeoff as u8, "take off");
+        assert_eq!(tap(&mut input, &receiver, KeyCode::KeyE).0 & bit(Action::Use), bit(Action::Use), "leave the flyer");
+    }
 
     #[test]
     fn rebound_roster_releases_after_a_context_change_and_the_spawn_phase_leaves_keys_to_the_launcher() {
@@ -255,6 +319,11 @@ mod device_tests {
             timers: &[],
             scores: &[],
             leaving: false,
+            flags: &[],
+            markers: &[],
+            hero_offer: None,
+            names: &[],
+            enter_prompt: None,
         };
         let key = InputTrigger::Key(KeyCode::Space);
         assert!(device_event(
@@ -318,6 +387,8 @@ impl Live {
         let cockpit = receiver.space.as_ref().and_then(|history|
             self.flight.sample(history, receiver.clock.shown, Some(camera), &self.screens.catalog));
         let slot_icons = view::slot_icons(state, &self.screens.catalog, &self.art);
+        let seat = hud.ground_seat(receiver).map(|g| (g.hull, g.seat));
+        let seated = self.seated.observe(seat, state.tick);
         batch.begin();
         view::observed(
             state,
@@ -332,6 +403,7 @@ impl Live {
             slot_icons,
             cockpit.as_ref(),
             Some(camera),
+            seated,
             |v| {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
                 self.art
@@ -373,6 +445,7 @@ impl Live {
             slot_icons,
             cockpit.as_ref(),
             None,
+            self.seated.last(),
             |v| {
                 let Some(response) =
                     device_event(&mut self.screens, input, v, trigger, down, repeat, cursor)

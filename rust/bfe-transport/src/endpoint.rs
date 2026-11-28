@@ -1,7 +1,7 @@
 //! direct-client socket host. Identity and application hellos
 //! arrive from the caller; bans, admission, relay and service policy remain
 //! at bfeserver. A live pump borrows messages and never creates a native world.
-use std::{net::{SocketAddr,UdpSocket,ToSocketAddrs},sync::mpsc::{Receiver,Sender},time::{Instant,Duration}};
+use std::{net::{SocketAddr,UdpSocket},sync::mpsc::{Receiver,Sender},time::{Instant,Duration}};
 use crate::{Result,Error,crypto::Identity,handshake::{ClientHandshake,Event},connection::{Connection,Lane,Sink},layout::{limits as l,packet,common,close_code}};
 struct Candidate{path:SocketAddr,socket:usize,token:[u8;l::MAX_TOKEN],length:usize,retries:u8,rejected:bool}
 struct Socket{udp:UdpSocket,v6:bool}
@@ -33,7 +33,7 @@ impl Endpoint{
     // DNS, sockets and identity proofs are connection-time work. The display
     // phase later iterates these already-open candidates without allocation.
     pub fn connect(address:&str,identity:Identity,expected:[u8;32],hello:&[u8])->Result<Self>{
-        let paths=address.to_socket_addrs().map_err(|_|Error("cannot resolve server address"))?;
+        let paths=crate::resolve::address(address,Instant::now()+Duration::from_secs(3)).map_err(|_|Error("cannot resolve server address"))?;
         let mut candidates=Vec::with_capacity(16);let mut sockets:Vec<Socket>=Vec::with_capacity(2);
         for path in paths.take(16){
             let path=canonical(path);
@@ -117,7 +117,7 @@ impl Endpoint{
         if self.chosen.is_none(){
             if let Some(r)=&mut self.rendezvous{
                 if let Some(start)=r.start.take(){let _=start.send(());}
-                let mut late=Vec::new();while let Ok(path)=r.candidates.try_recv(){late.push(path);}
+                let late:Vec<_>=r.candidates.try_iter().take(16).collect();
                 for path in late{self.add_candidate(path);}
             }
         }

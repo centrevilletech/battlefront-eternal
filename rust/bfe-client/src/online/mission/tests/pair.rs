@@ -108,7 +108,8 @@ struct Pair {
     receiver: Box<Receiver>,
     replay: Replay,
     panel: Panel2005,
-    history: History,
+    /// The local view of the same world: a conquest mission has none until its script has run.
+    history: Option<History>,
     now: f64,
     life: u32,
     edge: u32,
@@ -124,14 +125,21 @@ impl Pair {
 
     /// A client joining `host`'s battle at `now` (ms) with a receiver of its
     /// own, as a client makes one for every battle it joins.
-    fn join(mut host: NativeWorldHost, root: &std::path::Path, query: &str, bare_map: &str, now: f64) -> Self {
+    fn join(host: NativeWorldHost, root: &std::path::Path, query: &str, bare_map: &str, now: f64) -> Self {
+        Self::join_as(host, root, query, bare_map, now, false)
+    }
+
+    /// `join`, the receiver made from the server's own registry where `server_registry` is set: for a battle whose
+    /// registry the client's content cannot yet make (a mission with ground craft), so what the server publishes can
+    /// still be read.
+    fn join_as(mut host: NativeWorldHost, root: &std::path::Path, query: &str, bare_map: &str, now: f64, server_registry: bool) -> Self {
         let content_query = bfe_family::swbf2::content_query(query, bare_map).unwrap();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
         let folder = GameFamily::Swbf2.content_dir(root);
         let content = crate::scene::Scene::online_content_swbf2(&folder, bare_map, &content_query, textures, None).unwrap();
         let replay = Replay::new(&content).unwrap();
         let defs = content.defs().unwrap();
-        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+        let descriptor = if server_registry { host.registry_descriptor.clone() } else { crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2) };
         let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).unwrap();
         let mut receiver = Box::new(Receiver::with_bounds(descriptor, bounds));
         receiver.clock = crate::online::clock::Clock::online();
@@ -154,7 +162,7 @@ impl Pair {
         text(&mut receiver, host.welcome_message(&serde_json::json!({}), "server", &welcome));
         host.handle_start("one", now);
         assert_eq!(receiver.error(), None);
-        let history = host.context.owned(|w| History::admit(w)).unwrap().expect("a scripted battle has a mission view");
+        let history = host.context.owned(|w| History::admit(w)).unwrap();
         Self { host, receiver, replay, panel: Panel2005::default(), history, now, life: welcome.generation, edge: 0, sequence: 0, class: welcome.class_name }
     }
 
@@ -207,8 +215,9 @@ impl Pair {
         self.panel.read(&self.receiver);
         self.receiver.observe_mission(&self.panel, &self.replay);
         self.receiver.publications.clear();
-        let (history, tick) = (&mut self.history, self.host.tick);
-        self.host.context.owned(|w| history.sample(w, tick)).unwrap();
+        let tick = self.host.tick;
+        if self.history.is_none() { self.history = self.host.context.owned(|w| History::admit(w)).unwrap(); }
+        if let Some(history) = self.history.as_mut() { self.host.context.owned(|w| history.sample(w, tick)).unwrap(); }
     }
 }
 
@@ -366,7 +375,7 @@ struct Judge {
 impl Judge {
     fn see(&mut self, pair: &Pair) {
         let seen = Seen { team: pair.host.player_team("one").unwrap() as i32, own: pair.receiver.roster.local };
-        let view = &pair.history.current;
+        let view = &pair.history.as_ref().expect("a scripted battle has a mission view").current;
         self.local.insert(view.tick, Local { fields: shared(view, Some(seen)), notices: notices(view, Some(seen)), bodies: view.bodies.clone(),
             systems: systems(view), lock: lock(view) });
         let Some(online) = pair.receiver.mission_view.as_deref() else { return };
@@ -667,6 +676,98 @@ fn an_online_hero_observes_what_the_local_world_shows_in_mos_eisley() {
     // every tick either way).
     let [marked, _, locked, ..] = judge.shown();
     eprintln!("FOUGHT {marked} ticks with a hit marker, {locked} with a power lock");
+}
+
+// A hosted ground battle with hulls and its bots, one client in the launcher: what reaches the client of each hull
+// the server's world has (its row and its place), of the seats its bots hold (the soldiers' seat fields) and of a
+// hull's life. One `ONLINE` line says how many of each the server had and the client saw, tick by tick at the end.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn an_online_client_is_shown_the_hulls_their_seats_and_a_boarded_bot() {
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+    // The released server hosts only the hero assault and the space assault through a mission's own admission, and
+    // no mission with ground craft is one of them: the hull battle is hosted as a developer's rotation hosts it.
+    let (bare, mode, era) = (std::env::var("BFE_ONLINE_MAP").unwrap_or_else(|_| "kas2".into()),
+        std::env::var("BFE_ONLINE_MODE").unwrap_or_else(|_| "con".into()), std::env::var("BFE_ONLINE_ERA").unwrap_or_else(|_| "cw".into()));
+    let options = Options { family: GameFamily::Swbf2, map: bare.clone(), mode: mode.clone(), side: if era == "cw" { "rep" } else { "all" }.into(), seed: 1,
+        bots: Bots::read("classic", "medium", "full"), ..Default::default() };
+    let selection = MissionSelection { family: GameFamily::Swbf2, map: bare.clone(), era, mode, seed: 1 };
+    let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let host = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences { bots_per_team: Some(8), ..Default::default() }, 1).unwrap();
+    let query = host.query.clone();
+    // The client makes its registry from the content it loads for the same battle: where it differs from the
+    // server's, the join is refused ("entity content/input registry mismatch"), and what differs is said.
+    {
+        let content_query = bfe_family::swbf2::content_query(&query, &bare).unwrap();
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let folder = GameFamily::Swbf2.content_dir(&prepared_root());
+        let content = crate::scene::Scene::online_content_swbf2(&folder, &bare, &content_query, textures, None).unwrap();
+        let defs = content.defs().unwrap();
+        let client = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+        fn differences(server: &serde_json::Value, client: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+            use serde_json::Value::{Array, Object};
+            match (server, client) {
+                (Object(a), Object(b)) => {
+                    for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
+                        match (a.get(key), b.get(key)) {
+                            (Some(x), Some(y)) => differences(x, y, &format!("{path}/{key}"), out),
+                            (Some(_), None) => out.push(format!("{path}/{key}: server only")),
+                            _ => out.push(format!("{path}/{key}: client only")),
+                        }
+                    }
+                }
+                (Array(a), Array(b)) => {
+                    if a.len() != b.len() { out.push(format!("{path}: {} entries on the server, {} on the client", a.len(), b.len())); }
+                    for (i, (x, y)) in a.iter().zip(b).enumerate() { differences(x, y, &format!("{path}[{i}]"), out); }
+                }
+                (a, b) if a != b => out.push(format!("{path}: server {a} client {b}")),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        differences(&host.registry_descriptor, &client, "", &mut out);
+        out.truncate(24);
+        println!("REGISTRY differences: {}", out.join(" | "));
+        // The client puts the map's craft on their pads for the factions the mission's load scripts name, as the
+        // server's admission does: the two registries are one.
+        assert!(out.is_empty(), "the client's registry is the server's");
+    }
+    let mut pair = Pair::join_as(host, &prepared_root(), &query, &bare, 1000., false);
+    let (mut server_hulls, mut client_hulls, mut matched, mut server_seats, mut client_seats, mut seated_matched) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut most_server_seats, mut most_client_seats, mut worst_place) = (0u32, 0u32, 0.0_f64);
+    let mut classes: BTreeMap<String, [u32; 2]> = BTreeMap::new();
+    for tick in 0..7200u32 {
+        pair.turn(&[], vec![]);
+        if tick % 60 != 59 { continue; }
+        let hulls = pair.host.context.owned(|w| {
+            let mut out = Vec::new();
+            w.vehicle_positions(|_, name, alive, at, _| if alive { out.push((String::from_utf16_lossy(name), at)); });
+            let mut held = 0u32;
+            w.vehicle_census(|_, alive, seats| if alive { held += seats as u32; });
+            (out, held)
+        }).unwrap();
+        let rows: Vec<[f64; 3]> = pair.receiver.active().filter(|row| row[r::KIND] == f64::from(k::VEHICLE))
+            .map(|row| [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]]).collect();
+        server_hulls += hulls.0.len() as u32;
+        client_hulls += rows.len() as u32;
+        for (name, at) in &hulls.0 {
+            let near = rows.iter().map(|row| (row[0] - at[0]).hypot(row[2] - at[2])).fold(f64::INFINITY, f64::min);
+            let entry = classes.entry(name.clone()).or_default();
+            entry[0] += 1;
+            if near < 3.0 { matched += 1; entry[1] += 1; }
+            worst_place = worst_place.max(if near.is_finite() { near.min(1000.0) } else { 1000.0 });
+        }
+        let seen: u32 = pair.receiver.active().filter(|row| row[r::KIND] == f64::from(k::VEHICLE))
+            .map(|row| pair.receiver.vehicle_seats(row[r::ID] as u32, row[r::GENERATION] as u32).count_ones()).sum();
+        server_seats += hulls.1;
+        client_seats += seen;
+        most_server_seats = most_server_seats.max(hulls.1);
+        most_client_seats = most_client_seats.max(seen);
+        seated_matched += u32::from(hulls.1 > 0 && seen > 0);
+    }
+    let by_class: Vec<String> = classes.iter().map(|(name, [server, client])| format!("\"{name}\":[{server},{client}]")).collect();
+    println!("ONLINE {{\"query\":\"{query}\",\"samples\":120,\"serverHullSamples\":{server_hulls},\"clientHullRows\":{client_hulls},\"hullsPlacedWithin3m\":{matched},\"worstPlaceMetres\":{worst_place:.1},\"serverSeatSamples\":{server_seats},\"clientSeatSamples\":{client_seats},\"mostSeatsServer\":{most_server_seats},\"mostSeatsClient\":{most_client_seats},\"secondsBothSawSeats\":{seated_matched},\"byClass\":{{{}}}}}", by_class.join(","));
+    assert_eq!(pair.receiver.error(), None);
 }
 
 /// The craft the player sits in, from his own Space body: (craft, seat).

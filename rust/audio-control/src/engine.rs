@@ -238,14 +238,7 @@ impl Engine {
         let curve = ask.curve.unwrap_or(sound.curve);
         let at = ask.position.or(followed);
         let dist_gain = if sound.mode3d {
-            at.map_or(1.0, |p| {
-                let d = length(sub(p, self.listener.ear));
-                let mut g = curve.gain(d);
-                if !self.enhanced {
-                    g *= curve.openal(d);
-                }
-                g
-            })
+            at.map_or(1.0, |p| curve.gain(length(sub(p, self.listener.ear))))
         } else {
             1.0
         };
@@ -305,14 +298,7 @@ impl Engine {
         let protected = self.swbf2_voice_scoring && ask.protected;
         let initial_score = if self.swbf2_voice_scoring {
             let dist_gain = if mode3d_sound {
-                at.map_or(1.0, |p| {
-                    let d = length(sub(p, self.listener.ear));
-                    let mut g = curve.gain(d);
-                    if !self.enhanced {
-                        g *= curve.openal(d);
-                    }
-                    g
-                })
+                at.map_or(1.0, |p| curve.gain(length(sub(p, self.listener.ear))))
             } else {
                 1.0
             };
@@ -408,7 +394,7 @@ impl Engine {
                     let ear = self.listener.ear;
                     v.radial = length([p[0] - source[0] - ear[0] + listener[0], p[1] - source[1] - ear[1] + listener[1], p[2] - source[2] - ear[2] + listener[2]]) - d;
                 } else if let Some(last) = v.last { if dt > 0.0 { v.radial = (last - d) / dt; } }
-                v.last = Some(d); gain *= v.curve.gain(d); if !self.enhanced { gain *= v.curve.openal(d); }
+                v.last = Some(d); gain *= v.curve.gain(d); if !self.enhanced && !self.swbf2_voice_scoring { gain *= v.curve.openal(d); }
             }
         } else { v.distance = 0.0; v.span = 0.0; }
         v.audible = gain; let sound = &self.sounds[v.sound];
@@ -429,7 +415,19 @@ impl Engine {
                     match (self.voices[id].protected, self.voices[prev].protected) {
                         (true, false) => true,
                         (false, true) => false,
-                        _ => self.voices[id].score > self.voices[prev].score,
+                        _ => {
+                            let s_id = if self.voices[id].real && self.voices[id].score > 0.0 {
+                                self.voices[id].score + 0.025
+                            } else {
+                                self.voices[id].score
+                            };
+                            let s_prev = if self.voices[prev].real && self.voices[prev].score > 0.0 {
+                                self.voices[prev].score + 0.025
+                            } else {
+                                self.voices[prev].score
+                            };
+                            s_id > s_prev
+                        }
                     }
                 } else {
                     self.voices[id].score > self.voices[prev].score
@@ -575,7 +573,7 @@ impl Engine {
             if v.sent != sent { v.sent = sent; self.placements.extend_from_slice(&[slot, direction[0], direction[1], direction[2], spread, lfe]); }
         }
         if self.enhanced && (shape.cutoff - v.cutoff).abs() > 10.0 { v.cutoff = shape.cutoff; self.commands.extend_from_slice(&[render::CUTOFF as f64, slot, v.cutoff.min(self.sample_rate / 2.0), 0.03, self.now]); }
-        let send = shape.send * if self.enhanced { sound.reverb } else { 1.0 };
+        let send = shape.send * if self.enhanced || self.swbf2_voice_scoring { sound.reverb } else { 1.0 };
         if v.send_target.set(send, self.now, 0.05) { self.commands.extend_from_slice(&[render::SEND as f64, slot, send, 0.05, self.now]); }
     }
     pub(crate) fn resolve(&self, handle: u64) -> Option<usize> {

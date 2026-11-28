@@ -61,6 +61,7 @@ pub struct Own {
     pub flight: Option<u8>,
     pub flight_warning: u8,
     pub flight_can_land: bool,
+    pub flight_power: f64,
     pub remote: Option<(u16, u32, usize)>,
     pub remote_position: [f64; 3],
     pub remote_velocity: [f64; 3],
@@ -163,6 +164,32 @@ struct Message<'a> {
 /// A 2005 welcome's `flightCeiling`: a JSON number that is a finite IEEE
 /// binary32 (magnitude at most 3.4028234663852886e38) widened exactly, as a
 /// mission script supplies it; none when absent or anything else.
+/// The words of a server line that says the battle waits for more players (an operator's line
+/// marked `"waiting": true`); none for any other chat line.
+fn waiting_line(bytes: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Line {
+        text: String,
+        #[serde(default)]
+        admin: bool,
+        #[serde(default)]
+        waiting: bool,
+    }
+    let line: Line = serde_json::from_slice(bytes).ok()?;
+    (line.admin && line.waiting).then(|| line.text.chars().take(240).collect())
+}
+
+/// The session's Show Player Names from a welcome: only `"showNames": false` turns the names
+/// off; a welcome without it (every server that has the game's start value) leaves them on.
+fn welcome_shows_names(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Welcome {
+        #[serde(rename = "showNames")]
+        show_names: Option<serde_json::Value>,
+    }
+    serde_json::from_slice::<Welcome>(bytes).ok().and_then(|w| w.show_names) != Some(serde_json::Value::Bool(false))
+}
+
 fn welcome_ceiling(bytes: &[u8]) -> Option<f64> {
     #[derive(Deserialize)]
     struct Welcome {
@@ -180,13 +207,28 @@ struct Early {
 }
 fn swbf2_display_schema() -> u16 { bfe_sim::movement::soldier::swbf2::body::DISPLAY_SCHEMA }
 type Displays = std::collections::HashMap<u32, (u32, bfe_sim::movement::soldier::swbf2::body::Display)>;
-// A 2005 soldier's display field, read at the match's revision and kept for
-// the unit's life: id 100,000 plus the unit's slot.
-fn install_display(displays: &mut Displays, plan: Option<&bfe_sim::wire::revisions::Plan>, id: u32, life: u32, bytes: &[u8])
-    -> Result<(), &'static str>
-{
+// A 2005 soldier's display field, read at the match's revision (or the built-in
+// 2005 revision in local Instant Action) and kept for the unit's life: id 100,000
+// plus the unit's slot.
+fn install_display(
+    displays: &mut Displays,
+    plan: Option<&bfe_sim::wire::revisions::Plan>,
+    family: bfe_family::GameFamily,
+    id: u32,
+    life: u32,
+    bytes: &[u8],
+) -> Result<(), &'static str> {
     use bfe_sim::wire::revisions::{split_revision, Use, SOLDIER_DISPLAY};
-    let Some(Use::Revision(revision)) = plan.map(|plan| plan.of(SOLDIER_DISPLAY)) else { return Ok(()) };
+    let revision = match plan {
+        Some(plan) => match plan.of(SOLDIER_DISPLAY) {
+            Use::Revision(revision) => revision,
+            _ => return Ok(()),
+        },
+        None if family == bfe_family::GameFamily::Swbf2 => {
+            bfe_sim::movement::soldier::swbf2::body::REVISION
+        }
+        None => return Ok(()),
+    };
     let slot = id.checked_sub(100_000).filter(|slot| (*slot as usize) < l::SLOTS).ok_or("invalid Battlefront II soldier field")?;
     // An empty field is its removal: the soldier has departed.
     if bytes.is_empty() { displays.remove(&slot); return Ok(()); }
@@ -219,6 +261,14 @@ pub struct Receiver {
     /// A 2005 match's flight ceiling in metres, from its welcome: what
     /// prediction uses for the whole epoch in place of the client's files.
     pub flight_ceiling: Option<f64>,
+    /// The session's Show Player Names (the host's, from the welcome): the names over other
+    /// players are drawn only while it is on.
+    pub show_names: bool,
+    /// The server's words while the battle waits for its Min Players to Start (its waiting
+    /// line, marked `"waiting"`), until world state arrives.
+    pub waiting_for_players: Option<String>,
+    /// The hero offer this player declined (its place and hero class): no longer shown, until it ends.
+    pub declined_offer: Option<(usize, String)>,
     /// A 2005 match's combat checkpoint parts, reassembled against the
     /// accepted own correction and committed only together with it.
     pub combat_parts: Box<bfe_sim::wire::checkpoint::Assembly>,
@@ -311,6 +361,9 @@ impl Receiver {
             next_match: None,
             swbf2_plan: None,
             flight_ceiling: None,
+            show_names: true,
+            waiting_for_players: None,
+            declined_offer: None,
             combat_parts: Box::default(),
             mission: None,
             team_select: false,
@@ -380,6 +433,8 @@ impl Receiver {
             }
             return;
         }
+        // World state: the battle is under way.
+        self.waiting_for_players = None;
         if !self.registry || !self.welcomed {
             if !(20..=l::PAYLOAD).contains(&bytes.len()) {
                 self.fault = Some("invalid early snapshot");
@@ -447,13 +502,17 @@ impl Receiver {
         self.ack = self.ack.max(owner.header[h::ACK_INPUT]);
         for at in 0..(owner.header[h::RECORDS] as usize).min(owner.leases.publications.len()) {
             let lease = owner.leases.publications[at] as usize;
-            let row = &owner.leases.records[lease * r::STRIDE..][..r::STRIDE];
+            let Some(row) = lease.checked_mul(r::STRIDE).and_then(|at| owner.leases.records.get(at..))
+                .and_then(|tail| tail.get(..r::STRIDE)) else {
+                self.fault = Some("invalid snapshot record lease");
+                return;
+            };
             let kind = row[r::KIND] as u32;
             let id = row[r::ID] as u32;
             if matches!(kind, k::SUMMARY | k::COMBAT) {
                 let offset = row[r::PAYLOAD_OFFSET] as usize;
                 let length = row[r::PAYLOAD_LENGTH] as usize;
-                if let Some(bytes) = owner.leases.payloads.get(offset..offset + length) {
+                if let Some(bytes) = owner.leases.payloads.get(offset..).and_then(|tail| tail.get(..length)) {
                     if kind == k::SUMMARY && self.roster.receive(row[r::SCHEMA] as u32, id, bytes).is_none() {
                         self.fault = Some("invalid roster summary");
                         return;
@@ -480,15 +539,19 @@ impl Receiver {
                 self.own.id = row[r::ID];
                 let offset = row[r::PAYLOAD_OFFSET] as usize;
                 let length = row[r::PAYLOAD_LENGTH] as usize;
-                let Some(bytes) = owner.leases.payloads.get(offset..offset + length) else {
+                let Some(bytes) = owner.leases.payloads.get(offset..).and_then(|tail| tail.get(..length)) else {
                     continue;
                 };
                 let Ok(head) = decode_own_player_header(bytes) else {
                     self.fault = Some("invalid own correction");
                     return;
                 };
+                let Some(checkpoint) = self.checkpoint.get_mut(..bytes.len()) else {
+                    self.fault = Some("invalid own correction length");
+                    return;
+                };
+                checkpoint.copy_from_slice(bytes);
                 self.checkpoint_length = bytes.len();
-                self.checkpoint[..bytes.len()].copy_from_slice(bytes);
                 let mount = bfe_sim::prediction::corrections::own_mounted(bytes).ok().flatten();
                 // Vehicle and emplacement ids occupy independent namespaces.
                 // Passenger leases also name a hull when the body header does not.
@@ -541,6 +604,7 @@ impl Receiver {
                 self.own.flight = None;
                 self.own.flight_warning = 0;
                 self.own.flight_can_land = false;
+                self.own.flight_power = 0.;
                 if let Some(body) = head.body.get(bytes) {
                     if body.len() > self.body_bytes.len() {
                         self.fault = Some("own body exceeds prediction reservation");
@@ -601,6 +665,7 @@ impl Receiver {
                         self.own.flight_warning = self.flight.enums[field::Warning as usize];
                         self.own.flight_can_land = self.flight.enums[field::Reason as usize]
                             == bfe_sim::flight::Message::PressSpace as u8;
+                        self.own.flight_power = self.flight.numbers.get(15).copied().filter(|v| v.is_finite()).unwrap_or(100.);
                     }
                 } else if head.body_schema == 10 {
                     if let Ok(body) = bfe_sim::prediction::corrections::decode_ground(head.body.get(bytes), true, [true; 2]) {
@@ -702,7 +767,11 @@ impl Receiver {
         // This ordering admits a rider whose hull arrived later in the part.
         for at in 0..(owner.header[h::SEATS] as usize).min(owner.leases.seats.len()) {
             let lease = owner.leases.seats[at] as usize;
-            let row = &owner.leases.records[lease * r::STRIDE..][..r::STRIDE];
+            let Some(row) = lease.checked_mul(r::STRIDE).and_then(|at| owner.leases.records.get(at..))
+                .and_then(|tail| tail.get(..r::STRIDE)) else {
+                self.fault = Some("invalid snapshot record lease");
+                return;
+            };
             let id = row[r::ID] as u32;
             if let Some(&index) = self.indices.get(&(k::SOLDIER, id)).or_else(|| self.indices.get(&(k::DROIDEKA, id))) {
                 if self.facts[index][r::GENERATION] == row[r::GENERATION] {
@@ -719,6 +788,7 @@ impl Receiver {
             return;
         }
         let mut owner = self.network.borrow_mut();
+        owner.admit_swbf2();
         if let Err(e) = owner.receive_with_bounds(bytes, &self.bounds) {
             self.fault = Some(e);
             return;
@@ -757,19 +827,23 @@ impl Receiver {
         self.ack = self.ack.max(owner.header[h::ACK_INPUT]);
         for at in 0..(owner.header[h::RECORDS] as usize).min(owner.leases.publications.len()) {
             let lease = owner.leases.publications[at] as usize;
-            let row = &owner.leases.records[lease * r::STRIDE..][..r::STRIDE];
+            let Some(row) = lease.checked_mul(r::STRIDE).and_then(|at| owner.leases.records.get(at..))
+                .and_then(|tail| tail.get(..r::STRIDE)) else {
+                self.fault = Some("invalid snapshot record lease");
+                return;
+            };
             let kind = row[r::KIND] as u32;
             let id = row[r::ID] as u32;
             if matches!(kind, k::SUMMARY | k::COMBAT) {
                 let offset = row[r::PAYLOAD_OFFSET] as usize;
                 let length = row[r::PAYLOAD_LENGTH] as usize;
-                if let Some(bytes) = owner.leases.payloads.get(offset..offset + length) {
+                if let Some(bytes) = owner.leases.payloads.get(offset..).and_then(|tail| tail.get(..length)) {
                     if kind == k::SUMMARY && self.roster.receive(row[r::SCHEMA] as u32, id, bytes).is_none() {
                         self.fault = Some("invalid roster summary");
                         return;
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(swbf2_display_schema()) {
-                        if let Err(error) = install_display(&mut self.swbf2_displays, self.swbf2_plan.as_ref(), id, row[r::GENERATION] as u32, bytes) {
+                        if let Err(error) = install_display(&mut self.swbf2_displays, self.swbf2_plan.as_ref(), self.control_family, id, row[r::GENERATION] as u32, bytes) {
                             self.fault = Some(error);
                             return;
                         }
@@ -825,7 +899,7 @@ impl Receiver {
                 self.own.id = row[r::ID];
                 let offset = row[r::PAYLOAD_OFFSET] as usize;
                 let length = row[r::PAYLOAD_LENGTH] as usize;
-                let Some(bytes) = owner.leases.payloads.get(offset..offset + length) else {
+                let Some(bytes) = owner.leases.payloads.get(offset..).and_then(|tail| tail.get(..length)) else {
                     continue;
                 };
                 let Ok(head) = decode_own_player_header(bytes) else {
@@ -836,8 +910,12 @@ impl Receiver {
                 // correction of its epoch, tick, unit and life.
                 self.combat_parts.accept(bfe_sim::wire::checkpoint::Anchor { epoch: self.epoch as u16, tick: row[r::TICK] as u32,
                     subject: id, life: row[r::GENERATION] as u32 });
+                let Some(checkpoint) = self.checkpoint.get_mut(..bytes.len()) else {
+                    self.fault = Some("invalid own correction length");
+                    return;
+                };
+                checkpoint.copy_from_slice(bytes);
                 self.checkpoint_length = bytes.len();
-                self.checkpoint[..bytes.len()].copy_from_slice(bytes);
                 let mount = bfe_sim::prediction::corrections::own_mounted(bytes).ok().flatten();
                 self.own.mount_kind = mount.as_ref().map_or(0, |mount| {
                     if mount.mode == 3 {
@@ -888,6 +966,7 @@ impl Receiver {
                 self.own.flight = None;
                 self.own.flight_warning = 0;
                 self.own.flight_can_land = false;
+                self.own.flight_power = 0.;
                 if let Some(body) = head.body.get(bytes) {
                     if body.len() > self.body_bytes.len() {
                         self.fault = Some("own body exceeds prediction reservation");
@@ -987,6 +1066,7 @@ impl Receiver {
                         self.own.flight_warning = self.flight.enums[field::Warning as usize];
                         self.own.flight_can_land = self.flight.enums[field::Reason as usize]
                             == bfe_sim::flight::Message::PressSpace as u8;
+                        self.own.flight_power = self.flight.numbers.get(15).copied().filter(|v| v.is_finite()).unwrap_or(100.);
                     }
                 } else if head.body_schema == 10 {
                     if let Ok(body) = bfe_sim::prediction::corrections::decode_ground(head.body.get(bytes), true, [true; 2]) {
@@ -1088,7 +1168,11 @@ impl Receiver {
         }
         for at in 0..(owner.header[h::SEATS] as usize).min(owner.leases.seats.len()) {
             let lease = owner.leases.seats[at] as usize;
-            let row = &owner.leases.records[lease * r::STRIDE..][..r::STRIDE];
+            let Some(row) = lease.checked_mul(r::STRIDE).and_then(|at| owner.leases.records.get(at..))
+                .and_then(|tail| tail.get(..r::STRIDE)) else {
+                self.fault = Some("invalid snapshot record lease");
+                return;
+            };
             let id = row[r::ID] as u32;
             if let Some(&index) = self.indices.get(&(k::SOLDIER, id)).or_else(|| self.indices.get(&(k::DROIDEKA, id))) {
                 if self.facts[index][r::GENERATION] == row[r::GENERATION] {
@@ -1125,6 +1209,9 @@ impl Receiver {
                 if let Err(error) = super::chat::receive(bytes, &mut self.chat, now) {
                     self.fault = Some(error);
                 }
+                if let Some(words) = waiting_line(bytes) {
+                    self.waiting_for_players = Some(words);
+                }
             }
             "entity-registry" => {
                 if self.registry {
@@ -1157,6 +1244,7 @@ impl Receiver {
                     return;
                 }
                 self.welcomed = true;
+                self.show_names = welcome_shows_names(bytes);
                 self.team_select = m.team_select;
                 self.spectator = m.spectator;
                 self.own.id = m.player_id.unwrap_or(-1.);
@@ -1236,6 +1324,9 @@ impl Receiver {
                 if let Err(error) = super::chat::receive(bytes, &mut self.chat, now) {
                     self.fault = Some(error);
                 }
+                if let Some(words) = waiting_line(bytes) {
+                    self.waiting_for_players = Some(words);
+                }
             }
             "entity-registry" => {
                 if self.registry {
@@ -1298,6 +1389,7 @@ impl Receiver {
                     }
                 }
                 self.welcomed = true;
+                self.show_names = welcome_shows_names(bytes);
                 self.team_select = m.team_select;
                 self.spectator = m.spectator;
                 self.own.id = m.player_id.unwrap_or(-1.);
@@ -1424,6 +1516,11 @@ impl Receiver {
     pub fn active_slots(&self) -> impl Iterator<Item = (usize, &[f64; r::STRIDE])> {
         self.indices.values().map(|&index| (index, &self.facts[index]))
     }
+    #[cfg(test)]
+    pub(crate) fn set_test_row(&mut self, slot: usize, row: [f64; r::STRIDE]) {
+        self.facts[slot] = row;
+        self.indices.insert((row[r::KIND] as u32, row[r::ID] as u32), slot);
+    }
     pub fn is_space_seated(&self, unit_slot: u32) -> bool {
         self.space_online.as_ref().is_some_and(|s| s.is_seated(unit_slot))
     }
@@ -1533,6 +1630,7 @@ impl Receiver {
     pub fn active(&self) -> impl Iterator<Item = &[f64; r::STRIDE]> {
         self.indices.values().map(|&index| &self.facts[index]).chain(std::iter::once(&self.own_fact).filter(|_| {
             self.corrections != 0
+                && !self.own.removed
                 && self.indices.get(&(k::SOLDIER, self.own.id as u32)).is_none()
                 && self.indices.get(&(k::DROIDEKA, self.own.id as u32)).is_none()
         }))
@@ -1542,6 +1640,29 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Show Player Names comes in the welcome only when the host turned it off; every other
+    // welcome, a released server's among them, leaves the names on.
+    // The server's waiting line is kept until world state arrives; an ordinary
+    // server line or a player's is not one.
+    #[test]
+    fn the_servers_waiting_line_shows_until_the_battle_starts() {
+        assert_eq!(waiting_line(br#"{"type":"chat","sender":"Server","text":"Waiting for players ...","team":false,"admin":true,"waiting":true}"#).as_deref(), Some("Waiting for players ..."));
+        assert_eq!(waiting_line(br#"{"type":"chat","sender":"Server","text":"Welcome","team":false,"admin":true}"#), None);
+        assert_eq!(waiting_line(br#"{"type":"chat","sender":"Ann","text":"Waiting for players ...","team":false,"waiting":true}"#), None);
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.waiting_for_players = Some("Waiting for players ...".into());
+        receiver.message(false, &[0; 24], 0.);
+        assert_eq!(receiver.waiting_for_players, None, "world state ends the wait");
+    }
+
+    #[test]
+    fn a_welcome_turns_the_names_off_only_when_it_says_so() {
+        assert!(welcome_shows_names(br#"{"type":"welcome","team":1}"#));
+        assert!(welcome_shows_names(br#"{"type":"welcome","showNames":true}"#));
+        assert!(!welcome_shows_names(br#"{"type":"welcome","showNames":false}"#));
+        assert!(welcome_shows_names(br#"{"type":"welcome","showNames":"no"}"#));
+    }
 
     #[test]
     fn vehicle_seat_occupancy_follows_qualified_leases() {
@@ -1662,6 +1783,10 @@ mod tests {
     // A complete own correction of unit 7, life 1 (a standing soldier, an
     // empty arsenal), in one own datagram of epoch 1 at `tick`.
     fn own_datagram(tick: f64) -> Vec<u8> {
+        soldier_datagram(tick, false, false)
+    }
+
+    fn soldier_datagram(tick: f64, dead: bool, removed: bool) -> Vec<u8> {
         use bfe_sim::wire::codec::{own_correction_into, own_datagram_into, OwnParts, Writer};
         let mut compact = vec![0, 0, 0, 1];
         for n in [0f64; 6].into_iter().chain([1., 2., 3., 0., 0., 0., 0., 1., 0.]) { compact.extend(n.to_le_bytes()); }
@@ -1669,7 +1794,7 @@ mod tests {
         b.extend(1u32.to_le_bytes()); b.extend(1u32.to_le_bytes()); b.extend(1u16.to_le_bytes()); b.push(1); b.push(6);
         b.extend(0u32.to_le_bytes()); b.extend(0u32.to_le_bytes());
         b.extend((compact.len() as u16).to_le_bytes()); b.extend_from_slice(&compact);
-        b.extend(100f64.to_le_bytes()); b.push(0); b.extend(0f64.to_le_bytes()); b.extend(0f64.to_le_bytes()); b.push(0);
+        b.extend(100f64.to_le_bytes()); b.push(u8::from(dead)); b.extend(0f64.to_le_bytes()); b.extend(0f64.to_le_bytes()); b.push(u8::from(removed));
         for _ in 0..3 { b.extend(0f64.to_le_bytes()); }
         b.push(0); b.extend(1f64.to_le_bytes()); b.push(0); b.extend([255, 255]);
         b.push(0);
@@ -1680,6 +1805,23 @@ mod tests {
         own_datagram_into(&mut own, OwnParts { epoch: 1., tick, interval: 3., baseline: 0., ack: 0., second: false, count: 1.,
             correction: Some(section.0.as_slice()), summaries: None, cosmetics: None }).unwrap();
         own.0
+    }
+
+    #[test]
+    fn deployment_keeps_the_player_connection_without_showing_a_removed_body() {
+        use bfe_family::GameFamily;
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.control_family = family;
+            receiver.registry = true;
+            receiver.welcomed = true;
+            for (tick, dead, removed) in [(1, true, true), (2, false, false), (3, true, false), (4, true, true)] {
+                receiver.message(false, &soldier_datagram(f64::from(tick), dead, removed), f64::from(tick) * 17.);
+                assert_eq!(receiver.fault, None);
+                assert_eq!((receiver.own.id, receiver.own.dead, receiver.own.removed), (7., dead, removed));
+                assert_eq!(receiver.active().any(|row| row[r::KIND] == f64::from(k::SOLDIER) && row[r::ID] == 7.), !removed);
+            }
+        }
     }
 
     // A 2005 match's checkpoint parts commit only with the own correction the
@@ -1842,8 +1984,76 @@ mod tests {
         // An id past every body a battle holds is not a soldier of it.
         let mut displays = Displays::default();
         let plan = Plan { kinds: vec![(SOLDIER_DISPLAY, Use::Revision(1))] };
-        assert!(install_display(&mut displays, Some(&plan), 100_000 + 512, 1, &[1, 0, 0, 128, 1]).is_err());
+        assert!(install_display(&mut displays, Some(&plan), bfe_family::GameFamily::Swbf2, 100_000 + 512, 1, &[1, 0, 0, 128, 1]).is_err());
         assert!(displays.is_empty());
+    }
+
+    #[test]
+    fn local_swbf2_receiver_decodes_swbf2_soldier_display_without_network_plan() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::movement::soldier::swbf2::{
+            body::{self, DISPLAY_SCHEMA},
+            RollDirection,
+        };
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+
+        // Revision 1 + 9-byte rolling-forward display (energy 0x8000, Forward<<1, start tick 37, heading 0).
+        let mut payload = Vec::with_capacity(11);
+        payload.extend_from_slice(&body::REVISION.to_le_bytes());
+        payload.extend_from_slice(&[0, 128, (RollDirection::Forward as u8) << 1]);
+        payload.extend_from_slice(&37u32.to_le_bytes());
+        payload.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        let first = WireSnapshot {
+            tick: 42.,
+            epoch: 1.,
+            slots: vec![],
+            world: vec![WireField {
+                id: 100_007.,
+                schema: f64::from(DISPLAY_SCHEMA),
+                generation: 3.,
+                payload,
+            }],
+        };
+        for part in encoder.encode(&first, None, 42., PositionBounds::LEGACY.width()).unwrap() {
+            receiver.message(false, &part, 700.);
+        }
+        assert_eq!(receiver.fault, None);
+        let shown = receiver
+            .swbf2_display(7, 3)
+            .copied()
+            .expect("local 2005 receiver decodes soldier display without a network plan");
+        assert!(!shown.sprint);
+        assert_eq!(shown.roll, Some((RollDirection::Forward, 37, 0)));
+
+        // Once the soldier departs, the local 2005 receiver forgets its display field.
+        let mut own = bfe_sim::wire::codec::Writer::default();
+        bfe_sim::wire::codec::own_datagram_into(
+            &mut own,
+            bfe_sim::wire::codec::OwnParts {
+                epoch: 1.,
+                tick: 42.,
+                interval: 3.,
+                baseline: 0.,
+                ack: 0.,
+                second: false,
+                count: 1.,
+                correction: None,
+                summaries: None,
+                cosmetics: None,
+            },
+        )
+        .unwrap();
+        receiver.message(false, &own.0, 700.);
+        let cleared = WireSnapshot { tick: 45., epoch: 1., slots: vec![], world: vec![] };
+        for part in encoder.encode(&cleared, Some(&first), 42., PositionBounds::LEGACY.width()).unwrap() {
+            receiver.message(false, &part, 750.);
+        }
+        assert_eq!(receiver.fault, None);
+        assert!(receiver.swbf2_display(7, 3).is_none());
     }
 
     #[test]

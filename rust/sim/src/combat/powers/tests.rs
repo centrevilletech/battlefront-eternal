@@ -1572,4 +1572,42 @@ mod live {
         run(&mut a, &mut host, &[0], 20, &mut energy, &t, false);
         assert_eq!(world::powers_in(&a.w).unwrap().tick_for_test(), u32::MAX, "the tick saturates");
     }
+
+    #[test]
+    fn a_poison_debuff_aura_admits_and_deals_periodic_damage_to_enemies() {
+        const VENOM: &str = r#"{"class":"inv_power_venom","base":"cannon","slot":4,"channel":1,
+         "ammo":2,"RoundsPerClip":"1","InitialSalvoDelay":"0.1","ShotDelay":"0.5",
+         "ordnance":{"base":"emitterordnance","Radius":"9","ConeLength":"0","ConeAngle":"120",
+         "ApplyOnOwnerIfOnOthers":"0","AffectFriends":"0","AffectEnemies":"1",
+         "DebuffDamageTimer":"2","DebuffDamageRate":"30","PlayEffectOnOwner":"inv_venom_fx"}}"#;
+        let parsed = def(VENOM);
+        let Effect::Aura(aura) = parsed.effect else { panic!("expected aura") };
+        assert!(!aura.relations.friends && aura.relations.enemies);
+        assert_eq!(aura.poison.map(|b| (b.seconds, b.value)), Some((2.0, 30.0)));
+
+        let class = hero(&[VENOM]);
+        let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![
+            soldier(2.0, [4.0, 0.0, 0.0], 0.0),  // enemy inside radius
+            soldier(1.0, [2.0, 0.0, 0.0], 0.0),  // friend inside radius
+            soldier(2.0, [14.0, 0.0, 0.0], 0.0), // enemy outside radius
+        ]);
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let t = tuning(100.0);
+        let mut energy = State::new(&t);
+        let caster = a.caster;
+        press_as(&mut a, caster, kit, 0, 10, &mut energy, &t);
+        assert!(world::effects_in(&a.w).poisoned(a.others[0]).is_some(), "nearby enemy poisoned");
+        assert!(world::effects_in(&a.w).poisoned(a.others[1]).is_none(), "ally spared");
+        assert!(world::effects_in(&a.w).poisoned(a.others[2]).is_none(), "distant enemy spared");
+        assert!(world::effects_in(&a.w).poisoned(caster).is_none(), "caster spared");
+
+        // Tick 125 frames (> 2.0 s) so poison finishes dealing 60 hp.
+        for _ in 0..125 {
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+        assert!(world::effects_in(&a.w).poisoned(a.others[0]).is_none());
+        assert!((health(&a.w, a.others[0]) - 940.0).abs() < 1.0, "got hp={}", health(&a.w, a.others[0]));
+        assert_eq!(health(&a.w, a.others[1]), 1000.0);
+        assert_eq!(health(&a.w, a.others[2]), 1000.0);
+    }
 }

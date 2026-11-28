@@ -1,0 +1,132 @@
+import { Theme } from "theme.slint";
+// Moving between menu screens. The screen manager (bfe-shell transition.rs,
+// projected by the client every frame while a move plays) numbers each change
+// of screen and publishes how far every kind of element is through it. The
+// shared components read it: each remembers the move it was made in, so an
+// element made by the screen coming up enters, an element of the screen being
+// left leaves, and anything older stays as it is. A screen built from the
+// shared components moves without anything of its own.
+export global Motion {
+    // The current move's number, and the range of moves whose elements enter
+    // (from `entering-from`) or leave (`leaving-from` up to, not including,
+    // `leaving-until`). Before any move everything is at rest.
+    in property <int> move: 0;
+    in property <int> entering-from: 0;
+    in property <int> leaving-from: 2147483647;
+    in property <int> leaving-until: 2147483647;
+    // Going back: rows come in from the left and leave to the right.
+    in property <bool> back: false;
+    in property <bool> leave-back: false;
+    // Whether the screen left and the screen up have the big logo (the gate, the main menu).
+    in property <bool> from-home: false;
+    in property <bool> to-home: false;
+    // A panel of the screen still up that is leaving (the option hub giving way to a page): the
+    // screen keeps it while it is named here and marks its parts `motion-leaving`.
+    in property <string> leaving-panel: "";
+
+    // Progress, 0 to 1, of each kind of element (see transition.rs for the timings).
+    in property <float> head-in: 1;
+    in property <float> title-in: 1;
+    in property <float> body-in: 1;
+    in property <float> foot-in: 1;
+    in property <float> flight-in: 1;
+    in property <[float]> items-in: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    in property <[float]> rows-in: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    in property <float> head-out: 1;
+    in property <float> body-out: 1;
+    in property <float> foot-out: 1;
+    in property <float> flight-out: 1;
+    in property <[float]> items-out: [1, 1, 1, 1, 1, 1, 1, 1, 1];
+    in property <float> chosen-scale: 1.1;
+    in property <float> chosen-glow: 0;
+    in property <float> chosen-opacity: 0;
+    // A page of menus coming up over a battle (the pause menu).
+    in property <float> page-in: 1;
+    in property <float> page-out: 1;
+    // The drawing leaving, by name (the pause menu over a battle keeps itself while it is named here).
+    in property <string> leaving-drawing: "";
+    // Popups opened so far; the open one's box (overshoots past 1) and the blur and dim behind it.
+    in property <int> popups: 0;
+    in property <float> popup-in: 1;
+    in property <float> popup-fade: 1;
+    // The popup that was open is going: it fades and shrinks (0.22 s); its screen keeps it drawn meanwhile.
+    in property <bool> popup-closing: false;
+    in property <float> popup-out: 1;
+
+    // Bottom buttons with the same label in the same place on both screens stay
+    // where they are. Each screen frame notes its labels here when it is made.
+    in-out property <string> foot-left;
+    in-out property <string> foot-middle;
+    in-out property <string> foot-right;
+    in-out property <int> foot-made: -1;
+    in-out property <string> foot-left-before;
+    in-out property <string> foot-middle-before;
+    in-out property <string> foot-right-before;
+    in-out property <int> foot-made-before: -1;
+
+    public pure function leaving(made: int) -> bool {
+        return made >= leaving-from && made < leaving-until;
+    }
+    public pure function entering(made: int) -> bool {
+        return !leaving(made) && made >= entering-from;
+    }
+    public pure function item-in(index: int) -> float {
+        return items-in[max(0, min(index, items-in.length - 1))];
+    }
+    public pure function item-out(index: int) -> float {
+        return items-out[max(0, min(index, items-out.length - 1))];
+    }
+    public pure function row-in(index: int) -> float {
+        return rows-in[max(0, min(index, rows-in.length - 1))];
+    }
+    // A bottom button labelled `label` in slot 0 (left), 1 (middle) or 2 (right)
+    // of a frame made in move `made` stays put across the move.
+    public pure function steady(made: int, slot: int, label: string) -> bool {
+        if (label == "") {
+            return false;
+        }
+        if (entering(made)) {
+            return leaving(foot-made-before)
+                && (slot == 0 ? foot-left-before : slot == 1 ? foot-middle-before : foot-right-before) == label;
+        }
+        if (leaving(made)) {
+            return entering(foot-made)
+                && (slot == 0 ? foot-left : slot == 1 ? foot-middle : foot-right) == label;
+        }
+        return false;
+    }
+}
+
+// The move an element was made in. Shared components carry one and read
+// `entering` and `leaving` from it; `renew()` makes the element count as new
+// (a title whose text changes enters again).
+export component MotionClock {
+    width: 0px;
+    height: 0px;
+    out property <int> made: -1;
+    init => { root.made = Motion.move; }
+    public function renew() { root.made = Motion.move; }
+    out property <bool> leaving: Motion.leaving(root.made);
+    out property <bool> entering: Motion.entering(root.made);
+    out property <bool> back: root.leaving ? Motion.leave-back : Motion.back;
+}
+
+export enum MotionRole { none, row, foot }
+
+// The body of a screen that draws its own frame instead of using ScreenFrame (the server browser):
+// it fades in from 2vh lower at 0.97 of its size, and out shrinking, as ScreenFrame's body does.
+// The screen manager wraps such a screen in one, so the screen needs nothing of its own.
+export component MotionBody inherits Rectangle {
+    clock := MotionClock {}
+    property <bool> moves: clock.entering || clock.leaving;
+    property <float> p: clock.leaving ? Motion.body-out : Motion.body-in;
+    opacity: !root.moves ? 1 : clock.leaving ? 1 - root.p : root.p;
+    transform-scale: !root.moves ? 1 : clock.leaving ? 1 - 0.03 * root.p : 0.97 + 0.03 * root.p;
+    Rectangle {
+        x: 0px;
+        y: !root.moves || clock.leaving ? 0px : (1 - root.p) * 2 * Theme.vh;
+        width: parent.width;
+        height: parent.height;
+        @children
+    }
+}

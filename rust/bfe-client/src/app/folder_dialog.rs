@@ -26,7 +26,7 @@ pub const EXPORT_NAME: &str = "Battlefront-Eternal-content.bfepack";
 
 enum Request {
     Choose(Kind, Reply),
-    Warning(PathBuf, Reply),
+    Warning(String, PathBuf, Reply),
 }
 
 fn request(make: impl FnOnce(Reply) -> Request) -> Receiver<Result<Option<PathBuf>, String>> {
@@ -40,8 +40,8 @@ fn request(make: impl FnOnce(Reply) -> Request) -> Receiver<Result<Option<PathBu
                     Request::Choose(kind, reply) => {
                         let _ = reply.send(choose_native(kind));
                     }
-                    Request::Warning(path, reply) => {
-                        let _ = reply.send(warning_native(&path).map(|_| None));
+                    Request::Warning(message, path, reply) => {
+                        let _ = reply.send(warning_native(&message, &path).map(|_| None));
                     }
                 }
             }
@@ -87,8 +87,8 @@ fn downloads_dir() -> Option<PathBuf> {
     }
     Some(home.join("Downloads"))
 }
-pub fn warning(path: PathBuf) -> Receiver<Result<Option<PathBuf>, String>> {
-    request(|reply| Request::Warning(path, reply))
+pub fn warning(message: String, path: PathBuf) -> Receiver<Result<Option<PathBuf>, String>> {
+    request(|reply| Request::Warning(message, path, reply))
 }
 
 #[cfg(target_os = "linux")]
@@ -320,7 +320,7 @@ fn choose_native(_: Kind) -> Result<Option<PathBuf>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn warning_native(path: &std::path::Path) -> Result<(), String> {
+fn warning_native(text: &str, path: &std::path::Path) -> Result<(), String> {
     use std::ffi::{c_char, c_void, CString};
     // SAFETY: GTK owns the dialog for this nested event loop; both strings
     // remain alive until it returns and the widget is destroyed on this thread.
@@ -339,7 +339,8 @@ fn warning_native(path: &std::path::Path) -> Result<(), String> {
         let destroy: libloading::Symbol<unsafe extern "C" fn(*mut c_void)> = gtk
             .get(b"gtk_widget_destroy\0")
             .map_err(|e| e.to_string())?;
-        let message = CString::new(INVALID).unwrap();
+        let message = CString::new(text.replace('\0', " "))
+            .unwrap_or_else(|_| CString::new(INVALID).unwrap());
         let folder = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let dialog = new(
             std::ptr::null_mut(),
@@ -360,9 +361,10 @@ fn warning_native(path: &std::path::Path) -> Result<(), String> {
     }
 }
 #[cfg(target_os = "windows")]
-fn warning_native(path: &std::path::Path) -> Result<(), String> {
+fn warning_native(text: &str, path: &std::path::Path) -> Result<(), String> {
+    let summary = text.replace('\'', "''");
     let detail = path.to_string_lossy().replace('\'', "''");
-    let script=format!("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('{}' + [Environment]::NewLine + '{}','Battlefront Eternal','OK','Warning')|Out-Null",INVALID,detail);
+    let script = format!("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('{}' + [Environment]::NewLine + '{}','Battlefront Eternal','OK','Warning')|Out-Null", summary, detail);
     hidden_powershell()
         .args(["-NoProfile", "-STA", "-Command", &script])
         .status()
@@ -370,13 +372,13 @@ fn warning_native(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
-fn warning_native(path: &std::path::Path) -> Result<(), String> {
+fn warning_native(text: &str, path: &std::path::Path) -> Result<(), String> {
     applescript(&format!("display alert {} message {} as warning buttons {{\"OK\"}} default button 1",
-        applescript_text(INVALID), applescript_text(&path.to_string_lossy()))).map(|_| ())
+        applescript_text(text), applescript_text(&path.to_string_lossy()))).map(|_| ())
 }
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn warning_native(_: &std::path::Path) -> Result<(), String> {
-    Err(INVALID.into())
+fn warning_native(text: &str, _: &std::path::Path) -> Result<(), String> {
+    Err(text.to_string())
 }
 
 /// A modal error box for a failure that ends the game before or while its window

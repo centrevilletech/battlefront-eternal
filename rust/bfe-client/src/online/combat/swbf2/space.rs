@@ -4,6 +4,7 @@ use super::{
     Burst, EffectBody, RoundClass, Shot,
 };
 use crate::local::space::{Aim, Frame, History, Hull};
+use crate::local::flight_view::OwnSpaceOverride;
 use crate::online::{
     combat::Combat,
     turrets::{TurretMuzzle, Turrets},
@@ -27,6 +28,7 @@ struct Weapon {
     mount: Option<u32>,
     impact: [Option<usize>; 3],
     explosion: Option<usize>,
+    expire_explosion: Option<usize>,
 }
 
 impl Weapon {
@@ -83,6 +85,8 @@ pub(crate) struct SpaceEffects {
     weapons: BTreeMap<u32, Weapon>,
     destruction: BTreeMap<u32, usize>,
     hull_lives: Vec<Option<u32>>,
+    /// Where each craft last rested on a deck, for its Enhanced deck effect.
+    rests: Vec<Option<Rest>>,
     rocket_lives: Vec<(u64, u32)>,
     last_hull_tick: Option<u32>,
     trails: Vec<Trail>,
@@ -287,6 +291,83 @@ fn first<'a>(fields: &'a Value, key: &str) -> Option<&'a str> {
     fields.get(key)?.at(0)?.as_str()
 }
 
+/// The 2005 game runs a craft's ThrustEffect from take-off through flight and
+/// landing, at any speed, and stops it only on the deck (or with the craft).
+fn engine_burns(state: bfe_sim::space::flight::SpaceFlightState) -> bool {
+    state != bfe_sim::space::flight::SpaceFlightState::Landed
+}
+
+/// How far down the Enhanced deck effect looks for a surface under a craft.
+pub(crate) const DECK_REACH: f64 = 12.;
+
+/// The Enhanced deck effect under a craft: how hard it blows (0 to 1), whether
+/// the lift jets burn, and the surface's distance below. Full on the deck while
+/// taking off or landing, thinning out to nothing 10 m up; a lighter blow while
+/// flying slowly within 6 m of a surface. `probe` casts only for those craft.
+fn deck_blast(state: bfe_sim::space::flight::SpaceFlightState, speed: f64, probe: impl FnOnce() -> Option<f64>) -> (f64, bool, f64) {
+    use bfe_sim::space::flight::SpaceFlightState as S;
+    let lifting = matches!(state, S::TakingOff | S::Landing);
+    if !lifting && !(state == S::Flying && speed < 40.) {
+        return (0., false, f64::INFINITY);
+    }
+    let Some(ground) = probe().filter(|d| d.is_finite() && *d >= 0.) else { return (0., false, f64::INFINITY) };
+    let deck = if lifting {
+        (1. - (ground - 2.).max(0.) / 8.).clamp(0., 1.)
+    } else {
+        0.45 * (1. - ground / 6.).clamp(0., 1.) * (1. - speed / 40.).clamp(0., 1.)
+    };
+    (deck, lifting, ground)
+}
+
+/// Where a craft rested on a deck: its origin there, and how far below the deck
+/// the surface probe reached at that spot (a hangar deck the probe sees through).
+#[derive(Clone, Copy)]
+struct Rest {
+    at: [f64; 3],
+    below: f64,
+}
+
+/// The deck under a craft taking off, landing or hovering: the deck it rested on
+/// when it is near (just under its resting origin), else the probe's surface
+/// lifted by what the probe missed at its last rest, else the probe's surface.
+/// Records the rest while the craft sits landed (one cast as it settles).
+fn deck_from_rest(
+    state: bfe_sim::space::flight::SpaceFlightState,
+    at: [f64; 3],
+    speed: f64,
+    rest: &mut Option<Rest>,
+    probe: &mut dyn FnMut([f64; 3]) -> Option<f64>,
+) -> (f64, bool, f64) {
+    use bfe_sim::space::flight::SpaceFlightState as S;
+    if state == S::Landed {
+        if rest.is_none_or(|r| r.at != at) {
+            let deck = at[1] - 0.25;
+            let below = probe(at).map_or(0., |d| (deck - (at[1] - d)).max(0.));
+            *rest = Some(Rest { at, below });
+        }
+        return (0., false, f64::INFINITY);
+    }
+    deck_blast(state, speed, || {
+        let near = rest.filter(|r| (r.at[0] - at[0]).hypot(r.at[2] - at[2]) < 6.);
+        match near {
+            Some(r) => Some((at[1] - (r.at[1] - 0.25)).max(0.)),
+            None => probe(at).map(|d| (d - rest.map_or(0., |r| r.below)).max(0.)),
+        }
+    })
+}
+
+/// Where the fleet draws a craft this display frame: between its two snapshots at
+/// the display's blend, or the own craft where its prediction puts it.
+fn drawn_pose(h: &Hull, alpha: f64, own: Option<&OwnSpaceOverride>) -> ([f64; 3], [f64; 4]) {
+    let pose = match own {
+        Some(&OwnSpaceOverride::Pilot { fighter_id, matrix, .. }) if fighter_id == h.id => matrix,
+        _ => h.previous.matrix(&h.current, alpha),
+    };
+    let (mut position, mut rotation, mut scale) = (Vector3::default(), Quaternion::default(), Vector3::default());
+    pose.decompose(&mut position, &mut rotation, &mut scale);
+    ([position.x, position.y, position.z], [rotation.x, rotation.y, rotation.z, rotation.w])
+}
+
 fn rotation(velocity: [f64; 3]) -> [f64; 4] {
     let [x, y, z] = velocity;
     let mut dir = Vector3::new(x, y, z);
@@ -311,6 +392,10 @@ impl SpaceEffects {
         let explosion = |fields: &Value| {
             let class =
                 first(fields, "ExplosionDestruct").or_else(|| first(fields, "ExplosionName"))?;
+            fx.binding(class, "Effect", 0)
+        };
+        let expire_explosion = |fields: &Value| {
+            let class = first(fields, "ExplosionExpire")?;
             fx.binding(class, "Effect", 0)
         };
         let mut weapons = BTreeMap::new();
@@ -356,6 +441,7 @@ impl SpaceEffects {
                         fx.binding(round, "ImpactEffectShield", 0).or(impact),
                     ],
                     explosion: links.get(round).and_then(explosion),
+                    expire_explosion: links.get(round).and_then(expire_explosion),
                 },
             );
         }
@@ -370,6 +456,7 @@ impl SpaceEffects {
             weapons,
             destruction,
             hull_lives: Vec::new(),
+            rests: Vec::new(),
             rocket_lives: Vec::with_capacity(limit),
             last_hull_tick: None,
             trails: Vec::with_capacity(limit * 4),
@@ -382,8 +469,10 @@ impl SpaceEffects {
 
     pub(crate) fn reserve_fleet(&mut self, slots: usize) {
         self.hull_lives.resize(slots, None);
+        self.rests.resize(slots, None);
     }
 
+    /// Lives and retirements, one fixed step at a time up to the frame drawn.
     fn fleet_step(&mut self, frame: &Frame, fx: &mut super::MissionEffects) {
         // The publisher visits live hulls in slot order. Missing slots have retired.
         let mut hulls = frame.hulls.iter().peekable();
@@ -395,23 +484,11 @@ impl SpaceEffects {
                     fx.retire_mount(slot as u64, old);
                 }
                 *previous = generation;
+                if let Some(rest) = self.rests.get_mut(slot) {
+                    *rest = None;
+                }
             }
-            let Some(h) = hull.filter(|h| h.max_health > 0.) else { continue };
-            let pose = h.previous.matrix(&h.current, 1.);
-            let mut rotation = Quaternion::default();
-            rotation.set_from_rotation_matrix(&pose);
-            let body = EffectBody {
-                owner: slot as u64,
-                generation: h.generation,
-                class: h.class,
-                tick: frame.tick,
-                position: h.current.position,
-                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
-                velocity: h.velocity,
-            };
-            fx.ship_state(body, h.thrusting, (h.health / h.max_health).clamp(0., 1.));
         }
-        // A mounted round is one fixed-step body per life, at its published end point.
         self.rocket_lives.retain(|&(id, generation)| {
             let live = frame.rounds.iter().any(|(slot, round)| {
                 (1 << 32) | *slot as u64 == id && round.serial as u32 == generation && round.active
@@ -421,12 +498,46 @@ impl SpaceEffects {
             }
             live
         });
+    }
+
+    /// Exhausts, contrails and damage effects ride each craft and guided round
+    /// where this display frame draws it: the sampled frame at its blend, the
+    /// own craft at its predicted pose. Placed from the latest snapshot instead,
+    /// a flame sat up to a few ticks ahead of the drawn nozzle, inside the hull.
+    fn fleet_draw(&mut self, frame: &Frame, alpha: f64, shown: f64, own: Option<&OwnSpaceOverride>, probe: &mut dyn FnMut([f64; 3]) -> Option<f64>, fx: &mut super::MissionEffects) {
+        for h in frame.hulls.iter().filter(|h| h.max_health > 0.) {
+            if self.hull_lives.get(h.id).copied().flatten() != Some(h.generation) {
+                continue;
+            }
+            let (position, rotation) = drawn_pose(h, alpha, own);
+            let body = EffectBody {
+                owner: h.id as u64,
+                generation: h.generation,
+                class: h.class,
+                tick: frame.tick,
+                position,
+                rotation,
+                velocity: h.velocity,
+            };
+            let speed = h.velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let rest = self.rests.get_mut(h.id);
+            let (deck, lifting, ground) = match rest {
+                Some(rest) => deck_from_rest(h.state, position, speed, rest, &mut *probe),
+                None => (0., false, f64::INFINITY),
+            };
+            // The fleet draws the rig at this lift (local::flight_view, push_drawn).
+            let lift = 1.0 - (h.previous.gear + alpha * (h.current.gear - h.previous.gear));
+            fx.ship_drawn(body, shown, engine_burns(h.state), deck, lifting, ground, lift, (h.health / h.max_health).clamp(0., 1.));
+        }
         for (slot, r) in &frame.rounds {
             let Some(class) = self.weapons.get(&r.weapon).and_then(|w| w.mount).filter(|_| r.active) else {
                 continue;
             };
             let id = ((1 << 32) | *slot as u64, r.serial as u32);
             if !self.rocket_lives.contains(&id) {
+                if self.rocket_lives.len() == self.rocket_lives.capacity() {
+                    continue;
+                }
                 self.rocket_lives.push(id);
             }
             let body = EffectBody {
@@ -434,11 +545,11 @@ impl SpaceEffects {
                 generation: id.1,
                 class,
                 tick: frame.tick,
-                position: r.position,
+                position: std::array::from_fn(|i| r.previous[i] + alpha * (r.position[i] - r.previous[i])),
                 rotation: rotation(r.velocity),
                 velocity: r.velocity,
             };
-            fx.ship_state(body, true, 1.);
+            fx.ship_drawn(body, shown, true, 0., false, f64::INFINITY, 1., 1.);
         }
     }
 
@@ -468,11 +579,13 @@ impl SpaceEffects {
             let serial_words = [serial as u32, (serial >> 32) as u32];
             let tracer_words = [tracer_serial as u32, (tracer_serial >> 32) as u32];
             let launch = r.born.saturating_sub(1) as f64;
-            let (linear, tracer, flash, has_rocket, impact_hit) = (
+            let (linear, tracer, flash, has_rocket, weapon_explosion, expire_explosion, impact_hit) = (
                 w.linear,
                 w.tracer,
                 w.flash,
                 !w.trails.is_empty() || w.mount.is_some(),
+                w.explosion,
+                w.expire_explosion,
                 r.contact.map(|hit| (hit, w.strike(&hit))),
             );
             if r.born > win_start && r.born <= frame.tick {
@@ -534,12 +647,32 @@ impl SpaceEffects {
                     position: r.position,
                     normal: hit.normal,
                 };
-                if let Some(group) = impact {
-                    sink.observe_burst(burst(group));
-                    self.counts.impacts = self.counts.impacts.saturating_add(1);
+                let airburst = r.blast
+                    && !hit.shield
+                    && !hit.rigid
+                    && hit.normal.is_none()
+                    && explosion.is_none()
+                    && expire_explosion.is_some();
+                if !airburst {
+                    if let Some(group) = impact {
+                        sink.observe_burst(burst(group));
+                        self.counts.impacts = self.counts.impacts.saturating_add(1);
+                    }
                 }
-                if let Some(group) = explosion {
+                let blast_group = explosion.or_else(|| r.blast.then_some(expire_explosion).flatten());
+                if let Some(group) = blast_group {
                     sink.observe_burst(burst(group));
+                    self.counts.blasts = self.counts.blasts.saturating_add(1);
+                }
+            } else if !r.active && r.blast {
+                if let Some(group) = expire_explosion.or(weapon_explosion) {
+                    sink.observe_burst(Burst {
+                        serial,
+                        group,
+                        tick: hit_tick,
+                        position: r.position,
+                        normal: None,
+                    });
                     self.counts.blasts = self.counts.blasts.saturating_add(1);
                 }
             }
@@ -636,15 +769,18 @@ impl SpaceEffects {
         });
     }
 
-    pub(crate) fn frame(&mut self, history: &History, shown: f64, combat: &mut Combat) {
+    /// `probe`: metres from a point straight down to the battle's surface, within
+    /// [`DECK_REACH`], for the Enhanced deck effect.
+    pub(crate) fn frame(&mut self, history: &History, shown: f64, own: Option<&OwnSpaceOverride>, probe: &mut dyn FnMut([f64; 3]) -> Option<f64>, combat: &mut Combat) {
         let Some((frame, alpha)) = history.sample(shown) else {
             return;
         };
         let fx = combat.mission_effects.as_mut().unwrap();
-        for fixed in history.after(self.last_hull_tick, u32::MAX) {
+        for fixed in history.after(self.last_hull_tick, frame.tick) {
             self.fleet_step(fixed, fx);
             self.last_hull_tick = Some(fixed.tick);
         }
+        self.fleet_draw(frame, alpha, shown, own, probe, fx);
         let previous = self.last;
         for new in history.after(previous, frame.tick) {
             self.events(new, combat);
@@ -736,6 +872,7 @@ impl SpaceEffects {
                 mount: None,
                 impact: [None; 3],
                 explosion: None,
+                expire_explosion: None,
             },
         );
         (
@@ -743,6 +880,7 @@ impl SpaceEffects {
                 weapons,
                 destruction: BTreeMap::new(),
                 hull_lives: Vec::new(),
+            rests: Vec::new(),
                 rocket_lives: Vec::new(),
                 last_hull_tick: None,
                 trails: Vec::new(),
@@ -822,6 +960,7 @@ impl SpaceBeamHarness {
             yaw_rate: 0.,
             pitch_rate: 0.,
             alive: true,
+            health: None,
             held: false,
             fired: false,
             firing: false,
@@ -932,6 +1071,60 @@ impl SpaceBeamHarness {
 mod tests {
     use super::*;
 
+    // A craft 2 m along between its snapshots, drawn a quarter of the way: its
+    // exhausts ride the drawn quarter, not the newer snapshot; the own craft
+    // rides its predicted matrix.
+    #[test]
+    fn mounts_ride_the_craft_where_this_frame_draws_it() {
+        let pose = |z: f64| crate::local::space::Pose { position: [3., 5., z], rotation: [0., 0., 0., 1.], ..Default::default() };
+        let hull = Hull { id: 4, previous: pose(10.), current: pose(12.), ..Default::default() };
+        let (at, turn) = super::drawn_pose(&hull, 0.25, None);
+        assert!((at[2] - 10.5).abs() < 1e-9 && at[0] == 3. && at[1] == 5., "{at:?}");
+        assert!((turn[3] - 1.).abs() < 1e-9);
+        let mut predicted = three::Matrix4::default();
+        predicted.make_translation(3., 5., 13.25);
+        let own = OwnSpaceOverride::Pilot { fighter_id: 4, class: 0, matrix: predicted, gunner_aim: None };
+        assert_eq!(super::drawn_pose(&hull, 0.25, Some(&own)).0, [3., 5., 13.25]);
+        let other = OwnSpaceOverride::Pilot { fighter_id: 5, class: 0, matrix: predicted, gunner_aim: None };
+        assert!((super::drawn_pose(&hull, 0.25, Some(&other)).0[2] - 10.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_deck_blast_is_full_near_the_deck_thins_with_height_and_is_light_in_a_slow_hover() {
+        use bfe_sim::space::flight::SpaceFlightState as S;
+        let at = |d: f64| move || Some(d);
+        assert_eq!(super::deck_blast(S::TakingOff, 0., at(1.5)), (1., true, 1.5));
+        assert_eq!(super::deck_blast(S::Landing, 0., at(6.)), (0.5, true, 6.));
+        assert_eq!(super::deck_blast(S::TakingOff, 0., at(11.)).0, 0.);
+        assert_eq!(super::deck_blast(S::TakingOff, 0., || None).0, 0.);
+        let (hover, lifting, _) = super::deck_blast(S::Flying, 10., at(3.));
+        assert!(hover > 0. && hover < 0.45 && !lifting);
+        assert_eq!(super::deck_blast(S::Flying, 60., || panic!("no cast for a fast craft")).0, 0.);
+        assert_eq!(super::deck_blast(S::Landed, 0., || panic!("no cast on the deck")).0, 0.);
+    }
+
+    // An invented hangar whose deck the probe sees 2 m through: the deck effect
+    // takes the deck the craft rested on, and the probe lifted by what it missed.
+    #[test]
+    fn the_deck_effect_finds_the_deck_a_craft_rested_on() {
+        use bfe_sim::space::flight::SpaceFlightState as S;
+        let mut rest = None;
+        let mut through = |at: [f64; 3]| Some(at[1] - (-3.25));
+        assert_eq!(super::deck_from_rest(S::Landed, [10., -1., 4.], 0., &mut rest, &mut through).0, 0.);
+        let (_, lifting, ground) = super::deck_from_rest(S::TakingOff, [10., 0.5, 4.], 8., &mut rest, &mut through);
+        assert!(lifting && (ground - 1.75).abs() < 1e-9, "{ground}");
+        // Landing 20 m away in the same hangar: the probe, lifted by the 2 m it missed.
+        let (_, _, ground) = super::deck_from_rest(S::Landing, [30., 1.75, 4.], 8., &mut rest, &mut through);
+        assert!((ground - 3.).abs() < 1e-9, "{ground}");
+    }
+
+    #[test]
+    fn an_engine_burns_from_take_off_to_landing_and_rests_on_the_deck() {
+        use bfe_sim::space::flight::SpaceFlightState as S;
+        assert!(!super::engine_burns(S::Landed));
+        assert!([S::TakingOff, S::Flying, S::Landing].into_iter().all(super::engine_burns));
+    }
+
     #[test]
     fn a_hit_plays_its_surface_and_its_explosion() {
         let mut weapon = Weapon {
@@ -942,6 +1135,7 @@ mod tests {
             mount: None,
             impact: [Some(3), Some(4), None],
             explosion: Some(9),
+            expire_explosion: None,
         };
         let hit = |shield, rigid| Contact { shield, rigid, ..Contact::default() };
         assert_eq!(weapon.strike(&hit(false, false)), [Some(3), Some(9)]);
@@ -1092,6 +1286,7 @@ mod tests {
             yaw_rate: 0.,
             pitch_rate: 0.,
             alive: true,
+            health: None,
             held: false,
             fired: false,
             firing: false,
@@ -1218,5 +1413,45 @@ mod tests {
         let empty = History::new(crate::local::space::Counts::default());
         effects.repose_beams(&empty, 30.5, None, &mut sink);
         assert_eq!(sink.rounds.take_beams(31.).len(), 1);
+    }
+
+    #[test]
+    fn expired_flak_round_emits_expire_explosion_burst_locally_and_online() {
+        let weapon = 0x5566_7788;
+        let (mut effects, mut sink) = SpaceEffects::harness_for_beam(weapon, 200., 0.5, 8);
+        effects.weapons.get_mut(&weapon).unwrap().expire_explosion = Some(17);
+        effects.weapons.get_mut(&weapon).unwrap().impact = [Some(3), Some(4), None];
+        // Local airburst: inactive round with blast=true and contact=None.
+        let mut frame = Frame::default();
+        frame.tick = 60;
+        frame.rounds.push((0, Round {
+            serial: 71,
+            weapon,
+            born: 50,
+            tick: 60,
+            position: [120., 40., -80.],
+            active: false,
+            contact: None,
+            blast: true,
+            ..Default::default()
+        }));
+        effects.events(&frame, &mut sink);
+        assert_eq!((effects.counts.blasts, effects.counts.impacts), (1, 0));
+        // Online airburst: ImpactSnap arrives with blast=true, no shield/rigid/normal.
+        frame.tick = 61;
+        frame.rounds.clear();
+        frame.rounds.push((1, Round {
+            serial: 72,
+            weapon,
+            born: 0,
+            tick: 61,
+            position: [130., 45., -75.],
+            active: false,
+            contact: Some(Contact::default()),
+            blast: true,
+            ..Default::default()
+        }));
+        effects.events(&frame, &mut sink);
+        assert_eq!((effects.counts.blasts, effects.counts.impacts), (2, 0));
     }
 }

@@ -173,10 +173,6 @@ impl Collision {
         }
     }
 
-    /// The private query bank's fixed enabled-byte reservation, by body place.
-    pub fn flags_ptr(&mut self) -> *mut u8 {
-        self.flags.as_mut_ptr()
-    }
     /// Body `body` (the store's number) is kernel slot `kernel`.
     pub fn name_body(&mut self, body: u32, kernel: u32) {
         let (b, k) = (body as usize, kernel as usize);

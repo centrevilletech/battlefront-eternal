@@ -4,7 +4,6 @@ pub use crate::vehicles::f2_seats as seats;
 pub mod live_seats;
 pub mod firing;
 pub mod riders;
-pub(super) mod geometry;
 pub use crate::vehicles::f2_delta as delta;
 
 use super::*;
@@ -31,6 +30,9 @@ pub(crate) struct Scheduler {
     pending: bool,
     publication_pending: bool,
     hull_rows: Vec<Option<HullRow>>,
+    /// Per pad, how long its hull has stood empty away from the pad (a 2005 mission's abandonment clock; nothing
+    /// in a 2004 battle reads it).
+    empty_for: Vec<f64>,
 }
 impl Scheduler {
     pub(super) const fn new() -> Self {
@@ -46,6 +48,7 @@ impl Scheduler {
             pending: false,
             publication_pending: false,
             hull_rows: Vec::new(),
+            empty_for: Vec::new(),
         }
     }
 }
@@ -281,7 +284,6 @@ pub(crate) fn descriptor_bank_in(world_ctx: &crate::world::owner::World) -> &[f6
 pub(crate) fn hulls_bank_in(world_ctx: &crate::world::owner::World) -> Option<&[f64]> { world_ctx.fleet.scheduler.publication.as_ref().map(|p| &p.hulls.words[..]) }
 pub(crate) fn pads_bank_in(world_ctx: &crate::world::owner::World) -> Option<&[f64]> { world_ctx.fleet.scheduler.publication.as_ref().map(|p| &p.pads.words[..]) }
 pub(crate) fn lives_bank_in(world_ctx: &crate::world::owner::World) -> Option<&[f64]> { world_ctx.fleet.scheduler.publication.as_ref().map(|p| &p.lives.words[..]) }
-pub(crate) fn poses_bank_in(world_ctx: &crate::world::owner::World) -> Option<&[f64]> { geometry::bank_in(&world_ctx.fleet.geometry) }
 pub(crate) fn seats_bank_in(world_ctx: &crate::world::owner::World) -> Option<&[f64]> { live_seats::descriptor_bank(&world_ctx.fleet) }
 pub(crate) fn seats_child_bank_in<'w>(world_ctx: &'w crate::world::owner::World, which: &str) -> Option<&'w [f64]> { live_seats::child_bank(&world_ctx.fleet, which) }
 pub(crate) fn seats_input_bank_in(world_ctx: &mut crate::world::owner::World) -> Option<&mut [f64]> { live_seats::input_bank_mut(&mut world_ctx.fleet) }
@@ -363,7 +365,44 @@ fn publish_posed_in(world_ctx: &mut crate::world::owner::World) {
 // Vehicles.spawnSlots runs before latching. Pad choice and obstruction order
 // are observable: keep pad order, first matching class, occupant exclusion and
 // the delayed retry without resetting another hull's pending seat samples.
+/// A 2005 pad's hull left empty away from its pad decays: past the pad's `ExpireTimeEnemy` while it stands in
+/// the ground of a post an enemy holds, past its `ExpireTimeField` anywhere else, it loses its health over the
+/// pad's `DecayTime`, and the pad starts its respawn clock when it is gone (the same rule the Space battlefield
+/// keeps for its craft). INFERRED from the keys' names and the Space road's reading; the hull on its pad, or held
+/// by anyone, never expires.
+fn abandoned_in(world_ctx: &mut crate::world::owner::World, dt: f64, mut services: Option<&mut crate::units::f3::WorldServices<'_>>) {
+    const HOME: f64 = 8.0;
+    if world_ctx.event_rules().is_none() { return; }
+    let count = world_ctx.fleet.scheduler.descs.len();
+    world_ctx.fleet.scheduler.empty_for.resize(count, 0.0);
+    for i in 0..count {
+        let d = &world_ctx.fleet.scheduler.descs[i];
+        let (pad, enemy, field, decay) = ([d.matrix[12], d.matrix[14]], d.expire_enemy, d.expire_field, d.decay_time);
+        if enemy.is_none() && field.is_none() { continue; }
+        let Some(r) = world_ctx.sim.store.vehicles.slots[i].vehicle else { continue };
+        let Some(v) = world_ctx.sim.store.vehicle.get(r) else { continue };
+        let at_home = (v.position[0] - pad[0]).abs() < HOME && (v.position[2] - pad[1]).abs() < HOME;
+        if !v.alive || v.dying > 0.0 || at_home || v.seats.iter().any(|seat| seat.lease.is_some()) {
+            world_ctx.fleet.scheduler.empty_for[i] = 0.0;
+            continue;
+        }
+        let (team, position, max_health) = (v.team.unwrap_or(0.0), v.position, v.max_health);
+        let at = Vector3::new(position[0], position[1], position[2]);
+        let in_enemy_ground = world_ctx.sim.store.post.iter()
+            .any(|(_, post)| post.team != 0.0 && post.team != team && crate::battle::posts::contains(post, &at));
+        let empty = world_ctx.fleet.scheduler.empty_for[i] + dt;
+        world_ctx.fleet.scheduler.empty_for[i] = empty;
+        let limit = if in_enemy_ground { enemy } else { field };
+        if !limit.is_some_and(|limit| limit > 0.0 && empty > limit) { continue; }
+        let rate = max_health / decay.filter(|decay| *decay > 0.0).unwrap_or(1.0);
+        if let Some(services) = services.as_mut() {
+            crate::units::f3_hulls::mutate_in(world_ctx, r, rate * dt, Some(crate::gen::OrdnanceOwner::Null), services.reborrow());
+        }
+    }
+}
+
 fn spawns_in(world_ctx: &mut crate::world::owner::World, dt: f64,mut services:Option<&mut crate::units::f3::WorldServices<'_>>) {
+    abandoned_in(world_ctx, dt, services.as_mut().map(|services| &mut **services));
 
     let header = F2Input::take(&mut world_ctx.fleet.scheduler.io, &[]);
     let occupant = if crate::units::f3::active_in(&world_ctx.units) {
@@ -412,7 +451,16 @@ fn spawns_in(world_ctx: &mut crate::world::owner::World, dt: f64,mut services:Op
             b.alive && super::super::spawn::footprints_overlap(&vec(&center), &vec(&size), &m, &vec(&b.center), &vec(&b.size), &b.matrix)
         });
         let near = occupant.is_some_and(|p| p.distance_to_squared(&Vector3::new(m[12], m[13], m[14])) < v8math::pow(radius + 1.0, 2.0));
-        if blocked || near { world_ctx.sim.store.vehicles.slots[i].remaining = 1.0; world_ctx.fleet.scheduler.publication.get_or_insert_with(Default::default).pad(i); continue; }
+        // A 2005 mission also waits for any soldier on foot who stands where the hull would appear: set down
+        // inside its body he could not walk out.
+        let covered = !blocked && !near && world_ctx.event_rules().is_some() && {
+            let mut living = Vec::new();
+            world_ctx.living_soldiers(&mut living);
+            living.iter().any(|b| !b.seated && super::super::spawn::footprints_overlap(&vec(&center), &vec(&size), &m,
+                &Vector3::new(0.0, 1.0, 0.0), &Vector3::new(0.8, 2.0, 0.8),
+                &[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., b.position[0], b.position[1], b.position[2], 1.]))
+        };
+        if blocked || near || covered { world_ctx.sim.store.vehicles.slots[i].remaining = 1.0; world_ctx.fleet.scheduler.publication.get_or_insert_with(Default::default).pad(i); continue; }
         world_ctx.sim.store.vehicles.slots[i].vehicle = Some(r);
         world_ctx.fleet.scheduler.publication.get_or_insert_with(Default::default).pad(i);
         let index = world_ctx.sim.store.vehicles.vehicles.iter().position(|&x| x == r).unwrap();

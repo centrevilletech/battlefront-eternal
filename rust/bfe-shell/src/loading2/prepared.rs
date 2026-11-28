@@ -1,5 +1,5 @@
 //! Validate prepared loading data before using it to allocate or draw.
-use super::{LedBar, MapLoadTicks, MAX_LEDS, MAX_PICTURES, MAX_TIPS};
+use super::{LedBar, MapLoadTicks, MAX_LEDS, MAX_PICTURES, MAX_TIPS, TICKS_PER_SECOND};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Read, num::NonZeroU32};
 
@@ -209,8 +209,9 @@ impl PreparedBackdrop {
             .unwrap_or(6)
         });
         let map = catalog.maps.remove(world).ok_or("unknown loading world")?;
+        let duration_ticks = duration_override_ticks(world).unwrap_or(map.duration_ticks);
         Ok(Self {
-            duration: MapLoadTicks::new(map.duration_ticks).ok_or("invalid map duration")?,
+            duration: MapLoadTicks::new(duration_ticks).ok_or("invalid map duration")?,
             tip_ticks: MapLoadTicks::new(display.tip_ticks)
                 .ok_or("invalid tip interval")?
                 .0,
@@ -240,6 +241,20 @@ impl PreparedBackdrop {
                 .unwrap_or_else(|| "LOADING".into()),
             max_lines: display.max_tip_lines,
         })
+    }
+}
+
+/// Explicit loading duration overrides for 2005 worlds whose prepared Instant
+/// Action entry carries a broken length.
+///
+/// Space Yavin (`spa1`) carries a 1-second Instant Action entry while its
+/// campaign entry (`spa1g_c`) and the other large space worlds use 12 seconds.
+/// Applying the 12-second override here gives every client the same fixed
+/// length without modifying prepared content trees.
+fn duration_override_ticks(world: &str) -> Option<u32> {
+    match world {
+        "spa1" => Some(12 * TICKS_PER_SECOND),
+        _ => None,
     }
 }
 
@@ -359,5 +374,39 @@ mod tests {
             assert!(read(&value).is_err(), "{path}");
         }
         assert!(PreparedBackdrop::read(std::io::repeat(b' '), "w", None).is_err());
+    }
+
+    #[test]
+    fn space_yavin_instant_action_uses_twelve_second_override() {
+        let manifest = json!({
+            "language": "en",
+            "languages": { "en": { "tips": { "p": [] }, "titles": {} } },
+            "maps": {
+                "spa1": { "pictures": [], "tipsPrefix": "p", "durationTicks": 137 },
+                "test-short": { "pictures": [], "tipsPrefix": "p", "durationTicks": 83 },
+                "test-long": { "pictures": [], "tipsPrefix": "p", "durationTicks": 911 }
+            },
+            "display": {
+                "progressBar": {
+                    "numLeds": 6,
+                    "ledWidth": 14,
+                    "ledHeight": 9,
+                    "ledSpacing": 1.75,
+                    "ledMinIntensity": [0.2]
+                },
+                "tipsBox": {},
+                "tipTicks": 115,
+                "loadingTextBlinkRate": 2.5,
+                "maxTipLines": 0
+            }
+        });
+        let bytes = manifest.to_string();
+        for (world, expected) in [("spa1", 720), ("test-short", 83), ("test-long", 911)] {
+            let screen = PreparedBackdrop::read(bytes.as_bytes(), world, None).unwrap();
+            assert_eq!(screen.duration.get(), expected, "{world}");
+        }
+        let mut bad = manifest.clone();
+        bad["maps"]["spa1"]["durationTicks"] = json!(0);
+        assert!(PreparedBackdrop::read(bad.to_string().as_bytes(), "spa1", None).is_err());
     }
 }

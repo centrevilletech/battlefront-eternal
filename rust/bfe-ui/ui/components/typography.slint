@@ -1,9 +1,18 @@
 import { Theme } from "../theme.slint";
 import { Surface, ChamferStyle } from "surface.slint";
+import { Motion, MotionClock } from "../motion.slint";
 
 export enum TextRole { heading, label, note, popup, prompt, corner }
 export component PageText inherits Text {
     in property <TextRole> role: TextRole.label;
+    // Corner texts come and go with the bottom buttons; a prompt line fades out with its screen (motion.slint).
+    property <int> made: -1;
+    init => { root.made = Motion.move; }
+    property <bool> moves: (root.role == TextRole.corner && (Motion.entering(root.made) || Motion.leaving(root.made)))
+        || (root.role == TextRole.prompt && Motion.leaving(root.made));
+    property <float> shown: !root.moves ? 1 : Motion.leaving(root.made) ? 1 - Motion.foot-out : Motion.foot-in;
+    property <color> base-color: root.role == TextRole.heading ? Theme.bfe-accent : root.role == TextRole.note ? Theme.bfe-note
+        : root.role == TextRole.corner ? Theme.bfe-text-faint : root.role == TextRole.label ? Theme.bfe-text-dim : Theme.bfe-text;
     font-family: Theme.font-family;
     font-size: root.role == TextRole.heading ? Theme.heading-font-size
         : root.role == TextRole.note ? Theme.note-font-size
@@ -13,8 +22,7 @@ export component PageText inherits Text {
     font-weight: root.role == TextRole.heading ? 800 : root.role == TextRole.corner ? 600 : 700;
     letter-spacing: self.font-size * (root.role == TextRole.heading ? 0.22 : root.role == TextRole.note ? 0.12
         : root.role == TextRole.popup ? 0.06 : root.role == TextRole.prompt ? 0.32 : root.role == TextRole.corner ? 0.08 : 0.2);
-    color: root.role == TextRole.heading ? Theme.bfe-accent : root.role == TextRole.note ? Theme.bfe-note
-        : root.role == TextRole.corner ? Theme.bfe-text-faint : root.role == TextRole.label ? Theme.bfe-text-dim : Theme.bfe-text;
+    color: root.shown >= 1 ? root.base-color : root.base-color.transparentize(1 - root.shown);
     vertical-alignment: center;
     wrap: root.role == TextRole.popup ? word-wrap : no-wrap;
     horizontal-alignment: root.role == TextRole.note || root.role == TextRole.popup || root.role == TextRole.prompt ? center : left;
@@ -25,12 +33,26 @@ export component PageText inherits Text {
 export component PageTitle inherits Rectangle {
     in property <string> title;
     property <length> size: Theme.title-font-size * (Theme.bf1 ? 0.78 : Theme.bf2 ? 0.74 : 1);
+    // Moving (motion.slint): it drops in from 1.6vh higher as its letters close up from wide
+    // tracking, and rises 1.2vh as it fades out. A new title text enters again.
+    // Part of a panel its screen keeps while it leaves (Motion.leaving-panel).
+    in property <bool> motion-leaving: false;
+    clock := MotionClock {}
+    changed title => { if (!root.motion-leaving) { clock.renew(); } }
+    property <bool> leaving: clock.leaving || root.motion-leaving;
+    property <bool> entering: clock.entering && !root.motion-leaving;
+    property <bool> moves: root.entering || root.leaving;
+    property <length> lift: !root.moves ? 0px : root.leaving ? -Motion.head-out * 1.2 * Theme.vh : -(1 - Motion.head-in) * 1.6 * Theme.vh;
+    property <float> tracking: 0.06 + (root.entering ? (1 - Motion.title-in) * (0.32 - 0.06) : 0);
+    // Faded shape by shape (an opacity on the whole title would draw it through a layer).
+    property <float> shown: !root.moves ? 1 : root.leaving ? 1 - Motion.head-out : Motion.head-in;
     preferred-width: title-text.preferred-width + (Theme.bf1 ? 2.6 : Theme.bf2 ? 2.4 : 0) * root.size;
     width: self.preferred-width;
     preferred-height: root.size * (Theme.bf1 ? 1.4 : Theme.bf2 ? 1.5 : 1.3);
     height: self.preferred-height;
     Surface {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        x: 0px; y: root.lift; width: parent.width; height: parent.height;
+        fade: root.shown;
         visible: !Theme.eternal;
         bottom-cut: false;
         fill: Theme.bf1 ? Theme.bfe-tag-fill : Theme.bfe-tab-active-bg;
@@ -42,13 +64,14 @@ export component PageTitle inherits Rectangle {
     title-text := Text {
         x: (parent.width - self.preferred-width) / 2;
         // The eternal title sits on a line box of one em with the underline below it.
-        y: Theme.eternal ? -0.2 * root.size : 0px;
+        y: (Theme.eternal ? -0.2 * root.size : 0px) + root.lift;
         height: parent.height;
         text: root.title.to-uppercase();
         font-family: Theme.font-family;
         font-size: root.size;
         font-weight: 850;
-        letter-spacing: 0.06 * self.font-size;
+        letter-spacing: root.tracking * self.font-size;
+        opacity: root.shown;
         color: Theme.bf1 ? #13204a : white;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -56,9 +79,35 @@ export component PageTitle inherits Rectangle {
         stroke-width: Theme.bf2 ? 1px : 0px;
         stroke-style: outside;
     }
+    // The letters come into focus: the earlier build blurred them by 3px at the start of the entrance.
+    // Slint cannot blur text, so while that lasts four faded copies spread the glyphs by the same
+    // amount; they exist only then (nothing drawn or kept at rest).
+    property <length> soft: root.entering ? 3px * (1 - Motion.title-in) : 0px;
+    if root.soft > 0.3px: Rectangle {
+        x: title-text.x;
+        y: title-text.y;
+        width: title-text.width;
+        height: title-text.height;
+        for spread[i] in 4: Text {
+            x: (i == 0 ? -1 : i == 1 ? 1 : 0) * root.soft;
+            y: (i == 2 ? -0.6 : i == 3 ? 0.6 : 0) * root.soft;
+            width: parent.width;
+            height: parent.height;
+            text: title-text.text;
+            font-family: title-text.font-family;
+            font-size: title-text.font-size;
+            font-weight: title-text.font-weight;
+            letter-spacing: title-text.letter-spacing;
+            color: title-text.color;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            opacity: 0.3 * root.shown * root.soft / 3px;
+        }
+    }
     if Theme.eternal: Rectangle {
         x: 0px;
-        y: root.height - 3px;
+        y: root.height - 3px + root.lift;
+        opacity: root.shown;
         width: root.width;
         height: 3px;
         background: @linear-gradient(90deg, transparent, #ff9a1f 25%, #ff9a1f 75%, transparent);
@@ -69,61 +118,86 @@ export component PageTitle inherits Rectangle {
 // the ordered colour steps; the amber/red tag is a separate shape.
 export component Wordmark inherits Rectangle {
     in property <length> size: min(104px, min(5.5 * Theme.vw, 10 * Theme.vh));
+    // The small one in a screen's corner (PageBrand).
+    in property <bool> corner: false;
     preferred-width: word.preferred-width;
     width: self.preferred-width;
     preferred-height: root.size * 1.35;
     height: self.preferred-height;
     property <float> depth-scale: root.size / 72px;
-    for shadow in Theme.bfe-logo-depth: Text {
-        x: shadow.x * root.depth-scale;
-        y: -0.37 * root.size + shadow.y * root.depth-scale;
-        height: 1.2 * root.size;
-        text: "BATTLEFRONT";
-        font-family: Theme.font-family;
-        font-size: root.size;
-        font-weight: 900;
-        letter-spacing: -0.01 * root.size;
-        color: shadow.color;
-        visible: shadow.blur == 0px;
-    }
-    word := Text {
-        x: 0px;
-        y: -0.37 * root.size;
-        height: 1.2 * root.size;
-        text: "BATTLEFRONT";
-        font-family: Theme.font-family;
-        font-size: root.size;
-        font-weight: 900;
-        letter-spacing: -0.01 * root.size;
-        color: Theme.bfe-logo-text-fill;
-    }
-    tag := Surface {
-        x: root.width - self.width - root.size * 0.1;
-        y: root.size * 0.94;
-        width: tag-text.preferred-width + root.size * 0.25 * 3.3;
-        height: root.size * 0.25 * 1.56;
-        fill: Theme.bfe-tag-fill;
-        edge: {width:0px,color:transparent};
-        radius: 0px;
-        chamfer: root.size * 0.25 * 1.5;
-        chamfer-style: ChamferStyle.top-right;
-        tag-text := Text {
-            x: root.size * 0.25 * 0.9;
-            y: 0px;
-            height: parent.height;
-            text: "ETERNAL";
+    // Moving (motion.slint): leaving the main menu for another screen the big logo flies to
+    // the corner, and back again coming home; the corner's logo shows once it has landed.
+    clock := MotionClock {}
+    property <length> corner-size: min(32px, min(1.7 * Theme.vw, 3.2 * Theme.vh));
+    property <bool> flies-out: !root.corner && clock.leaving && !Motion.to-home;
+    property <bool> flies-in: !root.corner && clock.entering && !Motion.from-home && Motion.move > 1;
+    // 0 here, 1 at the corner.
+    property <float> away: root.flies-out ? Motion.flight-out : root.flies-in ? 1 - Motion.flight-in : 0;
+    property <length> to-x: Theme.bfe-edge - self.absolute-position.x;
+    property <length> to-y: 2.6 * Theme.vh + 9px - self.absolute-position.y;
+    flight := Rectangle {
+        // Screens set the logo's own visibility; when moving Gate -> Main both screens share the
+        // center logo so the leaving copy hides immediately to avoid doubled depth shadows.
+        visible: (!root.corner && !(clock.leaving && Motion.to-home))
+            || (root.corner && !((clock.entering && Motion.from-home && Motion.flight-out < 1) || (clock.leaving && Motion.to-home)));
+        x: root.away * root.to-x;
+        y: root.away * root.to-y;
+        width: root.width;
+        height: root.height;
+        transform-origin: { x: 0px, y: 0px };
+        transform-scale: 1 + root.away * (root.corner-size / root.size - 1);
+        for shadow in Theme.bfe-logo-depth: Text {
+            x: shadow.x * root.depth-scale;
+            y: -0.37 * root.size + shadow.y * root.depth-scale;
+            height: 1.2 * root.size;
+            text: "BATTLEFRONT";
             font-family: Theme.font-family;
-            font-size: root.size * 0.25;
-            font-weight: 800;
-            letter-spacing: root.size * 0.25 * 0.5;
-            color: Theme.bfe-tag-ink;
-            vertical-alignment: center;
+            font-size: root.size;
+            font-weight: 900;
+            letter-spacing: -0.01 * root.size;
+            color: shadow.color;
+            visible: shadow.blur == 0px;
+        }
+        word := Text {
+            x: 0px;
+            y: -0.37 * root.size;
+            height: 1.2 * root.size;
+            text: "BATTLEFRONT";
+            font-family: Theme.font-family;
+            font-size: root.size;
+            font-weight: 900;
+            letter-spacing: -0.01 * root.size;
+            color: Theme.bfe-logo-text-fill;
+        }
+        tag := Surface {
+            x: root.width - self.width - root.size * 0.1;
+            y: root.size * 0.94;
+            width: tag-text.preferred-width + root.size * 0.25 * 3.3;
+            height: root.size * 0.25 * 1.56;
+            fill: Theme.bfe-tag-fill;
+            edge: {width:0px,color:transparent};
+            radius: 0px;
+            chamfer: root.size * 0.25 * 1.5;
+            chamfer-style: ChamferStyle.top-right;
+            tag-text := Text {
+                x: root.size * 0.25 * 0.9;
+                y: 0px;
+                height: parent.height;
+                text: "ETERNAL";
+                font-family: Theme.font-family;
+                font-size: root.size * 0.25;
+                font-weight: 800;
+                letter-spacing: root.size * 0.25 * 0.5;
+                color: Theme.bfe-tag-ink;
+                vertical-alignment: center;
+            }
         }
     }
 }
 
 export component PageBrand inherits Wordmark {
     size: min(32px, min(1.7 * Theme.vw, 3.2 * Theme.vh));
+    corner: true;
 }
 
 // Top-left planet name on the loading screen in eternal and bf2 looks

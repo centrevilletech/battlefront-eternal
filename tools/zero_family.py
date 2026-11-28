@@ -64,7 +64,14 @@ class FamilyProfile:
         return f"{self.side_dir}/{side}.lvl"
 
     def program_path(self, game):
-        return Path(game).parents[1] / self.program_name
+        from zero_paths import child, install_dir
+        game = Path(game)
+        base = install_dir(game)
+        for folder in dict.fromkeys((base, game.parent, game)):
+            found = child(folder, self.program_name)
+            if found and found.is_file():
+                return found
+        return base / self.program_name
 
     def mission_pattern(self, map_id):
         if self.id == SWBF2:
@@ -74,19 +81,20 @@ class FamilyProfile:
     def archives(self, game):
         """The archives the front end and preparation read under game."""
         import zero_language
+        from zero_paths import resolve
         game = Path(game)
         found = {
             "common": zero_language.common_archive(game, family=self.id),
-            "core": game / "core.lvl",
+            "core": resolve(game, "core.lvl"),
             "shell": zero_language.shell_archive(game, family=self.id),
-            "load": game / self.load_archive,
-            "sound": game / self.sound_dir / "shell.lvl",
-            "bank": game / self.sound_dir / "common.bnk",
-            "movies": game / self.movies_dir / "shell.mvs",
-            "mission": game / "mission.lvl",
+            "load": resolve(game, *Path(self.load_archive).parts),
+            "sound": resolve(game, self.sound_dir, "shell.lvl"),
+            "bank": resolve(game, self.sound_dir, "common.bnk"),
+            "movies": resolve(game, self.movies_dir, "shell.mvs"),
+            "mission": resolve(game, "mission.lvl"),
         }
         for key, rel in self.extra_archives:
-            found[key] = game / rel
+            found[key] = resolve(game, *Path(rel).parts)
         return found
 
     def shared_archive_paths(self, game):
@@ -201,6 +209,13 @@ def script_tool():
     return Path(raw) if raw else None
 
 
+def script_tool_args():
+    """The argument BFE_SCRIPT_TOOL_ARG puts before the recorder's command, for a program that
+    acts as the recorder behind one (the client runs as it with --mission-recorder)."""
+    raw = os.environ.get("BFE_SCRIPT_TOOL_ARG", "").strip()
+    return [raw] if raw else []
+
+
 def preparation_manifest(payload, script_name=None):
     """Read the recorder's ordered calls and preserve its schema-specific diagnostics."""
     if not isinstance(payload, dict):
@@ -249,6 +264,30 @@ def preparation_manifest(payload, script_name=None):
 RECORDER_TIMEOUT_SECONDS = 60
 
 
+def read_script_globals(archive, script_name, names, tool=None):
+    """Run `bfe-script-tool globals <archive> <script> NAME...`: the globals the script's top-level chunk
+    sets, as parsed JSON by name. Raises like read_mission_manifest."""
+    exe = Path(tool) if tool is not None else script_tool()
+    if exe is None or not exe.exists():
+        raise FileNotFoundError(
+            "BFE_SCRIPT_TOOL is not set or does not exist; reading 2005 scripts requires bfe-script-tool"
+        )
+    prefix = script_tool_args() if tool is None else []
+    try:
+        run = subprocess.run([str(exe), *prefix, "globals", str(archive), str(script_name), *names],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=RECORDER_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Script reader timed out after {RECORDER_TIMEOUT_SECONDS} seconds for {script_name}") from error
+    if run.returncode != 0:
+        detail = (run.stderr or run.stdout or "").strip()
+        raise RuntimeError(f"bfe-script-tool globals failed for {script_name} (rc={run.returncode}): {detail}")
+    values = json.loads(run.stdout)
+    if not isinstance(values, dict):
+        raise ValueError(f"bfe-script-tool globals for {script_name} did not print an object")
+    return values
+
+
 def read_mission_manifest(mission_archive, script_name, tool=None):
     """Run `bfe-script-tool manifest <mission.lvl> <script>` and return its
     parsed JSON manifest. Raises FileNotFoundError when BFE_SCRIPT_TOOL is
@@ -258,9 +297,10 @@ def read_mission_manifest(mission_archive, script_name, tool=None):
         raise FileNotFoundError(
             "BFE_SCRIPT_TOOL is not set or does not exist; reading 2005 mission scripts requires bfe-script-tool"
         )
+    prefix = script_tool_args() if tool is None else []
     try:
         run = subprocess.run(
-            [str(exe), "manifest", str(mission_archive), str(script_name)],
+            [str(exe), *prefix, "manifest", str(mission_archive), str(script_name)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=RECORDER_TIMEOUT_SECONDS,
         )

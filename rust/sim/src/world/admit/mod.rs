@@ -245,9 +245,9 @@ pub fn admit_spawn_screen(world: &mut World, files: &dyn Files, options: &Option
     admit_policy(world, files, options, &mut Rows::default(), true)
 }
 
-/// Family-explicit battle admission (developer/test seam for 2005 targets while
-/// the player-facing family gate remains closed). `GameFamily::Swbf1` always
-/// delegates directly to the untouched 2004 admission path.
+/// Family-explicit battle admission (2005 targets name their family and
+/// mission). `GameFamily::Swbf1` always delegates directly to the untouched
+/// 2004 admission path.
 pub fn admit_for_family(
     world: &mut World,
     files: &dyn Files,
@@ -318,8 +318,10 @@ mod bot_settings {
         assert_eq!(Bots::read("enhanced", "", "full"), Bots::default());
     }
 
+    // The build plays the 2005 game: its admission goes on to its content,
+    // locally and on the network (here an empty folder, so a content error).
     #[test]
-    fn unavailable_family_is_refused_before_any_content_read_locally_and_on_network() {
+    fn a_2005_admission_goes_to_its_content_locally_and_on_network() {
         let opts = Options {
             family: bfe_family::GameFamily::Swbf2,
             map: "kam9".into(),
@@ -330,13 +332,12 @@ mod bot_settings {
         let files = CountingFiles(AtomicUsize::new(0));
         let mut world = World::new();
         let err = admit(&mut world, &files, &opts).unwrap_err();
-        assert_eq!(err.to_string(), "Battlefront II (2005) is not available in this build");
-        assert_eq!(files.0.load(Ordering::SeqCst), 0);
+        assert!(err.to_string().starts_with("Content: "), "{err}");
+        assert!(files.0.load(Ordering::SeqCst) > 0);
 
         let ctx = crate::abi::context::Context::new();
         let net_err = ctx.world_network_admit(&files, &opts).unwrap_err();
-        assert_eq!(net_err.message(), "Battlefront II (2005) is not available in this build");
-        assert_eq!(files.0.load(Ordering::SeqCst), 0);
+        assert!(!net_err.message().contains("not available"), "{}", net_err.message());
         let _ = ctx.dispose();
     }
 

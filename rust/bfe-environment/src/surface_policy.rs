@@ -164,30 +164,3 @@ impl Policy {
         r[out::FAR_VISIBLE] = f64::from(r[out::VISIBLE] != 0. && r[out::UNDERWATER] == 0.);
     }
 }
-#[cfg(target_arch = "wasm32")]
-mod exports {
-    use super::*;
-    use std::cell::RefCell;
-    thread_local! {pub(super) static POLICY:RefCell<Policy>=RefCell::new(Policy::default());}
-    #[no_mangle]
-    pub extern "C" fn water_view_input() -> *mut f64 {
-        POLICY.with_borrow_mut(|p| p.input.as_mut_ptr())
-    }
-    #[no_mangle]
-    pub extern "C" fn water_view_output() -> *const f64 {
-        POLICY.with_borrow(|p| p.result.as_ptr())
-    }
-    #[no_mangle]
-    pub extern "C" fn water_view() {
-        POLICY.with_borrow_mut(|p| p.update::<crate::surface_math::Page>())
-    }
-}
-#[cfg(target_arch = "wasm32")]
-pub fn configure(data: &Value) {
-    exports::POLICY.with_borrow_mut(|p| p.configure(data))
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn draw_values(eye_y: f64, far: f64) -> [f64; out::STRIDE] {
-    exports::POLICY.with_borrow(|p| Policy::uniforms(&p.input, eye_y, far))
-}

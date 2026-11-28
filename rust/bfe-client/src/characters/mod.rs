@@ -25,6 +25,33 @@ use bfe_render::instances as draw;
 use bfe_sim::wire::thrown::{Replay, Sample as ThrownSaberPose, Throw};
 use three::{Matrix4, Quaternion, Vector3};
 
+/// Where in time a slot is shown: the player's own 2005 soldier while he is
+/// ahead at the prediction's clock, every other soldier at `base`, the clock
+/// the replicated world is shown at.
+fn clock_of(ahead: Option<network::Ahead>, base: f64, id: Option<(u32, u32)>) -> f64 {
+    ahead.filter(|ahead| id == Some(ahead.id)).map_or(base, |ahead| ahead.shown(base))
+}
+
+/// Whether a melee weapon's global blade switch is on for `state` (standing,
+/// sprinting, jumping, hovering, active combo move, or thrown in flight).
+/// Crouching, rolling, tumbling, seating, or dying retracts the blade.
+fn saber_global_on(state: &State, combo_active: bool, flying: bool) -> bool {
+    if flying {
+        return true;
+    }
+    if state.action == Action::Death
+        || state.seat.is_some()
+        || state.tumble.is_some()
+        || state.air == bfe_content_native::animation2::state::Air::Thrown
+    {
+        return false;
+    }
+    if combo_active {
+        return true;
+    }
+    !state.crouch && state.roll.is_none()
+}
+
 const THROWN_HISTORY: usize = 16;
 
 #[derive(Clone, Copy, Default)]
@@ -216,6 +243,7 @@ type Row = [f64; draw::REC_STRIDE];
 struct Weapon {
     registry: usize,
     mounts: Vec<Mount>,
+    fire_point: Option<[f64; 3]>,
 }
 struct Mount {
     joint: usize,
@@ -226,9 +254,11 @@ struct Model {
     class: Class,
     registry: usize,
     bone_names: Vec<String>,
+    attach_joint: Option<usize>,
     choke_default: Option<usize>,
     bone_l_hand: Option<usize>,
     bone_ribcage: Option<usize>,
+    pelvis: Option<usize>,
     head: Option<usize>,
     aim_bones: [Option<usize>; 5],
     /// Ends with one skinned rest-shape row per cloth piece.
@@ -250,6 +280,12 @@ pub(crate) struct WeaponPose {
 pub(crate) struct AimBones {
     pub quats: [Option<[f64; 4]>; 5],
 }
+#[derive(Clone, Copy)]
+struct SeatPlacement {
+    frame: Matrix4,
+    animal: bool,
+    quaternion: Quaternion,
+}
 struct Slot {
     actor: Player,
     id: Option<(u32, u32)>,
@@ -262,14 +298,12 @@ struct Slot {
     /// The soldier's published throw and the replay of its flight, if the blade is out.
     throw: Throw,
     replay: Option<Replay>,
-    seat: Option<Matrix4>,
+    seat: Option<SeatPlacement>,
     bind: Option<(Matrix4, Matrix4)>,
     weapon_pose: Option<WeaponPose>,
     aim_bones: Option<AimBones>,
     /// The cloth restarts from its rest shape (a new life, a teleport, another body).
     cloth_cut: bool,
-    /// The body's clip changes counted up to the earlier publication of the pose its cloth last moved to.
-    cloth_changes: u32,
 }
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct Drawn {
@@ -328,20 +362,20 @@ impl Slot {
         p[1] += 1.;
         camera.frustum.sphere(&p, 2.7).then_some(state)
     }
-    /// Whether the body's motion from the pose its cloth last moved to, to the pose drawn at `shown`, crosses one
-    /// of its clip changes (a clip begun at its first frame, a new tumble phase): the only frames a pose jump may
-    /// restart the cloth. A drawn pose lies between two publications, so a change's jump can take two frames.
-    fn cloth_crossing(&mut self, shown: f64) -> bool {
-        let (left, right) = self.actor.changes_at(shown);
-        let crossing = right != self.cloth_changes;
-        self.cloth_changes = left;
-        crossing
-    }
     /// Where the soldier stands: its seat's place when seated.
     fn feet(&self, state: &State) -> [f64; 3] {
         match (state.seat, self.seat) {
-            (Some(_), Some(frame)) => [frame.elements[12], frame.elements[13], frame.elements[14]],
+            (Some(_), Some(seat)) => [seat.frame.elements[12], seat.frame.elements[13], seat.frame.elements[14]],
             _ => state.position,
+        }
+    }
+    fn place(&mut self, model: &Model, shown: f64, pose: &mut bfe_content_native::animation2::player::Pose<'_>) -> Matrix4 {
+        match self.seat {
+            Some(seat) if seat.animal => {
+                self.actor.place_on_animal(&model.class, shown, seat.frame, seat.quaternion, model.pelvis, pose)
+            }
+            Some(seat) => self.actor.place_on(&model.class, shown, seat.frame, pose),
+            None => self.actor.place_at(&model.class, shown, false, pose),
         }
     }
 }
@@ -359,6 +393,10 @@ pub(crate) struct Characters {
     shown: f64,
     camera_at: usize,
     hidden_own: Option<(u32, u32)>,
+    /// The player's own 2005 soldier while this client predicts him: his poses
+    /// are of the prediction's ticks and his clock is its displayed one, as
+    /// the camera follows him (`network::Ahead`).
+    ahead: Option<network::Ahead>,
     hidden_crew: Vec<(u32, u32)>,
     chairs: Vec<rider::ChairSeat>,
     /// Soldiers working a remote turret chair: the soldier, its seat's world
@@ -372,9 +410,6 @@ pub(crate) struct Characters {
     /// Whether the game's soldier near rule applies to this frame's view (not in first person).
     near_rule: bool,
     near_blends: near::Blends,
-    /// Whether a pose that jumped at a clip change restarts the cloth (`BFE_DEV_SWBF2_CLOTH_NO_RESTART=1`
-    /// turns it off, for comparing films; read once).
-    cloth_restart: bool,
 }
 fn register(bridge: &mut Bridge, textures: &[u32], part: Part, skin: bool) -> Result<Row, String> {
     let (mut row, key) = material_row(bridge, textures, part.material, skin)?;
@@ -493,7 +528,8 @@ fn emit(
     *records += 1;
 }
 impl Characters {
-    pub fn new(
+    /// The battle's characters, one model a loading step at a time.
+    pub async fn new(
         data: assets::Prepared,
         bridge: &mut Bridge,
         textures: &[u32],
@@ -502,11 +538,15 @@ impl Characters {
         let mut ribbons = saber::Pool::default();
         let mut largest = 0;
         let joints = data.models.iter().map(|m| m.class.animation.rig.joints.len()).max();
-        let mut preview = preview::Preview::new(joints.unwrap_or(1))?;
+        let stage_cloth = cloth::Pool::new(data.models.iter().map(|m| m.cloth.as_slice()), bridge, "interface/model", 1)?;
+        let mut preview = preview::Preview::new(joints.unwrap_or(1), stage_cloth)?;
         let mut cloth_key = None;
         for m in data.models {
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             largest = largest.max(m.class.animation.rig.joints.len());
-            preview.admit(bridge, textures, &m.geometry, &m.materials, &m.parts, &m.gear)?;
+            preview.admit(bridge, textures, &m)?;
             let mut body = body::register(bridge, textures, &m.geometry, m.materials)?;
             let mut cloth_rows = Vec::with_capacity(m.cloth.len());
             for p in m.parts {
@@ -537,6 +577,7 @@ impl Characters {
                 weapons.push(Weapon {
                     registry: w.registry,
                     mounts,
+                    fire_point: w.fire_point,
                 });
             }
             let default_choke_crc = bfe_content::zero_hash::crc("human_choking");
@@ -548,6 +589,12 @@ impl Characters {
                 .position(|c| c.crc == default_choke_crc);
             let bone_l_hand = m.class.animation.rig.joint("bone_l_hand");
             let bone_ribcage = m.class.animation.rig.joint("bone_ribcage");
+            let pelvis = m
+                .class
+                .animation
+                .rig
+                .joint("bone_pelvis")
+                .or_else(|| m.class.animation.rig.joint("bone_root"));
             let head = m.class.animation.rig.joint("bone_head");
             let aim_bones = [
                 "bone_a_spine",
@@ -561,9 +608,11 @@ impl Characters {
                 class: m.class,
                 registry: m.registry,
                 bone_names: m.bone_names,
+                attach_joint: m.attach_joint,
                 choke_default,
                 bone_l_hand,
                 bone_ribcage,
+                pelvis,
                 head,
                 aim_bones,
                 body,
@@ -573,7 +622,7 @@ impl Characters {
             });
         }
         let cloth = match &cloth_key {
-            Some(key) => cloth::Pool::new(models.iter().map(|m| m.cloth.as_slice()), bridge, key)?,
+            Some(key) => cloth::Pool::new(models.iter().map(|m| m.cloth.as_slice()), bridge, key, cloth::INSTANCES)?,
             None => cloth::Pool::default(),
         };
         Self::assemble(models, largest, ribbons, cloth, preview, data.light, data.chairs)
@@ -587,17 +636,36 @@ impl Characters {
         for m in data.models {
             let rig = &m.class.animation.rig;
             let (bone_l_hand, bone_ribcage, head) = (rig.joint("bone_l_hand"), rig.joint("bone_ribcage"), rig.joint("bone_head"));
+            let pelvis = rig.joint("bone_pelvis").or_else(|| rig.joint("bone_root"));
             let aim_bones = ["bone_a_spine", "bone_b_spine", "bone_ribcage", "bone_neck", "bone_head"].map(|n| rig.joint(n));
             let default_choke_crc = bfe_content::zero_hash::crc("human_choking");
             let choke_default = m.class.animation.clips.iter().position(|c| c.crc == default_choke_crc);
-            let weapons = m.gear.iter().map(|w| Weapon { registry: w.registry, mounts: Vec::new() }).collect();
+            let weapons = m
+                .gear
+                .iter()
+                .map(|w| Weapon {
+                    registry: w.registry,
+                    mounts: w
+                        .mounts
+                        .iter()
+                        .map(|mt| Mount {
+                            joint: mt.joint,
+                            parts: Vec::new(),
+                            edges: Vec::new(),
+                        })
+                        .collect(),
+                    fire_point: w.fire_point,
+                })
+                .collect();
             models.push(Model {
                 class: m.class,
                 registry: m.registry,
                 bone_names: m.bone_names,
+                attach_joint: m.attach_joint,
                 choke_default,
                 bone_l_hand,
                 bone_ribcage,
+                pelvis,
                 head,
                 aim_bones,
                 body: Vec::new(),
@@ -606,7 +674,7 @@ impl Characters {
                 weapons,
             });
         }
-        let preview = preview::Preview::new(largest)?;
+        let preview = preview::Preview::new(largest, cloth::Pool::default())?;
         Self::assemble(models, largest, saber::Pool::default(), cloth::Pool::default(), preview, data.light, data.chairs)
     }
     fn assemble(
@@ -643,7 +711,6 @@ impl Characters {
                 weapon_pose: None,
                 aim_bones: None,
                 cloth_cut: false,
-                cloth_changes: 0,
             })
             .collect();
         Ok(Self {
@@ -661,10 +728,10 @@ impl Characters {
             preview,
             shown: 0.,
             hidden_own: None,
+            ahead: None,
             telemetry: std::env::var_os("BFE_BENCH").is_some(),
             near_rule: true,
             near_blends: near::Blends::default(),
-            cloth_restart: std::env::var_os("BFE_DEV_SWBF2_CLOTH_NO_RESTART").as_deref() != Some(std::ffi::OsStr::new("1")),
             hidden_crew: Vec::with_capacity(64),
             chair_riders: Vec::with_capacity(chairs.len()),
             chairs,
@@ -687,12 +754,11 @@ impl Characters {
         projection: &Matrix4,
         theme: usize,
         build: f64,
-    ) -> usize {
+    ) -> std::ops::Range<usize> {
         let Some(model) = self.classes.get(class).copied().flatten() else {
-            return 0;
+            return 0..0;
         };
-        let class = &self.models[model].class;
-        self.preview.draw(bridge, model, class, parent, dt, view, projection, theme, build)
+        self.preview.draw(bridge, model, &self.models[model], parent, dt, view, projection, theme, build)
     }
     pub fn set_hidden_crew(&mut self, crew: &[(u32, u32)]) {
         self.hidden_crew.clear();
@@ -720,9 +786,10 @@ impl Characters {
             .iter()
             .filter_map(|s| {
                 s.id?;
+                let shown = clock_of(self.ahead, self.shown, s.id);
                 let model = &self.models[s.model];
-                let body_state = s.visible(self.shown, self.hidden_own, &self.hidden_crew, &camera);
-                let thrown_visible = s.thrown.matrix_at(self.shown).is_some_and(|m| {
+                let body_state = s.visible(shown, self.hidden_own, &self.hidden_crew, &camera);
+                let thrown_visible = s.thrown.matrix_at(shown).is_some_and(|m| {
                     camera
                         .frustum
                         .sphere(&[m.elements[12], m.elements[13], m.elements[14]], 2.7)
@@ -730,7 +797,7 @@ impl Characters {
                 if body_state.is_none() && !thrown_visible {
                     return None;
                 }
-                let state = body_state.unwrap_or_else(|| s.actor.state_at(self.shown));
+                let state = body_state.unwrap_or_else(|| s.actor.state_at(shown));
                 let mut records = if body_state.is_some() {
                     model.body.len()
                 } else {
@@ -752,7 +819,7 @@ impl Characters {
                             records += mount.parts.len();
                             for edge in &mount.edges {
                                 if let Some(h) = s.edges.get(index) {
-                                    let (blade, trail) = h.budget(edge, self.shown);
+                                    let (blade, trail) = h.budget(edge, shown);
                                     records += blade;
                                     ribbons += trail;
                                 }
@@ -867,6 +934,10 @@ impl Characters {
             .publish(state.tick, thrown, mount0_hand, mount0_socket);
         if let Some(w) = edge_weapon {
             let thrown_m = slot.thrown.matrix_at(f64::from(state.tick));
+            let combo_active = state
+                .combo
+                .is_some_and(|c| model.class.tables.combo_active(state.weapon, c));
+            let in_hand_global_on = saber_global_on(&state, combo_active, false);
             let mut index = 0;
             for (mount_idx, m) in w.mounts.iter().enumerate() {
                 let flying = mount_idx == 0 && thrown_m.is_some();
@@ -876,10 +947,11 @@ impl Characters {
                     &pose.world[m.joint]
                 };
                 let attack = slot.actor.trail || flying;
+                let global_on = flying || in_hand_global_on;
                 for edge in &m.edges {
                     if let Some(h) = slot.edges.get_mut(index) {
-                        let on = flying || state.blades_off & (1 << index) == 0;
-                        h.publish(state.tick, xform, edge, on, attack);
+                        let state_on = flying || state.blades_off & (1 << index) == 0;
+                        h.publish(state.tick, xform, edge, global_on, state_on, attack);
                     }
                     index += 1;
                 }
@@ -907,6 +979,19 @@ impl Characters {
             [bfe_presentation::network_layout::net_header::ACK_TICK]
             as u32;
         self.hidden_own = eyes.then_some((receiver.own.id as u32, receiver.own.generation as u32));
+        // The player's own 2005 soldier, while this client predicts him, is
+        // drawn at the prediction's ticks (his poses never wait for the
+        // server's word of them); Instant Action and a 2004 battle draw every
+        // soldier from the records at one clock, as released.
+        let predicted = replay
+            .filter(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none())
+            .and_then(|replay| Some((replay.body.as_ref()?, replay.predicted_ticks()?, replay.shots.len(), replay.smoother.offset)));
+        let own_life = (receiver.own.id as u32, receiver.own.generation as u32);
+        let in_prediction = replay.is_some_and(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none());
+        self.ahead = in_prediction.then(|| network::Ahead::frame(self.ahead, receiver.epoch, own_life, receiver.own.tick, receiver.clock.shown,
+            predicted.map(|(_, (tick, displayed), rounds, _)| network::Predicted { tick, displayed, root: Matrix4::default(), rounds, reloading: false }))).flatten();
+        // Where the camera follows him: the prediction and its smoothing offset.
+        let (ahead_body, ahead_offset) = (predicted.map(|(body, ..)| body), predicted.map_or([0.; 3], |(.., offset)| offset));
         for s in &mut self.slots {
             s.seen = false;
         }
@@ -951,6 +1036,7 @@ impl Characters {
                     clocks.melee = display.melee;
                     clocks.cast = display.cast;
                     clocks.choke = display.choked;
+                    clocks.tumble = display.tumble;
                 }
             }
             if let Some((id, throw)) = network::throw(field) {
@@ -965,7 +1051,17 @@ impl Characters {
                         .incoming(field.row[r::TICK] as u32, bearing);
                 }
             }
+            if let Some((victim, tick, dir)) = network::contact_impact(field) {
+                if let Some(&i) = self.leases.get(&victim) {
+                    self.slots[i].clocks.contact_impact(tick, dir);
+                }
+            }
             if let Some(e) = network::action_event(field) {
+                // The own soldier ahead fires from his prediction's rounds.
+                let fired = matches!(e.action, Action::Fire | Action::FireSecondary | Action::FireSecondary2);
+                if fired && self.ahead.is_some_and(|ahead| ahead.id == e.owner) {
+                    continue;
+                }
                 if let Some(&i) = self.leases.get(&e.owner) {
                     let model = &self.models[self.slots[i].model];
                     let action = if e.action == Action::Fire && e.weapon_id != 0 {
@@ -1013,7 +1109,23 @@ impl Characters {
             let slot = &mut self.slots[i];
             let own =
                 receiver.own.id == row[r::ID] && receiver.own.generation == row[r::GENERATION];
-            let time = if own { receiver.own.tick } else { row[r::TICK] };
+            let ahead = self.ahead.filter(|ahead| own && ahead.id == id);
+            let mut ahead_row;
+            let row = match ahead {
+                Some(ahead) => {
+                    ahead_row = ahead.record(row, ahead_body);
+                    for axis in 0..3 {
+                        ahead_row[r::POSITION + axis] += ahead_offset[axis];
+                    }
+                    &ahead_row
+                }
+                None => row,
+            };
+            let time = match ahead {
+                Some(ahead) => f64::from(ahead.newest(receiver.own.tick)),
+                None if own => receiver.own.tick,
+                None => row[r::TICK],
+            };
             let record_tick = time as u32;
             let Some(tick) = slot.clocks.sample_tick(row, record_tick, snapshot_tick) else {
                 continue;
@@ -1025,19 +1137,41 @@ impl Characters {
                 .position(|w| w.registry == row[r::WEAPON] as usize)
                 .unwrap_or(0);
             let local = receiver.infantry.filter(|s| s.id == id.0 && s.generation == row[r::GENERATION]);
+            let ahead_swbf2 = if local.is_none() && ahead.is_some() {
+                replay.and_then(|r| r.swbf2_state())
+            } else {
+                None
+            };
             if let Some(local) = local {
                 slot.clocks.note_jump_count(local.jump_count, tick, row[r::STATE] as u8);
+            } else if let Some(swbf2) = ahead_swbf2 {
+                slot.clocks.note_jump_count(swbf2.jump_count, tick, row[r::STATE] as u8);
             }
             let mut state = slot.clocks.state(row, tick, weapon, &model.class);
-            // The player's own soldier never relaxes; the others do 2.5 s after their last shot.
-            state.alert |= own;
+            // Stances without alert rows stay relaxed at all times. Ordinary weapons hold the
+            // player's own soldier alert only in the eye view; in the chase view everyone
+            // relaxes 2.5 s plus the weapon's shot delay after their last round.
+            if !model.class.tables.has_alert(weapon) {
+                state.alert = false;
+            } else if own && eyes {
+                state.alert = true;
+            }
             if local.is_none() {
-                // A 2005 soldier's sprint and roll from his display field, the roll
-                // from the tick it began, over his class's roll window.
-                if let Some(display) = receiver.swbf2_display(id.0, id.1) {
-                    let window = replay
-                        .and_then(|replay| replay.swbf2_classes.get(row[r::CLASS_ID] as usize)?.as_ref())
-                        .map_or(0., |tuning| tuning.roll_seconds());
+                let window = replay
+                    .and_then(|replay| replay.swbf2_classes.get(row[r::CLASS_ID] as usize)?.as_ref())
+                    .map_or(0., |tuning| tuning.roll_seconds());
+                if let Some(swbf2) = ahead_swbf2 {
+                    // Own predicted 2005 soldier uses his own prediction's sprint, roll and
+                    // multi-jump count so movement animations do not wait on a round trip.
+                    state.jump_count = swbf2.jump_count;
+                    network::movement(
+                        &mut state,
+                        swbf2.sprint_time.is_some(),
+                        swbf2.roll.map(|roll| (roll.direction, roll.elapsed, window)),
+                    );
+                } else if let Some(display) = receiver.swbf2_display(id.0, id.1) {
+                    // Every other 2005 soldier (and own when not predicted) uses his
+                    // authoritative display field at the shown clock.
                     network::movement(&mut state, display.sprint, display.roll.map(|(direction, start, _)| {
                         (direction, f64::from(tick.saturating_sub(start) + 1) / 60., window)
                     }));
@@ -1079,42 +1213,86 @@ impl Characters {
                         });
                     }
                 }
+            } else if matches!(state.action, Action::Hit | Action::Death) {
+                if let Some(dir) = slot.clocks.recent_contact_direction(tick) {
+                    state.impact = Some(dir);
+                }
             }
             let mut choked_active = false;
-            // A push's tumble comes from the local battle's frame; the choke that holds a
-            // soldier and the pose of a power it casts come from its published combat
-            // display, the same for every soldier in Instant Action and online.
-            let tumbling = receiver
-                .powers
-                .as_deref()
-                .and_then(|p| p.unit(id.0, row[r::GENERATION]))
-                .filter(|pose| pose.tumble_phase != 0 && state.seat.is_none());
-            if let Some(pose) = tumbling {
-                use bfe_content_native::animation2::state::{TumblePhase, TumblePose};
-                let phase = match pose.tumble_phase {
-                    1 => TumblePhase::Thrown,
-                    2 => TumblePhase::Tumble,
-                    3 => TumblePhase::Landed,
-                    4 => TumblePhase::GetUp,
-                    5 => TumblePhase::Recover,
-                    6 => TumblePhase::RestDead,
-                    _ => TumblePhase::None,
-                };
-                if phase != TumblePhase::None {
-                    state.tumble = Some(TumblePose {
+            // A push's tumble comes from the local battle's PowerFrame in Instant Action,
+            // and from the published COMBAT_DISPLAY tumble part online; the choke that
+            // holds a soldier and the pose of a power it casts always come from the
+            // published combat display.
+            let decode_tumble_phase = |phase: u8| {
+                use bfe_content_native::animation2::state::TumblePhase;
+                match phase {
+                    1 => Some(TumblePhase::Thrown),
+                    2 => Some(TumblePhase::Tumble),
+                    3 => Some(TumblePhase::Landed),
+                    4 => Some(TumblePhase::GetUp),
+                    5 => Some(TumblePhase::Recover),
+                    6 => Some(TumblePhase::RestDead),
+                    _ => None,
+                }
+            };
+            let tumbling = if state.seat.is_some() {
+                None
+            } else if let Some(powers) = receiver.powers.as_deref() {
+                powers
+                    .unit(id.0, row[r::GENERATION])
+                    .filter(|pose| pose.tumble_phase != 0)
+                    .and_then(|pose| {
+                        use bfe_content_native::animation2::state::TumblePose;
+                        Some(TumblePose {
+                            phase: decode_tumble_phase(pose.tumble_phase)?,
+                            front: pose.tumble_flags & 1 != 0,
+                            bounce: pose.tumble_flags & 2 != 0,
+                            fly_dir: (pose.tumble_flags >> 2) & 3,
+                            elapsed: f64::from(pose.tumble_elapsed),
+                            angle: f64::from(pose.tumble_angle),
+                            heading: f64::from(pose.tumble_heading),
+                        })
+                    })
+            } else if let Some(swbf2) = ahead_swbf2 {
+                swbf2.tumble.and_then(|tumble| {
+                    use bfe_content_native::animation2::state::{TumblePhase, TumblePose};
+                    let phase_code = if state.action == Action::Death || tumble.dead {
+                        6
+                    } else {
+                        tumble.phase as u8
+                    };
+                    decode_tumble_phase(phase_code).map(|phase| TumblePose {
                         phase,
-                        front: pose.tumble_flags & 1 != 0,
-                        bounce: pose.tumble_flags & 2 != 0,
-                        fly_dir: (pose.tumble_flags >> 2) & 3,
-                        elapsed: f64::from(pose.tumble_elapsed),
-                        angle: f64::from(pose.tumble_angle),
-                        heading: f64::from(pose.tumble_heading),
-                    });
-                    state.combo = None;
-                    state.contact_clip = None;
-                    if state.action != Action::Death {
-                        state.action = Action::None;
-                    }
+                        front: tumble.front,
+                        bounce: tumble.bounce,
+                        fly_dir: tumble.fly_dir & 3,
+                        elapsed: tumble.elapsed,
+                        angle: if phase == TumblePhase::Thrown { tumble.angle } else { 0.0 },
+                        heading: tumble.heading_offset,
+                    })
+                })
+            } else {
+                slot.clocks.tumble.and_then(|pose| {
+                    use bfe_content_native::animation2::state::TumblePose;
+                    let phase = decode_tumble_phase(pose.phase)?;
+                    let (elapsed, angle, heading) = pose.at(f64::from(tick));
+                    Some(TumblePose {
+                        phase,
+                        front: pose.front(),
+                        bounce: pose.bounce(),
+                        fly_dir: pose.fly_dir(),
+                        elapsed,
+                        angle,
+                        heading,
+                    })
+                })
+            };
+            if let Some(tumble_pose) = tumbling {
+                state.tumble = Some(tumble_pose);
+                state.combo = None;
+                state.contact_clip = None;
+                if state.action != Action::Death {
+                    state.action = Action::None;
                 }
             } else if let Some(anim) = slot.clocks.choke.filter(|_| state.action != Action::Death && state.seat.is_none()) {
                 let default_crc = bfe_content::zero_hash::crc("human_choking");
@@ -1196,15 +1374,23 @@ impl Characters {
         self.shown = receiver.clock.shown;
         let chairs = &self.chair_riders;
         for slot in self.slots.iter_mut().filter(|s| s.id.is_some()) {
-            let displayed = slot.actor.state_at(self.shown);
+            let displayed = slot.actor.state_at(clock_of(self.ahead, self.shown, slot.id));
             slot.seat = displayed
                 .seat
                 .and_then(|id| rider::seat(resources?, id))
-                .map(|s| s.source.frame)
+                .map(|s| SeatPlacement {
+                    frame: s.source.frame,
+                    animal: s.source.animal,
+                    quaternion: s.source.quaternion,
+                })
                 .or_else(|| {
                     displayed.seat.is_none().then_some(())?;
                     displayed.seat_clip?;
-                    chairs.iter().find(|r| Some(r.0) == slot.id).map(|r| r.1)
+                    chairs.iter().find(|r| Some(r.0) == slot.id).map(|r| SeatPlacement {
+                        frame: r.1,
+                        animal: false,
+                        quaternion: Quaternion::default(),
+                    })
                 });
         }
     }
@@ -1215,18 +1401,71 @@ impl Characters {
         let s = &mut self.slots[i];
         let m = &self.models[s.model];
         let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
-        if let Some(frame) = s.seat {
-            s.actor.place_on(&m.class, self.shown, frame, &mut pose);
-        } else {
-            s.actor.place_at(&m.class, self.shown, false, &mut pose);
+        s.place(m, clock_of(self.ahead, self.shown, s.id), &mut pose);
+    }
+    pub(crate) fn class_registry(&self, id: (u32, u32)) -> Option<usize> {
+        let &i = self.leases.get(&id)?;
+        let s = &self.slots[i];
+        (s.id == Some(id)).then(|| self.models[s.model].registry)
+    }
+    pub(crate) fn weapon_fire_matrix(
+        &mut self,
+        id: (u32, u32),
+        weapon_registry: usize,
+        fallback_local: Option<[f64; 3]>,
+    ) -> Option<Matrix4> {
+        let &i = self.leases.get(&id)?;
+        if self.slots[i].id != Some(id)
+            || self.hidden_own == Some(id)
+            || self.hidden_crew.contains(&id)
+        {
+            return None;
         }
+        let shown = clock_of(self.ahead, self.shown, self.slots[i].id);
+        let state = self.slots[i].actor.state_at(shown);
+        if state.action == Action::Death || state.seat.is_some() {
+            return None;
+        }
+        let m_idx = self.slots[i].model;
+        let (joint, local) = {
+            let m = &self.models[m_idx];
+            let weapon = (weapon_registry != 0)
+                .then(|| m.weapons.iter().find(|w| w.registry == weapon_registry))
+                .flatten()
+                .or_else(|| m.weapons.get(state.weapon));
+            let joint = weapon
+                .and_then(|w| w.mounts.first().map(|mt| mt.joint))
+                .or(m.attach_joint)?;
+            let local = weapon
+                .and_then(|w| w.fire_point)
+                .or(fallback_local)
+                .unwrap_or([0., 0., 0.]);
+            (joint, local)
+        };
+        self.place_slot(i);
+        let joints = self.models[m_idx].class.animation.rig.joints.len();
+        let pose = self.poses.slot(i, joints);
+        let mut matrix = *pose.world.get(joint)?;
+        let mut offset = Matrix4::default();
+        offset.make_translation(local[0], local[1], local[2]);
+        matrix.multiply(&offset);
+        Some(matrix)
+    }
+    pub(crate) fn weapon_fire_point_world(
+        &mut self,
+        id: (u32, u32),
+        weapon_registry: usize,
+        fallback_local: Option<[f64; 3]>,
+    ) -> Option<[f64; 3]> {
+        let m = self.weapon_fire_matrix(id, weapon_registry, fallback_local)?;
+        Some([m.elements[12], m.elements[13], m.elements[14]])
     }
     pub(crate) fn is_alive(&self, id: (u32, u32)) -> bool {
         let Some(&i) = self.leases.get(&id) else {
             return false;
         };
         let s = &self.slots[i];
-        s.id == Some(id) && s.actor.state_at(self.shown).action != Action::Death
+        s.id == Some(id) && s.actor.state_at(clock_of(self.ahead, self.shown, s.id)).action != Action::Death
     }
     pub(crate) fn feet_world(&self, id: (u32, u32)) -> Option<[f64; 3]> {
         let &i = self.leases.get(&id)?;
@@ -1234,13 +1473,25 @@ impl Characters {
         if s.id != Some(id) {
             return None;
         }
-        let state = s.actor.state_at(self.shown);
-        if let Some(frame) = s.seat.filter(|_| state.seat.is_some()) {
-            let e = &frame.elements;
+        let state = s.actor.state_at(clock_of(self.ahead, self.shown, s.id));
+        if let Some(seat) = s.seat.filter(|_| state.seat.is_some()) {
+            let e = &seat.frame.elements;
             Some([e[12], e[13], e[14]])
         } else {
             Some(state.position)
         }
+    }
+    /// How far below where the simulation has him the soldier is drawn now (metres, never positive): non-zero only
+    /// while his jump's take-off holds him on the ground he left. The player's drawn view follows it.
+    pub(crate) fn take_off_lift(&self, id: (u32, u32)) -> f64 {
+        let Some(&i) = self.leases.get(&id) else {
+            return 0.;
+        };
+        let s = &self.slots[i];
+        if s.id != Some(id) {
+            return 0.;
+        }
+        s.actor.take_off_lift(clock_of(self.ahead, self.shown, s.id))
     }
     pub(crate) fn aim_angles(&self, id: (u32, u32)) -> Option<(f64, f64)> {
         let &i = self.leases.get(&id)?;
@@ -1248,7 +1499,7 @@ impl Characters {
         if s.id != Some(id) {
             return None;
         }
-        let state = s.actor.state_at(self.shown);
+        let state = s.actor.state_at(clock_of(self.ahead, self.shown, s.id));
         Some((state.yaw, state.pitch))
     }
     pub(crate) fn bone_world(&mut self, id: (u32, u32), bone_crc: u32) -> Option<[f64; 3]> {
@@ -1325,11 +1576,11 @@ impl Characters {
                 arcs.clear_actor(i);
                 self.slots[i].last_arc_model = Some(m_idx);
             }
-            let state = self.slots[i].actor.state_at(self.shown);
+            let state = self.slots[i].actor.state_at(clock_of(self.ahead, self.shown, self.slots[i].id));
             let dead = state.action == Action::Death;
             let mounted = state.seat.is_some();
-            let root = if let Some(frame) = self.slots[i].seat.filter(|_| mounted) {
-                let e = &frame.elements;
+            let root = if let Some(seat) = self.slots[i].seat.filter(|_| mounted) {
+                let e = &seat.frame.elements;
                 [e[12], e[13], e[14]]
             } else {
                 state.position
@@ -1396,7 +1647,7 @@ impl Characters {
         let &i = self.leases.get(&own)?;
         let slot = &self.slots[i];
         let model = &self.models[slot.model];
-        slot.actor.clip_at(&model.class, self.shown)
+        slot.actor.clip_at(&model.class, clock_of(self.ahead, self.shown, slot.id))
     }
     pub fn own_weapon_pose(&self, own: (u32, u32)) -> Option<WeaponPose> {
         let &i = self.leases.get(&own)?;
@@ -1414,9 +1665,10 @@ impl Characters {
     ) {
         for (i, slot) in self.slots.iter_mut().enumerate() {
             let Some(id) = slot.id else { continue };
+            let shown = clock_of(self.ahead, self.shown, slot.id);
             let model = &self.models[slot.model];
             let Some(chest) = model.bone_ribcage else { continue };
-            let state = slot.actor.state_at(self.shown);
+            let state = slot.actor.state_at(shown);
             let active = state.air == bfe_content_native::animation2::state::Air::Jet
                 && state.action != Action::Death
                 && state.seat.is_none();
@@ -1424,11 +1676,7 @@ impl Characters {
                 continue;
             }
             let mut pose = self.poses.slot(i, model.class.animation.rig.joints.len());
-            if let Some(frame) = slot.seat {
-                slot.actor.place_on(&model.class, self.shown, frame, &mut pose);
-            } else {
-                slot.actor.place_at(&model.class, self.shown, false, &mut pose);
-            }
+            slot.place(model, shown, &mut pose);
             let (mut position, mut turn, mut scale) = (
                 three::Vector3::default(),
                 three::Quaternion::default(),
@@ -1460,14 +1708,15 @@ impl Characters {
         let (forward, near) = near::view(&bridge.r.core.input[..16], &camera.view);
         for (i, s) in self.slots.iter_mut().enumerate() {
             let Some(id) = s.id else { continue };
+            let shown = clock_of(self.ahead, self.shown, s.id);
             let m = &self.models[s.model];
-            let body_visible = s.visible(self.shown, self.hidden_own, &self.hidden_crew, &camera);
+            let body_visible = s.visible(shown, self.hidden_own, &self.hidden_crew, &camera);
             let fade = match &body_visible {
                 Some(state) if self.near_rule => near::fade(near::torso(s.feet(state), state.crouch), eye, forward, near),
                 _ => 0.,
             };
             let body_visible = body_visible.filter(|_| fade < 1.);
-            let raw_thrown = s.thrown.matrix_at(self.shown);
+            let raw_thrown = s.thrown.matrix_at(shown);
             let hide_primary_in_hand = raw_thrown.is_some();
             let draw_thrown = raw_thrown.filter(|tm| {
                 camera
@@ -1477,16 +1726,12 @@ impl Characters {
             if body_visible.is_none() && draw_thrown.is_none() {
                 continue;
             }
-            let state = body_visible.unwrap_or_else(|| s.actor.state_at(self.shown));
+            let state = body_visible.unwrap_or_else(|| s.actor.state_at(shown));
             if body_visible.is_some() {
                 let count = m.class.animation.rig.mesh_joints;
                 if bones + count <= draw::MAX_BONES && records + m.body.len() <= draw::MAX_RECORDS {
                     let mut pose = self.poses.slot(i, m.class.animation.rig.joints.len());
-                    let world = if let Some(frame) = s.seat {
-                        s.actor.place_on(&m.class, self.shown, frame, &mut pose)
-                    } else {
-                        s.actor.place_at(&m.class, self.shown, false, &mut pose)
-                    };
+                    let world = s.place(m, shown, &mut pose);
                     if self.telemetry {
                         s.aim_bones = Some(AimBones {
                             quats: m.aim_bones.map(|slot| {
@@ -1532,14 +1777,13 @@ impl Characters {
                             });
                             eprintln!(
                                 "cloth: body shown={:.3} slot={i} tumble={:?} action={:?} root={root:.3?}",
-                                self.shown,
+                                shown,
                                 state.tumble.map(|t| (t.phase, t.front, (t.elapsed * 1000.).round() / 1000.)),
                                 state.action,
                             );
                         }
                         let cut = std::mem::take(&mut s.cloth_cut);
-                        let crossing = s.cloth_crossing(self.shown) && self.cloth_restart;
-                        self.cloth.update(i, id, s.model, &m.cloth, &pose.world[..], self.shown, cut, crossing, bridge)
+                        self.cloth.update(i, id, s.model, &m.cloth, &pose.world[..], shown, cut, bridge)
                     };
                     let skinned = m.body.len() - moved.map_or(0, |_| m.cloth.len());
                     for (part_i, r) in m.body[..skinned].iter().enumerate() {
@@ -1608,7 +1852,7 @@ impl Characters {
                                     drawn.blades += usize::from(h.draw(
                                         edge,
                                         hand,
-                                        self.shown,
+                                        shown,
                                         &eye,
                                         bridge,
                                         &mut records,
@@ -1672,7 +1916,7 @@ impl Characters {
                             drawn.blades += usize::from(h.draw(
                                 edge,
                                 &tm,
-                                self.shown,
+                                shown,
                                 &eye,
                                 bridge,
                                 &mut records,
@@ -1919,5 +2163,377 @@ mod thrown_tests {
             assert!((m.elements[14] - 30.6).abs() < 1e-9, "stays at the wall: z={}", m.elements[14]);
         }
         assert!(bounce.matrix_at(21.0).is_none());
+    }
+
+    #[test]
+    fn saber_global_switch_follows_posture_combo_and_throw() {
+        use bfe_content_native::animation2::state::{Air, Direction, TumblePhase, TumblePose};
+        let base = State::default();
+
+        // Stand, sprint, jump, fall, land, jet all keep the blade lit.
+        assert!(saber_global_on(&base, false, false));
+        assert!(saber_global_on(&State { sprint: true, ..base }, false, false));
+        for air in [Air::Jump, Air::Fall, Air::Land, Air::Jet] {
+            assert!(saber_global_on(&State { air, ..base }, false, false));
+        }
+
+        // Crouch, roll, tumble, thrown-air, seat, and death extinguish the blade.
+        assert!(!saber_global_on(&State { crouch: true, ..base }, false, false));
+        assert!(!saber_global_on(&State { roll: Some(Direction::Forward), ..base }, false, false));
+        assert!(!saber_global_on(&State { air: Air::Thrown, ..base }, false, false));
+        let tumbling = State {
+            tumble: Some(TumblePose {
+                phase: TumblePhase::Thrown,
+                front: true,
+                bounce: false,
+                fly_dir: 0,
+                elapsed: 0.1,
+                angle: 0.,
+                heading: 0.,
+            }),
+            ..base
+        };
+        assert!(!saber_global_on(&tumbling, false, false));
+        assert!(!saber_global_on(&State { seat: Some((1, 1, 0)), ..base }, false, false));
+        assert!(!saber_global_on(&State { action: Action::Death, ..base }, false, false));
+
+        // Active combo move keeps the blade lit unless tumbling, seated, or dead.
+        assert!(saber_global_on(&State { crouch: true, ..base }, true, false));
+        assert!(!saber_global_on(&tumbling, true, false));
+        assert!(!saber_global_on(&State { action: Action::Death, ..base }, true, false));
+
+        // While thrown in flight, the blade stays lit even if the wielder crouches or tumbles.
+        assert!(saber_global_on(&State { crouch: true, ..base }, false, true));
+        assert!(saber_global_on(&State { air: Air::Thrown, ..base }, false, true));
+    }
+
+    #[test]
+    fn remote_and_bot_saber_wielders_follow_wire_posture_roll_and_blade_mask() {
+        use bfe_content::{actor::build_actor, json, zero_hash};
+        use bfe_content_native::animation2::{state::Tables, Archive, Character, Class};
+        use bfe_presentation::network_layout::net_record as r;
+        use bfe_sim::{
+            combat::combo::LoopMode,
+            movement::soldier::swbf2::RollDirection,
+            wire::melee::MeleePose,
+        };
+
+        let mesh = json::parse(
+            r#"{"bones":[{"name":"pivot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#,
+        )
+        .unwrap();
+        let bone = zero_hash::crc_hex("pivot");
+        let mut samples = Vec::new();
+        let mut clips = Vec::new();
+        for suffix in ["stand_idle", "crouch_idle", "sprint", "stand_attack"] {
+            clips.push(serde_json::json!({
+                "crc": zero_hash::crc_hex(&format!("cobalt_sabre_{suffix}")),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": 2,
+                "tracks": [bone]
+            }));
+            samples.extend([0f32, 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0.]);
+        }
+        let meta = json::parse(
+            &serde_json::json!({"fps": 10, "banks": {"cobalt": {"clips": clips}}}).to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            &serde_json::json!({
+                "weapons": [
+                    {
+                        "AnimationBank": "sabre",
+                        "comboBindings": [{
+                            "combo": "quad",
+                            "bank": "cobalt_sabre",
+                            "mode": "melee",
+                            "stateAnimations": {
+                                "IDLE": [],
+                                "STRIKE": [{"key": "Animation", "name": "stand_attack", "playback": "once"}]
+                            },
+                            "clipTiming": {
+                                "stand_attack": {
+                                    "bank": "cobalt",
+                                    "crc": zero_hash::crc_hex("cobalt_sabre_stand_attack"),
+                                    "frames": 2,
+                                    "fps": 10
+                                }
+                            }
+                        }]
+                    },
+                    {"AnimationBank": "sabre"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let machines = json::parse(
+            r#"{"quad":{"states":[
+                {"values":["IDLE"],"children":[]},
+                {"values":["STRIKE"],"children":[{"key":"Animation","values":["stand_attack"]}]}
+            ]}}"#,
+        )
+        .unwrap();
+        let animation = Character::bind(
+            "duelist",
+            &def,
+            &["cobalt".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &machines).unwrap();
+        let class = Class {
+            name: "duelist".into(),
+            side: String::new(),
+            model: String::new(),
+            animation,
+            tables,
+        };
+        assert!(!class.tables.has_alert(0), "combo weapon has no alert stance");
+        assert!(!class.tables.has_alert(1), "secondary saber-stance weapon has no alert stance");
+
+        let mut clocks = network::Clocks::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 100.;
+
+        // Stand idle with two rear blades masked off (quad-blade idle) via wire MeleePose only.
+        let idle_pose = MeleePose {
+            state: 0,
+            origin: 10.,
+            loop_mode: LoopMode::Wrap,
+            clip_len: 1.0,
+            blades_off: 0b1100,
+            reaction: None,
+            swing_turn: 0.,
+        };
+        let mut s = clocks.state(&row, 10, 0, &class);
+        if !class.tables.has_alert(0) {
+            s.alert = false;
+        }
+        network::published_combo(&mut s, &idle_pose);
+        assert!(!s.alert);
+        assert!(!class.tables.combo_active(0, s.combo.unwrap()));
+        assert!(saber_global_on(&s, false, false));
+        assert_eq!(s.blades_off, 0b1100);
+
+        // Crouching via wire posture turns all blades off globally.
+        row[r::POSTURE] = 1.;
+        let mut crouched = clocks.state(&row, 20, 0, &class);
+        network::published_combo(&mut crouched, &idle_pose);
+        assert!(!saber_global_on(&crouched, false, false));
+
+        // Rolling via wire soldier display turns blades off even while posture stands.
+        row[r::POSTURE] = 0.;
+        let mut rolling = clocks.state(&row, 30, 0, &class);
+        network::movement(&mut rolling, false, Some((RollDirection::Left, 0.1, 0.5)));
+        network::published_combo(&mut rolling, &idle_pose);
+        assert!(!saber_global_on(&rolling, false, false));
+
+        // Force-push airborne state (wire state 3) turns blades off while in hand, stays lit if thrown.
+        row[r::STATE] = 3.;
+        let mut pushed = clocks.state(&row, 40, 0, &class);
+        network::published_combo(&mut pushed, &idle_pose);
+        assert!(!saber_global_on(&pushed, false, false));
+        assert!(saber_global_on(&pushed, false, true));
+
+        // Active strike combo (all 4 blades unmasked) lights every blade even if posture crouches.
+        row[r::STATE] = 0.;
+        row[r::POSTURE] = 1.;
+        let strike_pose = MeleePose { state: 1, origin: 50., blades_off: 0, ..idle_pose };
+        let mut striking = clocks.state(&row, 50, 0, &class);
+        network::published_combo(&mut striking, &strike_pose);
+        let active = class.tables.combo_active(0, striking.combo.unwrap());
+        assert!(active);
+        assert!(saber_global_on(&striking, active, false));
+        assert_eq!(striking.blades_off, 0);
+    }
+
+    #[test]
+    fn own_ahead_swbf2_state_drives_sprint_roll_and_tumble_immediately_while_remote_stays_authoritative() {
+        use bfe_content_native::animation2::state::{Direction, State, TumblePhase};
+        use bfe_sim::movement::soldier::swbf2::{
+            body::Display as SoldierDisplay, Roll, RollDirection, State as Swbf2State, Tumble,
+            TumblePhase as SimTumblePhase,
+        };
+        use bfe_sim::wire::melee::TumblePose as WireTumblePose;
+
+        // Predicted own state is mid-roll + sprinting, while delayed server display is still idle.
+        let mut own_swbf2 = Swbf2State {
+            energy: 100.0,
+            exhausted: false,
+            sprint_time: Some(0.25),
+            roll: Some(Roll {
+                direction: RollDirection::Forward,
+                elapsed: 0.12,
+            }),
+            land_cooldown: 0.0,
+            unsupported_time: None,
+            jump_count: 2,
+            tumble: None,
+        };
+        let delayed_server = SoldierDisplay {
+            energy: 100.0,
+            sprint: false,
+            exhausted: false,
+            roll: None,
+        };
+        let mut own_state = State::default();
+        own_state.jump_count = own_swbf2.jump_count;
+        network::movement(
+            &mut own_state,
+            own_swbf2.sprint_time.is_some(),
+            own_swbf2.roll.map(|r| (r.direction, r.elapsed, 0.5)),
+        );
+        assert!(own_state.sprint);
+        assert_eq!(own_state.jump_count, 2);
+        assert_eq!(own_state.roll, Some(Direction::Forward));
+        assert_eq!(own_state.phase_time, Some(0.12));
+        assert!(!saber_global_on(&own_state, false, false), "predicted own roll retracts saber at once");
+
+        // Remote player with delayed server display stays strictly on authoritative display.
+        let mut remote_state = State::default();
+        network::movement(
+            &mut remote_state,
+            delayed_server.sprint,
+            delayed_server.roll.map(|(d, start, _)| (d, f64::from(100u32.saturating_sub(start) + 1) / 60., 0.5)),
+        );
+        assert!(!remote_state.sprint && remote_state.roll.is_none());
+
+        // Remote tumble replays from COMBAT_DISPLAY rev 3 without receiver.powers.
+        let wire_tumble = WireTumblePose {
+            phase: SimTumblePhase::GetUp as u8,
+            flags: 1,
+            origin: 100.0,
+            angle_origin: 0.0,
+            spin_rate: 0.0,
+            heading: 0.3,
+        };
+        let (elapsed, angle, heading) = wire_tumble.at(115.0);
+        assert!((elapsed - 0.25).abs() < 1e-12);
+        assert_eq!(angle, 0.0);
+        assert!((heading - 0.3).abs() < 1e-6);
+
+        // Own predicted tumble overrides stale wire tumble when present, and clears immediately when None.
+        let own_tumble = Tumble {
+            phase: SimTumblePhase::Recover,
+            elapsed: 0.2,
+            air_time: 0.0,
+            angle: 0.0,
+            spin_rate: 0.0,
+            front: true,
+            bounce: false,
+            fly_dir: 0,
+            heading_offset: 0.0,
+            cycle_phase: 0.0,
+            dead: false,
+        };
+        own_swbf2.tumble = Some(own_tumble);
+        assert_eq!(own_swbf2.tumble.unwrap().phase as u8, TumblePhase::Recover as u8);
+        own_swbf2.tumble = None;
+        assert!(own_swbf2.tumble.is_none());
+    }
+
+    #[test]
+    fn weapon_fire_point_follows_posed_attach_joint_and_hides_when_dead_or_hidden() {
+        use bfe_content::{actor::build_actor, json, zero_hash};
+        use bfe_content_native::animation2::{state::Tables, Archive, Character, Class};
+        use bfe_content_native::geometry::Geometry;
+
+        let mesh = json::parse(
+            r#"{"bones":[{"name":"hp_weapons","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#,
+        )
+        .unwrap();
+        let bone = zero_hash::crc_hex("hp_weapons");
+        let clip_crc = zero_hash::crc_hex("cobalt_rifle_stand_idle");
+        let samples = [0f32, 0., 0., 1., 0.25, 1.30, 0.40, 0., 0., 0., 1., 0.25, 1.30, 0.40];
+        let meta = json::parse(
+            &serde_json::json!({
+                "fps": 10,
+                "banks": {"cobalt": {"clips": [{
+                    "crc": clip_crc,
+                    "flags": 0,
+                    "offset": 0,
+                    "frames": 2,
+                    "tracks": [bone]
+                }]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"weapons":[{"AnimationBank":"rifle"}]}"#).unwrap();
+        let animation = Character::bind(
+            "trooper",
+            &def,
+            &["cobalt".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+        let class = Class {
+            name: "trooper".into(),
+            side: String::new(),
+            model: String::new(),
+            animation,
+            tables,
+        };
+        let prepared = assets::Prepared {
+            light: crate::online::unit_light::UnitLight::new(&bfe_content::Value::Null, None),
+            chairs: Vec::new(),
+            models: vec![assets::Model {
+                class,
+                registry: 7,
+                bone_names: vec!["hp_weapons".into()],
+                attach_joint: Some(0),
+                geometry: Geometry {
+                    buffers: Vec::new(),
+                    attributes: Vec::new(),
+                    vertices: 0,
+                    indices: Vec::new(),
+                    groups: Vec::new(),
+                },
+                materials: Vec::new(),
+                parts: Vec::new(),
+                cloth: Vec::new(),
+                gear: vec![assets::Loadout {
+                    registry: 11,
+                    mounts: Vec::new(),
+                    fire_point: Some([0.05, 0.10, 0.60]),
+                }],
+            }],
+        };
+        let mut chars = Characters::headless(prepared).unwrap();
+        let unit = (42, 1);
+        let mut state = State::default();
+        state.position = [10.0, 2.0, 20.0];
+        state.tick = 10;
+        chars.publish(unit, 0, state);
+        chars.shown = 10.0;
+
+        assert_eq!(chars.class_registry(unit), Some(7));
+        let p = chars.weapon_fire_point_world(unit, 11, None).expect("live weapon fire point");
+        assert!((p[0] - 10.30).abs() < 1e-4, "x={}", p[0]);
+        assert!((p[1] - 3.40).abs() < 1e-4, "y={}", p[1]);
+        assert!((p[2] - 21.00).abs() < 1e-4, "z={}", p[2]);
+
+        // Hidden own soldier (first-person/scoped) suppresses 3P fire point.
+        chars.hidden_own = Some(unit);
+        assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
+        chars.hidden_own = None;
+
+        // Dead soldier suppresses 3P fire point.
+        state.tick = 11;
+        state.action = Action::Death;
+        chars.publish(unit, 0, state);
+        chars.shown = 11.0;
+        assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
     }
 }

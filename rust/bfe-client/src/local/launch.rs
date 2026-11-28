@@ -41,15 +41,37 @@ impl Prepared {
         Self::developer_mission_in(Context::new(), root, options, selection, preferences)
     }
 
+    /// [`Self::developer_mission`], telling `announce` the mission's query and
+    /// description as soon as its script has composed them, before the world
+    /// is built: the loading screen reads the battle's scene from them while
+    /// the rest of the admission runs.
+    pub fn developer_mission_announcing(
+        root: &std::path::Path, options: &bfe_sim::world::admit::Options,
+        selection: &bfe_sim::world::admit::mission::MissionSelection,
+        preferences: bfe_sim::world::admit::mission::MissionPreferences,
+        announce: &mut dyn FnMut(&str, &str),
+    ) -> Result<(Self, bfe_sim::world::admit::mission::MissionJournal), String> {
+        Self::developer_mission_announcing_in(Context::new(), root, options, selection, preferences, announce)
+    }
+
     /// Admit on a supplied authority when a local observer needs completed fixed ticks.
     pub fn developer_mission_in(
         context: Context, root: &std::path::Path, options: &bfe_sim::world::admit::Options,
         selection: &bfe_sim::world::admit::mission::MissionSelection,
         preferences: bfe_sim::world::admit::mission::MissionPreferences,
     ) -> Result<(Self, bfe_sim::world::admit::mission::MissionJournal), String> {
+        Self::developer_mission_announcing_in(context, root, options, selection, preferences, &mut |_, _| {})
+    }
+
+    fn developer_mission_announcing_in(
+        context: Context, root: &std::path::Path, options: &bfe_sim::world::admit::Options,
+        selection: &bfe_sim::world::admit::mission::MissionSelection,
+        preferences: bfe_sim::world::admit::mission::MissionPreferences,
+        announce: &mut dyn FnMut(&str, &str),
+    ) -> Result<(Self, bfe_sim::world::admit::mission::MissionJournal), String> {
         let files = DirFiles::from_resolved_root(root, selection.family);
         super::setup::select_developer_spawn_path(&context, selection.family)?;
-        let (world, journal) = context.world_mission_content(&files, options, selection, preferences)
+        let (world, journal) = context.world_mission_content_announcing(&files, options, selection, preferences, announce)
             .map_err(super::setup::describe)?;
         if options.family == bfe_family::GameFamily::Swbf2 && options.mode == "ass" {
             let seated = std::env::var_os("BFE_DEV_SWBF2_SEATED").as_deref() == Some(std::ffi::OsStr::new("1"));

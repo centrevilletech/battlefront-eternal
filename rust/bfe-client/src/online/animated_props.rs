@@ -81,7 +81,7 @@ impl Animated {
                 .iter()
                 .position(|b| matches!(b.name.to_lowercase().as_str(), "dummyroot" | "dummy_root"))
                 .unwrap_or(0);
-            let mut rig = HullRig::new(&def);
+            let mut rig = HullRig::try_new(&def)?;
             let inverses = rig
                 .bones
                 .iter()
@@ -253,7 +253,7 @@ impl Animated {
             let Some(model) = data.get("models").and_then(|m| m.get(name)) else { continue; };
             let def = bfe_pose::rig::content::hull_records(&Value::Null, model, &[], vec![], false);
             let root = def.bones.iter().position(|b| matches!(b.name.to_lowercase().as_str(), "dummyroot" | "dummy_root")).unwrap_or(0);
-            let mut rig = HullRig::new(&def);
+            let mut rig = HullRig::try_new(&def)?;
             let inverses = rig.bones.iter().chain(std::iter::once(&rig.static_bone)).map(|id| {
                 let mut m = rig.tree.node(*id).matrix_world; m.invert(); m
             }).collect::<Vec<_>>();

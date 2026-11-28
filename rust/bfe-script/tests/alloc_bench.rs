@@ -11,7 +11,7 @@ use bfe_script::{Value, Vm};
 static GLOBAL: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
 
 fn measure<F: FnOnce()>(f: F) -> (u32, u32) {
-    let totals = bfe_test_alloc::measure_all(f).1;
+    let totals = bfe_test_alloc::measure_thread_totals(f).1;
     (totals.allocations, totals.bytes)
 }
 

@@ -1,3 +1,4 @@
+import { Motion } from "../motion.slint";
 import { Theme, ControlState } from "../theme.slint";
 import { PageButton } from "../components/button.slint";
 import { PopupBox } from "../components/dialog.slint";
@@ -77,6 +78,13 @@ export global OptionsModel {
 }
 
 component OptionsHubBody inherits Rectangle {
+    // Kept for a moment after a page opened, its rows leaving (motion.slint); it shows what it
+    // showed and takes no input.
+    in property <bool> leaving: false;
+    property <string> kept-title;
+    init => { root.kept-title = OptionsModel.title; }
+    property <string> hub-title: OptionsModel.title;
+    changed hub-title => { if (!root.leaving) { root.kept-title = root.hub-title; } }
     property <length> button-width: min(400px, min(86 * Theme.vw, 30 * Theme.vw)) - 16px;
     // The earlier build puts 5.55vh between the title and the first button and keeps 0.55vh more
     // clear above the foot than the shared frame does.
@@ -89,7 +97,8 @@ component OptionsHubBody inherits Rectangle {
     title-el := PageTitle {
         x: (root.width - self.width) / 2;
         y: root.top-y;
-        title: OptionsModel.title;
+        title: root.leaving ? root.kept-title : OptionsModel.title;
+        motion-leaving: root.leaving;
     }
     VerticalLayout {
         x: (root.width - root.button-width) / 2;
@@ -101,15 +110,17 @@ component OptionsHubBody inherits Rectangle {
             label: item.label;
             disabled: item.disabled;
             focus-on-hover: false;
-            highlighted: OptionsModel.hub-rows-focused && index == OptionsModel.selected-hub-row && !item.disabled;
-            selected => { OptionsModel.hub-row-selected(index); }
-            activated => { OptionsModel.hub-row-activated(index); }
+            motion-leaving: root.leaving;
+            highlighted: (root.leaving || OptionsModel.hub-rows-focused) && index == OptionsModel.selected-hub-row && !item.disabled;
+            selected => { if (!root.leaving) { OptionsModel.hub-row-selected(index); } }
+            activated => { if (!root.leaving) { OptionsModel.hub-row-activated(index); } }
         }
     }
 }
 
 component OptionsRowsPanel inherits Rectangle {
     in property <int> first-index: 0;
+    in property <bool> leaving: false;
     in property <int> selected-index: OptionsModel.selected-option;
     property <length> pad-x: 2.2 * Theme.vw;
     property <length> pad-y: 2.4 * Theme.vh;
@@ -168,13 +179,14 @@ component OptionsRowsPanel inherits Rectangle {
                     disabled: item.disabled;
                     dim-value: item.dim-value;
                     focus-on-hover: false;
+                    inert: root.leaving;
                     visual-state: item.disabled ? ControlState.disabled
                         : (OptionsModel.options-focused && index == OptionsModel.selected-option) ? ControlState.focused
                         : ControlState.idle;
-                    selected => { OptionsModel.option-selected(index); }
-                    action => { OptionsModel.option-activated(index); }
-                    stepped(dir) => { OptionsModel.option-stepped(index, dir); }
-                    value-changed(val) => { OptionsModel.option-slider-changed(index, val); }
+                    selected => { if (!root.leaving) { OptionsModel.option-selected(index); } }
+                    action => { if (!root.leaving) { OptionsModel.option-activated(index); } }
+                    stepped(dir) => { if (!root.leaving) { OptionsModel.option-stepped(index, dir); } }
+                    value-changed(val) => { if (!root.leaving) { OptionsModel.option-slider-changed(index, val); } }
                 }
             }
         }
@@ -197,6 +209,7 @@ component OptionsRowsPanel inherits Rectangle {
 }
 
 component ControlsOptionsPanel inherits Rectangle {
+    in property <bool> leaving: false;
     property <length> pad-x: 2.2 * Theme.vw;
     property <length> pad-y: 2.4 * Theme.vh;
     property <length> note-reserve: 1.4 * Theme.note-font-size + 1.2 * Theme.vh;
@@ -222,9 +235,10 @@ component ControlsOptionsPanel inherits Rectangle {
                 label: tab.label;
                 selected-tab: tab.id == OptionsModel.active-tab;
                 focus-on-hover: false;
+                inert: root.leaving;
                 visual-state: OptionsModel.tabs-focused && index == OptionsModel.selected-tab ? ControlState.focused
                     : self.pressed ? ControlState.pressed : self.hovered ? ControlState.hover : ControlState.idle;
-                activated => { OptionsModel.tab-selected(index); }
+                activated => { if (!root.leaving) { OptionsModel.tab-selected(index); } }
             }
         }
 
@@ -243,13 +257,14 @@ component ControlsOptionsPanel inherits Rectangle {
                 disabled: item.disabled;
                 dim-value: item.dim-value;
                 focus-on-hover: false;
+                inert: root.leaving;
                 visual-state: item.disabled ? ControlState.disabled
                     : (OptionsModel.options-focused && index == OptionsModel.selected-option) ? ControlState.focused
                     : ControlState.idle;
-                selected => { OptionsModel.option-selected(index); }
-                action => { OptionsModel.option-activated(index); }
-                stepped(dir) => { OptionsModel.option-stepped(index, dir); }
-                value-changed(val) => { OptionsModel.option-slider-changed(index, val); }
+                selected => { if (!root.leaving) { OptionsModel.option-selected(index); } }
+                action => { if (!root.leaving) { OptionsModel.option-activated(index); } }
+                stepped(dir) => { if (!root.leaving) { OptionsModel.option-stepped(index, dir); } }
+                value-changed(val) => { if (!root.leaving) { OptionsModel.option-slider-changed(index, val); } }
             }
         }
 
@@ -309,6 +324,8 @@ export component OptionsScreenHost inherits Rectangle {
     in property <image> movie-frame;
     // False when the screen it sits on already draws the screen backdrop (the pause menu over a battle).
     in property <bool> backdrop: true;
+    // True while a battle-pause option page stays mounted to fade out back to the pause options list.
+    in property <bool> panel-leaving: false;
 
     if root.backdrop: BackdropMovies {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -317,40 +334,74 @@ export component OptionsScreenHost inherits Rectangle {
     }
     if root.backdrop && !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     if root.backdrop && !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    PageDim {
+    if !root.use-underlay && root.backdrop: PageDim {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         dimmed: OptionsModel.dim-behind;
     }
 
+    // Under the frame: a page coming in is drawn over the hub leaving (the earlier build's order).
+    if root.backdrop && (OptionsModel.subscreen == "options" || Motion.leaving-panel == "options"): OptionsHubBody {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        leaving: OptionsModel.subscreen != "options";
+    }
+    // Back on the hub from a page, the page stays drawn a moment while it leaves (motion.slint): its title,
+    // panel and middle button go out as the screen's would; what it showed is kept.
+    property <string> sub: OptionsModel.subscreen;
+    property <string> kept-page;
+    property <string> kept-title;
+    property <string> kept-middle;
+    init => { root.keep(); }
+    changed sub => { root.keep(); }
+    function keep() {
+        if (OptionsModel.subscreen != "options") {
+            root.kept-page = OptionsModel.subscreen;
+            root.kept-title = OptionsModel.title;
+            root.kept-middle = OptionsModel.middle-label;
+        }
+    }
+    property <string> page-title: OptionsModel.title;
+    property <string> page-middle: OptionsModel.middle-label;
+    changed page-title => { if (OptionsModel.subscreen != "options") { root.kept-title = root.page-title; } }
+    changed page-middle => { if (OptionsModel.subscreen != "options") { root.kept-middle = root.page-middle; } }
+    property <bool> page-leaving: root.panel-leaving || (OptionsModel.subscreen == "options" && root.kept-page != ""
+        && Motion.leaving-panel == "options:" + (root.kept-page == "options-game" ? "game"
+            : root.kept-page == "options-video" ? "video" : root.kept-page == "options-audio" ? "audio"
+            : root.kept-page == "options-controls" ? "controls" : root.kept-page == "options-integrations" ? "integrations" : "page"));
+    property <string> page: root.panel-leaving ? OptionsModel.subscreen : root.page-leaving ? root.kept-page : OptionsModel.subscreen;
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: OptionsModel.subscreen == "options" ? "" : OptionsModel.title;
-        layout: OptionsModel.subscreen == "options" ? ScreenLayout.rows : ScreenLayout.options;
+        title: root.panel-leaving ? OptionsModel.title : root.page-leaving ? root.kept-title : OptionsModel.subscreen == "options" ? "" : OptionsModel.title;
+        title-leaving: root.page-leaving;
+        layout: root.page == "options" ? ScreenLayout.rows : ScreenLayout.options;
         footer-focus-on-hover: false;
-        left-label: OptionsModel.left-label;
-        middle-label: OptionsModel.middle-label;
+        left-label: root.panel-leaving ? "" : OptionsModel.left-label;
+        middle-label: root.panel-leaving ? OptionsModel.middle-label : root.page-leaving ? root.kept-middle : OptionsModel.middle-label;
+        middle-leaving: root.page-leaving;
         left-highlighted: OptionsModel.left-focused;
         middle-highlighted: OptionsModel.middle-focused;
-        brand-visible: true;
+        brand-visible: root.backdrop;
         left-selected => { OptionsModel.left-selected(); }
         middle-selected => { OptionsModel.middle-selected(); }
         left-activated => { OptionsModel.left-activated(); }
         middle-activated => { OptionsModel.middle-activated(); }
 
-        if OptionsModel.subscreen == "options-game"
-            || OptionsModel.subscreen == "options-video"
-            || OptionsModel.subscreen == "options-audio"
-            || OptionsModel.subscreen == "options-integrations": OptionsRowsPanel {
+        if root.page == "options-game"
+            || root.page == "options-video"
+            || root.page == "options-audio"
+            || root.page == "options-integrations": OptionsRowsPanel {
             x: 0px; y: 0px; width: frame.body-width; height: frame.body-height;
             first-index: OptionsModel.first-option;
+            leaving: root.page-leaving;
+            opacity: root.page-leaving ? 1 - Motion.body-out : 1;
+            transform-scale: root.page-leaving ? 1 - 0.03 * Motion.body-out : 1;
         }
 
-        if OptionsModel.subscreen == "options-controls": ControlsOptionsPanel {
+        if root.page == "options-controls": ControlsOptionsPanel {
             x: 0px; y: 0px; width: frame.body-width; height: frame.body-height;
+            leaving: root.page-leaving;
+            opacity: root.page-leaving ? 1 - Motion.body-out : 1;
+            transform-scale: root.page-leaving ? 1 - 0.03 * Motion.body-out : 1;
         }
     }
 
-    if OptionsModel.subscreen == "options": OptionsHubBody {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-    }
 }

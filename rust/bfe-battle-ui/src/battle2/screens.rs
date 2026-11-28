@@ -35,14 +35,14 @@ pub struct Screens {
     pub menu: Menu,
     /// Localized pilot binding, refreshed at admission and when controls change.
     pub takeoff_key: String,
+    /// The player's Accept and Decline keys as the 2005 game captions them (the hero offer names them).
+    pub hero_keys: [String; 2],
     pub style: Style,
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
     areas: Areas,
     viewport: [f64; 2],
-    stats: super::playing::Stats,
-    flashes: super::space::Flashes,
-    leaving: super::playing::Leaving,
+    playing: super::playing::Memory,
 }
 
 impl Screens {
@@ -54,13 +54,12 @@ impl Screens {
             catalog,
             menu: Menu::default(),
             takeoff_key: String::new(),
+            hero_keys: Default::default(),
             style: Style::for_theme(theme),
             omitted_quads: 0,
             areas: Areas(Vec::with_capacity(256)),
             viewport: [1024., 768.],
-            stats: Default::default(),
-            flashes: Default::default(),
-            leaving: Default::default(),
+            playing: Default::default(),
         }
     }
     pub fn hit(&self, position: [f64; 2]) -> Hit {
@@ -103,9 +102,8 @@ impl Screens {
                 view,
                 fraction,
                 &self.takeoff_key,
-                &mut self.stats,
-                &mut self.flashes,
-                &mut self.leaving,
+                &self.hero_keys,
+                &mut self.playing,
             ),
         }
         self.omitted_quads = p.omitted_quads;

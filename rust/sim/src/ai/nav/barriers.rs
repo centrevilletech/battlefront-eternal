@@ -474,6 +474,85 @@ impl BarrierSet {
         false
     }
 
+    /// Collect clear points on the outer boundary of a cluster of overlapping
+    /// barriers containing `p`, using only the barriers' own authored face
+    /// ejections and outer corners. Unreachable from 2004 paths; used by 2005
+    /// waypoint ejection when a hub lies inside overlapping barriers.
+    pub(crate) fn eject_cluster(
+        &mut self,
+        p: Vec3,
+        r: f64,
+        mask: u32,
+        out: &mut [Vec3; 16],
+    ) -> usize {
+        let (clear, first) = self.point_clear(p, r, mask);
+        if clear {
+            out[0] = p;
+            return 1;
+        }
+        let Some(first_bi) = first else {
+            return 0;
+        };
+        let mut seen = [0usize; 8];
+        seen[0] = first_bi;
+        let mut seen_len = 1usize;
+        let mut count = 0usize;
+        let mut scores = [FLT_MAX; 16];
+        let mut idx = 0usize;
+        while idx < seen_len {
+            let bi = seen[idx];
+            idx += 1;
+            let mut cands = [Vec3::default(); 8];
+            {
+                let b = &self.list[bi];
+                for i in 0..4 {
+                    let (_, mut ej) = ejection(b, p, r, i);
+                    ej.y = p.y;
+                    cands[i] = ej;
+                    let mut c = corner(b, i, r, 0.05);
+                    c.y = p.y;
+                    cands[4 + i] = c;
+                }
+            }
+            for cand in cands {
+                let (ok, blocker) = self.point_clear(cand, r, mask);
+                if ok {
+                    let dx = cand.x - p.x;
+                    let dz = cand.z - p.z;
+                    let d2 = dx * dx + dz * dz;
+                    if count < out.len() {
+                        out[count] = cand;
+                        scores[count] = d2;
+                        count += 1;
+                    } else if let Some((worst_i, &worst_d2)) = scores
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                    {
+                        if d2 < worst_d2 {
+                            out[worst_i] = cand;
+                            scores[worst_i] = d2;
+                        }
+                    }
+                } else if let Some(nb) = blocker {
+                    if seen_len < seen.len() && !seen[..seen_len].contains(&nb) {
+                        seen[seen_len] = nb;
+                        seen_len += 1;
+                    }
+                }
+            }
+        }
+        for i in 0..count {
+            for j in i + 1..count {
+                if scores[j] < scores[i] {
+                    scores.swap(i, j);
+                    out.swap(i, j);
+                }
+            }
+        }
+        count
+    }
+
     /// barriers.js:265. Shortens `e` to the nearest crossing; the crossed
     /// edge's normal comes back in `normal` when given.
     pub fn obstruct(&mut self, s: Vec3, e: &mut Vec3, r: f64, mask: u32, mut work: Option<&mut Work>, normal: Option<&mut Vec3>) -> bool {

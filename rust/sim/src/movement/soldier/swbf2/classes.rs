@@ -1,7 +1,11 @@
 //! A 2005 soldier class's movement, read from the matched prepared content:
 //! its numbers (the class record's properties, its jetpack among them, the
 //! frame count of its forward roll clip and the lengths of its two stand-up
-//! clips) and the acceleration its body takes. This is the one rule for local
+//! clips) and the acceleration its body takes. A number the class leaves out
+//! is the one the 2005 game's soldier class holds before it reads a class
+//! ([`DEFAULT_CONTROL_SPEEDS`] and the defaults beside it): some of the
+//! game's own classes carry only the 2004 game's keys and move by those
+//! defaults alone. This is the one rule for local
 //! play, the authority and prediction: a networked battle's admission
 //! registers the numbers on the server and builds its bodies by it; a client
 //! reads both from its own copy of the same content, which the match's
@@ -63,27 +67,62 @@ pub fn jetpack(record: &Value) -> Result<Option<Jetpack>, String> {
     }))
 }
 
-/// A class's `ControlSpeed` row for one posture.
-pub(crate) fn control_speed(record: &Value, mode: &str) -> Result<ControlSpeed, &'static str> {
-    for (key, line) in pairs(record).rev() {
+/// The `ControlSpeed` rows of the 2005 game's soldier class before it reads a
+/// class (forward, strafe, turn): the row a class that names none moves by.
+pub const DEFAULT_CONTROL_SPEEDS: [(&str, [f64; 3]); 7] = [
+    ("stand", [1.0, 1.0, 1.0]),
+    ("crouch", [0.7, 0.6, 1.0]),
+    ("sprint", [1.5, 0.5, 0.2]),
+    ("jump", [0.03, 0.03, 0.5]),
+    ("jet", [0.3, 0.3, 1.0]),
+    ("roll", [0.02, 0.02, 0.6]),
+    ("tumble", [0.0, 0.0, 0.1]),
+];
+/// The 2005 soldier class's `SprintAccelerateTime` before it reads a class.
+pub const DEFAULT_SPRINT_ACCELERATE_TIME: f64 = 0.5;
+/// Its energy numbers: capacity (`EnergyBar`), the balance a sprint waits for
+/// after exhaustion (`EnergyMinSprint`), moving and idle recovery
+/// (`EnergyRestore`, `EnergyRestoreIdle`), the sprint's drain and the costs
+/// of a jump and a roll.
+pub const DEFAULT_ENERGY_BAR: f64 = 100.0;
+pub const DEFAULT_ENERGY_MIN_SPRINT: f64 = 20.0;
+pub const DEFAULT_ENERGY_RESTORE: f64 = 10.0;
+pub const DEFAULT_ENERGY_RESTORE_IDLE: f64 = 15.0;
+pub const DEFAULT_ENERGY_DRAIN_SPRINT: f64 = 20.0;
+pub const DEFAULT_ENERGY_COST_JUMP: f64 = 10.0;
+pub const DEFAULT_ENERGY_COST_ROLL: f64 = 10.0;
+/// What a jump out of a sprint costs at least; no stock class names its own.
+pub const DEFAULT_ENERGY_COST_JUMP_SPRINT: f64 = 30.0;
+/// The take-off speed of its jump is 8 m/s: the `JumpHeight` that gives it
+/// under the soldier's gravity of 18 m/s per second.
+pub const DEFAULT_JUMP_HEIGHT: f64 = 16.0 / 9.0;
+pub const DEFAULT_JUMP_FORWARD_SPEED_FACTOR: f64 = 1.3;
+pub const DEFAULT_JUMP_STRAFE_SPEED_FACTOR: f64 = 1.0;
+pub const DEFAULT_ROLL_SPEED_FACTOR: f64 = 1.7;
+
+/// A class's `ControlSpeed` row for one posture, read as the game reads its
+/// rows: in order from the default row, each row of the posture replaces the
+/// numbers it gives (forward, then strafe, then turn); a word that is not
+/// a number ends the row there, and the numbers after it stay.
+pub(crate) fn control_speed(record: &Value, mode: &str) -> ControlSpeed {
+    let [mut forward, mut strafe, mut turn] = DEFAULT_CONTROL_SPEEDS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(mode))
+        .map_or([0.; 3], |(_, row)| *row);
+    for (key, line) in pairs(record) {
         if key.eq_ignore_ascii_case("ControlSpeed") {
             let mut words = line.split_ascii_whitespace();
             if words.next().is_some_and(|s| s.eq_ignore_ascii_case(mode)) {
-                let mut next = || {
-                    words
-                        .next()
-                        .and_then(|s| s.parse::<f64>().ok())
-                        .ok_or("invalid ControlSpeed")
-                };
-                return Ok(ControlSpeed {
-                    forward: next()?,
-                    strafe: next()?,
-                    turn: next()?,
-                });
+                for slot in [&mut forward, &mut strafe, &mut turn] {
+                    match words.next().and_then(|s| s.parse::<f64>().ok()) {
+                        Some(value) => *slot = value,
+                        None => break,
+                    }
+                }
             }
         }
     }
-    Err("missing ControlSpeed")
+    ControlSpeed { forward, strafe, turn }
 }
 
 /// The acceleration a class's body takes in place of the soldier default:
@@ -111,37 +150,45 @@ pub fn tuning(
     getup_front_seconds: f64,
     getup_back_seconds: f64,
 ) -> Result<Tuning, String> {
-    let number = |key: &str| {
-        pairs(record)
-            .rev()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .and_then(|(_, v)| v.parse::<f64>().ok())
+    let last = |key: &str| pairs(record).rev().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v);
+    let number = |key: &str| last(key).and_then(|v| v.parse::<f64>().ok());
+    // The class's last value of `key`, the game's default when it gives none.
+    let given = |key: &str| {
+        last(key).map(|v| v.parse::<f64>().map_err(|_| format!("invalid infantry property {key}"))).transpose()
     };
-    let need = |key: &str| number(key).ok_or_else(|| format!("missing infantry property {key}"));
+    let or = |key: &str, default: f64| given(key).map(|v| v.unwrap_or(default));
+    // A capacity or recovery threshold left out keeps the two in order, as
+    // the game's readers do: the threshold never above the capacity.
+    let (energy_capacity, energy_min_sprint) = match (given("EnergyBar")?, given("EnergyMinSprint")?) {
+        (Some(capacity), Some(threshold)) => (capacity, threshold),
+        (Some(capacity), None) => (capacity, if capacity < DEFAULT_ENERGY_MIN_SPRINT { capacity } else { DEFAULT_ENERGY_MIN_SPRINT }),
+        (None, Some(threshold)) => (if threshold > DEFAULT_ENERGY_BAR { threshold } else { DEFAULT_ENERGY_BAR }, threshold),
+        (None, None) => (DEFAULT_ENERGY_BAR, DEFAULT_ENERGY_MIN_SPRINT),
+    };
     let speed = |mode: &str| control_speed(record, mode);
     let value = Tuning {
-        stand: speed("stand")?,
-        crouch: speed("crouch")?,
-        jump: speed("jump")?,
-        jet: speed("jet")?,
-        sprint: speed("sprint")?,
-        roll: speed("roll")?,
-        tumble: speed("tumble")?,
+        stand: speed("stand"),
+        crouch: speed("crouch"),
+        jump: speed("jump"),
+        jet: speed("jet"),
+        sprint: speed("sprint"),
+        roll: speed("roll"),
+        tumble: speed("tumble"),
         jetpack: jetpack(record)?,
-        sprint_accelerate_time: need("SprintAccelerateTime")?,
-        energy_capacity: need("EnergyBar")?,
+        sprint_accelerate_time: or("SprintAccelerateTime", DEFAULT_SPRINT_ACCELERATE_TIME)?,
+        energy_capacity,
         energy_floor: 0.,
-        energy_restore: need("EnergyRestore")?,
-        energy_restore_idle: need("EnergyRestoreIdle")?,
-        energy_drain_sprint: need("EnergyDrainSprint")?,
-        energy_min_sprint: need("EnergyMinSprint")?,
-        energy_cost_jump: need("EnergyCostJump")?,
-        energy_cost_jump_sprint: number("EnergyCostJumpSprint"),
-        energy_cost_roll: need("EnergyCostRoll")?,
-        jump_height: need("JumpHeight")?,
-        jump_forward_speed_factor: need("JumpForwardSpeedFactor")?,
-        jump_strafe_speed_factor: need("JumpStrafeSpeedFactor")?,
-        roll_speed_factor: need("RollSpeedFactor")?,
+        energy_restore: or("EnergyRestore", DEFAULT_ENERGY_RESTORE)?,
+        energy_restore_idle: or("EnergyRestoreIdle", DEFAULT_ENERGY_RESTORE_IDLE)?,
+        energy_drain_sprint: or("EnergyDrainSprint", DEFAULT_ENERGY_DRAIN_SPRINT)?,
+        energy_min_sprint,
+        energy_cost_jump: or("EnergyCostJump", DEFAULT_ENERGY_COST_JUMP)?,
+        energy_cost_jump_sprint: Some(or("EnergyCostJumpSprint", DEFAULT_ENERGY_COST_JUMP_SPRINT)?),
+        energy_cost_roll: or("EnergyCostRoll", DEFAULT_ENERGY_COST_ROLL)?,
+        jump_height: or("JumpHeight", DEFAULT_JUMP_HEIGHT)?,
+        jump_forward_speed_factor: or("JumpForwardSpeedFactor", DEFAULT_JUMP_FORWARD_SPEED_FACTOR)?,
+        jump_strafe_speed_factor: or("JumpStrafeSpeedFactor", DEFAULT_JUMP_STRAFE_SPEED_FACTOR)?,
+        roll_speed_factor: or("RollSpeedFactor", DEFAULT_ROLL_SPEED_FACTOR)?,
         roll_frames,
         recover_from_tumble: number("RecoverFromTumble").is_some_and(|v| v != 0.),
         getup_front_seconds,
@@ -229,20 +276,62 @@ mod tests {
         rows.push(("controlspeed", "SPRINT 1.8 0.45 0.55"));
         let t = tuning(&record(&rows), 26, 1.2, 1.4).unwrap();
         assert_eq!((t.energy_capacity, t.sprint.forward, t.sprint.turn, t.roll_frames), (75., 1.8, 0.55, 26));
-        assert_eq!((t.stand.strafe, t.energy_cost_jump_sprint, t.energy_floor), (0.8, None, 0.));
+        assert_eq!((t.stand.strafe, t.energy_cost_jump_sprint, t.energy_floor), (0.8, Some(30.), 0.));
         assert_eq!((t.getup_front_seconds, t.getup_back_seconds, t.recover_from_tumble), (1.2, 1.4, false));
         rows.push(("EnergyCostJumpSprint", "3"));
         assert_eq!(tuning(&record(&rows), 26, 1.2, 1.4).unwrap().energy_cost_jump_sprint, Some(3.));
-        // Each missing or unreadable property is named.
-        let without = |key: &str| complete().into_iter().filter(|(k, _)| *k != key).collect::<Vec<_>>();
-        assert_eq!(tuning(&record(&without("EnergyBar")), 26, 1.2, 1.4).unwrap_err(), "missing infantry property EnergyBar");
-        assert_eq!(tuning(&record(&without("ControlSpeed")), 26, 1.2, 1.4).unwrap_err(), "missing ControlSpeed");
-        let mut odd = complete();
-        odd.push(("ControlSpeed", "roll 0.0 fast 0.2"));
-        assert_eq!(tuning(&record(&odd), 26, 1.2, 1.4).unwrap_err(), "invalid ControlSpeed");
+        // An unreadable property is named; a value out of range refuses.
+        let mut unreadable = complete();
+        unreadable.push(("EnergyRestore", "plenty"));
+        assert_eq!(tuning(&record(&unreadable), 26, 1.2, 1.4).unwrap_err(), "invalid infantry property EnergyRestore");
         let mut negative = complete();
         negative.push(("JumpHeight", "-1"));
         assert!(tuning(&record(&negative), 26, 1.2, 1.4).is_err());
+    }
+
+    // A class that leaves a number out moves by the game's soldier class
+    // default; one with no movement rows at all (only the 2004 game's keys)
+    // moves by the defaults alone.
+    #[test]
+    fn a_number_a_class_leaves_out_is_the_game_default() {
+        let bare = tuning(&record(&[("MaxSpeed", "5"), ("Acceleraton", "40")]), 0, 1.2, 1.4).unwrap();
+        let rows = [bare.stand, bare.crouch, bare.sprint, bare.jump, bare.jet, bare.roll, bare.tumble];
+        for ((mode, default), row) in DEFAULT_CONTROL_SPEEDS.iter().zip(rows) {
+            assert_eq!([row.forward, row.strafe, row.turn], *default, "{mode}");
+        }
+        assert_eq!((bare.sprint_accelerate_time, bare.energy_capacity, bare.energy_min_sprint, bare.energy_restore,
+            bare.energy_restore_idle, bare.energy_drain_sprint, bare.energy_cost_jump, bare.energy_cost_roll),
+            (0.5, 100., 20., 10., 15., 20., 10., 10.));
+        assert_eq!((bare.jump_forward_speed_factor, bare.jump_strafe_speed_factor, bare.roll_speed_factor), (1.3, 1., 1.7));
+        assert_eq!(bare.energy_cost_jump_sprint, Some(30.));
+        assert_eq!((2. * crate::movement::soldier::GRAVITY * bare.jump_height).sqrt(), 8.);
+        assert!(bare.jetpack.is_none() && !bare.recover_from_tumble);
+        // One number left out among the rest.
+        let without = |key: &str| complete().into_iter().filter(|(k, _)| *k != key).collect::<Vec<_>>();
+        let t = tuning(&record(&without("EnergyCostRoll")), 26, 1.2, 1.4).unwrap();
+        assert_eq!((t.energy_cost_roll, t.energy_cost_jump, t.energy_capacity), (10., 2., 60.));
+        // A capacity below the default threshold holds the threshold at it;
+        // a threshold above the default capacity raises the capacity to it.
+        let low = tuning(&record(&[("EnergyBar", "12")]), 0, 1.2, 1.4).unwrap();
+        assert_eq!((low.energy_capacity, low.energy_min_sprint), (12., 12.));
+        let high = tuning(&record(&[("EnergyMinSprint", "130")]), 0, 1.2, 1.4).unwrap();
+        assert_eq!((high.energy_capacity, high.energy_min_sprint), (130., 130.));
+    }
+
+    // Rows apply in order; a row of a posture replaces the numbers it gives
+    // and stops at a word that is not a number.
+    #[test]
+    fn control_speed_rows_replace_the_numbers_they_give() {
+        let mut rows = complete();
+        rows.push(("ControlSpeed", "crouch 0.25"));
+        rows.push(("ControlSpeed", "roll 0.5 fast 0.9"));
+        rows.push(("ControlSpeed", "jet"));
+        let t = tuning(&record(&rows), 26, 1.2, 1.4).unwrap();
+        assert_eq!([t.crouch.forward, t.crouch.strafe, t.crouch.turn], [0.25, 0.4, 0.9]);
+        assert_eq!([t.roll.forward, t.roll.strafe, t.roll.turn], [0.5, 0., 0.2]);
+        assert_eq!([t.jet.forward, t.jet.strafe, t.jet.turn], [0.6, 0.6, 0.6]);
+        let partial = tuning(&record(&[("ControlSpeed", "sprint 2.5 0.75")]), 0, 1.2, 1.4).unwrap();
+        assert_eq!([partial.sprint.forward, partial.sprint.strafe, partial.sprint.turn], [2.5, 0.75, 0.2]);
     }
 
     // An invented jet class: an ignition energy cost or none, hover or not, its

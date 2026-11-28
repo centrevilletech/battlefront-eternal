@@ -46,7 +46,7 @@ impl SpaceDoorSkin {
                     )
                 })
                 .unwrap_or(0);
-            let mut rig = HullRig::new(&desc);
+            let mut rig = HullRig::try_new(&desc)?;
             let inverses: Vec<_> = rig
                 .bones
                 .iter()

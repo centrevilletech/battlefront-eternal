@@ -37,7 +37,7 @@ impl Fixture {
         let terrain = build(Positions::F32(&floor), &indices);
         let map = MapCollision {
             tri_bounds: triangle_bounds(&positions, &indices),
-            grid: Some(TriangleGrid::new(&floor, &indices)),
+            grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
             positions: positions.into(),
             indices: indices.clone().into(),
             polygons: vec![0, 1].into(),
@@ -111,6 +111,7 @@ impl Fixture {
             observed: vec![None; 2],
             life_serial: 0,
             tick: 0,
+            flag_carriers: Vec::new(),
         };
         let body = Soldier {
             mover: -1.,

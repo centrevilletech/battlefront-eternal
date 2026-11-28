@@ -90,9 +90,21 @@ pub const PROVISIONAL_TURRET_DEG_THRESHOLD: f64 = 10.0;
 /// `MaxTurnSpeed` is authored (rad/s).
 pub const PROVISIONAL_TURRET_DEFAULT_RATE_RAD: f64 = 1.5;
 
-/// Provisional barrel alignment cosine threshold required before a self-piloted
-/// auto-turret opens fire.
-pub const PROVISIONAL_TURRET_ALIGN_COS: f64 = 0.96;
+/// Barrel alignment cosine threshold required before a self-piloted
+/// auto-turret opens fire (`cos(PI / 8) = 22.5` degrees).
+pub const TURRET_ALIGN_COS: f64 = 0.923_879_532_511_286_7;
+
+/// Minimum squared target distance before enforcing the turret perpendicular
+/// miss cap (`20 m` squared).
+pub const TURRET_PERP_MIN_DIST_SQ: f64 = 400.0;
+
+/// Maximum perpendicular miss distance for a self-piloted turret firing at a
+/// flyer past `20 m` (metres).
+pub const TURRET_PERP_CAP_FLYER: f64 = 50.0;
+
+/// Maximum perpendicular miss distance for a self-piloted turret firing at a
+/// non-flyer past `20 m` (metres).
+pub const TURRET_PERP_CAP_GROUND: f64 = 20.0;
 
 /// Provisional fallback muzzle standoff past turret bounding radius when
 /// `vehicles.json` does not supply fire points (metres).
@@ -111,6 +123,7 @@ pub struct SpaceSoldierTarget {
     pub radius: f64,
     pub team: i32,
     pub is_human: bool,
+    pub aim_miss_radius: f64,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
 }
@@ -175,6 +188,8 @@ pub struct SpaceTurretState {
     pub shots_fired: u32,
     /// Model-space turret muzzle offsets resolved from `vehicles.json`.
     pub muzzle_offsets: Vec<[f64; 3]>,
+    /// Model-space aimer pivot around which `muzzle_offsets` rotate with `(yaw, pitch)`.
+    pub muzzle_pivot: [f64; 3],
     /// Active soldier controlling this turret through a linked `remoteterminal`.
     pub remote_operator: Option<SpacePilotId>,
     pub pending_remote_aim: Option<[f64; 3]>,
@@ -276,8 +291,9 @@ pub struct SpaceBuildingAttachment {
     pub ai_damage_threshold: f64,
     pub damage_category: SpaceDamageCategory,
     pub death_explosion: Option<SpaceExplosionSpec>,
-    /// Previous tick's canonical alive state for respawn edge detection.
+    /// Previous tick's canonical life and alive state for respawn and infantry-kill edge detection.
     pub last_life: Option<f64>,
+    pub last_alive: bool,
     pub turret: Option<SpaceTurretState>,
     pub terminal: Option<SpaceTerminalState>,
 }
@@ -681,6 +697,82 @@ pub fn attach_rocket_blasts(weapons: &mut [SpaceWeaponSpec], def: &Value, map_cl
 pub const PROVISIONAL_TURRET_YAW_LIMITS: (f64,f64) = (-180.0,180.0);
 pub const PROVISIONAL_TURRET_PITCH_LIMITS: (f64,f64) = (-30.0,60.0);
 
+/// Parses a turret's effective up-positive pitch limits (radians) from its
+/// down-positive seat `PitchLimits` and up-positive `AimerPitchLimits`.
+pub fn turret_pitch_limits_rad(
+    pitch_limits: Option<&str>,
+    aimer_pitch_limits: Option<&str>,
+) -> (f64, f64) {
+    let seat = pitch_limits.map(|raw| {
+        let (p0, p1) = parse_pair_f64(Some(raw), PROVISIONAL_TURRET_PITCH_LIMITS);
+        let (lo, hi) = if p0 <= p1 { (p0, p1) } else { (p1, p0) };
+        (-hi, -lo)
+    });
+    let aimer = aimer_pitch_limits.map(|raw| {
+        let (a0, a1) = parse_pair_f64(Some(raw), PROVISIONAL_TURRET_PITCH_LIMITS);
+        if a0 <= a1 { (a0, a1) } else { (a1, a0) }
+    });
+    let (lo_deg, hi_deg) = match (seat, aimer) {
+        (Some((s0, s1)), Some((a0, a1))) => {
+            let lo = v8math::max(s0, a0);
+            let hi = v8math::min(s1, a1);
+            if lo <= hi { (lo, hi) } else { (s0, s1) }
+        }
+        (Some(s), None) => s,
+        (None, Some(a)) => a,
+        (None, None) => PROVISIONAL_TURRET_PITCH_LIMITS,
+    };
+    (lo_deg * PI / 180.0, hi_deg * PI / 180.0)
+}
+
+/// Resolves a turret's bind-pose muzzle offsets and aimer pivot from `vehicles.json`.
+fn turret_muzzles_and_pivot(
+    pack: Option<&Swbf2VehiclePack>,
+    class_name: &str,
+    weapon_name: &str,
+) -> (Vec<[f64; 3]>, [f64; 3]) {
+    let Some(pack) = pack else {
+        return (Vec::new(), [0.0; 3]);
+    };
+    let Some(cls) = pack.class(class_name) else {
+        return (Vec::new(), [0.0; 3]);
+    };
+    let joint_pos = |joint: usize| -> Option<[f64; 3]> {
+        let j = pack.model(cls.model.as_deref()?)?.skeleton.get(joint)?;
+        Some([j.matrix[12], j.matrix[13], j.matrix[14]])
+    };
+    let point_pos = |prop: &str| -> Option<[f64; 3]> {
+        cls.points
+            .iter()
+            .find(|p| p.property.eq_ignore_ascii_case(prop))
+            .and_then(|p| p.model_position().or_else(|| joint_pos(p.joint?)))
+    };
+    let pivot = point_pos("AimerNodeName")
+        .or_else(|| point_pos("TurretNodeName"))
+        .unwrap_or([0.0; 3]);
+    let has_fire_point = cls
+        .points
+        .iter()
+        .any(|p| p.property.eq_ignore_ascii_case("FirePointName"));
+    let mut muzzles = cls.weapon_muzzles(weapon_name, None);
+    if !has_fire_point {
+        if let Some(hp_fire) = cls
+            .model
+            .as_deref()
+            .and_then(|m| pack.model(m))
+            .and_then(|m| {
+                m.skeleton
+                    .iter()
+                    .find(|j| j.name.eq_ignore_ascii_case("hp_fire"))
+            })
+            .map(|j| [j.matrix[12], j.matrix[13], j.matrix[14]])
+        {
+            muzzles = vec![hp_fire];
+        }
+    }
+    (muzzles, pivot)
+}
+
 /// Resolves a placed turret's weapon, ordnance and blast through the classes
 /// they inherit, read as a craft's weapon is, and its target filter.
 pub fn parse_map_class_weapon(
@@ -824,9 +916,9 @@ pub fn build_space_attachments_and_doors(
                 placed_or_class_prop(obj, &class, "YawLimits", ""),
                 PROVISIONAL_TURRET_YAW_LIMITS,
             );
-            let (pitch_min_deg, pitch_max_deg) = parse_pair_f64(
+            let (pitch_min, pitch_max) = turret_pitch_limits_rad(
                 placed_or_class_prop(obj, &class, "PitchLimits", ""),
-                PROVISIONAL_TURRET_PITCH_LIMITS,
+                placed_or_class_prop(obj, &class, "AimerPitchLimits", ""),
             );
             let turn_raw = parse_f64(
                 placed_or_class_prop(obj, &class, "TurnRate", "")
@@ -839,10 +931,8 @@ pub fn build_space_attachments_and_doors(
                     .or_else(|| placed_or_class_prop(obj, &class, "MaxTurnSpeed", "")),
                 PROVISIONAL_TURRET_DEFAULT_RATE_RAD,
             );
-            let muzzle_offsets = vehicle_pack
-                .and_then(|vp| vp.class(&obj.class))
-                .map(|cls| cls.weapon_muzzles(weapon_name, None))
-                .unwrap_or_default();
+            let (muzzle_offsets, muzzle_pivot) =
+                turret_muzzles_and_pivot(vehicle_pack, &obj.class, weapon_name);
             Some(SpaceTurretState {
                 pilot_type,
                 weapon,
@@ -853,8 +943,8 @@ pub fn build_space_attachments_and_doors(
                 prev_pitch: 0.0,
                 yaw_min: yaw_min_deg * PI / 180.0,
                 yaw_max: yaw_max_deg * PI / 180.0,
-                pitch_min: pitch_min_deg * PI / 180.0,
-                pitch_max: pitch_max_deg * PI / 180.0,
+                pitch_min,
+                pitch_max,
                 turn_rate: normalize_turret_rate_rad(turn_raw),
                 pitch_rate: normalize_turret_rate_rad(pitch_raw),
                 clock: Default::default(),
@@ -866,6 +956,7 @@ pub fn build_space_attachments_and_doors(
                 overheated: false,
                 shots_fired: 0,
                 muzzle_offsets,
+                muzzle_pivot,
                 remote_operator: None,
                 pending_remote_aim: None,
                 pending_remote_fire: false,
@@ -964,6 +1055,7 @@ pub fn build_space_attachments_and_doors(
             damage_category,
             death_explosion,
             last_life: None,
+            last_alive: true,
             turret,
             terminal,
         });
@@ -1217,7 +1309,31 @@ pub fn aim_turret_toward(
 
     let fire_dir = barrel_direction(turret, matrix);
     let dot = fire_dir[0] * world_dir[0] + fire_dir[1] * world_dir[1] + fire_dir[2] * world_dir[2];
-    (dot >= PROVISIONAL_TURRET_ALIGN_COS, fire_dir)
+    (dot > TURRET_ALIGN_COS, fire_dir)
+}
+
+/// Returns whether a turret's live unit `fire_dir` is aligned closely enough
+/// with the offset `to_aim` (`aim_point - turret_origin`) to open fire:
+/// within `22.5` degrees (`TURRET_ALIGN_COS`) and, past `20 m` range, with
+/// perpendicular miss under `50 m` for flyers or `20 m` for non-flyers.
+pub fn turret_fire_aligned(fire_dir: [f64; 3], to_aim: [f64; 3], target_is_flyer: bool) -> bool {
+    let dist_sq = to_aim[0] * to_aim[0] + to_aim[1] * to_aim[1] + to_aim[2] * to_aim[2];
+    if dist_sq <= 1e-12 {
+        return false;
+    }
+    let dist = v8math::sqrt(dist_sq);
+    let dot = (fire_dir[0] * to_aim[0] + fire_dir[1] * to_aim[1] + fire_dir[2] * to_aim[2]) / dist;
+    if !(dot > TURRET_ALIGN_COS) {
+        return false;
+    }
+    if dist_sq < TURRET_PERP_MIN_DIST_SQ {
+        return true;
+    }
+    let cx = fire_dir[2] * to_aim[1] - fire_dir[1] * to_aim[2];
+    let cy = fire_dir[0] * to_aim[2] - fire_dir[2] * to_aim[0];
+    let cz = fire_dir[1] * to_aim[0] - fire_dir[0] * to_aim[1];
+    let cap = if target_is_flyer { TURRET_PERP_CAP_FLYER } else { TURRET_PERP_CAP_GROUND };
+    cx * cx + cy * cy + cz * cz < cap * cap
 }
 
 /// The way a turret mounted at `matrix` points now.
@@ -1238,6 +1354,41 @@ pub fn barrel_direction(turret: &SpaceTurretState, matrix: &[f64; 16]) -> [f64; 
     } else {
         [0.0, 0.0, 1.0]
     }
+}
+
+/// World-space muzzle origin for `barrel`, rotating its bind-pose fire point
+/// around `turret.muzzle_pivot` by the live `(yaw, pitch)` before applying `matrix`.
+pub fn turret_world_muzzle(
+    turret: &SpaceTurretState,
+    matrix: &[f64; 16],
+    barrel: usize,
+    fallback_origin: [f64; 3],
+) -> [f64; 3] {
+    if turret.muzzle_offsets.is_empty() {
+        return fallback_origin;
+    }
+    let bind = turret.muzzle_offsets[barrel % turret.muzzle_offsets.len()];
+    let pivot = turret.muzzle_pivot;
+    let dx = bind[0] - pivot[0];
+    let dy = bind[1] - pivot[1];
+    let dz = bind[2] - pivot[2];
+    let cp = v8math::cos(turret.pitch);
+    let sp = v8math::sin(turret.pitch);
+    let cy = v8math::cos(turret.yaw);
+    let sy = v8math::sin(turret.yaw);
+    let x1 = dx;
+    let y1 = dy * cp + dz * sp;
+    let z1 = -dy * sp + dz * cp;
+    let local = [
+        pivot[0] + x1 * cy + z1 * sy,
+        pivot[1] + y1,
+        pivot[2] - x1 * sy + z1 * cy,
+    ];
+    [
+        matrix[0] * local[0] + matrix[4] * local[1] + matrix[8] * local[2] + matrix[12],
+        matrix[1] * local[0] + matrix[5] * local[1] + matrix[9] * local[2] + matrix[13],
+        matrix[2] * local[0] + matrix[6] * local[1] + matrix[10] * local[2] + matrix[14],
+    ]
 }
 
 /// Fires one turret tick into `pool` honoring `WarmUpTime`, its shot clock,
@@ -1293,11 +1444,8 @@ pub fn step_turret_fire(
             rounds = None;
             turret.kick.salvo(spec, scale);
             turret.clock.fired(spec, &mut left, rng);
-            if barrage && turret.clock.salvos == 0 {
-                turret.barrage_remaining = turret.barrage_remaining.saturating_sub(1);
-                if turret.barrage_remaining == 0 && spec.barrage_delay > 0.0 {
-                    turret.barrage_timer = spec.barrage_delay;
-                }
+            if barrage && turret.clock.salvos == 0 && turret.barrage_remaining == 0 && spec.barrage_delay > 0.0 {
+                turret.barrage_timer = spec.barrage_delay;
             }
         }
         if rounds.is_none() {
@@ -1305,11 +1453,13 @@ pub fn step_turret_fire(
                 && turret.warm_up >= spec.warm_up_time
                 && !turret.overheated
                 && !(barrage && turret.barrage_timer > 0.0);
+            let starting_shot = turret.clock.done();
             if !turret.clock.due(spec, may_start, &mut left) {
                 break;
             }
-            if barrage && turret.barrage_remaining == 0 {
-                turret.barrage_remaining = rng.next_range_u32(spec.barrage_min.max(1), spec.barrage_max);
+            if barrage && starting_shot && turret.barrage_remaining == 0 {
+                let lo = spec.barrage_min.max(1).min(spec.barrage_max);
+                turret.barrage_remaining = rng.next_range_u32(lo, spec.barrage_max);
             }
             rounds = Some(spec.shots_per_salvo.max(1));
         }
@@ -1328,16 +1478,7 @@ pub fn step_turret_fire(
             }
         }
 
-        let origin = if !turret.muzzle_offsets.is_empty() {
-            let local = turret.muzzle_offsets[barrel % turret.muzzle_offsets.len()];
-            [
-                matrix[0] * local[0] + matrix[4] * local[1] + matrix[8] * local[2] + matrix[12],
-                matrix[1] * local[0] + matrix[5] * local[1] + matrix[9] * local[2] + matrix[13],
-                matrix[2] * local[0] + matrix[6] * local[1] + matrix[10] * local[2] + matrix[14],
-            ]
-        } else {
-            fallback_origin
-        };
+        let origin = turret_world_muzzle(turret, matrix, barrel, fallback_origin);
         // The spread, the gun's own and its kick, is drawn in the gun's frame,
         // square to its mounting's up.
         let (pitch_spread, yaw_spread) = turret.kick.spread(spec);
@@ -1389,9 +1530,15 @@ pub fn step_turret_fire(
             blast: spec.blast,
             expire_blast: spec.expire_blast,
             guided_blast_boost: spec.guided_blast_boost,
+            beam_barrel: barrel as u16,
+            beam_reanchor: spec.ordnance_kind == super::flight::SpaceOrdnanceKind::Beam,
+            beam_struck_once: false,
         };
         if pool.spawn_weapon(proj, &spec.name, barrel.checked_rem(turret.muzzle_offsets.len())).is_some() {
             emitted += 1;
+        }
+        if barrage {
+            turret.barrage_remaining = turret.barrage_remaining.saturating_sub(1);
         }
         rounds = rounds.map(|n| n - 1);
     }
@@ -1506,6 +1653,7 @@ mod tests {
             overheated: false,
             shots_fired: 0,
             muzzle_offsets: Vec::new(),
+            muzzle_pivot: [0.0; 3],
             remote_operator: None,
             pending_remote_aim: None,
             pending_remote_fire: false,
@@ -1660,7 +1808,7 @@ mod tests {
         let rad = |degrees: f64| degrees * PI / 180.0;
         assert_eq!(turret.weapon.shot_delay, 0.29);
         assert_eq!((turret.yaw_min, turret.yaw_max), (rad(-33.0), rad(41.0)));
-        assert_eq!((turret.pitch_min, turret.pitch_max), (rad(-12.0), rad(47.0)));
+        assert_eq!((turret.pitch_min, turret.pitch_max), (rad(-47.0), rad(12.0)));
         let shield = built.initial_shields[0].1;
         assert_eq!((shield.maximum, shield.recharge), (260.0, 9.0));
     }
@@ -1884,6 +2032,7 @@ mod tests {
             overheated: false,
             shots_fired: 0,
             muzzle_offsets: Vec::new(),
+            muzzle_pivot: [0.0; 3],
             remote_operator: None,
             pending_remote_aim: None,
             pending_remote_fire: false,
@@ -1967,6 +2116,7 @@ mod tests {
             overheated: false,
             shots_fired: 0,
             muzzle_offsets: Vec::new(),
+            muzzle_pivot: [0.0; 3],
             remote_operator: None,
             pending_remote_aim: None,
             pending_remote_fire: false,
@@ -1990,5 +2140,83 @@ mod tests {
             total_fired += n;
         }
         assert!(total_fired >= 2, "turret must fire after slewing and warming up, got {total_fired}");
+    }
+
+    #[test]
+    fn turret_pitch_limits_convert_down_positive_seat_and_intersect_up_positive_aimer() {
+        let rad = |d: f64| d * PI / 180.0;
+        // Seat PitchLimits is down-positive (-8 up to 52 down -> [-52, +8] up-positive);
+        // AimerPitchLimits is up-positive (-27 down to +19 up); intersection is [-27, +8].
+        let (lo, hi) = turret_pitch_limits_rad(Some("-8 52"), Some("-27 19"));
+        assert!((lo - rad(-27.0)).abs() < 1e-12 && (hi - rad(8.0)).abs() < 1e-12);
+        // Symmetric identical pair authored on both keys intersects at [-14, +14].
+        let (lo, hi) = turret_pitch_limits_rad(Some("-14 39"), Some("-14 39"));
+        assert!((lo - rad(-14.0)).abs() < 1e-12 && (hi - rad(14.0)).abs() < 1e-12);
+        // Seat-only still converts down-positive to up-positive.
+        let (lo, hi) = turret_pitch_limits_rad(Some("-22 11"), None);
+        assert!((lo - rad(-11.0)).abs() < 1e-12 && (hi - rad(22.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn turret_muzzle_rotates_around_aimer_pivot_with_yaw_and_pitch() {
+        let json = r#"{"wpnc":{"test_gun":{"base":"cannon","properties":[["ShotDelay","0.2"]]}}}"#;
+        let mut turret = test_turret(&bfe_content::json::parse(json).unwrap(), "test_gun");
+        turret.muzzle_pivot = [0.0, 5.0, 0.0];
+        turret.muzzle_offsets = vec![[1.5, 5.0, 6.0]];
+        let mut matrix = three::Matrix4::default().elements;
+        matrix[12..15].copy_from_slice(&[100.0, 20.0, -50.0]);
+        // At rest (yaw=0, pitch=0): bind offset plus world translation.
+        let p0 = turret_world_muzzle(&turret, &matrix, 0, [0.0; 3]);
+        assert!((p0[0] - 101.5).abs() < 1e-9 && (p0[1] - 25.0).abs() < 1e-9 && (p0[2] - -44.0).abs() < 1e-9);
+        // Yaw +90 deg (+Z -> +X, +X -> -Z) around pivot (0, 5, 0): local becomes (6, 5, -1.5).
+        turret.yaw = std::f64::consts::FRAC_PI_2;
+        turret.pitch = 0.0;
+        let p1 = turret_world_muzzle(&turret, &matrix, 0, [0.0; 3]);
+        assert!((p1[0] - 106.0).abs() < 1e-9 && (p1[1] - 25.0).abs() < 1e-9 && (p1[2] - -51.5).abs() < 1e-9);
+        // Yaw 0, pitch +30 deg up: z=6 tilts up by 6*sin(30)=+3, forward by 6*cos(30).
+        turret.yaw = 0.0;
+        turret.pitch = PI / 6.0;
+        let p2 = turret_world_muzzle(&turret, &matrix, 0, [0.0; 3]);
+        assert!((p2[0] - 101.5).abs() < 1e-9 && (p2[1] - 28.0).abs() < 1e-9 && (p2[2] - (-50.0 + 6.0 * (PI / 6.0).cos())).abs() < 1e-9);
+    }
+
+    #[test]
+    fn multi_salvo_turret_barrage_counts_rounds_not_whole_shots() {
+        // An invented 4-salvo gun with BarrageMin = BarrageMax = 3 and BarrageDelay = 2.5 s.
+        // Counting rounds exhausts the barrage during the opening 4-round shot so the turret
+        // pauses after 4 rounds rather than firing 3 whole shots (12 rounds).
+        let json = r#"{"wpnc":{"test_multi_barrage":{"base":"cannon","properties":[["SalvoCount","4"],["SalvoDelay","0.05"],["ShotDelay","0.2"],["BarrageMin","3"],["BarrageMax","3"],["BarrageDelay","2.5"]]}}}"#;
+        let mut turret = test_turret(&bfe_content::json::parse(json).unwrap(), "test_multi_barrage");
+        let matrix = three::Matrix4::default().elements;
+        let mut rng = SpaceRng::new(Wide::from_u32(53));
+        let mut fired = 0u32;
+        for _ in 0..90 {
+            let mut pool = SpaceOrdnancePool::new(8);
+            fired += step_turret_fire(
+                &mut turret, &matrix, [0.0, 2.0, 0.0], [0.0, 0.0, 1.0],
+                1, None, None, None, true, true, 1.0 / 60.0, &mut rng, &mut pool,
+            ).0;
+        }
+        assert_eq!(fired, 4, "expected 1 shot of 4 rounds before 2.5 s barrage delay, got {fired}");
+        assert!(turret.barrage_timer > 1.0, "expected barrage pause active, got {}", turret.barrage_timer);
+    }
+
+    #[test]
+    fn turret_fire_aligned_enforces_cone_and_perpendicular_miss_caps() {
+        let fwd = [0.0, 0.0, 1.0];
+        // Inside 20 m: only the 22.5 degree cone applies (20 deg passes, 25 deg fails).
+        let at_angle = |deg: f64, dist: f64| {
+            let r = deg * PI / 180.0;
+            [dist * v8math::sin(r), 0.0, dist * v8math::cos(r)]
+        };
+        assert!(turret_fire_aligned(fwd, at_angle(20.0, 10.0), false));
+        assert!(!turret_fire_aligned(fwd, at_angle(25.0, 10.0), false));
+        // At 800 m: 40 m perpendicular miss passes for flyers (< 50 m) but fails for non-flyers (>= 20 m).
+        assert!(turret_fire_aligned(fwd, [40.0, 0.0, 800.0], true));
+        assert!(!turret_fire_aligned(fwd, [40.0, 0.0, 800.0], false));
+        // At 800 m: 60 m perpendicular miss fails even for flyers (angle is only 4.3 deg, well inside 22.5 deg).
+        assert!(!turret_fire_aligned(fwd, [60.0, 0.0, 800.0], true));
+        // At 800 m: 15 m perpendicular miss passes for non-flyers (< 20 m).
+        assert!(turret_fire_aligned(fwd, [15.0, 0.0, 800.0], false));
     }
 }

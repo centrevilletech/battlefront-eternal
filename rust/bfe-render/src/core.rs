@@ -1,5 +1,4 @@
-// What every pass of the renderer shares: the GL context (three's, in the
-// page) and its multi-draw, the programs made from three's GLSL, the
+// The GL context and multi-draw implementation shared by the renderer, the programs made from three's GLSL, the
 // geometries and textures the client registered, the far scene's image, the
 // inputs the client writes each frame (the frame block's values and the
 // passes' records as f64, the drawn soldiers' bones as f32), a frame block
@@ -29,10 +28,6 @@ pub const UNIT_LAYERS: u32 = 6; // layerMap0..7: 6..13
 // sampler3D: effects.rs). 22 and 23 are free.
 pub const UNIT_CASCADES: u32 = 16;
 pub const UNIT_LAMPS: u32 = 20;
-// WebGL's own unpack flags (glow has no names for them): three leaves them as
-// its last texture upload set them.
-pub const UNPACK_FLIP_Y_WEBGL: u32 = 0x9240;
-pub const UNPACK_PREMULTIPLY_ALPHA_WEBGL: u32 = 0x9241;
 pub const UNIT_FLAME_NOISE: u32 = 21;
 pub const UNITS: usize = 24;
 const SAMPLERS: &[(&str, u32)] = &[("map", UNIT_MAP), ("farMap", UNIT_FAR), ("bumpMap", UNIT_BUMP), ("boneTexture", UNIT_BONES), ("bfeInstances", UNIT_INSTANCES),
@@ -83,12 +78,11 @@ pub const PASS_CANOPIES: usize = 13;
 pub const PASS_SCREEN: usize = 14;
 pub const PASSES: usize = 15;
 
-// The multi-draw call, which glow does not wrap (WEBGL_multi_draw on the web).
+// The multi-draw call and platform framebuffer hooks.
 pub trait MultiDraw {
     fn multi_draw(&self, mode: u32, counts: &mut [i32], element_type: u32, offsets: &mut [i32]);
     fn multi_draw_calls(&self, ranges: usize) -> u64 { ranges as u64 }
-    // WebGL may be drawing into a host-created framebuffer that glow cannot
-    // adopt. Keep those handles on the platform side during sorted blits.
+    // The platform owns any framebuffer handles saved during sorted blits.
     fn save_framebuffers(&mut self) -> bool { false }
     fn read_saved_draw_framebuffer(&self) {}
     fn restore_framebuffers(&self) {}
@@ -369,6 +363,11 @@ pub struct Core<C: HasContext, M: MultiDraw> {
     pub(crate) programs: Vec<Program<C>>,
     pub(crate) owned_programs: Vec<(String, u32)>,
     pub(crate) instance_programs: Vec<usize>,
+    // Catalog programs built by this context (`add_owned_program`), and the
+    // longest of those builds (seconds): what a loading step can expect one
+    // such build to cost.
+    pub(crate) builds: u32,
+    pub(crate) longest_build: f64,
     pub(crate) geometries: Vec<Geometry<C>>,
     pub(crate) textures: Vec<C::Texture>,
     pub(crate) far_map: Option<C::Texture>,
@@ -408,7 +407,7 @@ pub struct Core<C: HasContext, M: MultiDraw> {
     pub log: Vec<String>,
     // The first failure a pass met where it cannot return one (a draw run inside
     // the transparent sort); the phase's end hands it back to the client as its error.
-    pub fault: Option<String>, #[cfg(not(target_arch = "wasm32"))] pub canvas_framebuffer: Option<C::Framebuffer>,
+    pub fault: Option<String>, pub canvas_framebuffer: Option<C::Framebuffer>,
     // GL objects the passes made for this renderer and never delete themselves: deleted with the
     // renderer's own (Drop), since the context outlives every battle.
     held: std::cell::RefCell<Vec<Held<C>>>,
@@ -434,39 +433,12 @@ pub(crate) fn upload_texture<C: HasContext>(gl: &C, width: i32, height: i32) -> 
     }
 }
 
-// glow hands every upload to WebGL as a typed-array view of WebAssembly memory.
-// Making that view a JS value takes an externref slot, and when the slot table
-// is full its allocator grows WebAssembly memory, which detaches the view
-// before the GL call reads it: the upload arrives empty (an empty element
-// buffer, then "insufficient buffer size" on that geometry's first draw; an
-// instance or bone texture that keeps its old rows). Taking a slot and giving
-// it back first leaves a free one for the view, so the table cannot grow
-// between the view and its use. Call it right before each slice upload.
-#[inline]
-pub(crate) fn spare_view_slot() {
-    spare_view_slots(1);
-}
-
-// The same for an upload that makes several JS values around its view (a typed
-// array over the view's buffer): one free slot each, taken together.
-#[inline]
-pub(crate) fn spare_view_slots(n: usize) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let held: [Option<wasm_bindgen::JsValue>; 4] = std::array::from_fn(|k| (k < n).then(|| wasm_bindgen::JsValue::from_f64(0.0)));
-        drop(held);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = n;
-}
-
 // A new buffer's contents, checked: the driver's size must be the data's. A
 // short one is sent once more, and when it is still short the caller's
 // geometry is marked to draw nothing (a missing object for a frame, never a
 // GL error on its draw). Load-time only: geometries are made once.
 pub(crate) unsafe fn buffer_upload<C: HasContext>(gl: &C, target: u32, data: &[u8]) -> bool {
     for _ in 0..2 {
-        spare_view_slot();
         gl.buffer_data_u8_slice(target, data, glow::STATIC_DRAW);
         if gl.get_buffer_parameter_i32(target, glow::BUFFER_SIZE) as usize == data.len() { return true; }
     }
@@ -505,11 +477,11 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         let lamp_texture = upload_texture(&gl, 1, 1);
         unsafe { gl.bind_texture(glow::TEXTURE_2D, None) };
         Core {
-            gl, multi, scene_stamp: 0, programs: vec![], owned_programs: vec![], instance_programs: vec![], geometries: vec![], textures: vec![], far_map: None, frame_ubos, framebuffers: vec![],
+            gl, multi, scene_stamp: 0, programs: vec![], owned_programs: vec![], instance_programs: vec![], builds: 0, longest_build: 0., geometries: vec![], textures: vec![], far_map: None, frame_ubos, framebuffers: vec![],
             shadow_input: vec![0.0; SHADOW_FLOATS], shadow: vec![0.0; SHADOW_FLOATS], shadow_ubo, shadow_maps: vec![],
             light2_input: vec![0.0; LIGHT2_FLOATS], light2: vec![0.0; LIGHT2_FLOATS], light2_ubo, light2_active: false, light2_dirty: false,
             lamp_texture, lamps: vec![], lamps_dirty: false, frame: vec![0.0; FRAME_FLOATS],
-            input: vec![0.0; input_len], bones: vec![0.0; bones_len], state: GlState::default(), stats: Stats::default(), profile: crate::profile::Profile::default(), scene_end_mark: None, log: vec![], fault: None, #[cfg(not(target_arch = "wasm32"))] canvas_framebuffer: None,
+            input: vec![0.0; input_len], bones: vec![0.0; bones_len], state: GlState::default(), stats: Stats::default(), profile: crate::profile::Profile::default(), scene_end_mark: None, log: vec![], fault: None, canvas_framebuffer: None,
             held: Default::default(),
         }
     }
@@ -563,16 +535,34 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
     }
 
     pub fn configure_instance_programs(&mut self,cascades:u32,lamps:bool)->Result<(),String>{
-        let programs=self.owned_programs.clone();
-        for(key,id)in programs{
-            let variant=crate::actor_resources::variant(&key,cascades,lamps).or_else(||crate::effect_settings::key(&key,cascades>0));
-            if let Some(key)=variant{
-                let next=self.add_owned_program(&key)? as usize;
-                while self.instance_programs.len()<=id as usize{self.instance_programs.push(self.instance_programs.len());}
-                self.instance_programs[id as usize]=next;
+        for(key,id)in self.instance_program_keys(){self.configure_instance_program(&key,id,cascades,lamps)?;}
+        self.state.reset();Ok(())
+    }
+    /// The programs `configure_instance_programs` revisits, in its order; a
+    /// loading step goes through them one at a time
+    /// (`configure_instance_program`, then `state.reset`).
+    pub fn instance_program_keys(&self)->Vec<(String,u32)>{self.owned_programs.clone()}
+    /// How many programs `configure_instance_programs` would build now: the
+    /// variants not owned yet, each once.
+    pub fn instance_program_builds(&self,cascades:u32,lamps:bool)->u32{
+        let mut new:Vec<String>=vec![];
+        for(key,_)in &self.owned_programs{
+            if let Some(variant)=crate::actor_resources::variant(key,cascades,lamps).or_else(||crate::effect_settings::key(key,cascades>0)){
+                if !self.has_owned_program(&variant)&&!new.contains(&variant){new.push(variant);}
             }
         }
-        self.state.reset();Ok(())
+        u32::try_from(new.len()).unwrap_or(u32::MAX)
+    }
+    /// Catalog programs built so far and the longest such build (seconds).
+    pub fn program_builds(&self)->(u32,f64){(self.builds,self.longest_build)}
+    pub fn configure_instance_program(&mut self,key:&str,id:u32,cascades:u32,lamps:bool)->Result<(),String>{
+        let variant=crate::actor_resources::variant(key,cascades,lamps).or_else(||crate::effect_settings::key(key,cascades>0));
+        if let Some(key)=variant{
+            let next=self.add_owned_program(&key)? as usize;
+            while self.instance_programs.len()<=id as usize{self.instance_programs.push(self.instance_programs.len());}
+            self.instance_programs[id as usize]=next;
+        }
+        Ok(())
     }
     // Retire attachments before the resource owner deletes their images.
     // Keep cache indices stable for unrelated retained framebuffers.
@@ -791,7 +781,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         unsafe {
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(geo.buffers[slot as usize]));
-            crate::core::spare_view_slot();
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, data, glow::DYNAMIC_DRAW);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
         }
@@ -806,7 +795,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         unsafe {
             gl.bind_vertex_array(Some(geo.vao));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index));
-            crate::core::spare_view_slot();
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, data, glow::DYNAMIC_DRAW);
             gl.bind_vertex_array(None);
         }
@@ -823,7 +811,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         unsafe {
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(geo.buffers[slot as usize]));
-            crate::core::spare_view_slot();
             gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, offset, data);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
         }
@@ -837,7 +824,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         unsafe {
             gl.bind_vertex_array(Some(geo.vao));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index));
-            crate::core::spare_view_slot();
             gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, offset, data);
             gl.bind_vertex_array(None);
         }
@@ -871,7 +857,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         let ubo = self.frame_ubos[view];
         unsafe {
             self.gl.bind_buffer(glow::UNIFORM_BUFFER, Some(ubo));
-            crate::core::spare_view_slot();
             self.gl.buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, bytes(&self.frame));
             self.gl.bind_buffer_base(glow::UNIFORM_BUFFER, 0, Some(ubo));
         }
@@ -901,7 +886,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
             }
             unsafe {
                 self.gl.bind_buffer(glow::UNIFORM_BUFFER, Some(self.light2_ubo));
-                crate::core::spare_view_slot();
                 self.gl.buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, bytes(&self.light2));
             }
             self.stats.gl_calls += 2;
@@ -981,7 +965,6 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         }
         unsafe {
             self.gl.bind_buffer(glow::UNIFORM_BUFFER, Some(self.shadow_ubo));
-            crate::core::spare_view_slot();
             self.gl.buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, bytes(&self.shadow));
         }
         self.stats.gl_calls += 2;
@@ -1026,11 +1009,8 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
             unsafe {
                 // Three's last image upload may have flipped rows. The lamp
                 // table is addressed by source index, so keep its row order.
-                #[cfg(target_arch = "wasm32")] self.gl.pixel_store_bool(0x9240, false); // WebGL-only unpack flag
-                #[cfg(target_arch = "wasm32")] self.gl.pixel_store_bool(0x9241, false); // Native GL uploads already use raw rows
 
                 self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-                crate::core::spare_view_slot();
                 self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, LAMP_TABLE_WIDTH as i32, rows as i32, 0, glow::RGBA, glow::FLOAT,
                     glow::PixelUnpackData::Slice(Some(bytes(&data))));
             }
@@ -1070,7 +1050,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
                 gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(t), 0);
             }
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            #[cfg(target_arch = "wasm32")] gl.bind_framebuffer(glow::FRAMEBUFFER, None); #[cfg(not(target_arch = "wasm32"))] gl.bind_framebuffer(glow::FRAMEBUFFER, self.canvas_framebuffer);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.canvas_framebuffer);
             self.stats.gl_calls += 6;
             if status != glow::FRAMEBUFFER_COMPLETE {
                 gl.delete_framebuffer(fb);
@@ -1083,7 +1063,8 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
     // One of the renderer's framebuffers (None: the canvas's) on a target.
     pub fn bind_framebuffer(&mut self, target: u32, framebuffer: Option<u32>) {
         let fb = framebuffer.map(|i| self.framebuffers[i as usize].2);
-        #[cfg(not(target_arch = "wasm32"))] let fb = fb.or(self.canvas_framebuffer); unsafe { self.gl.bind_framebuffer(target, fb) };
+        let fb = fb.or(self.canvas_framebuffer);
+        unsafe { self.gl.bind_framebuffer(target, fb) };
         self.stats.gl_calls += 1;
     }
 
@@ -1097,8 +1078,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         self.stats.gl_calls += 1;
     }
 
-    // Native phases retain their own GL state. Completion publishes statistics
-    // and any deferred fault; no browser renderer needs a reset or rebind.
+    // Native passes retain GL state and report deferred faults here.
     pub fn fail(&mut self, error: String) { self.fault.get_or_insert(error); }
 
     pub fn end_phase(&mut self) -> Result<Stats, String> {
@@ -1109,9 +1089,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
 // Native motion draws need only remember the four owned shader families.
 // A full set may repeat a uniform update; it must never allocate or refuse
 // a draw when a diagnostic registers additional program variants.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct NativeProgramSet { values: [usize; 4], len: usize }
-#[cfg(not(target_arch = "wasm32"))]
 impl NativeProgramSet {
     pub fn new() -> Self { Self { values: [0; 4], len: 0 } }
     pub fn contains(&self, value: &usize) -> bool { self.values[..self.len].contains(value) }
@@ -1120,7 +1098,6 @@ impl NativeProgramSet {
 
 // Native cold descriptor admission resolves slots without exposing program
 // storage or GL reflection to the host. Browser admission stays internal.
-#[cfg(not(target_arch = "wasm32"))]
 impl<C: HasContext,M: MultiDraw> Core<C,M> {
     pub fn native_texture_count(&self)->usize {self.textures.len()}
     pub fn native_uniform_slot(&self,program:u32,name:&str)->Option<usize>{self.programs.get(program as usize)?.uniforms.iter().position(|(n,_,_)|n==name)}

@@ -71,6 +71,9 @@ const FOLLOW_NEAR: f64 = 5.0;
 const FOLLOW_LEAD: f64 = 0.5;
 /// A Destroy goal's subject within this distance is attacked.
 const ATTACK_RANGE: f64 = 30.0;
+/// A flag offense bot escorts a friendly carrier within this distance, as
+/// the game's flag offense does.
+const ESCORT_RANGE: f64 = 50.0;
 /// Seconds before a goal attack that ended is started again.
 const ATTACK_RETRY: f64 = 2.0;
 /// Patrol legs when no enemy can be hunted.
@@ -201,6 +204,11 @@ struct Bot {
     attacking: Option<EntRef>,
     next_attack: f64,
     sample_slot: Option<usize>,
+    /// Keeps its course this pass (a flag offense carrying, escorting, or
+    /// within reach of a lying flag).
+    holds: bool,
+    /// Aims and fires on the move this pass (a flag offense).
+    aims: bool,
 }
 
 impl Default for Bot {
@@ -224,6 +232,8 @@ impl Default for Bot {
             attacking: None,
             next_attack: f64::NEG_INFINITY,
             sample_slot: None,
+            holds: false,
+            aims: false,
         }
     }
 }
@@ -257,6 +267,16 @@ impl Bot {
     }
 }
 
+/// A flag as the bots see it this tick (Capture the Flag).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlagView {
+    pub name: String,
+    pub position: Vec3,
+    pub carrier: Option<Ref<Character>>,
+    /// The centre of the region that sends it home, when it has one.
+    pub home_region: Option<Vec3>,
+}
+
 /// The goal bots of one installed rule set. Its rules' disposal hands its
 /// bots back first ([`GoalController::retire`]).
 pub struct GoalController {
@@ -282,7 +302,9 @@ pub struct GoalController {
     capacity: usize,
     /// The controller orders were written through, so retirement must reach it.
     core: Option<usize>,
-
+    /// The battle's flags this tick, and the flag each goal slot is about.
+    flags: Vec<FlagView>,
+    flag_of: [Option<usize>; GOAL_SLOTS],
 }
 
 impl Default for GoalController {
@@ -311,6 +333,30 @@ impl GoalController {
             pursuits: Vec::new(),
             capacity: 0,
             core: None,
+            flags: Vec::new(),
+            flag_of: [None; GOAL_SLOTS],
+        }
+    }
+
+    /// Note where the battle's flags are and who carries them, once per tick
+    /// before the pass.
+    pub fn see_flags(&mut self, ctf: Option<&crate::battle::ctf::Ctf>) {
+        let Some(ctf) = ctf else {
+            self.flags.clear();
+            return;
+        };
+        let at = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
+        self.flags.truncate(ctf.flags.len());
+        for (index, flag) in ctf.flags.iter().enumerate() {
+            let home_region = flag.home_region.and_then(|r| ctf.regions.get(r as usize)).map(|r| at(r.centre));
+            match self.flags.get_mut(index) {
+                Some(view) => {
+                    view.position = at(flag.position);
+                    view.carrier = flag.carrier;
+                    view.home_region = home_region;
+                }
+                None => self.flags.push(FlagView { name: flag.name.clone(), position: at(flag.position), carrier: flag.carrier, home_region }),
+            }
         }
     }
 
@@ -332,6 +378,33 @@ impl GoalController {
     pub fn goals(&self) -> impl Iterator<Item = &Goal> { self.assignments.goals() }
     /// The enemy a bot is hunting.
     pub fn hunting(&self, character: usize) -> Option<usize> { self.bots.get(character)?.hunt.map(|h| h.target) }
+
+    /// A bot's goal kind and what it is doing about it, as names, for tools.
+    pub(crate) fn observe(&self, character: usize) -> (&'static str, &'static str) {
+        let Some(bot) = self.bots.get(character) else { return ("none", "none") };
+        let goal = match bot.goal.and_then(|link| self.assignments.goal(link.slot)).map(|g| g.kind) {
+            None => "none",
+            Some(GoalKind::Conquest) => "conquest",
+            Some(GoalKind::Deathmatch) => "deathmatch",
+            Some(GoalKind::Destroy) => "destroy",
+            Some(GoalKind::Defend) => "defend",
+            Some(GoalKind::Follow) => "follow",
+            Some(GoalKind::CtfOffense) => "ctfOffense",
+            Some(GoalKind::CtfDefense) => "ctfDefense",
+        };
+        let plan = match bot.plan {
+            Plan::Idle => "idle",
+            Plan::Hunt => "hunt",
+            Plan::Roam { .. } => "roam",
+            Plan::Patrol { .. } => "patrol",
+            Plan::Guard { settled: false, .. } => "guardWalk",
+            Plan::Guard { settled: true, .. } => "guard",
+            Plan::Follow => "follow",
+            Plan::Attack => "attack",
+            Plan::Objective => "objective",
+        };
+        (goal, plan)
+    }
     /// The resolved first argument of the goal in `slot`.
     pub fn target(&self, slot: u8) -> Option<&Resolved> { self.targets.get(usize::from(slot)) }
     /// The subject of the goal in `slot` as last refreshed.
@@ -447,8 +520,19 @@ impl GoalController {
             if slot >= GOAL_SLOTS {
                 continue;
             }
-            let subject = match row.kind {
-                GoalKind::Conquest | GoalKind::Deathmatch => None,
+            // A flag goal names its flag: a defense first, an offense second.
+            let flag = match (row.kind, row.target, row.extra) {
+                (GoalKind::CtfDefense, GoalArg::Name(name), _) | (GoalKind::CtfOffense, _, GoalArg::Name(name)) => {
+                    self.flags.iter().position(|f| f.name.as_bytes().eq_ignore_ascii_case(name))
+                }
+                _ => None,
+            };
+            self.flag_of[slot] = flag;
+            let subject = match (row.kind, flag) {
+                (GoalKind::Conquest | GoalKind::Deathmatch, _) => None,
+                (GoalKind::CtfDefense, Some(flag)) => {
+                    Some(Subject { position: self.flags[flag].position, velocity: Vec3::default(), alive: true, entity: None })
+                }
                 _ => subject_of(world, &self.regions, row.target, &self.targets[slot], &mut self.buildings[slot]),
             };
             let active = match row.kind {
@@ -552,14 +636,25 @@ impl GoalController {
     ) {
         let Some(view) = self.bots[character].view else { return };
         let link = self.bots[character].team.and_then(|team| self.assignments.fill(character, team));
-        if !view.mounted {
+        self.bots[character].holds = false;
+        self.bots[character].aims = false;
+        if !view.mounted || view.driver {
             self.core = Some(core.identity());
             match (link, self.bots[character].team) {
                 (Some(link), Some(team)) => self.goal(core, world, character, view, team, link, now, dt),
                 _ => self.hold(core, world, character, view),
             }
         }
-        // Mounted bots keep the released seat policies; their melee input
+        let holds = self.bots[character].holds;
+        if holds != core.holds_course(view.ci) {
+            let mut draws = world.random.share();
+            core.hold_course(world, &mut draws, view.ci, holds);
+        }
+        let aims = self.bots[character].aims;
+        if aims != core.aims_on_move(view.ci) {
+            core.aim_on_move(view.ci, aims);
+        }
+        // The other mounted bots keep the released seat policies; their melee input
         // still steps, releasing what they held.
         self.bots[character].sample_slot = self.soldiers.compose(core, world, character, view, tick, dt);
     }
@@ -604,7 +699,16 @@ impl GoalController {
                 self.deathmatch(core, world, character, view, team, position, now)
             }
             GoalKind::Conquest | GoalKind::Deathmatch => self.hunt(core, world, character, view, team, position, now, dt),
-            GoalKind::Defend | GoalKind::CtfDefense => self.guard(core, world, character, view, subject, position, now),
+            GoalKind::Defend => self.guard(core, world, character, view, subject, position, now),
+            // A flag defense guards its flag where it is now: at home, lying, or on the run with its carrier.
+            GoalKind::CtfDefense => {
+                let flag = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f)).map(|f| f.position);
+                let subject = match flag {
+                    Some(position) => Some(Subject { position, velocity: Vec3::default(), alive: true, entity: None }),
+                    None => subject,
+                };
+                self.guard(core, world, character, view, subject, position, now)
+            }
             GoalKind::Destroy => match subject {
                 Some(s) if s.entity.is_some() => self.destroy(core, world, character, view, s, position, now),
                 // An object the released combat cannot attack: the bots fight
@@ -612,15 +716,74 @@ impl GoalController {
                 _ => self.hunt(core, world, character, view, team, position, now, dt),
             },
             GoalKind::Follow => self.follow(core, world, character, view, subject, position, now),
-            GoalKind::CtfOffense => match subject {
-                Some(s) if horizontal(position, s.position) > ATTACK_RANGE => {
-                    // No flag model: walk to the area, then hunt.
-                    self.set_hunt(character, None);
-                    self.bots[character].plan = Plan::Attack;
-                    self.steer(core, world, character, view, Some(s.position), None);
+            GoalKind::CtfOffense => match self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f)) {
+                Some(flag) => {
+                    let flag = (flag.position, flag.carrier, flag.home_region);
+                    self.bots[character].holds = self.ctf_offense(core, world, character, view, flag, subject, position, now);
+                    self.bots[character].aims = true;
                 }
-                _ => self.hunt(core, world, character, view, team, position, now, dt),
+                None => match subject {
+                    Some(s) if horizontal(position, s.position) > ATTACK_RANGE => {
+                        // A flag the battle does not have: walk to the area, then hunt.
+                        self.set_hunt(character, None);
+                        self.bots[character].plan = Plan::Attack;
+                        self.steer(core, world, character, view, Some(s.position), None);
+                    }
+                    _ => self.hunt(core, world, character, view, team, position, now, dt),
+                },
             },
+        }
+    }
+
+    /// The game's flag offense: take a lying flag, carry it to the goal's
+    /// area, attack an enemy carrier, escort a friendly one within
+    /// [`ESCORT_RANGE`], and otherwise make for the flag's home region.
+    /// True while it keeps its course: carrying, escorting, or making for a
+    /// lying flag (at home or dropped). The game's flag offense leaves a fight
+    /// at once while its flag lies or is its own, so on the way to a lying flag
+    /// it never stops to fight; it shoots on the move.
+    #[allow(clippy::too_many_arguments)]
+    fn ctf_offense<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+        &mut self, core: &mut GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, character: usize, view: BotView,
+        flag: (Vec3, Option<Ref<Character>>, Option<Vec3>), area: Option<Subject>, position: Vec3, now: f64,
+    ) -> bool {
+        let (at, carrier, home_region) = flag;
+        let carrier = carrier.and_then(|reference| {
+            let rows = &*world.rows;
+            rows.state.roster.index(row_context!(rows), &*rows.characters, reference)
+        });
+        let walk = |this: &mut Self, core: &mut GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, to: Option<Vec3>| {
+            this.set_hunt(character, None);
+            this.bots[character].plan = Plan::Attack;
+            this.steer(core, world, character, view, to, None);
+        };
+        match carrier {
+            None => {
+                walk(self, core, world, Some(at));
+                true
+            }
+            Some(c) if c == character => {
+                walk(self, core, world, area.map(|a| a.position));
+                true
+            }
+            Some(c) => {
+                let snap = world.character(c);
+                let Some(unit) = snap.unit else {
+                    walk(self, core, world, Some(at));
+                    return false;
+                };
+                let carrier = unit_subject(world, unit);
+                if snap.team != world.character(character).team {
+                    self.destroy(core, world, character, view, carrier, position, now);
+                    false
+                } else if horizontal(position, carrier.position) < ESCORT_RANGE {
+                    self.follow(core, world, character, view, Some(carrier), position, now);
+                    true
+                } else {
+                    walk(self, core, world, Some(home_region.unwrap_or(at)));
+                    false
+                }
+            }
         }
     }
 
@@ -686,7 +849,7 @@ impl GoalController {
         let dest = if wander_first {
             self.pick_wander_point(world, view.unit, position)
         } else {
-            self.pick_random_enemy_snapshot(core, world, view, team)
+            self.pick_random_enemy_snapshot(core, world, view, team, position)
                 .unwrap_or_else(|| self.pick_wander_point(world, view.unit, position))
         };
         self.bots[character].plan = Plan::Roam { dest };
@@ -811,12 +974,47 @@ impl GoalController {
     }
 
     fn pick_random_enemy_snapshot<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
-        &self, core: &GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, view: BotView, team: u8,
+        &self, core: &GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, view: BotView, team: u8, position: Vec3,
     ) -> Option<Vec3> {
+        let mask = super::reach::SOLDIER_MASK;
+        let start_hub = world
+            .rows
+            .state
+            .navigation
+            .nav
+            .swbf2
+            .as_ref()
+            .and_then(|s| s.graph.as_ref())
+            .filter(|g| !g.hubs.is_empty())
+            .and_then(|g| nearest_soldier_hub(g, position));
+        let reachable_enemy = |world: &World<'_, '_, C, M, S>, target: usize| -> Option<(UKey, Vec3)> {
+            let (unit, _, at) = enemy(core, world, team, target)?;
+            // Starfighter crew fly off the deck; never route on foot toward them.
+            if let Some(Entity::Unit(reference)) = world.rows.state.entities.get(unit) {
+                if world.rows.w.in_space_craft(reference) {
+                    return None;
+                }
+            }
+            if let Some(from) = start_hub {
+                let graph = world
+                    .rows
+                    .state
+                    .navigation
+                    .nav
+                    .swbf2
+                    .as_ref()
+                    .and_then(|s| s.graph.as_ref())?;
+                let to = nearest_soldier_hub(graph, at)?;
+                if !graph.hub_route_distance(from, to, mask, false).reachable {
+                    return None;
+                }
+            }
+            Some((unit, at))
+        };
         let limit = core.characters().min(self.capacity);
         let mut count = 0usize;
         for target in 0..limit {
-            if enemy(core, world, team, target).is_some() {
+            if reachable_enemy(world, target).is_some() {
                 count += 1;
             }
         }
@@ -827,9 +1025,9 @@ impl GoalController {
         let mut seen = 0usize;
         let mut chosen = None;
         for target in 0..limit {
-            if let Some((unit, _, at)) = enemy(core, world, team, target) {
+            if let Some(pair) = reachable_enemy(world, target) {
                 if seen == pick {
-                    chosen = Some((unit, at));
+                    chosen = Some(pair);
                     break;
                 }
                 seen += 1;
@@ -843,7 +1041,6 @@ impl GoalController {
             let soldier = world.unit(view.unit);
             soldier.nav_radius.unwrap_or_else(|| crate::ai::nav::units::traversal_radius(&soldier.nav_unit()))
         };
-        let mask = super::reach::SOLDIER_MASK;
         for _ in 0..4 {
             let dx = (Draws::b_uniform(world.random) * 2.0 - 1.0) * DEATHMATCH_ENEMY_JITTER;
             let dz = (Draws::b_uniform(world.random) * 2.0 - 1.0) * DEATHMATCH_ENEMY_JITTER;
@@ -1365,6 +1562,8 @@ fn object_subject<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
             let door = rows.w.space()?.doors.iter().find(|d| d.instance == *instance as usize)?;
             (at(door.center), None)
         }
+        // A flag moves with its carrier: the goal pass reads it from the flags it is given.
+        ObjectHandle::Flag(_) => return None,
         ObjectHandle::Post(SpawnPost::Post(post)) => (at(store.post.get(*post)?.position), None),
         ObjectHandle::Post(SpawnPost::MobilePost(post)) => {
             let post = store.mobile_post.get(*post)?;
@@ -1598,5 +1797,76 @@ mod route_cadence {
                 pair
             );
         }
+    }
+
+    #[test]
+    fn deathmatch_skips_unreachable_cross_ship_enemies_and_picks_same_ship_enemies() {
+        use super::super::table::StoredArg;
+        use super::super::tests::arena::{Arena, ArenaRules, BotSpec, Op};
+        use crate::ai::nav::swbf2::{
+            graph::{Swbf2ArcInput, Swbf2HubInput},
+            BarrierToggles, Swbf2Graph, Swbf2Nav,
+        };
+        use crate::gen::UnitBody;
+
+        let make_bot = |team, x, z, human| BotSpec {
+            team,
+            pos: [x, 0.0, z],
+            yaw: 0.0,
+            hero: false,
+            melee: false,
+            health: 400.0,
+            human,
+            mixed: false,
+        };
+        let roster = vec![
+            make_bot(1.0, 0.0, 0.0, false),
+            make_bot(2.0, 500.0, 0.0, true),
+        ];
+        let dm = Op::Add { team: 1, kind: "Deathmatch", weight: 1.0, target: StoredArg::None, extra: StoredArg::None };
+        let mut arena = Arena::build(&roster, None, 91, ArenaRules::Goals(vec![dm]));
+        let hubs = vec![
+            Swbf2HubInput { name: Some("ship_a_0".into()), position: [0.0, 0.0, 0.0], radius: 4.0, slots: vec![0.0], weight_counts: [0; 5], weights: Vec::new() },
+            Swbf2HubInput { name: Some("ship_a_1".into()), position: [0.0, 0.0, 40.0], radius: 4.0, slots: vec![0.0], weight_counts: [0; 5], weights: Vec::new() },
+            Swbf2HubInput { name: Some("ship_b_0".into()), position: [500.0, 0.0, 0.0], radius: 4.0, slots: vec![1.0], weight_counts: [0; 5], weights: Vec::new() },
+            Swbf2HubInput { name: Some("ship_b_1".into()), position: [500.0, 0.0, 40.0], radius: 4.0, slots: vec![1.0], weight_counts: [0; 5], weights: Vec::new() },
+        ];
+        let arcs = vec![
+            Swbf2ArcInput { name: None, start: 0.0, end: 1.0, filter_flags: 1, type_flags: 0 },
+            Swbf2ArcInput { name: None, start: 2.0, end: 3.0, filter_flags: 1, type_flags: 0 },
+        ];
+        let graph = Swbf2Graph::new(1, &hubs, &arcs, None);
+        let swbf2 = Swbf2Nav::new(Some(graph), BarrierToggles::default(), 0);
+        arena.w.ai.battle_mut().unwrap().state.navigation.set_swbf2(Box::new(swbf2), 16, 0);
+        arena.activate();
+
+        for _ in 0..40 {
+            arena.bots().unwrap().test_clear_plan(0);
+            arena.step_one();
+            let d = arena.bots().unwrap().test_roam_dest(0).expect("deathmatch picks same-ship roam");
+            assert!(
+                d.x < 100.0,
+                "deathmatch must never route on foot toward an unreachable cross-ship enemy: {d:?}"
+            );
+        }
+
+        // Moving the enemy onto Ship A makes it reachable and pickable again.
+        if let UnitBody::Soldier(s) = &mut arena.w.sim.store.unit.get_mut(arena.units[1]).unwrap().soldier {
+            s.position = [30.0, 0.0, 0.0];
+            s.previous = s.position;
+            s.settled = s.position;
+        }
+        let mut saw_boarder = false;
+        for _ in 0..40 {
+            arena.bots().unwrap().test_clear_plan(0);
+            arena.step_one();
+            if let Some(d) = arena.bots().unwrap().test_roam_dest(0) {
+                if (d.x - 30.0).abs() <= 10.5 && d.z.abs() <= 10.5 {
+                    saw_boarder = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_boarder, "same-ship enemy must still be selected by deathmatch");
     }
 }

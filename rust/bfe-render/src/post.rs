@@ -41,6 +41,15 @@ pub const UNIFORM: usize = 18;
 pub const MAX_UNIFORMS: usize = 12;
 pub const STEP: usize = STEP_FIRST + MAX_UNIFORMS * UNIFORM;
 pub const MAX_STEPS: usize = 12;
+// The profile's name for each step, one per step the chain can hold.
+const POST_STEP_NAMES: [&str; MAX_STEPS] = [
+    "post step 0", "post step 1", "post step 2", "post step 3", "post step 4", "post step 5",
+    "post step 6", "post step 7", "post step 8", "post step 9", "post step 10", "post step 11",
+];
+/// The profile's name for step `s` of the chain.
+pub fn step_name(s: usize) -> &'static str {
+    POST_STEP_NAMES[s]
+}
 // A step's target: the canvas, or the framebuffer bound now.
 pub const TARGET_CANVAS: f64 = -1.0;
 pub const TARGET_BOUND: f64 = -2.0;
@@ -187,7 +196,7 @@ pub(crate) fn full_screen<C: HasContext, M: MultiDraw>(core: &mut Core<C, M>) {
 // before a scene: every channel, depth and stencil, with three's clear
 // colour (rgba, premultiplied as the client wrote it), every buffer writable,
 // no scissor (a target's own scissor test, which three's are without).
-pub(crate) fn clear<C: HasContext, M: MultiDraw>(core: &mut Core<C, M>, rgba: &[f64]) {
+pub fn clear<C: HasContext, M: MultiDraw>(core: &mut Core<C, M>, rgba: &[f64]) {
     let (gl, state, stats) = (&core.gl, &mut core.state, &mut core.stats);
     state.color_mask(gl, stats, [true; 4]);
     state.depth_write(gl, stats, true);
@@ -208,7 +217,6 @@ impl<C: HasContext> PostPass<C> {
             gl.bind_vertex_array(Some(vao));
             let buffer = core.hold_buffer(gl.create_buffer().unwrap());
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            crate::core::spare_view_slot();
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, crate::core::bytes(&TRIANGLE), glow::STATIC_DRAW);
             gl.enable_vertex_attrib_array(POSITION);
             gl.vertex_attrib_pointer_f32(POSITION, 3, glow::FLOAT, false, 0, 0);
@@ -240,7 +248,7 @@ impl<C: HasContext> PostPass<C> {
             let fb = core.hold_framebuffer(gl.create_framebuffer().unwrap());
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
             gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(core.textures[texture as usize]), 0);
-            #[cfg(target_arch = "wasm32")] gl.bind_framebuffer(glow::FRAMEBUFFER, None); #[cfg(not(target_arch = "wasm32"))] gl.bind_framebuffer(glow::FRAMEBUFFER, core.canvas_framebuffer);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, core.canvas_framebuffer);
             let slot = self.targets.iter().position(Option::is_none).unwrap_or(self.targets.len());
             if slot == self.targets.len() { self.targets.push(None); }
             self.targets[slot] = Some((texture, fb));
@@ -294,7 +302,7 @@ impl<C: HasContext> PostPass<C> {
             if target != TARGET_BOUND {
                 let gl = &core.gl;
                 unsafe {
-                    let fb = if target < 0.0 { None } else { self.targets.get(target as usize).copied().flatten().map(|(_, fb)| fb) }; #[cfg(not(target_arch = "wasm32"))] let fb = fb.or(core.canvas_framebuffer); gl.bind_framebuffer(glow::FRAMEBUFFER, fb);
+                    let fb = if target < 0.0 { None } else { self.targets.get(target as usize).copied().flatten().map(|(_, fb)| fb) }; let fb = fb.or(core.canvas_framebuffer); gl.bind_framebuffer(glow::FRAMEBUFFER, fb);
                     gl.viewport(0, 0, step[STEP_WIDTH] as i32, step[STEP_HEIGHT] as i32);
                 }
                 core.stats.gl_calls += 2;
@@ -331,7 +339,7 @@ impl<C: HasContext> PostPass<C> {
             }
             core.stats.gl_calls += 2;
             core.profile.draw(if flags & STATE_OWN_GEOMETRY != 0 {own[STATE_GEOMETRY+1] as u64} else {3},1,1);
-            core.profile.end(&core.gl,if stated {"screen composite"} else {["post step 0","post step 1","post step 2","post step 3","post step 4","post step 5","post step 6","post step 7"][s]},timer);
+            core.profile.end(&core.gl,if stated {"screen composite"} else {step_name(s)},timer);
             core.stats.pass_draws[counted] += 1;
         }
     }

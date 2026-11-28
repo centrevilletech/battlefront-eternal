@@ -299,7 +299,8 @@ pub fn validate_skeleton_strict(bones_val: &Value, label: &str) -> Result<usize,
         .as_array()
         .ok_or_else(|| format!("{label}: expected skeleton bone array"))?;
     let len = bones.len();
-    let mut parents = Vec::with_capacity(len);
+    crate::derived::validate_bone_parents(len, |i| bones[i].get("parent").and_then(Value::as_f64).unwrap_or(f64::NAN))
+        .map_err(|e| format!("{label}: {e}"))?;
     for (i, bone) in bones.iter().enumerate() {
         let obj = bone
             .as_object()
@@ -313,37 +314,11 @@ pub fn validate_skeleton_strict(bones_val: &Value, label: &str) -> Result<usize,
                 "{label}[{i}]: parent {p} out of range (-1..{len})"
             ));
         }
-        parents.push(p as i32);
         let local = obj
             .get("local")
             .filter(|v| !v.is_null())
             .ok_or_else(|| format!("{label}[{i}]: missing local matrix"))?;
         read_matrix16_strict(Some(local), &format!("{label}[{i}].local"))?;
-    }
-    let mut state = vec![0u8; len]; // 0 = unvisited, 1 = visiting, 2 = done
-    for start in 0..len {
-        let mut cur = start;
-        while state[cur] == 0 {
-            state[cur] = 1;
-            let p = parents[cur];
-            if p < 0 {
-                break;
-            }
-            let next = p as usize;
-            if state[next] == 1 {
-                return Err(format!("{label}: skeleton parent cycle at bone[{next}]"));
-            }
-            cur = next;
-        }
-        let mut cur = start;
-        while state[cur] == 1 {
-            state[cur] = 2;
-            let p = parents[cur];
-            if p < 0 {
-                break;
-            }
-            cur = p as usize;
-        }
     }
     Ok(len)
 }
@@ -1800,12 +1775,10 @@ impl MapAdmission {
                 .filter(|s| !s.is_empty())
             {
                 cp_obj.set(Rc::from("killRegionName"), Value::str(kill_name));
-                let Some(reg) = region_by_lower.get(&kill_name.to_ascii_lowercase()) else {
-                    return Err(format!(
-                        "{map_json_path}: command post '{cp_name}' references missing killRegion '{kill_name}'"
-                    ));
-                };
-                cp_obj.set(Rc::from("killRegion"), reg.clone());
+                // A post can name a kill region only some of the map's missions place: in the others
+                // it has none.
+                let reg = region_by_lower.get(&kill_name.to_ascii_lowercase()).cloned().unwrap_or(Value::Null);
+                cp_obj.set(Rc::from("killRegion"), reg);
             }
             command_posts.push(Value::Object(Rc::new(cp_obj)));
         }

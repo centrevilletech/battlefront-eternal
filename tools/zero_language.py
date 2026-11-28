@@ -35,7 +35,7 @@ from pathlib import Path
 
 import zero_family
 from zero_locl import languages
-from zero_paths import GAME, child
+from zero_paths import GAME, child, resolve
 
 ENGLISH = "ENG"
 # A language's folder and its text's name in core.lvl, for the five the Steam
@@ -73,22 +73,22 @@ def common_archive(game=GAME, family=None):
     """The shared archive. For swbf1, in the language folder (English when
     none, for the message); for swbf2, directly under _lvl_pc."""
     if not zero_family.profile(family).language_folders:
-        return Path(game) / "common.lvl"
-    return archive(Path(game) / "Common", "common.lvl") or Path(game) / "Common" / ENGLISH / "common.lvl"
+        return resolve(game, "common.lvl")
+    return archive(resolve(game, "Common"), "common.lvl") or Path(game) / "Common" / ENGLISH / "common.lvl"
 
 
 def shell_archive(game=GAME, family=None):
     """The front end's archive, as common_archive."""
     if not zero_family.profile(family).language_folders:
-        return Path(game) / "shell.lvl"
-    return archive(Path(game) / "Shell", "shell.lvl") or Path(game) / "Shell" / ENGLISH / "shell.lvl"
+        return resolve(game, "shell.lvl")
+    return archive(resolve(game, "Shell"), "shell.lvl") or Path(game) / "Shell" / ENGLISH / "shell.lvl"
 
 
 def recorded(path, family=None):
     """A language archive as outputs record it: under the English folder's
     name whatever the copy's is and however it is spelled
     ("Common/ENG/common.lvl" for Common/FRE/common.lvl and for
-    Common/eng/COMMON.LVL). Families without language folders record the
+    common/eng/COMMON.LVL). Families without language folders record the
     archive's name directly ("common.lvl"). The record is in the content
     fingerprint, so the same archive must give the same record: a folder's
     name is not content, and the archive's checksum beside the name says
@@ -96,7 +96,8 @@ def recorded(path, family=None):
     path = Path(path)
     if not zero_family.profile(family).language_folders:
         return path.name.lower()
-    return f"{path.parent.parent.name}/{ENGLISH}/{path.name.lower()}"
+    folder = {"common": "Common", "shell": "Shell"}.get(path.parent.parent.name.lower(), path.parent.parent.name)
+    return f"{folder}/{ENGLISH}/{path.name.lower()}"
 
 
 def text(core, game=GAME, family=None):
@@ -124,15 +125,15 @@ def found(game=GAME, family=None):
     game = Path(game)
     if not zero_family.profile(family).language_folders:
         try:
-            words = text((game / "core.lvl").read_bytes(), game, family=family)
+            words = text(resolve(game, "core.lvl").read_bytes(), game, family=family)
         except OSError:
             words = None
         message = (f"This copy's game files are in {named(words)}." if words
                    else "This copy's game files have no language folders.")
         return {"common": None, "shell": None, "text": words, "message": message}
-    common, shell = archive(game / "Common", "common.lvl"), archive(game / "Shell", "shell.lvl")
+    common, shell = archive(resolve(game, "Common"), "common.lvl"), archive(resolve(game, "Shell"), "shell.lvl")
     try:
-        words = text((game / "core.lvl").read_bytes(), game, family=family)
+        words = text(resolve(game, "core.lvl").read_bytes(), game, family=family)
     except OSError:
         words = None
     parts = [(named(path.parent.name), f"{part}/{path.parent.name}") for part, path in (("Common", common), ("Shell", shell)) if path]

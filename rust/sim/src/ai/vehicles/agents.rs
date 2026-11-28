@@ -7,6 +7,8 @@ use crate::ai::owned::scratch::{List,Inline};
 use v8math::{cos, sin};
 
 use super::controllers::DONE;
+/// A 2005 soldier's walk straight to the seat's reach, after a planned route to it failed.
+const STRAIGHT: f64 = 4.0;
 use super::service::VehicleServices;
 use super::world::{kind, HintView, Obj, Ref, World};
 
@@ -111,6 +113,23 @@ impl BoardAgent {
                 let at = w.unit(vehicle.unwrap()).position;
                 w.helper_goto(cx.agent, &at, false);
             }
+        } else if fsm.state() == STRAIGHT {
+            // A 2005 pad often lies off the planned hubs and a planned route to a point inside the hull's body
+            // does not exist: within the notifier's radius the soldier walks straight to where the seat is in
+            // reach, on his side of the hull.
+            let (Some(hull), Some(unit)) = (self.candidate(w), w.controller(cx.controller).unit) else {
+                fsm.request_state(DONE);
+                return;
+            };
+            if w.has_helper(cx.agent) {
+                let (a, b) = (w.sphere(unit), w.sphere(hull));
+                let (dx, dz) = (a.center.x - b.center.x, a.center.z - b.center.z);
+                let length = (dx * dx + dz * dz).sqrt().max(0.001);
+                let stand = a.radius + b.radius + 0.3;
+                let feet = w.unit(unit).position;
+                let at = Vector3::new(b.center.x + dx / length * stand, feet.y, b.center.z + dz / length * stand);
+                w.helper_goto(cx.agent, &at, true);
+            }
         } else if fsm.state() == 3.0 && w.has_helper(cx.agent) {
             w.helper_stop(cx.agent);
         }
@@ -140,12 +159,23 @@ impl BoardAgent {
             fsm.request_state(DONE);
             return;
         }
-        if fsm.state() == 2.0 {
+        if fsm.state() == 2.0 || fsm.state() == STRAIGHT {
             let a = w.sphere(unit);
             let b = w.sphere(vehicle);
             let reach = a.radius + b.radius + 0.5;
             if a.center.distance_to_squared(&b.center) < reach * reach {
                 fsm.request_state(3.0);
+            } else if w.uses_swbf2() && w.has_helper(cx.agent) && w.helper_failed(cx.agent) {
+                // No planned route to the hull: once, he walks straight; if that is stopped too, he gives it up,
+                // and the next invitation for a while.
+                if fsm.state() == 2.0 {
+                    fsm.request_state(STRAIGHT);
+                    return;
+                }
+                let t = w.now() + 15.0;
+                w.set_reboard_at(cx.controller, t);
+                fsm.request_state(DONE);
+                return;
             } else if w.has_helper(cx.agent) && w.helper_arrived(cx.agent) && !w.helper_failed(cx.agent) {
                 // The walk is over and the seat is still out of reach: give
                 // it up, and the next invitation for a while.

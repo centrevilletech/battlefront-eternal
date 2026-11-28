@@ -80,7 +80,8 @@ impl Message{
     fn feed(&mut self,mut bytes:&[u8],deliver:&mut impl FnMut(bool,&[u8]))->Result<()>{
         while !bytes.is_empty(){
             if self.need.is_none(){
-                self.header[self.header_len]=bytes[0];self.header_len+=1;bytes=&bytes[1..];
+                let slot=self.header.get_mut(self.header_len).ok_or(Error("invalid stream message"))?;
+                *slot=bytes[0];self.header_len+=1;bytes=&bytes[1..];
                 let header=(1usize<<(self.header[0]>>6))+1;if self.header_len<header{continue;}
                 let mut r=Reader::new(&self.header[..self.header_len]);let n=r.varint()?;let kind=r.byte()?;
                 if n>lim::MAX_MESSAGE as u64||kind>1{return Err(Error("invalid stream message"));}

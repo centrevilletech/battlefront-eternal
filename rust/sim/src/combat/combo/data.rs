@@ -917,9 +917,11 @@ impl WeaponMeleeSpec {
         }
         for (i, edge) in self.edges.iter().enumerate() {
             if i < self.num_edges as usize {
-                if !edge.default_length.is_finite() || edge.default_length <= 0.0 {
+                // A claw's edge can have no length of its own (the game
+                // accepts a LightSaberLength of 0); its attacks give theirs.
+                if !edge.default_length.is_finite() || edge.default_length < 0.0 {
                     return Err(ComboLoadError::new(format!(
-                        "weapon edge {i} default_length must be finite and positive"
+                        "weapon edge {i} default_length must be finite and nonnegative"
                     )));
                 }
                 if !edge.default_width.is_finite() || edge.default_width <= 0.0 {

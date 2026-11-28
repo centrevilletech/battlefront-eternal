@@ -6,6 +6,13 @@ use crate::ai::vehicles::service::VehicleServices;
 use super::{arsenals::Mounted,frame::{Frame,Settings},navigation::Environment,rows::Rows,weapons::Changes,scratch::List};
 use crate::ai::{control::{self as ctl,world::*},combat::{binding::CombatAi,world::World as CombatWorld},phase::RandomState,nav::math::Vec3};
 fn point(v:three::Vector3)->Vec3 {Vec3::new(v.x,v.y,v.z)}
+/// A team's reinforcements as the vehicle rules read them. A battle with hulls on pads has no count for unlimited
+/// (negative) reinforcements, so no team is ever low on them and its bots board; every other battle reads the stored
+/// count as it always did (the 2004 game's is never negative).
+pub(super) fn counted(store:&crate::gen::Store,team:f64)->Option<f64> {
+    let left=store.battle.reinforcements.at(team);
+    if left.is_some_and(|n|n<0.)&&!store.vehicles.vehicles.is_empty() {None} else {left}
+}
 use super::navigation::{Actor,Command};
 fn body_actor<C:Changes+?Sized,M:Mounted>(rows:&Rows<'_,C,M>,controller:usize)->Actor {
     let key=rows.state.controllers.key(controller).expect("current native controller");
@@ -342,7 +349,7 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
         }
     }
     fn tickets(&self,team:f64)->Option<f64> {Some(crate::battle::spawning::tickets(row_store!(self.rows),team))}
-    fn reinforcements(&self,team:f64)->Option<f64> {row_store!(self.rows).battle.reinforcements.at(team)}
+    fn reinforcements(&self,team:f64)->Option<f64> {counted(row_store!(self.rows),team)}
     fn mine_ground_height(&mut self, point: Vec3) -> f64 { Services::mine_ground_height(self.services,self.rows,self.random,self.combat,self.facts,self.settings,point) }
     fn emit_vo(&mut self, unit: UKey, event: &str, property: &str, command: f64, context: Option<f64>, positional: Option<bool>, notice: Option<bool>) { Services::emit_vo(self.services,self.rows,self.random,self.combat,self.facts,self.settings,unit,event,property,command,context,positional,notice) }
     // Hearing notifies the control owner at each append. Its private combat

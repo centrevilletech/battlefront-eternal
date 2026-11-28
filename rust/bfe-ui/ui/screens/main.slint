@@ -1,4 +1,5 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
+import { Motion } from "../motion.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
 import { InputField, SelectField } from "../components/field.slint";
 import { PageText, Wordmark, TextRole } from "../components/typography.slint";
@@ -173,6 +174,7 @@ export component ProfileScreen inherits Rectangle {
 export component ProfileModal inherits Rectangle {
     in-out property <string> draft;
     in property <string> note;
+    in property <bool> closing: false;
     out property <bool> text-focused: field.focused;
     callback edited(string);
     callback saved(string);
@@ -183,10 +185,12 @@ export component ProfileModal inherits Rectangle {
     public function release-input() {
         field.release-focus();
     }
-    background: Theme.dialog-backdrop;
-    if root.visible: TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+    background: Theme.dialog-backdrop.transparentize(root.closing ? Motion.popup-out : 1 - Motion.popup-fade);
+    if root.visible && !root.closing: TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     PageDialog {
         visible: root.visible;
+        opacity: root.closing ? 1 - Motion.popup-out : min(1, Motion.popup-in);
+        transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         title: "PROFILE";
@@ -194,14 +198,14 @@ export component ProfileModal inherits Rectangle {
         message: "Player name ";
         accept-label: "SAVE";
         cancel-label: "CANCEL";
-        accepted => { root.saved(root.draft); }
-        cancelled => { root.cancelled(); }
+        accepted => { if (!root.closing) { root.saved(root.draft); } }
+        cancelled => { if (!root.closing) { root.cancelled(); } }
         field := InputField {
             width: 217px;
             height: 43px;
             text <=> root.draft;
-            edited(val) => { root.edited(val); }
-            accepted(val) => { root.saved(val); }
+            edited(val) => { if (!root.closing) { root.edited(val); } }
+            accepted(val) => { if (!root.closing) { root.saved(val); } }
         }
     }
 }
@@ -209,10 +213,13 @@ export component ProfileModal inherits Rectangle {
 // Discord Rich Presence offer modal (discordDialog).
 export component DiscordOfferModal inherits Rectangle {
     in property <int> selected-button: 0;
+    in property <bool> closing: false;
     callback chosen(string);
-    background: Theme.dialog-backdrop;
-    TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+    background: Theme.dialog-backdrop.transparentize(root.closing ? Motion.popup-out : 1 - Motion.popup-fade);
+    if !root.closing: TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     OfferDialog {
+        opacity: root.closing ? 1 - Motion.popup-out : min(1, Motion.popup-in);
+        transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         eyebrow: "DISCORD";
@@ -230,7 +237,7 @@ export component DiscordOfferModal inherits Rectangle {
             height: 48px;
             highlighted: root.selected-button == 0;
             accept-sound: MenuSound.back;
-            activated => { root.chosen("off"); }
+            activated => { if (!root.closing) { root.chosen("off"); } }
         }
         PageButton {
             label: "Game only";
@@ -239,7 +246,7 @@ export component DiscordOfferModal inherits Rectangle {
             width: 174px;
             height: 48px;
             highlighted: root.selected-button == 1;
-            activated => { root.chosen("game"); }
+            activated => { if (!root.closing) { root.chosen("game"); } }
         }
         PageButton {
             label: "Map and server";
@@ -248,7 +255,7 @@ export component DiscordOfferModal inherits Rectangle {
             width: 199px;
             height: 48px;
             highlighted: root.selected-button == 2;
-            activated => { root.chosen("full"); }
+            activated => { if (!root.closing) { root.chosen("full"); } }
         }
     }
 }
@@ -264,11 +271,14 @@ export component SteamOfferModal inherits Rectangle {
     in property <string> accept-label: "Add to Steam";
     in property <bool> busy: false;
     in property <int> selected-button: 0;
+    in property <bool> closing: false;
     callback declined();
     callback accepted();
-    background: Theme.dialog-backdrop;
-    TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+    background: Theme.dialog-backdrop.transparentize(root.closing ? Motion.popup-out : 1 - Motion.popup-fade);
+    if !root.closing: TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     OfferDialog {
+        opacity: root.closing ? 1 - Motion.popup-out : min(1, Motion.popup-in);
+        transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         eyebrow: "STEAM";
@@ -285,7 +295,7 @@ export component SteamOfferModal inherits Rectangle {
             disabled: root.busy;
             highlighted: root.selected-button == 0 && !root.busy;
             accept-sound: MenuSound.back;
-            activated => { root.declined(); }
+            activated => { if (!root.closing) { root.declined(); } }
         }
         PageButton {
             label: root.accept-label;
@@ -295,7 +305,7 @@ export component SteamOfferModal inherits Rectangle {
             height: 48px;
             disabled: root.busy;
             highlighted: root.selected-button == 1 && !root.busy;
-            activated => { root.accepted(); }
+            activated => { if (!root.closing) { root.accepted(); } }
         }
     }
 }

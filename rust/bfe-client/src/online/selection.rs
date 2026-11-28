@@ -49,7 +49,9 @@ pub struct Selection {
     pub query: String,
     /// For a 2005 battle, the match the join asks for (mode, qualified map,
     /// match token and this client's content digest), set when its hello is
-    /// made and checked against the server's signed answer; none for 2004.
+    /// made and checked against the server's signed answer. For a 2004
+    /// battle, set only when the join sits it out (its mode, bare map and
+    /// match token, with no digest); none for one it plays.
     pub join: Option<super::match2005::Expected>,
     /// For a 2005 battle this join plays, the files its content digest was
     /// computed from, as they were read: the battle's scene, and with it the
@@ -59,10 +61,10 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// Whether this join sits a 2005 battle out: its hello offered no content,
-    /// so the server gives it the map-free connection.
+    /// Whether this join sits the battle out, of either game: its hello
+    /// offered no content, so the server gives it the map-free connection.
     pub fn sits_out(&self) -> bool {
-        self.family == GameFamily::Swbf2 && self.join.as_ref().is_some_and(|join| join.content.is_none())
+        self.join.as_ref().is_some_and(|join| join.content.is_none())
     }
 }
 

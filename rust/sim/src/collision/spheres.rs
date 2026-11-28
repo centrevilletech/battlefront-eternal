@@ -1062,8 +1062,6 @@ impl CollisionOwner {
         s.sets.push(FixedSet { tree: tree as usize, bounds: vec![0.0; triangles as usize * 6], polygons: vec![0; triangles as usize], offset });
         (s.sets.len() - 1) as u32
     }
-    pub fn set_bounds(&mut self, id: u32) -> *mut f32 { self.state.sets[id as usize].bounds.as_mut_ptr() }
-    pub fn set_polygons(&mut self, id: u32) -> *mut u32 { self.state.sets[id as usize].polygons.as_mut_ptr() }
     pub fn world_statics(&mut self, world: u32, set: u32) { self.state.worlds[world as usize].statics = Some(set as usize); }
     pub fn tree_polygon_ids(&mut self, id: u32, count: u32) -> &mut [u32] {
         let t = &mut self.state.trees[id as usize];
@@ -1113,7 +1111,6 @@ impl CollisionOwner {
         ids.reserve(probes.saturating_sub(ids.len()));
         v
     }
-    pub fn places_ptr(&mut self) -> *mut u8 { self.gathers.places.as_mut_ptr() }
     pub fn push_walls_ray(&mut self, world: u32) {
         let v = &self.gathers.input;
         let s = &mut self.state;

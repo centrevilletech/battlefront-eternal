@@ -8,7 +8,8 @@ mod scene_sky;
 use layout::{input as I,camera as C,lens as N,source as U,role as R,limit as L,mirror as H,light as P,pack as K,sky as Y,placement as A};
 use three::{Matrix4,Quaternion,Vector3 as V,Vector4,Plane};
 use three::matrix::CoordinateSystem::WebGL;
-use jsrt::{v8math as m,conv::{js_min,js_max,to_uint32}};
+use jsrt::conv::{js_min,js_max,to_uint32};
+use v8math as m;
 
 #[derive(Clone,Copy)]
 pub(crate) struct Camera {

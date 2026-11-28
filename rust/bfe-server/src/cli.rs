@@ -11,6 +11,7 @@ Commands:
   --admin [JSON]   send one operator command to the running server
                    (default {\"action\":\"status\"})
   --version        print the version
+  --check-content  check the configured playlist against its prepared game data
   --contract       print the network contract (protocol, profile, simulation) as JSON
   -h, --help       print this help
 
@@ -41,6 +42,8 @@ pub enum Command {
     Admin(String),
     Version,
     Contract,
+    CheckContent,
+    MissionRecorder(Vec<String>),
     Help,
 }
 
@@ -62,12 +65,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
             "--serve" => set(Command::Serve, &mut command)?,
             "--version" => set(Command::Version, &mut command)?,
             "--contract" => set(Command::Contract, &mut command)?,
+            "--check-content" => set(Command::CheckContent, &mut command)?,
+            "--mission-recorder" => {
+                set(Command::MissionRecorder(it.collect()), &mut command)?;
+                break;
+            }
             "--admin" => {
                 // An operator command is a JSON object; a following flag is not one.
-                let json = match it.peek() {
-                    Some(next) if !next.starts_with('-') => it.next().unwrap(),
-                    _ => "{\"action\":\"status\"}".to_string(),
-                };
+                let json = it.next_if(|next| !next.starts_with('-'))
+                    .unwrap_or_else(|| "{\"action\":\"status\"}".into());
                 set(Command::Admin(json), &mut command)?
             }
             "--dir" => {
@@ -125,6 +131,9 @@ mod tests {
     fn flags_and_errors() {
         assert_eq!(p(&[]).unwrap().command, Command::Menu);
         assert_eq!(p(&["--contract"]).unwrap().command, Command::Contract);
+        assert_eq!(p(&["--dir", "state", "--check-content"]).unwrap().command, Command::CheckContent);
+        assert_eq!(p(&["--mission-recorder", "list", "mission.lvl"]).unwrap().command,
+            Command::MissionRecorder(vec!["list".into(), "mission.lvl".into()]));
         let serve = p(&["--serve", "--dir", "/srv/state"]).unwrap();
         assert_eq!(serve.command, Command::Serve);
         assert_eq!(serve.dir, Some(PathBuf::from("/srv/state")));

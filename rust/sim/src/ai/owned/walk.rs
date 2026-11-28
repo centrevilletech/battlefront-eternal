@@ -48,6 +48,9 @@ fn cast(world: &mut World, p: Vec3, d: [f64; 3], far: f64) -> Option<crate::unit
     )
 }
 
+/// How far below a goal its floor is looked for.
+pub(super) const COLUMN_DEPTH: f64 = 1024.;
+
 pub(super) fn support(world: &mut World, p: Vec3, above: f64, below: f64) -> Option<Vec3> {
     let hit = cast(
         world,
@@ -867,44 +870,60 @@ impl Survey for GroundSurvey<'_> {
             [-0.707, -0.707],
             [0.707, -0.707],
         ];
-        for fraction in [0., 0.25, 0.5, 0.8] {
-            for [dx, dz] in directions {
-                let x = hub.x + dx * hub.radius * fraction;
-                let z = hub.z + dz * hub.radius * fraction;
-                let mut levels = [(0., 0.); 8];
-                let mut n = 0;
-                for sector in &self.sectors {
-                    if let Some(range) = sector.range(x, z) {
-                        if n < levels.len() {
-                            levels[n] = range;
-                            n += 1;
+        // Barriers switch on and off during a battle (the game tests a hub's
+        // point against them as they stand when it walks), so a hub whose
+        // floor lies only inside barriers keeps that floor; the routes test
+        // the barriers live.
+        for clear_only in [true, false] {
+            if !clear_only && !points.is_empty() {
+                break;
+            }
+            for fraction in [0., 0.25, 0.5, 0.8] {
+                for [dx, dz] in directions {
+                    let x = hub.x + dx * hub.radius * fraction;
+                    let z = hub.z + dz * hub.radius * fraction;
+                    let mut levels = [(0., 0.); 8];
+                    let mut n = 0;
+                    for sector in &self.sectors {
+                        if let Some(range) = sector.range(x, z) {
+                            if n < levels.len() {
+                                levels[n] = range;
+                                n += 1;
+                            }
                         }
                     }
-                }
-                for &(low, high) in &levels[..n] {
-                    let mut y = high;
-                    for _ in 0..32 {
-                        if y <= low || points.len() == FLOOR_LIMIT {
-                            break;
-                        }
-                        let Some(hit) =
-                            cast(self.world, Vec3::new(x, y, z), [0., -1., 0.], y - low)
-                        else {
-                            break;
-                        };
-                        y = hit.point.y - 0.12;
-                        let p = Vec3::new(x, hit.point.y, z);
-                        if hit.normal.y > GROUND_NORMAL
-                            && points.iter().all(|q| (p.y - q.y).abs() > 1.2)
-                            && barriers.point_clear(p, 0.55, 1).0
-                            && self.stand_clear(p)
-                        {
-                            points.push(p);
+                    // Outside every sector is outdoors (Hoth's snow field, a
+                    // courtyard): its floor is what lies under it in the whole
+                    // column, as a map without sectors reads it.
+                    if n == 0 {
+                        levels[0] = (self.bottom, self.top);
+                        n = 1;
+                    }
+                    for &(low, high) in &levels[..n] {
+                        let mut y = high;
+                        for _ in 0..32 {
+                            if y <= low || points.len() == FLOOR_LIMIT {
+                                break;
+                            }
+                            let Some(hit) =
+                                cast(self.world, Vec3::new(x, y, z), [0., -1., 0.], y - low)
+                            else {
+                                break;
+                            };
+                            y = hit.point.y - 0.12;
+                            let p = Vec3::new(x, hit.point.y, z);
+                            if hit.normal.y > GROUND_NORMAL
+                                && points.iter().all(|q| (p.y - q.y).abs() > 1.2)
+                                && (!clear_only || barriers.point_clear(p, 0.55, 1).0)
+                                && self.stand_clear(p)
+                            {
+                                points.push(p);
+                            }
                         }
                     }
-                }
-                if fraction == 0. {
-                    break;
+                    if fraction == 0. {
+                        break;
+                    }
                 }
             }
         }
@@ -1024,6 +1043,47 @@ mod tests {
             assert!(!crosses(world, Vec3::new(8., 0., 20.), flat, 0));
             assert!(!crosses(world, flat, feet, 0));
         }).unwrap();
+    }
+
+    // An invented map with one interior sector far from a hub on open ground:
+    // the hub, outside every sector, still finds the floor under it.
+    #[test]
+    fn a_hub_outside_every_sector_finds_its_floor_in_the_whole_column() {
+        stepped_floor().world(|world| {
+            let mut survey = GroundSurvey::new(world, None);
+            let rows = bfe_content::json::parse(r#"[{"base":40,"height":10,"points":[[100,100],[110,100],[110,110]]}]"#).unwrap();
+            survey.sectors = interior::Sector::read(Some(&rows)).unwrap();
+            let hub = |x: f64, z: f64| Swbf2Hub { index: 0, name: None, x, y: -256., z, radius: 2., slots: [255; 8], mask: 1,
+                weight_counts: [0; crate::ai::nav::swbf2::graph::TABLE_COUNT], valid: true };
+            let mut barriers = crate::ai::nav::barriers::BarrierSet::new(Vec::new());
+            let mut points = Vec::new();
+            survey.floor_sites(&hub(10., 0.), &mut points, &mut barriers);
+            assert!(points.iter().any(|p| p.y.abs() < 0.01), "{points:?}");
+            // Inside the sector the survey keeps to its storey, which holds no floor here.
+            points.clear();
+            survey.floor_sites(&hub(107., 102.), &mut points, &mut barriers);
+            assert!(points.is_empty(), "{points:?}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_hub_whose_floor_lies_only_inside_a_barrier_keeps_that_floor() {
+        stepped_floor().world(|world| {
+            let mut survey = GroundSurvey::new(world, None);
+            let rows = bfe_content::json::parse(r#"[{"base":40,"height":10,"points":[[100,100],[110,100],[110,110]]}]"#).unwrap();
+            survey.sectors = interior::Sector::read(Some(&rows)).unwrap();
+            let hub = Swbf2Hub { index: 0, name: None, x: 10., y: -256., z: 0., radius: 2., slots: [255; 8], mask: 1,
+                weight_counts: [0; crate::ai::nav::swbf2::graph::TABLE_COUNT], valid: true };
+            // An invented barrier over the whole disc (a gate a mission opens later).
+            let gate = crate::ai::nav::barriers::Barrier { index: 0, name: None, flags: 31, cx: 10., cy: 0., cz: 0.,
+                xx: 1., xy: 0., xz: 0., zx: 0., zy: 0., zz: 1., hx: 6., hy: 4., hz: 6., bound: 9. };
+            let mut barriers = crate::ai::nav::barriers::BarrierSet::new(vec![gate]);
+            let mut points = Vec::new();
+            survey.floor_sites(&hub, &mut points, &mut barriers);
+            assert!(points.iter().any(|p| p.y.abs() < 0.01), "{points:?}");
+        })
+        .unwrap();
     }
 
     #[test]

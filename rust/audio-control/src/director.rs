@@ -74,7 +74,15 @@ impl Phase {
             }
         }
     }
-    pub fn line(&mut self, sound: usize) { if sound != NONE { self.streams.queue(&mut self.engine, Options::new(sound, VOICE)); } }
+    pub fn line(&mut self, sound: usize) {
+        if sound != NONE {
+            if self.family() == bfe_family::GameFamily::Swbf2 {
+                self.swbf2_queue_vo(sound, None, false);
+            } else {
+                self.streams.queue(&mut self.engine, Options::new(sound, VOICE));
+            }
+        }
+    }
     pub fn add_low_reinforcements_vo(
         &mut self,
         watched_team: usize,

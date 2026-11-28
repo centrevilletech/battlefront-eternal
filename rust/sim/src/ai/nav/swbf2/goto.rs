@@ -115,6 +115,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn approach_floor(&mut self, point: Vec3) -> Option<Vec3> {
         self.foot(point)
     }
+    /// The nearest floor straight below `point`, however far: the game
+    /// attaches a route's goal and tests its arrival on the flat.
+    fn column_floor(&mut self, _point: Vec3) -> Option<Vec3> {
+        None
+    }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
         Some(p)
     }
@@ -122,6 +127,13 @@ pub trait Swbf2GotoWorld: GotoWorld {
 
 /// The plan's place number `place` was searched (or had no floor) and nothing
 /// was found, unless the search stopped for this tick's work.
+/// A hull the controller drives, as opposed to a body on foot.
+fn craft(unit: &NavUnit) -> bool {
+    unit.kind == super::super::units::kind::HOVER || unit.kind == super::super::units::kind::WALKER
+}
+/// How far ahead a craft with no corridor steers at a time (metres).
+const CRAFT_LEG: f64 = 20.0;
+
 fn out_of_reach(h: &mut Swbf2GroundGoto, place: &mut u8, found: bool) {
     if !found && !h.budget.waiting && h.tried <= *place {
         h.tried = *place + 1;
@@ -266,6 +278,7 @@ pub struct Swbf2GroundGoto {
     remembered: bool,
     combat: bool,
     last_refresh: f64,
+    last_tick_time: Option<f64>,
     replans: u8,
     pub(super) budget: super::walk::SearchBudget,
     pub(super) waiting: Option<Waiting>,
@@ -296,6 +309,7 @@ impl Swbf2GroundGoto {
             remembered: false,
             combat: false,
             last_refresh: 0.,
+            last_tick_time: None,
             replans: 0,
             budget: super::walk::SearchBudget::new(),
             waiting: None,
@@ -307,6 +321,13 @@ impl Swbf2GroundGoto {
             tried: 0,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AdvanceMode {
+    Exact,
+    EarlyTurn,
+    StalledInPassRadius,
 }
 
 impl super::super::route::MapNavigation {
@@ -712,6 +733,7 @@ impl super::super::route::MapNavigation {
         h.budget = super::walk::SearchBudget::new();
         h.progress_origin = unit.position;
         h.stationary = 0.;
+        h.last_tick_time = Some(world.time());
         self.begin_walk(h, unit, world, point);
     }
 
@@ -748,6 +770,7 @@ impl super::super::route::MapNavigation {
         h.budget = super::walk::SearchBudget::new();
         h.progress_origin = unit.position;
         h.stationary = 0.;
+        h.last_tick_time = Some(world.time());
         self.begin_walk(h, unit, world, first);
     }
 
@@ -799,6 +822,7 @@ impl super::super::route::MapNavigation {
         // Keep one of this order's checks for a local step when starting from rest.
         let reserve = usize::from(!moving && h.budget.drives > 1);
         h.budget.drives -= reserve;
+        self.swbf2.as_mut().unwrap().last_refusal = None;
         let route = self.plan_walk(h, unit, world, start, h.requested);
         let exhausted = h.budget.spent();
         h.budget.drives += reserve;
@@ -813,8 +837,37 @@ impl super::super::route::MapNavigation {
         }
         if let Some(cursor) = route {
             h.cursor = Some(cursor);
-            self.advance_walk(h, unit, world, false);
-        } else if waiting || exhausted || self.barrier_trapped_route(start, h.requested, unit) {
+            self.advance_walk(h, unit, world, AdvanceMode::Exact);
+            return;
+        }
+        if craft(unit) && !waiting {
+            // No corridor of its size reaches the place: the craft steers toward it, within the
+            // barriers, a leg at a time.
+            let (dx, dz) = (h.requested.x - unit.position.x, h.requested.z - unit.position.z);
+            let fraction = (CRAFT_LEG / v8math::hypot(dx, dz).max(0.01)).min(1.);
+            let step = Vec3::new(unit.position.x + dx * fraction, h.requested.y, unit.position.z + dz * fraction);
+            if self.local_segment(h, unit, world, unit.position, step) == Placed::Waiting {
+                self.fail_walk(h, unit);
+                return;
+            }
+            h.failed = true;
+            h.cursor = None;
+            self.control_strand(h.control, true, Some(unit));
+            return;
+        }
+        let trapped = !waiting && !exhausted && self.barrier_trapped_route(start, h.requested, unit);
+        let state = self.swbf2.as_mut().unwrap();
+        let why = if waiting {
+            super::RouteRefusal::Waiting
+        } else if exhausted {
+            super::RouteRefusal::Allowance
+        } else if trapped {
+            super::RouteRefusal::StartInBarrier
+        } else {
+            state.last_refusal.unwrap_or(super::RouteRefusal::NoRoute)
+        };
+        state.refusals.count(why);
+        if waiting || exhausted || trapped {
             self.refuse_exhausted(h, unit, world);
         } else {
             self.fail_walk(h, unit);
@@ -884,7 +937,7 @@ impl super::super::route::MapNavigation {
             .as_ref()
             .is_some_and(|c| c.revision == self.swbf2.as_ref().unwrap().revision)
         {
-            self.advance_walk(h, unit, world, false);
+            self.advance_walk(h, unit, world, AdvanceMode::Exact);
         } else {
             // Not planned yet, or the corridors have changed since.
             h.cursor = None;
@@ -896,6 +949,7 @@ impl super::super::route::MapNavigation {
     pub(crate) fn swbf2_ground_abandon(&mut self, h: &mut Swbf2GroundGoto) {
         h.waiting = None;
         h.deferred = false;
+        h.last_tick_time = None;
         if let Some(leg) = self.swbf2.as_mut().unwrap().legs.get_mut(h.control) {
             *leg = None;
         }
@@ -908,6 +962,7 @@ impl super::super::route::MapNavigation {
         h.target = None;
         h.cursor = None;
         h.waiting = None;
+        h.last_tick_time = None;
         h.failed = false;
         h.arrived = false;
         self.control_stop(h.control, None);
@@ -1021,10 +1076,15 @@ impl super::super::route::MapNavigation {
                 world.approach_floor(p)
             }
         };
+        // The game attaches a goal on the flat and tests its arrival on the
+        // flat, so a goal above the floor (a region's centre) is walked to
+        // from the floor below it.
         let exact = world
             .foot(point)
-            .or_else(|| area.and_then(|_| floor(world, point)));
+            .or_else(|| area.and_then(|_| floor(world, point)))
+            .or_else(|| area.is_none().then(|| world.column_floor(point)).flatten());
         if exact.is_none() && area.is_none() {
+            self.swbf2.as_mut().expect("Battlefront II navigation").last_refusal = Some(super::RouteRefusal::NoTargetFloor);
             return None;
         }
         let mut to = exact.unwrap_or(point);
@@ -1038,6 +1098,7 @@ impl super::super::route::MapNavigation {
             // higher or lower.
             let slack = area.unwrap_or(0.) + 8.;
             if !state.floors.may_connect(graph, start, point, slack, mask) {
+                state.last_refusal = Some(super::RouteRefusal::FloorsApart);
                 return None;
             }
         }
@@ -1053,14 +1114,23 @@ impl super::super::route::MapNavigation {
                 world: &'a mut dyn Swbf2GotoWorld,
                 unit: &'a NavUnit,
             }
+            // A craft is not a body on foot: the planning graph's corridors for its size are what it
+            // may use, and the soldier's floor and wall probes (which would meet the craft's own body
+            // at its start) do not apply.
             impl super::walk::PointProbe for WorldProbe<'_> {
                 fn foot(&mut self, p: Vec3) -> Option<Vec3> {
+                    if craft(self.unit) {
+                        return Some(p);
+                    }
                     self.world
                         .foot(p)
                         .or_else(|| self.world.combat_floor(p))
                         .or_else(|| self.world.step_floor(p))
                 }
                 fn walk(&mut self, a: Vec3, b: Vec3, m: u8) -> Option<bool> {
+                    if craft(self.unit) {
+                        return Some(true);
+                    }
                     self.world.try_crosses(a, b, self.unit, m, ProbeKind::Plan)
                 }
             }
@@ -1161,7 +1231,7 @@ impl super::super::route::MapNavigation {
         {
             return None;
         }
-        Some(Swbf2Cursor::new(trip, to, entry, state.revision))
+        Some(Swbf2Cursor::new(trip, start, to, entry, state.revision))
     }
 
     /// Direct approaches and straight recovery moves steer in the target's
@@ -1205,8 +1275,13 @@ impl super::super::route::MapNavigation {
             return Placed::Failed;
         }
         let cached = world.observe_navigation(self);
+        let hull = craft(unit);
         let mut floor = origin;
-        let steps = (v8math::min(length, 64.) / 0.5).ceil() as usize;
+        // A craft flies the straight line the barriers leave it, at the height it asked for.
+        if hull {
+            floor = Vec3::new(end.x, target.y, end.z);
+        }
+        let steps = if hull { 0 } else { (v8math::min(length, 64.) / 0.5).ceil() as usize };
         for step in 1..=steps {
             let t = v8math::min(1., step as f64 * 0.5 / length);
             let Some(next) =
@@ -1229,7 +1304,7 @@ impl super::super::route::MapNavigation {
                 origin.y + (floor.y - origin.y) * t,
                 origin.z + (floor.z - origin.z) * t,
             );
-            if let Some(p) = world.foot(mid) {
+            if let Some(p) = if hull { Some(mid) } else { world.foot(mid) } {
                 let barrier_ok = if origin_clear {
                     super::walk::clear(&mut self.common.barriers, origin, p, radius, mask)
                 } else {
@@ -1245,7 +1320,9 @@ impl super::super::route::MapNavigation {
                     let mut test = |a, b| {
                         budget.check(|| world.try_crosses(a, b, unit, 0, ProbeKind::Step))
                     };
-                    let clear = if cached {
+                    let clear = if hull {
+                        Some(true)
+                    } else if cached {
                         clearance.try_check(origin, p, test)
                     } else {
                         test(origin, p)
@@ -1615,9 +1692,10 @@ impl super::super::route::MapNavigation {
             check_body: false,
             local: true,
             final_leg: true,
+            authored: false,
         });
         h.destination = best;
-        let mut c = Swbf2Cursor::new(None, best, best, self.swbf2.as_ref().unwrap().revision);
+        let mut c = Swbf2Cursor::new(None, origin, best, best, self.swbf2.as_ref().unwrap().revision);
         c.count = 0;
         c.placed = true;
         h.cursor = Some(c);
@@ -1634,6 +1712,7 @@ impl super::super::route::MapNavigation {
         h.failed = true;
         h.arrived = false;
         h.cursor = None;
+        h.last_tick_time = None;
         self.control_stop(h.control, Some(unit));
         self.control_strand(h.control, true, Some(unit));
         self.controls[h.control].request.valid = false;
@@ -1644,8 +1723,9 @@ impl super::super::route::MapNavigation {
         h: &mut Swbf2GroundGoto,
         unit: &mut NavUnit,
         world: &mut dyn Swbf2GotoWorld,
-        turn: bool,
-    ) {
+        mode: AdvanceMode,
+    ) -> bool {
+        let turn = mode == AdvanceMode::EarlyTurn;
         let radius = traversal_radius(unit);
         let mask = traversal_mask(unit);
         let cached = world.observe_navigation(self);
@@ -1656,11 +1736,11 @@ impl super::super::route::MapNavigation {
         // that moves asks again now and then until it rests.
         let v = unit.velocity;
         let rests = before.is_some_and(|w| w.from == feet) || v.x * v.x + v.z * v.z <= 0.01;
-        if !turn && !rests {
+        if mode == AdvanceMode::Exact && !rests {
             let now = state.query_tick.unwrap_or(0);
             if before.is_some_and(|w| w.kind == ProbeKind::Turn && turn_waits(now, w.since)) {
                 h.waiting = before;
-                return;
+                return true;
             }
         }
         // An early corner may still be obstructed from the actual feet. Commit the
@@ -1685,11 +1765,11 @@ impl super::super::route::MapNavigation {
                     match arrival {
                         None => {
                             self.wait_leg(h, before, unit, feet, ProbeKind::Leg);
-                            return;
+                            return true;
                         }
                         Some(false) => {
                             self.fail_walk(h, unit);
-                            return;
+                            return true;
                         }
                         Some(true) => {}
                     }
@@ -1699,7 +1779,7 @@ impl super::super::route::MapNavigation {
                             let next = Vec3::new(next.x, next.y, next.z);
                             state.orders[h.control] = Some((path, index + 1));
                             self.begin_walk(h, unit, world, next);
-                            return;
+                            return true;
                         }
                         self.drop_order(h.control);
                     }
@@ -1708,7 +1788,7 @@ impl super::super::route::MapNavigation {
                 } else {
                     self.fail_walk(h, unit);
                 }
-                return;
+                return true;
             }
             if c.here == c.goal {
                 c.at_goal = true;
@@ -1734,8 +1814,8 @@ impl super::super::route::MapNavigation {
                 };
                 let Some((next, bend, flags, arc, after_jump)) = next_leg else {
                     let waiting = std::mem::take(&mut h.budget.waiting);
-                    if turn {
-                        return;
+                    if mode != AdvanceMode::Exact {
+                        return false;
                     }
                     if waiting {
                         self.wait_leg(h, before, unit, feet, ProbeKind::Plan);
@@ -1744,11 +1824,13 @@ impl super::super::route::MapNavigation {
                     } else {
                         self.fail_walk(h, unit);
                     }
-                    return;
+                    return true;
                 };
+                let authored = state.floors.authored(c.here, next, arc);
                 c.here = next;
                 c.arc = Some(arc);
                 c.leg(super::walk::Waypoints::NONE, state.floors.point(next), flags);
+                c.authored = authored;
                 c.after_jump = after_jump;
                 c.in_passage = flags == 0 && bend.points().len() > 1;
                 for &point in bend.points().iter().rev() {
@@ -1771,15 +1853,113 @@ impl super::super::route::MapNavigation {
             let forward = (point.x - unit.position.x) * unit.velocity.x
                 + (point.z - unit.position.z) * unit.velocity.z;
             if forward < 0. {
-                return;
+                return false;
             }
         }
         let special = movement != 0;
-        if turn && special {
+        let authored = c.authored;
+        if mode != AdvanceMode::Exact && special {
             // The airborne segment is certified from its launch point.
-            return;
+            return false;
         }
-        let leg_kind = if turn || !rests {
+        // Planning routes ignore barriers, so an intermediate hub waypoint can
+        // lie inside a barrier. Push it out or sample the hub's disc onto clear
+        // floor before checking the leg, as the game re-rolls blocked hub points.
+        if !special
+            && !turn
+            && !c.at_goal
+            && c.count == 0
+            && !self.common.barriers.point_clear(point, radius, mask).0
+        {
+            let mut replacement = None;
+            let mut corrected = point;
+            if self.common.barriers.correct(&mut corrected, radius, mask) {
+                if let Some(floor) = world
+                    .foot(corrected)
+                    .or_else(|| world.approach_floor(corrected))
+                {
+                    if (floor.y - point.y).abs() <= 1.5
+                        && self.common.barriers.point_clear(floor, radius, mask).0
+                    {
+                        replacement = Some(floor);
+                    }
+                }
+            }
+            if replacement.is_none() {
+                let hub_idx = state.floors.hub_of(c.here);
+                if let Some(hub) = state.graph.as_ref().and_then(|g| g.hubs.get(hub_idx)) {
+                    let mut best_d2 = f64::INFINITY;
+                    for ring in [0.45 * hub.radius, 0.85 * hub.radius] {
+                        if ring < 0.25 {
+                            continue;
+                        }
+                        for [dx, dz] in [
+                            [1., 0.],
+                            [-1., 0.],
+                            [0., 1.],
+                            [0., -1.],
+                            [0.707, 0.707],
+                            [-0.707, 0.707],
+                            [0.707, -0.707],
+                            [-0.707, -0.707],
+                        ] {
+                            let sample =
+                                Vec3::new(hub.x + dx * ring, point.y, hub.z + dz * ring);
+                            if !self.common.barriers.point_clear(sample, radius, mask).0 {
+                                continue;
+                            }
+                            let Some(floor) = world
+                                .foot(sample)
+                                .or_else(|| world.approach_floor(sample))
+                            else {
+                                continue;
+                            };
+                            if (floor.y - point.y).abs() <= 1.5
+                                && self.common.barriers.point_clear(floor, radius, mask).0
+                            {
+                                let score = d2(feet, floor);
+                                if score < best_d2 {
+                                    best_d2 = score;
+                                    replacement = Some(floor);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if replacement.is_none() {
+                // Multi-barrier cluster: use the blocking barriers' own authored
+                // face-ejection points and outer corners rather than guessed radii.
+                let mut cluster = [Vec3::default(); 16];
+                let n = self
+                    .common
+                    .barriers
+                    .eject_cluster(point, radius, mask, &mut cluster);
+                let mut best_d2 = f64::INFINITY;
+                for &cand in &cluster[..n] {
+                    let Some(floor) = world
+                        .foot(cand)
+                        .or_else(|| world.approach_floor(cand))
+                    else {
+                        continue;
+                    };
+                    if (floor.y - point.y).abs() <= 1.5
+                        && self.common.barriers.point_clear(floor, radius, mask).0
+                    {
+                        let score = d2(feet, floor);
+                        if score < best_d2 {
+                            best_d2 = score;
+                            replacement = Some(floor);
+                        }
+                    }
+                }
+            }
+            if let Some(clear_pt) = replacement {
+                point = clear_pt;
+                c.pending[c.count] = point;
+            }
+        }
+        let leg_kind = if turn || (mode == AdvanceMode::Exact && !rests) {
             ProbeKind::Turn
         } else {
             ProbeKind::Leg
@@ -1793,39 +1973,38 @@ impl super::super::route::MapNavigation {
                 .closed_door_center(feet, point, &state.clearance.flags)
         })
         .flatten();
-        let mut clear = |world: &mut dyn Swbf2GotoWorld, a, b, alternate| {
-            if !super::walk::clear(&mut self.common.barriers, a, b, radius, mask) {
-                return Some(false);
-            }
-            if special {
-                return Some(true);
-            }
-            let mut test = |a, b| {
-                if alternate {
-                    return h
-                        .budget
-                        .check(|| world.try_crosses(a, b, unit, 0, ProbeKind::Plan));
+        let chosen_clear = {
+            let mut clear_leg = |world: &mut dyn Swbf2GotoWorld, a, b| {
+                if !super::walk::clear(&mut self.common.barriers, a, b, radius, mask) {
+                    return Some(false);
                 }
-                state.execution_checks_left = state.execution_checks_left.checked_sub(1)?;
-                world.try_crosses(a, b, unit, 0, leg_kind)
+                if special || authored {
+                    return Some(true);
+                }
+                let mut test = |a, b| {
+                    state.execution_checks_left = state.execution_checks_left.checked_sub(1)?;
+                    world.try_crosses(a, b, unit, 0, leg_kind)
+                };
+                if cached {
+                    state.clearance.try_check(a, b, test)
+                } else {
+                    test(a, b)
+                }
             };
-            if cached {
-                state.clearance.try_check(a, b, test)
-            } else {
-                test(a, b)
-            }
-        };
-        let Some(chosen_clear) = clear(world, feet, point, false) else {
-            if !turn {
-                self.wait_leg(h, before, unit, feet, leg_kind);
-            }
-            return;
+            let Some(ok) = clear_leg(world, feet, point) else {
+                if !turn {
+                    self.wait_leg(h, before, unit, feet, leg_kind);
+                    return true;
+                }
+                return false;
+            };
+            ok
         };
         if !chosen_clear {
             if turn {
-                return;
+                return false;
             }
-            let mut stepped_to_door = false;
+            let mut stepped = false;
             if let Some(door) = door_center {
                 let dist = v8math::sqrt(d2(feet, door));
                 if dist > 3. {
@@ -1836,46 +2015,247 @@ impl super::super::route::MapNavigation {
                         feet.z + (door.z - feet.z) * t,
                     );
                     if let Some(mid) = world.foot(cand) {
-                        match clear(world, feet, mid, false) {
+                        let door_ok = if !super::walk::clear(
+                            &mut self.common.barriers,
+                            feet,
+                            mid,
+                            radius,
+                            mask,
+                        ) {
+                            Some(false)
+                        } else if special || authored {
+                            Some(true)
+                        } else {
+                            let mut test = |a, b| {
+                                state.execution_checks_left =
+                                    state.execution_checks_left.checked_sub(1)?;
+                                world.try_crosses(a, b, unit, 0, leg_kind)
+                            };
+                            if cached {
+                                state.clearance.try_check(feet, mid, test)
+                            } else {
+                                test(feet, mid)
+                            }
+                        };
+                        match door_ok {
                             None => {
                                 self.wait_leg(h, before, unit, feet, leg_kind);
-                                return;
+                                return true;
                             }
                             Some(true) => {
+                                c.pending[c.count] = point;
                                 c.count += 1;
                                 point = mid;
-                                stepped_to_door = true;
+                                stepped = true;
                             }
                             Some(false) => {}
                         }
                     }
                 }
-                if !stepped_to_door {
+                if !stepped {
                     // Stand at the closed proximity shutter until it clears or times out.
                     self.wait_leg(h, before, unit, feet, ProbeKind::Leg);
-                    return;
+                    return true;
                 }
             }
-            if !stepped_to_door {
+            // Live barrier handling for planning-graph legs whose straight segment
+            // meets a barrier (the game routes around barriers per leg via its
+            // corner search).
+            if !stepped && !special && c.recovery_attempts < 4 {
+                let start_clear = self.common.barriers.point_clear(feet, radius, mask).0;
+                let end_clear = self.common.barriers.point_clear(point, radius, mask).0;
+                if !start_clear && c.count < c.pending.len() {
+                    let mut esc = feet;
+                    if self.common.barriers.correct(&mut esc, radius, mask) {
+                        if let Some(mid) = world.foot(esc).or_else(|| world.approach_floor(esc)) {
+                            let geom_ok = (mid.y - feet.y).abs() <= 1.5
+                                && d2(feet, mid) >= 0.04
+                                && self.common.barriers.point_clear(mid, radius, mask).0
+                                && !self
+                                    .common
+                                    .barriers
+                                    .segment_crosses_solid_body_outside_start(feet, mid, mask);
+                            if geom_ok {
+                                let walk_ok = if authored {
+                                    Some(true)
+                                } else {
+                                    h.budget
+                                        .check(|| world.try_crosses(feet, mid, unit, 0, ProbeKind::Plan))
+                                };
+                                if std::mem::take(&mut h.budget.waiting) && walk_ok.is_none() {
+                                    self.wait_leg(h, before, unit, feet, ProbeKind::Plan);
+                                    return true;
+                                }
+                                if walk_ok == Some(true) {
+                                    c.pending[c.count] = point;
+                                    c.count += 1;
+                                    c.correcting = true;
+                                    c.recovery_attempts = c.recovery_attempts.saturating_add(1);
+                                    point = mid;
+                                    stepped = true;
+                                }
+                            }
+                        }
+                    }
+                } else if start_clear
+                    && end_clear
+                    && self
+                        .common
+                        .barriers
+                        .segment_blocked(feet, point, radius, mask, None)
+                {
+                    let validate_detour = |raw: &[Vec3],
+                                           barriers: &mut super::super::barriers::BarrierSet,
+                                           clearance: &mut super::walk::Clearance,
+                                           budget: &mut super::walk::SearchBudget,
+                                           world: &mut dyn Swbf2GotoWorld|
+                     -> Option<([Vec3; 8], usize)> {
+                        if raw.is_empty() {
+                            return None;
+                        }
+                        let mut snapped = [Vec3::default(); 8];
+                        let mut n = 0usize;
+                        let mut prev = feet;
+                        for &w in raw {
+                            let floor = world.foot(w).or_else(|| world.approach_floor(w))?;
+                            if (floor.y - w.y).abs() > 2.5
+                                || !barriers.point_clear(floor, radius, mask).0
+                            {
+                                return None;
+                            }
+                            if d2(prev, floor) < 0.04 {
+                                continue;
+                            }
+                            if n >= snapped.len() {
+                                return None;
+                            }
+                            snapped[n] = floor;
+                            n += 1;
+                            prev = floor;
+                        }
+                        if n == 0 || c.count + n > c.pending.len() {
+                            return None;
+                        }
+                        let mut a = feet;
+                        for &b in snapped[..n].iter().chain(std::iter::once(&point)) {
+                            if !super::walk::clear(barriers, a, b, radius, mask) {
+                                return None;
+                            }
+                            if !authored {
+                                let mut test = |p, q| {
+                                    budget.check(|| {
+                                        world.try_crosses(p, q, unit, 0, ProbeKind::Plan)
+                                    })
+                                };
+                                let ok = if cached {
+                                    clearance.try_check(a, b, test)
+                                } else {
+                                    test(a, b)
+                                };
+                                if ok != Some(true) {
+                                    return None;
+                                }
+                            }
+                            a = b;
+                        }
+                        Some((snapped, n))
+                    };
+                    let mut detour: Option<([Vec3; 8], usize)> = None;
+                    if state.barrier_search.begin_local(
+                        &mut self.common.barriers,
+                        feet,
+                        point,
+                        radius,
+                        mask,
+                    ) {
+                        let mut work = super::super::barriers::Work { count: 0., cap: 96. };
+                        state
+                            .barrier_search
+                            .step(&mut self.common.barriers, &mut work);
+                        let mut raw = [Vec3::default(); 8];
+                        if let Some(raw_len) = state.barrier_search.collect_interior(&mut raw) {
+                            detour = validate_detour(
+                                &raw[..raw_len],
+                                &mut self.common.barriers,
+                                &mut state.clearance,
+                                &mut h.budget,
+                                world,
+                            );
+                        }
+                    }
+                    if detour.is_none() && !h.budget.waiting {
+                        if let Some(tight) = super::walk::barrier_detour(
+                            &mut self.common.barriers,
+                            feet,
+                            point,
+                            radius,
+                            mask,
+                        ) {
+                            detour = validate_detour(
+                                tight.points(),
+                                &mut self.common.barriers,
+                                &mut state.clearance,
+                                &mut h.budget,
+                                world,
+                            );
+                        }
+                    }
+                    if std::mem::take(&mut h.budget.waiting) && detour.is_none() {
+                        self.wait_leg(h, before, unit, feet, ProbeKind::Plan);
+                        return true;
+                    }
+                    if let Some((snapped, n)) = detour {
+                        c.pending[c.count] = point;
+                        c.count += 1;
+                        for &mid in snapped[1..n].iter().rev() {
+                            c.pending[c.count] = mid;
+                            c.count += 1;
+                        }
+                        c.correcting = true;
+                        c.recovery_attempts = c.recovery_attempts.saturating_add(1);
+                        point = snapped[0];
+                        stepped = true;
+                    }
+                }
+            }
+            if !stepped {
                 // The mover may round a corner on a slightly different line from
                 // the centreline. Validate both halves before offering a new bend.
                 let bypass = (!special && !c.correcting)
                     .then(|| {
+                        let mut clear_alt = |world: &mut dyn Swbf2GotoWorld, a, b| {
+                            if !super::walk::clear(&mut self.common.barriers, a, b, radius, mask) {
+                                return Some(false);
+                            }
+                            if special || authored {
+                                return Some(true);
+                            }
+                            let mut test = |a, b| {
+                                h.budget
+                                    .check(|| world.try_crosses(a, b, unit, 0, ProbeKind::Plan))
+                            };
+                            if cached {
+                                state.clearance.try_check(a, b, test)
+                            } else {
+                                test(a, b)
+                            }
+                        };
                         super::walk::handoff_bends(feet, point).find_map(|candidate| {
                             let mid = world.foot(candidate)?;
-                            (clear(world, feet, mid, true)? && clear(world, mid, point, true)?)
+                            (clear_alt(world, feet, mid)? && clear_alt(world, mid, point)?)
                                 .then_some(mid)
                         })
                     })
                     .flatten();
                 if std::mem::take(&mut h.budget.waiting) && bypass.is_none() {
                     self.wait_leg(h, before, unit, feet, ProbeKind::Plan);
-                    return;
+                    return true;
                 }
                 let Some(mid) = bypass else {
                     self.replan_walk(h, unit, world);
-                    return;
+                    return true;
                 };
+                c.pending[c.count] = point;
                 c.count += 1;
                 c.correcting = true;
                 c.recovery_attempts = c.recovery_attempts.saturating_add(1);
@@ -1908,6 +2288,7 @@ impl super::super::route::MapNavigation {
             check_body: false,
             local: false,
             final_leg: c.at_goal && c.count == 0,
+            authored,
         });
         c.waypoint = point;
         c.best = f64::INFINITY;
@@ -1926,10 +2307,11 @@ impl super::super::route::MapNavigation {
         ) {
             self.common.store.release(path);
             self.fail_walk(h, unit);
-            return;
+            return true;
         }
         self.common
             .control_install(h.control, path, true, false, unit);
+        true
     }
 
     /// A leg that could not be checked in this tick. A soldier that still
@@ -1972,6 +2354,8 @@ impl super::super::route::MapNavigation {
                     state.execution_checks_left = left;
                     if lost {
                         Some(false)
+                    } else if leg.authored {
+                        Some(true)
                     } else {
                         world.try_crosses(leg.start, leg.end, unit, leg.movement, ProbeKind::Leg)
                     }
@@ -2016,6 +2400,11 @@ impl super::super::route::MapNavigation {
         dt: f64,
     ) {
         world.observe_navigation(self);
+        let now = world.time();
+        let elapsed = match h.last_tick_time.replace(now) {
+            Some(prev) if now > prev => v8math::max(now - prev, dt),
+            _ => dt,
+        };
         if airborne(unit) && self.controls[h.control].executor.is_some() {
             return;
         }
@@ -2062,39 +2451,68 @@ impl super::super::route::MapNavigation {
         if self.swbf2.as_ref().unwrap().held[h.control] {
             return;
         }
-        if self.controls[h.control].executor.is_some()
+        let pass_leg = self.controls[h.control].executor.is_some()
             && state.legs[h.control]
-                .is_some_and(|leg| !leg.final_leg && !leg.local && leg.movement == 0)
-            && (unit.position.y - cursor.waypoint.y).abs() < 0.55
-            && h2(
+                .is_some_and(|leg| !leg.final_leg && !leg.local && leg.movement == 0);
+        let mut in_pass_radius = false;
+        if pass_leg {
+            let waypoint = cursor.waypoint;
+            let flat = h2(
                 unit.position.x,
                 unit.position.z,
-                cursor.waypoint.x,
-                cursor.waypoint.z,
-            ) < 1.
-        {
-            self.advance_walk(h, unit, world, true);
-            return;
+                waypoint.x,
+                waypoint.z,
+            );
+            let rise = (unit.position.y - waypoint.y).abs();
+            if rise < 0.55 && flat < 1. {
+                if self.advance_walk(h, unit, world, AdvanceMode::EarlyTurn) {
+                    return;
+                }
+                in_pass_radius = true;
+            }
+            // An untested geometric leg steers only on the flat; arriving over
+            // or under its waypoint on another storey replans from the actual
+            // floor, and a small elevation offset (such as a ramp lip) advances.
+            if self.swbf2.as_ref().unwrap().legs[h.control].is_some_and(|leg| leg.authored) {
+                if rise >= 1.5 && flat < 1. {
+                    self.common.control_stop(h.control, Some(unit));
+                    self.replan_walk(h, unit, world);
+                    return;
+                }
+                if flat < 0.25 {
+                    self.common.control_stop(h.control, Some(unit));
+                    self.advance_walk(h, unit, world, AdvanceMode::Exact);
+                    return;
+                }
+            }
         }
         if d2(h.progress_origin, unit.position) > 0.25 {
             h.progress_origin = unit.position;
             h.stationary = 0.;
         } else if h.mode == GotoMode::Route {
-            h.stationary += dt;
+            h.stationary += elapsed;
             if h.stationary >= 5. {
                 self.fail_walk(h, unit);
                 return;
             }
         }
+        let Some(cursor) = &mut h.cursor else { return };
         if self.controls[h.control].executor.is_none() || !cursor.placed {
-            self.advance_walk(h, unit, world, false);
+            self.advance_walk(h, unit, world, AdvanceMode::Exact);
         } else {
             let remaining = v8math::sqrt(d2(unit.position, cursor.waypoint));
             if remaining + 0.15 < cursor.best {
                 cursor.best = remaining;
                 cursor.idle = 0.;
             } else {
-                cursor.idle += dt;
+                cursor.idle += elapsed;
+                if cursor.idle >= 0.5
+                    && in_pass_radius
+                    && self.advance_walk(h, unit, world, AdvanceMode::StalledInPassRadius)
+                {
+                    return;
+                }
+                let Some(cursor) = &mut h.cursor else { return };
                 if cursor.idle >= 0.5
                     && remaining < 0.18
                     && self.swbf2.as_mut().unwrap().take_execution_check()
@@ -2107,7 +2525,7 @@ impl super::super::route::MapNavigation {
                     ) == Some(true)
                 {
                     self.common.control_stop(h.control, Some(unit));
-                    self.advance_walk(h, unit, world, false);
+                    self.advance_walk(h, unit, world, AdvanceMode::Exact);
                 } else if cursor.idle >= 1.8 && h.mode == GotoMode::Route {
                     let to = cursor.waypoint;
                     let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
@@ -2150,7 +2568,7 @@ impl super::super::route::MapNavigation {
                         cursor.count += 2;
                         cursor.recovery_attempts += 1;
                         self.common.control_stop(h.control, Some(unit));
-                        self.advance_walk(h, unit, world, false);
+                        self.advance_walk(h, unit, world, AdvanceMode::Exact);
                     } else if cursor.idle >= 2.5 {
                         self.replan_walk(h, unit, world);
                     }
@@ -2172,6 +2590,7 @@ impl super::super::route::MapNavigation {
         h.target = None;
         h.cursor = None;
         h.waiting = None;
+        h.last_tick_time = None;
         h.failed = false;
         h.arrived = true;
         self.control_stop(h.control, Some(unit));

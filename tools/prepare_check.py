@@ -33,7 +33,7 @@ import zero_family
 import zero_language
 from zero_locl import localization as read_localization
 from zero_lua import calls, load, mission_scripts, mission_setup
-from zero_paths import GAME
+from zero_paths import GAME, install_dir, resolve
 
 ARCHIVE = b"ucfb"  # how every game archive starts (docs/formats.md)
 # Whatever reading an archive the tools can't make sense of raises: a broken
@@ -42,8 +42,13 @@ UNREADABLE = Exception
 
 
 def install_root(game):
-    """The folder holding GameData, for game (GameData/Data/_LVL_PC)."""
-    return Path(game).parents[2]
+    """The installation folder (holding GameData, or the mounted disc /
+    direct-data root when Data/_LVL_PC or _LVL_PC has no GameData wrapper)."""
+    p = Path(game)
+    base = install_dir(p)
+    if base.name.lower() == "gamedata" and len(base.parents) >= 1:
+        return base.parent
+    return base
 
 
 def shown(path, game):
@@ -77,28 +82,49 @@ def problem(code, path, game, message):
 
 def archive_problem(path, game, what=None):
     """None, or what is wrong with a game archive (or folder) a run reads:
-    missing, named otherwise, empty, or not an archive at all."""
+    missing, empty, not an archive at all, or shorter than the size its header
+    declares (cut off, as an unfinished download leaves it: every archive of
+    both games is exactly as long as it declares). Names match without regard
+    to letter case on case-sensitive file systems."""
     path = Path(path)
-    name = shown(path, game)
+    actual = path if path.exists() else (spelled(path) or path)
+    name = shown(actual if actual.exists() else path, game)
     about = f" ({what})" if what else ""
     try:
-        if path.is_dir():
+        if actual.is_dir():
             return None
-        if path.is_file():
-            if path.stat().st_size == 0:
-                return problem("empty", path, game, f"{name}{about} is empty.")
-            with open(path, "rb") as handle:
-                if handle.read(4) != ARCHIVE:
-                    return problem("damaged", path, game, f"{name}{about} isn't a Star Wars Battlefront archive. It may be damaged.")
+        if actual.is_file():
+            if actual.stat().st_size == 0:
+                return problem("empty", actual, game, f"{name}{about} is empty.")
+            with open(actual, "rb") as handle:
+                head = handle.read(8)
+            if head[:4] != ARCHIVE:
+                return problem("damaged", actual, game, f"{name}{about} isn't a Star Wars Battlefront archive. It may be damaged.")
+            if len(head) < 8 or actual.stat().st_size < 8 + struct.unpack("<I", head[4:8])[0]:
+                return problem("cut", actual, game, f"{name}{about} is shorter than the game says it should be: it was cut off, "
+                                                    "perhaps by a download that did not finish.")
             return None
     except OSError as error:
-        return problem("unreadable", path, game, f"{name}{about} can't be read ({error.strerror or error}).")
-    found = spelled(path)
-    if found and found != path:
-        wanted, have = next((a, b) for a, b in zip(path.parts, found.parts) if a != b)
-        return problem("misnamed", path, game, f"{name}{about} is spelled {have} in this copy, where it must be "
-                                               f"{wanted}: on this computer the names have to match exactly.")
+        return problem("unreadable", actual, game, f"{name}{about} can't be read ({error.strerror or error}).")
     return problem("missing", path, game, f"{name}{about} is missing.")
+
+
+def cut_archives(game):
+    """The game archives under `game` (its archive folder) that are shorter than their headers
+    declare, as paths from GameData on: a run that read one would prepare what it holds and
+    leave the rest out without a word (the archive readers stop at the cut)."""
+    found = []
+    for folder, _, names in os.walk(game):
+        for name in sorted(names):
+            path = Path(folder) / name
+            try:
+                with open(path, "rb") as handle:
+                    head = handle.read(8)
+                if len(head) == 8 and head[:4] == ARCHIVE and path.stat().st_size < 8 + struct.unpack("<I", head[4:8])[0]:
+                    found.append(shown(path, game))
+            except OSError:
+                continue
+    return sorted(found)
 
 
 def unreadable(path, game, error):
@@ -186,7 +212,7 @@ def language_problems(game, family=None):
         return {}
     found = {}
     for key, part, name in (("common", "Common", "common.lvl"), ("shell", "Shell", "shell.lvl")):
-        folder = Path(game) / part
+        folder = resolve(game, part)
         if not folder.is_dir():
             found[key] = archive_problem(folder, game)
         elif zero_language.archive(folder, name) is None:
@@ -222,16 +248,28 @@ def stock_problems(game=GAME, family=None, recorded_assets=None):
     from zero_shell import archives, ia_maps
     prof = zero_family.profile(family)
     game = Path(game)
-    for folder in (game.parents[1], game.parent, game):
+    if not game.is_dir():
+        matched = spelled(game)
+        if matched and matched.is_dir():
+            game = matched
+    root = install_root(game)
+    chain = []
+    cur = game
+    while cur != root and len(chain) < 4:
+        chain.append(cur)
+        cur = cur.parent
+    for folder in reversed(chain):
         if not folder.is_dir():
             return [archive_problem(folder, game)]
+    if not game.is_dir():
+        return [archive_problem(game, game)]
     languages = language_problems(game, family=prof.id)
     arch = archives(game, family=prof.id)
     found = {key: languages.get(key) or archive_problem(path, game) for key, path in arch.items()}
     shell = arch["shell"]
     if prof.lua_version == "4.0":
         try:
-            scripts = mission_scripts((game / "mission.lvl").read_bytes())
+            scripts = mission_scripts(resolve(game, "mission.lvl").read_bytes())
         except UNREADABLE:
             scripts = {}  # reported above, as a missing or damaged archive
         try:
@@ -244,7 +282,7 @@ def stock_problems(game=GAME, family=None, recorded_assets=None):
                 "incomplete", shell, game, f"{shown(shell, game)} has no list of the game's maps, so it isn't the whole front end "
                                            "archive. Of a copy's language folders one must be complete, as ENG is in the Steam copy.")
     else:
-        from zero_mission2 import OPENING_MISSIONS, data_files, mission_assets
+        from zero_mission2 import OPENING_MISSIONS, data_files, listed_missions, mission_assets, prepared_missions
         from zero_scripts2 import script_chain, script_index
         try:
             scripts = script_index(arch["mission"].read_bytes())
@@ -253,30 +291,56 @@ def stock_problems(game=GAME, family=None, recorded_assets=None):
         recorder = zero_family.script_tool()
         if not recorder or not recorder.is_file():
             found["recorder"] = problem("recorder", None, game, "Set BFE_SCRIPT_TOOL to the 2005 mission recorder executable.")
-        for map_id, script in OPENING_MISSIONS.items():
-            found[map_id] = archive_problem(game / prof.map_relpath(map_id), game)
+        # Every mission the preparation makes: the game's own list, the opening battles first. Without the
+        # recorder the list can't be read, and the opening battles' maps are what is checked.
+        missions = list(OPENING_MISSIONS.items())
+        if not found.get("recorder") and not found["mission"]:
+            try:
+                missions = [(m, s) for m, names in prepared_missions(listed_missions(game)).items() for s in names]
+            except (ValueError, RuntimeError, OSError) as error:
+                found["missionlist"] = problem("recorder", None, game, f"Cannot read the game's mission list: {error}")
+        manifests = record_manifests(arch["mission"], [script for map_id, script in missions
+                                                       if script in scripts and not found.get("recorder") and not found["mission"]])
+        for map_id, script in missions:
+            found[map_id] = archive_problem(resolve(game, *Path(prof.map_relpath(map_id)).parts), game)
             if found["mission"]:
                 continue
             if script not in scripts:
                 found[script] = problem("incomplete", arch["mission"], game, f"Mission archive has no {script}.")
             elif not found.get("recorder"):
                 try:
-                    setup = zero_family.read_mission_manifest(arch["mission"], script)
+                    setup = manifests[script]
+                    if isinstance(setup, Exception):
+                        raise setup
                     for rel, _ in data_files(setup):
-                        found[rel] = archive_problem(game / rel, game)
+                        found[rel] = archive_problem(resolve(game, *Path(rel).parts), game)
                     for i, row in enumerate(script_chain(map_id, setup, scripts).manifest["scripts"]):
                         if "error" in row:
                             found[(script, i)] = problem("incomplete", arch["mission"], game, f"{script}: {row['error']}")
                     if recorded_assets is not None:
-                        recorded_assets.append(mission_assets(setup, map_id))
+                        recorded_assets.append({"map": map_id, **mission_assets(setup, map_id)})
                 except (ValueError, RuntimeError, OSError) as error:
                     found[script] = problem("recorder", None, game, f"Cannot record {script}: {error}")
         maps = []
-    found = [*found.values(), archive_problem(game / prof.side_dir, game), program_problem(game, family=prof.id)]
+    found = [*found.values(), archive_problem(resolve(game, prof.side_dir), game), program_problem(game, family=prof.id)]
     roots = mission_roots(game) if prof.lua_version == "4.0" else {}
     for map_id in maps:
         found += map_problems(map_id, game, scripts, roots)
     return tidy(found)
+
+
+def record_manifests(mission_archive, scripts):
+    """Each script's recorded manifest (or the error recording it raised), several recorded at once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(script):
+        try:
+            return zero_family.read_mission_manifest(mission_archive, script)
+        except (ValueError, RuntimeError, OSError) as error:
+            return error
+    unique = list(dict.fromkeys(scripts))
+    with ThreadPoolExecutor(max_workers=max(1, min(16, os.cpu_count() or 1, len(unique) or 1))) as pool:
+        return dict(zip(unique, pool.map(one, unique)))
 
 
 class only_add_ons:
@@ -358,6 +422,10 @@ def check(game=GAME, family=None):
     from zero_shell import archives, ia_maps
     prof = zero_family.profile(family)
     game = Path(game)
+    if not game.is_dir():
+        matched = spelled(game)
+        if matched and matched.is_dir():
+            game = matched
     assets = []
     problems = stock_problems(game, family=prof.id, recorded_assets=assets)
     if prof.lua_version == "4.0":
@@ -369,14 +437,15 @@ def check(game=GAME, family=None):
             add_ons = add_on_report(game, stock) if game.is_dir() else []
         except UNREADABLE as error:
             add_ons = []
-            problems.append(problem("unreadable", game.parents[1] / prof.addon_dir, game, f"The add-ons can't be read ({error})."))
+            problems.append(problem("unreadable", install_dir(game) / prof.addon_dir, game, f"The add-ons can't be read ({error})."))
     else:
         from zero_mission2 import OPENING_MISSIONS
-        stock = list(OPENING_MISSIONS)
+        stock = list(dict.fromkeys(a["map"] for a in assets)) or list(OPENING_MISSIONS)
         add_ons = []
     counts = {}
     if prof.id == zero_family.SWBF2 and not problems:
-        counts["counts"] = {"maps": len(assets), "sides": len({s for a in assets for s in a["sides"]}),
-                            "sublevels": sum(len(a["sound"]) for a in assets)}
+        # One preparation step per map, side and sound bank, however many missions share them.
+        counts["counts"] = {"maps": len(stock), "missions": len(assets), "sides": len({s for a in assets for s in a["sides"]}),
+                            "sublevels": len({b for a in assets for b in a["sound"]})}
     return {**counts, "ok": not problems, "game": str(install_root(game)), "problems": problems, "maps": stock, "addOns": add_ons,
             "language": zero_language.found(game, family=prof.id)}

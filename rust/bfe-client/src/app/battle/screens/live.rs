@@ -13,9 +13,12 @@ type Gl = Core<glow::Context, Ranges>;
 
 pub(in crate::app::battle) struct Live {
     pub(super) flight: super::flight::FlightMap,
+    /// When the player entered his ground hull and took his seat.
+    pub(super) seated: super::ground::SeatMemory,
     binding_revision: Option<u64>,
     pub screens: Screens,
     pub art: ScreenArt,
+    pub weapon_icons: std::collections::HashMap<String, Vec<slint::Image>>,
     pub map_name: String,
     pub map_image: String,
     pub mode: bfe_battle_ui::battle2::Mode,
@@ -149,9 +152,22 @@ impl Live {
         art.set_game_fonts(ScreenArt::font_roles("bf1", &page, &bitmap, &bitmap));
         let catalog = &mut screens.catalog;
         load_map_hud_catalog(root, map, &mut catalog.meshes, &mut catalog.bounds, |key, path| {
+            catalog.textures.insert(key.to_owned(), path.to_owned());
             art.insert(key.to_owned(), upload(core, assets, path)?);
             Ok(())
         })?;
+        let mut weapon_icons = std::collections::HashMap::new();
+        if let Some(replicas) = &scene.online {
+            let mut images = std::collections::HashMap::new();
+            for class in &replicas.hud.class_meta {
+                let icons = class.weapon_ids.iter().map(|&id| {
+                    let (slot, channel) = replicas.hud.weapon_loadout(id)?;
+                    let path = catalog.loadout_picture(&slot.icon, &slot.icon_fallback, channel == 0)?;
+                    Some(images.entry(path).or_insert_with(|| slint::Image::load_from_path(path).unwrap_or_default()).clone())
+                }).map(Option::unwrap_or_default).collect();
+                weapon_icons.insert(class.class_name.clone(), icons);
+            }
+        }
         for scope in ["weapon_scope2", "weapon_scope3", "weapon_scope4"] {
             for side in ["all", "cis", "imp", "rep", "tur"] {
                 let rel = format!("sides/{side}/textures/{scope}.png");
@@ -217,7 +233,9 @@ impl Live {
         };
         Ok(Self {
             flight,
+            seated: Default::default(),
             binding_revision: None,
+            weapon_icons,
             screens,
             names,
             art,

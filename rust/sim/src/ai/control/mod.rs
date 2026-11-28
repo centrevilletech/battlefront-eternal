@@ -43,6 +43,8 @@ pub struct Options {
     pub follow_far: Option<f64>,
     pub hard: Option<bool>,
     pub lod_disabled: bool,
+    /// A 2005 battle: the game's own rules where they differ from the 2004 game's.
+    pub swbf2: bool,
 }
 
 impl Default for Options {
@@ -55,8 +57,40 @@ impl Default for Options {
             follow_far: None,
             hard: None,
             lod_disabled: false,
+            swbf2: false,
         }
     }
+}
+
+/// Seconds a 2005 bot waits after a failed walk before it walks again.
+const SWBF2_WALK_RETRY: f64 = 2.0;
+/// Failed walks in a row after which a 2005 bot asks for another post.
+const SWBF2_WALKS_PER_POST: u8 = 3;
+
+/// What a 2005 bot does after a failed objective walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkAgain {
+    Wait,
+    Again,
+    Elsewhere,
+}
+
+/// One look at a 2005 objective walk that failed (see `Core::swbf2_walk_again`).
+fn walk_again(o: &mut ObjectiveAgent, now: f64) -> WalkAgain {
+    if o.retry_at == 0.0 {
+        o.retry_at = now + SWBF2_WALK_RETRY;
+        o.failed_walks = o.failed_walks.saturating_add(1);
+        return WalkAgain::Wait;
+    }
+    if now < o.retry_at {
+        return WalkAgain::Wait;
+    }
+    o.retry_at = 0.0;
+    if o.failed_walks >= SWBF2_WALKS_PER_POST {
+        o.failed_walks = 0;
+        return WalkAgain::Elsewhere;
+    }
+    WalkAgain::Again
 }
 
 /// The Classic AI (ClassicAI). Characters are the
@@ -88,6 +122,12 @@ pub struct Core {
     roster_order: Vec<usize>,
     human_order: Vec<UKey>,
     objective_scratch: goals::ObjectiveScratch,
+    /// Controllers whose bot keeps its course: no released fight starts for
+    /// it on sight, shot or sound (the 2005 flag offense, see the goal bots).
+    pub(crate) hold_course: Vec<bool>,
+    /// Controllers whose walking bot aims and fires as the 2005 flag offense
+    /// does on the move (see [`Core::flag_offense_aim`]).
+    pub(crate) aim_on_move: Vec<bool>,
 }
 
 // Keep the concrete native world through the scheduler and its helpers so
@@ -116,6 +156,8 @@ impl Core {
             roster_order: Vec::with_capacity(n),
             human_order: Vec::with_capacity(n),
             objective_scratch: goals::ObjectiveScratch::default(),
+            hold_course: Vec::new(),
+            aim_on_move: Vec::new(),
         }
     }
 
@@ -1479,6 +1521,19 @@ impl Core {
         self.helper_goto(w, ci, point, world::GotoMode::Route);
     }
 
+    /// Whether the agent's last walk failed.
+    fn walk_failed(&self, ci: usize) -> bool {
+        self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_failed())
+    }
+
+    /// A 2005 objective walk failed: the game's failed walk reads as arrived, but the bot is not at its post. It
+    /// waits two seconds (the game's walk retry), then walks again from where it stands; the third failure in a row
+    /// to the same post asks for another one.
+    fn swbf2_walk_again<W:AiWorld+?Sized>(&mut self, w: &W, ci: usize) -> WalkAgain {
+        let now = self.now(w);
+        self.objective_mut(ci).map_or(WalkAgain::Wait, |o| walk_again(o, now))
+    }
+
     fn objective_moved<W:AiWorld+?Sized>(&mut self, w: &W, ci: usize) -> bool {
         let (Some(unit), Some(o)) = (self.agent_unit(ci), self.objective(ci)) else { return false };
         let Some(post) = o.post else { return false };
@@ -1710,7 +1765,9 @@ impl Core {
                 }
             }
             let target = if self.options.bind.combat { self.combat_retained(w, ci, |w| w.combat_current_target(ci)) } else { None };
-            if let Some(target) = target {
+            if self.options.bind.combat && self.aim_on_move.get(ci).copied().unwrap_or(false) {
+                self.flag_offense_aim(w, ci, target);
+            } else if let Some(target) = target {
                 let r = self.ref_of(w, Some(target));
                 self.controllers[ci].aim_at(r);
             } else {
@@ -1723,6 +1780,26 @@ impl Core {
             }
         }
         self.helper_tick(w, ci, dt);
+    }
+
+    /// A 2005 flag offense bot's aim while its walk goes on (see [`move_aim`]):
+    /// a target in reach is aimed at and fired at when the shot is good.
+    fn flag_offense_aim<W:AiWorld+?Sized>(&mut self, w: &mut W, ci: usize, target: Option<UKey>) {
+        let Some(unit) = self.agent_unit(ci) else { return };
+        let at = w.unit_scalars(unit).position;
+        let seen = target.map(|t| w.unit_scalars(t).position);
+        let memory = self.combat_retained(w, ci, |w| w.combat_memory_point(ci));
+        match move_aim(at, seen, memory) {
+            MoveAim::Target => {
+                let r = self.ref_of(w, target);
+                let c = &mut self.controllers[ci];
+                c.aim_at(r);
+                c.target = r;
+                c.fire_b = true;
+            }
+            MoveAim::Point(p) => self.controllers[ci].look_at(p),
+            MoveAim::Path => self.controllers[ci].look_along_path(),
+        }
     }
 
     fn wait_secondary_behave<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, ci: usize, dt: f64) {
@@ -1986,7 +2063,17 @@ impl Core {
                 let offset = self.objective(ci).map(|o| o.offset);
                 let arrived = self.arrived(w, ci, offset);
                 let helper_arrived = self.controllers[ci].agent.as_ref().map(|a| a.helper_arrived()).unwrap_or(false);
-                if !arrived && !helper_arrived {
+                if self.options.swbf2 && !arrived && helper_arrived && self.walk_failed(ci) {
+                    match self.swbf2_walk_again(w, ci) {
+                        WalkAgain::Wait => self.aim(w, ci, 0.0, None),
+                        WalkAgain::Again => self.approach(w, d, ci),
+                        WalkAgain::Elsewhere => {
+                            if self.request_objective(w, d, ci, true).is_none() {
+                                self.approach(w, d, ci);
+                            }
+                        }
+                    }
+                } else if !arrived && !helper_arrived {
                     if self.objective_moved(&*w, ci) {
                         self.request_state(Owner::Agent(ci), 3.0);
                     } else if self.can_snipe(w, d, ci) {
@@ -1997,6 +2084,10 @@ impl Core {
                         self.aim(w, ci, 0.0, None);
                     }
                 } else {
+                    if let Some(o) = self.objective_mut(ci) {
+                        o.failed_walks = 0;
+                        o.retry_at = 0.0;
+                    }
                     self.request_state(Owner::Agent(ci), 2.0);
                     let character = self.controllers[ci].character;
                     let now = self.now(w);
@@ -2061,7 +2152,19 @@ impl Core {
                 self.aim(w, ci, stance, if look { Some(look_point) } else { None });
             }
             3.0 => {
-                if self.can_snipe(w, d, ci) {
+                let offset = self.objective(ci).map(|o| o.offset);
+                let helper_arrived = self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_arrived());
+                if self.options.swbf2 && helper_arrived && self.walk_failed(ci) && !self.arrived(w, ci, offset) {
+                    match self.swbf2_walk_again(w, ci) {
+                        WalkAgain::Wait => self.aim(w, ci, 0.0, None),
+                        WalkAgain::Again => self.approach(w, d, ci),
+                        WalkAgain::Elsewhere => {
+                            if self.request_objective(w, d, ci, true).is_none() {
+                                self.approach(w, d, ci);
+                            }
+                        }
+                    }
+                } else if self.can_snipe(w, d, ci) {
                     self.request_state(Owner::Agent(ci), 4.0);
                 } else {
                     let offset = self.objective(ci).map(|o| o.offset);
@@ -2435,6 +2538,25 @@ impl Core {
                     _ => false,
                 };
                 let has_region = post.map(|p| patrol::has_capture_region_pop(&w.post(p), population)).unwrap_or(false);
+                if self.options.swbf2 && has_region && !inside && helper == Some((true, true)) {
+                    // The walk to the centre of a post the team does not hold failed (it reads as arrived).
+                    match self.swbf2_walk_again(w, ci) {
+                        WalkAgain::Wait => {}
+                        WalkAgain::Again => {
+                            let center = patrol::cp_center(&w.post(post.unwrap()), population);
+                            self.helper_goto(w, ci, center, world::GotoMode::Route);
+                        }
+                        WalkAgain::Elsewhere => {
+                            if self.request_objective(w, d, ci, true).is_some() {
+                                self.request_state(Owner::Patrol(ci), fsm::DONE);
+                            } else {
+                                let center = patrol::cp_center(&w.post(post.unwrap()), population);
+                                self.helper_goto(w, ci, center, world::GotoMode::Route);
+                            }
+                        }
+                    }
+                    return;
+                }
                 if let (Some((true, false)), Some(_)) = (helper, unit) {
                     if has_region && !inside {
                         let (centered, expires) = match self.objective(ci) {
@@ -3547,7 +3669,11 @@ impl Core {
     pub fn interrupts_tick<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, ci: usize) -> bool {
         let mut fired: Option<(SourceGoal, f64)> = None;
         let checks: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let holds = self.hold_course.get(ci).copied().unwrap_or(false);
         for priority in checks {
+            if holds && matches!(priority as u8, 2..=4) {
+                continue;
+            }
             let goal = match priority {
                 1.0 => self.int_danger(w, ci),
                 2.0 => self.int_shot(w, d, ci),
@@ -4824,3 +4950,77 @@ impl<W:AiWorld+?Sized> policy::Scene for PolicyScene<'_,W> {
 
 pub mod helpers;
 pub mod goal_orders;
+
+/// What a 2005 flag offense bot aims at while its walk goes on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MoveAim {
+    /// Its target, fired at when the shot is good.
+    Target,
+    /// A point to look at.
+    Point(Vec3),
+    /// Along its path.
+    Path,
+}
+
+/// The game's flag offense aim on the move, from the bot at `at`: its target
+/// when he is within 25 m; else his last known place raised 1.6 m when that
+/// is within 25 m; else along the path.
+pub(crate) fn move_aim(at: Vec3, target: Option<Vec3>, memory: Option<Vec3>) -> MoveAim {
+    const REACH: f64 = 25.0;
+    const RAISE: f64 = 1.6;
+    let near = |p: Vec3| {
+        let (x, y, z) = (p.x - at.x, p.y - at.y, p.z - at.z);
+        x * x + y * y + z * z < REACH * REACH
+    };
+    if target.is_some_and(near) {
+        return MoveAim::Target;
+    }
+    match memory.filter(|p| near(*p)) {
+        Some(p) => MoveAim::Point(Vec3::new(p.x, p.y + RAISE, p.z)),
+        None => MoveAim::Path,
+    }
+}
+
+#[cfg(test)]
+mod move_aim_tests {
+    use super::{move_aim, MoveAim};
+    use crate::ai::nav::math::Vec3;
+
+    #[test]
+    fn a_flag_offense_bot_on_the_move_fires_at_a_target_in_reach_else_looks_at_his_last_place_or_its_path() {
+        let at = Vec3::new(10.0, 2.0, -4.0);
+        assert_eq!(move_aim(at, Some(Vec3::new(10.0, 2.0, 20.5)), None), MoveAim::Target);
+        // Reach counts height too: 24.5 m across and 6 m up is out of reach.
+        assert_eq!(move_aim(at, Some(Vec3::new(10.0, 8.0, 20.5)), None), MoveAim::Path);
+        let last = Vec3::new(-5.0, 1.0, -4.0);
+        assert_eq!(move_aim(at, Some(Vec3::new(60.0, 2.0, -4.0)), Some(last)), MoveAim::Point(Vec3::new(-5.0, 2.6, -4.0)));
+        assert_eq!(move_aim(at, None, Some(Vec3::new(-30.0, 1.0, -4.0))), MoveAim::Path);
+    }
+}
+
+#[cfg(test)]
+mod walk_again_tests {
+    use super::{walk_again, ObjectiveAgent, ObjectiveFlavor, WalkAgain};
+
+    #[test]
+    fn a_failed_2005_objective_walk_waits_walks_again_and_gives_up_on_the_post_at_the_third_failure() {
+        let mut o = ObjectiveAgent::new(ObjectiveFlavor::Trooper, false, Some(3), true);
+        let mut now = 41.25;
+        for failure in 1..=3u8 {
+            // The failure is seen: the bot waits where it stands.
+            assert_eq!(walk_again(&mut o, now), WalkAgain::Wait);
+            assert_eq!(o.failed_walks, failure);
+            assert_eq!(walk_again(&mut o, now + 1.5), WalkAgain::Wait);
+            now += 2.0;
+            let next = walk_again(&mut o, now);
+            if failure < 3 {
+                assert_eq!(next, WalkAgain::Again);
+            } else {
+                assert_eq!(next, WalkAgain::Elsewhere);
+                assert_eq!(o.failed_walks, 0);
+            }
+            assert_eq!(o.retry_at, 0.0);
+            now += 7.0;
+        }
+    }
+}

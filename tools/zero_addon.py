@@ -33,7 +33,7 @@ import zero_family
 import zero_language
 from zero_locl import localization as archive_localization
 from zero_lua import calls, getn, global_tables, load, mission_scripts
-from zero_paths import GAME, child
+from zero_paths import GAME, child, install_dir, resolve
 
 AddOn = namedtuple("AddOn", "name folder root script")
 # The shell's lists of maps an addme script appends to: Instant Action's
@@ -55,7 +55,7 @@ def add_ons(game=GAME, everything=False):
     not returned unless everything is asked for."""
     prof = zero_family.profile()
     found = []
-    folder = child(Path(game).parents[1], prof.addon_dir)
+    folder = child(install_dir(game), prof.addon_dir)
     try:
         entries = sorted((entry for entry in folder.iterdir() if entry.is_dir()), key=lambda p: p.name.lower()) if folder else []
     except OSError:
@@ -90,10 +90,9 @@ def map_archive(name, game=GAME):
     stock = Path(game) / prof.planet_folder(name) / f"{name}.lvl"
     if stock.exists():
         return stock
-    if prof.id == zero_family.SWBF2:
-        found_stock = child(game, name[:3], f"{name}.lvl")
-        if found_stock and found_stock.is_file():
-            return found_stock
+    found_stock = child(game, name[:3], f"{name}.lvl")
+    if found_stock and found_stock.is_file():
+        return found_stock
     for add_on in add_ons(game):
         found = child(add_on.root, name[:3], f"{name}.lvl")
         if found:
@@ -143,6 +142,9 @@ def side_archive(side, game=GAME):
     stock = Path(game) / prof.side_dir / f"{side}.lvl"
     if stock.exists():
         return stock
+    found_stock = child(game, prof.side_dir, f"{side}.lvl")
+    if found_stock and found_stock.is_file():
+        return found_stock
     for add_on in add_ons(game):
         found = child(add_on.root, prof.side_dir, f"{side}.lvl")
         if found:
@@ -153,7 +155,7 @@ def side_archive(side, game=GAME):
 def mission_files(game=GAME):
     """Each mission.lvl with the folder its "dc:" paths are in: the game's
     (None), then each add-on's."""
-    files = [(Path(game) / "mission.lvl", None)]
+    files = [(resolve(game, "mission.lvl"), None)]
     files += [(child(add_on.root, "mission.lvl"), add_on.root) for add_on in add_ons(game)]
     return [(path, root) for path, root in files if path and path.exists()]
 
@@ -190,18 +192,18 @@ def mission_root(mission, game=GAME):
     return None
 
 
-def localization(game=GAME, language=None):
+def localization(game=GAME, language=None, *, first=False):
     """The game's text (core.lvl's Locl) with what each add-on's core.lvl
     adds: Jabba's Palace's command post names and objectives
     (level.tat3.*). A key the game's has keeps the game's text. In English
     where the game's core.lvl has it (tools/zero_language.py text), and
     every archive in the same language."""
     table = {}
-    for path in [Path(game) / "core.lvl"] + [child(add_on.root, "core.lvl") for add_on in add_ons(game)]:
+    for path in [resolve(game, "core.lvl")] + [child(add_on.root, "core.lvl") for add_on in add_ons(game)]:
         if path and path.exists():
             data = path.read_bytes()
             language = language or zero_language.text(data, game)
-            for key, text in archive_localization(data, language).items():
+            for key, text in archive_localization(data, language, first=first).items():
                 table.setdefault(key, text)
     return table
 
@@ -254,7 +256,7 @@ def source_name(path, game=GAME):
     copy ("Common/ENG/common.lvl"; tools/zero_language.py recorded)."""
     if Path(path) == zero_language.common_archive(game):
         return zero_language.recorded(path)
-    for base in (Path(game), Path(game).parents[1]):
+    for base in dict.fromkeys((Path(game), install_dir(game))):
         try:
             return Path(path).relative_to(base).as_posix()
         except ValueError:

@@ -16,12 +16,19 @@ const WIDTH: usize = 32;
 const HEIGHT: usize = 64;
 pub(super) const MAX_RIBBONS: usize = 64;
 pub(super) const EDGE_PARTS: usize = 2;
-const PROVISIONAL_IGNITE: f64 = 0.16;
-const PROVISIONAL_RETRACT: f64 = 0.12;
+/// Default global ignite and retract duration (seconds) when a melee class omits `TurnOnTime`.
+pub(super) const DEFAULT_TURN_ON_TIME: f64 = 0.20;
+/// Per-blade combo-state ignite and retract duration (seconds) for `TurnOffLightsaber` masks.
+const STATE_RAMP: f64 = 0.10;
+#[derive(Clone, Copy)]
+pub(super) struct Emitter {
+    pub socket: Matrix4,
+    pub width: f64,
+    pub length: f64,
+}
 pub(super) struct Edge {
-    socket: Matrix4,
-    width: f64,
-    length: f64,
+    emitter: Emitter,
+    turn_on_time: f64,
     blade: Row,
     trail: Option<u32>,
 }
@@ -38,7 +45,7 @@ fn mesh(vertices: &[f32], indices: &[u32]) -> Result<Geometry, String> {
     }];
     Ok(g)
 }
-fn blade_mesh() -> Result<Geometry, String> {
+pub(super) fn blade_mesh() -> Result<Geometry, String> {
     // The glow is symmetric across v; the narrow tip is at u=0.
     mesh(
         &[
@@ -118,17 +125,18 @@ impl Edge {
             None
         };
         Ok(Self {
-            socket: data.socket,
-            width: data.width,
-            length: data.length,
+            emitter: data.emitter,
+            turn_on_time: data.turn_on_time,
             blade,
             trail,
         })
     }
     pub fn socket(&self) -> &Matrix4 {
-        &self.socket
+        &self.emitter.socket
     }
-    fn ends(&self, hand: &Matrix4, length: f64) -> [Vector3; 2] {
+}
+impl Emitter {
+    pub fn ends(&self, hand: &Matrix4, length: f64) -> [Vector3; 2] {
         let mut m = *hand;
         m.multiply(&self.socket);
         let e = m.elements;
@@ -139,23 +147,57 @@ impl Edge {
             .add(&base);
         [base, dir]
     }
+
+    /// Places the textured strip between the endpoints, facing the eye in their space.
+    pub fn strip(&self, [base, tip]: [Vector3; 2], eye: &[f64; 3]) -> Option<Matrix4> {
+        let mut axis = tip;
+        axis.sub(&base);
+        let mut sight = Vector3::new(eye[0], eye[1], eye[2]);
+        sight.sub(&base);
+        let mut width = Vector3::default();
+        width.cross_vectors(&axis, &sight);
+        if width.length_sq() < 1e-14 {
+            return None;
+        }
+        width.normalize().multiply_scalar(self.width);
+        let mut normal = Vector3::default();
+        normal.cross_vectors(&width, &axis).normalize();
+        let mut matrix = Matrix4::default();
+        matrix.make_basis(&width, &axis, &normal).set_position_v3(&base);
+        Some(matrix)
+    }
 }
 #[derive(Clone, Copy, Default)]
 struct Point {
     ends: [Vector3; 2],
     active: bool,
     tick: u32,
-    on: bool,
-    length: f64,
+    global_on: bool,
+    global: f64,
+    state_on: bool,
+    state: f64,
 }
 impl Point {
-    fn length_at(self, tick: f64) -> f64 {
-        let seconds = (tick - f64::from(self.tick)).max(0.) / 60.;
-        if self.on {
-            (self.length + seconds / PROVISIONAL_IGNITE).min(1.)
-        } else {
-            (self.length - seconds / PROVISIONAL_RETRACT).max(0.)
+    fn ramp(value: f64, on: bool, seconds: f64, duration: f64) -> f64 {
+        if duration <= 0. {
+            return f64::from(u8::from(on));
         }
+        if on {
+            (value + seconds / duration).min(1.)
+        } else {
+            (value - seconds / duration).max(0.)
+        }
+    }
+    fn global_at(self, tick: f64, turn_on_time: f64) -> f64 {
+        let seconds = (tick - f64::from(self.tick)).max(0.) / 60.;
+        Self::ramp(self.global, self.global_on, seconds, turn_on_time)
+    }
+    fn state_at(self, tick: f64) -> f64 {
+        let seconds = (tick - f64::from(self.tick)).max(0.) / 60.;
+        Self::ramp(self.state, self.state_on, seconds, STATE_RAMP)
+    }
+    fn length_at(self, tick: f64, turn_on_time: f64) -> f64 {
+        self.global_at(tick, turn_on_time) * self.state_at(tick)
     }
 }
 #[derive(Clone, Copy)]
@@ -184,7 +226,7 @@ impl History {
         let Some(current) = past.next().or_else(|| self.newest_first().last()) else {
             return (0, 0);
         };
-        let blade = usize::from(current.length_at(tick) > 0.);
+        let blade = usize::from(current.length_at(tick, edge.turn_on_time) > 0.);
         let mut newer = current;
         if edge.trail.is_some() && self.recent_attack(tick) {
             if current.active && f64::from(current.tick) < tick {
@@ -206,21 +248,36 @@ impl History {
         self.last_attack
             .is_some_and(|t| tick - f64::from(t) <= LIFETIME)
     }
-    pub fn publish(&mut self, tick: u32, hand: &Matrix4, edge: &Edge, on: bool, attack: bool) {
+    pub fn publish(
+        &mut self,
+        tick: u32,
+        hand: &Matrix4,
+        edge: &Edge,
+        global_on: bool,
+        state_on: bool,
+        attack: bool,
+    ) {
         let last = self.newest_first().next().copied();
         if last.is_some_and(|p| p.tick >= tick) {
             return;
         }
-        if attack && on {
+        let lit = global_on && state_on;
+        if attack && lit {
             self.last_attack = Some(tick);
         }
-        let length = last.map_or(f64::from(u8::from(on)), |p| p.length_at(tick.into()));
+        let global = last.map_or(f64::from(u8::from(global_on)), |p| {
+            p.global_at(tick.into(), edge.turn_on_time)
+        });
+        let state = last.map_or(f64::from(u8::from(state_on)), |p| p.state_at(tick.into()));
+        let length = global * state;
         self.points[self.next] = Point {
-            ends: edge.ends(hand, length),
-            active: attack && on,
+            ends: edge.emitter.ends(hand, length),
+            active: attack && lit,
             tick,
-            on,
-            length,
+            global_on,
+            global,
+            state_on,
+            state,
         };
         self.next = (self.next + 1) % HISTORY;
         self.count = (self.count + 1).min(HISTORY);
@@ -246,23 +303,14 @@ impl History {
         else {
             return false;
         };
-        let length = current.length_at(tick);
-        let [base, tip] = edge.ends(hand, length);
-        let mut axis = tip;
-        axis.sub(&base);
-        let mut sight = Vector3::new(eye[0], eye[1], eye[2]);
-        sight.sub(&base);
-        let mut width = Vector3::default();
-        width.cross_vectors(&axis, &sight);
-        let mut m = Matrix4::default();
-        let blade = length > 0. && width.length_sq() >= 1e-14 && *count < draw::MAX_RECORDS;
-        if blade {
-            width.normalize().multiply_scalar(edge.width);
-            let mut normal = Vector3::default();
-            normal.cross_vectors(&width, &axis).normalize();
-            m.make_basis(&width, &axis, &normal).set_position_v3(&base);
-            emit(bridge, count, &edge.blade, &m, None, id, part);
-        }
+        let length = current.length_at(tick, edge.turn_on_time);
+        let [base, tip] = edge.emitter.ends(hand, length);
+        let blade = if let Some(matrix) = edge.emitter.strip([base, tip], eye).filter(|_| *count < draw::MAX_RECORDS) {
+            emit(bridge, count, &edge.blade, &matrix, None, id, part);
+            true
+        } else {
+            false
+        };
         if let Some(texture) = edge
             .trail
             .filter(|_| pool.jobs.len() < MAX_RIBBONS && self.recent_attack(tick))
@@ -425,5 +473,72 @@ mod tests {
             assert_eq!(job.vertices[3][7], job.vertices[5][7]);
             assert!(job.vertices[6][7] > job.vertices[4][7]);
         }
+    }
+
+    #[test]
+    fn a_lit_strip_follows_the_emitter_and_faces_the_viewer() {
+        let mut socket = Matrix4::default();
+        socket.make_rotation_y(std::f64::consts::FRAC_PI_2);
+        socket.set_position_v3(&Vector3::new(0., 3., 0.));
+        let emitter = Emitter { socket, width: 0.25, length: 2.5 };
+        let mut hand = Matrix4::default();
+        hand.set_position_v3(&Vector3::new(1., 0., 4.));
+        let ends = emitter.ends(&hand, 1.);
+        let front = emitter.strip(ends, &[1., 3., 9.]).unwrap();
+        let side = emitter.strip(ends, &[1., 8., 4.]).unwrap();
+        for strip in [front, side] {
+            assert_eq!(&strip.elements[12..15], &[1., 3., 4.]);
+            assert!((strip.elements[4] - 2.5).abs() < 1e-9);
+            assert!(strip.elements[5].abs() < 1e-9 && strip.elements[6].abs() < 1e-9);
+        }
+        assert!((front.elements[1] + 0.25).abs() < 1e-9);
+        assert!((side.elements[2] - 0.25).abs() < 1e-9);
+        assert!(emitter.strip(emitter.ends(&hand, 0.), &[1., 8., 4.]).is_none());
+    }
+
+    fn test_edge(turn_on_time: f64) -> Edge {
+        Edge {
+            emitter: Emitter { socket: Matrix4::default(), width: 0.08, length: 1.0 },
+            turn_on_time,
+            blade: [0.; draw::REC_STRIDE],
+            trail: None,
+        }
+    }
+
+    #[test]
+    fn global_and_per_blade_ramps_multiply_and_reverse_smoothly() {
+        let edge = test_edge(DEFAULT_TURN_ON_TIME);
+        let hand = Matrix4::default();
+        let mut h = History::default();
+
+        // Spawn lit: immediately extended without fade-in.
+        h.publish(60, &hand, &edge, true, true, false);
+        assert!((h.newest_first().next().unwrap().length_at(60., edge.turn_on_time) - 1.0).abs() < 1e-6);
+
+        // Crouch turns global off over 0.20 s (12 ticks at 60 Hz): halfway at +6 ticks.
+        h.publish(61, &hand, &edge, false, true, false);
+        let half = h.newest_first().next().unwrap().length_at(67., edge.turn_on_time);
+        assert!((half - 0.5).abs() < 1e-6, "half retract {half}");
+        assert_eq!(h.newest_first().next().unwrap().length_at(73., edge.turn_on_time), 0.0);
+
+        // Standing back up halfway through retraction reverses smoothly from 0.5 toward 1.0.
+        h.publish(67, &hand, &edge, true, true, false);
+        assert!((h.newest_first().next().unwrap().length_at(67., edge.turn_on_time) - 0.5).abs() < 1e-6);
+        assert!((h.newest_first().next().unwrap().length_at(70., edge.turn_on_time) - 0.75).abs() < 1e-6);
+        assert!((h.newest_first().next().unwrap().length_at(73., edge.turn_on_time) - 1.0).abs() < 1e-6);
+
+        // Combo-state blade off ramps independently over 0.10 s (6 ticks at 60 Hz).
+        let mut off_at_idle = History::default();
+        off_at_idle.publish(10, &hand, &edge, true, false, false);
+        assert_eq!(off_at_idle.newest_first().next().unwrap().length_at(10., edge.turn_on_time), 0.0);
+        off_at_idle.publish(11, &hand, &edge, true, true, true);
+        let mid = off_at_idle.newest_first().next().unwrap().length_at(14., edge.turn_on_time);
+        assert!((mid - 0.5).abs() < 1e-6, "state half ignite {mid}");
+        assert!((off_at_idle.newest_first().next().unwrap().length_at(17., edge.turn_on_time) - 1.0).abs() < 1e-6);
+
+        // Global and state ramps multiply when both change together.
+        off_at_idle.publish(20, &hand, &edge, false, false, false);
+        let both_mid = off_at_idle.newest_first().next().unwrap().length_at(23., edge.turn_on_time);
+        assert!((both_mid - 0.75 * 0.5).abs() < 1e-6, "combined {both_mid}");
     }
 }

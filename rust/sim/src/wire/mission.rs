@@ -11,11 +11,15 @@
 //!   kills, each to the recipients the script meant.
 //! - `REGISTRY` (kind 28), beside the entity registry: each team's name, icons
 //!   and the classes a player may choose, by their ids in the matched registry.
+//! - `FLAG` (kind 29) world fields, two per Capture the Flag flag: where it is
+//!   and who carries it, and how it looks. A battle without flags has none.
+//! - `HERO_OFFER` (kind 30) world fields, at the offered human's roster slot:
+//!   the hero's name and the tick the offer ends (the HUD's "Play as %s?").
 //!
 //! Every reader takes exactly one record, whole: an unknown flag, a value out
 //! of range, a text that is too long or a byte left over refuses it, before
 //! anything is stored.
-use super::revisions::{field_schema, MATCH_STATE, SYSTEM};
+use super::revisions::{field_schema, FLAG, HERO_OFFER, MATCH_STATE, SYSTEM};
 use crate::battle::script::state::{CompactOutcome, ScriptNotification};
 use crate::world::owner::World;
 use serde_json::{json, Map, Value};
@@ -25,6 +29,24 @@ pub const REVISION: u16 = 1;
 /// The match state fields' schema, and the systems'.
 pub const STATE_SCHEMA: u16 = field_schema(MATCH_STATE);
 pub const SYSTEM_SCHEMA: u16 = field_schema(SYSTEM);
+/// The flag fields' schema.
+pub const FLAG_SCHEMA: u16 = field_schema(FLAG);
+/// The most flags a battle publishes (a two-flag battle has two).
+pub const FLAG_FIELDS: usize = 4;
+/// A flag's place field at its largest: revision, tag, index, bits, position,
+/// and its carrier (3) or the time before it goes home (4), never both.
+pub const FLAG_PLACE_BYTES: usize = 2 + 1 + 1 + 1 + 12 + 4;
+/// A flag's look field at its largest: revision, tag, index, team, bits, the
+/// small-map size and two texts.
+pub const FLAG_LOOK_BYTES: usize = 2 + 1 + 1 + 1 + 1 + 4 + 2 * (1 + MAX_TEXT);
+// A look's field id is its flag's index with this bit.
+const FLAG_LOOK_ID: u32 = 0x100;
+const FLAG_PLACE: u8 = 0;
+const FLAG_LOOK: u8 = 1;
+/// The hero offer fields' schema.
+pub const HERO_OFFER_SCHEMA: u16 = field_schema(HERO_OFFER);
+/// A hero offer field at its largest: revision, slot, the tick it ends, the hero's name.
+pub const HERO_OFFER_BYTES: usize = 2 + 2 + 4 + 2 * (1 + MAX_TEXT);
 
 /// The longest text a record carries (a localization key, a sound or a name).
 pub const MAX_TEXT: usize = 96;
@@ -203,6 +225,62 @@ impl State<'_> {
             State::Leaving(leaving) => field(TAG_LEAVING, leaving.field),
         }
     }
+}
+
+/// A Capture the Flag flag (`FLAG` world fields, two per flag, in the order the
+/// battle admitted its flags): where it is and who carries it, sent as that
+/// changes, and how it looks, sent apart as that changes, so a carried flag
+/// sends its place alone each tick it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Flag<'a> {
+    /// Field `index`: its place, its carrier (his roster slot and his team),
+    /// whether it lies where a carrier fell, and the seconds before a dropped
+    /// flag goes home by itself.
+    Place { index: u8, position: [f32; 3], carrier: Option<(u16, u8)>, dropped: bool, home_in: Option<f32> },
+    /// Field `0x100 | index`: its team (0 for a one-flag battle's neutral
+    /// flag), its small-map picture and size, and the model it shows now; an
+    /// empty text names none.
+    Look { index: u8, team: u8, map_scale: Option<f32>, map_icon: &'a str, geometry: &'a str },
+}
+
+impl Flag<'_> {
+    /// The id of the field this belongs in.
+    pub fn id(&self) -> u32 {
+        match self {
+            Flag::Place { index, .. } => u32::from(*index),
+            Flag::Look { index, .. } => FLAG_LOOK_ID | u32::from(*index),
+        }
+    }
+}
+
+/// A hero offered to a human (`HERO_OFFER` world fields, at his roster slot):
+/// the hero's name as the battle shows it, his class (the one a spawn names
+/// to take the offer) and the authority tick the offer ends (the game's "Play
+/// as %s?" and its countdown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeroOffer<'a> {
+    pub slot: u16,
+    pub due: u32,
+    pub hero: &'a str,
+    pub class: &'a str,
+}
+
+/// The battle's open hero offers as their fields: each offered human at his
+/// roster slot (`battle`'s order; an offer names his place in `spawning`), the
+/// tick his offer ends from the seconds it has left; an offer whose human has
+/// no roster slot or whose hero's name or class is empty or too long for its
+/// field is left out.
+pub(crate) fn hero_offer_fields<'a>(offers: &'a [crate::battle::rules::hero_award::HeroOfferSight],
+    spawning: &'a [crate::store::Ref<crate::gen::Character>], battle: &'a [crate::store::Ref<crate::gen::Character>], tick: u32)
+    -> impl Iterator<Item = HeroOffer<'a>> + 'a {
+    offers.iter().filter_map(move |offer| {
+        let character = spawning.get(offer.place)?;
+        let slot = u16::try_from(battle.iter().position(|c| c == character)?).ok()?;
+        let hero = Some(offer.hero.as_str()).filter(|hero| !hero.is_empty() && hero.len() <= MAX_TEXT)?;
+        let class = Some(offer.class.as_str()).filter(|class| !class.is_empty() && class.len() <= MAX_TEXT)?;
+        let left = (offer.seconds.max(0.0) * 60.0).round();
+        Some(HeroOffer { slot, due: tick.saturating_add(if left.is_finite() { left as u32 } else { 0 }), hero, class })
+    })
 }
 
 /// What removing the state field at an id clears, by the field it names.
@@ -469,6 +547,78 @@ fn text(value: &str, out: &mut Vec<u8>) {
     out.extend_from_slice(value.as_bytes());
 }
 
+/// Writes a flag field's body, after its revision.
+pub fn write_flag(flag: &Flag<'_>, out: &mut Vec<u8>) {
+    match flag {
+        Flag::Place { index, position, carrier, dropped, home_in } => {
+            out.extend([FLAG_PLACE, *index, u8::from(carrier.is_some()) | u8::from(*dropped) << 1 | u8::from(home_in.is_some()) << 2]);
+            for axis in position { out.extend(axis.to_le_bytes()); }
+            if let Some((slot, team)) = carrier {
+                out.extend(slot.to_le_bytes());
+                out.push(*team);
+            }
+            if let Some(left) = home_in { out.extend(left.to_le_bytes()); }
+        }
+        Flag::Look { index, team, map_scale, map_icon, geometry } => {
+            out.extend([FLAG_LOOK, *index, *team, u8::from(map_scale.is_some())]);
+            if let Some(scale) = map_scale { out.extend(scale.to_le_bytes()); }
+            text(map_icon, out);
+            text(geometry, out);
+        }
+    }
+}
+
+/// Reads a flag field's body, after its revision. A carried flag lies nowhere
+/// and has no time to go home; only a dropped one has.
+pub fn read_flag(body: &[u8]) -> Result<Flag<'_>, &'static str> {
+    let mut r = Reader(body);
+    let (tag, index) = (r.u8()?, r.u8()?);
+    if usize::from(index) >= FLAG_FIELDS { return Err(INVALID); }
+    let flag = match tag {
+        FLAG_PLACE => {
+            let bits = u16::from(r.u8()?);
+            let (carried, dropped, timed) = (flag(bits, 0), flag(bits, 1), flag(bits, 2));
+            if bits >> 3 != 0 || (carried && dropped) || (timed && !dropped) { return Err(INVALID); }
+            let position = [r.f32()?, r.f32()?, r.f32()?];
+            let carrier = if carried {
+                let (slot, team) = (r.u16()?, r.u8()?);
+                if team > 7 { return Err(INVALID); }
+                Some((slot, team))
+            } else {
+                None
+            };
+            let home_in = if timed { Some(r.f32()?).filter(|left| *left >= 0.).map(Some).ok_or(INVALID)? } else { None };
+            Flag::Place { index, position, carrier, dropped, home_in }
+        }
+        FLAG_LOOK => {
+            let (team, bits) = (r.u8()?, u16::from(r.u8()?));
+            if team > 7 || bits >> 1 != 0 { return Err(INVALID); }
+            let map_scale = if flag(bits, 0) { Some(r.f32()?).filter(|scale| *scale > 0.).map(Some).ok_or(INVALID)? } else { None };
+            Flag::Look { index, team, map_scale, map_icon: r.text(0)?, geometry: r.text(0)? }
+        }
+        _ => return Err(INVALID),
+    };
+    r.end()?;
+    Ok(flag)
+}
+
+/// Writes a hero offer field's body, after its revision.
+pub fn write_hero_offer(offer: &HeroOffer<'_>, out: &mut Vec<u8>) {
+    out.extend(offer.slot.to_le_bytes());
+    out.extend(offer.due.to_le_bytes());
+    text(offer.hero, out);
+    text(offer.class, out);
+}
+
+/// Reads a hero offer field's body, after its revision: a hero and his class
+/// are named.
+pub fn read_hero_offer(body: &[u8]) -> Result<HeroOffer<'_>, &'static str> {
+    let mut r = Reader(body);
+    let offer = HeroOffer { slot: r.u16()?, due: r.u32()?, hero: r.text(1)?, class: r.text(1)? };
+    r.end()?;
+    Ok(offer)
+}
+
 /// Reads a system field's body, after its revision.
 pub fn read_system(body: &[u8]) -> Result<System<'_>, &'static str> {
     let mut r = Reader(body);
@@ -694,6 +844,20 @@ pub struct Bank {
     used: usize,
     /// Texts the script set that were too long for their record.
     pub omitted: u32,
+    // The battle's flags as last sampled (kept for its storage).
+    flags: Vec<crate::battle::ctf::FlagSight>,
+    // The battle's open hero offers as last sampled (kept for its storage).
+    hero_offers: Vec<crate::battle::rules::hero_award::HeroOfferSight>,
+}
+
+// A flag's name as its field carries it: none, or one too long for the
+// field (counted as omitted), is the empty text.
+fn flag_text<'a>(value: &'a Option<std::sync::Arc<str>>, omitted: &mut u32) -> &'a str {
+    match value.as_deref() {
+        Some(name) if name.len() <= MAX_TEXT => name,
+        Some(_) => { *omitted = omitted.saturating_add(1); "" }
+        None => "",
+    }
 }
 
 // The change identity of a whole payload.
@@ -832,6 +996,38 @@ impl Bank {
             let state = u64::from(system.alive) | u64::from(system.marker) << 1 | u64::from(charge(system.shield)) << 2 | u64::from(system.team) << 8;
             self.add(SYSTEM_SCHEMA, u32::from(system.index), 12., |out| write_system(&system, out)).state = state;
         });
+
+        // Capture the Flag: each flag's place, and its look apart.
+        let mut flags = std::mem::take(&mut self.flags);
+        world.flag_sights(&mut flags);
+        for (index, sight) in flags.iter().take(FLAG_FIELDS).enumerate() {
+            let index = index as u8;
+            let position = sight.position.map(|axis| axis as f32);
+            let carrier = sight.carrier.and_then(|(slot, team)| Some((u16::try_from(slot).ok()?, team)).filter(|(_, team)| *team <= 7));
+            let home_in = sight.home_in.map(|left| left as f32).filter(|left| left.is_finite() && *left >= 0.);
+            if position.iter().all(|axis| axis.is_finite()) && carrier.is_some() == sight.carrier.is_some() {
+                let place = Flag::Place { index, position, carrier: carrier.filter(|_| !sight.dropped), dropped: sight.dropped && carrier.is_none(),
+                    home_in: home_in.filter(|_| sight.dropped && carrier.is_none()) };
+                self.add(FLAG_SCHEMA, place.id(), 2., |out| write_flag(&place, out));
+            } else {
+                self.omitted = self.omitted.saturating_add(1);
+            }
+            let (map_icon, geometry) = (flag_text(&sight.map_icon, &mut self.omitted), flag_text(&sight.geometry, &mut self.omitted));
+            let look = Flag::Look { index, team: sight.team.min(7), map_scale: sight.map_scale.map(|scale| scale as f32).filter(|scale| scale.is_finite() && *scale > 0.),
+                map_icon, geometry };
+            self.add(FLAG_SCHEMA, look.id(), 12., |out| write_flag(&look, out));
+        }
+        self.flags = flags;
+        // The hero offered to a human, at his roster slot.
+        let mut offers = std::mem::take(&mut self.hero_offers);
+        world.hero_offers(&mut offers);
+        let store = &world.sim.store;
+        let fields: Vec<_> = hero_offer_fields(&offers, &store.spawning.characters, &store.battle.characters, tick).collect();
+        for offer in &fields {
+            self.add(HERO_OFFER_SCHEMA, u32::from(offer.slot), 12., |out| write_hero_offer(offer, out));
+        }
+        drop(fields);
+        self.hero_offers = offers;
     }
 }
 
@@ -851,7 +1047,7 @@ impl World {
                     .and_then(|at| u16::try_from(at).ok()).map_or(Placed::Elsewhere, Placed::Building),
                 ObjectHandle::Vehicle { vehicle, .. } => self.sim.store.vehicle.get(*vehicle)
                     .filter(|v| (0.0..=65535.0).contains(&v.target_id) && v.target_id.fract() == 0.).map_or(Placed::Elsewhere, |v| Placed::Hull(v.target_id as u16)),
-                ObjectHandle::Door(_) | ObjectHandle::Post(_) => Placed::Elsewhere,
+                ObjectHandle::Door(_) | ObjectHandle::Post(_) | ObjectHandle::Flag(_) => Placed::Elsewhere,
             };
             let team = state.and_then(|state| state.team).filter(|team| (0.0..8.0).contains(team)).map_or(0, |team| team as u8);
             let hud = [system.hud_u, system.hud_v];

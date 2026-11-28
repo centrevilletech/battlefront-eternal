@@ -2,8 +2,7 @@
 //! decomposed and recomposed, world matrices, inverses, bounding boxes and
 //! spheres, points carried through matrices), each transliterated operation
 //! by operation from three/src/math so its results are three's
-//! own to the last bit. `rust/three` (the port's three.js crate) supersedes
-//! this once it is part of the build.
+//! own to the last bit in prepared geometry and content fingerprints.
 
 use crate::js::{js_max, js_min};
 

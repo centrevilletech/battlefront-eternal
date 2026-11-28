@@ -25,6 +25,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Any `BFE-UDP/1` datagram exceeding `PACKET_MAX_BYTES` (`1200` bytes) is rejected before parsing
 /// (and `crates/bfe-transport/src/server.rs`).
 const MAX_PACKET: usize = 1500;
+// Give the battle clock a turn even when a socket always has more data.
+const GAME_PACKETS_PER_TICK: usize = 256;
+const RELAY_PACKETS_PER_TICK: usize = 32;
 
 /// Signaling candidate descriptor (`hostCandidates` and `parseCandidates`).
 ///
@@ -113,6 +116,13 @@ pub enum WorldPeerEvent {
         id: String,
         text: String,
         team: bool,
+    },
+    /// A client submitted a 2005 versioned reliable record (`m.type === "record"`).
+    Record {
+        id: String,
+        kind: u8,
+        revision: u16,
+        body: Value,
     },
     /// A client acknowledged reliable entity-edge results (`entity-edge-ack`).
     EdgeAck {
@@ -270,6 +280,13 @@ impl ServerSink for SendOnlySink<'_> {
 
 /// `ServerSink` implementation used during [`UdpGameServer::poll`] to collect newly admitted
 /// sessions, incoming lane messages, path migrations, and closed sessions from `ServerEndpoint`.
+#[derive(Default)]
+struct MessageBudget {
+    messages: usize,
+    bytes: usize,
+    refused: bool,
+}
+
 struct PollSink<'a, F: FnMut(&str) -> bool> {
     socket: &'a UdpSocket,
     relays: &'a mut Relays,
@@ -281,12 +298,28 @@ struct PollSink<'a, F: FnMut(&str) -> bool> {
     descriptor: Option<&'a Descriptor>,
     max_players: usize,
     active_players: usize,
+    /// The password a joining player must give, when the server has one.
+    password: Option<&'a crate::config::Password>,
     is_banned: &'a mut F,
     admitted: Vec<(u32, ClientInfo, SocketAddr, f64, Option<&'static str>)>,
     messages: Vec<(u32, Lane, bool, Vec<u8>)>,
+    message_budget: HashMap<u32, MessageBudget>,
     paths: Vec<(u32, SocketAddr)>,
     closed: Vec<u32>,
 }
+
+/// A refusal with the transport's REJECTED close code (a wire field: it keeps the transport's width).
+fn refused(reason: &str) -> AdmitDecision {
+    AdmitDecision::reject(close_code::REJECTED as u64, reason)
+}
+
+/// The refusal a player sees joining a server with a password without giving one.
+pub const NEEDS_PASSWORD: &str = "This server needs a password.";
+/// The refusal a player sees giving a password that is not the server's.
+pub const WRONG_PASSWORD: &str = "Wrong password.";
+/// The answer to a password check (a hello with `"check": true`) whose password is right: the
+/// check is closed with it, never admitted.
+pub const PASSWORD_ACCEPTED: &str = "Password accepted.";
 
 /// The refusal a player sees when their game and this server differ: which side is out of date and
 /// what to do. A client of the same version whose game data differs is told so.
@@ -330,12 +363,21 @@ pub fn match_event(query: &str, delay_ms: u64) -> Value {
 /// The refusal of a client whose discovery described a match that has ended.
 pub const MATCH_CHANGED: &str = "match-changed";
 
-/// Whether an admitted client sits the battle out, and why. Only a 2005
-/// match has the role; a 2004 battle refused content that differs, as
-/// released, whatever else its rotation holds. A 2005 battle role needs the
-/// match's verified digest: an operator's content label never stands for it.
+/// Whether a client asks to sit a 2004 battle out: a client of this build
+/// that has not prepared the 2004 game says so (`"sitOut": true`, which no
+/// released client sends), and the battle admits it with no world, as a 2005
+/// match admits a client without its map. Every other hello is decided as
+/// released.
+pub fn asks_to_sit_out(hello: &Value) -> bool {
+    hello.get("sitOut") == Some(&Value::Bool(true))
+}
+
+/// Whether an admitted client sits the battle out, and why. A 2005 match
+/// sits out every client without its verified digest (an operator's content
+/// label never stands for it); a 2004 battle only a client that asked to (it
+/// refuses content that differs, as released).
 pub fn sit_out(hello: &Value, fingerprint: &str, swbf2: bool) -> Option<&'static str> {
-    if !swbf2 { return None; }
+    if !swbf2 { return asks_to_sit_out(hello).then_some("missing-content"); }
     match hello.get("content") {
         Some(Value::String(c)) if c == fingerprint => None,
         Some(Value::Null) | None => Some("missing-content"),
@@ -395,9 +437,10 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
         let content = hello_content == self.fingerprint || hello_content == self.content;
         let swbf1 = self.descriptor.is_none();
         if swbf1 {
-            // A 2004 battle admits exactly as released, on any rotation.
+            // A 2004 battle admits exactly as released, on any rotation, and a
+            // client of this version that asks to sit it out in that role.
             // Reject clients running a mismatched wire protocol, snapshot profile, simulation build, or content pack.
-            if !version || !content {
+            if !version || !content && !asks_to_sit_out(hello) {
                 // Earlier games show this text as it is, so it says which side is out of date.
                 let reason = version_refusal(hello_protocol, hello_profile, hello_sim);
                 return AdmitDecision::reject(close_code::VERSION as u64, &reason);
@@ -405,6 +448,21 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
         } else if !version {
             let reason = version_refusal(hello_protocol, hello_profile, hello_sim);
             return AdmitDecision::reject(close_code::VERSION as u64, &reason);
+        }
+        // A server with a password admits only a player who gives it (the hello's `password`, sealed in
+        // the handshake). A game that sends none, a released one included, is told what is needed.
+        if let Some(password) = self.password {
+            match hello.get("password").and_then(Value::as_str) {
+                None => return refused(NEEDS_PASSWORD),
+                Some(given) if !password.matches(given) => return refused(WRONG_PASSWORD),
+                Some(_) => {}
+            }
+        }
+        // A password check (the client asks before it loads, only of a server that says it is
+        // locked) is answered here and closed, never admitted: it holds no slot, starts no session
+        // and leaves nothing behind; the hello it came in was sealed in the handshake like any join's.
+        if hello.get("check") == Some(&Value::Bool(true)) {
+            return refused(PASSWORD_ACCEPTED);
         }
         // Reject locally or globally banned Ed25519 player identities (`isBanned(client.id)`).
         if (self.is_banned)(&client.id_hex) {
@@ -444,6 +502,13 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
     }
 
     fn on_message(&mut self, session_id: u32, lane: Lane, text: bool, bytes: &[u8]) {
+        let budget = self.message_budget.entry(session_id).or_default();
+        if budget.messages >= 256 || bytes.len() > 2 * 1024 * 1024 - budget.bytes {
+            budget.refused = true;
+        }
+        if budget.refused { return; }
+        budget.messages += 1;
+        budget.bytes += bytes.len();
         self.messages
             .push((session_id, lane, text, bytes.to_vec()));
     }
@@ -502,6 +567,8 @@ pub struct UdpGameServer {
     pub by_prefix: HashMap<String, usize>,
     /// Maximum simultaneous players allowed on the server (`maxPlayers`).
     pub max_players: usize,
+    /// The password a joining player must give (`password` in the config); none: anyone may join.
+    pub password: Option<crate::config::Password>,
     /// Maximum simultaneous sessions allowed from one network prefix (`maxPlayersPerAddress`).
     pub max_players_per_address: usize,
     /// Per-client outbound `state` lane token-bucket rate in bytes/sec (`stateBytesPerSecond`).
@@ -559,10 +626,11 @@ impl UdpGameServer {
         content: String,
         fingerprint: String,
     ) -> Result<Self, String> {
+        if max_players > 64 { return Err("maxPlayers exceeds the 64 battle slots".into()); }
         let (socket, family) = bind_dual_stack_udp(port, bind_host)?;
         let actual_port = socket.local_addr().map(|a| a.port()).unwrap_or(port);
         eprintln!("server UDP bound local={:?} family={family}", socket.local_addr());
-        let _ = socket.set_nonblocking(true);
+        socket.set_nonblocking(true).map_err(|e| format!("game socket mode: {e}"))?;
         let retry = RetryTokens::new().map_err(|e| format!("failed to init retry tokens: {e}"))?;
         let max_sessions = (max_players * 2 + 32).max(32);
         let endpoint = ServerEndpoint::new(
@@ -582,6 +650,7 @@ impl UdpGameServer {
             by_session: HashMap::new(),
             by_prefix: HashMap::new(),
             max_players,
+            password: None,
             max_players_per_address,
             state_bytes_per_second,
             content,
@@ -779,6 +848,7 @@ impl UdpGameServer {
         // Sources over the inbound limit too long: closed once the sockets are drained.
         let mut over_limit: Vec<SocketAddr> = Vec::new();
         let mut messages = Vec::new();
+        let refused;
         let mut paths = Vec::new();
         let mut closed = Vec::new();
 
@@ -793,19 +863,21 @@ impl UdpGameServer {
                 descriptor: self.descriptor.as_ref(),
                 max_players: self.max_players,
                 active_players: self.peers.len(),
+                password: self.password.as_ref(),
                 is_banned: &mut is_banned,
                 admitted: Vec::new(),
-                messages: Vec::new(),
+                messages: Vec::new(), message_budget: HashMap::new(),
                 paths: Vec::new(),
                 closed: Vec::new(),
             };
 
-            loop {
+            for _ in 0..GAME_PACKETS_PER_TICK {
                 match crate::sockets::recv_from(&self.socket, &mut self.recv_buf) {
                     Ok((len, rinfo)) => {
                         // `BFE-UDP/1` datagrams are capped at 1200 bytes (`PACKET_MAX_BYTES`).
                         // Oversize or zero-length datagrams are dropped before touching the crypto or session tables.
                         if len == 0 || len > 1200 {
+                            self.endpoint.counters.malformed += 1;
                             continue;
                         }
                         // A 2005 match's sources are held to the inbound limit before any decode.
@@ -840,7 +912,8 @@ impl UdpGameServer {
             // packets to the transport with the peer's address as their path.
             let ids: Vec<u32> = sink.relays.allocations.keys().copied().collect();
             for id in ids {
-                while let Some(relay) = sink.relays.allocations.get_mut(&id) {
+                for _ in 0..RELAY_PACKETS_PER_TICK {
+                    let Some(relay) = sink.relays.allocations.get_mut(&id) else { break };
                     let Ok((len, from)) = crate::sockets::recv_from(&relay.socket, &mut self.recv_buf) else {
                         break;
                     };
@@ -851,6 +924,7 @@ impl UdpGameServer {
                         continue;
                     };
                     if data.is_empty() || data.len() > 1200 {
+                        self.endpoint.counters.malformed += 1;
                         continue;
                     }
                     if self.descriptor.is_some() {
@@ -874,6 +948,7 @@ impl UdpGameServer {
 
             admitted.append(&mut sink.admitted);
             messages.append(&mut sink.messages);
+            refused = sink.message_budget;
             paths.append(&mut sink.paths);
             closed.append(&mut sink.closed);
         }
@@ -978,6 +1053,15 @@ impl UdpGameServer {
             }
         }
 
+        for (sid, budget) in refused {
+            if !budget.refused { continue; }
+            self.endpoint.counters.malformed += 1;
+            if let Some(id) = self.by_session.get(&sid).cloned() {
+                self.close_peer(&id, close_code::PROTOCOL as u16, "inbound message queue exceeded", now_ms);
+                events.push(WorldPeerEvent::Left { id });
+            }
+        }
+
         // Route incoming `state` and `events` lane messages through `UdpPeerState` and `GameSessionState`.
         for (sid, lane, text, payload) in messages {
             let Some(peer_id) = self.by_session.get(&sid).cloned() else {
@@ -1060,8 +1144,19 @@ impl UdpGameServer {
                                     team,
                                 });
                             }
-                            SessionAction::EdgeAck(_) | SessionAction::ResyncState | SessionAction::ForwardInput(_)
+                            SessionAction::EdgeAck(_)
+                            | SessionAction::ResyncState
+                            | SessionAction::ForwardInput(_)
+                            | SessionAction::ClientRecord { .. }
                                 if connected.sitting_out.is_some() => {}
+                            SessionAction::ClientRecord { kind, revision, body } => {
+                                events.push(WorldPeerEvent::Record {
+                                    id: peer_id.clone(),
+                                    kind,
+                                    revision,
+                                    body,
+                                });
+                            }
                             SessionAction::EdgeAck(message) => {
                                 events.push(WorldPeerEvent::EdgeAck {
                                     id: peer_id.clone(),
@@ -1307,6 +1402,8 @@ impl UdpGameServer {
         self.endpoint.poll(now_ms, &mut sink);
     }
 
+    pub fn has_peer(&self, id: &str) -> bool { self.peers.contains_key(id) }
+
     /// Sends a `CLOSE` frame and removes `peer_id` from the server (`peer.close`).
     pub fn close_peer(&mut self, peer_id: &str, code: u16, reason: &str, now_ms: f64) {
         let Some(removed) = self.peers.remove(peer_id) else {
@@ -1544,17 +1641,44 @@ mod admission_tests {
     const OTHER: &str = "5eef0000000000000000000000000000";
 
     fn decide(case: &Case, descriptor: Option<&Descriptor>) -> (bool, u64, String, Option<&'static str>) {
+        let decision = admit_with(case, descriptor, None);
+        let role = if decision.accept { sit_out(&case.hello, FINGERPRINT, descriptor.is_some()) } else { None };
+        (decision.accept, decision.code, decision.reason, role)
+    }
+
+    fn admit_with(case: &Case, descriptor: Option<&Descriptor>, password: Option<&crate::config::Password>) -> AdmitDecision {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let banned = case.banned;
         let mut is_banned = |_: &str| banned;
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-            fingerprint: FINGERPRINT, descriptor, max_players: 8, active_players: case.active, is_banned: &mut is_banned,
-            admitted: Vec::new(), messages: Vec::new(), paths: Vec::new(), closed: Vec::new() };
+            fingerprint: FINGERPRINT, descriptor, max_players: 8, active_players: case.active, password, is_banned: &mut is_banned,
+            admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let client = ClientInfo { id: [7; 32], id_hex: "07".repeat(32), public_key: String::new(), hello: case.hello.clone() };
-        let decision = sink.on_admit(&client, "127.0.0.1:9".parse().unwrap());
-        let role = if decision.accept { sit_out(&case.hello, FINGERPRINT, descriptor.is_some()) } else { None };
-        (decision.accept, decision.code, decision.reason, role)
+        sink.on_admit(&client, "127.0.0.1:9".parse().unwrap())
+    }
+
+    #[test]
+    fn hello_slot_claims_cannot_replace_the_authenticated_peer() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
+        let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
+            content: CONTENT, fingerprint: FINGERPRINT, descriptor: None, max_players: 8, active_players: 0,
+            password: None, is_banned: &mut |_| false, admitted: Vec::new(), messages: Vec::new(),
+            message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
+        let remote = SocketAddr::from(([127, 0, 0, 1], 18451));
+        for seed in [1, 2] {
+            let client = ClientInfo { id: [seed; 32], id_hex: format!("{seed:02x}").repeat(32),
+                public_key: String::new(), hello: serde_json::json!({"slot":1, "playerId":1, "id":"01".repeat(32)}) };
+            sink.on_session(u32::from(seed), &client, remote, 1.);
+        }
+        assert_ne!(sink.admitted[0].1.id, sink.admitted[1].1.id);
+        assert_eq!(sink.admitted[1].1.id_hex, "02".repeat(32));
+        for _ in 0..257 { sink.on_message(1, Lane::Events, true, b"{}"); }
+        sink.on_message(2, Lane::Events, true, b"{}");
+        assert!(sink.message_budget[&1].refused);
+        assert!(!sink.message_budget[&2].refused);
+        assert_eq!(sink.messages.len(), 257);
     }
 
     fn eli(records: &[Entry]) -> Descriptor {
@@ -1566,6 +1690,96 @@ mod admission_tests {
 
     // Captured from the released build's admission with this corpus.
     const RELEASED: &str = "3:This server runs an olde=676;3:Your game and this serve=367;3:Your game data differs f=233;3:Your game is older than =2521;4:The server is full.=16;4:You are banned from this=12;accept=175;digest=8dca48c46ab52ec4";
+
+    // A server with a password: every corpus hello the released admission accepts is refused
+    // with a plain reason when it gives no password (as a released game, which sends none) or
+    // a wrong one, and admitted with the right one; every other answer is the released one, and
+    // a server without a password ignores a hello's password.
+    #[test]
+    fn a_server_with_a_password_admits_only_the_players_who_give_it() {
+        let password = crate::config::Password::new("open sesame").unwrap();
+        let rejected = refused("").code;
+        let (mut needs, mut wrong, mut admitted) = (0, 0, 0);
+        for case in cases() {
+            let released = admit_with(&case, None, None);
+            let with = |given: Option<&str>| {
+                let mut hello = case.hello.clone();
+                if let (Some(given), Some(object)) = (given, hello.as_object_mut()) {
+                    object.insert("password".into(), json!(given));
+                }
+                Case { hello, banned: case.banned, active: case.active }
+            };
+            let answer = |d: AdmitDecision| (d.accept, d.code, d.reason);
+            let none = answer(admit_with(&with(None), None, Some(&password)));
+            let bad = answer(admit_with(&with(Some("open sesamE")), None, Some(&password)));
+            let good = answer(admit_with(&with(Some("open sesame")), None, Some(&password)));
+            let released = answer(released);
+            if released.0 {
+                assert_eq!(none, (false, rejected, NEEDS_PASSWORD.to_string()));
+                assert_eq!(bad, (false, rejected, WRONG_PASSWORD.to_string()));
+                assert_eq!(good, released);
+                needs += 1; wrong += 1; admitted += 1;
+            } else if released.1 != rejected {
+                // A game of another version hears about its version first.
+                assert_eq!((&none, &bad, &good), (&released, &released, &released));
+            } else {
+                // A banned player or a full server: the password is asked first, then the released answer.
+                assert_eq!(none, (false, rejected, NEEDS_PASSWORD.to_string()));
+                assert_eq!(good, released, "the right password changes no other answer");
+            }
+            assert_eq!(answer(admit_with(&with(Some("anything")), None, None)), released, "no password on the server: the key is ignored");
+        }
+        assert!(needs > 0 && wrong > 0 && admitted > 0);
+    }
+
+    // A password check is answered by the same admission and never admitted: a right password
+    // hears "Password accepted.", a wrong one "Wrong password.", none "This server needs a
+    // password."; on a server without a password the check is still closed, never a session; a
+    // game of another version hears about its version first; no check takes a slot.
+    #[test]
+    fn a_password_check_is_answered_and_never_admitted() {
+        let password = crate::config::Password::new("open sesame").unwrap();
+        let rejected = refused("").code;
+        let mut checked = 0;
+        for case in cases() {
+            let released = admit_with(&case, None, None);
+            let check = |given: Option<&str>| {
+                let mut hello = case.hello.clone();
+                if let Some(object) = hello.as_object_mut() {
+                    object.insert("check".into(), json!(true));
+                    if let Some(given) = given {
+                        object.insert("password".into(), json!(given));
+                    }
+                }
+                Case { hello, banned: case.banned, active: case.active }
+            };
+            let answer = |d: AdmitDecision| (d.accept, d.code, d.reason);
+            let right = answer(admit_with(&check(Some("open sesame")), None, Some(&password)));
+            let wrong = answer(admit_with(&check(Some("open sesamE")), None, Some(&password)));
+            let none = answer(admit_with(&check(None), None, Some(&password)));
+            let open = answer(admit_with(&check(Some("anything")), None, None));
+            if released.code as usize == close_code::VERSION {
+                let released = answer(released);
+                assert_eq!((&right, &wrong, &none), (&released, &released, &released));
+                continue;
+            }
+            assert_eq!(right, (false, rejected, PASSWORD_ACCEPTED.to_string()));
+            assert_eq!(wrong, (false, rejected, WRONG_PASSWORD.to_string()));
+            assert_eq!(none, (false, rejected, NEEDS_PASSWORD.to_string()));
+            assert_eq!(open, (false, rejected, PASSWORD_ACCEPTED.to_string()), "never a session, even without a password");
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn a_password_is_compared_whole_and_never_printed() {
+        let password = crate::config::Password::new("open sesame").unwrap();
+        assert!(password.matches("open sesame"));
+        assert!(!password.matches("open sesam") && !password.matches("open sesame!") && !password.matches(""));
+        assert_eq!(format!("{password:?}"), "Password(set)");
+        assert!(crate::config::Password::new("").is_none() && crate::config::Password::new(&"x".repeat(65)).is_none());
+    }
 
     #[test]
     fn a_2004_battle_admits_exactly_as_released() {
@@ -1612,6 +1826,26 @@ mod admission_tests {
         assert_eq!(roles.len(), 3, "{roles:?}");
     }
 
+    // A 2004 battle admits a client of this version that asks to sit it out (it has not prepared the 2004 game), in
+    // that role alone; the same hello without the request, or of another version, is decided as released.
+    #[test]
+    fn a_2004_battle_admits_a_client_that_asks_to_sit_it_out_in_that_role() {
+        let hello = |content: Value, sit_out: bool, protocol: usize| {
+            let mut hello = json!({"protocol": protocol, "profile": network_contract::PROFILE, "simulation": network_contract::SIMULATION,
+                "content": content, "name": "P"});
+            if sit_out { hello["sitOut"] = json!(true); }
+            Case { hello, banned: false, active: 0 }
+        };
+        let (accept, _, _, role) = decide(&hello(Value::Null, true, network_contract::PROTOCOL), None);
+        assert_eq!((accept, role), (true, Some("missing-content")));
+        let (accept, code, reason, _) = decide(&hello(Value::Null, false, network_contract::PROTOCOL), None);
+        assert_eq!((accept, code as usize), (false, close_code::VERSION), "without the request, as released: {reason}");
+        let (accept, code, _, _) = decide(&hello(Value::Null, true, network_contract::PROTOCOL - 1), None);
+        assert_eq!((accept, code as usize), (false, close_code::VERSION), "another version is refused first");
+        let (accept, _, _, role) = decide(&hello(json!(FINGERPRINT), false, network_contract::PROTOCOL), None);
+        assert_eq!((accept, role), (true, None), "a client with the battle's content plays it");
+    }
+
     // A server one revision ahead, and a client one revision ahead.
     #[test]
     fn a_future_revision_refuses_one_match_with_the_update_text() {
@@ -1646,8 +1880,8 @@ mod admission_tests {
         let match_ = eli(WRITES);
         for (descriptor, keys) in [(None, 5), (Some(&match_), 6)] {
             let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-                fingerprint: FINGERPRINT, descriptor, max_players: 8, active_players: 0, is_banned: &mut no,
-                admitted: Vec::new(), messages: Vec::new(), paths: Vec::new(), closed: Vec::new() };
+                fingerprint: FINGERPRINT, descriptor, max_players: 8, active_players: 0, password: None, is_banned: &mut no,
+                admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
             let hello = sink.on_hello();
             assert_eq!(hello.as_object().unwrap().len(), keys);
             assert_eq!(hello.get("battle").map(|b| Descriptor::read(b).unwrap()), descriptor.cloned());
@@ -1670,15 +1904,16 @@ mod admission_tests {
             records: Table::of(&table) };
         let label = "l".repeat(4_000);
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
-            fingerprint: FINGERPRINT, descriptor: Some(&longest), max_players: 8, active_players: 0, is_banned: &mut no,
-            admitted: Vec::new(), messages: Vec::new(), paths: Vec::new(), closed: Vec::new() };
+            fingerprint: FINGERPRINT, descriptor: Some(&longest), max_players: 8, active_players: 0, password: None, is_banned: &mut no,
+            admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let answer = sink.on_hello();
         let length = serde_json::to_vec(&answer).unwrap().len();
         println!("largest 2005 answer {length} bytes, limit {}", limits::MAX_HELLO);
         assert!(answer["content"] == FINGERPRINT && length <= 700, "{length}");
         let (server_id, client_id) = (Identity::from_seed([5; 32]), Identity::from_seed([6; 32]));
         let mut server = ServerHandshakes::new(server_id.clone(), RetryTokens::from_secret([7; 32], 10_000.));
-        let mut client = ClientHandshake::new(client_id, server_id.id, br#"{"protocol":4}"#).unwrap();
+        let hello = serde_json::to_vec(&json!({"protocol": bfe_transport::layout::network_contract::PROTOCOL})).unwrap();
+        let mut client = ClientHandshake::new(client_id, server_id.id, &hello).unwrap();
         let mut initiation = [0; limits::INITIATION_BYTES];
         client.initiation(&[], &mut initiation).unwrap();
         let response = server.initiation(&initiation, "127.0.0.1:40000", "127.0.0.1", false, &answer, 100., |_| false).unwrap();

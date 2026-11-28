@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use bfe_family::owner::{self, Namespace, Owner, Verdict};
+use bfe_family::owner::{self, Namespace, Owner, Owners, Verdict};
 use bfe_family::GameFamily;
 
 use super::{
@@ -33,6 +33,135 @@ pub fn row_tag(server: &ServerEntry, contract: &ServerContract) -> &'static str 
         "NOT AVAILABLE"
     } else {
         ""
+    }
+}
+
+/// What a server's row says to this player about joining it, from the games
+/// its playlist needs, the game of its current battle and the games the
+/// player has prepared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinFor {
+    /// The player can join and play its battles.
+    Now,
+    /// The player can join and sits out its battles of this game, which is
+    /// not prepared (and plays the others).
+    SitsOut(GameFamily),
+    /// The player cannot join yet: every battle it plays is of this game,
+    /// which is not prepared. ADD (see [`add_game_label`]) prepares it.
+    NeedsGame(GameFamily),
+    /// It runs another version of the program.
+    OtherVersion,
+    /// It names a game this build does not know, or two at once.
+    Unknown,
+}
+
+/// The games a server's playlist needs, `[2004, 2005]`: each rotation entry's
+/// game and its current battle's (an entry or battle that names none is the
+/// 2004 game, as every released one). An entry naming a game this build does
+/// not know adds nothing.
+pub fn playlist_games(server: &ServerEntry) -> [bool; 2] {
+    let mut games = [false; 2];
+    let mut add = |owners: Owners<'_>| match owners.verdict() {
+        Verdict::Unstated => games[0] = true,
+        Verdict::One(Owner::Known(family)) => games[usize::from(family == GameFamily::Swbf2)] = true,
+        Verdict::Two(first, other) => {
+            for owner in [first, other] {
+                if let Owner::Known(family) = owner {
+                    games[usize::from(family == GameFamily::Swbf2)] = true;
+                }
+            }
+        }
+        Verdict::One(Owner::Unknown(_)) => {}
+    };
+    for item in &server.rotation {
+        add(item.owners());
+    }
+    if server.battle.is_some() || server.rotation.is_empty() {
+        add(server.listing_owners());
+    }
+    games
+}
+
+/// The game of a server's current battle, when its row names one this build
+/// knows (a row that names none plays the 2004 game).
+pub fn current_game(server: &ServerEntry) -> Option<GameFamily> {
+    match server.family_reading() {
+        super::FamilyReading::Known(family) => Some(family),
+        _ => None,
+    }
+}
+
+/// What the row says to a player who has prepared `prepared` (`[2004, 2005]`).
+pub fn join_for(server: &ServerEntry, contract: &ServerContract, prepared: [bool; 2]) -> JoinFor {
+    if !same_version(server, contract) {
+        return JoinFor::OtherVersion;
+    }
+    let Some(listed) = current_game(server).filter(|_| server.playable()) else { return JoinFor::Unknown };
+    let has = |family: GameFamily| prepared[usize::from(family == GameFamily::Swbf2)];
+    let needs = playlist_games(server);
+    let lacking = GameFamily::ALL.into_iter().find(|&family| needs[usize::from(family == GameFamily::Swbf2)] && !has(family));
+    let plays_one = GameFamily::ALL.into_iter().any(|family| needs[usize::from(family == GameFamily::Swbf2)] && has(family));
+    // A directory row may carry no battle (the directory leaves out what it cannot check, a 2005
+    // battle among it): its playlist alone says what the player can do, never a guessed battle.
+    let current = if server.battle.is_none() && !server.rotation.is_empty() { None } else { Some(listed) };
+    match (current, lacking) {
+        (Some(current), _) if !has(current) => {
+            if plays_one { JoinFor::SitsOut(current) } else { JoinFor::NeedsGame(current) }
+        }
+        (None, Some(family)) if !plays_one => JoinFor::NeedsGame(family),
+        (_, Some(family)) => JoinFor::SitsOut(family),
+        (_, None) => JoinFor::Now,
+    }
+}
+
+/// The neutral badge naming the games a playlist needs: `2004`, `2005` or
+/// `2004 + 2005`.
+pub fn games_badge(games: [bool; 2]) -> &'static str {
+    match games {
+        [true, true] => "2004 + 2005",
+        [false, true] => "2005",
+        _ => "2004",
+    }
+}
+
+/// The badge after a row's name for this player: what stops or limits the
+/// join, or empty.
+pub fn join_tag(join: JoinFor) -> &'static str {
+    match join {
+        JoinFor::Now => "",
+        JoinFor::SitsOut(GameFamily::Swbf2) => "SOME MAPS NEED BATTLEFRONT II",
+        JoinFor::SitsOut(GameFamily::Swbf1) => "SOME MAPS NEED BATTLEFRONT (2004)",
+        JoinFor::NeedsGame(GameFamily::Swbf2) => "NEEDS BATTLEFRONT II",
+        JoinFor::NeedsGame(GameFamily::Swbf1) => "NEEDS BATTLEFRONT (2004)",
+        JoinFor::OtherVersion => "OTHER VERSION",
+        JoinFor::Unknown => "NOT AVAILABLE",
+    }
+}
+
+/// The GAME INFO sentence for this player, said before joining.
+pub fn join_sentence(join: JoinFor) -> String {
+    match join {
+        JoinFor::Now => "You can join.".into(),
+        JoinFor::SitsOut(family) => format!(
+            "You can join. Its {} maps are not prepared on this computer: you sit those battles out and play the others.",
+            family.title()
+        ),
+        JoinFor::NeedsGame(family) => format!(
+            "Every battle here is {}, which is not prepared on this computer. {} finds and prepares it.",
+            family.title(),
+            add_game_label(family)
+        ),
+        JoinFor::OtherVersion => "This server runs another version of Battlefront Eternal.".into(),
+        JoinFor::Unknown => "This server runs a game this version does not know.".into(),
+    }
+}
+
+/// The browser's JOIN button for a server whose every battle needs `family`,
+/// not prepared on this computer: it opens finding and preparing that game.
+pub fn add_game_label(family: GameFamily) -> &'static str {
+    match family {
+        GameFamily::Swbf2 => "ADD BATTLEFRONT II",
+        GameFamily::Swbf1 => "ADD BATTLEFRONT (2004)",
     }
 }
 
@@ -396,11 +525,35 @@ fn clean_https_url(value: &str) -> Option<(String, String)> {
 
 // The NEXT caption of a rotation entry. A 2004 entry shows the released caption,
 // `map_name` of its id, except that a title the catalog has for the map its
-// server plays under another id (`RotationItem::played_id`) is shown instead.
-// An entry of the 2005 game shows the released caption too when its id names a
-// namespace; a bare id its `family` member gives to that game is looked up by
-// its qualified id, never as a 2004 map. An entry naming a game this build
-// does not know, or two games, takes no title.
+// server plays under another id (`RotationItem::played_id`) is shown instead,
+// and a player whose catalog lacks the map reads the 2004 game's own title.
+// An entry of the 2005 game is looked up by its qualified id (a bare id its
+// `family` member gives to that game too, never as a 2004 map); a player who
+// has not prepared that map reads the game's own title, a map the game does
+// not have its id and the game's year (`TAT2 (2005)`); its mode follows in the
+// game's words (`MOS EISLEY, ASSAULT`). An id of another shape keeps the
+// released caption. An entry naming a game this build does not know, or two
+// games, takes no title.
+/// The title of a server's current battle when it is a 2005 battle: the
+/// player's prepared title of that map, else the server's title unless it is
+/// only the map's id (a server whose 2005 data names no map publishes the id),
+/// else the game's own title, else the id. `None` for any other battle, whose
+/// title stays the released one.
+pub fn swbf2_battle_title(server: &ServerEntry, maps: &[MapCatalogEntry]) -> Option<String> {
+    if current_game(server) != Some(GameFamily::Swbf2) {
+        return None;
+    }
+    let battle = server.battle.as_ref()?;
+    let bare = bfe_family::swbf2::bare_map(&battle.map).unwrap_or(&battle.map);
+    let published = battle.map_name.trim();
+    maps.iter()
+        .find(|m| m.id == battle.map)
+        .map(|m| m.name.clone())
+        .or_else(|| (!published.is_empty() && published != battle.map && published != bare).then(|| published.to_string()))
+        .or_else(|| bfe_family::swbf2::map_title(bare).map(str::to_ascii_uppercase))
+        .or_else(|| (!bare.is_empty()).then(|| bare.to_ascii_uppercase()))
+}
+
 fn next_caption(item: &RotationItem, maps: &[MapCatalogEntry]) -> String {
     let Some(id) = item.map_id() else {
         return "-".to_string();
@@ -411,11 +564,43 @@ fn next_caption(item: &RotationItem, maps: &[MapCatalogEntry]) -> String {
             .and_then(|played| maps.iter().find(|m| m.id == played))
             .filter(|found| found.title_resolved)
             .map(|found| found.name.clone())
+            .or_else(|| {
+                // A player without the 2004 game's titles reads the game's own.
+                (!maps.iter().any(|m| m.id == id))
+                    .then(|| bfe_family::swbf1::map_title(id).or_else(|| item.played_id().and_then(bfe_family::swbf1::map_title)))
+                    .flatten()
+                    .map(str::to_ascii_uppercase)
+            })
             .unwrap_or_else(|| map_name(id, maps)),
-        Verdict::One(Owner::Known(GameFamily::Swbf2)) => match owner::namespace(id) {
-            Namespace::Bare => map_name(&GameFamily::Swbf2.qualify(id), maps),
-            Namespace::Family(_) | Namespace::Other => map_name(id, maps),
-        },
+        Verdict::One(Owner::Known(GameFamily::Swbf2)) => {
+            let qualified = match owner::namespace(id) {
+                Namespace::Bare => GameFamily::Swbf2.qualify(id),
+                Namespace::Family(_) | Namespace::Other => id.to_string(),
+            };
+            // Only a well-formed 2005 entry is named by the game's words; any other
+            // keeps the released caption.
+            let named = match item {
+                RotationItem::Slug(slug) => bfe_family::swbf2::Entry::parse_complete(slug)
+                    .or_else(|| bfe_family::swbf2::Entry::parse_short(slug))
+                    .map(|entry| (entry.map, Some(entry.mode))),
+                RotationItem::Entry { mode, .. } => bfe_family::swbf2::bare_map(&qualified)
+                    .filter(|bare| bfe_family::swbf2::valid_field(bare))
+                    .map(|bare| (bare.to_string(), Some(mode.clone()).filter(|m| !m.is_empty()))),
+            };
+            let Some((bare, mode)) = named else {
+                return map_name(id, maps);
+            };
+            let title = maps
+                .iter()
+                .find(|m| m.id == qualified)
+                .map(|found| found.name.clone())
+                .or_else(|| bfe_family::swbf2::map_title(&bare).map(str::to_ascii_uppercase))
+                .unwrap_or_else(|| format!("{} (2005)", bare.to_ascii_uppercase()));
+            match mode.as_deref().and_then(bfe_family::swbf2::mode_name) {
+                Some(mode) => format!("{title}, {}", mode.to_ascii_uppercase()),
+                None => title,
+            }
+        }
         Verdict::One(Owner::Unknown(_)) | Verdict::Two(..) => id.to_ascii_uppercase(),
     }
 }
@@ -436,7 +621,8 @@ pub fn describe_server(
     // Prefer the server's explicit `battle.mapName` caption when non-empty;
     // otherwise look up the map's display title in `maps` (`server.battle?.mapName
     // || map?.name || ""`).
-    let preview_caption = battle
+    // A 2005 battle's title: see `swbf2_battle_title`.
+    let preview_caption = swbf2_battle_title(server, maps).or_else(|| battle
         .and_then(|b| {
             let trimmed = b.map_name.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -445,7 +631,7 @@ pub fn describe_server(
             maps.iter()
                 .find(|m| m.id == map_id)
                 .map(|m| m.name.clone())
-        })
+        }))
         .unwrap_or_default();
 
     // Build the 4 optional rule chips shown under the server description in
@@ -595,3 +781,67 @@ pub fn describe_server(
     }
 }
 
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    fn row(text: &str) -> ServerEntry {
+        serde_json::from_str(text).unwrap()
+    }
+
+    // A row tells this player, before joining: the games its playlist needs,
+    // and whether they join and play, join and sit out one game's battles
+    // (the one not prepared), cannot join until they prepare the game
+    // every battle needs, or cannot join another version or an unknown game.
+    #[test]
+    fn a_row_says_which_games_it_needs_and_what_this_player_can_do() {
+        use GameFamily::{Swbf1, Swbf2};
+        let contract = ServerContract::current();
+        let only_2004 = row(r#"{"id":"a","rotation":["swbf1/nab2:rep:conquest"],"battle":{"map":"nab2"}}"#);
+        let only_2005 = row(r#"{"id":"b","rotation":["swbf2/tat2:gcw:eli"],"battle":{"family":"swbf2","map":"swbf2/tat2"}}"#);
+        let mixed = row(r#"{"id":"c","rotation":["nab2:rep",{"map":"swbf2/spa6","era":"cw","mode":"ass","family":"swbf2"}],"battle":{"map":"nab2"}}"#);
+        let mixed_now_2005 = row(r#"{"id":"d","rotation":["nab2:rep","swbf2/spa6:cw:ass"],"battle":{"family":"swbf2","map":"swbf2/spa6"}}"#);
+        let released = row(r#"{"id":"e","battle":{"map":"kas2"}}"#);
+        assert_eq!([&only_2004, &only_2005, &mixed, &mixed_now_2005, &released].map(|r| games_badge(playlist_games(r))),
+            ["2004", "2005", "2004 + 2005", "2004 + 2005", "2004"]);
+        assert_eq!([&only_2004, &only_2005, &mixed, &mixed_now_2005].map(current_game),
+            [Some(Swbf1), Some(Swbf2), Some(Swbf1), Some(Swbf2)]);
+        let table = [
+            (&only_2004, [true, false], JoinFor::Now), (&only_2004, [false, true], JoinFor::NeedsGame(Swbf1)),
+            (&only_2005, [true, false], JoinFor::NeedsGame(Swbf2)), (&only_2005, [false, true], JoinFor::Now),
+            (&mixed, [true, false], JoinFor::SitsOut(Swbf2)), (&mixed, [false, true], JoinFor::SitsOut(Swbf1)),
+            (&mixed, [true, true], JoinFor::Now), (&mixed_now_2005, [true, false], JoinFor::SitsOut(Swbf2)),
+            (&released, [true, false], JoinFor::Now),
+        ];
+        for (server, prepared, join) in table {
+            assert_eq!(join_for(server, &contract, prepared), join, "{} with {prepared:?}", server.id);
+        }
+        // A directory row without its battle (the directory left it out): the playlist decides.
+        let listed_2005 = row(r#"{"id":"j","rotation":["swbf2/tat2:gcw:eli"]}"#);
+        let listed_mixed = row(r#"{"id":"k","rotation":["swbf1/nab2:rep:conquest","swbf2/tat2:gcw:eli"]}"#);
+        assert_eq!(join_for(&listed_2005, &contract, [true, false]), JoinFor::NeedsGame(Swbf2));
+        assert_eq!(join_for(&listed_2005, &contract, [false, true]), JoinFor::Now);
+        assert_eq!(join_for(&listed_mixed, &contract, [true, false]), JoinFor::SitsOut(Swbf2));
+        assert_eq!(join_for(&listed_mixed, &contract, [false, true]), JoinFor::SitsOut(Swbf1));
+        assert_eq!(join_for(&listed_mixed, &contract, [true, true]), JoinFor::Now);
+        let other = row(r#"{"id":"f","simulation":"bfe-sim-1","protocol":1,"battle":{"map":"nab2"}}"#);
+        assert_eq!(join_for(&other, &contract, [true, true]), JoinFor::OtherVersion);
+        let unknown = row(r#"{"id":"g","battle":{"family":"swbf9","map":"kam1"}}"#);
+        assert_eq!(join_for(&unknown, &contract, [true, true]), JoinFor::Unknown);
+        assert_eq!(join_tag(JoinFor::SitsOut(Swbf2)), "SOME MAPS NEED BATTLEFRONT II");
+        assert_eq!(join_tag(JoinFor::NeedsGame(Swbf2)), "NEEDS BATTLEFRONT II");
+        assert!(join_sentence(JoinFor::SitsOut(Swbf2)).contains("Battlefront II (2005) maps are not prepared"));
+        // A 2005 battle is named by the player's title, else the server's (not a
+        // bare id), else the game's own; a 2004 battle keeps its released title.
+        let published_id = row(r#"{"id":"h","battle":{"family":"swbf2","map":"swbf2/tat2","mapName":"swbf2/tat2"}}"#);
+        assert_eq!(swbf2_battle_title(&published_id, &[]).as_deref(), Some("MOS EISLEY"));
+        let mine = [MapCatalogEntry::new("swbf2/tat2", "MY MOS EISLEY")];
+        assert_eq!(swbf2_battle_title(&published_id, &mine).as_deref(), Some("MY MOS EISLEY"));
+        let titled = row(r#"{"id":"i","battle":{"family":"swbf2","map":"swbf2/zzz9","mapName":"Far Moon"}}"#);
+        assert_eq!(swbf2_battle_title(&titled, &[]).as_deref(), Some("Far Moon"));
+        assert_eq!(swbf2_battle_title(&only_2004, &[]), None);
+        // A server every battle of which needs a game not prepared: JOIN becomes ADD, said in GAME INFO.
+        assert_eq!(add_game_label(Swbf2), "ADD BATTLEFRONT II");
+        assert!(join_sentence(JoinFor::NeedsGame(Swbf2)).ends_with("ADD BATTLEFRONT II finds and prepares it."));
+    }
+}

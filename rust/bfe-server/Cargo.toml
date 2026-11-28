@@ -14,6 +14,8 @@ base64 = "0.22"
 bfe-content = { package = "content", path = "../content" }
 bfe-content-native = { path = "../bfe-content-native" }
 bfe-family = { path = "../bfe-family" }
+bfe-online = { path = "../bfe-online" }
+bfe-script = { path = "../bfe-script" }
 # The server reads signed payloads as raw JSON. A client built alongside it
 # uses that same JSON mode for saved settings.
 bfe-storage = { path = "../bfe-storage", features = ["server-json"] }
@@ -37,6 +39,5 @@ bfe-test-alloc = { path = "../bfe-test-alloc" }
 bfe-test-gate = { path = "../bfe-test-gate" }
 # The end-to-end match test reads a reply as the client's selection does and
 # its snapshots through the client's receiver.
-bfe-online = { path = "../bfe-online" }
 bfe-presentation = { path = "../bfe-presentation", default-features = false }
 bfe-wide = { path = "../bfe-wide" }

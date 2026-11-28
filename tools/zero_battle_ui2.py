@@ -12,6 +12,12 @@ from ucfb import chunks as ucfb_chunks, iter_all_archives, node_name
 from zero_hud2 import (ArchiveBudget, ConfigError, archive_nodes, archive_path, atomic_output,
                        checked_chunks, config_chunks, lvl_pc_dir, read_archive, to_jsonable, write_json)
 from zero_load2 import _language_data, _locale_table, _picture
+
+# How the language tables were read: 2 keeps a key's first (computer) wording where a table lists it twice
+# (zero_load2._locale_table), 3 also in common.json's strings (zero_locl.localization); a catalog without the
+# current value has the shared preparation step made again.
+LANGUAGE_TABLES = 3
+EQUIPMENT_ART = 2
 from zero_shell import write_picture
 from zero_texture import SWBF2_DECODABLE, decode_pixels, decode_texture
 import zero_hud_icon
@@ -184,20 +190,19 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                     art[icon_name] = path.as_posix()
                     meshes[name] = icon_name
                     extents[icon_name] = zero_hud_icon.extent(model_parts, rot if oriented else None)
-    side_dir = lvl_pc / "side"
+    side_dir = archive_path(lvl_pc, "side")
     pending = {name for name in weapon_meshes if name not in meshes and SAFE.fullmatch(name)}
     if pending and side_dir.is_dir():
-        for side_stem in ("all", "cis", "imp", "rep"):
+        # Keep the main armies first when multiple packages contain the same weapon.
+        armies = {"all", "cis", "imp", "rep"}
+        archives = sorted((file for file in side_dir.iterdir() if file.suffix.lower() == ".lvl"
+                           and SAFE.fullmatch(file.stem.lower())),
+                          key=lambda file: (file.stem.lower() not in armies, file.name.lower(), file.name))
+        for side_file in archives:
             if not pending:
                 break
-            side_file = side_dir / (side_stem + ".lvl")
             if not side_file.is_file() or side_file.stat().st_size < 8:
                 continue
-            digest = hashlib.sha256()
-            with side_file.open("rb") as stream:
-                for block in iter(lambda: stream.read(1 << 20), b""):
-                    digest.update(block)
-            base = Path("side") / side_stem / digest.hexdigest()
             with side_file.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 sections = list(iter_all_archives(data))
                 budget = ArchiveBudget()
@@ -214,6 +219,7 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                             needed_tex.update(_mesh_textures(data, fields, budget))
                 if not found:
                     continue
+                base = Path("side") / side_file.stem.lower() / hashlib.sha256(data).hexdigest()
                 side_tex = {}
                 for s_start, s_end in sections:
                     for tag, b, e in ucfb_chunks(data, s_start, s_end):
@@ -252,7 +258,8 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
     if not {"1playerhud", "hudtransforms"}.issubset(trees):
         raise ConfigError("missing battle viewport or transforms")
     catalog = {"trees": trees, "textures": art, "meshes": meshes, "languages": languages,
-               "bounds": {k: v for k, v in sorted(extents.items()) if v}}
+               "bounds": {k: v for k, v in sorted(extents.items()) if v}, "languageTables": LANGUAGE_TABLES,
+               "equipmentArt": EQUIPMENT_ART}
     write_json(out, HUD / "presentation.json", catalog)
     return catalog
 
@@ -266,7 +273,8 @@ def main():
     if root is None:
         parser.error("could not locate the installation")
     result = write_battle_interface(root, args.out)
-    print(", ".join(f"{len(items)} {name}" for name, items in result.items()))
+    collections = ("trees", "textures", "meshes", "languages", "bounds")
+    print(", ".join(f"{len(result[name])} {name}" for name in collections))
 
 
 if __name__ == "__main__":

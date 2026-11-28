@@ -28,6 +28,8 @@ struct Mounted {
     shots: Vec<Shot>,
     dirty: bool,
     random_binding: u32,
+    /// The rounds this weapon has emitted (an observation; nothing in a battle reads it).
+    fired: u32,
 }
 // Vehicle.fireSeat borrows the retained pose for geometry only. Physics and
 // leases stay in their canonical slabs; this scratch Hull must never be stored
@@ -116,7 +118,7 @@ pub(crate) fn f2_firing_adopt_in(world_ctx: &mut crate::world::owner::World) {
             // A new mount starts with human view acquisition, like reset_life.
             // Zero is a real registry target: the enclosing tick protects native
             // hints and would otherwise reject its first foreign view input.
-            let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted { random:None, lock_angles, state: birth.state.clone(), birth, class: Some(class), missile_lock, keys, input: FfWeaponInput {target:-2,..Default::default()}, shots: Vec::with_capacity(32), dirty: true, random_binding:u32::MAX });
+            let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted { random:None, lock_angles, state: birth.state.clone(), birth, class: Some(class), missile_lock, keys, input: FfWeaponInput {target:-2,..Default::default()}, shots: Vec::with_capacity(32), dirty: true, random_binding:u32::MAX, fired: 0 });
             refs.push(r);
         }
         craft.seats.push(refs);
@@ -339,6 +341,18 @@ fn target_facts(world_ctx:&mut crate::world::owner::World,r: Ref<Vehicle>, i: us
     import_f2_target_facts(&FfTargetQuery { index: i as u32, viewer: r, shapes, aim })
 }
 
+/// Each mounted weapon of a hull, by seat and place in the seat: the rounds it has emitted and the ordnance
+/// definition it fires. An observation for tests and tools; nothing in a battle reads it.
+pub(crate) fn weapon_census_in(world_ctx: &crate::world::owner::World, slot: u32, mut visit: impl FnMut(usize, usize, u32, Option<crate::store::DefId>)) {
+    let Some(state) = world_ctx.fleet.firing.as_ref() else { return };
+    let Some(craft) = state.crafts.get(slot as usize).and_then(Option::as_ref) else { return };
+    for (seat, weapons) in craft.seats.iter().enumerate() {
+        for (weapon, mounted) in weapons.iter().enumerate() {
+            if let Some(m) = state.weapons.get(*mounted) { visit(seat, weapon, m.fired, m.birth.ordnance); }
+        }
+    }
+}
+
 /// Vehicles.fireCrews: hull order, then seat order, then channel order.
 // Flight targeting writes lock progress even on unoccupied weapon mounts.
 // Publish those changes before any fired listener can inspect the weapon, rather
@@ -428,6 +442,7 @@ fn fire_seat_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, sea
     for shot in &shots {
         if !world_ctx.sim.store.vehicle.get(r).is_some_and(|v| v.alive) { break; }
         if let ShotKind::Round { yaw, pitch, charge, target_id, target_generation, .. } = shot.kind {
+            if let Some(m) = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get_mut(wr) { m.fired = m.fired.wrapping_add(1); }
             emit_in(world_ctx, r, seat, weapon, wr, yaw, pitch, charge, target_id, target_generation, clock, services.as_mut().map(WorldServices::reborrow));
         }
     }

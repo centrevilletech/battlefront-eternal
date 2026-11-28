@@ -1,9 +1,9 @@
 # Network contract for both games
 
-This describes application protocol 4 and simulation revision `bfe-sim-30`,
-the one protocol revision that carries battles of both games. It is not
-released: protocol 4 and `bfe-sim-30` ship when the 2005 game is switched
-on, as a client and server pair built from the same workspace revision.
+The client and dedicated server in this release use application protocol 5
+and simulation revision `bfe-sim-31`. Preview 391 used protocol 4 and
+`bfe-sim-30`. Both programs must be from a compatible release to play
+online. The 2005 game is open for testing.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
 it did before, apart from two version values), what the 2005 game's network
@@ -17,24 +17,24 @@ features will fill in without another protocol change.
 | 2004 battles | Implemented and reachable everywhere. Every message, record and table is the protocol 3 one apart from `protocol` and `simulation` |
 | Record revisions: the per-match table and offer, refusal of one match, skipping an optional record only at the revision the match advertises for it, once its carrier's kind, revision and extent check out, on every carrier | Implemented on both ends; reached by tests |
 | Match descriptor in the signed hellos, admission order, role from the verified digest, bounded held messages | Implemented on both ends; reached by tests |
-| Selecting a 2005 battle through the playlist, `/info`, the master listing, the LAN reply, signalling, the match announcement and rotation | Implemented on the battle selection seam and behind the 2005 availability gate, which is closed in every build (see "The gate"); reached by end-to-end tests that hand the test-only open gate to the servers they start |
+| Selecting a 2005 battle through the playlist, `/info`, the master listing, the LAN reply, signalling, the match announcement and rotation | Available in the client and dedicated server. A server can start a 2005 battle from its saved playlist or rotate to it after a 2004 battle. Integration tests cover both families and sit-out clients |
 | 2005 input tables (roll, block press and release, sprint, crouch and reload holds, the hold-to-block setting) | Implemented: generated tables, both senders, the server decoder per game, the authority's command layer with ordered block edges per life and combo presses from the reliable trigger edges |
 | 2005 soldier body `0x82` and display field `0x0203` | Implemented: authority capture, strict readers, client restore and replay of movement and guns (an end-to-end test has a client predict its soldier as a real server moves him), the display installed per remote life; the firearm permission reaches both weapon paths. His melee, thrown blade and powers are not predicted |
 | Receiver checks of 2005 records before acknowledgement | Implemented: every field of the 2005 range by the match's plan, and the complete own correction, whose life keeps its class in the match's epoch whatever order corrections arrive in |
 | Capacity, admission census, keyframe budget, staging banks, 256-part snapshots, receiver recovery | Implemented; measured at a crowded battle's size, with and without a mission, and an invented space battle's |
 | One verified selection: the approved loader and fingerprint, recorded admission, verified restart | Implemented: one admission and one content digest per start, before anything is bound or advertised |
-| A 2005 battle played online | The battle role, the scene by the 2005 loader, the class checks and the flight ceiling in the welcome are implemented; no test plays a 2005 battle online through the scene, and no build plays the 2005 game |
+| A 2005 battle played online | Workspace tests play scripted missions against a dedicated server and check what two clients receive. A separate graphical test joins Mos Eisley Hero Assault from the multiplayer browser, spawns a player and renders the battle with the server in control. |
 | Class movement numbers | Read at admission from the prepared content the digest covers (each class's properties and its forward roll clip), on the server and, by the same rule, on a joining client; a client whose content cannot give a class its numbers refuses the battle and names the class |
-| Sit-out role | Server role, routing and per-peer table cache implemented; the client's join sits out every 2005 battle it does not play (the gate closed, or no map), keeps the loading screen up with the reason, and joins the next battle on its own; driven through a mixed rotation on one port against a real server in both gate states |
+| Sit-out role | Server role, routing and per-peer table cache implemented; the client's join sits out every 2005 battle it does not play (no prepared 2005 game or not that map, or a closed test gate), keeps the loading screen up with the reason, and joins the next battle on its own; driven through a mixed rotation on one port against a real server in both gate states |
 | Combat checkpoint parts | Framing, routing by the match's plan and reassembly anchored to the accepted correction implemented; the combat state it carries is a draft |
 | A scripted battle's mission: match state, HUD timer, personal points, objectives, critical systems, notices and the teams' rosters | Implemented: written by the authority from its script host, checked and stored by every client, read into the same mission view Instant Action's screens read; an end-to-end test has two clients play an invented mission on a real server to its own end |
 | Space Assault records | Implemented: pilot and gunner controls (kind 16), starfighter chunks, seats and own correction body `0x91` (kind 17), world animation clocks (kind 19), live guided ordnance and bursts (kind 20), and Space turrets and proximity doors (kind 21), all revision 1, validated before acknowledgement and driven through the shared Space presentation and prediction path |
 
 ## A 2004 battle
 
-For a 2004 battle, protocol 4 changes the protocol number (3 to 4) and the
-simulation revision (`bfe-sim-29` to `bfe-sim-30`), and nothing else. That
-holds on every rotation, including one that also plays 2005 maps:
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-31` as
+it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
+every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
   the master listing, the entity registry, the welcome and the match
@@ -249,8 +249,8 @@ reach. A released protocol 3 client meeting a protocol 4 server is refused
 at its handshake with the ordinary version text, but its rotation and rejoin
 probes wait out their own timeouts (60 seconds, two minutes for a listed
 server) before the player sees it. A protocol 4 client meeting a protocol 3
-server reports the older server at once. The pair that ships, protocol 4
-client and server, reports a version change in the probe's first answer.
+server reports the older server at once. Clients and servers on protocol 4
+or later report a version change in the probe's first answer.
 
 A 2005 battle is read by the 2005 loader from its prepared content, and its
 verified digest is the approved 2005 fingerprint of those files for the
@@ -930,50 +930,40 @@ in a release build.
 
 ## Release
 
-Protocol 4 and `bfe-sim-30` are released once, when the 2005 game is
-switched on, as client and server built from the same revision. Protocol 3
-clients and servers keep their own matches until updated; mixed versions
-refuse each other with the existing version texts at every entry point.
-Later 2005 records get their revisions as the code that produces each is
-final, each behind its kind, with no protocol change.
+The client and server ship together on protocol 5. The additional Battlefront II
+records carry flag state, hero offers and melee contacts. Simulation
+`bfe-sim-31` includes the changed Battlefront II navigation. Older release
+pairs can keep playing together. A mixed-version join shows the update
+message before either peer enters a match.
 
 ### The gate
 
-The 2005 game is switched on in one place: `bfe_family::SWBF2_AVAILABLE`
-(`rust/bfe-family/src/lib.rs`). `bfe_family::Gate::BUILT` follows it, and
-it is the only gate shipped code holds. A gate is a value, never a switch
-for the process: each check of a battle's game takes the gate of whoever
-started that work. A server takes `ServerConfig::gate`, which only code that
-starts a server sets; `config.json` and the command line cannot. The server
-checks it in its rotation and content checks, its battle load and its restart,
-before any content is read. The interface (the shell's picker, the battle
-screens) and Instant Action ask `GameFamily::is_available`, which is
-`Gate::BUILT`.
+The build plays both games: `bfe_family::Gate::BUILT`
+(`rust/bfe-family/src/lib.rs`) plays every battle of the 2004 game and of
+the 2005 game, and it is the only gate shipped code holds. Whether a battle
+can be played is a fact about the prepared game data: a map the player or the
+server has not prepared is not offered, and its loading refuses it. A player
+without the 2005 game data sits a server's 2005 battles out and plays its
+2004 ones; a server hosts a 2005 rotation entry when its content folder holds
+that map prepared (`<content>/swbf2/.content`).
 
-Two pieces of code open the 2005 game, and neither is in an ordinary build.
+A gate is still a value, never a switch for the process: each check of a
+battle's game takes the gate of whoever started that work. A server takes
+`ServerConfig::gate`, which only code that starts a server sets; `config.json`
+and the command line cannot. A test may hand what it starts another gate:
+`bfe_test_gate::OPEN`, in the crate `rust/bfe-test-gate`, which only
+`[dev-dependencies]` name, or a gate of its own that closes a game, to check
+the refusal a closed gate gives before any content is read.
 
-- `bfe_test_gate::OPEN`, in the crate `rust/bfe-test-gate`, which only
-  `[dev-dependencies]` name. A test hands it to what it starts; other tests in
-  the same binary keep the closed gate.
-- The developer switch for online play (`rust/bfe-family/src/dev_online.rs`),
-  compiled only with `--cfg bfe_dev_online`:
-  `RUSTFLAGS="--cfg bfe_dev_online" cargo build --release -p bfe-server -p bfe-client`.
-  In such a build `bfeserver` and a client's online join also play the 2005
-  game while `BFE_DEV_SWBF2_ONLINE=1` is in their environment. It is read at
-  startup, is never saved, and without it both hold the built gate. No
-  feature, manifest, build script or workflow sets the cfg, so a build with
-  every feature on has no switch either, and the variable does nothing there.
-
-The checks that keep it so look for each one's marker text, which any binary
-containing it carries. `build/ci/check-release-gate.sh`, which the Linux CI job
-runs, fails when any workspace crate depends on `bfe-test-gate` as a normal or
-build dependency for any target, with every feature of every workspace crate on
-(the graph `cargo build --workspace --all-features` resolves); when a release
-binary that does use either lacks its marker, which would make the search prove
-nothing; when an ordinary release binary has the switch or follows it; and when
-the server CI builds contains either marker. Every release build stages its
-client and server through `build/native/stage.py` (Linux x86_64 and ARM64,
-Windows, macOS), which refuses a binary that contains either marker.
+`build/ci/check-release-gate.sh`, which the Linux CI job runs, keeps the
+test-only crate out of what ships: it fails when any workspace crate depends
+on `bfe-test-gate` as a normal or build dependency for any target, with every
+feature of every workspace crate on (the graph `cargo build --workspace
+--all-features` resolves); when a release binary that does use it lacks its
+marker text, which would make the search prove nothing; and when the server CI
+builds contains the marker. Every release build stages its client and server
+through `build/native/stage.py` (Linux x86_64 and ARM64, Windows, macOS),
+which refuses a binary that contains the marker.
 
 The version source is `rust/sim/schema/transport-layout.json`. Change it there,
 then rebuild the derived files with `rust/xtask/`; `build/ci/check-generated.sh`

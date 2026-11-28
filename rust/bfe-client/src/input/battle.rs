@@ -180,6 +180,75 @@ fn banks(settings: &Settings) -> Box<[Bank; 5]> {
     }))
 }
 
+const TAP_HOLD_TICKS: u16 = 18;
+const DOUBLE_TAP_TICKS: u16 = 15;
+const SPRINT_ARM_LIMIT_TICKS: u16 = 45;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GestureSample {
+    short_tap: bool,
+    hold_released: bool,
+    double_tap: bool,
+}
+
+/// Tracks one action's short-tap, hold, and double-tap gestures at 60 Hz,
+/// matching the 2005 game's 0.30 s tap/hold threshold and 0.25 s double-tap window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ButtonGesture {
+    down: bool,
+    short_tap_armed: bool,
+    held_past: bool,
+    ticks: u16,
+}
+
+impl ButtonGesture {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn step(&mut self, down: bool, pressed: bool) -> GestureSample {
+        if !self.down && !down && pressed {
+            let double_tap = self.short_tap_armed && self.ticks <= DOUBLE_TAP_TICKS;
+            self.held_past = false;
+            self.short_tap_armed = true;
+            self.ticks = 0;
+            return GestureSample { short_tap: true, hold_released: false, double_tap };
+        }
+        if !self.down && down {
+            let double_tap = self.short_tap_armed && self.ticks <= DOUBLE_TAP_TICKS;
+            self.down = true;
+            self.held_past = false;
+            self.short_tap_armed = false;
+            self.ticks = 0;
+            return GestureSample { short_tap: false, hold_released: false, double_tap };
+        }
+        if self.down && down {
+            self.ticks = self.ticks.saturating_add(1);
+            if self.ticks > TAP_HOLD_TICKS {
+                self.held_past = true;
+            }
+            return GestureSample::default();
+        }
+        if self.down && !down {
+            let was_held = self.held_past || self.ticks > TAP_HOLD_TICKS;
+            self.down = false;
+            self.held_past = false;
+            self.ticks = 0;
+            if !was_held {
+                self.short_tap_armed = true;
+                return GestureSample { short_tap: true, hold_released: false, double_tap: false };
+            }
+            self.short_tap_armed = false;
+            return GestureSample { short_tap: false, hold_released: true, double_tap: false };
+        }
+        self.ticks = self.ticks.saturating_add(1);
+        if self.ticks > DOUBLE_TAP_TICKS {
+            self.short_tap_armed = false;
+        }
+        GestureSample::default()
+    }
+}
+
 struct Swbf2Input {
     banks: Box<[Bank; 5]>,
     context: ControlContext,
@@ -189,6 +258,12 @@ struct Swbf2Input {
     held: Wide,
     edges: Wide,
     impulses: Wide,
+    sprint_gesture: ButtonGesture,
+    forward_gesture: ButtonGesture,
+    sprint_latched: bool,
+    sprint_started: bool,
+    sprint_arm_ticks: u16,
+    sprint_was_out: bool,
 }
 
 impl Swbf2Input {
@@ -224,6 +299,46 @@ impl Swbf2Input {
         for (button, intent) in [Intent::Primary, Intent::Secondary].into_iter().enumerate() {
             if !fire.and(intent.bit()).is_zero() {
                 device.press_fire(button);
+            }
+        }
+    }
+
+    fn reset_sprint(&mut self) {
+        self.sprint_gesture.reset();
+        self.forward_gesture.reset();
+        self.sprint_latched = false;
+        self.sprint_started = false;
+        self.sprint_arm_ticks = 0;
+        self.sprint_was_out = false;
+    }
+
+    fn sync_sprint_state(&mut self, alive: bool, sprinting: bool, exhausted: bool) {
+        if !matches!(self.context, ControlContext::Infantry | ControlContext::Jedi) {
+            return;
+        }
+        if !alive || exhausted {
+            self.sprint_latched = false;
+            self.sprint_started = false;
+            self.sprint_arm_ticks = 0;
+            return;
+        }
+        if !self.sprint_latched {
+            self.sprint_started = false;
+            self.sprint_arm_ticks = 0;
+            return;
+        }
+        if sprinting {
+            self.sprint_started = true;
+            self.sprint_arm_ticks = 0;
+        } else if self.sprint_started {
+            self.sprint_latched = false;
+            self.sprint_started = false;
+            self.sprint_arm_ticks = 0;
+        } else {
+            self.sprint_arm_ticks = self.sprint_arm_ticks.saturating_add(1);
+            if self.sprint_arm_ticks > SPRINT_ARM_LIMIT_TICKS {
+                self.sprint_latched = false;
+                self.sprint_arm_ticks = 0;
             }
         }
     }
@@ -270,18 +385,66 @@ impl Swbf2Input {
             }
         }
         let pilot = self.context == ControlContext::Starfighter;
+        let on_foot = matches!(self.context, ControlContext::Infantry | ControlContext::Jedi);
+        let vehicle = self.context == ControlContext::Vehicle;
+        let sprint_active = if on_foot || vehicle || pilot {
+            let (action_intent, fwd_intent, back_intent) = if pilot {
+                (Boost, Throttle, Brake)
+            } else if vehicle {
+                (Boost, Forward, Back)
+            } else {
+                (Sprint, Forward, Back)
+            };
+            let action_down = held(action_intent);
+            let fwd_down = held(fwd_intent);
+            let back_down = held(back_intent);
+            let action_g = self.sprint_gesture.step(action_down, pressed(action_intent));
+            let fwd_g = self.forward_gesture.step(fwd_down, pressed(fwd_intent));
+            let forward_ok = if pilot { !back_down } else { fwd_down && !back_down };
+            let cancel = (on_foot && (pressed(Jump) || pressed(Roll) || pressed(Crouch))) || !forward_ok;
+            if cancel {
+                self.sprint_latched = false;
+                self.sprint_started = false;
+                self.sprint_arm_ticks = 0;
+            } else if action_g.hold_released {
+                self.sprint_latched = false;
+                self.sprint_started = false;
+                self.sprint_arm_ticks = 0;
+            } else if action_g.short_tap {
+                self.sprint_latched = !self.sprint_latched;
+                self.sprint_started = false;
+                self.sprint_arm_ticks = 0;
+            } else if fwd_g.double_tap {
+                self.sprint_latched = true;
+                self.sprint_started = false;
+                self.sprint_arm_ticks = 0;
+            }
+            self.sprint_latched || action_down
+        } else {
+            self.sprint_latched = false;
+            self.sprint_started = false;
+            self.sprint_arm_ticks = 0;
+            false
+        };
+        let sprint_out = on_foot && sprint_active;
+        let boost_out = vehicle && sprint_active;
+        let pilot_boost = pilot && sprint_active;
+        let sprint_rising = sprint_out && !self.sprint_was_out;
+        self.sprint_was_out = sprint_out;
         if pilot {
             for (intent, flag) in [
                 (Throttle, FlightHeld::Throttle),
                 (Brake, FlightHeld::Brake),
                 (RollLeft, FlightHeld::RollLeft),
                 (RollRight, FlightHeld::RollRight),
-                (Boost, FlightHeld::Boost),
                 (RollLock, FlightHeld::RollLock),
             ] {
                 if held(intent) {
                     flight.held |= 1 << flag as u8;
                 }
+            }
+            if pilot_boost {
+                flight.held |= 1 << FlightHeld::Boost as u8;
             }
             for (intent, flag) in [
                 (Takeoff, FlightAction::Takeoff),
@@ -304,22 +467,27 @@ impl Swbf2Input {
             (Primary, ComboButton::Fire),
             (Jump, ComboButton::Jump),
             (Crouch, ComboButton::Crouch),
-            (Sprint, ComboButton::Sprint),
             (Reload, ComboButton::Reload),
         ] {
             if held(intent) { melee_held |= button.bit(); }
             if pressed(intent) { melee_pressed |= button.bit(); }
+        }
+        if sprint_out {
+            melee_held |= ComboButton::Sprint.bit();
+        }
+        if sprint_rising || pressed(Sprint) {
+            melee_pressed |= ComboButton::Sprint.bit();
         }
         Swbf2Actions {
             use_held: held(Use),
             offhand_pressed: pressed(Secondary),
             melee_held,
             melee_pressed,
-            sprint: held(Sprint),
+            sprint: sprint_out,
             block: held(Block), block_pressed: pressed(Block),
             roll: pressed(Roll),
             target_lock: pressed(GroundLock),
-            boost: !pilot && held(Boost),
+            boost: boost_out,
             zoom_in: held(ZoomIn),
             zoom_out: held(ZoomOut),
             accept: pressed(Accept),
@@ -366,9 +534,22 @@ impl BattleInput {
                         held: Wide::ZERO,
                         edges: Wide::ZERO,
                         impulses: Wide::ZERO,
+                        sprint_gesture: ButtonGesture::default(),
+                        forward_gesture: ButtonGesture::default(),
+                        sprint_latched: false,
+                        sprint_started: false,
+                        sprint_arm_ticks: 0,
+                        sprint_was_out: false,
                     });
                 }
             }
+        }
+    }
+
+    /// Updates the latched sprint state from the battle's latest soldier sample.
+    pub fn sync_swbf2_sprint(&mut self, alive: bool, sprinting: bool, exhausted: bool) {
+        if let Some(input) = &mut self.swbf2 {
+            input.sync_sprint_state(alive, sprinting, exhausted);
         }
     }
 
@@ -380,6 +561,7 @@ impl BattleInput {
             input.held = input.held_keys();
             input.edges = Wide::ZERO;
             input.impulses = Wide::ZERO;
+            input.reset_sprint();
             self.device.actions = 0;
             self.device.fire = [0; 2];
         }
@@ -401,6 +583,11 @@ impl BattleInput {
         [(Intent::Roster, "Tab"), (Intent::Chat, "KeyT"), (Intent::TeamChat, "KeyY")]
             .into_iter()
             .find_map(|(intent, key)| (!bits.and(intent.bit()).is_zero()).then_some(key))
+    }
+
+    /// The control context a 2005 battle's keys are read in (None in a 2004 battle).
+    pub fn context(&self) -> Option<ControlContext> {
+        self.swbf2.as_ref().map(|input| input.context)
     }
 
     pub fn motion(&mut self, x: f64, y: f64) {
@@ -454,6 +641,7 @@ impl BattleInput {
             input.held = Wide::ZERO;
             input.edges = Wide::ZERO;
             input.impulses = Wide::ZERO;
+            input.reset_sprint();
         }
     }
 
@@ -472,5 +660,193 @@ impl BattleInput {
         let mut commands = self.device.sample(tick, generation, active, aspect, mouse_scale, invert);
         let extra = self.swbf2.as_mut().map(|input| input.sample(&mut commands)).unwrap_or_default();
         (commands, extra)
+    }
+}
+
+#[cfg(test)]
+mod sprint_tests {
+    use super::*;
+
+    fn swbf2_input(context: ControlContext) -> BattleInput {
+        let mut input = BattleInput::default();
+        input.set_profile(GameFamily::Swbf2, &Settings::new());
+        input.set_context(context);
+        input
+    }
+
+    fn step(input: &mut BattleInput, tick: &mut u32) -> (BattleCommands, Swbf2Actions) {
+        *tick += 1;
+        input.sample_battle(*tick, 1, true, 1.0, 1.0, false)
+    }
+
+    #[test]
+    fn tapping_either_shift_with_w_or_up_latches_sprint_and_second_tap_stops_it() {
+        for context in [ControlContext::Infantry, ControlContext::Jedi] {
+            for forward in [KeyCode::KeyW, KeyCode::ArrowUp] {
+                for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+                    let mut input = swbf2_input(context);
+                    let mut tick = 0;
+                    input.key(forward, true);
+                    for _ in 0..4 {
+                        assert!(!step(&mut input, &mut tick).1.sprint);
+                    }
+                    // Short tap (5 ticks <= 18 ticks = 0.30 s) latches sprint on release.
+                    input.key(shift, true);
+                    for _ in 0..5 {
+                        assert!(step(&mut input, &mut tick).1.sprint);
+                    }
+                    input.key(shift, false);
+                    for _ in 0..30 {
+                        assert!(
+                            step(&mut input, &mut tick).1.sprint,
+                            "{context:?} {forward:?} {shift:?}: tap must stay latched"
+                        );
+                    }
+                    // A second short tap toggles latched sprint off.
+                    input.key(shift, true);
+                    for _ in 0..4 {
+                        assert!(step(&mut input, &mut tick).1.sprint);
+                    }
+                    input.key(shift, false);
+                    assert!(!step(&mut input, &mut tick).1.sprint);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn holding_shift_past_the_threshold_stops_sprint_when_released() {
+        let mut input = swbf2_input(ControlContext::Infantry);
+        let mut tick = 0;
+        input.key(KeyCode::KeyW, true);
+        input.key(KeyCode::ShiftLeft, true);
+        for _ in 0..22 {
+            assert!(step(&mut input, &mut tick).1.sprint);
+        }
+        input.key(KeyCode::ShiftLeft, false);
+        assert!(!step(&mut input, &mut tick).1.sprint);
+    }
+
+    #[test]
+    fn double_tapping_w_or_up_latches_sprint_until_forward_is_released() {
+        for context in [ControlContext::Infantry, ControlContext::Jedi] {
+            for forward in [KeyCode::KeyW, KeyCode::ArrowUp] {
+                let mut input = swbf2_input(context);
+                let mut tick = 0;
+                input.key(forward, true);
+                for _ in 0..4 {
+                    assert!(!step(&mut input, &mut tick).1.sprint);
+                }
+                input.key(forward, false);
+                for _ in 0..4 {
+                    assert!(!step(&mut input, &mut tick).1.sprint);
+                }
+                input.key(forward, true);
+                for _ in 0..25 {
+                    assert!(
+                        step(&mut input, &mut tick).1.sprint,
+                        "{context:?} {forward:?}: double-tap forward must latch sprint"
+                    );
+                }
+                input.key(forward, false);
+                assert!(!step(&mut input, &mut tick).1.sprint);
+            }
+        }
+    }
+
+    #[test]
+    fn slow_repress_of_forward_does_not_trigger_double_tap_sprint() {
+        let mut input = swbf2_input(ControlContext::Infantry);
+        let mut tick = 0;
+        input.key(KeyCode::KeyW, true);
+        for _ in 0..4 {
+            assert!(!step(&mut input, &mut tick).1.sprint);
+        }
+        input.key(KeyCode::KeyW, false);
+        for _ in 0..20 {
+            assert!(!step(&mut input, &mut tick).1.sprint);
+        }
+        input.key(KeyCode::KeyW, true);
+        assert!(!step(&mut input, &mut tick).1.sprint);
+    }
+
+    #[test]
+    fn exhaustion_stopping_jump_and_roll_clear_latched_sprint() {
+        // Exhaustion clears the latch.
+        let mut input = swbf2_input(ControlContext::Infantry);
+        let mut tick = 0;
+        input.key(KeyCode::KeyW, true);
+        input.key(KeyCode::ShiftLeft, true);
+        step(&mut input, &mut tick);
+        input.key(KeyCode::ShiftLeft, false);
+        assert!(step(&mut input, &mut tick).1.sprint);
+        input.sync_swbf2_sprint(true, true, false);
+        assert!(step(&mut input, &mut tick).1.sprint);
+        input.sync_swbf2_sprint(true, false, true);
+        assert!(!step(&mut input, &mut tick).1.sprint);
+
+        // Wall stop (sprinting became false after starting) clears the latch.
+        input.key(KeyCode::ShiftLeft, true);
+        step(&mut input, &mut tick);
+        input.key(KeyCode::ShiftLeft, false);
+        assert!(step(&mut input, &mut tick).1.sprint);
+        input.sync_swbf2_sprint(true, true, false);
+        assert!(step(&mut input, &mut tick).1.sprint);
+        input.sync_swbf2_sprint(true, false, false);
+        assert!(!step(&mut input, &mut tick).1.sprint);
+
+        // Jump clears the latch.
+        input.key(KeyCode::ShiftLeft, true);
+        step(&mut input, &mut tick);
+        input.key(KeyCode::ShiftLeft, false);
+        assert!(step(&mut input, &mut tick).1.sprint);
+        input.key(KeyCode::Space, true);
+        assert!(!step(&mut input, &mut tick).1.sprint);
+        input.key(KeyCode::Space, false);
+        assert!(!step(&mut input, &mut tick).1.sprint);
+
+        // Roll clears the latch.
+        input.key(KeyCode::ShiftLeft, true);
+        step(&mut input, &mut tick);
+        input.key(KeyCode::ShiftLeft, false);
+        assert!(step(&mut input, &mut tick).1.sprint);
+        input.key(KeyCode::AltLeft, true);
+        assert!(!step(&mut input, &mut tick).1.sprint);
+    }
+
+    #[test]
+    fn vehicle_and_starfighter_boost_support_tap_hold_and_double_tap_forward() {
+        // Ground vehicle boost.
+        let mut veh = swbf2_input(ControlContext::Vehicle);
+        let mut tick = 0;
+        veh.key(KeyCode::ArrowUp, true);
+        step(&mut veh, &mut tick);
+        veh.key(KeyCode::ShiftRight, true);
+        step(&mut veh, &mut tick);
+        veh.key(KeyCode::ShiftRight, false);
+        assert!(step(&mut veh, &mut tick).1.boost);
+        veh.key(KeyCode::ArrowUp, false);
+        assert!(!step(&mut veh, &mut tick).1.boost);
+
+        // Starfighter boost via double-tap throttle (W) stays latched after releasing W,
+        // and clears when Brake (S) is pressed.
+        let mut ship = swbf2_input(ControlContext::Starfighter);
+        ship.key(KeyCode::KeyW, true);
+        for _ in 0..3 {
+            step(&mut ship, &mut tick);
+        }
+        ship.key(KeyCode::KeyW, false);
+        for _ in 0..3 {
+            step(&mut ship, &mut tick);
+        }
+        ship.key(KeyCode::KeyW, true);
+        let (cmds, _) = step(&mut ship, &mut tick);
+        assert_ne!(cmds.2.held & (1 << FlightHeld::Boost as u8), 0);
+        ship.key(KeyCode::KeyW, false);
+        let (cmds, _) = step(&mut ship, &mut tick);
+        assert_ne!(cmds.2.held & (1 << FlightHeld::Boost as u8), 0);
+        ship.key(KeyCode::KeyS, true);
+        let (cmds, _) = step(&mut ship, &mut tick);
+        assert_eq!(cmds.2.held & (1 << FlightHeld::Boost as u8), 0);
     }
 }

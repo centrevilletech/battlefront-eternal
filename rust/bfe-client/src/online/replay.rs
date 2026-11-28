@@ -470,14 +470,25 @@ impl Replay {
             _ => None,
         }
     }
+    /// The client's prediction state, built straight through.
     pub fn new(content: &BattleContent) -> Result<Self, String> {
+        crate::loading_work::finish(Self::admit(content))
+    }
+
+    /// `new` in loading steps: the collision install, the prop bodies, the
+    /// fleet, the arsenal and the mounts each end a step when the loading
+    /// frame's time is used up. No GPU work.
+    pub async fn admit(content: &BattleContent) -> Result<Self, String> {
         let collision = alloc_collision();
-        let installed = bfe_content::install::install(
+        let installed = bfe_content::install::install_stepped(
             &mut **collision.borrow_mut(),
             &content.content.collision,
             &content.buildings_bvh,
             content.terrain_bvh.as_ref(),
-        )?;
+            crate::loading_work::checkpoint,
+        )
+        .await?;
+        crate::loading_work::checkpoint().await;
         let defs = content.defs()?;
         let mut classes = vec![None; defs.registry.classes.len() + 1];
         // Soldier constants come from the authority's class constructor. The
@@ -506,13 +517,17 @@ impl Replay {
             s.put(&mut row, &mut Vec::new());
             classes[id as usize] = Some(row);
         }
+        crate::loading_work::checkpoint().await;
         let mut props = super::props::Props::new(&mut collision.borrow_mut(), installed.world, &content.content)?;
+        crate::loading_work::checkpoint().await;
         let mut owner = Box::new(ClientPrediction::default());
         owner.configure_actor(&[0.]).map_err(str::to_string)?;
         let fleet = Box::new(super::hull_replay::Fleet::new(content, &mut collision.borrow_mut(), installed.world)?);
+        crate::loading_work::checkpoint().await;
         owner.configure_actor(&[0.]).map_err(str::to_string)?;
         owner.prepare_actor_collision(&collision.borrow().state, installed.world);
         let arsenal = Box::new(super::checkpoint::Arsenal::new(&defs, &mut owner)?);
+        crate::loading_work::checkpoint().await;
         let buildings = bfe_sim::world::admit::rows::props::live_sources(&content.content.battle);
         let mounted = Box::new(super::checkpoint::Mounted::new(&defs, &mut owner, None, &buildings)?);
         owner.reserve_native(4096, 32);
@@ -656,10 +671,23 @@ impl Replay {
             turn_by_loose(&self.owner, loose, shown, zoom);
         }
     }
+    /// The tick of the newest predicted body and the tick this frame displays
+    /// it at (between the tick before and that one), while a body is predicted.
+    pub(crate) fn predicted_ticks(&self) -> Option<(f64, f64)> {
+        self.body.as_ref().map(|_| (self.shown_tick, self.shown_tick - 1. + self.alpha))
+    }
     pub(crate) fn present_local_infantry(&mut self, r: &Receiver, sender: &Sender) {
         self.weapon_count = 0;
         if r.own.alive && r.checkpoint_length != 0 && r.own.remote.is_none() {
-            if self.arsenal.restore(&r.checkpoint[..r.checkpoint_length]).is_ok() {
+            let checkpoint = &r.checkpoint[..r.checkpoint_length];
+            if bfe_sim::prediction::corrections::own_mounted(checkpoint).ok().flatten().is_some() {
+                if self.mounted.restore(r).is_ok() {
+                    self.owner.output.clear();
+                    let (at, _, _, _) = self.mounted.write(&mut self.owner.output, true);
+                    self.weapon_at = at as usize;
+                    self.weapon_count = self.mounted.rows.len();
+                }
+            } else if self.arsenal.restore(checkpoint).is_ok() {
                 self.owner.output.clear();
                 let (at, _) = self.arsenal.write(&mut self.owner.output);
                 self.weapon_at = at as usize;

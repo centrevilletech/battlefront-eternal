@@ -1234,3 +1234,494 @@ fn a_held_script_request_does_not_reopen_a_failed_original() {
     step_n(&mut rt, 1, t);
     assert!(rt.phase.streams.requests.iter().any(|r| r.operation == request_kind::LOAD && r.segment == original));
 }
+
+#[test]
+fn periodic_cockpit_stream_respects_play_interval_and_shares_logical_vo_group() {
+    let mut rt = make_synth_swbf2();
+    rt.phase.enable_hero_music(false);
+    rt.phase.set_mode_score_progress(1.0, 1.0);
+    // Keep music idle so only VO streams compete.
+    for tr in &mut rt.phase.director.tracks {
+        tr.min_idle = 999.0;
+    }
+
+    // Two distinct segments on stream 2 (appended to logical group 1, 1 slot).
+    let seg_c0 = rt.phase.streams.segments.len();
+    rt.phase.streams.segments.push(audio_control::streams::Segment {
+        stream: 2,
+        duration: 2.0,
+        channels: 1,
+        variants: [NONE; 4],
+    });
+    let seg_c1 = rt.phase.streams.segments.len();
+    rt.phase.streams.segments.push(audio_control::streams::Segment {
+        stream: 2,
+        duration: 2.0,
+        channels: 1,
+        variants: [NONE; 4],
+    });
+    let seg_ann = rt.phase.streams.segments.len();
+    rt.phase.streams.segments.push(audio_control::streams::Segment {
+        stream: 1,
+        duration: 2.0,
+        channels: 1,
+        variants: [NONE; 4],
+    });
+    rt.phase.streams.configure();
+
+    // Cockpit periodic chatter: Looping=0, PlayInterval=8.0, Priority=0.6, Bias=0.5, CyclePlayback=1.
+    let cockpit_id = rt.phase.engine.sounds.len();
+    let mut cockpit_row = stream_sound_row(2, 0.8, 0.6, false);
+    cockpit_row[sound::INTERVAL] = 8.0;
+    cockpit_row[sound::INTERVAL_DEV] = 0.0;
+    cockpit_row[sound::CYCLE] = 1.0;
+    rt.phase.engine.sounds.push(Sound::load(
+        &cockpit_row,
+        vec![
+            Entry { id: seg_c0, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY },
+            Entry { id: seg_c1, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY },
+        ],
+    ));
+    rt.phase.swbf2_mut().unwrap().sound_groups.push(0);
+
+    // Announcer broadcast VO: Priority=0.95 on primary stream 1 (same logical group 1).
+    let ann_id = rt.phase.engine.sounds.len();
+    let ann_row = stream_sound_row(1, 1.0, 0.95, false);
+    rt.phase.engine.sounds.push(Sound::load(
+        &ann_row,
+        vec![Entry { id: seg_ann, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }],
+    ));
+    rt.phase.swbf2_mut().unwrap().sound_groups.push(0);
+    rt.phase.sound_names.push((zero_hash("synth_ann_obj"), ann_id));
+
+    // Bind class 0's cockpit_1p/cockpit_3p to the periodic stream chatter.
+    rt.phase.swbf2_mut().unwrap().classes[0].cockpit_1p = cockpit_id;
+    rt.phase.swbf2_mut().unwrap().classes[0].cockpit_3p = cockpit_id;
+    rt.phase.set_own_mount_swbf2(Some(zero_hash("synth_actor")), true);
+
+    let mut t = 0.0;
+    let mut cockpit_starts: Vec<(f64, usize)> = Vec::new();
+    let mut ann_starts: Vec<f64> = Vec::new();
+    let mut ann_fired = false;
+
+    // Run 20 seconds (1200 ticks at 60 Hz), completing every stream load immediately with 2.0 s duration.
+    for tick in 0..1200 {
+        if tick == 30 && !ann_fired {
+            // Fire objective announcer while first cockpit line is playing.
+            rt.phase.broadcast_voice_over(zero_hash("synth_ann_obj"), 1);
+            ann_fired = true;
+        }
+        t = step_n(&mut rt, 1, t);
+        let reqs = rt.phase.streams.requests.clone();
+        for req in reqs {
+            if req.operation == request_kind::LOAD {
+                if req.segment == seg_c0 || req.segment == seg_c1 {
+                    cockpit_starts.push((t, req.segment));
+                } else if req.segment == seg_ann {
+                    ann_starts.push(t);
+                }
+                assert!(rt.phase.streams.ready(
+                    &mut rt.phase.engine,
+                    req.voice,
+                    req.generation,
+                    req.part,
+                    req.sample,
+                    2.0,
+                    1,
+                ));
+            }
+        }
+    }
+
+    assert_eq!(ann_starts.len(), 1, "objective announcer must play instead of being starved by cockpit chatter");
+    assert!(
+        ann_starts[0] >= 1.9 && ann_starts[0] <= 2.5,
+        "announcer should start as soon as the 2.0 s opening cockpit line finishes, got {:.2}s",
+        ann_starts[0]
+    );
+    assert_eq!(
+        cockpit_starts.len(),
+        3,
+        "20 s flight with 8 s PlayInterval should fire 3 cockpit lines (~0s, ~8s, ~16s), got {cockpit_starts:?}"
+    );
+    // CyclePlayback must not have been scrambled by rejected ticks: consecutive picks alternate segments.
+    assert_ne!(
+        cockpit_starts[0].1, cockpit_starts[1].1,
+        "rejected PlayInterval ticks must not consume pick/CyclePlayback state"
+    );
+    for w in cockpit_starts.windows(2) {
+        let gap = w[1].0 - (w[0].0 + 2.0);
+        assert!(gap >= 5.5, "cockpit chatter must have a real silence gap between lines, got {gap:.2}s");
+    }
+
+    // Dismounting while a cockpit line is active stops it cleanly.
+    rt.phase.set_own_mount_swbf2(None, true);
+    t = step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.has_active_sound(cockpit_id));
+    let _ = t;
+}
+
+#[test]
+fn far_3d_vo_is_culled_and_chatter_respects_logical_group_priority() {
+    let mut rt = make_synth_swbf2();
+    rt.phase.enable_hero_music(false);
+    for tr in &mut rt.phase.director.tracks {
+        tr.min_idle = 999.0;
+    }
+
+    let seg_far = rt.phase.streams.segments.len();
+    rt.phase.streams.segments.push(audio_control::streams::Segment {
+        stream: 2,
+        duration: 2.0,
+        channels: 1,
+        variants: [NONE; 4],
+    });
+    let seg_low = rt.phase.streams.segments.len();
+    rt.phase.streams.segments.push(audio_control::streams::Segment {
+        stream: 2,
+        duration: 2.0,
+        channels: 1,
+        variants: [NONE; 4],
+    });
+    let seg_hi = rt.phase.streams.segments.len();
+    rt.phase.streams.segments.push(audio_control::streams::Segment {
+        stream: 1,
+        duration: 2.0,
+        channels: 1,
+        variants: [NONE; 4],
+    });
+    rt.phase.streams.configure();
+
+    // 3D positional VO with MuteDistance=40m and PlayInterval=10s.
+    let vo_3d = rt.phase.engine.sounds.len();
+    let mut row_3d = stream_sound_row(2, 0.9, 0.7, false);
+    row_3d[sound::MODE3D] = 1.0;
+    row_3d[sound::MIN_DISTANCE] = 5.0;
+    row_3d[sound::MAX_DISTANCE] = 40.0;
+    row_3d[sound::MUTE_DISTANCE] = 40.0;
+    row_3d[sound::INTERVAL] = 10.0;
+    rt.phase.engine.sounds.push(Sound::load(
+        &row_3d,
+        vec![Entry { id: seg_far, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }],
+    ));
+    rt.phase.swbf2_mut().unwrap().sound_groups.push(0);
+
+    // Low-priority 2D chatter (priority=0.3, gain=0.5) on stream 2 (group 1).
+    let vo_low = rt.phase.engine.sounds.len();
+    let row_low = stream_sound_row(2, 0.5, 0.3, false);
+    rt.phase.engine.sounds.push(Sound::load(
+        &row_low,
+        vec![Entry { id: seg_low, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }],
+    ));
+    rt.phase.swbf2_mut().unwrap().sound_groups.push(0);
+
+    // High-priority announcer VO (priority=0.95, gain=1.0) on stream 1 (group 1).
+    let vo_hi = rt.phase.engine.sounds.len();
+    let row_hi = stream_sound_row(1, 1.0, 0.95, false);
+    rt.phase.engine.sounds.push(Sound::load(
+        &row_hi,
+        vec![Entry { id: seg_hi, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }],
+    ));
+    rt.phase.swbf2_mut().unwrap().sound_groups.push(0);
+    rt.phase.sound_names.push((zero_hash("synth_hi_ann"), vo_hi));
+
+    let prop_3d = zero_hash("SynthNearBark");
+    let prop_low = zero_hash("SynthOwnChatter");
+    rt.phase.class_properties[0].push((prop_3d, vo_3d));
+    rt.phase.class_properties[0].push((prop_low, vo_low));
+
+    // 1. Far 3D chatter at 200 m (> 40 m MuteDistance) must be culled to score 0 and NOT consume PlayInterval.
+    let mut far_ev = [0.0; event::STRIDE];
+    far_ev[event::KIND] = event_kind::CHATTER as f64;
+    far_ev[event::CLASS] = 0.0;
+    far_ev[event::SOUND] = prop_3d as f64;
+    far_ev[event::POSITIONAL] = 1.0;
+    far_ev[event::PLACED] = 1.0;
+    far_ev[event::X] = 200.0;
+    rt.events.push(far_ev);
+    let mut t = step_n(&mut rt, 1, 0.0);
+    assert!(
+        rt.phase.streams.requests.is_empty(),
+        "3D VO beyond MuteDistance must be culled instead of consuming a stream slot"
+    );
+
+    // Immediately afterward, a nearby 3D chatter at 10 m MUST play (far cull did not trip PlayInterval).
+    let mut near_ev = far_ev;
+    near_ev[event::X] = 10.0;
+    rt.events.push(near_ev);
+    t = step_n(&mut rt, 1, t);
+    let near_req = rt
+        .phase
+        .streams
+        .requests
+        .iter()
+        .find(|r| r.operation == request_kind::LOAD && r.segment == seg_far)
+        .copied();
+    assert!(near_req.is_some(), "nearby 3D VO must still play after a far VO was culled");
+    // Let near_req finish quickly by marking it 0.1 s long.
+    let nr = near_req.unwrap();
+    assert!(rt.phase.streams.ready(&mut rt.phase.engine, nr.voice, nr.generation, nr.part, nr.sample, 0.1, 1));
+    t = step_n(&mut rt, 10, t);
+
+    // 2. Start high-priority announcer on group 1.
+    rt.phase.broadcast_voice_over(zero_hash("synth_hi_ann"), 1);
+    t = step_n(&mut rt, 1, t);
+    let hi_req = rt
+        .phase
+        .streams
+        .requests
+        .iter()
+        .find(|r| r.operation == request_kind::LOAD && r.segment == seg_hi)
+        .copied()
+        .expect("high-priority announcer should load");
+    assert!(rt.phase.streams.ready(
+        &mut rt.phase.engine,
+        hi_req.voice,
+        hi_req.generation,
+        hi_req.part,
+        hi_req.sample,
+        2.0,
+        1,
+    ));
+
+    // Fire low-priority 2D local chatter (`positional=0`): must NOT interrupt announcer; must queue instead.
+    let mut low_ev = [0.0; event::STRIDE];
+    low_ev[event::KIND] = event_kind::CHATTER as f64;
+    low_ev[event::CLASS] = 0.0;
+    low_ev[event::SOUND] = prop_low as f64;
+    low_ev[event::POSITIONAL] = 0.0;
+    rt.events.push(low_ev);
+    t = step_n(&mut rt, 1, t);
+    assert!(
+        rt.phase.streams.requests.iter().all(|r| r.segment != seg_low),
+        "lower-priority 2D chatter must not interrupt higher-priority active announcer VO"
+    );
+    assert!(
+        rt.phase.swbf2().unwrap().director.logical_queues[1][0]
+            .is_some_and(|q| q.options.ask.sound == vo_low),
+        "deferred 2D chatter should wait in the logical VO queue"
+    );
+    let _ = t;
+}
+
+#[test]
+fn swbf2_classic_uses_authored_distance_curve_without_openal_double_falloff_and_honors_reverb_send() {
+    let mut sw2 = Runtime::new_for_family(9, GameFamily::Swbf2);
+    let mut sw1 = Runtime::new_for_family(9, GameFamily::Swbf1);
+    for rt in [&mut sw2, &mut sw1] {
+        rt.phase.engine.samples.push(Sample {
+            render_id: 0,
+            duration: 1.0,
+            rate: 48000.0,
+            scale: 1.0,
+            available: true,
+        });
+        rt.phase.engine.enhanced_samples.push(None);
+        let mut row = plain_sound_row(0.8, false, true, 100.0);
+        row[sound::MIN_DISTANCE] = 10.0;
+        row[sound::MAX_DISTANCE] = 100.0;
+        row[sound::MUTE_DISTANCE] = 100.0;
+        row[sound::ROLL_OFF] = 0.0;
+        row[sound::REVERB] = 0.25;
+        rt.phase.engine.sounds.push(Sound::load(
+            &row,
+            vec![Entry { id: 0, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }],
+        ));
+        rt.phase.space_send = 0.8;
+        if let Some(sw) = rt.phase.swbf2_mut() {
+            sw.ambience.dry.send = 0.8;
+        }
+        init_frame(rt, false);
+    }
+    // Place 3D source at z = -82 (listener ear is at z = -2 -> d = 80 m > 0.5 * max = 50 m).
+    let mut ask = audio_control::engine::Ask::new(0, 0);
+    ask.position = Some([0.0, 0.0, -82.0]);
+    let h2 = sw2.phase.play(ask);
+    let h1 = sw1.phase.play(ask);
+    assert_ne!(h2, SILENT);
+    assert_ne!(h1, SILENT);
+    step_n(&mut sw2, 1, 0.0);
+    step_n(&mut sw1, 1, 0.0);
+
+    let v2 = &sw2.phase.engine.voices[usize::try_from(h2).unwrap() % audio_control::engine::CAPACITY];
+    let v1 = &sw1.phase.engine.voices[usize::try_from(h1).unwrap() % audio_control::engine::CAPACITY];
+    let expected_curve = (100.0 - 80.0) / (100.0 - 10.0); // 2/9
+    assert!(
+        (v2.audible - 0.8 * expected_curve).abs() < 1e-6,
+        "2005 Classic must match authored curve without OpenAL falloff: got {}, expected {}",
+        v2.audible,
+        0.8 * expected_curve
+    );
+    let expected_sw1 = 0.8 * expected_curve * (50.0 / 80.0);
+    assert!(
+        (v1.audible - expected_sw1).abs() < 1e-6,
+        "2004 Classic keeps OpenAL falloff unchanged: got {}, expected {}",
+        v1.audible,
+        expected_sw1
+    );
+    // Check SEND command emitted: 2005 Classic honors sound.reverb (0.8 * 0.25 = 0.2), 2004 Classic sends 0.8 * 1.0.
+    let find_send = |cmds: &[f64]| -> Option<f64> {
+        let mut at = 0;
+        let mut last = None;
+        while at < cmds.len() {
+            let op = cmds[at] as u32;
+            let n = match op {
+                audio_control::render::START => 7,
+                audio_control::render::GAIN_SET => 3,
+                audio_control::render::GAIN | audio_control::render::RATE | audio_control::render::CUTOFF | audio_control::render::SEND | audio_control::render::RELEASE => 4,
+                audio_control::render::STOP | audio_control::render::BIND | audio_control::render::STOP_AT | audio_control::render::STREAM_RELEASE => 2,
+                audio_control::render::SIDE_SET | audio_control::render::SIDE | audio_control::render::PAN | audio_control::render::STREAM_BIND | audio_control::render::STREAM_PARAM => 5,
+                audio_control::render::CANCEL => 3,
+                audio_control::render::PLACE | audio_control::render::STREAM_PLACE | audio_control::render::STREAM_GAIN => 6,
+                audio_control::render::POSITION | audio_control::render::STREAM_START => 7,
+                audio_control::render::STREAM_STOP => 3,
+                _ => break,
+            };
+            if op == audio_control::render::SEND && at + 2 < cmds.len() {
+                last = Some(cmds[at + 2]);
+            }
+            at += 1 + n;
+        }
+        last
+    };
+    let send2 = find_send(&sw2.phase.engine.commands).expect("2005 SEND command");
+    let send1 = find_send(&sw1.phase.engine.commands).expect("2004 SEND command");
+    assert!((send2 - 0.2).abs() < 1e-6, "2005 Classic SEND must multiply by sound.reverb: got {send2}");
+    assert!((send1 - 0.8).abs() < 1e-6, "2004 Classic SEND must stay unchanged: got {send1}");
+}
+
+#[test]
+fn swbf2_ambient_regions_rank_by_distance_and_release_slots_when_out_of_range() {
+    let mut rt = make_synth_swbf2();
+    let p = &mut rt.phase;
+    // Stream 3: ambient bed stream with 1 slot, 2 segments for two separate room regions.
+    let amb_stream = p.streams.definitions.len();
+    p.streams.definitions.push(audio_control::streams::Stream { slots: 1, channels: 2 });
+    let seg_a = p.streams.segments.len();
+    p.streams.segments.push(audio_control::streams::Segment { stream: amb_stream, duration: 20.0, channels: 2, variants: [NONE; 4] });
+    let seg_b = p.streams.segments.len();
+    p.streams.segments.push(audio_control::streams::Segment { stream: amb_stream, duration: 20.0, channels: 2, variants: [NONE; 4] });
+    p.streams.configure();
+
+    let snd_a = p.engine.sounds.len();
+    let mut row_a = stream_sound_row(amb_stream, 0.9, 0.5, true);
+    row_a[sound::MODE3D] = 1.0;
+    p.engine.sounds.push(Sound::load(&row_a, vec![Entry { id: seg_a, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }]));
+    p.swbf2_mut().unwrap().sound_groups.push(0);
+
+    let snd_b = p.engine.sounds.len();
+    let mut row_b = stream_sound_row(amb_stream, 0.9, 0.5, true);
+    row_b[sound::MODE3D] = 1.0;
+    p.engine.sounds.push(Sound::load(&row_b, vec![Entry { id: seg_b, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }]));
+    p.swbf2_mut().unwrap().sound_groups.push(0);
+
+    // Region A centered at x=0 (reach 30 m), Region B centered at x=100 (reach 30 m).
+    for (snd, x) in [(snd_a, 0.0), (snd_b, 100.0)] {
+        let mut r_row = [0.0; region::STRIDE];
+        r_row[region::SOUND] = snd as f64;
+        r_row[region::X] = x;
+        r_row[region::MIN_DISTANCE] = 10.0;
+        r_row[region::MAX_DISTANCE] = 30.0;
+        p.director.regions.push(r_row);
+        p.director.region_voices.push(SILENT);
+    }
+
+    // Listener at x=0 -> Region A starts, Region B stays silent.
+    rt.phase.frame[frame::PX] = 0.0;
+    let mut t = step_n(&mut rt, 1, 0.0);
+    assert!(rt.phase.streams.playing(rt.phase.director.region_voices[0]), "in-range Region A must play");
+    assert!(!rt.phase.streams.playing(rt.phase.director.region_voices[1]), "out-of-range Region B must not play");
+
+    // Fly into open space at x=500 (out of range of both) -> Region A stops and frees slot!
+    rt.phase.frame[frame::PX] = 500.0;
+    t = step_n(&mut rt, 1, t);
+    assert!(!rt.phase.streams.playing(rt.phase.director.region_voices[0]), "out-of-range Region A must release its slot");
+    assert_eq!(rt.phase.streams.active_in_group(|s| s == amb_stream), 0, "open space must hold 0 ambient stream slots");
+
+    // Fly into Region B at x=100 -> Region B starts cleanly without starvation!
+    rt.phase.frame[frame::PX] = 100.0;
+    step_n(&mut rt, 1, t);
+    assert!(rt.phase.streams.playing(rt.phase.director.region_voices[1]), "Region B must start when listener enters it");
+}
+
+#[test]
+fn swbf2_real_voice_hysteresis_prevents_marginal_steal_thrash() {
+    let mut rt = Runtime::new_for_family(19, GameFamily::Swbf2);
+    rt.phase.engine.samples.push(Sample { render_id: 0, duration: 2.0, rate: 48000.0, scale: 1.0, available: true });
+    rt.phase.engine.enhanced_samples.push(None);
+    // Sound 0: base gain 0.50 (2D); Sound 1: marginally louder 0.51; Sound 2: clearly louder 0.70.
+    for gain in [0.50, 0.51, 0.70] {
+        let mut row = plain_sound_row(gain, true, false, 100.0);
+        row[sound::BIAS] = 0.0;
+        rt.phase.engine.sounds.push(Sound::load(
+            &row,
+            vec![Entry { id: 0, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }],
+        ));
+        rt.phase.swbf2_mut().unwrap().sound_groups.push(0);
+    }
+    init_frame(&mut rt, false);
+    // Fill all 32 real slots with sound 0.
+    for _ in 0..32 {
+        assert_ne!(rt.phase.play(audio_control::engine::Ask::new(0, 0)), SILENT);
+    }
+    let mut t = step_n(&mut rt, 1, 0.0);
+    assert_eq!(rt.phase.engine.stats[0], 32);
+    let steals_before = rt.phase.engine.stats[3];
+
+    // Add a marginally louder voice (+0.01 < 0.025 hysteresis) -> must stay virtual with zero steals!
+    let marginal = rt.phase.play(audio_control::engine::Ask::new(1, 0));
+    assert_ne!(marginal, SILENT);
+    t = step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.engine.stats[3], steals_before, "marginal +0.01 newcomer must not steal an active real voice");
+    assert!(!rt.phase.engine.voices[usize::try_from(marginal).unwrap() % audio_control::engine::CAPACITY].real);
+
+    // Add a clearly louder voice (+0.20 > 0.025 hysteresis) -> cleanly promotes to real!
+    let loud = rt.phase.play(audio_control::engine::Ask::new(2, 0));
+    assert_ne!(loud, SILENT);
+    step_n(&mut rt, 1, t);
+    assert!(rt.phase.engine.voices[usize::try_from(loud).unwrap() % audio_control::engine::CAPACITY].real, "clearly higher newcomer must win a real slot");
+}
+
+#[test]
+fn swbf2_enhanced_open_space_is_dry_and_shapes_by_curve_and_musical_occlusion() {
+    let mut rt = Runtime::new_for_family(23, GameFamily::Swbf2);
+    rt.phase.engine.samples.push(Sample { render_id: 0, duration: 2.0, rate: 48000.0, scale: 1.0, available: true });
+    rt.phase.engine.enhanced_samples.push(None);
+    init_frame(&mut rt, true);
+    rt.phase.frame[frame::COLLISION] = 1.0;
+
+    // 1. Open space (no geometry within 60 m -> walls == 0 && roof == 0, outside any soundspace) must publish a dry room.
+    struct EmptySpace;
+    impl Collision for EmptySpace {
+        fn cast(&mut self, _from: Point, _direction: Point, _reach: f64) -> Option<Hit> {
+            None
+        }
+    }
+    let mut empty = EmptySpace;
+    for i in 0..12 {
+        let now = (i as f64) / 60.0;
+        rt.phase.frame[frame::NOW] = now;
+        rt.phase.frame[frame::WALL_NOW] = now;
+        rt.clear_output();
+        rt.step(&mut empty);
+    }
+    let sw = rt.phase.swbf2().unwrap();
+    assert_eq!(rt.phase.acoustics.walls, 0.0);
+    assert_eq!(rt.phase.acoustics.roof, 0.0);
+    assert_eq!(sw.ambience.rendered_room.room, 0.0, "open space Enhanced room gain must be dry");
+    assert_eq!(sw.ambience.rendered_room.reflections, 0.0, "open space Enhanced reflections must be dry");
+    assert_eq!(sw.ambience.rendered_room.reverb, 0.0, "open space Enhanced reverb must be dry");
+
+    // 2. Long-range space cannon (Min=40, Max=600) at 150 m keeps bright cutoff (> 12 kHz) and ignores distant hull occlusion in open space.
+    let space_curve = audio_control::engine::Curve { roll_in: 0.0, min: 40.0, mute: 600.0, max: 600.0, roll: 0.0 };
+    let open_shape = rt.phase.acoustics.shape_swbf2(audio_control::engine::WEAPONS, true, 150.0, space_curve, 1.0);
+    assert!(open_shape.cutoff > 12000.0, "150 m space weapon must stay bright: got {}", open_shape.cutoff);
+    assert!((open_shape.gain - 1.0).abs() < 1e-6, "open space must suppress false distant occlusion: got {}", open_shape.gain);
+
+    // 3. Enclosed ground/interior environment preserves musical wall occlusion (>= 4500 Hz cutoff, >= 0.78 gain).
+    rt.phase.acoustics.enclosure = 0.6;
+    let ground_curve = audio_control::engine::Curve { roll_in: 0.0, min: 10.0, mute: 60.0, max: 60.0, roll: 0.0 };
+    let occ_shape = rt.phase.acoustics.shape_swbf2(audio_control::engine::WEAPONS, true, 25.0, ground_curve, 1.0);
+    assert!((occ_shape.cutoff - 4500.0).abs() < 1.0, "full occlusion cutoff should settle at 4500 Hz, got {}", occ_shape.cutoff);
+    assert!((occ_shape.gain - 0.78).abs() < 1e-6, "full occlusion gain should be 0.78 (-2.1 dB), got {}", occ_shape.gain);
+}

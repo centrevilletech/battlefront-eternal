@@ -100,7 +100,7 @@ class IconProjectionTests(unittest.TestCase):
             side_dir = root / "side"
             side_dir.mkdir()
             rifle = _make_modl_swbf2("imp_weap_inf_rifle", "linen", [(0, 0, 0), (0, 0, 4), (0, 1, 0)])
-            (side_dir / "imp.lvl").write_bytes(archive(rifle))
+            (side_dir / "local_army.lvl").write_bytes(archive(rifle))
             catalog = ui.write_battle_interface(root, out)
             self.assertEqual(catalog["meshes"]["imp_weap_inf_rifle"], "mesh.imp_weap_inf_rifle")
             left, bottom, right, top = catalog["bounds"]["mesh.imp_weap_inf_rifle"]

@@ -44,6 +44,12 @@ pub(crate) fn ordnance_count_in(owner: &OrdnanceOwnerState) -> usize {
     owner.defs.as_ref().map_or(0, |defs| defs.ordnance.len())
 }
 
+/// An ordnance definition's damage and velocity, for an observation of what a weapon fired.
+pub(crate) fn ordnance_damage_velocity_in(owner: &OrdnanceOwnerState, id: DefId) -> Option<(f64, f64)> {
+    let def = owner.defs.as_ref()?.ordnance.get(id.0 as usize)?;
+    Some((def.damage.or(0.0), def.velocity.or(0.0)))
+}
+
 /// Admitted explosion definitions `(damage, radius_inner, radius_outer)` in id order.
 pub(crate) fn explosion_defs_in(owner: &OrdnanceOwnerState) -> Vec<(f64, f64, f64)> {
     let Some(defs) = &owner.defs else {
@@ -283,13 +289,6 @@ fn put_row(store: &Store, shot: Shot, row: &mut [f64], heap: &mut Vec<f64>) {
 }
 
 
-type HostCall = unsafe fn();
-// Rust ABI keeps an accidental native host request unwindable at Context.
-unsafe fn bfe_import_projectile() { crate::abi::no_native_host("projectile") }
-unsafe fn bfe_import_launch() { crate::abi::no_native_host("launch") }
-unsafe fn bfe_import_impact() { crate::abi::no_native_host("impact") }
-unsafe fn bfe_import_grenade_contact() { crate::abi::no_native_host("grenadeContact") }
-
 /// The battle as the module's imports give it.
 pub struct JsWorld<'w, 'a> {
         pub(crate) w: &'w mut crate::world::owner::World,
@@ -337,11 +336,10 @@ impl<'w, 'a> JsWorld<'w, 'a> {
             notice.emit(&mut self.w.sim.events);
             return;
         }
-        let args = LaunchArgs { kind: KIND_BOLT as u32, tick };
-        self.hand(Shot::Bolt(bolt), LaunchArgs::WORDS, |row, heap| args.put(row, heap), bfe_import_launch);
+        crate::abi::no_native_host("launch");
     }
 
-    fn publish_projectile(&mut self, shot: Shot, kind: ShotKind) {
+    fn publish_projectile(&mut self, shot: Shot) {
         if crate::units::f3::active_in(&self.w.units) {
             let notice=self.notice(F3OrdnanceEvent::Projectile,shot);
             if super::trace::enabled() && self.w.sim.store.unit.reference(notice.owner_id as u32)
@@ -357,9 +355,7 @@ impl<'w, 'a> JsWorld<'w, 'a> {
             notice.emit(&mut self.w.sim.events);
             return;
         }
-        let (code, _) = shot_layout(shot);
-        let args = ProjectileArgs { kind: code as u32, r#type: kind as u32 };
-        self.hand(shot, ProjectileArgs::WORDS, |row, heap| args.put(row, heap), bfe_import_projectile);
+        crate::abi::no_native_host("projectile");
     }
 
     fn strike_unit(&mut self, unit: Ref<Unit>, def: DefArg, point: Point, owner: OrdnanceOwner, part: Nullable<HitPart>, direction: Vec3) {
@@ -472,15 +468,6 @@ impl<'w, 'a> JsWorld<'w, 'a> {
         }
     }
 
-    /// An import that hands a round over: its own words (`words`, written
-    /// by `put`), then the round's row; then the call.
-    // Ordnance's foreign presentation observer needs committed projectile rows.
-    // Write only the affected shot before handing its generated argument block over.
-    // The import may issue another command and reuse the shared exchange storage.
-    // The resumed native solver therefore keeps its arguments in local value frames.
-    fn hand(&self, shot: Shot, words: usize, put: impl FnOnce(&mut [f64], &mut Vec<f64>), call: HostCall) {
-        { let _ = (shot, words, put); unsafe { call() }; }
-    }
 }
 
 impl JsWorld<'_, '_> {
@@ -814,7 +801,7 @@ impl World for JsWorld<'_, '_> {
                 }
             }
         }
-        self.publish_projectile(shot, kind);
+        self.publish_projectile(shot);
     }
 
     fn launch(&mut self, bolt: Ref<Bolt>, tick: Nullable<f64>) {
@@ -843,12 +830,7 @@ impl World for JsWorld<'_, '_> {
             notice.emit(&mut self.w.sim.events);
             return;
         }
-        let (code, _) = shot_layout(shot);
-        let args = match info {
-            ImpactInfo::Plain { point, normal, surface } => ImpactArgs { kind: code as u32, point: *point, normal: *normal, surface: *surface, struck: None },
-            ImpactInfo::Struck { impact, surface } => ImpactArgs { kind: code as u32, point: impact.point, normal: impact.normal, surface: *surface, struck: Some(impact.clone()) },
-        };
-        self.hand(shot, ImpactArgs::WORDS, |row, heap| args.put(row, heap), bfe_import_impact);
+        crate::abi::no_native_host("impact");
     }
 
     // OrdnanceWorld.grenadeContact samples each accepted contact in source order.
@@ -862,8 +844,7 @@ impl World for JsWorld<'_, '_> {
             self.notice(F3OrdnanceEvent::GrenadeContact,Shot::Grenade(grenade)).emit(&mut self.w.sim.events);
             return;
         }
-        let args = ContactArgs { kind: KIND_GRENADE as u32 };
-        self.hand(Shot::Grenade(grenade), ContactArgs::WORDS, |row, heap| args.put(row, heap), bfe_import_grenade_contact);
+        crate::abi::no_native_host("grenadeContact");
     }
 
     fn bounce(&mut self, def: DefId, position: Vec3, speed: f64) {

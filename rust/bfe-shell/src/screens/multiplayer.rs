@@ -2,31 +2,29 @@
 //! join/host target resolution, and keyboard dispatch for [`ShellApp`].
 
 use super::{
-    IaFocus, OptionsPageId, PendingMpAction, PopupState, ScreenId, ShellAction, ShellApp,
+    OptionsPageId, PendingMpAction, PopupState, ScreenId, ShellAction, ShellApp,
     ShellSettings, TransferKind,
 };
 use crate::{
     data::ShellMap,
-    launch::{BattleRequest, GameFamily, PlaylistEntry, DEFAULT_MODE, MAX_PLAYLIST},
+    launch::{BattleRequest, GameFamily, PlaylistEntry, DEFAULT_MODE},
     profile::{clean_player_name, has_profile, DEFAULT_PLAYER_NAME},
 };
 use bfe_online::{
     browser::{
-        BattleSummary, BrowserState, RotationItem, ServerBrowser, ServerBrowserService,
-        ServerEntry, Source,
+        join_for, BattleSummary, BrowserState, JoinFor, RotationItem, ServerBrowser,
+        ServerBrowserService, ServerContract, ServerEntry, Source,
     },
     direct::{parse_direct_target, DEFAULT_DIRECT_PORT},
 };
 use serde::{Deserialize, Serialize};
+use super::{host, match_pages, picker};
 
-/// Instant Action `AVAILABLE MAPS` game picker options: the 2004 game (`swbf1`)
-/// is enabled and selected by default, while the 2005 game (`swbf2`) is listed
-/// as planned and disabled.
-///
-/// Mirrors `gamePicker()`.
-pub const GAME_PICKER_OPTIONS: [(GameFamily, &str, bool); 2] = [
-    (GameFamily::Swbf1, "BATTLEFRONT (2004)", true),
-    (GameFamily::Swbf2, "BATTLEFRONT II (2005), PLANNED", false),
+/// Instant Action `AVAILABLE MAPS` game picker: each game and its label, in
+/// game order. The picker lists the games the player has prepared a map of.
+pub const GAME_PICKER_OPTIONS: [(GameFamily, &str); 2] = [
+    (GameFamily::Swbf1, "BATTLEFRONT (2004)"),
+    (GameFamily::Swbf2, "BATTLEFRONT II (2005)"),
 ];
 
 /// Default operator name displayed in the online privacy notice.
@@ -82,6 +80,19 @@ pub struct HostConfig {
     pub lan_only: bool,
     /// Relay policy (`"auto"`, `"always"`, `"never"`).
     pub relay_policy: String,
+    /// The battles the server plays in turn, of either game. The map, side,
+    /// era, family and mode above are its first battle's when hosting starts.
+    #[serde(default)]
+    pub playlist: Vec<PlaylistEntry>,
+    /// The settings pages' values (Global, Host, Hero, a page per mode), by
+    /// control id; a control left alone keeps the game's starting value.
+    #[serde(default)]
+    pub settings: match_pages::Values,
+    /// The session's password (PASSWORD on the page; empty: anyone may join).
+    /// Held in memory only, until the game is closed: never saved with the
+    /// host's other settings, never printed.
+    #[serde(skip)]
+    pub password: super::password::Secret,
 }
 
 impl Default for HostConfig {
@@ -96,9 +107,18 @@ impl Default for HostConfig {
             max_players: 8,
             lan_only: true,
             relay_policy: "auto".to_string(),
+            playlist: Vec::new(),
+            settings: match_pages::Values::from([("maxPlayers".to_string(), FIRST_HOST_MAX_PLAYERS)]),
+            password: super::password::Secret::default(),
         }
     }
 }
+
+/// The Host page's Max Players for a host who has never saved one: the
+/// released page's 8, not the 2005 game's 64 (its CREATE screen was captured
+/// at 64 on a LAN session only), so a first host on a home connection does not
+/// open a 64-player server without choosing to. A remembered value wins.
+pub const FIRST_HOST_MAX_PLAYERS: i32 = 8;
 
 /// Draft and focus for hostDialog's native text inputs and selects.
 #[derive(Clone, Debug)]
@@ -109,6 +129,12 @@ pub struct HostForm {
     pub choice_cursor: usize,
     pub error: Option<String>,
     pub pending_start: bool,
+    /// The map, mode and era picker with its playlist cursor.
+    pub picker: picker::PickerState,
+    /// The settings page shown in place of the session (None: the session).
+    pub page: Option<match_pages::Page>,
+    /// What is known about how players reach the host (filled by the client).
+    pub connection: host::ConnectionFacts,
 }
 impl Default for HostForm {
     fn default() -> Self {
@@ -119,16 +145,42 @@ impl Default for HostForm {
             choice_cursor: 0,
             error: None,
             pending_start: false,
+            picker: picker::PickerState::default(),
+            page: None,
+            connection: host::ConnectionFacts::default(),
         }
     }
 }
 
-/// The host dialog has the same inputs as hostDialog.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The Host Server screen's controls. Selects: 1 who can join, 5 relay, 9 the
+/// game of the map list, 10 a ready-made list.
+#[derive(Clone, Debug, PartialEq)]
 pub enum HostControl {
     Field(usize),
     Select(usize),
     Choice(usize),
+    /// A map of the list.
+    Map(usize),
+    /// SELECT ALL: every map of the list.
+    SelectAll,
+    /// Ticks or unticks a mode (by its place in the MODE panel).
+    Mode(usize),
+    /// Ticks or unticks an era (by its place in the ERA panel).
+    Era(usize),
+    /// ADD MAPS: the ticked battles of the highlighted map(s).
+    AddMaps,
+    /// A row of the playlist.
+    Entry(usize),
+    /// Removes the playlist row under the cursor.
+    Remove,
+    /// Empties the playlist.
+    RemoveAll,
+    /// Moves the playlist row under the cursor up (negative) or down.
+    Move(isize),
+    /// Shows a settings page (by its place in the left column), or the session.
+    Page(Option<usize>),
+    /// Sets a settings control (by id) to a value.
+    Setting(String, i32),
     Cancel,
     Start,
 }
@@ -167,6 +219,10 @@ pub struct MultiplayerLaunch {
     /// server is contacted or any content is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The password the player typed for this server, sent in the join's hello;
+    /// never written anywhere with the launch.
+    #[serde(skip)]
+    pub password: Option<super::password::Secret>,
 }
 
 impl MultiplayerLaunch {
@@ -325,6 +381,7 @@ pub fn resolve_server_join(
         fallbacks,
         player_name: clean_player_name(player_name),
         refused,
+        password: None,
     }
 }
 
@@ -365,11 +422,6 @@ fn parse_rotation_mission(item: &RotationItem) -> Option<(GameFamily, &str, &str
             Some((GameFamily::Swbf1, map.as_str(), side, mode_str))
         }
     }
-}
-
-// A map the host form can offer: prepared, and of a game this build can play.
-fn hostable(map: &ShellMap) -> bool {
-    map.extracted != Some(false) && map.family.is_available()
 }
 
 /// Builds a [`ServerEntry`] for a direct connection target (`"host:port"`),
@@ -443,11 +495,11 @@ pub fn hosted_server_entry(config: &HostConfig) -> ServerEntry {
             bots: Some(true),
             ..BattleSummary::default()
         }),
-        rotation: vec![RotationItem::Slug(format!(
-            "{}/{}:{side}:{mode}",
-            config.family.as_str(),
-            config.map
-        ))],
+        rotation: if config.playlist.is_empty() {
+            vec![RotationItem::Slug(format!("{}/{}:{side}:{mode}", config.family.as_str(), config.map))]
+        } else {
+            config.playlist.iter().map(|entry| RotationItem::Slug(host::rotation_entry(entry))).collect()
+        },
         latency_ms: Some(1),
         ..ServerEntry::default()
     }
@@ -461,43 +513,37 @@ impl ShellApp {
         }
     }
 
-    /// Select entries retain the order, including its independent side choice.
+    /// The choices of a select on the Host Server screen (see [`HostControl`]).
     pub fn host_choices(&self, field: usize) -> Vec<(String, String)> {
         let options: &[(&str, &str)] = match field {
-            1 => &[("lan", "LAN only"), ("public", "Public online")],
-            3 => &[
-                ("rep", "Republic"),
-                ("cis", "CIS"),
-                ("all", "Alliance"),
-                ("imp", "Empire"),
-            ],
+            1 => &[("public", "Internet"), ("lan", "LAN")],
             5 => &[
-                ("auto", "Automatic"),
-                ("always", "Relay only"),
-                ("never", "Direct only"),
+                ("auto", "Relay when needed"),
+                ("always", "Always through the relay"),
+                ("never", "Direct only, no relay"),
             ],
+            9 => {
+                return [GameFamily::Swbf1, GameFamily::Swbf2]
+                    .iter()
+                    .map(|family| (family.as_str().to_string(), host::game_name(*family).to_string()))
+                    .collect();
+            }
+            10 => {
+                return host::ReadyMade::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ready)| (i.to_string(), ready.label().to_string()))
+                    .collect();
+            }
             _ => &[],
         };
-        if field == 2 {
-            if self.data.maps.is_empty() {
-                return vec![("nab2".into(), "Naboo: Theed".into())];
-            }
-            // Only maps of a game this build can play can be hosted.
-            return self
-                .data
-                .maps
-                .iter()
-                .filter(|map| map.family.is_available())
-                .map(|map| (map.id.clone(), map.name.clone()))
-                .collect();
-        }
         options
             .iter()
             .map(|(value, label)| ((*value).into(), (*label).into()))
             .collect()
     }
 
-    /// Display and selection use the same value as the bundled server launch.
+    /// The current value of a select on the Host Server screen.
     pub fn host_value(&self, field: usize) -> &str {
         match field {
             1 => {
@@ -507,15 +553,41 @@ impl ShellApp {
                     "public"
                 }
             }
-            2 => &self.host_config.map,
-            3 => &self.host_config.side,
             5 => &self.host_config.relay_policy,
+            9 => self.host_form.picker.family.as_str(),
             _ => "",
         }
     }
 
-    /// HostDialog's controls share one form owner with the native text editor.
-    /// Numeric drafts remain strings until submission, just as the earlier build input.
+    /// The maps the picker lists: every map of the game it shows, when this
+    /// build hosts that game.
+    pub fn host_maps(&self) -> Vec<picker::PickMap> {
+        let family = self.host_form.picker.family;
+        if host::hostable(family) {
+            picker::maps_of(&self.data, family)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Every battle this computer can host, of each game.
+    pub fn host_offers(&self) -> (Vec<PlaylistEntry>, Vec<PlaylistEntry>) {
+        let of = |family: GameFamily| {
+            if host::hostable(family) {
+                host::playable_battles(&picker::maps_of(&self.data, family))
+            } else {
+                Vec::new()
+            }
+        };
+        (of(GameFamily::Swbf1), of(GameFamily::Swbf2))
+    }
+
+    /// The pages of the left column, in order (the Host page included).
+    pub fn host_pages() -> Vec<match_pages::Page> {
+        match_pages::Page::of(true)
+    }
+
+    /// The Host Server screen's controls share one form owner with the text editors.
     pub fn host_control(&mut self, control: HostControl) {
         self.host_form.error = None;
         match control {
@@ -541,40 +613,120 @@ impl ShellApp {
                     if let Some((value, _)) = self.host_choices(field).get(index) {
                         match field {
                             1 => self.host_config.lan_only = value == "lan",
-                            2 => self.host_config.map.clone_from(value),
-                            3 => {
-                                self.host_config.side.clone_from(value);
-                                self.host_config.era = if matches!(value.as_str(), "all" | "imp") {
-                                    "gcw"
-                                } else {
-                                    "cw"
-                                }
-                                .into();
-                            }
                             5 => self.host_config.relay_policy.clone_from(value),
+                            9 => {
+                                if let Some(family) = GameFamily::parse(value) {
+                                    self.host_form.picker.family = family;
+                                    self.host_form.picker.map = 0;
+                                    self.host_form.picker.all = false;
+                                    self.host_form.picker.help_mode = None;
+                                }
+                            }
+                            10 => {
+                                let (swbf1, swbf2) = self.host_offers();
+                                let list = host::ReadyMade::ALL[index].build(&swbf1, &swbf2);
+                                if list.is_empty() {
+                                    self.host_form.error = Some(
+                                        "That list needs maps you have not prepared yet.".into(),
+                                    );
+                                } else {
+                                    self.host_config.playlist = list;
+                                    self.host_form.picker.entry = 0;
+                                }
+                            }
                             _ => {}
                         }
                     }
                 }
             }
-            HostControl::Cancel => self.back(),
-            HostControl::Start => {
+            HostControl::Map(index) => {
+                self.host_form.focus = 4;
+                self.host_form.picker.map = index;
+                self.host_form.picker.all = false;
+                self.host_form.picker.help_mode = None;
+            }
+            HostControl::SelectAll => {
+                self.host_form.picker.all = !self.host_form.picker.all;
+                self.host_form.picker.help_mode = None;
+            }
+            HostControl::Mode(index) => {
+                let maps = self.host_maps();
+                if let Some(mode) = self.host_form.picker.modes(&maps).get(index).cloned() {
+                    self.host_form.picker.help_mode = Some(mode.code.clone());
+                    if !mode.playable.is_empty() {
+                        self.host_form.picker.toggle_mode(&maps, &mode.code);
+                    }
+                }
+            }
+            HostControl::Era(index) => {
+                let maps = self.host_maps();
+                if let Some((code, _, playable)) = self.host_form.picker.eras(&maps).get(index).cloned() {
+                    if playable {
+                        self.host_form.picker.toggle_era(&maps, &code);
+                    }
+                }
+            }
+            HostControl::AddMaps => {
+                let maps = self.host_maps();
+                let mut battles = self.host_form.picker.battles(&maps);
+                battles.retain(|b| !self.host_config.playlist.contains(b));
+                if battles.is_empty() {
+                    self.host_form.error = Some("Tick a mode and an era this map can play.".into());
+                } else {
+                    let room = host::MAX_HOST_PLAYLIST.saturating_sub(self.host_config.playlist.len());
+                    self.host_config.playlist.extend(battles.into_iter().take(room));
+                    self.host_form.picker.entry = self.host_config.playlist.len().saturating_sub(1);
+                    self.sound_queue.push("shell_select_change");
+                }
+            }
+            HostControl::Entry(index) => {
                 self.host_form.focus = 6;
-                let Some(players) = self
-                    .host_form
-                    .players
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|n| (2..=64).contains(n))
-                else {
-                    self.host_form.error = Some("Choose 2 to 64 human players total.".into());
-                    return;
-                };
+                self.host_form.picker.entry = index;
+            }
+            HostControl::Remove => {
+                let at = self.host_form.picker.entry;
+                if at < self.host_config.playlist.len() {
+                    self.host_config.playlist.remove(at);
+                    self.host_form.picker.entry = at.min(self.host_config.playlist.len().saturating_sub(1));
+                    self.sound_queue.push("shell_select_change");
+                }
+            }
+            HostControl::RemoveAll => {
+                self.host_config.playlist.clear();
+                self.host_form.picker.entry = 0;
+            }
+            HostControl::Move(delta) => {
+                self.host_form.picker.entry =
+                    host::move_entry(&mut self.host_config.playlist, self.host_form.picker.entry, delta);
+            }
+            HostControl::Page(page) => {
+                self.host_form.page = page.and_then(|i| Self::host_pages().get(i).copied());
+                self.host_form.choice = None;
+                self.sound_queue.push("shell_select_change");
+            }
+            HostControl::Setting(id, value) => {
+                if match_pages::control(&id).is_some_and(|c| c.wired) {
+                    match_pages::set(&mut self.host_config.settings, &id, value);
+                }
+            }
+            HostControl::Cancel => {
+                if self.host_form.page.is_some() {
+                    self.host_control(HostControl::Page(None));
+                } else {
+                    self.back();
+                }
+            }
+            HostControl::Start => {
+                self.host_form.focus = 13;
                 if self.host_config.server_name.trim().is_empty() {
-                    self.host_form.error = Some("Enter a server name.".into());
+                    self.host_form.error = Some("Enter a session name.".into());
                     return;
                 }
-                self.host_config.max_players = players;
+                if self.host_config.playlist.is_empty() {
+                    self.host_form.error = Some("Add at least one map to the playlist.".into());
+                    return;
+                }
+                self.host_config.max_players = match_pages::value(&self.host_config.settings, "maxPlayers") as u32;
                 if !self.host_config.lan_only && self.mp_needs_notice {
                     self.host_form.pending_start = true;
                     self.popup = Some(Self::online_notice());
@@ -585,7 +737,7 @@ impl ShellApp {
         }
     }
 
-    /// Native select keys stay inside the dialog; Tab visits inputs then actions.
+    /// Native select keys stay inside the screen; Tab visits the controls in order.
     pub fn host_key(&mut self, key: &str, shift: bool) -> bool {
         if let Some(field) = self.host_form.choice {
             let last = self.host_choices(field).len().saturating_sub(1);
@@ -606,16 +758,38 @@ impl ShellApp {
             }
             return true;
         }
+        // Focus ids: 1 network, 0 session name, 9 game, 4 maps, 6 playlist, 10
+        // ready-made, 12 back, 13 start.
+        const ORDER: [usize; 8] = [1, 0, 9, 4, 6, 10, 12, 13];
         let focus = self.host_form.focus;
+        let at = ORDER.iter().position(|f| *f == focus).unwrap_or(0);
+        let selects = |f: usize| matches!(f, 1 | 5 | 9 | 10);
         match key {
-            "Escape" => self.back(),
-            "Tab" => self.host_form.focus = (focus + if shift { 7 } else { 1 }) % 8,
-            "ArrowUp" | "ArrowDown" | " " if matches!(focus, 1 | 2 | 3 | 5) => {
-                self.host_control(HostControl::Select(focus))
+            "Escape" => self.host_control(HostControl::Cancel),
+            "Tab" => {
+                let step = if shift { ORDER.len() - 1 } else { 1 };
+                self.host_form.focus = ORDER[(at + step) % ORDER.len()];
             }
+            "ArrowUp" | "ArrowDown" if focus == 4 || focus == 6 => {
+                let down = key == "ArrowDown";
+                if focus == 4 {
+                    let last = self.host_maps().len().saturating_sub(1);
+                    let c = self.host_form.picker.map;
+                    self.host_control(HostControl::Map(if down { (c + 1).min(last) } else { c.saturating_sub(1) }));
+                } else if shift {
+                    self.host_control(HostControl::Move(if down { 1 } else { -1 }));
+                } else {
+                    let last = self.host_config.playlist.len().saturating_sub(1);
+                    let c = self.host_form.picker.entry;
+                    self.host_form.picker.entry = if down { (c + 1).min(last) } else { c.saturating_sub(1) };
+                }
+            }
+            "Delete" | "Backspace" if focus == 6 => self.host_control(HostControl::Remove),
+            "ArrowUp" | "ArrowDown" | " " if selects(focus) => self.host_control(HostControl::Select(focus)),
             "Enter" => self.host_control(match focus {
-                1 | 2 | 3 | 5 => HostControl::Select(focus),
-                7 => HostControl::Cancel,
+                f if selects(f) => HostControl::Select(f),
+                4 => HostControl::AddMaps,
+                12 => HostControl::Cancel,
                 _ => HostControl::Start,
             }),
             _ => {}
@@ -638,45 +812,31 @@ impl ShellApp {
         }
     }
 
-    /// Adds the currently highlighted map in `AVAILABLE MAPS` to `SELECTED MAPS`
-    /// (or pushes the era picker popup when the map has both `cw` and `gcw`).
-    ///
-    /// Mirrors `add(screen)` in `instantAction()`.
-    pub fn ia_add(&mut self) {
-        let Some(map) = self.data.maps.get(self.ia_available_selected).cloned() else {
-            self.sound_queue.push("shell_menu_error");
-            return;
-        };
-        // Reject unextracted maps or maps without any playable era (`cw`/`gcw`).
-        let choices = Self::map_choices(&map);
-        if map.extracted == Some(false) || choices.is_empty() {
-            self.sound_queue.push("shell_menu_error");
-            return;
-        }
-        // Enforce the 32-entry playlist cap (`MAX_PLAYLIST`),
-        // showing the `"SELECTED MAPLIST IS FULL."` notice popup when full.
-        if self.ia_entries.len() >= MAX_PLAYLIST {
-            self.sound_queue.push("shell_menu_error");
-            self.popup = Some(PopupState::Notice {
-                message: "SELECTED MAPLIST IS FULL.".to_string(),
-            });
-            return;
-        }
-        // Single-era maps append immediately; dual-era maps push the
-        // `InstantActionEra` (`CLONE WARS` / `GALACTIC CIVIL WAR`) picker.
-        if choices.len() == 1 {
-            self.ia_append_with_family(map.family, &map.id, &choices[0]);
-            self.sound_queue.push("shell_menu_accept");
-        } else {
-            self.ia_era_choices = Some((map.family, map.id.clone(), map.name.clone(), choices, 0));
-            self.sound_queue.push("shell_menu_enter");
-            self.push_screen(ScreenId::InstantActionEra);
-        }
+    /// The battle PLAY NOW starts: a first battle of a game the player has
+    /// prepared. With the 2004 game, Naboo: Theed in its first era (the battle
+    /// the host form also opens on), else its first prepared map; else the 2005
+    /// game's first prepared mission. None when nothing is prepared.
+    pub fn play_now_entry(&self) -> Option<PlaylistEntry> {
+        let playable = |map: &&ShellMap| map.extracted != Some(false) && !Self::map_choices(map).is_empty();
+        let swbf1 = || self.data.maps.iter().filter(|m| m.family == GameFamily::Swbf1).filter(playable);
+        let map = swbf1().find(|m| m.id == "nab2").or_else(|| swbf1().next())
+            .or_else(|| self.data.maps.iter().filter(|m| m.family == GameFamily::Swbf2).find(playable))?;
+        let choice = Self::map_choices(map).into_iter().next()?;
+        let (era, mode) = choice.split_once(':').unwrap_or((choice.as_str(), DEFAULT_MODE));
+        Some(PlaylistEntry::with_family_and_mode(map.family, map.id.as_str(), Some(era), mode))
     }
 
-    /// Returns the extracted eras (`"cw"` and/or `"gcw"`) available for `map`.
-    /// Mirrors `eras(map)` in `instantAction()`.
+    /// The battles PLAY NOW can start on `map`: its extracted eras (`"cw"`,
+    /// `"gcw"`); for a 2005 map, each prepared era and mode as `"<era>:<mode>"`.
     fn map_choices(map: &ShellMap) -> Vec<String> {
+        if map.family == GameFamily::Swbf2 {
+            return map
+                .eras
+                .iter()
+                .filter(|(_, info)| info.is_extracted())
+                .flat_map(|(era, info)| info.modes.iter().map(move |mode| format!("{era}:{}", mode.code)))
+                .collect();
+        }
         let playable = map.playable_eras();
         if !playable.is_empty() {
             return playable.into_iter().map(str::to_string).collect();
@@ -686,47 +846,6 @@ impl ShellApp {
             .filter(|e| *e == "cw" || *e == "gcw")
             .cloned()
             .collect()
-    }
-
-    /// Appends `(family, map_id, era, DEFAULT_MODE)` to `self.ia_entries` if
-    /// under [`MAX_PLAYLIST`] and moves `ia_selected_cursor` to the new entry.
-    /// Mirrors `append(era)` in `instantAction()`.
-    fn ia_append_with_family(&mut self, family: GameFamily, map_id: &str, era: &str) {
-        if self.ia_entries.len() < MAX_PLAYLIST {
-            self.ia_entries.push(PlaylistEntry::with_family_and_mode(
-                family,
-                map_id,
-                Some(era),
-                DEFAULT_MODE,
-            ));
-            self.ia_selected_cursor = self.ia_entries.len() - 1;
-        }
-    }
-
-    /// Removes the highlighted entry in `SELECTED MAPS`.
-    /// Mirrors `remove()` in `instantAction()`.
-    pub fn ia_remove(&mut self) {
-        if self.ia_entries.is_empty() {
-            return;
-        }
-        // Remove the entry at `ia_selected_cursor`, clamp the cursor into the
-        // remaining range (`0..ia_entries.len()`), and play `"shell_menu_accept"`.
-        let idx = self.ia_selected_cursor.min(self.ia_entries.len() - 1);
-        self.ia_entries.remove(idx);
-        self.ia_selected_cursor = if self.ia_entries.is_empty() {
-            0
-        } else {
-            self.ia_selected_cursor.min(self.ia_entries.len() - 1)
-        };
-        self.sound_queue.push("shell_menu_accept");
-    }
-
-    /// Toggles Instant Action's `PLAY IN ORDER` (`ia_random = false`) /
-    /// `RANDOM ORDER` (`ia_random = true`) button and plays `"shell_menu_accept"`.
-    /// Mirrors the `"order"` button action in `instantAction()`.
-    pub fn ia_toggle_order(&mut self) {
-        self.ia_random = !self.ia_random;
-        self.sound_queue.push("shell_menu_accept");
     }
 
     /// Launches the current Instant Action playlist if non-empty via
@@ -742,7 +861,8 @@ impl ShellApp {
             self.sound_queue.push("shell_menu_error");
             return None;
         }
-        let req = BattleRequest::launch(&self.ia_entries, self.ia_random, rand).ok()?;
+        let mut req = BattleRequest::launch(&self.ia_entries, self.ia_random, rand).ok()?;
+        req.ai = Some(self.ia_battle_ai());
         self.sound_queue.push("shell_menu_accept");
         self.pending_action = Some(ShellAction::LaunchBattle(req.clone()));
         Some(req)
@@ -841,10 +961,7 @@ impl ShellApp {
                         PendingMpAction::Host => {
                             self.open_host_dialog();
                         }
-                        PendingMpAction::Join(server, kind) => {
-                            let launch = resolve_server_join(&server, kind, &self.profile.name);
-                            self.pending_action = Some(ShellAction::LaunchMultiplayer(launch));
-                        }
+                        PendingMpAction::Join(server, kind) => self.launch_join(&server, kind),
                     }
                 }
             }
@@ -866,6 +983,17 @@ impl ShellApp {
                 let idx = self.selected_row_index(screen);
                 let Some(row) = rows.get(idx) else { return };
                 match row.id.as_str() {
+                    "play" => {
+                        let request = self.play_now_entry().and_then(|entry| BattleRequest::launch(&[entry], false, || 0.).ok());
+                        match request {
+                            Some(mut request) => {
+                                request.ai = Some(self.ia_battle_ai());
+                                self.sound_queue.push("shell_menu_accept");
+                                self.pending_action = Some(ShellAction::LaunchBattle(request));
+                            }
+                            None => self.sound_queue.push("shell_menu_error"),
+                        }
+                    }
                     "sp" => {
                         self.sound_queue.push("shell_menu_enter");
                         self.push_screen(ScreenId::Singleplayer);
@@ -894,6 +1022,12 @@ impl ShellApp {
                             },
                         ));
                     }
+                    // ADD A GAME: the first run for the game the player has not prepared.
+                    "add-game" => {
+                        if let Some(family) = self.game_to_add() {
+                            self.add_game(family);
+                        }
+                    }
                     // `EXIT TO WINDOWS` opens the `YES`/`NO` confirmation dialog.
                     "quit" => {
                         self.sound_queue.push("shell_menu_enter");
@@ -917,39 +1051,8 @@ impl ShellApp {
                     }
                 }
             }
-            // `INSTANT ACTION`: `Available`/`Add` adds a map, `Selected`/`Remove`
-            // removes the highlighted entry, `Order` toggles random order, and
-            // `Launch` starts the battle.
-            ScreenId::InstantAction => match self.ia_focus {
-                IaFocus::Available | IaFocus::Add => self.ia_add(),
-                IaFocus::Selected | IaFocus::Remove => self.ia_remove(),
-                IaFocus::Back => self.back(),
-                IaFocus::Order => self.ia_toggle_order(),
-                // Deterministic LCG step for keyboard-triggered `RANDOM ORDER`
-                // launches when no external RNG closure is passed.
-                IaFocus::Launch => {
-                    let mut seed = 0x1234_5678u32;
-                    self.ia_launch(|| {
-                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                        (seed as f64) / ((1u64 << 32) as f64)
-                    });
-                }
-            },
-            // `InstantActionEra`: appends the chosen era (`"cw"` or `"gcw"`) to
-            // `ia_entries` and pops the era picker back to `InstantAction`.
-            ScreenId::InstantActionEra => {
-                let rows = self.rows_for(screen);
-                let idx = self.selected_row_index(screen);
-                if let (Some((family, map_id, _, _, _)), Some(row)) =
-                    (self.ia_era_choices.clone(), rows.get(idx))
-                {
-                    self.ia_append_with_family(family, &map_id, &row.id);
-                    self.ia_era_choices = None;
-                    self.stack.pop();
-                    self.rebuild_cached_rows();
-                    self.sound_queue.push("shell_menu_accept");
-                }
-            }
+            // `INSTANT ACTION`: Enter launches the playlist (`ia_setup`).
+            ScreenId::InstantAction => self.ia_control(super::ia_setup::IaControl::Launch),
             // `OPTIONS`: opens the selected options sub-page, `ONLINE` browser,
             // or the `CREDITS` notice popup.
             ScreenId::Options => {
@@ -1119,10 +1222,7 @@ impl ShellApp {
                         )) {
                             return;
                         }
-                        let launch =
-                            resolve_server_join(&server, MultiplayerKind::Lan, &self.profile.name);
-                        self.sound_queue.push("shell_menu_accept");
-                        self.pending_action = Some(ShellAction::LaunchMultiplayer(launch));
+                        self.launch_join(&server, MultiplayerKind::Lan);
                     }
                     Err(msg) => {
                         self.sound_queue.push("shell_menu_error");
@@ -1136,32 +1236,26 @@ impl ShellApp {
         }
     }
 
-    /// Initializes `self.host_config` defaults from the current profile and
-    /// extracted maps, then pushes `ScreenId::HostDialog` (`SET GAME OPTIONS`).
+    /// Opens the Host Server screen (`ScreenId::HostDialog`) with the host's
+    /// saved settings and playlist. A playlist that is empty, or names a battle
+    /// this computer can no longer host, starts as the ready-made list of the
+    /// games the host has (both games alternating when he has both).
     pub fn open_host_dialog(&mut self) {
-        // hostDialog starts afresh every time CREATE opens it.
-        self.host_config = HostConfig::default();
         self.host_form = HostForm::default();
-        if self.host_config.map.is_empty()
-            || !self
-                .data
-                .maps
-                .iter()
-                .any(|m| hostable(m) && m.id == self.host_config.map)
-        {
-            if let Some(first_map) = self.data.maps.iter().find(|m| hostable(m)) {
-                self.host_config.family = first_map.family;
-                self.host_config.map = first_map.id.clone();
-                let choices = Self::map_choices(first_map);
-                if let Some(first_era) = choices.first() {
-                    self.host_config.era = first_era.clone();
-                    self.host_config.side = if first_era == "gcw" {
-                        "all".to_string()
-                    } else {
-                        "rep".to_string()
-                    };
-                }
-            }
+        // A saved form from before the Max Players setting existed gets the first-host count too.
+        self.host_config.settings.entry("maxPlayers".to_string()).or_insert(FIRST_HOST_MAX_PLAYERS);
+        let (swbf1, swbf2) = self.host_offers();
+        self.host_config.playlist.retain(|entry| swbf1.contains(entry) || swbf2.contains(entry));
+        if self.host_config.playlist.is_empty() {
+            let ready = match (swbf1.is_empty(), swbf2.is_empty()) {
+                (false, false) => host::ReadyMade::Mixed,
+                (true, false) => host::ReadyMade::AllSwbf2,
+                _ => host::ReadyMade::AllSwbf1,
+            };
+            self.host_config.playlist = ready.build(&swbf1, &swbf2);
+        }
+        if swbf1.is_empty() && !swbf2.is_empty() {
+            self.host_form.picker.family = GameFamily::Swbf2;
         }
         self.sound_queue.push("shell_menu_enter");
         self.push_screen(ScreenId::HostDialog);
@@ -1184,20 +1278,28 @@ impl ShellApp {
         false
     }
 
-    /// Builds a [`ServerEntry`] from `self.host_config` and sets
-    /// `pending_action = Some(ShellAction::LaunchMultiplayer(launch))`.
+    /// Builds a [`ServerEntry`] from `self.host_config` (its first battle is the
+    /// playlist's first) and sets `pending_action = Some(ShellAction::LaunchMultiplayer(launch))`.
     pub fn execute_host(&mut self) {
-        if self.host_config.map.is_empty() {
-            if let Some(first_map) = self.data.maps.iter().find(|m| hostable(m)) {
-                self.host_config.family = first_map.family;
-                self.host_config.map = first_map.id.clone();
-            } else {
-                self.host_config.family = GameFamily::Swbf1;
-                self.host_config.map = "nab2".to_string();
-            }
+        if self.host_config.playlist.is_empty() {
+            let (swbf1, swbf2) = self.host_offers();
+            self.host_config.playlist = host::ReadyMade::AllSwbf1.build(&swbf1, &swbf2);
+        }
+        if let Some(first) = self.host_config.playlist.first().cloned() {
+            let era = first.era.clone().unwrap_or_else(|| "cw".to_string());
+            self.host_config.side = if era == "gcw" { "all" } else { "rep" }.to_string();
+            self.host_config.family = first.family;
+            self.host_config.map = first.map;
+            self.host_config.era = era;
+            self.host_config.mode = first.mode;
+        } else {
+            self.host_config.family = GameFamily::Swbf1;
+            self.host_config.map = "nab2".to_string();
         }
         let server = hosted_server_entry(&self.host_config);
-        let launch = resolve_server_join(&server, MultiplayerKind::Lan, &self.profile.name);
+        let mut launch = resolve_server_join(&server, MultiplayerKind::Lan, &self.profile.name);
+        // The host joins its own locked server with the page's password: no prompt.
+        launch.password = (!self.host_config.password.is_empty()).then(|| self.host_config.password.clone());
         self.sound_queue.push("shell_menu_accept");
         self.pending_action = Some(ShellAction::LaunchMultiplayer(launch));
     }
@@ -1212,10 +1314,27 @@ impl ShellApp {
         browser: &mut dyn ServerBrowserService,
     ) {
         browser.select(Some(&server.id));
+        // Every battle it plays needs a game this player has not prepared: JOIN
+        // reads ADD BATTLEFRONT II and opens finding and preparing that game.
+        if let JoinFor::NeedsGame(family) = join_for(&server, &ServerContract::current(), self.data.prepared_games()) {
+            self.add_game(family);
+            return;
+        }
         if !self.require_profile_for(PendingMpAction::Join(Box::new(server.clone()), kind)) {
             return;
         }
-        let launch = resolve_server_join(&server, kind, &self.profile.name);
+        self.launch_join(&server, kind);
+    }
+
+    /// Joins `server` once the player has a profile, after the password prompt
+    /// when its entry says it asks for one (nothing is remembered: every join
+    /// of a locked server asks).
+    fn launch_join(&mut self, server: &ServerEntry, kind: MultiplayerKind) {
+        let launch = resolve_server_join(server, kind, &self.profile.name);
+        if server.password {
+            self.ask_password(launch, server.name.clone(), None);
+            return;
+        }
         self.sound_queue.push("shell_menu_accept");
         self.pending_action = Some(ShellAction::LaunchMultiplayer(launch));
     }
@@ -1353,10 +1472,9 @@ impl ShellApp {
                 self.back();
                 true
             }
-            // `onKey` in `instantAction()`: `Delete`
-            // removes the currently selected map from `SELECTED MAPS`.
+            // `Delete` removes the highlighted playlist row in `INSTANT ACTION`.
             "Delete" if self.current_screen() == ScreenId::InstantAction => {
-                self.ia_remove();
+                self.ia_control(super::ia_setup::IaControl::Remove);
                 true
             }
             _ => false,
@@ -1371,7 +1489,7 @@ impl ShellApp {
 }
 
 /// Convenience helper returning a default [`ServerBrowser`] configured with
-/// the standard network contract (`bfe-sim-30`) for callers and tests.
+/// the current network contract for callers and tests.
 pub fn default_server_browser() -> ServerBrowser {
     ServerBrowser::default()
 }

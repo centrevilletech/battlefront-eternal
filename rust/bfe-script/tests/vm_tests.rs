@@ -851,6 +851,36 @@ mod synthetic_archive;
 use synthetic_archive::{build_synthetic_lvl, write_ucfb_chunk};
 
 #[test]
+fn recorded_globals_are_what_the_chunk_alone_leaves() {
+    let entry_luac = fixture_bytes("09_recorder_entry.luac");
+    let helper_luac = fixture_bytes("09_recorder_helper.luac");
+    let lvl = build_synthetic_lvl(&[
+        ("09_recorder_entry", &entry_luac),
+        ("09_recorder_helper", &helper_luac),
+    ]);
+    let archive = ScriptArchive::parse(&lvl).unwrap();
+    let names: Vec<String> = ["__SYNTHETIC_HELPER_LOADED__", "HelperSetup", "NeverSet"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let values = bfe_script::record_globals(&archive, "09_recorder_entry", &names, RecorderOptions::default()).unwrap();
+    assert_eq!(
+        values,
+        vec![
+            ("__SYNTHETIC_HELPER_LOADED__".to_string(), RecordedValue::Number(1.0)),
+            ("HelperSetup".to_string(), RecordedValue::Function),
+            ("NeverSet".to_string(), RecordedValue::Nil),
+        ]
+    );
+    let json = bfe_script::globals_to_json_bounded(&values, 1 << 16).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["__SYNTHETIC_HELPER_LOADED__"], 1.0);
+    assert_eq!(parsed["HelperSetup"]["$bfe"], "function");
+    assert!(parsed["NeverSet"].is_null());
+    assert!(bfe_script::record_globals(&archive, "absent", &names, RecorderOptions::default()).is_err());
+}
+
+#[test]
 fn recording_host_runs_setup_phases_and_emits_stable_json() {
     let entry_luac = fixture_bytes("09_recorder_entry.luac");
     let helper_luac = fixture_bytes("09_recorder_helper.luac");

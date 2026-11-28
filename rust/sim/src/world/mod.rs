@@ -8,6 +8,8 @@ pub mod local;
 pub mod lobby;
 pub mod step;
 mod module;
+#[cfg(test)]
+mod swbf2_guns_census;
 
 /// Reserved whole-tick input and completed output. These buffers contain no
 /// borrowed host identities and stay valid across ordinary phase entries.

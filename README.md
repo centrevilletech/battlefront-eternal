@@ -1,23 +1,21 @@
 # Battlefront Eternal
 
 A fan-made engine, written in Rust, that plays *Star Wars: Battlefront* (2004)
-from your own Steam or GOG copy, with *Star Wars: Battlefront II* (2005)
-arriving in the next preview. One OpenGL renderer, one 60 Hz simulation
-and a new sound engine that plays each battle's original mix exactly or as a
-spatial sound stage up to 7.1.4 and on headphones. Instant Action against
-bots and online battles on dedicated servers, on Windows, Linux (x64 and
-ARM64) and macOS.
+and *Star Wars: Battlefront II* (2005) from your own Steam or GOG copies.
+One OpenGL renderer, one 60 Hz simulation and a new sound engine that plays
+each battle's original mix exactly or as a spatial sound stage up to 7.1.4
+and on headphones. Instant Action against bots and online battles on
+dedicated servers, on Windows, Linux (x64 and ARM64) and macOS.
 
-> **Battlefront II arrives in the next preview.** Today's download plays
-> Battlefront (2004). The next preview opens Battlefront II (2005) for
-> testing: 76 of the 2005 game's 89 Instant Action missions, heroes,
-> vehicles, Space battles and online play. Weapons, Space flight, sound and
-> bots are being tuned against the 2005 game right now, and everything this
-> page marks "next preview" is built and in testing, not yet in the download.
+> **Battlefront II is open for testing.** This release opens Battlefront II
+> (2005) to players: 87 of the 2005 game's 89 Instant Action missions, heroes, vehicles, Space battles and
+> online play. It is a testing preview. Weapons, Space flight, sound and bots
+> are still being tuned against the 2005 game, and reports of anything that
+> does not match it are very welcome ([how to report](CONTRIBUTING.md)).
 
-You bring the game: no original game files are included in this repository
-or distributed with the app. On first launch the app finds your copy and
-prepares its data on your computer.
+You bring the games: no original game files are included in this repository
+or distributed with the app. On first launch the app finds your copies and
+prepares their data on your computer.
 
 Much of Battlefront Eternal's code and documentation was written with AI
 coding assistants, directed and play-tested by Josh Lambert.
@@ -127,21 +125,22 @@ compares them: the strict cases must match byte for byte, the rest to within
 sound command and every rendered sample, so work on Battlefront II can be
 shown to leave the 2004 game's sound unchanged.
 
-**Battlefront II (next preview).** A 2005 battle runs through the same
-engine, in both modes, with that game's own buses, weapons, engines, rooms,
-hero powers and lightsabers. Its sound is still being tuned against the 2005
-game, in Classic and Enhanced, on the ground and in Space: the sound stage,
-the Space voice lines and some sounds that do not play yet.
+**Battlefront II.** Space announcements now follow the game's timing and
+priority, so you can hear the battle between calls. Classic uses the 2005
+game's distance curves, panning and dynamics. Enhanced adds room reflections
+indoors and lets distant sounds fade in open space. Both modes play more of
+the mission's music, ambience and triggered sounds. Some sounds are still
+missing. Across 28 missions, 2,062 sound stream references could not be
+resolved, down from 4,098 before these changes.
 
 The details, with every number, are in [docs/audio.md](docs/audio.md).
 
 ## What you can play today
 
 Development previews run on Windows 10 and 11 (64-bit), on Linux (x64 and
-ARM64) and on macOS (Apple silicon), and update themselves. Today's preview
-plays Battlefront (2004). From the next preview the app plays either game or
-both, whichever it finds, and a playlist, in Instant Action or on a server,
-can mix battles from both.
+ARM64) and on macOS (Apple silicon), and update themselves. Own either game
+or both: the app plays the games it finds, and a playlist, in Instant Action
+or on a server, can mix battles from both.
 
 ### Star Wars: Battlefront (2004)
 
@@ -159,11 +158,9 @@ can mix battles from both.
   [Bink decoder](https://github.com/centrevilletech/bink-decoder); nothing is
   converted when the game is prepared.
 
-### Star Wars: Battlefront II (2005): next preview
+### Star Wars: Battlefront II (2005): testing preview
 
-Built and in testing; not in today's download. What the next preview opens:
-
-- **24 maps, 76 missions.** Every map of the 2005 game, ground and Space,
+- **87 of 89 missions on 24 maps.** Every map of the 2005 game, ground and Space,
   in Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space
   Assault, by the 2005 game's own mission scripts.
 - **Heroes and villains.** Play as a hero in Hero Assault, or earn one in the
@@ -182,20 +179,20 @@ Built and in testing; not in today's download. What the next preview opens:
 | Map | Clone Wars | Galactic Civil War |
 | --- | --- | --- |
 | Coruscant | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
-| Dagobah | Conquest | Conquest |
+| Dagobah | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Death Star | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
-| Endor | | Conquest, 1-flag CTF, Hunt |
+| Endor |  | Conquest, 1-flag CTF, Hunt |
 | Felucia | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
-| Geonosis | Conquest, Hunt, XL | |
-| Hoth | | Conquest, 1-flag CTF, XL |
+| Geonosis | Conquest, 2-flag CTF, Hunt, XL |  |
+| Hoth |  | Conquest, 1-flag CTF, Hunt, XL |
 | Jabba's Palace | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
 | Kamino | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
-| Kashyyyk | Conquest, Hunt | Conquest, 2-flag CTF |
+| Kashyyyk | Conquest, 2-flag CTF, Hunt, XL | Conquest, 2-flag CTF, XL |
 | Mos Eisley | Conquest, 2-flag CTF | Conquest, 2-flag CTF, Hunt, Hero Assault |
-| Mustafar | Conquest, 2-flag CTF | Conquest |
-| Mygeeto | Conquest | Conquest |
+| Mustafar | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
+| Mygeeto | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Naboo | Conquest, 2-flag CTF, Hunt | Conquest, 2-flag CTF |
-| Polis Massa | | 2-flag CTF |
+| Polis Massa | 2-flag CTF | 2-flag CTF |
 | Tantive IV | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
 | Utapau | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
 | Yavin 4 | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
@@ -206,18 +203,24 @@ Built and in testing; not in today's download. What the next preview opens:
 | Space Tatooine | | Space Assault, 1-flag CTF |
 | Space Yavin | | Space Assault, 1-flag CTF |
 
-Not there yet in Battlefront II, even in the next preview:
+### Not there yet in Battlefront II
 
-- **13 more missions.** The menus will show them as not playable yet: 2-flag CTF
-  on Dagobah, Geonosis, Mygeeto, Polis Massa (Clone Wars), Kashyyyk (Clone
-  Wars) and Mustafar (Galactic Civil War); Hunt on Hoth; XL on Kashyyyk; and
-  Conquest on Polis Massa.
-- **Known differences.** Some weapons' effects, sizes and damage, the Space
-  turrets and ship damage, the sound mix and the bots on some maps do not
-  match the 2005 game yet. They are being measured against it and fixed.
+- **Two missions are unavailable.** Polis Massa Conquest loads in both eras,
+  but neither side gains a command post or loses reinforcements in a five-minute
+  bot battle. Two-flag CTF is playable in both eras.
+- **Known differences.** Some mission sounds are still missing. Bots still
+  stand around on some Conquest maps. In Clone Wars Conquest on Mustafar, bots
+  spent 59% of their time standing still, up from 53% in the same test before
+  the navigation changes.
+- **Two-flag CTF.** Players can capture flags on every map offering this
+  mode. In hour-long bot battles, neither team captured a flag on Geonosis
+  (Clone Wars), Mustafar (Galactic Civil War), Mygeeto (both eras) or
+  Polis Massa (Clone Wars).
+- **Space Hoth.** Past about 1,100 m, the Star Destroyer's hull and shield
+  domes can turn see-through.
 - **Galactic Conquest, the campaign and split screen** are planned.
 
-### In the app
+### In both games
 
 - **Classic and Enhanced.** Each battle can be played the original way or
   with this project's additions (below).
@@ -233,16 +236,15 @@ Not there yet in Battlefront II, even in the next preview:
   headphones and speakers up to 7.1.4 ([How it sounds](#how-it-sounds)).
 - **Multiplayer.** Server-authoritative battles at 60 Hz over an encrypted
   UDP transport, with bots filling empty slots. An online server browser with
-  measured ping (from the next preview it also shows which game each
-  server's battles need), LAN games,
+  measured ping that shows which game each server's battles need, LAN games,
   direct connect, and hosting from the app. A server behind a home router is
   reached directly when the routers allow it (hole punching), else through
   the project's relay. No account needed.
-- **One launcher (next preview).** Start with only Battlefront (2004), only
-  Battlefront II (2005) or both, and add the other game later from the main
-  menu.
-- **Your copy stays yours.** The app finds the game in Steam, GOG Galaxy or
-  Heroic (or a folder you choose), prepares its data in your user folder, and
+- **One launcher.** Start with only Battlefront (2004), only Battlefront II
+  (2005) or both, and add the other game later from the main menu.
+- **Your copies stay yours.** The app finds Steam, GOG Galaxy, Heroic, EA/Origin and Amazon installs. You
+  can also choose a retail PC install or a mounted game disc. It prepares
+  the data in your user folder and
   only ever reads your installation. Prepared data can be exported and
   imported on another computer.
 - **Friends.** Steam can show you as playing Battlefront Eternal, and Discord
@@ -263,17 +265,15 @@ additions as options, each one CLASSIC or ENHANCED in the menus:
   ([How it sounds](#how-it-sounds)).
 - **Picture.** In Battlefront (2004), terrain shading, foliage, water and
   steam effects, and the ocean and sky can each be drawn the 2004 way or the
-  enhanced way ([rendering](docs/rendering.md)). From the next preview,
-  Battlefront II (2005) battles draw that game's own Light Bloom, with a
-  setting to turn it off.
+  enhanced way ([rendering](docs/rendering.md)). Battlefront II (2005)
+  battles draw that game's own Light Bloom, with a setting to turn it off.
 - **Menus.** The front end can look like Battlefront (2004), Battlefront II
   (2005) or Eternal's own theme.
 
 ## Getting started
 
-You need your own copy of *Star Wars: Battlefront* (2004) from Steam or GOG
-(from the next preview, *Star Wars: Battlefront II* (2005) or both work
-too). Download the app from
+You need your own copy of *Star Wars: Battlefront* (2004), *Star Wars:
+Battlefront II* (2005) or both, from Steam or GOG. Download the app from
 <https://battlefronteternal.com>:
 
 - **Windows 10 and 11 (x64):** the installer. It installs for your user
@@ -289,7 +289,7 @@ too). Download the app from
   ([docs/development.md](docs/development.md), "Building and running on
   macOS").
 
-On first launch the app looks for the game in Steam, GOG Galaxy and Heroic,
+On first launch the app looks for each game in Steam, GOG Galaxy and Heroic,
 says what it found, asks before preparing anything, and then prepares the
 maps, armies, interface and sound into your user folder. This happens once
 per game. Battlefront (2004) takes about 9 minutes on a 2011 quad-core PC
@@ -310,7 +310,7 @@ a match.
   driver;
 - about 4 GB of memory (a Battlefront (2004) battle uses about 1 GB);
 - disk space for the prepared game data: about 7 GB for Battlefront (2004)
-  and about 5 GB more for Battlefront II (2005) from the next preview.
+  and about 5 GB more for Battlefront II (2005).
 
 Measured on an old machine with Battlefront (2004), with the preset the app
 picked by itself:
@@ -325,20 +325,20 @@ RENDER SCALE or a lower full-screen RESOLUTION helps most on a weak chip.
 
 ## Single player and multiplayer
 
-**Instant Action** builds a playlist of maps, eras and modes (from either
-game or both in the next preview) and plays it against bots. A single player battle runs on its
+**Instant Action** builds a playlist of maps, eras and modes, from either
+game or both, and plays it against bots. A single player battle runs on its
 own 60 Hz world thread inside the client, through the same pipeline as an
 online battle.
 
-**Multiplayer** lists online servers with their ping, finds LAN servers, and joins by address. The online server
+**Multiplayer** lists online servers with their ping and the games their
+battles need, finds LAN servers, and joins by address. The online server
 list (`online.battlefronteternal.com`) introduces players to servers and
 helps them connect: the client tries a direct path, punching through home
 routers where it can, and goes through the relay
 (`relay.battlefronteternal.com`) when no direct path answers. Battles run on
 the servers themselves; the transport stays encrypted end to end through the
-relay. From the next preview, a player without Battlefront II stays
-connected through a server's 2005 battles, sitting them out until the next
-battle. [MULTIPLAYER.md](MULTIPLAYER.md)
+relay. A player without Battlefront II stays connected through a server's
+2005 battles, sitting them out until the next battle. [MULTIPLAYER.md](MULTIPLAYER.md)
 describes the design.
 
 ## Hosting a server
@@ -346,9 +346,9 @@ describes the design.
 - **From the app:** MULTIPLAYER > CREATE starts the bundled `bfeserver` on
   your PC: for your network only (players find it under LAN), or public,
   listed online and joinable from anywhere, directly or through the relay,
-  without opening ports on your router. The screen shows how players reach
-  the server (IPv4, IPv6 or the relay). From the next preview the playlist
-  can hold battles from either game or both, each marked with its game.
+  without opening ports on your router. The playlist can hold battles from
+  either game or both, each marked with its game, and the screen shows how
+  players reach the server (IPv4, IPv6 or the relay).
 - **Dedicated server:** `bfeserver` runs headless on a Linux machine (x64
   or ARM64, no GPU). Run `bfeserver` with no arguments for its setup menu,
   `bfeserver --serve` to serve, and `bfeserver --help` for the options. It
@@ -359,16 +359,17 @@ describes the design.
   ([server updates](docs/server-updates.md),
   [dedicated server](docs/native-server.md)). The game port (UDP and TCP
   18451 by default) must be open to players.
-- **Battlefront II on a dedicated server (next preview):** the server plays 2005 battles
-  from Battlefront II data the app prepared, in the `swbf2/.content` folder
-  under its data folder ([dedicated server](docs/native-server.md)).
-  Preparing the 2005 game on the server itself is not supported yet.
+- **Battlefront II on a dedicated server.** Give `install-server.sh --game`
+  your 2004 or 2005 installation, or the folder holding both installations.
+  You can also copy the app's prepared `swbf2/.content` folder to
+  `<data>/swbf2/.content` on the server. One playlist can include battles
+  from both games ([dedicated server](docs/native-server.md)).
 
 ## Build from source
 
 You need [rustup](https://rustup.rs) (it installs the pinned toolchain,
 `1.99.0`, from `rust/rust-toolchain.toml` when `cargo` runs in `rust/`),
-Python 3 for the preparation tools, and your own copy of the game. On Debian
+Python 3 for the preparation tools, and your own copy of a game. On Debian
 and Ubuntu the build also needs:
 
 ```bash
@@ -460,8 +461,9 @@ holds that the engine does not do yet.
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Say which map you were playing
-and what the original game does differently. Read [CONTRIBUTING.md](CONTRIBUTING.md)
+Bug reports and pull requests are welcome, and Battlefront II reports are
+especially useful right now: say which game and map you were playing and
+what the 2005 game does differently. Read [CONTRIBUTING.md](CONTRIBUTING.md)
 first: never commit original game files or code taken from the original
 games. Report security problems privately as described in
 [SECURITY.md](SECURITY.md).

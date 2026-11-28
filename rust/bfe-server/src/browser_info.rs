@@ -4,6 +4,7 @@ use crate::config::ServerConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -67,6 +68,13 @@ pub struct BrowserInfo {
     pub friendly_fire: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime: Option<u64>,
+    /// `true` when joining needs a password (never the password itself); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<bool>,
+    /// `false` when the host turned Show Player Names off (the game's session flag); absent
+    /// when on, the game's start value, so an unchanged server's reply stays as it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_names: Option<bool>,
 }
 
 /// Sanitizes and clips an optional string (`const clip = (value, length) => ...`).
@@ -162,8 +170,8 @@ pub fn map_names_for(data_dir: &str, family: GameFamily) -> HashMap<String, Stri
             family_dir(&root, family)
         };
         let candidate = dir.join("common/shell/shell.json");
-        if let Ok(raw) = fs::read_to_string(&candidate) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+        if let Ok(raw) = bfe_content::files::read_file(&candidate, 32 * 1024 * 1024) {
+            if let Ok(parsed) = serde_json::from_slice::<Value>(&raw) {
                 if let Some(maps) = parsed.get("maps").and_then(Value::as_array) {
                     let mut out = HashMap::with_capacity(maps.len());
                     for entry in maps {
@@ -239,11 +247,17 @@ pub fn browser_info_for_family(
         Some("all") | Some("imp") => Some("gcw".to_string()),
         _ => query_param(query, "era"),
     };
-    // The title the prepared game data gives the map, else its id (a 2005 map's prepared
-    // data may name none): every listed battle has a title a released client can show.
-    let map_name = map
-        .as_deref()
-        .and_then(|m| names.get(m).and_then(|n| clip_text(Some(n.as_str()), 60)).or_else(|| clip_text(Some(m), 60)));
+    // The title the prepared game data gives the map, else the 2005 game's own title of
+    // it (its prepared data names none), else its id: every listed battle has a title a
+    // released client can show.
+    let map_name = map.as_deref().and_then(|m| {
+        names
+            .get(m)
+            .map(String::as_str)
+            .or_else(|| bfe_family::swbf2::bare_map(m).and_then(bfe_family::swbf2::map_title))
+            .and_then(|n| clip_text(Some(n), 60))
+            .or_else(|| clip_text(Some(m), 60))
+    });
     let uptime = now_ms.saturating_sub(started_at_ms) / 1000;
     BrowserInfo {
         description: clip_text(config.description.as_deref(), 280),
@@ -263,6 +277,8 @@ pub fn browser_info_for_family(
         auto_assign_teams: Some(config.auto_assign_teams),
         friendly_fire: Some(config.friendly_fire),
         uptime: Some(uptime),
+        password: config.password.as_ref().map(|_| true),
+        show_names: (!config.show_names).then_some(false),
     }
 }
 
@@ -396,8 +412,8 @@ mod tests {
     }
 
     // A battle whose prepared game data names no title for its map (a 2005 map can) lists the
-    // map's id as its title: never a null, which a released client's list reader refuses
-    // together with every other server in the list.
+    // 2005 game's own title of it, else the map's id: never a null, which a released client's
+    // list reader refuses together with every other server in the list.
     #[test]
     fn a_battle_without_a_map_title_lists_its_map_id_never_a_null() {
         let names = HashMap::new();
@@ -405,7 +421,11 @@ mod tests {
         let query = crate::config::query_for_rotation(&config.rotation[0], "classic").unwrap();
         let info = browser_info(&config, &query, 0, &names, 0);
         let written = serde_json::to_value(&info.battle).unwrap();
-        assert_eq!((&written["family"], &written["map"], &written["mapName"]), (&serde_json::json!("swbf2"), &serde_json::json!("swbf2/tat2"), &serde_json::json!("swbf2/tat2")), "{written}");
+        assert_eq!((&written["family"], &written["map"], &written["mapName"]), (&serde_json::json!("swbf2"), &serde_json::json!("swbf2/tat2"), &serde_json::json!("Mos Eisley")), "{written}");
+        let config = ServerConfig { rotation: vec!["swbf2/zzz9:gcw:con".into()], ..ServerConfig::default() };
+        let query = crate::config::query_for_rotation(&config.rotation[0], "classic").unwrap();
+        let written = serde_json::to_value(&browser_info(&config, &query, 0, &names, 0).battle).unwrap();
+        assert_eq!(written["mapName"], serde_json::json!("swbf2/zzz9"), "{written}");
         let config = ServerConfig { rotation: vec!["swbf1/kam1:rep:conquest".into()], ..ServerConfig::default() };
         let info = browser_info(&config, "?map=kam1&side=rep&ai=enhanced&seed=1", 0, &names, 0);
         assert!(serde_json::to_string(&info.battle).unwrap().contains(r#""mapName":"kam1""#));

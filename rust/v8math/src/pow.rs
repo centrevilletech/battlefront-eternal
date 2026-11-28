@@ -150,11 +150,10 @@ fn exp_inline(x: f64, xtail: f64, sign_bias: u64) -> f64 {
     let r = fma(kd, NEG_LN2_LO_N, fma(kd, NEG_LN2_HI_N, x));
     let r = r + xtail;
     // 2^(k/N) ~= scale * (1 + tail)
-    let idx = (2 * (ki % 128)) as usize;
+    let (tail, scale) = EXP_TAB[(ki % 128) as usize];
     let top = ki.wrapping_add(sign_bias) << (52 - 7);
-    let tail = f64::from_bits(EXP_TAB[idx]);
     // valid as a scale only for -1023*N < k < 1024*N
-    let sbits = EXP_TAB[idx + 1].wrapping_add(top);
+    let sbits = scale.to_bits().wrapping_add(top);
     // exp(x) = 2^(k/N) * exp(r) ~= scale + scale * (tail + exp(r) - 1)
     let r2 = r * r;
     // tail + r + r2*(C2 + r*C3) + r2*r2*(C4 + r*C5), the additions fused

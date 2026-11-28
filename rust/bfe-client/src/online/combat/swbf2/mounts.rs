@@ -25,6 +25,14 @@ pub struct MountObservation {
     pub velocity: [f64; 3],
     pub health: f64,
     pub thrusting: bool,
+    /// How hard the Enhanced deck effect blows, 0 to 1 (0: not at all).
+    pub deck: f64,
+    /// Taking off or landing: the Enhanced lift jets burn.
+    pub lifting: bool,
+    /// Metres from the craft's origin down to the surface under it (infinite: none near).
+    pub ground: f64,
+    /// How far the craft's takeoff clip has run: 0 on the deck, 1 in flight.
+    pub lift: f64,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +41,104 @@ enum Kind {
     Damage,
     Thrust,
     Contrail,
+    /// Enhanced exhaust (generated from the thrust mounts when the pack is read):
+    /// the plume burns as the thrust does, the boost flare by the contrail rule,
+    /// the deck effect on the surface under a nozzle while the craft takes off,
+    /// lands or hovers low, and the lift jets at the nozzles while it takes off
+    /// or lands.
+    Plume,
+    Boost,
+    Deck,
+    Lift,
+}
+impl Kind {
+    fn enabled(&self, enhanced: bool) -> bool {
+        match self {
+            Kind::Plume | Kind::Boost => enhanced,
+            Kind::Deck | Kind::Lift => false,
+            Kind::Damage | Kind::Thrust | Kind::Contrail => true,
+        }
+    }
+}
+
+/// What a craft's Enhanced deck and lift effects read this frame.
+#[derive(Clone, Copy, Default)]
+struct Surface {
+    deck: f64,
+    lifting: bool,
+    /// How far the craft's takeoff clip has run: 0 on the deck, 1 in flight.
+    lift: f64,
+}
+
+/// Lifts at which a mount's joint motion is sampled, evenly from 0 to 1.
+const LIFT_SAMPLES: usize = 17;
+
+/// How a mount's joint has moved from its bind pose at each sampled lift, as the
+/// craft's takeoff clip poses its rig (an X-wing's engines swing out with its
+/// wings): `Some` only for a joint the clip moves.
+type JointMotion = Box<[[f64; 16]; LIFT_SAMPLES]>;
+
+fn joint_motion(found: &bfe_content::content::CraftRig, joint: &str) -> Option<JointMotion> {
+    let source = found.takeoff.as_ref()?;
+    let bones = bfe_content::Value::Object(std::rc::Rc::new(bfe_content::value::Object::from_written(vec![(
+        std::rc::Rc::from("bones"),
+        found.bones.clone(),
+    )])));
+    let desc = bfe_pose::rig::content::hull_records(&bfe_content::Value::Null, &bones, &[], Vec::new(), true);
+    let root = desc.bones.iter()
+        .position(|b| matches!(b.name.to_ascii_lowercase().as_str(), "dummyroot" | "dummy_root"))
+        .unwrap_or(0);
+    let mut rig = bfe_pose::rig::hull::HullRig::new(&desc);
+    let node = rig.tree.node_mut(rig.root);
+    node.matrix_auto_update = false;
+    node.matrix = Matrix4::default();
+    let id = rig.named(Some(joint))?;
+    let bind = |rig: &mut bfe_pose::rig::hull::HullRig| {
+        for (i, &n) in rig.bones.iter().enumerate() {
+            let node = rig.tree.node_mut(n);
+            node.copy_quaternion(&rig.bind_q[i]);
+            node.position = rig.bind_p[i];
+        }
+        rig.tree.update_matrix_world(rig.root, true);
+    };
+    bind(&mut rig);
+    let mut unbind = rig.tree.node(id).matrix_world;
+    unbind.invert();
+    let clip = bfe_pose::rig::content::clip(source);
+    let mut pose = bfe_pose::Pose::new(rig.bones.len(), root as i32);
+    let mut table: JointMotion = Box::new([[0.; 16]; LIFT_SAMPLES]);
+    let mut moves = false;
+    for (k, row) in table.iter_mut().enumerate() {
+        let lift = k as f64 / (LIFT_SAMPLES - 1) as f64;
+        pose.clear();
+        pose.add(&clip, lift * source.duration, 1.0, false);
+        pose.apply_out();
+        for (i, &n) in rig.bones.iter().enumerate() {
+            let node = rig.tree.node_mut(n);
+            if pose.w[i] > 1e-6 {
+                let q = &pose.out[7 * i..];
+                node.set_quaternion(q[0], q[1], q[2], q[3]);
+                node.position.set(q[4], q[5], q[6]);
+            } else {
+                node.copy_quaternion(&rig.bind_q[i]);
+                node.position = rig.bind_p[i];
+            }
+        }
+        rig.tree.update_matrix_world(rig.root, true);
+        let mut moved = rig.tree.node(id).matrix_world;
+        moved.multiply(&unbind);
+        *row = moved.elements;
+        moves |= row.iter().zip(Matrix4::default().elements).any(|(a, b)| (a - b).abs() > 1e-6);
+    }
+    moves.then_some(table)
+}
+
+/// The joint's motion at `lift`, between its two nearest samples.
+fn motion_at(table: &JointMotion, lift: f64) -> Matrix4 {
+    let at = lift.clamp(0., 1.) * (LIFT_SAMPLES - 1) as f64;
+    let k = (at.floor() as usize).min(LIFT_SAMPLES - 2);
+    let f = at - k as f64;
+    Matrix4 { elements: std::array::from_fn(|i| table[k][i] + (table[k + 1][i] - table[k][i]) * f) }
 }
 
 #[derive(Deserialize)]
@@ -44,12 +150,21 @@ struct Mount {
     effect: String,
     #[serde(rename = "matrix")]
     local: [f64; 16],
+    /// The bone the mount hangs from (its matrix is in the model's space at the bind pose).
+    #[serde(default, rename = "joint")]
+    joint: String,
+    /// How that bone moves as the takeoff clip runs (see `joint_motion`).
+    #[serde(skip)]
+    motion: Option<JointMotion>,
     #[serde(skip)]
     group: Option<usize>,
     #[serde(skip)]
     demand: Demand,
     #[serde(skip)]
     needs_motion: bool,
+    /// A damage mount's own bit among its class's damage bands (none for other kinds).
+    #[serde(skip)]
+    band: u32,
     #[serde(default)]
     start_percent: f64,
     #[serde(default)]
@@ -75,7 +190,7 @@ fn contrail_min_speed() -> f64 {
 impl Mount {
     fn for_source(&self, source: Source) -> bool {
         !matches!((source, &self.kind),
-            (Source::Engine, Kind::Damage) | (Source::Hull, Kind::Thrust | Kind::Contrail))
+            (Source::Engine, Kind::Damage) | (Source::Hull, Kind::Thrust | Kind::Contrail | Kind::Plume | Kind::Boost | Kind::Deck | Kind::Lift))
     }
 }
 fn one() -> f64 {
@@ -97,7 +212,7 @@ impl Class {
     /// for a positive stop, at or above its stop, each with a ten-thousandth of
     /// slack, and while the body has health left (the 2005 game's comparisons).
     /// Whether the body has been damaged at all is the caller's: see `Body::damaged`.
-    fn scale(&self, m: &Mount, health: f64, speed: f64, thrust: bool) -> Option<f64> {
+    fn scale(&self, m: &Mount, health: f64, speed: f64, thrust: bool, surface: Surface) -> Option<f64> {
         if matches!(m.kind, Kind::Damage) {
             const SLACK: f64 = 1e-4;
             let fraction = health / self.max_health;
@@ -110,10 +225,16 @@ impl Class {
                 && (stop <= 0. || fraction >= stop - SLACK))
                 .then_some(m.effect_scale);
         }
-        if matches!(m.kind, Kind::Thrust) && !thrust {
+        if matches!(m.kind, Kind::Deck) {
+            return (surface.deck > 0.).then_some(1.);
+        }
+        if matches!(m.kind, Kind::Lift) {
+            return (surface.lifting && surface.deck > 0.).then_some(0.6 + 0.4 * surface.deck.min(1.));
+        }
+        if matches!(m.kind, Kind::Thrust | Kind::Plume) && !thrust {
             return None;
         }
-        if matches!(m.kind, Kind::Contrail) {
+        if matches!(m.kind, Kind::Contrail | Kind::Boost) {
             // The 2005 game's contrails: only a mount whose ContrailEffectMinSpeed
             // is at least 0.5, only past MaxSpeed and a tenth of the way on to
             // BoostSpeed, scaled from EffectMinScale to EffectMaxScale up to
@@ -189,9 +310,12 @@ impl RemoteEngine {
             kind,
             effect: String::new(),
             local: [0.; 16],
+            joint: String::new(),
+            motion: None,
             group: None,
             demand: Demand::default(),
             needs_motion: false,
+            band: 0,
             start_percent: 0.,
             stop_percent: 0.,
             effect_scale: 1.,
@@ -203,8 +327,8 @@ impl RemoteEngine {
         };
         let [min, max, start] = self.thrust;
         (
-            class.scale(&mount(Kind::Thrust, [min, max, start, 0.]), 1., speed, true),
-            class.scale(&mount(Kind::Contrail, self.contrail), 1., speed, true),
+            class.scale(&mount(Kind::Thrust, [min, max, start, 0.]), 1., speed, true, Surface::default()),
+            class.scale(&mount(Kind::Contrail, self.contrail), 1., speed, true, Surface::default()),
         )
     }
 }
@@ -317,12 +441,16 @@ struct Body {
     /// The tick of this life's earliest observation whose health differs
     /// from the one before it (minus infinity for a life first seen damaged).
     changed: Option<f64>,
+    /// Damage bands (`Mount::band` bits) whose effect, started at full health,
+    /// has burnt out: they stay out until the health first changes.
+    spent: u32,
 }
 impl Body {
-    /// The 2005 game looks at a body's damage effects only when its health
-    /// changes, so a life never damaged shows none, even an effect whose band
-    /// reaches full health; after any change the bands decide, also back
-    /// at full health.
+    /// Whether the health of this life has changed: the 2005 game looks at a
+    /// body's damage effects again at every change, also back at full health.
+    /// Before any change a band that reaches full health starts its effect once
+    /// as the body appears (a shield generator's intact glow keeps burning) and an
+    /// effect that burns out (a console's spark burst) stays out (`spent`).
     fn damaged(&self, tick: f64) -> bool {
         self.changed.is_some_and(|at| tick >= at)
     }
@@ -340,7 +468,7 @@ impl Body {
                 || (a.rotation != b.rotation && a.rotation != b.rotation.map(|n| -n)))
     }
 
-    fn at(&self, tick: f64) -> (Matrix4, [f64; 3], f64, bool) {
+    fn at(&self, tick: f64) -> (Matrix4, [f64; 3], f64, bool, Surface, f64) {
         let (a, b) = (&self.prev, &self.next);
         let t = if b.tick > a.tick {
             ((tick - a.tick) / (b.tick - a.tick)).clamp(0., 1.)
@@ -359,7 +487,7 @@ impl Body {
             &Vector3::new(1., 1., 1.),
         );
         let state = if t < 1. { a } else { b };
-        (matrix, vel, state.health, state.thrusting)
+        (matrix, vel, state.health, state.thrusting, Surface { deck: state.deck, lifting: state.lifting, lift: state.lift }, state.ground)
     }
 }
 
@@ -394,6 +522,8 @@ pub(super) struct Mounts {
     /// Seconds of display time, for how long a burnt-out effect rests.
     clock: f64,
     pub(super) refused: u32,
+    /// Enhanced exhaust adds the speed-reactive plume and boost flare.
+    pub(super) enhanced: bool,
 }
 impl Mounts {
     pub fn new(
@@ -416,7 +546,16 @@ impl Mounts {
                 if class.boost_speed <= 0. {
                     class.boost_speed = boost_speed_for(battle, name).unwrap_or(0.);
                 }
+                let mut bands = 0;
+                let rig = battle.craft_rigs.iter().find(|r| r.class.eq_ignore_ascii_case(name));
                 for m in &mut class.mounts {
+                    if let Some(rig) = rig.filter(|_| !matches!(m.joint.to_ascii_lowercase().as_str(), "" | "dummyroot" | "dummy_root")) {
+                        m.motion = joint_motion(rig, &m.joint);
+                    }
+                    if matches!(m.kind, Kind::Damage) && bands < 32 {
+                        m.band = 1 << bands;
+                        bands += 1;
+                    }
                     m.group = group(groups, &m.effect);
                     if let Some(group) = m.group {
                         m.demand = Demand::of(content, group);
@@ -483,11 +622,16 @@ impl Mounts {
                     velocity: [0.; 3],
                     health: classes[class.0].1.max_health,
                     thrusting: false,
+                    deck: 0.,
+                    lifting: false,
+                    ground: f64::INFINITY,
+                    lift: 1.,
                 })
             })
             .collect();
         Ok(Self {
             refused: 0,
+            enhanced: false,
             class_ids: classes
                 .iter()
                 .enumerate()
@@ -567,8 +711,14 @@ impl Mounts {
     pub(super) fn damage(&mut self, body: super::EffectBody, fraction: f64) -> bool {
         self.hull(Source::Hull, body, false, fraction)
     }
-    pub(super) fn ship(&mut self, body: super::EffectBody, thrusting: bool, fraction: f64) -> bool {
-        self.hull(Source::Recorded, body, thrusting, fraction)
+    /// A craft where the display draws it this frame, at the display's own tick.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ship_drawn(&mut self, body: super::EffectBody, tick: f64, thrusting: bool, deck: f64, lifting: bool, ground: f64, lift: f64, fraction: f64) -> bool {
+        let Some(&class) = self.class_ids.get(&body.class).filter(|_| fraction.is_finite()) else {
+            return false;
+        };
+        let health = fraction.clamp(0., 1.) * self.classes[class.0].1.max_health;
+        self.push(Source::Recorded, MountObservation { tick, deck, lifting, ground, lift, ..body.sample(class, health, thrusting) })
     }
     fn hull(
         &mut self,
@@ -635,6 +785,7 @@ impl Mounts {
                 body.prev = s;
                 body.next = s;
                 body.changed = Body::first_seen(&s, full);
+                body.spent = 0;
             } else if s.tick >= body.next.tick {
                 if body.changed.is_none() && s.health != body.next.health {
                     body.changed = Some(s.tick);
@@ -653,6 +804,7 @@ impl Mounts {
                 alive: true,
                 view: ViewState { inside: false, sockets: 0, rate: None },
                 changed: Body::first_seen(&s, full),
+                spent: 0,
             });
         } else {
             self.refused = self.refused.saturating_add(1);
@@ -693,6 +845,10 @@ impl Mounts {
                     velocity: std::array::from_fn(|i| row[r::VELOCITY + i]),
                     health: row[r::HEALTH],
                     thrusting: (1. ..=3.).contains(&row[r::STATE]),
+                    deck: 0.,
+                    lifting: false,
+                    ground: f64::INFINITY,
+                    lift: 1.,
                 },
             );
         }
@@ -737,7 +893,7 @@ impl Mounts {
         }
         self.ranked.clear();
         for (index, body) in self.bodies.iter_mut().enumerate() {
-            let (root, velocity, health, thrusting) = body.at(tick);
+            let (root, velocity, health, thrusting, surface, _) = body.at(tick);
             let speed = velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
             let at = [root.elements[12], root.elements[13], root.elements[14]];
             let (inside, distance) = self.lens.rank(at, body.view.inside);
@@ -750,8 +906,9 @@ impl Mounts {
             let damaged = body.damaged(tick);
             for m in &class.mounts {
                 if (!m.needs_motion || moving) && m.for_source(body.source) && m.group.is_some()
-                    && (damaged || !matches!(m.kind, Kind::Damage))
-                    && class.scale(m, health, speed, thrusting).is_some() {
+                    && (damaged || !matches!(m.kind, Kind::Damage) || body.spent & m.band == 0)
+                    && m.kind.enabled(self.enhanced)
+                    && class.scale(m, health, speed, thrusting, surface).is_some() {
                     row.demand += m.demand.0;
                     row.sockets += 1;
                 }
@@ -776,21 +933,29 @@ impl Mounts {
             let body = &self.bodies[row.index];
             let s = &body.next;
             let class = &self.classes[s.class.0].1;
-            let (root, velocity, health, thrusting) = body.at(tick);
+            let (root, velocity, health, thrusting, surface, ground) = body.at(tick);
             let speed = velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
             let mut sockets = row.sockets;
             let moving = body.moving(tick);
             let damaged = body.damaged(tick);
+            let mut spent = 0;
             for (i, m) in class.mounts.iter().enumerate() {
                 if sockets == 0 { break; }
                 if (m.needs_motion && !moving) || !m.for_source(body.source) { continue; }
-                if !damaged && matches!(m.kind, Kind::Damage) { continue; }
+                let first_look = !damaged && matches!(m.kind, Kind::Damage);
+                if first_look && body.spent & m.band != 0 { continue; }
+                if !m.kind.enabled(self.enhanced) { continue; }
                 let Some(group) = m.group else { continue };
-                let Some(scale) = class.scale(m, health, speed, thrusting) else { continue };
+                let Some(scale) = class.scale(m, health, speed, thrusting, surface) else { continue };
                 sockets -= 1;
                 let key = (body.source, s.owner, s.generation, s.class, i);
                 let mut local = Matrix4::default();
                 local.elements = m.local;
+                if let Some(motion) = &m.motion {
+                    let mut moved = motion_at(motion, surface.lift);
+                    moved.multiply(&local);
+                    local = moved;
+                }
                 let mut matrix = root;
                 matrix.multiply(&local);
                 let (mut pos, mut rot, mut scl) = (
@@ -799,13 +964,23 @@ impl Mounts {
                     Vector3::default(),
                 );
                 matrix.decompose(&mut pos, &mut rot, &mut scl);
-                let at = [pos.x, pos.y, pos.z];
-                let turn = [rot.x, rot.y, rot.z, rot.w];
+                // The deck effect lies on the surface under its nozzle, upright in
+                // the world, so its smoke spreads along the floor at any height.
+                let (at, turn) = if matches!(m.kind, Kind::Deck) {
+                    ([pos.x, root.elements[13] - ground + 0.3, pos.z], [0., 0., 0., 1.])
+                } else {
+                    ([pos.x, pos.y, pos.z], [rot.x, rot.y, rot.z, rot.w])
+                };
                 let mut current = None;
                 if let Some(v) = self.live.get_mut(&key) {
                     if effects.playing(v.handle) {
                         v.seen = true;
                         current = Some(v.handle);
+                    } else if first_look {
+                        // Burnt out before the health ever changed: it stays out.
+                        v.seen = true;
+                        spent |= m.band;
+                        continue;
                     } else if !v.plays.may_restart(self.clock, row.rate) {
                         // A burnt-out effect (a spark's few bursts) plays again after a
                         // rest that keeps its mean population at its rate.
@@ -829,9 +1004,14 @@ impl Mounts {
                     self.live.insert(key, Live { handle, seen: true, plays: Plays::started(self.clock) });
                     handle
                 };
-                effects.mount_rate(handle, row.rate, dt);
+                // The deck effect thins as the craft climbs away from the surface.
+                let rate = if matches!(m.kind, Kind::Deck) { row.rate * surface.deck.min(1.) } else { row.rate };
+                effects.mount_rate(handle, rate, dt);
                 effects.scale(handle, scale, m.inherit_velocity);
                 effects.sync(handle, at, Some(turn), Some(velocity));
+            }
+            if spent != 0 {
+                self.bodies[row.index].spent |= spent;
             }
         }
         self.live
@@ -842,7 +1022,7 @@ impl Mounts {
         for &(source, _, _, class, index) in self.live.keys() {
             let mount = &self.classes[class.0].1.mounts[index];
             let category = match mount.kind {
-                Kind::Thrust => 0,
+                Kind::Thrust | Kind::Plume | Kind::Boost | Kind::Deck | Kind::Lift => 0,
                 Kind::Contrail => 1,
                 Kind::Damage if source == Source::Building => 3,
                 Kind::Damage => 2,
@@ -886,6 +1066,7 @@ mod tests {
             lens: Lens::default(),
             clock: 0.,
             refused: 0,
+            enhanced: false,
         }
     }
     #[test]
@@ -995,13 +1176,122 @@ mod tests {
             (39.9, false),
             (0., false),
         ] {
-            assert_eq!(class.scale(&m, health, 0., false).is_some(), shown, "{health}");
+            assert_eq!(class.scale(&m, health, 0., false, Surface::default()).is_some(), shown, "{health}");
         }
         // Without a stop the effect lasts while any health is left.
         let open = band(30., 0.);
-        assert!(class.scale(&open, 0.5, 0., false).is_some());
-        assert!(class.scale(&open, 0., 0., false).is_none());
+        assert!(class.scale(&open, 0.5, 0., false, Surface::default()).is_some());
+        assert!(class.scale(&open, 0., 0., false, Surface::default()).is_none());
     }
+    // An invented rig: a root and a wing 2 m out whose takeoff clip turns it 30
+    // degrees about z. A nozzle mounted 1 m further out on the wing (in the model
+    // space at the bind pose) follows the wing: on the deck it is where the matrix
+    // says, in flight it has turned with the wing; a root-mounted one never moves.
+    #[test]
+    fn a_nozzle_on_a_moving_joint_follows_the_takeoff_clip() {
+        let mut data = Vec::new();
+        for degrees in [0.0_f64, 15.0, 30.0] {
+            let half = degrees.to_radians() / 2.0;
+            data.extend([0.0, 0.0, half.sin() as f32, half.cos() as f32, 2.0, 0.0, 0.0]);
+        }
+        let floats: std::rc::Rc<[f32]> = data.into();
+        let end = floats.len();
+        let rig = bfe_content::content::CraftRig {
+            class: "skiff".into(),
+            model: "skiff".into(),
+            bones: bfe_content::json::parse(r#"[{"name":"dummyroot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"wing","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,2,0,0,1]}]"#).unwrap(),
+            parts: Vec::new(),
+            takeoff: Some(bfe_content::clips::Clip {
+                name: "takeoff".into(), fps: 30.0, frames: bfe_content::Value::Number(3.0), tracks: vec![1.0],
+                floats, start: 0, end, duration: 2.0 / 30.0, root_motion: false, stride: 0.0, speed: 0.0,
+            }),
+        };
+        assert!(joint_motion(&rig, "dummyroot").is_none());
+        let motion = joint_motion(&rig, "WING").expect("the wing moves");
+        let nozzle = |lift: f64| {
+            let mut at = motion_at(&motion, lift);
+            let mut mount = Matrix4::default();
+            mount.make_translation(3.0, 0.0, 0.0);
+            at.multiply(&mount);
+            [at.elements[12], at.elements[13]]
+        };
+        let [x, y] = nozzle(0.0);
+        assert!((x - 3.0).abs() < 1e-6 && y.abs() < 1e-6, "deck: {x} {y}");
+        let [x, y] = nozzle(1.0);
+        let turned = 30.0_f64.to_radians();
+        assert!((x - (2.0 + turned.cos())).abs() < 1e-5 && (y - turned.sin()).abs() < 1e-5, "flight: {x} {y}");
+    }
+
+    // An invented class at full health from its first sight: a lasting glow and a
+    // five-spark burst, both in bands that reach full health. The glow burns from
+    // the start; the burst plays once and stays out until the health changes.
+    #[test]
+    fn at_full_health_a_lasting_glow_burns_from_the_start_and_a_burst_plays_once() {
+        use bfe_presentation::{layout::frame, Limits, Presentation};
+        let emitter = |burst: u32, maximum: i32, delay: f64| {
+            let color = serde_json::json!({"channels": [[5,5],[7,7],[9,9],[255,255]]});
+            serde_json::json!({
+                "startDelay":[0,0], "burstDelay":[delay,delay], "burstCount":[burst,burst],
+                "maxParticles":[maximum,maximum], "size":[1,1], "color":color, "registerStep":true,
+                "spawner":{"shape":"box","box":[[0,0],[0,0],[0,0]],"positionScale":[0,0],
+                    "velocityScale":[0,0],"offset":[[0,0],[0,0],[0,0]],"inheritVelocity":[0,0],
+                    "size":[1,1],"color":color,"fadeInTime":0,"startRotation":[0,0],"rotationVelocity":[0,0]},
+                "transformer":{"lifetime":0.25}, "geometry":{"type":"particle","blend":"add"},
+                "child":0, "gpu":false
+            })
+        };
+        let content = serde_json::from_value(serde_json::json!({
+            "definitions": [emitter(1, -1, 0.05), emitter(5, 5, 0.01)], "groups": [[], [0], [1]]
+        })).unwrap();
+        let mut fx = crate::online::effects::Spawner::new(Presentation::new(content,
+            Limits { effects: 64, emitters: 64, particles: 128, commands: 64, events: 1024 }));
+        fx.enable_mounts();
+        fx.owner.input[frame::VERSION] = bfe_presentation::layout::VERSION as f64;
+        fx.owner.input[frame::PRESENT] = 1.;
+        fx.owner.input[frame::DT] = 1. / 60.;
+        let mut class: Class = serde_json::from_value(serde_json::json!({
+            "minSpeed":0,"maxSpeed":0,"maxHealth":90,"mounts":[
+                {"kind":"damage","effect":"glow","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"StartPercent":100,"StopPercent":70},
+                {"kind":"damage","effect":"burst","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"StartPercent":100,"StopPercent":60}]
+        })).unwrap();
+        for (i, m) in class.mounts.iter_mut().enumerate() {
+            m.group = Some(i + 1);
+            m.demand = population::Demand::of(fx.owner.content(), i + 1);
+            m.band = 1 << i;
+        }
+        let mut mounts = fixture();
+        mounts.classes[0].1 = class;
+        let receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        let body = super::super::EffectBody {
+            class: 7, owner: 3, generation: 1, tick: 0,
+            position: [0.; 3], rotation: [0., 0., 0., 1.], velocity: [0.; 3],
+        };
+        let mut handles: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        let run = |mounts: &mut Mounts, fx: &mut crate::online::effects::Spawner, handles: &mut [Vec<u32>; 2], ticks: std::ops::Range<u32>, health: f64| {
+            for tick in ticks {
+                fx.owner.input[frame::FRAME] = tick as f64;
+                fx.owner.input[frame::COMMANDS] = 0.;
+                assert!(mounts.damage(super::super::EffectBody { tick, ..body }, health));
+                fx.begin_mount_frame();
+                mounts.frame(&receiver, tick as f64, fx.mount_player().unwrap());
+                fx.frame();
+                for (key, live) in &mounts.live {
+                    if !handles[key.4].contains(&live.handle) { handles[key.4].push(live.handle); }
+                }
+            }
+        };
+        run(&mut mounts, &mut fx, &mut handles, 0..180, 1.);
+        let live = |mounts: &Mounts, index: usize| mounts.live.keys().any(|key| key.4 == index);
+        assert_eq!(handles[0].len(), 1, "the glow starts once");
+        assert!(live(&mounts, 0), "the glow still burns three seconds on");
+        assert_eq!(handles[1].len(), 1, "the burst plays once");
+        assert!(!live(&mounts, 1), "the burnt-out burst stays out at full health");
+        // The first hit: the bands decide again and the burst plays once more.
+        run(&mut mounts, &mut fx, &mut handles, 180..200, 0.95);
+        assert!(handles[1].len() >= 2, "a hit plays the burst again");
+    }
+
     #[test]
     fn a_band_reaching_full_health_waits_for_the_first_change_of_health() {
         let class: Class = serde_json::from_value(serde_json::json!({
@@ -1024,7 +1314,7 @@ mod tests {
         let shown = |mounts: &Mounts, tick: f64| {
             let body = &mounts.bodies[mounts.body_index[&(Source::Hull, 3)]];
             let class = &mounts.classes[0].1;
-            body.damaged(tick) && class.scale(&class.mounts[0], body.at(tick).2, 0., false).is_some()
+            body.damaged(tick) && class.scale(&class.mounts[0], body.at(tick).2, 0., false, Surface::default()).is_some()
         };
         assert!(mounts.damage(at(10, 1), 1.));
         assert!(mounts.damage(at(11, 1), 1.));
@@ -1074,17 +1364,17 @@ mod tests {
         .unwrap();
         // No boost: the contrail starts at MaxSpeed less a tenth of itself
         // (9.9) and is whole at one and a half times that.
-        assert_eq!(class.scale(&m, 8., 3., false), None);
-        assert_eq!(class.scale(&m, 8., 9.8, false), None);
-        assert!((class.scale(&m, 8., 12.375, false).unwrap() - 0.7).abs() < 1e-9);
-        assert!((class.scale(&m, 8., 20., false).unwrap() - 1.2).abs() < 1e-9);
+        assert_eq!(class.scale(&m, 8., 3., false, Surface::default()), None);
+        assert_eq!(class.scale(&m, 8., 9.8, false, Surface::default()), None);
+        assert!((class.scale(&m, 8., 12.375, false, Surface::default()).unwrap() - 0.7).abs() < 1e-9);
+        assert!((class.scale(&m, 8., 20., false, Surface::default()).unwrap() - 1.2).abs() < 1e-9);
         // A contrail whose ContrailEffectMinSpeed is under 0.5 is never drawn.
         let off: Mount = serde_json::from_value(serde_json::json!({
             "kind":"contrail","effect":"ribbon","matrix":vec![0.; 16],
             "EffectMinSpeed":0., "EffectMinScale":1.2, "EffectMaxScale":1.8
         }))
         .unwrap();
-        assert_eq!(class.scale(&off, 8., 20., false), None);
+        assert_eq!(class.scale(&off, 8., 20., false, Surface::default()), None);
     }
     #[test]
     fn thrust_and_contrail_scale_across_boost_speed_without_early_saturation() {
@@ -1104,21 +1394,47 @@ mod tests {
         .unwrap();
         // Scale start = 20 + (80 - 20) * 0.5 = 50, from MaxSpeed; the ramp runs
         // on to BoostSpeed (140) and is not clamped above it.
-        assert!((class.scale(&thrust, 50., 40., true).unwrap() - 0.4).abs() < 1e-9);
-        assert!((class.scale(&thrust, 50., 50., true).unwrap() - 0.4).abs() < 1e-9);
-        assert!((class.scale(&thrust, 50., 80., true).unwrap() - 0.8).abs() < 1e-9);
-        assert!((class.scale(&thrust, 50., 110., true).unwrap() - 1.2).abs() < 1e-9);
-        assert!((class.scale(&thrust, 50., 140., true).unwrap() - 1.6).abs() < 1e-9);
-        assert!((class.scale(&thrust, 50., 170., true).unwrap() - 2.0).abs() < 1e-9);
-        assert_eq!(class.scale(&thrust, 50., 110., false), None);
+        assert!((class.scale(&thrust, 50., 40., true, Surface::default()).unwrap() - 0.4).abs() < 1e-9);
+        assert!((class.scale(&thrust, 50., 50., true, Surface::default()).unwrap() - 0.4).abs() < 1e-9);
+        assert!((class.scale(&thrust, 50., 80., true, Surface::default()).unwrap() - 0.8).abs() < 1e-9);
+        assert!((class.scale(&thrust, 50., 110., true, Surface::default()).unwrap() - 1.2).abs() < 1e-9);
+        assert!((class.scale(&thrust, 50., 140., true, Surface::default()).unwrap() - 1.6).abs() < 1e-9);
+        assert!((class.scale(&thrust, 50., 170., true, Surface::default()).unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(class.scale(&thrust, 50., 110., false, Surface::default()), None);
         // The contrail (no ContrailEffectMinSpeed: the class default 1.1) shows
         // only past MaxSpeed and a tenth of the way to BoostSpeed (86), growing
         // to its full scale at BoostSpeed.
-        assert_eq!(class.scale(&contrail, 50., 80., true), None);
-        assert_eq!(class.scale(&contrail, 50., 85., true), None);
-        assert!((class.scale(&contrail, 50., 113., true).unwrap() - 0.8).abs() < 1e-9);
-        assert!((class.scale(&contrail, 50., 140., true).unwrap() - 1.4).abs() < 1e-9);
+        assert_eq!(class.scale(&contrail, 50., 80., true, Surface::default()), None);
+        assert_eq!(class.scale(&contrail, 50., 85., true, Surface::default()), None);
+        assert!((class.scale(&contrail, 50., 113., true, Surface::default()).unwrap() - 0.8).abs() < 1e-9);
+        assert!((class.scale(&contrail, 50., 140., true, Surface::default()).unwrap() - 1.4).abs() < 1e-9);
     }
+    // Invented craft class: the Enhanced plume burns as its thrust does, the boost
+    // flare by the contrail rule, the deck effect while the surface is near, the lift
+    // jets only while taking off or landing.
+    #[test]
+    fn enhanced_exhaust_shows_plume_and_boost_only() {
+        let class: Class = serde_json::from_str(r#"{"minSpeed":20,"maxSpeed":60,"boostSpeed":100,"maxHealth":50,"mounts":[
+            {"kind":"plume","effect":"p","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"EffectMinScale":0.4,"EffectMaxScale":1.6},
+            {"kind":"boost","effect":"b","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"EffectMinScale":0.7,"EffectMaxScale":1.3},
+            {"kind":"deck","effect":"d","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"kind":"lift","effect":"l","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}"#).unwrap();
+        let [plume, boost, deck, lift] = [&class.mounts[0], &class.mounts[1], &class.mounts[2], &class.mounts[3]];
+        assert!(class.mounts.iter().all(|m| !m.kind.enabled(false)));
+        assert!(plume.kind.enabled(true) && boost.kind.enabled(true));
+        assert!(!deck.kind.enabled(true) && !lift.kind.enabled(true));
+        assert_eq!(class.scale(plume, 50., 0., false, Surface::default()), None);
+        assert!((class.scale(plume, 50., 0., true, Surface::default()).unwrap() - 0.4).abs() < 1e-9);
+        assert!((class.scale(plume, 50., 100., true, Surface::default()).unwrap() - 1.6).abs() < 1e-9);
+        assert_eq!(class.scale(boost, 50., 60., true, Surface::default()), None);
+        assert!((class.scale(boost, 50., 100., true, Surface::default()).unwrap() - 1.3).abs() < 1e-9);
+        let low = |deck: f64, lifting: bool| Surface { deck, lifting, lift: 1. };
+        assert_eq!(class.scale(deck, 50., 0., true, low(0., true)), None);
+        assert_eq!(class.scale(deck, 50., 0., true, low(0.4, false)), Some(1.));
+        assert_eq!(class.scale(lift, 50., 0., true, low(0.4, false)), None);
+        assert!((class.scale(lift, 50., 0., true, low(1., true)).unwrap() - 1.).abs() < 1e-9);
+    }
+
     #[test]
     fn samples_follow_fractional_display_time_and_gate_damage_at_the_observed_tick() {
         let a = MountObservation {
@@ -1131,6 +1447,10 @@ mod tests {
             rotation: [0., 0., 0., 1.],
             health: 32.,
             thrusting: true,
+            deck: 0.,
+            lifting: false,
+            ground: f64::INFINITY,
+            lift: 1.,
         };
         let b = MountObservation {
             tick: 19.,
@@ -1145,6 +1465,7 @@ mod tests {
             alive: true,
             view: ViewState { inside: false, sockets: 0, rate: None },
             changed: None,
+            spent: 0,
         };
         assert_eq!(body.at(17.75).0.elements[12], 7.);
         assert_eq!(body.at(18.99).2, 32.);

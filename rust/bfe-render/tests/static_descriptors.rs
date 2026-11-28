@@ -141,3 +141,82 @@ fn placed_baked_programs_link_the_vertex_attributes_to_instance_light_rows() {
         }
     }
 }
+
+// A 2005 surface of each kind the battlefields beyond the two opening battles
+// name: baked colour with a bump map, a scrolling glow, painted ground of four
+// and of eight layers, far baked scenery, a surface without a texture, a
+// dynamically lit one with the lamps on, and a cloth-named one. Each has its
+// program at every shadow setting, so no such map stops at the display admission.
+#[test]
+fn every_2005_world_surface_kind_of_the_battlefields_has_its_program_at_every_shadow_setting() {
+    fn geometry(record: &Record) -> Geometry {
+        let size = |n: &str| match n { "position" | "normal" | "tangent" | "binormal" => 3, "uv" => 2, _ => 4 };
+        let mut vertices = vec![];
+        for (v, corner) in [[0., 0., 0.], [2., 0., 0.], [0., 0., 2.]].iter().enumerate() {
+            for name in &record.attributes {
+                match name.as_str() {
+                    "position" => vertices.extend(corner.map(|c| c as f32)),
+                    "normal" => vertices.extend([0., 1., 0.]),
+                    "uv" => vertices.extend([v as f32 * 0.5, 0.25]),
+                    // Unevenly lit corners: painted ground that is not one flat colour.
+                    "color" => vertices.extend([0.2 + 0.3 * v as f32, 0.3, 0.25 + 0.2 * v as f32, 1.]),
+                    _ => vertices.extend(std::iter::repeat_n(0.5, size(name))),
+                }
+            }
+        }
+        Geometry::new(record, &vertices, &[0, 1, 2]).unwrap()
+    }
+    let lit = |attributes: &[&str]| Record {
+        texture: "made_up_wall".into(), flags: 1, vertex_count: 3,
+        stride: attributes.iter().map(|n| match *n { "position" | "normal" | "tangent" | "binormal" => 3, "uv" => 2, _ => 4 }).sum(),
+        attributes: attributes.iter().map(|n| n.to_string()).collect(), ..Record::default()
+    };
+    let painted = |layers: usize| Record {
+        terrain: true, vertex_count: 3, stride: 7, attributes: vec!["position".into(), "color".into()],
+        layers: (0..layers).map(|i| format!("ground{i}")).collect(), ..Record::default()
+    };
+    let mut baked_bump = lit(&["position", "normal", "uv", "color", "tangent", "binormal"]);
+    baked_bump.color_kind = Some("lit".into());
+    let mut glow_scroll = lit(&["position", "normal", "uv"]);
+    glow_scroll.flags = 0;
+    glow_scroll.scroll = Some([0.5, 0.]);
+    let mut far_baked = lit(&["position", "normal", "uv", "color"]);
+    far_baked.color_kind = Some("lit".into());
+    far_baked.far = true;
+    let bare = lit(&["position", "normal"]);
+    let mut dynamic = lit(&["position", "normal", "uv"]);
+    dynamic.dynamic = true;
+    // A cloth-named surface: the shared geometry rule gives it the sway attribute.
+    let mut cloth = lit(&["position", "normal", "uv"]);
+    cloth.texture = "made_up_banner".into();
+    let full = bfe_render::static_layout::SAMPLERS_LENGTH;
+    let textured = |bump: bool| { let mut s = vec![-1; full]; s[0] = 3; if bump { s[1] = 4; } s };
+    let cases: [(&str, Record, bool, Vec<i32>, Vec<u8>, &[&str]); 8] = [
+        ("baked bump", baked_bump, false, textured(true), vec![], &["BAKED", "BUMP", "HAS_COLOR"]),
+        ("scrolling glow", glow_scroll, true, textured(false), vec![], &["GLOW", "SCROLL", "UNLIT"]),
+        ("four layers", painted(4), false, vec![0; full], [30, 30, 30, 127, 0, 0, 0, 0].repeat(3), &["TERRAIN_LAYERS 4"]),
+        ("eight layers", painted(8), false, vec![0; full], [16; 8].repeat(3), &["TERRAIN_LAYERS 8"]),
+        ("far baked", far_baked, false, textured(false), vec![], &["BAKED", "FAR", "HAS_COLOR"]),
+        ("no texture", bare, false, vec![-1; full], vec![], &["WORLD_SPACE"]),
+        ("dynamic", dynamic, false, textured(false), vec![], &["DYNAMIC"]),
+        ("cloth", cloth, false, textured(false), vec![], &["WORLD_SPACE"]),
+    ];
+    for (label, record, glow, samplers, weights, defines) in cases {
+        let geometry = geometry(&record);
+        assert_eq!(geometry.attributes.iter().any(|a| a.name == "fabricAnchor"), label == "cloth", "{label}");
+        let ext = ExtendedRecord { base: record, glow, ..ExtendedRecord::default() };
+        let surface = ExtendedSurface::resolve(&ext).unwrap();
+        let settings: &[[u32; 4]] = if ext.base.far { &[[0, 0, 0, 0]] } else { &[[0, 8, 0, 0], [2, 8, 1, 0], [3, 8, 1, 0], [4, 8, 1, 0], [0, 8, 0, 1], [4, 8, 1, 1]] };
+        for features in settings {
+            let material = Material::new_swbf2(&ext.base, &surface, &geometry, &weights, &samplers, features)
+                .unwrap_or_else(|e| panic!("{label} at {features:?}: {e}"));
+            let spec = bfe_render::programs::spec(&material.key).unwrap();
+            assert!(spec.fragment_prefix.contains("#define EXTENDED_LIGHT\n"), "{label}");
+            for define in defines {
+                assert!(spec.fragment_prefix.contains(&format!("#define {define}\n")), "{label}: {define} in {}", material.key);
+            }
+            assert_eq!(spec.fragment_prefix.contains(&format!("NUM_DIR_LIGHT_SHADOWS {}\n", features[0])), features[0] > 0, "{label}");
+            assert_eq!(spec.lamps, label == "dynamic" && features[3] != 0, "{label}");
+        }
+    }
+}

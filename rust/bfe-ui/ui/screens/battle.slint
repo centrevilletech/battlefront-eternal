@@ -3,13 +3,14 @@
 // renderer into the GL framebuffer before Slint renders, showing through
 // transparent regions here (see SCREENS.md section 4).
 
-import { Theme } from "../theme.slint";
+import { Theme, MenuSound } from "../theme.slint";
+import { Motion, MotionClock, MotionRole } from "../motion.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
 import { PageTab, TabStrip } from "../components/tab.slint";
 import { PageList, ListEntry } from "../components/list.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
 import { PagePattern, PageScrim, PageDim } from "../components/scrim.slint";
-import { PageTitle, PageText, TextRole } from "../components/typography.slint";
+import { PageBrand, PageTitle, PageText, TextRole } from "../components/typography.slint";
 import { PopupBox } from "../components/dialog.slint";
 import { Surface } from "../components/surface.slint";
 import { ThemePicker } from "main.slint";
@@ -59,6 +60,9 @@ export global BattleModel {
     in-out property <bool> scoreboard-visible: false;
     in-out property <bool> pause-open: false;
     in-out property <bool> waiting-prompt-visible: false;
+    // A line from the server in the middle of the screen (its "Waiting for players ..." while the
+    // battle waits for its Min Players to Start); empty: none.
+    in-out property <string> battle-notice: "";
     in-out property <float> waiting-prompt-opacity: 1.0;
 
     in-out property <int> theme-index: 2;
@@ -78,6 +82,10 @@ export global BattleModel {
     in-out property <float> swap-size: 40.0;
     in-out property <float> switch-hint-y: 0.0;
     in-out property <bool> countdown-visible: false;
+    // The hero offered to the player: the game's question ("Play as <hero>?") and the whole seconds
+    // left to take it, while its row is on the list.
+    in-out property <string> hero-offer-text: "";
+    in-out property <string> hero-offer-seconds: "";
     in-out property <string> countdown-text: "";
     in-out property <bool> countdown-winning: false;
     in-out property <float> countdown-y: 0.0;
@@ -287,7 +295,7 @@ export component BattleSpawnScreen inherits Rectangle {
             label: "SELECT SOLDIER";
         }
 
-        // .bfe-spawn-classes clips its windows at the roster column (the picked one slides 10px into it).
+        // .bfe-spawn-classes clips its windows at the roster column (a hovered one slides 4px into it).
         Rectangle {
             x: 0px;
             y: 0px;
@@ -329,6 +337,28 @@ export component BattleSpawnScreen inherits Rectangle {
             height: BattleModel.spawn-h * 1px;
             can-spawn: BattleModel.can-spawn;
             clicked => { BattleModel.spawn-clicked(); }
+        }
+
+        // The hero offer, as the game's HUD shows it (its question, then its seconds in large
+        // type), beside SPAWN while the hero's row is on the list.
+        if BattleModel.hero-offer-text != "" : VerticalLayout {
+            x: (BattleModel.spawn-x + BattleModel.spawn-w) * 1px + 2 * Theme.vw;
+            width: 24 * Theme.vw;
+            height: self.preferred-height;
+            y: (BattleModel.spawn-y + BattleModel.spawn-h * 0.5) * 1px - self.preferred-height / 2;
+            spacing: 0.2 * Theme.vh;
+            PageText {
+                role: TextRole.prompt;
+                text: BattleModel.hero-offer-text;
+                color: Theme.bfe-team-own;
+                horizontal-alignment: left;
+            }
+            PageText {
+                role: TextRole.heading;
+                text: BattleModel.hero-offer-seconds;
+                color: Theme.bfe-team-foe;
+                horizontal-alignment: left;
+            }
         }
 
         // .bfe-spawn-tactical's windows slide in from 4vw right (.6s after .3s).
@@ -540,10 +570,135 @@ export component BattleScoreboardScreen inherits Rectangle {
     }
 }
 
-export component BattlePauseScreen inherits Rectangle {
+component PauseMainBody inherits Rectangle {
+    in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    property <int> row-count: BattleModel.pause-subscreen == "options" ? 4 : BattleModel.pause-main-rows.length;
-    property <length> rows-height: root.row-count * Theme.button-height + max(0, root.row-count - 1) * Theme.bfe-gap + 8px;
+    property <length> rows-height: BattleModel.pause-main-rows.length * Theme.button-height
+        + max(0, BattleModel.pause-main-rows.length - 1) * Theme.bfe-gap + 8px;
+    property <length> pad-top: 7 * Theme.vh;
+    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
+    property <length> head-body-gap: 5 * Theme.vh;
+
+    m-pause := VerticalLayout { visible: false; x: 0px; y: 0px; for item in BattleModel.pause-main-rows: PageButton { label: item.label; } }
+
+    heading := PageTitle {
+        x: (root.width - self.width) / 2;
+        y: root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2;
+        title: "GAME PAUSED";
+        motion-leaving: root.leaving;
+    }
+
+    VerticalLayout {
+        x: (root.width - self.width) * 0.5;
+        y: heading.y + heading.height + root.head-body-gap + 4px;
+        width: min(max(root.button-width, m-pause.preferred-width), 86 * Theme.vw - 16px);
+        spacing: Theme.bfe-gap;
+
+        for item[idx] in BattleModel.pause-main-rows : PageButton {
+            width: parent.width;
+            label: item.label;
+            disabled: !item.enabled;
+            motion-leaving: root.leaving;
+            // Under the YES/NO popup or while leaving, rows take no input.
+            interactive: !root.leaving && BattleModel.pause-subscreen != "confirm";
+            highlighted: item.highlighted;
+            selected => { if (!root.leaving) { BattleModel.pause-row-hovered(idx); } }
+            activated => { if (!root.leaving) { BattleModel.pause-row-activated(idx); } }
+        }
+    }
+}
+
+component PauseOptionsBody inherits Rectangle {
+    in property <bool> leaving: false;
+    property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
+    property <length> rows-height: 4 * Theme.button-height + 3 * Theme.bfe-gap + 8px;
+    property <length> pad-top: 7 * Theme.vh;
+    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
+    property <length> head-body-gap: 5 * Theme.vh;
+
+    m-popt := VerticalLayout { visible: false; x: 0px; y: 0px; for label in ["GAME OPTIONS", "VIDEO OPTIONS", "AUDIO OPTIONS", "CONTROL OPTIONS", "ONLINE OPTIONS"]: PageButton { label: label; } }
+
+    heading := PageTitle {
+        x: (root.width - self.width) / 2;
+        y: root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2;
+        title: "OPTIONS";
+        motion-leaving: root.leaving;
+    }
+
+    VerticalLayout {
+        x: (root.width - self.width) * 0.5;
+        y: heading.y + heading.height + root.head-body-gap + 4px;
+        width: min(max(root.button-width, m-popt.preferred-width), 86 * Theme.vw - 16px);
+        spacing: Theme.bfe-gap;
+
+        for label[idx] in [
+            "GAME OPTIONS",
+            "VIDEO OPTIONS",
+            "AUDIO OPTIONS",
+            "CONTROL OPTIONS",
+        ] : PageButton {
+            width: parent.width;
+            label: label;
+            motion-leaving: root.leaving;
+            interactive: !root.leaving;
+            highlighted: (root.leaving || !BattleModel.pause-back-focused) && BattleModel.pause-option-focused == idx;
+            selected => { if (!root.leaving) { BattleModel.pause-option-hovered(idx); } }
+            activated => { if (!root.leaving) { BattleModel.pause-option-activated(idx); } }
+        }
+    }
+}
+
+component PausePlayerListBody inherits Rectangle {
+    in property <bool> leaving: false;
+    property <length> pad-top: 7 * Theme.vh;
+    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    clock := MotionClock {}
+    property <bool> body-moves: root.leaving || clock.entering || clock.leaving;
+    property <float> body-p: (root.leaving || clock.leaving) ? Motion.body-out : Motion.body-in;
+
+    heading := PageTitle {
+        x: (root.width - self.width) / 2;
+        y: root.pad-top;
+        title: "PLAYER LIST";
+        motion-leaving: root.leaving;
+    }
+
+    Rectangle {
+        x: (root.width - Theme.bfe-page-frame) / 2;
+        y: heading.y + heading.height + Theme.head-gap;
+        width: Theme.bfe-page-frame;
+        height: root.height - self.y - root.pad-bottom;
+        opacity: !root.body-moves ? 1 : (root.leaving || clock.leaving) ? 1 - root.body-p : root.body-p;
+        transform-scale-x: !root.body-moves ? 1 : (root.leaving || clock.leaving) ? 1 - 0.03 * root.body-p : 0.97 + 0.03 * root.body-p;
+        transform-scale-y: self.transform-scale-x;
+
+        PageList {
+            x: 0px;
+            y: !root.body-moves || root.leaving || clock.leaving ? 0px : (1 - root.body-p) * 2 * Theme.vh;
+            width: parent.width;
+            height: parent.height;
+            disabled: root.leaving;
+            columns: [1];
+            entries: BattleModel.pause-players;
+            selected-index: BattleModel.pause-selected-player;
+            chosen(idx) => { if (!root.leaving) { BattleModel.pause-player-selected(idx); } }
+        }
+    }
+}
+
+export component BattlePauseScreen inherits Rectangle {
+    property <bool> pause-main-active: !OptionsModel.battle-open
+        && (BattleModel.pause-subscreen == "main" || BattleModel.pause-subscreen == "confirm");
+    property <bool> pause-options-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "options";
+    property <bool> pause-players-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "playerlist";
+    property <bool> pause-optpage-leaving: !OptionsModel.battle-open
+        && (Motion.leaving-panel == "pause:game"
+            || Motion.leaving-panel == "pause:video"
+            || Motion.leaving-panel == "pause:audio"
+            || Motion.leaving-panel == "pause:controls"
+            || Motion.leaving-panel == "pause:page");
     width: 100%;
     height: 100%;
     background: transparent;
@@ -557,95 +712,68 @@ export component BattlePauseScreen inherits Rectangle {
         opacity: BattleModel.waiting-prompt-opacity;
     }
 
-    if BattleModel.pause-open : Rectangle {
+    // Kept while it leaves after closing (motion.slint), its parts going out as a screen's do.
+    if BattleModel.pause-open || Motion.leaving-drawing == "pause" : Rectangle {
         width: 100%;
         height: 100%;
         background: transparent;
+        // The menus come up over the battle in a quarter second, and go in one (motion.slint).
+        pause-clock := MotionClock {}
+        opacity: pause-clock.leaving ? 1 - Motion.page-out : pause-clock.entering ? Motion.page-in : 1;
 
         PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
         PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; overlay: true; }
+        // Single persistent dim layer over the pause overlay so playerlist and option pages glide
+        // smoothly in and out over 0.45s without 1-frame snap flashes.
         PageDim {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
-            dimmed: BattleModel.pause-subscreen == "playerlist";
+            dimmed: BattleModel.pause-subscreen == "playerlist" || OptionsModel.battle-open;
+        }
+        PageBrand { x: Theme.bfe-edge; y: 2.6 * Theme.vh + 9px; }
+
+        if root.pause-main-active || Motion.leaving-panel == "pause:main" : PauseMainBody {
+            z: root.pause-main-active ? 0 : -1;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            leaving: !root.pause-main-active;
         }
 
-        if OptionsModel.battle-open : OptionsScreenHost {
+        if root.pause-options-active || Motion.leaving-panel == "pause:options" : PauseOptionsBody {
+            z: root.pause-options-active ? 0 : -1;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            leaving: !root.pause-options-active;
+        }
+
+        if root.pause-players-active || Motion.leaving-panel == "pause:playerlist" : PausePlayerListBody {
+            z: root.pause-players-active ? 0 : -1;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            leaving: !root.pause-players-active;
+        }
+
+        if OptionsModel.battle-open || root.pause-optpage-leaving : OptionsScreenHost {
+            z: OptionsModel.battle-open ? 0 : -1;
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
             backdrop: false;
+            panel-leaving: !OptionsModel.battle-open;
         }
 
-        if !OptionsModel.battle-open : pframe := ScreenFrame {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
-            title: BattleModel.pause-subscreen == "options"
-                ? "OPTIONS"
-                : BattleModel.pause-subscreen == "playerlist" ? "PLAYER LIST" : "GAME PAUSED";
-            layout: BattleModel.pause-subscreen == "playerlist"
-                ? ScreenLayout.regular
-                : ScreenLayout.rows;
-            body-content-height: root.rows-height;
-            brand-visible: true;
-            left-label: "BACK";
-            left-activated => { BattleModel.pause-back-activated(); }
-
-            m-pause := VerticalLayout { visible: false; x: 0px; y: 0px; for item in BattleModel.pause-main-rows: PageButton { label: item.label; } }
-            if BattleModel.pause-subscreen == "main" || BattleModel.pause-subscreen == "confirm" : VerticalLayout {
-                x: (pframe.body-width - self.width) * 0.5;
-                y: 4px;
-                width: min(max(root.button-width, m-pause.preferred-width), 86 * Theme.vw - 16px);
-                spacing: Theme.bfe-gap;
-
-                for item[idx] in BattleModel.pause-main-rows : PageButton {
-                    width: parent.width;
-                    label: item.label;
-                    disabled: !item.enabled;
-                    // Under the YES/NO popup the rows neither light (the clicked row keeps the focus) nor answer.
-                    interactive: BattleModel.pause-subscreen != "confirm";
-                    highlighted: item.highlighted;
-                    selected => { BattleModel.pause-row-hovered(idx); }
-                    activated => { BattleModel.pause-row-activated(idx); }
-                }
-            }
-
-            m-popt := VerticalLayout { visible: false; x: 0px; y: 0px; for label in ["GAME OPTIONS", "VIDEO OPTIONS", "AUDIO OPTIONS", "CONTROL OPTIONS", "ONLINE OPTIONS"]: PageButton { label: label; } }
-            if BattleModel.pause-subscreen == "options" : VerticalLayout {
-                x: (pframe.body-width - self.width) * 0.5;
-                y: 4px;
-                width: min(max(root.button-width, m-popt.preferred-width), 86 * Theme.vw - 16px);
-                spacing: Theme.bfe-gap;
-
-                for label[idx] in [
-                    "GAME OPTIONS",
-                    "VIDEO OPTIONS",
-                    "AUDIO OPTIONS",
-                    "CONTROL OPTIONS",
-                ] : PageButton {
-                    width: parent.width;
-                    label: label;
-                    highlighted: BattleModel.pause-option-focused == idx && !BattleModel.pause-back-focused;
-                    selected => { BattleModel.pause-option-hovered(idx); }
-                    activated => { BattleModel.pause-option-activated(idx); }
-                }
-            }
-
-            if BattleModel.pause-subscreen == "playerlist" : PageList {
-                x: 0px;
-                y: 0px;
-                width: pframe.body-width;
-                height: pframe.body-height;
-                columns: [1];
-                entries: BattleModel.pause-players;
-                selected-index: BattleModel.pause-selected-player;
-                chosen(idx) => { BattleModel.pause-player-selected(idx); }
-            }
+        if !OptionsModel.battle-open : PageButton {
+            x: (parent.width - Theme.bfe-page-frame) / 2;
+            y: parent.height - Theme.footer-bottom - self.height;
+            label: "BACK";
+            variant: ButtonVariant.small;
+            motion-role: MotionRole.foot;
+            motion-steady: Motion.leaving-panel != "";
+            focus-on-hover: false;
+            highlighted: BattleModel.pause-back-focused;
+            accept-sound: MenuSound.exit;
+            selected => { BattleModel.pause-back-hovered(); }
+            activated => { BattleModel.pause-back-activated(); }
         }
 
         if BattleModel.theme-picker-open : TouchArea {
@@ -658,7 +786,7 @@ export component BattlePauseScreen inherits Rectangle {
 
         // Under the confirmation popup the picker is drawn sharp on the modal layer instead (BattleModalScreen),
         // it above the blurred page.
-        if BattleModel.pause-subscreen != "confirm" : ThemePicker {
+        if BattleModel.pause-subscreen != "confirm" && !Motion.popup-closing : ThemePicker {
             x: parent.width - Theme.bfe-edge - self.width;
             y: 18px;
             current-index <=> BattleModel.theme-index;
@@ -674,17 +802,20 @@ export component BattleModalScreen inherits Rectangle {
     background: transparent;
 
     // Dialogs of an option page opened over the paused battle (key capture, credits-style notices).
-    if BattleModel.pause-open && OptionsModel.battle-open && OptionsModel.modal-open : OptionsModalOverlay {
+    if BattleModel.pause-open && OptionsModel.battle-open && (OptionsModel.modal-open || Motion.popup-closing) : OptionsModalOverlay {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
+        background: Theme.popup-backdrop.transparentize(OptionsModel.modal-open ? 1 - Motion.popup-fade : Motion.popup-out);
     }
 
-    if BattleModel.pause-open && BattleModel.pause-subscreen == "confirm" : Rectangle {
+    // The question fades in with its box and out again when answered (motion.slint).
+    if BattleModel.pause-open && (BattleModel.pause-subscreen == "confirm" || Motion.popup-closing) : Rectangle {
+        property <bool> asking: BattleModel.pause-subscreen == "confirm";
         width: 100%;
         height: 100%;
-        background: Theme.popup-backdrop;
+        background: Theme.popup-backdrop.transparentize(self.asking ? 1 - Motion.popup-fade : Motion.popup-out);
 
         TouchArea {
             width: 100%;
@@ -706,9 +837,9 @@ export component BattleModalScreen inherits Rectangle {
             accept-label: "YES";
             cancel-label: "NO";
             selected-button: BattleModel.pause-confirm-focused-button;
-            button-hovered(i) => { BattleModel.pause-confirm-hovered(i); }
-            accepted => { BattleModel.pause-confirm-accepted(); }
-            cancelled => { BattleModel.pause-confirm-cancelled(); }
+            button-hovered(i) => { if (parent.asking) { BattleModel.pause-confirm-hovered(i); } }
+            accepted => { if (parent.asking) { BattleModel.pause-confirm-accepted(); } }
+            cancelled => { if (parent.asking) { BattleModel.pause-confirm-cancelled(); } }
         }
     }
 }
@@ -816,7 +947,15 @@ export component BattleScreen inherits Rectangle {
         height: parent.height;
     }
 
-    if BattleModel.pause-open || BattleModel.waiting-prompt-visible : BattlePauseScreen {
+    if BattleModel.battle-notice != "" && !BattleModel.pause-open : PageText {
+        x: 0px;
+        y: (parent.height - self.height) * 0.5;
+        width: parent.width;
+        role: TextRole.prompt;
+        text: BattleModel.battle-notice;
+    }
+
+    if BattleModel.pause-open || BattleModel.waiting-prompt-visible || Motion.leaving-drawing == "pause" : BattlePauseScreen {
         x: 0px;
         y: 0px;
         width: parent.width;

@@ -11,6 +11,8 @@ pub mod endpoint;
 pub mod stun;
 pub mod turn;
 pub mod server;
+pub mod tcp;
+pub mod resolve;
 
 // Static string slices keep protocol errors copyable without allocating on the
 // packet path when a malformed frame or exhausted stream budget triggers a close.

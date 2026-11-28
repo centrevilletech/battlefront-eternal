@@ -203,6 +203,14 @@ pub(super) fn text_truthy<'a>(def: &'a Value, key: &str, fallback: &'a str) -> &
     def.get(key).filter(|v| v.truthy()).and_then(Value::as_str).unwrap_or(fallback)
 }
 
+/// The effects a class plays on a health and an ammo gain when it names none
+/// of its own: the 2004 game's `Powerup_blue` and `Powerup_red`. The 2005 game
+/// has no such default (no 2005 class names a gain effect, and neither its
+/// program nor its data holds those names), so a 2005 class plays none.
+pub(super) fn gain_effect_defaults(family: bfe_content::GameFamily) -> (&'static str, &'static str) {
+    if family == bfe_content::GameFamily::Swbf2 { ("", "") } else { ("Powerup_blue", "Powerup_red") }
+}
+
 /// F3Hulls.prepare keeps the model's local sphere centre and the larger of
 /// its radius and half the box diagonal. Vector3.length uses sqrt(x*x+...).
 #[derive(Clone, Copy, Debug)]
@@ -881,9 +889,10 @@ pub fn prepare_unit_services(cx:&mut super::Cx<'_>,class:&ClassDef,_key:F3UnitKe
                     drops.push(DropEntry {def,probability_tag:words[0] as u32,probability:words[1]});
                 }
             }
+            let (health_effect,ammo_effect)=gain_effect_defaults(content.battle.family);
             let row=F3UnitItems {class:class_id,explosion,drops,add_health:bfe_content::js::to_number(class.record.get("AddHealth")),
-                health_effect:services.intern(text_truthy(&class.record,"HealthGainEffect","Powerup_blue")),
-                ammo_effect:services.intern(text_truthy(&class.record,"AmmoGainEffect","Powerup_red"))};
+                health_effect:services.intern(text_truthy(&class.record,"HealthGainEffect",health_effect)),
+                ammo_effect:services.intern(text_truthy(&class.record,"AmmoGainEffect",ammo_effect))};
             services.calls.push(export(Entry::UnitItems(row),services.strings)?);
         }
         let ids=weapons.sent.iter().map(|value|services.bindings.combat.weapons.get(value).ok_or_else(||error("prepared weapon lost its combat id"))).collect::<Result<Vec<_>,_>>()?;
@@ -919,4 +928,15 @@ pub fn dispenser_calls(cx:&mut super::Cx<'_>,class:&ClassDef,key:F3UnitKey,chara
         }
         Ok(((),calls))
     })?;Ok(calls)
+}
+
+#[cfg(test)]
+mod gain_effect_tests {
+    use bfe_content::GameFamily;
+
+    #[test]
+    fn a_2004_class_keeps_the_default_gain_effects_and_a_2005_class_has_none() {
+        assert_eq!(super::gain_effect_defaults(GameFamily::Swbf1), ("Powerup_blue", "Powerup_red"));
+        assert_eq!(super::gain_effect_defaults(GameFamily::Swbf2), ("", ""));
+    }
 }

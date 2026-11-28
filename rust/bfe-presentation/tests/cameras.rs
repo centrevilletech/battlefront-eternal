@@ -727,3 +727,145 @@ fn swbf2_soldier_camera_boom_shorter_than_near_casts_back_past_track_center() {
     assert!(direction.dot(&boom) < 0.0, "the ray runs back past TrackCenter");
     assert!((cam.p.distance_to(&pivot) - 0.34).abs() < 1e-9, "eye {}", cam.p.distance_to(&pivot));
 }
+
+// A soldier thrown backward against a wall at his back: the 2005 chase camera keeps its eye in front of the wall, deeper into it than the
+// near distance only for the frames the round-robin sweep takes to see the wall again. The game casts one ray a frame over five offsets
+// and keeps the last result of each, so a result is at most four frames old: the eye can stand behind a face by the near distance plus
+// what the pivot travels toward it in four frames, at any frame rate. Once the soldier lies still it is the near distance and no more.
+#[test]
+fn a_thrown_soldiers_chase_camera_stays_in_front_of_a_wall_within_the_sweeps_bound() {
+    use bfe_presentation::cameras::{motion::Motion, soldier, Camera};
+    // A wall 0.4 m thick across the boom, 2 m behind the soldier's start (the camera looks along +z, the wall is at -z).
+    let wall = || BoxWorld { boxes: vec![([-6.0, -1.0, -2.4], [6.0, 5.0, -2.0])] };
+    let def = soldier::Def::default();
+    let near = 0.3;
+    let (toward_wall, rise, gravity) = (8.5_f64, 6.0_f64, 20.0_f64);
+    let top_speed = (toward_wall * toward_wall + rise * rise).sqrt();
+    for hz in [60.0_f64, 144.0] {
+        let dt = 1.0 / hz;
+        let mut world = wall();
+        let mut cam = Camera {
+            p: Vector3::new(0.0, 0.0, 0.0),
+            q: three::Quaternion::default(),
+            up: Vector3::new(0.0, 1.0, 0.0),
+            fov: 65.0,
+            aspect: 16.0 / 9.0,
+            near,
+            far: 1000.0,
+        };
+        let mut camera = soldier::Soldier::new();
+        camera.near_clearance = true;
+        let (mut z, mut y, mut vz, mut vy) = (0.5_f64, 0.0_f64, -toward_wall, rise);
+        let mut deepest: f64 = 0.0;
+        let mut still_since = None;
+        let frames = (5.0 * hz) as usize;
+        for frame in 0..frames {
+            let time = frame as f64 * dt;
+            // At rest for 1 s, then thrown; the body stops at the wall face (radius 0.3) and on the floor.
+            if time >= 1.0 {
+                vy -= gravity * dt;
+                z += vz * dt;
+                y += vy * dt;
+                if z <= -1.7 {
+                    z = -1.7;
+                    vz = 0.0;
+                }
+                if y <= 0.0 {
+                    y = 0.0;
+                    vy = 0.0;
+                    if vz == 0.0 && still_since.is_none() {
+                        still_since = Some(time);
+                    }
+                }
+            }
+            let input = soldier::Input {
+                feet: Vector3::new(0.0, y, z),
+                yaw: 0.0,
+                pitch: 0.0,
+                posture: 0,
+                zoom: 1.0,
+                first: false,
+                responsive: true,
+                eye: None,
+                crouch: 0.0,
+                follow: 0.0,
+            };
+            camera.frame::<V8, _>(dt, &input, &def, &Motion::default(), &mut cam, &mut world);
+            let section = def.sections[0];
+            let pivot = soldier::pivot::<V8>(input.feet, 0.0, soldier::v(section.center));
+            let boom = Vector3::new(cam.p.x - pivot.x, cam.p.y - pivot.y, cam.p.z - pivot.z);
+            let length = boom.length();
+            let direction = Vector3::new(boom.x / length, boom.y / length, boom.z / length);
+            let depth = world.cast(pivot, direction, length, false).map_or(0.0, |hit| length - hit);
+            deepest = deepest.max(depth);
+            if still_since.is_some_and(|since| time > since + 1.0) {
+                assert!(depth <= near + 1e-6, "{hz} Hz, at rest, frame {frame}: the eye is {depth} m behind a wall face");
+            }
+        }
+        let bound = near + 4.0 * top_speed * dt;
+        assert!(deepest <= bound, "{hz} Hz: the eye went {deepest} m behind a wall face, bound {bound}");
+        assert!(still_since.is_some(), "the soldier lands");
+    }
+}
+
+#[test]
+fn a_2005_soldiers_chase_camera_eases_its_place_at_thirty_a_second_and_never_trails_behind_a_wall() {
+    use bfe_presentation::cameras::{math::rotate, motion::Motion, soldier, Camera};
+    let def = soldier::Def::default();
+    let section = def.sections[0];
+    let dt = 1.0 / 60.0;
+    let mut cam = Camera {
+        p: Vector3::new(0.0, 0.0, 0.0),
+        q: three::Quaternion::default(),
+        up: Vector3::new(0.0, 1.0, 0.0),
+        fov: 65.0,
+        aspect: 4.0 / 3.0,
+        near: 0.3,
+        far: 1000.0,
+    };
+    let mut camera = soldier::Soldier::new();
+    camera.near_clearance = true;
+    let input = |x: f64| soldier::Input {
+        feet: Vector3::new(x, 0.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        posture: 0,
+        zoom: 1.0,
+        first: false,
+        responsive: true,
+        eye: None,
+        crouch: 0.0,
+        follow: 0.0,
+    };
+    let target = |x: f64, cam: &Camera| {
+        let pivot = soldier::pivot::<V8>(Vector3::new(x, 0.0, 0.0), 0.0, soldier::v(section.center));
+        let boom = rotate(soldier::v(section.offset), cam.q);
+        Vector3::new(pivot.x + boom.x, pivot.y + boom.y, pivot.z + boom.z)
+    };
+    let mut open = BoxWorld { boxes: vec![] };
+    // A fresh camera takes its target at once.
+    camera.frame::<V8, _>(dt, &input(0.0), &def, &Motion::default(), &mut cam, &mut open);
+    assert!(cam.p.distance_to(&target(0.0, &cam)) < 1e-9);
+    // The soldier steps 1 m sideways within a frame: the place follows by 1 - exp(-30 dt) of it on the camera's axis.
+    camera.frame::<V8, _>(dt, &input(1.0), &def, &Motion::default(), &mut cam, &mut open);
+    let followed = cam.p.x - target(0.0, &cam).x;
+    let expected = 1.0 - (-30.0 * dt).exp();
+    assert!((followed - expected).abs() < 1e-9, "followed {followed} m, expected {expected}");
+    assert!((cam.p.y - target(1.0, &cam).y).abs() < 1e-9 && (cam.p.z - target(1.0, &cam).z).abs() < 1e-9);
+    // A fifth of a second later it is there to within a centimetre.
+    for _ in 0..12 {
+        camera.frame::<V8, _>(dt, &input(1.0), &def, &Motion::default(), &mut cam, &mut open);
+    }
+    assert!(cam.p.distance_to(&target(1.0, &cam)) < 0.01);
+    // A wall across the boom pulls the target in at once; the eased place is never left behind it.
+    let mut walled = BoxWorld { boxes: vec![([-6.0, -1.0, -2.4], [6.0, 5.0, -2.0])] };
+    for frame in 0..10 {
+        camera.frame::<V8, _>(dt, &input(1.0), &def, &Motion::default(), &mut cam, &mut walled);
+        let pivot = soldier::pivot::<V8>(Vector3::new(1.0, 0.0, 0.0), 0.0, soldier::v(section.center));
+        let allowed = camera.reach * soldier::v(section.offset).length();
+        let at = cam.p.distance_to(&pivot);
+        // To within what is left of the 1 m step's trail (exp(-30 x 13 / 60), under 2 mm).
+        assert!(at <= allowed + 2e-3, "frame {frame}: the place is {at} m from the pivot, the target {allowed}");
+    }
+    assert!(camera.reach < 0.9, "the wall pulled the camera in");
+}

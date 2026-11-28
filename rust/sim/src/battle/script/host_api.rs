@@ -120,6 +120,8 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
         ("ScriptCB_GetAssaultScoreLimit", host_get_assault_score_limit),
         ("ScriptCB_GetHuntScoreLimit", host_get_hunt_score_limit),
         ("ScriptCB_GetHuntMaxTimeLimit", host_get_hunt_max_time_limit),
+        ("ScriptCB_GetCONNumBots", host_get_con_num_bots),
+        ("ScriptCB_GetCONMaxTimeLimit", host_get_con_max_time_limit),
         ("ScriptCB_GetUberScoreLimit", host_get_uber_score_limit),
         ("ScriptCB_SetUberScoreLimit", host_set_uber_score_limit),
         ("ScriptCB_ShowHuntScoreLimit", host_show_hunt_score_limit),
@@ -167,6 +169,15 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
     }
 
     set_unknown_global_handler(vm, |ctx, name| {
+        // The game's command post calls, served when a mission makes them.
+        if let Some(served) = super::conquest::served(name) {
+            return served(ctx);
+        }
+        // The flag calls are found by name when a script first calls one,
+        // so a mission that never does keeps the globals it always had.
+        if let Some(&(_, func)) = CTF_BINDINGS.iter().find(|(n, _)| *n == name) {
+            return func(ctx);
+        }
         charge(ctx)?;
         // Count unknown calls in BOTH strict and permissive modes before returning/throwing.
         if name.len() > 256 { return Err(ScriptError::ResourceLimit("mission global name")); }
@@ -184,7 +195,43 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
     Ok(())
 }
 
-fn charge(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+/// Calls served by name: not globals, a call by one of these names reaches
+/// its function through the unknown-global handler, so a mission that never
+/// makes one keeps the script state it had. Group 11: Capture the Flag, and
+/// the object queries its missions make.
+const CTF_BINDINGS: &[(&str, ScriptNativeFn<HostState>)] = &[
+    ("GetObjectHealth", host_get_object_health),
+    ("GetObjectPtr", host_get_object_ptr),
+    ("GetRegion", host_get_region),
+    ("GetRegionName", host_get_region_name),
+    ("ActivateRegion", host_activate_region),
+    ("DeactivateRegion", host_deactivate_region),
+    ("IsCharacterInRegion", host_is_character_in_region),
+    ("OnEnterRegion", host_on_enter_region),
+    ("ReleaseEnterRegion", host_release_enter_region),
+    ("OnFlagPickUp", host_on_flag_pick_up),
+    ("ReleaseFlagPickUp", host_release_flag_pick_up),
+    ("OnFlagDrop", host_on_flag_drop),
+    ("ReleaseFlagDrop", host_release_flag_drop),
+    ("OnFlagReset", host_on_flag_reset),
+    ("ReleaseFlagReset", host_release_flag_reset),
+    ("GetFlagCarrier", host_get_flag_carrier),
+    ("CanCharacterInteractWithFlag", host_can_character_interact_with_flag),
+    ("AddFlagCapturePoints", host_add_flag_capture_points),
+    ("SetClassProperty", host_set_class_property),
+    ("MapAddRegionMarker", host_map_add_region_marker),
+    ("MapRemoveRegionMarker", host_map_remove_region_marker),
+    ("ScriptCB_GetCTFNumBots", host_get_ctf_num_bots),
+    ("ScriptCB_GetCTFCaptureLimit", host_get_ctf_capture_limit),
+    ("ScriptCB_GetCTFMaxTimeLimit", host_get_ctf_max_time_limit),
+    ("ScriptCB_GetMissionTime", host_get_mission_time),
+    // The navigation calls a mission makes beside DisableBarriers and
+    // BlockPlanningGraphArcs.
+    ("EnableBarriers", host_enable_barriers),
+    ("UnblockPlanningGraphArcs", host_unblock_planning_graph_arcs),
+];
+
+pub(super) fn charge(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     let n = ctx.arg_count();
     if n > 64 { return Err(ScriptError::ResourceLimit("mission arguments")); }
     let mut cost = 1 + n / 8;
@@ -485,7 +532,16 @@ fn host_set_unit_count(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
 fn host_set_reinforcement_count(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let Some(team) = playable_team(ctx, "SetReinforcementCount")? else { return Ok(()) };
-    let raw = check_int(ctx, 1)?;
+    let mut raw = check_int(ctx, 1)?;
+    // The game scales a Conquest team's first finite count by the launcher's Reinforcements
+    // percentage; later counts, and an unlimited one, are kept as the script sets them.
+    if let (Some(percent), Some(slot)) = (ctx.host().mode_limits.reinforcement_percent, team_slot(team)) {
+        let bit = 1u8 << slot;
+        if raw >= 0 && ctx.host().mode_limits.scaled_teams & bit == 0 {
+            raw = raw.saturating_mul(i32::try_from(percent).unwrap_or(i32::MAX)) / 100;
+            ctx.host_mut().mode_limits.scaled_teams |= bit;
+        }
+    }
     let target = if raw < 0 {
         Reinforcements::Unlimited
     } else {
@@ -529,7 +585,8 @@ fn host_add_unit_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
     charge(ctx)?;
     setup_only(ctx)?;
     let Some(team) = playable_team(ctx, "AddUnitClass")? else { return Ok(()) };
-    let class_name = check_string(ctx, 1)?;
+    // The game finds classes without regard to case, and a script may spell one in capitals.
+    let class_name = check_string(ctx, 1)?.to_ascii_lowercase();
     let min_units = opt_int(ctx, 2, 0)?;
     let max_units = if ctx.arg(3).is_nil() {
         None
@@ -897,6 +954,42 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     let num_val = ctx.vm().to_number(val).and_then(lua_to_finite_f64);
     let flag_val = arg_flag(ctx, 2, false);
 
+    // A flag's own keys: the region that sends it home, whether its own team
+    // may take it, and its models lying and carried.
+    if let ObjectHandle::Flag(flag) = handle {
+        let raw = ctx.vm().string_bytes(prop_sid).ok_or(ScriptError::InvalidHandle("string"))?;
+        let lying = ascii_bytes_eq_ignore_case(raw, b"geometryname");
+        if lying || ascii_bytes_eq_ignore_case(raw, b"carriedgeometryname") {
+            let name = match val {
+                ScriptValue::String(sid) => ctx.vm().string_str(sid).map(std::sync::Arc::<str>::from),
+                _ => None,
+            };
+            let done = name.and_then(|name| with_actions(|a| {
+                let f = a.ctf_mut().and_then(|c| c.flags.get_mut(flag as usize))?;
+                *(if lying { &mut f.geometry } else { &mut f.carried_geometry }) = Some(name);
+                Some(())
+            }).flatten());
+            if done.is_none() {
+                record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetProperty");
+            }
+            return ctx.push_return(ScriptValue::Bool(done.is_some()));
+        }
+        let home = ascii_bytes_eq_ignore_case(raw, b"homeregion");
+        if home || ascii_bytes_eq_ignore_case(raw, b"allowteampickup") {
+            let region = if home { arg_region(ctx, 2) } else { None };
+            let done = with_actions(|a| {
+                let f = a.ctf_mut().and_then(|c| c.flags.get_mut(flag as usize))?;
+                if home { f.home_region = region; } else { f.allow_team_pickup = flag_val; }
+                Some(())
+            }).flatten();
+            if done.is_none() || (home && region.is_none()) {
+                record_rule_error(ctx.host_mut(), if done.is_none() { RuleError::StaleHandle } else { RuleError::UnknownName }, "SetProperty");
+                return ctx.push_return(ScriptValue::Bool(false));
+            }
+            return ctx.push_return(ScriptValue::Bool(true));
+        }
+    }
+
     // Match property key directly on exact raw ASCII bytes (case-insensitive,
     // whitespace significant; zero allocation).
     let property = {
@@ -1104,10 +1197,39 @@ fn host_disable_barriers(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), S
 fn host_block_planning_graph_arcs(
     ctx: &mut ScriptCallCtx<'_, HostState>,
 ) -> Result<(), ScriptError> {
+    planning_arcs(ctx, true)
+}
+
+fn host_unblock_planning_graph_arcs(
+    ctx: &mut ScriptCallCtx<'_, HostState>,
+) -> Result<(), ScriptError> {
+    planning_arcs(ctx, false)
+}
+
+/// Block or unblock the planning-graph arcs (or arc groups) of one name for
+/// the bots' routes.
+fn planning_arcs(ctx: &mut ScriptCallCtx<'_, HostState>, blocked: bool) -> Result<(), ScriptError> {
     charge(ctx)?;
-    check_string_id(ctx, 0)?;
-    record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "mission region or navigation");
-    ctx.push_return(ScriptValue::Bool(false))
+    let name = check_string(ctx, 0)?;
+    let result = with_actions(|actions| actions.set_planning_arcs(&name, blocked));
+    if let Some(Ok(())) = result {
+        ctx.push_return(ScriptValue::Bool(true))
+    } else {
+        record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "mission region or navigation");
+        ctx.push_return(ScriptValue::Bool(false))
+    }
+}
+
+fn host_enable_barriers(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let name = check_string(ctx, 0)?;
+    let result = with_actions(|actions| actions.set_passage_barrier(&name, true));
+    if let Some(Ok(())) = result {
+        ctx.push_return(ScriptValue::Bool(true))
+    } else {
+        record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "mission region or navigation");
+        ctx.push_return(ScriptValue::Bool(false))
+    }
 }
 
 fn host_add_death_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
@@ -1121,7 +1243,7 @@ fn host_add_death_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), S
 // Group 5: Events & callbacks
 // ---------------------------------------------------------------------------
 
-fn register_listener(
+pub(super) fn register_listener(
     ctx: &mut ScriptCallCtx<'_, HostState>,
     cb_idx: usize,
     family: ListenerFamily,
@@ -1180,7 +1302,7 @@ fn host_on_object_respawn_name(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result
     register_object(ctx, ListenerFamily::ObjectRespawn)
 }
 
-fn release_listener_family(
+pub(super) fn release_listener_family(
     ctx: &mut ScriptCallCtx<'_, HostState>,
     family: ListenerFamily,
 ) -> Result<(), ScriptError> {
@@ -1492,6 +1614,8 @@ fn host_complete_objective(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
 fn host_set_flag_gameplay_type(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let mode = check_string(ctx, 0)?;
+    let gameplay = crate::battle::ctf::Gameplay::parse(mode.as_bytes());
+    with_actions(|a| a.ctf_mut().map(|c| c.gameplay = gameplay));
     ctx.host_mut().match_flags.flag_gameplay_type = mode;
     Ok(())
 }
@@ -1685,6 +1809,20 @@ fn host_get_hunt_max_time_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Resul
     ctx.push_return(ScriptValue::Number(limit))
 }
 
+/// A Conquest battle's AI units per team: the session's count, as Assault's.
+fn host_get_con_num_bots(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let bots = ctx.host().config.effective_assault_num_bots() as f32;
+    ctx.push_return(ScriptValue::Number(bots))
+}
+
+/// A Conquest battle's time limit in seconds (0: none, the game's own start value).
+fn host_get_con_max_time_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let limit = ctx.host().mode_limits.conquest_max_time_limit.unwrap_or(0) as f32;
+    ctx.push_return(ScriptValue::Number(limit))
+}
+
 fn host_get_uber_score_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let limit = ctx.host().config.effective_uber_score_limit() as f32;
@@ -1823,7 +1961,7 @@ fn host_audio_stream_append_segments(
             .setup
             .audio_streams
             .iter_mut()
-            .find(|s| s.handle == handle && s.lvl_path == lvl_path)
+            .find(|s| s.handle == handle && s.lvl_path.eq_ignore_ascii_case(&lvl_path))
         {
             stream.appended.push((lvl_path, stream_id));
             return ctx.push_return(ScriptValue::Number(handle as f32));
@@ -2146,6 +2284,330 @@ fn host_add_space_assault_destroy_points(
         .or_else(||with_actions(|a|a.object_team(&handle).ok()).flatten().map(|t|t as i32));
     if let Some(team)=team {with_actions(|a|ctx.host_mut().credit_points(a,credit,team,points));}
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Group 11: Capture the Flag (flags and the regions scripts watch)
+// ---------------------------------------------------------------------------
+
+/// A flag game's time limit (minutes, 0 is off) as the game's own Instant Action
+/// settings start it; the capture limit is [`super::state::DEFAULT_CTF_CAPTURE_LIMIT`].
+const CTF_MAX_TIME_MINUTES: u32 = 0;
+
+/// A region argument: its name, or the number `GetRegion` and region
+/// callbacks hand out (its index plus one).
+fn arg_region(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<u32> {
+    match ctx.arg(idx) {
+        ScriptValue::Number(n) => {
+            let region = lua_to_exact_handle(n)?.checked_sub(1)?;
+            with_actions(|a| a.ctf().is_some_and(|c| (region as usize) < c.regions.len())).filter(|&known| known).map(|_| region)
+        }
+        ScriptValue::String(sid) => {
+            let name = ctx.vm().string_bytes(sid)?;
+            with_actions(|a| a.ctf().and_then(|c| c.region(name))).flatten()
+        }
+        _ => None,
+    }
+}
+
+/// A region argument, counting a miss the way object lookups do.
+fn region_or_record(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize, op: &str) -> Option<u32> {
+    let region = arg_region(ctx, idx);
+    if region.is_none() {
+        let flags_battle = with_actions(|a| a.ctf().is_some()).unwrap_or(false);
+        record_rule_error(ctx.host_mut(), if flags_battle { RuleError::UnknownName } else { RuleError::NotAvailable }, op);
+    }
+    region
+}
+
+/// A character handle argument as the battle's character.
+fn arg_character(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<crate::store::Ref<crate::gen::Character>> {
+    let ScriptValue::Number(n) = ctx.arg(idx) else { return None };
+    ctx.host().character(lua_to_exact_handle(n)?).map(|entry| entry.sim_ref)
+}
+
+/// A flag argument: its name, or what `GetObjectPtr` returned for it.
+fn arg_flag_index(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize, op: &str) -> Result<Option<u32>, ScriptError> {
+    Ok(match resolve_authoritative_object(ctx, idx, op)? {
+        Some(ObjectHandle::Flag(flag)) => Some(flag),
+        Some(_) => {
+            record_rule_error(ctx.host_mut(), RuleError::InvalidValue, op);
+            None
+        }
+        None => None,
+    })
+}
+
+fn push_character(ctx: &mut ScriptCallCtx<'_, HostState>, character: Option<crate::store::Ref<crate::gen::Character>>) -> Result<(), ScriptError> {
+    let Some(character) = character else { return ctx.push_return(ScriptValue::Nil) };
+    let (team, human) = with_actions(|a| (a.character_team(character).map_or(0, |t| t as i32), a.character_is_human(character).ok()))
+        .unwrap_or((0, None));
+    match ctx.host_mut().ensure_character(character, team, human) {
+        Some((handle, _)) => ctx.push_return(ScriptValue::Number(handle as f32)),
+        None => ctx.push_return(ScriptValue::Nil),
+    }
+}
+
+/// `GetObjectPtr(name)`: the object itself when the battle has it, else nil.
+/// The value it returns addresses the same object in every later call.
+fn host_get_object_ptr(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let value = ctx.arg(0);
+    match resolve_authoritative_object(ctx, 0, "GetObjectPtr")? {
+        Some(_) => ctx.push_return(value),
+        None => ctx.push_return(ScriptValue::Nil),
+    }
+}
+
+fn host_get_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    match region_or_record(ctx, 0, "GetRegion") {
+        Some(region) => ctx.push_return(ScriptValue::Number(region.saturating_add(1) as f32)),
+        None => ctx.push_return(ScriptValue::Nil),
+    }
+}
+
+fn host_get_region_name(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let Some(region) = region_or_record(ctx, 0, "GetRegionName") else { return ctx.push_return(ScriptValue::Nil) };
+    let name = with_actions(|a| a.ctf().and_then(|c| c.regions.get(region as usize)).map(|r| r.name.clone())).flatten();
+    match name {
+        Some(name) => push_str(ctx, &name),
+        None => ctx.push_return(ScriptValue::Nil),
+    }
+}
+
+fn set_region_active(ctx: &mut ScriptCallCtx<'_, HostState>, active: bool, op: &str) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    if let Some(region) = region_or_record(ctx, 0, op) {
+        with_actions(|a| a.ctf_mut().map(|c| c.set_region_active(region, active)));
+    }
+    Ok(())
+}
+
+fn host_activate_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    set_region_active(ctx, true, "ActivateRegion")
+}
+
+fn host_deactivate_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    set_region_active(ctx, false, "DeactivateRegion")
+}
+
+fn host_is_character_in_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let character = arg_character(ctx, 0);
+    let region = region_or_record(ctx, 1, "IsCharacterInRegion");
+    let inside = match (character, region) {
+        (Some(character), Some(region)) => with_actions(|a| a.ctf().is_some_and(|c| c.character_in(character, region))).unwrap_or(false),
+        _ => false,
+    };
+    ctx.push_return(ScriptValue::Bool(inside))
+}
+
+/// `OnEnterRegion(callback, region)`: called with (region, character) for each
+/// character entering the region while it is active.
+fn host_on_enter_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    let Some(region) = region_or_record(ctx, 1, "OnEnterRegion") else {
+        charge(ctx)?;
+        return ctx.push_return(ScriptValue::Nil);
+    };
+    register_listener(ctx, 0, ListenerFamily::EnterRegion, None, region.saturating_add(1))
+}
+
+fn host_release_enter_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    release_listener_family(ctx, ListenerFamily::EnterRegion)
+}
+
+/// `OnFlagPickUp`, `OnFlagDrop`, `OnFlagReset`: called with (flag, character),
+/// the character nil for a reset.
+fn host_on_flag_pick_up(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    register_listener(ctx, 0, ListenerFamily::FlagPickUp, None, 0)
+}
+
+fn host_on_flag_drop(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    register_listener(ctx, 0, ListenerFamily::FlagDrop, None, 0)
+}
+
+fn host_on_flag_reset(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    register_listener(ctx, 0, ListenerFamily::FlagReset, None, 0)
+}
+
+fn host_release_flag_pick_up(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    release_listener_family(ctx, ListenerFamily::FlagPickUp)
+}
+
+fn host_release_flag_drop(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    release_listener_family(ctx, ListenerFamily::FlagDrop)
+}
+
+fn host_release_flag_reset(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    release_listener_family(ctx, ListenerFamily::FlagReset)
+}
+
+fn host_get_flag_carrier(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let Some(flag) = arg_flag_index(ctx, 0, "GetFlagCarrier")? else { return ctx.push_return(ScriptValue::Nil) };
+    let carrier = with_actions(|a| a.ctf().and_then(|c| c.flags.get(flag as usize)).and_then(|f| f.carrier)).flatten();
+    push_character(ctx, carrier)
+}
+
+/// `CanCharacterInteractWithFlag(character)`: alive and on his own feet.
+fn host_can_character_interact_with_flag(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let can = arg_character(ctx, 0)
+        .and_then(|character| with_actions(|a| a.ctf().is_some_and(|c| c.can_take_flags(character))))
+        .unwrap_or(false);
+    ctx.push_return(ScriptValue::Bool(can))
+}
+
+/// `AddFlagCapturePoints(character)`: the capturer's own award (team points
+/// are the script's `AddTeamPoints`).
+fn host_add_flag_capture_points(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let Some(character) = arg_character(ctx, 0) else { return Ok(()) };
+    match with_actions(|a| a.award_personal(character, crate::battle::rules::events::FLAG_CAPTURE_POINTS)) {
+        Some(Ok(())) => {}
+        other => record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "AddFlagCapturePoints"),
+    }
+    Ok(())
+}
+
+/// An object argument's name, lower case: its name as given, or the name of the object it is.
+fn arg_object_name(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize, op: &str) -> Result<Option<String>, ScriptError> {
+    if let ScriptValue::String(sid) = ctx.arg(idx) {
+        return Ok(ctx.vm().string_str(sid).map(str::to_ascii_lowercase));
+    }
+    let Some(handle) = resolve_authoritative_object(ctx, idx, op)? else { return Ok(None) };
+    Ok(with_actions(|a| a.object_name(&handle).ok().map(str::to_ascii_lowercase)).flatten())
+}
+
+/// A marker's picture, size, team, colour and switches from argument `from` on
+/// (`icon, scale, team, colour, a, b, c`); none for a scale that is not positive,
+/// which the game ignores.
+fn marker_tail(ctx: &mut ScriptCallCtx<'_, HostState>, from: usize) -> Result<Option<(std::sync::Arc<str>, f64, i32, std::sync::Arc<str>, [bool; 3])>, ScriptError> {
+    let icon = check_string(ctx, from)?;
+    let scale = ctx.vm().to_number(ctx.arg(from + 1)).and_then(lua_to_finite_f64).unwrap_or(0.0);
+    if !(scale > 0.0) {
+        return Ok(None);
+    }
+    let team = opt_int(ctx, from + 2, 0)?;
+    let color = opt_string(ctx, from + 3)?.unwrap_or_default();
+    let switches = [0, 1, 2].map(|i| arg_flag(ctx, from + 4 + i, true));
+    Ok(Some((icon.into(), scale * 0.3, team, color.into(), switches)))
+}
+
+fn put_marker(ctx: &mut ScriptCallCtx<'_, HostState>, on: super::state::MarkerOn, tail: (std::sync::Arc<str>, f64, i32, std::sync::Arc<str>, [bool; 3])) {
+    let (icon, size, team, color, switches) = tail;
+    let marker = super::state::MapMarker { on, icon, size, team, color, switches };
+    let markers = &mut ctx.host_mut().map_markers;
+    match markers.iter().position(|m| m.on == marker.on) {
+        Some(i) => markers[i] = marker,
+        None if markers.len() < 256 => markers.push(marker),
+        None => {}
+    }
+}
+
+/// `MapAddEntityMarker(object, icon, scale, team, colour, a, b, c)`: mark an
+/// object on the small map for one team (0: every team), its scale times 0.3.
+pub(super) fn host_map_add_entity_marker(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let Some(name) = arg_object_name(ctx, 0, "MapAddEntityMarker")? else { return Ok(()) };
+    if let Some(tail) = marker_tail(ctx, 1)? {
+        put_marker(ctx, super::state::MarkerOn::Entity(name), tail);
+    }
+    Ok(())
+}
+
+pub(super) fn host_map_remove_entity_marker(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let Some(name) = arg_object_name(ctx, 0, "MapRemoveEntityMarker")? else { return Ok(()) };
+    let on = super::state::MarkerOn::Entity(name);
+    ctx.host_mut().map_markers.retain(|m| m.on != on);
+    Ok(())
+}
+
+/// `MapAddRegionMarker(region, icon, scale, team, colour, a, b, c)`.
+fn host_map_add_region_marker(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let Some(region) = region_or_record(ctx, 0, "MapAddRegionMarker") else { return Ok(()) };
+    if let Some(tail) = marker_tail(ctx, 1)? {
+        put_marker(ctx, super::state::MarkerOn::Region(region), tail);
+    }
+    Ok(())
+}
+
+fn host_map_remove_region_marker(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let Some(region) = region_or_record(ctx, 0, "MapRemoveRegionMarker") else { return Ok(()) };
+    let on = super::state::MarkerOn::Region(region);
+    ctx.host_mut().map_markers.retain(|m| m.on != on);
+    Ok(())
+}
+
+/// `SetClassProperty(class, key, value)`: the flag scripts set only how a
+/// flag looks; class rules are not changed from scripts here.
+fn host_set_class_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    check_string_id(ctx, 0)?;
+    let key = check_string_id(ctx, 1)?;
+    let looks = ctx.vm().string_bytes(key).is_some_and(|k| {
+        [b"DroppedColorize".as_slice(), b"CarriedColorize"].iter().any(|name| ascii_bytes_eq_ignore_case(k, name))
+    });
+    if looks {
+        let hints = &mut ctx.host_mut().diagnostics.ignored_platform_hints;
+        *hints = hints.saturating_add(1);
+    } else {
+        record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "SetClassProperty");
+    }
+    Ok(())
+}
+
+fn host_get_ctf_num_bots(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let bots = ctx.host().config.effective_assault_num_bots() as f32;
+    ctx.push_return(ScriptValue::Number(bots))
+}
+
+fn host_get_ctf_capture_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let limit = super::state::DEFAULT_CTF_CAPTURE_LIMIT;
+    ctx.host_mut().ctf_capture_limit = Some(limit);
+    ctx.push_return(ScriptValue::Number(limit as f32))
+}
+
+/// Seconds (the game keeps minutes and returns them times 60).
+fn host_get_ctf_max_time_limit(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    ctx.push_return(ScriptValue::Number((CTF_MAX_TIME_MINUTES * 60) as f32))
+}
+
+/// `GetObjectHealth(object)`: its current and maximum health (0 and 0 for an
+/// object the battle does not have). The game returns its regeneration rate
+/// third; ours has none to give.
+fn host_get_object_health(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let health = match resolve_authoritative_object(ctx, 0, "GetObjectHealth")? {
+        Some(handle) => match with_actions(|a| a.object_health(&handle)) {
+            Some(Ok(health)) => Some(health),
+            other => {
+                record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "GetObjectHealth");
+                None
+            }
+        },
+        None => None,
+    };
+    let (current, max) = health.unwrap_or((0.0, 0.0));
+    ctx.push_return(ScriptValue::Number(f64_to_lua(current)))?;
+    ctx.push_return(ScriptValue::Number(f64_to_lua(max)))?;
+    // The game answers a third value the battle does not keep.
+    ctx.push_return(ScriptValue::Number(0.0))
+}
+
+/// Seconds since the battle began.
+fn host_get_mission_time(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let time = with_actions(|a| a.battle_time().ok()).flatten().unwrap_or(0.0);
+    ctx.push_return(ScriptValue::Number(time as f32))
 }
 
 #[inline]

@@ -15,13 +15,14 @@ use bfe_desktop::archive::{
     relocate_preparation_for, safe_path, RECEIPT_NAME,
 };
 use bfe_desktop::discover::{
-    find_content, find_content_for, find_game_install, find_game_install_for, find_game_installs,
-    find_game_installs_for, find_gog_install, find_gog_install_for, find_steam_install,
-    find_steam_install_for, inspect_any_install, inspect_content, inspect_content_for,
-    inspect_install, inspect_install_for, installed_add_ons, parse_gog_registry,
-    parse_gog_registry_for, parse_heroic_installed, parse_heroic_installed_for, parse_install_dir,
-    parse_library_folders, search_content, steam_libraries, FindContentOptions, FindGameOptions,
-    SearchContentOptions, BF1_STEAM_APP, BF2_STEAM_APP,
+    diagnose_unrecognized_folder, find_content, find_content_for, find_game_install,
+    find_game_install_for, find_game_installs, find_game_installs_for, find_gog_install,
+    find_gog_install_for, find_steam_install, find_steam_install_for, inspect_any_install,
+    inspect_content, inspect_content_for, inspect_install, inspect_install_for, installed_add_ons,
+    parse_gog_registry, parse_gog_registry_for, parse_heroic_installed, parse_heroic_installed_for,
+    parse_install_dir, parse_library_folders, parse_nile_installed_for,
+    parse_pc_install_registry_for, resolve_chosen_install, search_content, steam_libraries,
+    FindContentOptions, FindGameOptions, SearchContentOptions, BF1_STEAM_APP, BF2_STEAM_APP,
 };
 use bfe_family::GameFamily;
 use bfe_desktop::launch::{settle_with, SettleOptions};
@@ -1112,6 +1113,7 @@ fn prepare_tracks_progress_events_and_estimates_remaining_time() {
             seconds: Some(20.0),
             started_at: None,
             progress: Some(1.0),
+            size: None,
         },
         20.0,
     );
@@ -3663,4 +3665,288 @@ fn prepared_from_and_clear_preserve_lowercase_2004_tree_on_linux() {
         "clear_prepared_for must not delete prepared outputs for a lowercase 2004 tree"
     );
     assert!(content.join("maps/qq7/map.json").is_file());
+
+    // `.prepare.json` recording the resolved lowercase path on Linux matches too.
+    let lower_state = PrepareState {
+        game: Some(game.join("gamedata/data/_lvl_pc").to_string_lossy().into_owned()),
+        ..state
+    };
+    assert!(
+        prepared_from(Some(&lower_state), Some(&game), "linux"),
+        "prepared_from must also recognize resolved lowercase gamedata/data/_lvl_pc on Linux"
+    );
+}
+
+#[test]
+fn discover_parses_pc_install_registries_and_heroic_nile_records() {
+    let reg = r#"
+[Software\\WOW6432Node\\LucasArts\\Star Wars Battlefront\\1.0] 1700000000
+"Install Path"="C:\\Program Files (x86)\\LucasArts\\SWBF"
+"ExePath"="C:\\Program Files (x86)\\LucasArts\\SWBF\\GameData\\Battlefront.exe"
+[Software\\WOW6432Node\\LucasArts\\Star Wars Battlefront II\\1.0] 1700000001
+"Install Path"="C:\\Program Files (x86)\\LucasArts\\SWBF2"
+[Software\\WOW6432Node\\EA Games\\Star Wars Battlefront II] 1700000002
+"Install Dir"="D:\\EA Games\\SWBF2"
+HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Origin Games\Star Wars Battlefront
+    Install Dir    REG_SZ    E:\Origin Games\ClassicBF1
+HKEY_CURRENT_USER\SOFTWARE\Amazon Games\Star Wars Battlefront II
+    InstallDirectory    REG_SZ    F:\Amazon Games\Library\ClassicBF2
+"#;
+    let wine = Path::new("/wine-prefix");
+    assert_eq!(
+        parse_pc_install_registry_for(reg, Some(wine), GameFamily::Swbf1),
+        vec![
+            PathBuf::from("/wine-prefix/drive_c/Program Files (x86)/LucasArts/SWBF"),
+            PathBuf::from("/wine-prefix/drive_c/Program Files (x86)/LucasArts/SWBF"),
+            PathBuf::from("/wine-prefix/drive_e/Origin Games/ClassicBF1"),
+        ]
+    );
+    assert_eq!(
+        parse_pc_install_registry_for(reg, None, GameFamily::Swbf2),
+        vec![
+            PathBuf::from(r"C:\Program Files (x86)\LucasArts\SWBF2"),
+            PathBuf::from(r"D:\EA Games\SWBF2"),
+            PathBuf::from(r"F:\Amazon Games\Library\ClassicBF2"),
+        ]
+    );
+
+    let nile = r#"[
+        {"id": "amzn1.adg.product.bf2", "path": "/games/amazon/Star Wars Battlefront II"},
+        {"id": "amzn1.adg.product.bf1", "title": "Star Wars Battlefront (2004)", "path": "/games/amazon/bf-one"},
+        {"id": "amzn1.adg.product.other", "path": "/games/amazon/OtherGame"}
+    ]"#;
+    assert_eq!(
+        parse_nile_installed_for(nile, GameFamily::Swbf1),
+        vec![PathBuf::from("/games/amazon/bf-one")]
+    );
+    assert_eq!(
+        parse_nile_installed_for(nile, GameFamily::Swbf2),
+        vec![PathBuf::from("/games/amazon/Star Wars Battlefront II")]
+    );
+}
+
+#[test]
+fn discover_finds_retail_ea_origin_and_amazon_installs_after_steam_and_gog() {
+    let tmp = TempDir::new("pc-stores");
+    let home = tmp.path().join("home");
+
+    // Retail LucasArts copy inside a Wine prefix (2004) and a Bottles prefix (2005).
+    let wine_prefix = home.join(".wine");
+    let retail_bf1 = wine_prefix.join("drive_c/Program Files (x86)/LucasArts/Star Wars Battlefront");
+    make_install(&retail_bf1, false);
+    let bottles_prefix = home.join(".local/share/bottles/bottles/classic");
+    let retail_bf2 = bottles_prefix.join("drive_c/Program Files (x86)/LucasArts/Star Wars Battlefront II");
+    make_swbf2_install(&retail_bf2, false);
+
+    // EA / Origin copy via Wine system.reg under a custom folder name.
+    let ea_bf2 = wine_prefix.join("drive_c/EA Games/CustomFolder2005");
+    make_swbf2_install(&ea_bf2, false);
+    fs::write(
+        wine_prefix.join("system.reg"),
+        "[Software\\\\WOW6432Node\\\\EA Games\\\\Star Wars Battlefront II] 1700000010\n\
+         \"Install Dir\"=\"C:\\\\EA Games\\\\CustomFolder2005\"\n",
+    )
+    .unwrap();
+
+    // Amazon Games copy via Heroic Nile installed.json + folder under home/Amazon Games/Library.
+    let amazon_nile_bf2 = tmp.path().join("external-nile-bf2");
+    make_swbf2_install(&amazon_nile_bf2, false);
+    let nile_cfg = home.join(".config/heroic/nile_config/nile/installed.json");
+    fs::create_dir_all(nile_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &nile_cfg,
+        json!([{
+            "id": "amzn1.adg.product.synthetic",
+            "title": "STAR WARS Battlefront II (Classic, 2005)",
+            "path": amazon_nile_bf2,
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let origin_home_bf1 = home.join("Games/Origin Games/Star Wars Battlefront");
+    make_install(&origin_home_bf1, false);
+
+    let opts = FindGameOptions {
+        platform: "linux".to_string(),
+        home: Some(home.clone()),
+        env: BTreeMap::new(),
+        extra: Vec::new(),
+    };
+    let found_bf1: Vec<PathBuf> = find_game_installs_for(&opts, GameFamily::Swbf1)
+        .into_iter()
+        .map(|i| i.dir)
+        .collect();
+    assert!(found_bf1.contains(&retail_bf1), "missing retail bf1: {found_bf1:?}");
+    assert!(found_bf1.contains(&origin_home_bf1), "missing origin bf1: {found_bf1:?}");
+
+    let found_bf2: Vec<PathBuf> = find_game_installs_for(&opts, GameFamily::Swbf2)
+        .into_iter()
+        .map(|i| i.dir)
+        .collect();
+    assert!(found_bf2.contains(&amazon_nile_bf2), "missing amazon nile bf2: {found_bf2:?}");
+    assert!(found_bf2.contains(&ea_bf2), "missing ea registry bf2: {found_bf2:?}");
+    assert!(found_bf2.contains(&retail_bf2), "missing bottles retail bf2: {found_bf2:?}");
+
+    // When a Steam copy exists too, Steam stays first in priority order.
+    let steam_root = home.join(".local/share/Steam");
+    let steam_bf2 = steam_root.join("steamapps/common/Star Wars Battlefront II");
+    make_swbf2_install(&steam_bf2, false);
+    fs::create_dir_all(steam_root.join("steamapps")).unwrap();
+    fs::write(
+        steam_root.join(format!("steamapps/appmanifest_{BF2_STEAM_APP}.acf")),
+        r#""AppState" { "installdir" "Star Wars Battlefront II" }"#,
+    )
+    .unwrap();
+    let with_steam = find_game_installs_for(&opts, GameFamily::Swbf2);
+    assert_eq!(with_steam[0].source, "steam");
+    assert_eq!(with_steam[0].dir, steam_bf2);
+}
+
+#[test]
+fn discover_accepts_mounted_disc_direct_data_folders_and_nested_picks() {
+    let tmp = TempDir::new("disc-and-nested");
+
+    // 1. Picking nested subfolders inside standard 2004 and 2005 installs resolves to the root.
+    let std_bf1 = tmp.path().join("std-bf1");
+    make_install(&std_bf1, false);
+    for nested in [
+        std_bf1.clone(),
+        std_bf1.join("GameData"),
+        std_bf1.join("GameData/Data"),
+        std_bf1.join("GameData/Data/_LVL_PC"),
+    ] {
+        let found = resolve_chosen_install(&nested, GameFamily::Swbf1).expect("nested 2004 pick");
+        assert_eq!(found.dir, std_bf1, "nested pick {} should resolve to root", nested.display());
+    }
+
+    let std_bf2 = tmp.path().join("std-bf2");
+    make_swbf2_install(&std_bf2, false);
+    for nested in [
+        std_bf2.clone(),
+        std_bf2.join("GameData"),
+        std_bf2.join("GameData/data"),
+        std_bf2.join("GameData/data/_lvl_pc"),
+    ] {
+        let found = resolve_chosen_install(&nested, GameFamily::Swbf2).expect("nested 2005 pick");
+        assert_eq!(found.dir, std_bf2, "nested pick {} should resolve to root", nested.display());
+    }
+
+    // 2. Mounted disc / ISO / direct folder for 2004 without a GameData wrapper (`Data/_LVL_PC` or `_LVL_PC`).
+    let disc_bf1 = tmp.path().join("disc-bf1");
+    fs::create_dir_all(disc_bf1.join("Data/_LVL_PC/SIDE")).unwrap();
+    fs::create_dir_all(disc_bf1.join("Data/_LVL_PC/Common/ENG")).unwrap();
+    fs::write(disc_bf1.join("Data/_LVL_PC/Common/ENG/common.lvl"), b"bf1").unwrap();
+    assert_eq!(inspect_install(&disc_bf1).unwrap().dir, disc_bf1);
+    assert_eq!(
+        resolve_chosen_install(&disc_bf1.join("Data/_LVL_PC"), GameFamily::Swbf1)
+            .unwrap()
+            .dir,
+        disc_bf1
+    );
+
+    let flat_bf1 = tmp.path().join("flat-bf1");
+    fs::create_dir_all(flat_bf1.join("_LVL_PC/SIDE")).unwrap();
+    fs::create_dir_all(flat_bf1.join("_LVL_PC/Common/FRE")).unwrap();
+    fs::write(flat_bf1.join("_LVL_PC/Common/FRE/common.lvl"), b"bf1").unwrap();
+    assert_eq!(inspect_install(&flat_bf1).unwrap().dir, flat_bf1);
+
+    // 3. Mounted disc / ISO / direct folder for 2005 without a GameData wrapper.
+    let disc_bf2 = tmp.path().join("disc-bf2");
+    let disc_bf2_lvl = disc_bf2.join("data/_lvl_pc");
+    fs::create_dir_all(disc_bf2_lvl.join("side")).unwrap();
+    fs::write(disc_bf2.join("BattlefrontII.exe"), b"exe").unwrap();
+    for name in ["common.lvl", "core.lvl", "mission.lvl", "ingame.lvl", "shell.lvl"] {
+        fs::write(disc_bf2_lvl.join(name), b"bf2").unwrap();
+    }
+    assert_eq!(
+        inspect_install_for(&disc_bf2, GameFamily::Swbf2).unwrap().dir,
+        disc_bf2
+    );
+    assert_eq!(
+        resolve_chosen_install(&disc_bf2_lvl, GameFamily::Swbf2)
+            .unwrap()
+            .dir,
+        disc_bf2
+    );
+    let identified = bfe_desktop::swbf2_tree::identify_install(&disc_bf2).unwrap();
+    assert_eq!(identified.lvl_pc, fs::canonicalize(&disc_bf2_lvl).unwrap());
+}
+
+#[test]
+fn diagnose_unrecognized_folder_names_missing_files_and_disc_layouts() {
+    let tmp = TempDir::new("diagnose-folder");
+
+    // 1. Retail installer disc with InstallShield CAB archives.
+    let installer = tmp.path().join("installer-disc");
+    fs::create_dir_all(&installer).unwrap();
+    fs::write(installer.join("setup.exe"), b"exe").unwrap();
+    fs::write(installer.join("data1.cab"), b"cab").unwrap();
+    let msg = diagnose_unrecognized_folder(&installer, true);
+    assert!(msg.contains("installer archives") && msg.contains("data1.cab"), "{msg}");
+
+    // 2. PlayStation 2 disc folder.
+    let ps2 = tmp.path().join("ps2-disc");
+    fs::create_dir_all(ps2.join("DATA/_LVL_PS2")).unwrap();
+    fs::write(ps2.join("SYSTEM.CNF"), b"BOOT2 = cdrom0:\\SLUS_208.98;1\n").unwrap();
+    let msg = diagnose_unrecognized_folder(&ps2, true);
+    assert!(msg.contains("PlayStation 2") && msg.contains("_LVL_PS2"), "{msg}");
+
+    // 3. Original Xbox disc folder.
+    let xbox = tmp.path().join("xbox-disc");
+    fs::create_dir_all(xbox.join("Data/_LVL_XBOX")).unwrap();
+    fs::write(xbox.join("default.xbe"), b"XBEH").unwrap();
+    let msg = diagnose_unrecognized_folder(&xbox, true);
+    assert!(msg.contains("Xbox") && msg.contains("_LVL_XBOX"), "{msg}");
+
+    // 4. Mac application bundle.
+    let mac = tmp.path().join("Star Wars Battlefront.app");
+    fs::create_dir_all(mac.join("Contents/MacOS")).unwrap();
+    let msg = diagnose_unrecognized_folder(&mac, true);
+    assert!(msg.contains("Mac application bundle"), "{msg}");
+
+    // 5. Split data1/_lvl_pc bundled layout.
+    let split = tmp.path().join("split-bundle");
+    fs::create_dir_all(split.join("data1/_lvl_pc")).unwrap();
+    fs::create_dir_all(split.join("data2/_lvl_pc")).unwrap();
+    let msg = diagnose_unrecognized_folder(&split, true);
+    assert!(msg.contains("data1/_lvl_pc"), "{msg}");
+
+    // 6. Incomplete 2004 folder missing SIDE/ and Common/<language>/common.lvl.
+    let partial_bf1 = tmp.path().join("partial-bf1");
+    fs::create_dir_all(partial_bf1.join("GameData/Data/_LVL_PC/Common/ENG")).unwrap();
+    let msg = diagnose_unrecognized_folder(&partial_bf1, true);
+    assert!(
+        msg.contains("Battlefront (2004)")
+            && msg.contains("SIDE/")
+            && msg.contains("Common/<language>/common.lvl"),
+        "{msg}"
+    );
+
+    // 7. Incomplete 2005 folder missing BattlefrontII.exe, side/, and ingame.lvl.
+    let partial_bf2 = tmp.path().join("partial-bf2");
+    let lvl = partial_bf2.join("GameData/data/_lvl_pc");
+    fs::create_dir_all(&lvl).unwrap();
+    for name in ["common.lvl", "core.lvl", "mission.lvl", "shell.lvl"] {
+        fs::write(lvl.join(name), b"bf2").unwrap();
+    }
+    let msg = diagnose_unrecognized_folder(&partial_bf2, true);
+    assert!(
+        msg.contains("Battlefront II (2005)")
+            && msg.contains("BattlefrontII.exe")
+            && msg.contains("side/")
+            && msg.contains("ingame.lvl"),
+        "{msg}"
+    );
+
+    // 8. Incomplete prepared data folder.
+    let partial_prep = tmp.path().join("partial-prep");
+    fs::create_dir_all(partial_prep.join("maps")).unwrap();
+    let msg = diagnose_unrecognized_folder(&partial_prep, true);
+    assert!(msg.contains("common/common.json"), "{msg}");
+
+    // 9. Empty folder mentions both games when swbf2 is enabled and 2004 only otherwise.
+    let empty = tmp.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert!(diagnose_unrecognized_folder(&empty, true).contains("Battlefront II (2005)"));
+    assert!(!diagnose_unrecognized_folder(&empty, false).contains("Battlefront II (2005)"));
 }

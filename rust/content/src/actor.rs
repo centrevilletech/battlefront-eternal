@@ -94,6 +94,7 @@ pub const BIND_LENGTH: [&str; 22] = [
 /// buildActor(actor, actorBuf, actorIndexBuf): the simulation's parts.
 pub fn build_actor(def: &Value, verts: &[f32]) -> Result<Actor, String> {
     let records = def.get("bones").and_then(Value::as_array).ok_or("actor has no bones")?;
+    crate::derived::validate_bone_parents(records.len(), |i| num(records[i].get("parent")))?;
     let mut bones: Vec<ActorBone> = Vec::with_capacity(records.len());
     for desc in records {
         let local_v = desc.get("local").and_then(Value::as_array).ok_or("bone without local")?;
@@ -158,15 +159,21 @@ pub fn build_actor(def: &Value, verts: &[f32]) -> Result<Actor, String> {
     }
     // The packed geometry.
     let parts = def.get("parts").and_then(Value::as_array).ok_or("actor has no parts")?;
-    let mut count = 0.0;
+    const MAX_VERTICES: usize = 4 * 1024 * 1024;
+    let mut count = 0usize;
     for part in parts {
-        count += num(part.get("vertexCount"));
+        let n = num(part.get("vertexCount"));
+        if n.fract() != 0.0 || !(0.0..=(MAX_VERTICES - count) as f64).contains(&n) {
+            return Err("bad vertex count".into());
+        }
+        if n > 0.0 {
+            let from = num(part.get("vertexOffset")) / 4.0;
+            if from.fract() != 0.0 || from < 0.0 || from + n * 9.0 > verts.len() as f64 {
+                return Err("actor vertex range exceeds buffer".into());
+            }
+        }
+        count += n as usize;
     }
-    let count = crate::js::to_integer_or_infinity(count);
-    if !(0.0..=1e9).contains(&count) {
-        return Err("bad vertex count".into());
-    }
-    let count = count as usize;
     let mut positions = vec![0f32; count * 3];
     let mut skin_index = vec![0u16; count * 4];
     let mut cursor = 0usize;

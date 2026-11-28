@@ -1,6 +1,7 @@
 import { Theme, MenuSound } from "../theme.slint";
 import { PageTitle, PageBrand } from "typography.slint";
 import { PageButton, ButtonVariant } from "button.slint";
+import { Motion, MotionClock, MotionRole } from "../motion.slint";
 
 export enum ScreenLayout { regular, options, rows, home, wide }
 // Head, body and foot share the same frame edges. A screen binds its model
@@ -18,6 +19,10 @@ export component ScreenFrame inherits Rectangle {
     in property <bool> right-highlighted: false;
     in property <bool> footer-focus-on-hover: true;
     in property <bool> brand-visible: true;
+    // The title and the middle button belong to a panel the screen keeps while it leaves (motion.slint):
+    // they go out with it (the option page giving way to the option hub).
+    in property <bool> title-leaving: false;
+    in property <bool> middle-leaving: false;
     callback left-activated();
     callback middle-activated();
     callback right-activated();
@@ -33,6 +38,31 @@ export component ScreenFrame inherits Rectangle {
     out property <length> body-width: root.frame-width;
     out property <length> body-height: body.height;
     property <bool> center-rows: root.layout == ScreenLayout.rows && root.body-content-height > 0px;
+    // Moving (motion.slint): a body that is not a column of rows fades in from a little lower
+    // and smaller, and fades out shrinking; it counts as new when the layout changes (the
+    // option hub's rows becoming a page's panel). The bottom labels are noted for the next
+    // screen, whose buttons in the same places with the same labels stay put.
+    clock := MotionClock {}
+    changed layout => {
+        if (root.layout != ScreenLayout.rows && root.layout != ScreenLayout.home) {
+            clock.renew();
+        }
+    }
+    init => {
+        if (Motion.foot-made != Motion.move) {
+            Motion.foot-left-before = Motion.foot-left;
+            Motion.foot-middle-before = Motion.foot-middle;
+            Motion.foot-right-before = Motion.foot-right;
+            Motion.foot-made-before = Motion.foot-made;
+        }
+        Motion.foot-left = root.left-label;
+        Motion.foot-middle = root.middle-label;
+        Motion.foot-right = root.right-label;
+        Motion.foot-made = Motion.move;
+    }
+    property <bool> body-moves: root.layout != ScreenLayout.rows && root.layout != ScreenLayout.home
+        && (clock.entering || clock.leaving);
+    property <float> body-p: clock.leaving ? Motion.body-out : Motion.body-in;
     PageBrand { x: Theme.bfe-edge; y: 2.6 * Theme.vh + 9px; visible: root.brand-visible; }
     heading := PageTitle {
         x: (root.width - self.width) / 2;
@@ -42,6 +72,7 @@ export component ScreenFrame inherits Rectangle {
         // A page without a title of its own (the Options hub draws its own) shows no stray underline.
         visible: root.title != "";
         title: root.title;
+        motion-leaving: root.title-leaving;
     }
     body := Rectangle {
         x: (root.width - root.frame-width) / 2;
@@ -49,12 +80,24 @@ export component ScreenFrame inherits Rectangle {
         y: heading.y + heading.height + root.head-body-gap + (root.layout == ScreenLayout.wide ? (Theme.eternal ? 1px : 3px) : 0px);
         width: root.frame-width;
         height: root.center-rows ? root.body-content-height : (root.height - self.y - root.pad-bottom);
-        @children
+        opacity: !root.body-moves ? 1 : clock.leaving ? 1 - root.body-p : root.body-p;
+        transform-scale-x: !root.body-moves ? 1 : clock.leaving ? 1 - 0.03 * root.body-p : 0.97 + 0.03 * root.body-p;
+        transform-scale-y: self.transform-scale-x;
+        // Children see the body unmoved; the lift is drawn by this inner frame.
+        Rectangle {
+            x: 0px;
+            y: !root.body-moves || clock.leaving ? 0px : (1 - root.body-p) * 2 * Theme.vh;
+            width: parent.width;
+            height: parent.height;
+            @children
+        }
     }
     if root.left-label != "": PageButton {
         x: (root.width - root.frame-width) / 2;
         y: root.height - Theme.footer-bottom - self.height;
         label: root.left-label; variant: ButtonVariant.small;
+        motion-role: MotionRole.foot;
+        motion-steady: Motion.steady(clock.made, 0, root.left-label);
         focus-on-hover: root.footer-focus-on-hover;
         highlighted: root.left-highlighted;
         accept-sound: MenuSound.exit;
@@ -65,6 +108,9 @@ export component ScreenFrame inherits Rectangle {
         x: (root.width - self.width) / 2;
         y: root.height - Theme.footer-bottom - self.height;
         label: root.middle-label; variant: ButtonVariant.small;
+        motion-role: MotionRole.foot;
+        motion-steady: Motion.steady(clock.made, 1, root.middle-label);
+        motion-leaving: root.middle-leaving;
         focus-on-hover: root.footer-focus-on-hover;
         highlighted: root.middle-highlighted;
         selected => { root.middle-selected(); }
@@ -74,6 +120,8 @@ export component ScreenFrame inherits Rectangle {
         x: (root.width + root.frame-width) / 2 - self.width;
         y: root.height - Theme.footer-bottom - self.height;
         label: root.right-label; variant: ButtonVariant.small;
+        motion-role: MotionRole.foot;
+        motion-steady: Motion.steady(clock.made, 2, root.right-label);
         disabled: root.right-disabled;
         focus-on-hover: root.footer-focus-on-hover;
         highlighted: root.right-highlighted;

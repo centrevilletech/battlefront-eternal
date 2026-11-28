@@ -76,17 +76,29 @@ async function download(file, target, { fetch, base, signal, onBytes, platform }
     const idle = new AbortController();
     let timer = null, received = 0;
     const stalled = () => { clearTimeout(timer); timer = setTimeout(() => idle.abort(Error("The update download stalled")), IDLE_MS); };
-    const both = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
+    const deadline = AbortSignal.timeout(15 * 60 * 1000);
+    const both = AbortSignal.any(signal ? [signal, idle.signal, deadline] : [idle.signal, deadline]);
     try {
       stalled();
       const response = await fetch(blobUrl(file.sha256, base), { signal: both });
       if (!response.ok || !response.body) throw Error(`The update server answered ${response.status} for ${file.path}`);
       const hash = createHash("sha256");
       let size = 0;
-      const count = new Transform({ transform(chunk, _encoding, done) { received += chunk.length; onBytes(chunk.length); stalled(); done(null, chunk); } });
-      const check = new Transform({ transform(chunk, _encoding, done) { hash.update(chunk); size += chunk.length; done(null, chunk); } });
+      const count = new Transform({ transform(chunk, _encoding, done) {
+        if (chunk.length > file.zsize - received) return done(Error(`${file.path} exceeded its signed download size`));
+        received += chunk.length;
+        onBytes(chunk.length);
+        stalled();
+        done(null, chunk);
+      } });
+      const check = new Transform({ transform(chunk, _encoding, done) {
+        if (chunk.length > file.size - size) return done(Error(`${file.path} exceeded its signed file size`));
+        hash.update(chunk);
+        size += chunk.length;
+        done(null, chunk);
+      } });
       await pipeline(Readable.fromWeb(response.body), count, createZstdDecompress(), check, plain.createWriteStream(partial), { signal: both });
-      if (size !== file.size || hash.digest("hex") !== file.sha256) throw Error(`${file.path} did not match the signed release`);
+      if (received !== file.zsize || size !== file.size || hash.digest("hex") !== file.sha256) throw Error(`${file.path} did not match the signed release`);
       if (platform !== "win32") await fs.chmod(partial, file.mode);
       await rename(partial, target);
       return;

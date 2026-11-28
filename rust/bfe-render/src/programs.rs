@@ -84,6 +84,7 @@ impl<G: HasContext, M: MultiDraw> Core<G, M> {
     // handles are never shared with a new context or another Core.
     pub fn add_owned_program(&mut self, key: &str) -> Result<u32, String> {
         if let Some((_, id)) = self.owned_programs.iter().find(|(k, _)| k == key) { return Ok(*id); }
+        let started = std::time::Instant::now();
         let s = spec(key)?;
         let (mut vs, mut fs) = sources(s);
         // Keep the ES 3.0 path on contexts without gather support.
@@ -100,6 +101,8 @@ impl<G: HasContext, M: MultiDraw> Core<G, M> {
         let attributes = s.attributes.iter().map(|(n, l)| (n.to_string(), *l)).collect::<Vec<_>>();
         let uniforms = s.uniforms.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>();
         let id = self.add_program_lamps(s.kind, &vs, &fs, &attributes, &uniforms, s.lamps)?;
+        self.builds = self.builds.saturating_add(1);
+        self.longest_build = self.longest_build.max(started.elapsed().as_secs_f64());
         self.programs[id as usize].depth_clamp = clamp;
         let gl = &self.gl;
         let program = self.programs[id as usize].program;

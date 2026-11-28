@@ -20,6 +20,8 @@ use glow::HasContext;
 use std::path::Path;
 use three::{CoordinateSystem, Matrix4, Vector3};
 
+mod infantry;
+
 // Visibility is independent of execution order. Component probes retain
 // the same semantic role bank as the normal interactive scene.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub struct MapCamera {
     flight_mode: bool,
     flight_first_person: bool,
     far_plane: f64,
+    /// How far this frame's drawn view stands above where the camera phase placed it (`draw_lifted`).
+    lift: f64,
 }
 impl MapCamera {
     pub fn new(position: [f64; 3], size: [i32; 2]) -> Result<Self, String> {
@@ -107,6 +111,7 @@ impl MapCamera {
             flight_mode: false,
             flight_first_person: false,
             far_plane: 20000.0,
+            lift: 0.0,
         })
     }
     pub fn resize(&mut self, size: [i32; 2]) {
@@ -164,6 +169,33 @@ impl MapCamera {
         [self.yaw - std::f64::consts::PI, self.pitch]
     }
     pub fn snapshot(&self)->&View{&self.view}
+    /// This frame's drawn view only: moved up by `lift` metres (down when negative), its angles kept, so that it
+    /// follows a drawn body the simulation is ahead of (a jump's take-off holds the body on the ground for a few
+    /// frames, as the 2005 game draws it). What the camera phase eases from next frame is the view it placed:
+    /// `drop_lift` restores that first.
+    pub fn draw_lifted(&mut self, lift: f64) {
+        self.drop_lift();
+        if lift != 0. && lift.is_finite() {
+            self.shift_up(lift);
+            self.lift = lift;
+        }
+    }
+    pub fn drop_lift(&mut self) {
+        let lift = std::mem::take(&mut self.lift);
+        if lift != 0. {
+            self.shift_up(-lift);
+        }
+    }
+    fn shift_up(&mut self, up: f64) {
+        self.position[1] += up;
+        let at = self.slots[1];
+        self.view.values[at + 1] = self.position[1];
+        // The view matrix takes world points to the camera: moving the eye up subtracts its up column.
+        let m = self.slots[0];
+        for k in 0..3 {
+            self.view.values[m + 12 + k] -= self.view.values[m + 4 + k] * up;
+        }
+    }
     pub(crate) fn drawn_view(&mut self, view: View) {
         self.view = view;
         self.phase_camera = true;
@@ -351,6 +383,11 @@ mod texture_capability_tests {
         assert_eq!(choose(Capabilities::from_bits(super::texture_capabilities(|_|false,"llvmpipe",false)),true,false,256,256,false),Format::Rgba);
     }
 }
+enum PreparedSound {
+    Ready(crate::online::sound_data::Prepared),
+    Pending(std::thread::JoinHandle<Result<crate::online::sound_data::Prepared, String>>),
+}
+
 /// Exclusively owned CPU assets moved from admission to the GL thread.
 pub(crate) struct Prepared {
     characters: Option<crate::characters::assets::Prepared>,
@@ -369,10 +406,10 @@ pub(crate) struct Prepared {
     placed: bfe_content_native::placed::Placements,
     water: crate::water_host::Images,
     features: [u32; L::FEATURES_LENGTH],
-    prepared_views: Option<crate::online::first_person::Prepared>,
+    prepared_views: Option<infantry::Prepared>,
     prepared_particles: Option<crate::online::particles::Prepared>,
     prepared_hud: Option<crate::online::hud::Prepared>,
-    prepared_sound: Option<crate::online::sound_data::Prepared>,
+    prepared_sound: Option<PreparedSound>,
     prop_bumps: Option<std::collections::HashMap<String, usize>>,
     sky_modes: Vec<crate::static_scene::SkyMode>,
     used: Vec<bool>,
@@ -505,6 +542,8 @@ pub struct Scene {
     far_reach: f64,
     distance_scale: f64,
     near_range: [f64; 2],
+    /// The near scene as the view distance now sets it: where its fade starts and its far plane.
+    near_band: [f64; 2],
     /// The near scene's fade at the 2004 game's shortest view distance (NearSceneRange's first and third values).
     near_short: [f64; 2],
     shadows: Option<crate::shadows::Shadows>,
@@ -537,6 +576,7 @@ pub struct Scene {
     storm: Option<crate::storm_host::StormHost>,
     flyers: Option<crate::sky_host::SkyHost>,
     pub online: Option<Box<crate::online::replicas::Replicas>>,
+    pub(crate) infantry: infantry::Admission,
 }
 // Graphics.sceneTarget: the near scene is drawn over the far scene's image
 // into a target of its own, which the antialiasing setting multisamples,
@@ -606,7 +646,9 @@ fn scene_image(size: [i32; 2], wide: bool) -> String {
     }
     serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1016,"srgb":false,"renderTarget":true}).to_string()
 }
-/// A 2005 map's own bloom (its HDR effect, from the mission's effect pack).
+/// A 2005 map's bloom (its HDR effect). The 2005 game makes the bloom for
+/// every map; a map's own HDR effect (kept in the mission's effect pack)
+/// only sets the values it names, the rest keep the game's own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Swbf2Bloom {
     threshold: f64,
@@ -615,16 +657,27 @@ struct Swbf2Bloom {
     weight: f64,
     downsize: f64,
 }
-fn swbf2_bloom(pack: &bfe_content::Value) -> Option<Swbf2Bloom> {
-    let hdr = pack.get("hdr")?;
-    let field = |key: &str| hdr.get(key).and_then(bfe_content::Value::as_f64).filter(|v| v.is_finite());
-    Some(Swbf2Bloom {
-        threshold: field("GlowThreshold")?,
-        factor: field("GlowFactor")?.max(0.),
-        passes: field("NumBloomPasses")?.max(0.).floor(),
-        weight: field("MaxTotalWeight")?,
-        downsize: field("DownSizeFactor")?.clamp(1. / 64., 1.),
-    })
+/// The 2005 game's bloom for a map that names no value of its own.
+const SWBF2_BLOOM: Swbf2Bloom = Swbf2Bloom { threshold: 0.5, factor: 1., passes: 5., weight: 1.2, downsize: 0.25 };
+fn swbf2_bloom(pack: &bfe_content::Value) -> Swbf2Bloom {
+    let hdr = pack.get("hdr");
+    let field = |key: &str, game: f64| {
+        hdr.and_then(|h| h.get(key)).and_then(bfe_content::Value::as_f64).filter(|v| v.is_finite()).unwrap_or(game)
+    };
+    let d = SWBF2_BLOOM;
+    Swbf2Bloom {
+        threshold: field("GlowThreshold", d.threshold),
+        factor: field("GlowFactor", d.factor).max(0.),
+        passes: field("NumBloomPasses", d.passes).max(0.).floor(),
+        weight: field("MaxTotalWeight", d.weight),
+        downsize: field("DownSizeFactor", d.downsize).clamp(1. / 64., 1.),
+    }
+}
+fn swbf2_shadow_intensity(pack: &bfe_content::Value) -> Option<f64> {
+    pack.get("shadowIntensity")
+        .and_then(bfe_content::Value::as_f64)
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0., 1.))
 }
 fn frame_image(size: [i32; 2]) -> String {
     serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"renderTarget":true}).to_string()
@@ -641,6 +694,122 @@ fn content_sampling(anisotropy: f64) -> String {
         r#"{{"wrapS":1000,"wrapT":1000,"wrapR":1000,"min":1008,"mag":1006,"anisotropy":{anisotropy},"flip":false,"premultiply":false,"alignment":1,"mipmaps":true,"compare":null}}"#
     )
 }
+/// Frees what a battle's opening read once its scene is built: the largest
+/// parts one at a time and the map's description a few thousand values at a
+/// time, each part a loading step when the frame's time is used up, instead
+/// of all of it in one frame (half a second on Naboo Plains on a 4-core PC).
+/// Plain CPU data: no GPU object is freed here.
+async fn release_content(mut content: bfe_content_native::BattleContent) {
+    use crate::loading_work::checkpoint;
+    drop(std::mem::take(&mut content.world));
+    checkpoint().await;
+    drop(std::mem::take(&mut content.models));
+    checkpoint().await;
+    drop(std::mem::take(&mut content.actors));
+    checkpoint().await;
+    drop(std::mem::take(&mut content.textures.images));
+    checkpoint().await;
+    drop(std::mem::take(&mut content.units));
+    checkpoint().await;
+    drop(std::mem::take(&mut content.content.prop_bodies));
+    checkpoint().await;
+    drop(std::mem::take(&mut content.content.vehicle_templates));
+    checkpoint().await;
+    drop(std::mem::take(&mut content.content.actors));
+    checkpoint().await;
+    release_value(std::mem::take(&mut content.map)).await;
+    let battle = &mut content.content.battle;
+    for value in [&mut battle.map_data, &mut battle.world, &mut battle.common, &mut battle.effects, &mut battle.anim_meta, &mut battle.soldier_def] {
+        release_document(std::mem::replace(value, bfe_content::Value::Null)).await;
+    }
+    for value in [&mut battle.nav, &mut battle.props, &mut battle.ai_mission, &mut battle.vehicle_def, &mut battle.side_fx] {
+        if let Some(value) = value.take() {
+            release_document(value).await;
+        }
+    }
+    checkpoint().await;
+    // What is left, a list item at a time (sides, bodies, clips, packs, effects).
+    let battle = &mut content.content.battle;
+    release_each(std::mem::take(&mut battle.sides)).await;
+    release_each(std::mem::take(&mut battle.bodies)).await;
+    release_each(std::mem::take(&mut battle.walkers)).await;
+    release_each(std::mem::take(&mut battle.class_data)).await;
+    let read = &mut content.content;
+    release_each(std::mem::take(&mut read.weapon_packs)).await;
+    release_each(std::mem::take(&mut read.body_clips)).await;
+    release_each(std::mem::take(&mut read.unit_clips)).await;
+    release_each(std::mem::take(&mut read.walker_clips)).await;
+    release_each(std::mem::take(&mut read.prop_clips)).await;
+    release_each(std::mem::take(&mut read.death_regions)).await;
+    release_each(read.vehicle_models.take().into_iter().chain(read.vehicle_extras.take()).chain(read.props_models.take()).collect()).await;
+    release_each(std::mem::take(&mut content.effects)).await;
+    release_each(std::mem::take(&mut content.skins)).await;
+    release_each(std::mem::take(&mut content.craft_rigs)).await;
+    drop(content);
+}
+
+/// Drops a list one item a loading step at a time.
+async fn release_each<T>(items: Vec<T>) {
+    for item in items {
+        drop(item);
+        crate::loading_work::checkpoint().await;
+    }
+}
+
+/// `release_value` for the simulation's documents (shared parts are only
+/// released: whoever else holds them keeps them).
+async fn release_document(value: bfe_content::Value) {
+    let mut stack = vec![value.into_children().into_iter()];
+    let mut freed = 0u32;
+    while let Some(top) = stack.last_mut() {
+        match top.next() {
+            Some(value) => {
+                let children = value.into_children();
+                if !children.is_empty() {
+                    stack.push(children.into_iter());
+                }
+            }
+            None => drop(stack.pop()),
+        }
+        freed = freed.wrapping_add(1);
+        if freed % 4096 == 0 {
+            crate::loading_work::checkpoint().await;
+        }
+    }
+}
+
+/// Drops a JSON description in loading steps, depth first, holding only the
+/// open arrays and objects of the path being freed.
+async fn release_value(value: serde_json::Value) {
+    enum Open {
+        Items(std::vec::IntoIter<serde_json::Value>),
+        Fields(serde_json::map::IntoIter),
+    }
+    fn open(value: serde_json::Value) -> Option<Open> {
+        match value {
+            serde_json::Value::Array(items) => Some(Open::Items(items.into_iter())),
+            serde_json::Value::Object(fields) => Some(Open::Fields(fields.into_iter())),
+            _ => None,
+        }
+    }
+    let mut stack: Vec<Open> = open(value).into_iter().collect();
+    let mut freed = 0u32;
+    while let Some(top) = stack.last_mut() {
+        let next = match top {
+            Open::Items(items) => items.next(),
+            Open::Fields(fields) => fields.next().map(|(_, value)| value),
+        };
+        match next {
+            Some(value) => stack.extend(open(value)),
+            None => drop(stack.pop()),
+        }
+        freed = freed.wrapping_add(1);
+        if freed % 4096 == 0 {
+            crate::loading_work::checkpoint().await;
+        }
+    }
+}
+
 impl Scene {
     pub fn load(
         root: &Path,
@@ -700,8 +869,34 @@ impl Scene {
         loader.compressed = textures.compressed;
         loader.max_texture_size = textures.max_size;
         loader.texture_capabilities = textures.capabilities;
+        let setup = Self::online_mission_setup(root, map, query, pinned.as_deref());
+        let mut shots = None;
+        if let Some(setup) = setup {
+            loader.vehicle_teams = Some(bfe_content::vehicle_swbf2::TeamSetup { factions: setup.factions });
+            shots = Some(setup.camera_shots);
+        }
         loader.pinned = pinned;
-        loader.load_for_family(bfe_family::GameFamily::Swbf2, map, query)
+        let mut content = loader.load_for_family(bfe_family::GameFamily::Swbf2, map, query)?;
+        content.mission_camera_shots = shots;
+        Ok(content)
+    }
+    /// Joined play reads the mission's factions and deployment shots from the files used for admission.
+    fn online_mission_setup(root: &Path, map: &str, query: &str, pinned: Option<&bfe_content::files::Pinned>)
+        -> Option<bfe_sim::world::admit::mission::SceneSetup> {
+        let fields = bfe_content::mission::Query::parse(query);
+        let mode = Some(fields.get("mode")).filter(|mode| !mode.is_empty()).unwrap_or(bfe_family::DEFAULT_MODE);
+        let era = match fields.get("era") {
+            "" => bfe_content::mission::era_of_side(fields.get("side")).unwrap_or("cw"),
+            era => era,
+        };
+        let selection = bfe_sim::world::admit::mission::MissionSelection {
+            family: bfe_family::GameFamily::Swbf2, map: map.to_owned(), era: era.to_owned(), mode: mode.to_owned(),
+            seed: fields.get("seed").parse().unwrap_or(1),
+        };
+        let disk = bfe_content::files::DirFiles::from_resolved_root(root, bfe_family::GameFamily::Swbf2);
+        let files = bfe_content::files::PinnedFiles::new(pinned, &disk);
+        { use bfe_content::files::Files; files.read(&format!("maps/{map}/scripts/{era}-{mode}.json"))?; }
+        bfe_sim::world::admit::mission::scene_setup(&files, &selection).ok()
     }
     /// The scene of a 2004 battle, from its query as written. A `family=` key
     /// in it names nothing: a server copies a rotation entry's side field into
@@ -816,27 +1011,8 @@ impl Scene {
                     })
                     .collect()
             });
-        let menu_grid = if live {
-            content
-                .texture_paths
-                .get("shell_cube")
-                .map(|p| content.textures.load(p))
-                .transpose()?
-                .map(|id| id as u32)
-        } else {
-            None
-        };
-        let menu_models = if live && (characters.is_none() || content.content.battle.common.get("holograms").is_some()) {
-            crate::menu_models::prepare(&mut content)?
-        } else {
-            Vec::new()
-        };
-        let spawn_shots = content
-            .content
-            .battle
-            .world
-            .get("spawnScreen")
-            .and_then(|s| s.get("cameraShots"))
+        let spawn_shots = content.mission_camera_shots.as_ref()
+            .or_else(|| spawn_screen.and_then(|s| s.get("cameraShots")))
             .and_then(bfe_content::Value::as_array)
             .map_or_else(Vec::new, |shots| {
                 shots
@@ -859,6 +1035,21 @@ impl Scene {
                     })
                     .collect()
             });
+        let menu_grid = if live {
+            content
+                .texture_paths
+                .get("shell_cube")
+                .map(|p| content.textures.load(p))
+                .transpose()?
+                .map(|id| id as u32)
+        } else {
+            None
+        };
+        let menu_models = if live && (characters.is_none() || content.content.battle.common.get("holograms").is_some()) {
+            crate::menu_models::prepare(&mut content)?
+        } else {
+            Vec::new()
+        };
         // Resolve terrain sampler identities through the authored map table,
         // before GPU admission freezes the texture bank and frame storage.
         let mut layers = std::collections::BTreeMap::new();
@@ -982,12 +1173,8 @@ impl Scene {
         features[L::FEATURES_SHADOWS] = if want_shadows { 4 } else { 0 };
         features[L::FEATURES_CSM] = want_shadows as u32;
         features[L::FEATURES_POINTS] = (ORDNANCE_LIGHTS + posts) as u32;
-        let prepared_views = if live && is_swbf2 {
-            // The 2005 presentation owns third-person characters. This family
-            // does not supply the released first-person arm package.
-            Some(crate::online::first_person::Prepared::default())
-        } else if live {
-            Some(crate::online::first_person::Prepared::new(&mut content)?)
+        let prepared_views = if live {
+            Some(infantry::Prepared::new(&mut content)?)
         } else {
             None
         };
@@ -1002,7 +1189,15 @@ impl Scene {
             None
         };
         let prepared_sound = if live {
-            Some(crate::online::sound_data::Prepared::new(&content)?)
+            if is_swbf2 {
+                Some(PreparedSound::Pending(
+                    crate::online::sound_data_swbf2::spawn_prepare(&content)?,
+                ))
+            } else {
+                Some(PreparedSound::Ready(
+                    crate::online::sound_data::Prepared::new(&content)?,
+                ))
+            }
         } else {
             None
         };
@@ -1152,7 +1347,7 @@ impl Scene {
             spawn_vehicles,
             menu_grid,
             mut menu_models,
-            spawn_shots,
+            mut spawn_shots,
             mut content,
             layer_ids,
             details,
@@ -1315,6 +1510,9 @@ impl Scene {
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         for (class, image) in foliage.iter().zip(foliage_images) {
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             bridge.foliage_class(
                 textures[image],
                 class.grass,
@@ -1396,6 +1594,9 @@ impl Scene {
                     mesh.geometry.indices.clone(),
                 )?
             };
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             let source_blended = bridge.static_source_blended(source);
             if want_shadows && !mesh.material.far && !source_blended
                 && mesh.material.kind != MaterialKind::Terrain {
@@ -1500,9 +1701,10 @@ impl Scene {
         use bfe_render::post_chain::layout::{facts as pf, program as pp};
         bridge.r.post_chain.input[pf::PROGRAMS..pf::PROGRAMS + pp::COUNT].fill(u32::MAX as f64);
         let post_images = Vec::new();
-        let hdr = if is_swbf2 { swbf2_bloom(content.visual_effects()) } else { None };
+        let hdr = is_swbf2.then(|| swbf2_bloom(content.visual_effects()));
         if let Some(h) = hdr {
-            eprintln!("battle bloom: the map's own, threshold {} factor {} passes {} weight {} share {}", h.threshold, h.factor, h.passes, h.weight, h.downsize);
+            let own = content.visual_effects().get("hdr").is_some_and(|v| v.as_object().is_some());
+            eprintln!("battle bloom: {}, threshold {} factor {} passes {} weight {} share {}", if own { "the map's own" } else { "the game's" }, h.threshold, h.factor, h.passes, h.weight, h.downsize);
             let f = &mut bridge.r.post_chain.input;
             f[pf::HDR] = 1.;
             f[pf::HDR_THRESHOLD] = h.threshold;
@@ -1562,6 +1764,9 @@ impl Scene {
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         bridge.r.foliage.prepare_frame_caches();
+        if crate::loading_work::checkpoint().await {
+            bridge.r.core.state.reset();
+        }
         if admitted == 0 {
             return Err("map contains no inspectable static world".into());
         }
@@ -1575,33 +1780,44 @@ impl Scene {
             ],
             size,
         )?;
+        if is_swbf2 && spawn_shots.is_empty() {
+            let (sin, cos) = (camera.pitch * 0.5).sin_cos();
+            spawn_shots.push(bfe_battle_ui::spawn::CameraShot {
+                position: camera.position,
+                quaternion: [sin, 0., 0., cos],
+            });
+        }
         environment(&mut camera.view, &content.map);
         let mut light2_data = None;
         let mut light_regions = Vec::new();
         if is_swbf2 {
-            let (l2, regions) = build_light2(&content.map, &content.content.battle.world);
+            let shadow_intensity = swbf2_shadow_intensity(content.visual_effects());
+            let (l2, regions) = build_light2(&content.map, &content.content.battle.world, shadow_intensity);
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             bridge.r.core.set_light2(&l2);
             light2_data = Some(l2);
             for r in &regions {
                 if r.shadow_dir.is_some() { bridge.r.shadow.statics.regions[r.slot] = Some(r.volume()); }
             }
             light_regions = regions;
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             let (static_points, point_count) = collect_static_point_lights(&content.map);
             if point_count > 0 {
                 camera.set_lights(&static_points, point_count);
             }
-            if is_space {
-                set(&mut camera.view, "fade", &[480., 580.]);
-                camera.far_plane = 600.;
-                camera.resize(size);
-            } else {
-                let range = &content.map["distance"]["nearScene"];
-                let end = range[3].as_f64().filter(|v| v.is_finite() && *v > 0.3).unwrap_or(500.);
-                let start = range[1].as_f64().filter(|v| v.is_finite() && *v >= 0. && *v < end).unwrap_or(300.);
-                set(&mut camera.view, "fade", &[start, end]);
-                camera.far_plane = end;
-                camera.resize(size);
-            }
+            // Space reads its NearSceneRange like every 2005 map: the game's
+            // near-scene camera ends at that range and units, craft, their
+            // shots and the ships' systems are drawn out to it.
+            let range = &content.map["distance"]["nearScene"];
+            let end = range[3].as_f64().filter(|v| v.is_finite() && *v > 0.3).unwrap_or(500.);
+            let start = range[1].as_f64().filter(|v| v.is_finite() && *v >= 0.).map(|v| v.min(end - 1.)).unwrap_or(300.);
+            set(&mut camera.view, "fade", &[start, end]);
+            camera.far_plane = end;
+            camera.resize(size);
         } else if live {
             // Graphics.applyDistance uses the authored near fade, including
             // the foliage cutoff. The inspector's wide diagnostic lens is
@@ -1633,6 +1849,9 @@ impl Scene {
             usize::from(water_host.is_some()),
             static_content.skies.len()
         );
+        if crate::loading_work::checkpoint().await {
+            bridge.r.core.state.reset();
+        }
         if std::env::var_os("BFE_BENCH").is_some() {
             let mut foliage_counts = std::collections::BTreeMap::<&str, usize>::new();
             for instance in content.map["foliage"]["instances"].as_array().into_iter().flatten() {
@@ -1688,17 +1907,31 @@ impl Scene {
             bridge.r.core.state.reset();
             bridge.r.core.add_texture(texture)
         };
-        let characters=characters.map(|data|crate::characters::Characters::new(data,&mut bridge,&textures)).transpose()?;
-        if characters.is_some(){content.units.clear();}
+        let characters=match characters{Some(data)=>Some(crate::characters::Characters::new(data,&mut bridge,&textures).await?),None=>None};
+        if characters.is_some() {
+            // The 2005 character player draws soldiers. Walkers use their own leg, roll and gun poses.
+            content.units.retain(|(_, model)| model.walker.is_some());
+        }
         let family = content.content.battle.family;
-        let mut online = if live {
-            Some(Box::new(
+        let prepared_sound = match prepared_sound {
+            Some(PreparedSound::Ready(sound)) => Some(sound),
+            Some(PreparedSound::Pending(handle)) => {
+                Some(crate::loading_work::wait_thread(handle).await?)
+            }
+            None => None,
+        };
+        let (mut online, infantry) = if live {
+            let (views, infantry) = prepared_views
+                .ok_or("missing first-person resources")?
+                .admit(&content, &mut bridge, &textures)
+                .await?;
+            let online = Box::new(
                 crate::online::replicas::Replicas::new(
                     &mut content,
                     family,
                     &mut bridge,
                     &textures,
-                    prepared_views.ok_or("missing first-person resources")?,
+                    views,
                     prepared_hud.ok_or("missing battle HUD resources")?,
                     prepared_particles.ok_or("missing battle particle resources")?,
                     prepared_sound.ok_or("missing battle audio resources")?,
@@ -1707,9 +1940,10 @@ impl Scene {
                     size,
                 )
                 .await?,
-            ))
+            );
+            (Some(online), infantry)
         } else {
-            None
+            (None, infantry::Admission::classic())
         };
         if let Some(fleet) = online.as_mut().and_then(|r| r.space_fleet.as_mut()) {
             fleet.bind_props(&content, &static_content);
@@ -1754,6 +1988,7 @@ impl Scene {
                 storm,
                 flyers,
                 online,
+                infantry,
                 characters,
                 bridge,
                 resources,
@@ -1777,6 +2012,7 @@ impl Scene {
                 far_reach,
                 distance_scale: 1.,
                 near_range: [camera.view.values[bfe_render::cameras::layout::shader_frame::FADE], camera.view.values[bfe_render::cameras::layout::shader_frame::FADE + 1]],
+                near_band: [camera.view.values[bfe_render::cameras::layout::shader_frame::FADE], camera.far_plane],
                 near_short: short_fade(&content.map["distance"]["nearScene"], [camera.view.values[bfe_render::cameras::layout::shader_frame::FADE], camera.view.values[bfe_render::cameras::layout::shader_frame::FADE + 1]]),
                 shadows,lamps,lamp_worlds:vec![],
                 tree_sun:camera.view.values[bfe_render::cameras::layout::shader_frame::SUN_DIRECTION..][..3].try_into().unwrap(),
@@ -1801,6 +2037,8 @@ impl Scene {
                 filtered,
                 anisotropy: 1.,
         };
+        release_content(content).await;
+        scene.bridge.r.core.state.reset();
         if is_swbf2 && !live {
             scene.bloom = true;
             scene.post_mode = bfe_render::post_chain::layout::mode::OFF;
@@ -1865,10 +2103,13 @@ impl Scene {
             // The static world and the far scene switch at the short range; units, vehicles and command
             // posts keep the authored range, as play needs them.
             self.bridge.r.actor_fade = Some(self.near_range);
-            return (self.near_short, self.near_range[1].max(self.near_short[1]));
+            let far = self.near_range[1].max(self.near_short[1]);
+            self.near_band = [self.near_short[0], far];
+            return (self.near_short, far);
         }
         self.bridge.r.actor_fade = None;
         let range = self.near_range.map(|v| v * self.distance_scale);
+        self.near_band = range;
         (range, range[1])
     }
 
@@ -1936,14 +2177,44 @@ impl Scene {
         self.bridge.r.core.state.reset();Ok(())
     }
 
-    pub fn set_lamp_lighting(&mut self,enabled:bool)->Result<(),String>{
+    /// Lamp lighting on or off. Turning it on rebuilds every instance, actor
+    /// and static-world program: at a battle's start that runs in loading
+    /// steps, one program or world at a time (`checkpoint`), and the items
+    /// and the catalog builds they will make are counted, so the loading
+    /// screen knows the work still to do.
+    pub async fn set_lamp_lighting(&mut self,enabled:bool)->Result<(),String>{
         if !self.lamps.configure(&mut self.bridge.r.core,enabled)?{return Ok(());}
         self.features[L::FEATURES_LAMPS]=enabled as u32;
         let count=self.features[L::FEATURES_SHADOWS];
-        self.bridge.r.core.configure_instance_programs(count,enabled)?;self.bridge.actor_settings(count,enabled)?;
-        self.bridge.static_world_settings(&self.features,&[0;L::FEATURES_LENGTH])?;
+        let keys=self.bridge.r.core.instance_program_keys();
+        let builds=self.bridge.r.core.instance_program_builds(count,enabled).saturating_add(self.bridge.actor_setting_builds(count,enabled)).saturating_add(self.bridge.static_world_lamp_builds());
+        let mut items=crate::loading_work::ledger::Known::new(u32::try_from(keys.len()+self.bridge.actor_recipe_count()+self.bridge.static_world_count()).unwrap_or(u32::MAX),builds);
+        for(key,id)in keys{
+            items.item(self.bridge.r.core.program_builds());
+            self.loading_step().await;
+            self.bridge.r.core.configure_instance_program(&key,id,count,enabled)?;
+        }
+        self.bridge.r.core.state.reset();
+        for i in 0..self.bridge.actor_recipe_count(){
+            items.item(self.bridge.r.core.program_builds());
+            self.loading_step().await;
+            self.bridge.actor_setting(i,count,enabled)?;
+        }
+        self.bridge.r.core.state.reset();
+        let features=self.features.clone();
+        for i in 0..self.bridge.static_world_count(){
+            items.item(self.bridge.r.core.program_builds());
+            self.loading_step().await;
+            self.bridge.static_world_setting(i,&features,&[0;L::FEATURES_LENGTH])?;
+        }
+        drop(items);
         self.lamp_worlds.clear();for &id in &self.near_world_ids{if self.bridge.world_uses_lamps(id){self.lamp_worlds.push(id);}}
         self.bridge.r.world.sort(false);self.bridge.r.core.state.reset();Ok(())
+    }
+    /// A loading step's end, if this frame's time is used up: the loading
+    /// screen draws, so the scene's cached GL state is reset after it.
+    pub async fn loading_step(&mut self){
+        if crate::loading_work::checkpoint().await{self.bridge.r.core.state.reset();}
     }
     pub fn set_vehicle_blur(&mut self,enabled:bool)->Result<(),String>{self.vehicle_blur=enabled;self.configure_post()}
     pub fn vehicle_motion(&mut self,amount:f64,turn:f64,dt:f64)->Result<(),String>{
@@ -2232,9 +2503,15 @@ impl Scene {
     pub fn present_network(&mut self, receiver:&crate::online::receiver::Receiver,
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
         camera:&mut MapCamera,dt:f64) {
+        (self.infantry.present)(self, receiver, replay, history, camera, dt);
+    }
+    fn present_classic(&mut self, receiver:&crate::online::receiver::Receiver,
+        replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
+        camera:&mut MapCamera,dt:f64) {
         let timer=self.bridge.r.core.profile.clock();
         if let Some(shadows) = &mut self.shadows { shadows.frame_time(dt); }
         if let Some(resources)=&mut self.online {
+            camera.drop_lift();
             crate::app::bench::apply_camera(camera);
             let mut world=Matrix4::default();
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
@@ -2313,7 +2590,7 @@ impl Scene {
             }
             // Fixed comparison views must select the same lights and effects
             // as their drawn camera, after the player's camera phase too.
-            crate::app::bench::apply_camera(camera);
+            let fixed = crate::app::bench::apply_camera(camera);
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
             resources.first_person.enabled = resources.cameras.eye_view && !piloting;
             if let Some(characters) = &mut self.characters {
@@ -2338,6 +2615,13 @@ impl Scene {
             self.bridge.r.core.profile.cpu("camera preparation", camera_timer);
             resources.finish_frame(receiver, replay, &world.elements, cue, &mut self.bridge.r.core.profile);
             resources.capture_shot_scene(receiver, replay, camera);
+            // The drawn view follows the drawn body (a jump's take-off holds it on the ground for a few frames),
+            // after the shot scene took the camera as the phase placed it: what a shot aims along does not move.
+            if let (false, Some(characters)) = (fixed, &self.characters) {
+                camera.draw_lifted(characters.take_off_lift((receiver.own.id as u32, receiver.own.generation as u32)));
+                world.elements.copy_from_slice(&camera.snapshot().values[16..32]);
+                world.invert();
+            }
             let ordnance_timer = self.bridge.r.core.profile.clock();
             resources.present_ordnance(receiver, replay, dt.min(8./60.), &mut self.bridge);
             self.bridge.r.core.profile.cpu("ordnance presentation", ordnance_timer);
@@ -2346,6 +2630,7 @@ impl Scene {
                 resources.present_swbf2_arcs(
                     receiver,
                     characters,
+                    false,
                     dt.min(8. / 60.),
                     &world,
                     &camera.snapshot().values[..16],
@@ -2579,10 +2864,12 @@ impl Scene {
             .copy_from_slice(&[0.04, 0.06, 0.09, 1.]);
         self.bridge.r.far.input[bfe_render::far::FAR_DRAW] = 1.;
         if self.is_space && matches!(component, Component::All | Component::Props) {
+            // The far band holds every ship part reaching past where the near
+            // scene starts to fade, so nothing thins out to an empty sky.
             let far_records = self.static_content.select_range(
                 &mut self.bridge,
                 bfe_render::instances::MAX_RECORDS,
-                450.,
+                (self.near_band[0] - 30.).max(0.),
                 f64::INFINITY,
                 false,
                 self.static_content.portals.is_active(),
@@ -2599,11 +2886,13 @@ impl Scene {
                 (room + characters.visible_budget(&self.bridge)).min(bfe_render::instances::MAX_RECORDS)
             });
             if self.is_space {
+                // Every ship part the near scene reaches, so a hull hides the
+                // craft and shots behind it.
                 self.static_content.select_range(
                     &mut self.bridge,
                     bfe_render::instances::MAX_RECORDS - room,
                     0.,
-                    600.,
+                    self.near_band[1],
                     true,
                     self.static_content.portals.is_active(),
                 )
@@ -2686,7 +2975,7 @@ impl Scene {
                 online.hulls.draw_tethers(&view.values, &mut self.bridge)?;
             }
         }
-        if let Some(online)=&self.online{let (view_records,view_bones)=online.first_person.append(&online.units,&mut self.bridge);if component==Component::All{crate::app::bench::drawn_arms(&self.bridge,view_records);}if view_records!=0{
+        if let Some(online)=&self.online{let (view_records,view_bones)=(self.infantry.append)(&self.infantry,online,&mut self.bridge);if component==Component::All{crate::app::bench::drawn_arms(&self.bridge,view_records);}if view_records!=0{
                 // Graphics.render gives the view camera the drawn camera's own
                 // field of view and aspect each frame (near 0.3, far 10), so the
                 // arms narrow with the first-person lens instead of keeping 60 degrees.
@@ -3050,6 +3339,53 @@ impl Scene {
         input[bfe_render::foliage::IN_TIME] = view.values[35];
         self.bridge.foliage_frame();
     }
+    /// Draw the sharp deployment figure, then add only the light its held blades
+    /// scatter. The battle image is already on the canvas. Its resolved scene
+    /// target and bloom targets are free until the next world frame.
+    pub(crate) fn draw_deployment_figure(&mut self, blades: std::ops::Range<usize>) -> Result<(), String> {
+        use bfe_render::{interface_resource_layout::{look, raw}, interface_scene::layout as row, post};
+        let renderer = &mut self.bridge.r;
+        renderer.core.state.reset();
+        let frame = self.frame.as_ref().filter(|f| f.wide && self.bloom);
+        let total = blades.end;
+        let mask_end = total + blades.len();
+        let Some(frame) = frame.filter(|_| !blades.is_empty() && mask_end <= row::MAX_DRAWS) else {
+            renderer.interface.draw(&mut renderer.core, total);
+            return Ok(());
+        };
+        // Publication expands each raw descriptor in place. Retain a copy of
+        // just the emitters so the visible strip keeps its authored colour and
+        // the light-extraction pass gets the full blended emissive strength.
+        let input = &mut renderer.interface.input;
+        input.copy_within(blades.start * row::STRIDE..total * row::STRIDE, total * row::STRIDE);
+        for record in input[total * row::STRIDE..mask_end * row::STRIDE].chunks_exact_mut(row::STRIDE) {
+            let color = row::VALUES + raw::LOOK + look::COLOR;
+            for channel in &mut record[color..color + 3] {
+                *channel *= GLOW_2005;
+            }
+        }
+        renderer.interface.draw(&mut renderer.core, total);
+        let [w, h] = self.render_size;
+        self.resources.bind(frame.target as i32, 0, 0, 0, 0, w, h, 0, 0, w, h, false)?;
+        post::clear(&mut renderer.core, &[0.; 4]);
+        renderer.interface.draw_with_color_from(&mut renderer.core, mask_end, total);
+        self.resources.resolve(frame.target)?;
+        let [w, h] = self.size;
+        self.resources.bind(-1, 0, 0, 0, 0, w, h, 0, 0, w, h, false)?;
+        let steps = renderer.post_chain.plan_bloom_overlay(&mut renderer.post.input);
+        if steps > 0 {
+            let states = &mut renderer.post.states[..steps * post::STATE];
+            states.fill(0.);
+            let composite = &mut states[(steps - 1) * post::STATE..];
+            composite[post::STATE_FLAGS] = f64::from(post::STATE_BLEND);
+            composite[post::STATE_EQUATIONS..post::STATE_EQUATIONS + 2].fill(f64::from(glow::FUNC_ADD));
+            composite[post::STATE_FACTORS..post::STATE_FACTORS + 4].copy_from_slice(&[1., 1., 0., 1.]);
+            renderer.post.draw_screen(&mut renderer.core, steps);
+        }
+        renderer.core.state.reset();
+        Ok(())
+    }
+
     /// Probe visibility uses the same packets and battle_frame as the window.
     /// Only admitted object prefixes change; no alternate pass order exists.
     pub fn draw_component(&mut self, view: &View, name: &str) -> Result<(), String> {
@@ -3280,8 +3616,8 @@ fn select_regional_shadow(
 const GLOW_2005: f64 = 3.;
 
 /// Whether a battle blooms. A 2004 battle follows the bloom and glow setting.
-/// A 2005 battle follows the Light Bloom setting, as the 2005 game does, and
-/// only a map that declares its own bloom blooms.
+/// A 2005 battle follows the Light Bloom setting, as the 2005 game does; every
+/// 2005 map has its bloom steps (its own values or the game's).
 fn battle_bloom(swbf2: bool, map_bloom: bool, bloom: bool, light_bloom: bool) -> bool {
     if swbf2 { light_bloom && map_bloom } else { bloom }
 }
@@ -3289,6 +3625,7 @@ fn battle_bloom(swbf2: bool, map_bloom: bool, bloom: bool, light_bloom: bool) ->
 fn build_light2(
     map: &serde_json::Value,
     world: &bfe_content::Value,
+    shadow_intensity: Option<f64>,
 ) -> ([f64; shader::LIGHT2_FLOATS], Vec<LightRegionMeta>) {
     let mut out = [0.0f64; shader::LIGHT2_FLOATS];
     let mut metas = Vec::new();
@@ -3296,6 +3633,13 @@ fn build_light2(
     // 1. Second global directional light: explicit backDirection/backColor,
     //    or an additional non-regional directional light other than globalLights.light1.
     let lighting = &map["lighting"];
+    let primary = map["globalLights"]["light1"].as_str().unwrap_or("sun");
+    let secondary = map["globalLights"]["light2"].as_str();
+    let is_global_dir = |l: &serde_json::Value| {
+        let is_dir = l["type"].as_str() == Some("directional") || l["typeCode"].as_u64() == Some(1);
+        is_dir && !l["region"].as_str().is_some_and(|r| !r.is_empty())
+    };
+    let mut back_static = false;
     if let (Ok(dir), Ok(col)) = (
         serde_json::from_value::<[f64; 3]>(lighting["backDirection"].clone()),
         serde_json::from_value::<[f64; 3]>(lighting["backColor"].clone()),
@@ -3306,12 +3650,17 @@ fn build_light2(
                 .copy_from_slice(&[dir[0] / len, dir[1] / len, dir[2] / len, 1.0]);
             out[shader::LIGHT2_BACK_COLOR..shader::LIGHT2_BACK_COLOR + 4]
                 .copy_from_slice(&[col[0] / 255., col[1] / 255., col[2] / 255., 0.35]);
+            if let (Some(name), Some(lights)) = (secondary, map["lights"].as_array()) {
+                back_static = lights.iter().any(|l| {
+                    is_global_dir(l)
+                        && l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))
+                        && l["static"].as_bool() == Some(true)
+                });
+            }
         }
     } else if let Some(lights) = map["lights"].as_array() {
-        let primary = map["globalLights"]["light1"].as_str().unwrap_or("sun");
         for l in lights {
-            let is_dir = l["type"].as_str() == Some("directional") || l["typeCode"].as_u64() == Some(1);
-            if !is_dir || l["region"].as_str().is_some_and(|r| !r.is_empty()) {
+            if !is_global_dir(l) {
                 continue;
             }
             if l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(primary)) {
@@ -3327,6 +3676,7 @@ fn build_light2(
                         .copy_from_slice(&[dir[0] / len, dir[1] / len, dir[2] / len, 1.0]);
                     out[shader::LIGHT2_BACK_COLOR..shader::LIGHT2_BACK_COLOR + 4]
                         .copy_from_slice(&[col[0], col[1], col[2], 0.2]);
+                    back_static = l["static"].as_bool() == Some(true);
                     break;
                 }
             }
@@ -3461,6 +3811,48 @@ fn build_light2(
     // cut out or blended one glows by that, an opaque one takes a from its
     // texture's alpha instead (the shaders read it there).
     out[shader::LIGHT2_META..shader::LIGHT2_META + 4].copy_from_slice(&[slot as f64, GLOW_2005, 0., 0.]);
+
+    // 3. Near-scene linear fog from the sky's fog range and colour. The game
+    // enables near-scene fog whenever fogNear < fogFar (fogNear may be negative).
+    if let (Some(near), Some(far)) = (
+        lighting["fogNear"].as_f64().filter(|v| v.is_finite()),
+        lighting["fogFar"].as_f64().filter(|v| v.is_finite()),
+    ) {
+        if near < far {
+            let rgb = lighting["fogColor"]
+                .as_array()
+                .filter(|a| a.len() >= 3)
+                .and_then(|a| {
+                    let r = a[0].as_f64().filter(|v| v.is_finite())?;
+                    let g = a[1].as_f64().filter(|v| v.is_finite())?;
+                    let b = a[2].as_f64().filter(|v| v.is_finite())?;
+                    Some([r / 255., g / 255., b / 255.])
+                })
+                .unwrap_or([0., 0., 0.]);
+            out[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 4]
+                .copy_from_slice(&[rgb[0], rgb[1], rgb[2], 1.0]);
+            out[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 4]
+                .copy_from_slice(&[near, far, 0.0, 0.0]);
+        }
+    }
+    // 4. Terrain lighting flags: whether the primary sun and secondary back
+    //    light are non-static (static lights are already baked into vertex
+    //    colours on terrain), whether the primary sun casts shadows, and the
+    //    optional world shadow intensity floor.
+    let primary_light = map["lights"].as_array().and_then(|lights| {
+        lights.iter().find(|l| {
+            is_global_dir(l) && l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(primary))
+        })
+    });
+    let sun_dynamic = if primary_light.is_some_and(|l| l["static"].as_bool() == Some(true)) { 0.0 } else { 1.0 };
+    let sun_casts_shadow = if primary_light.is_some_and(|l| l["castShadow"].as_bool() != Some(true)) { 0.0 } else { 1.0 };
+    let back_dynamic = if out[shader::LIGHT2_BACK_DIR + 3] > 0.5 && !back_static { 1.0 } else { 0.0 };
+    out[shader::LIGHT2_TERRAIN_LIGHT..shader::LIGHT2_TERRAIN_LIGHT + 4].copy_from_slice(&[
+        sun_dynamic,
+        sun_casts_shadow,
+        back_dynamic,
+        shadow_intensity.unwrap_or(-1.0),
+    ]);
     (out, metas)
 }
 
@@ -3518,6 +3910,47 @@ mod online_scene_tests {
 #[cfg(test)]
 mod camera_tests {
     use super::*;
+
+    #[test]
+    fn a_drawn_lift_moves_only_the_drawn_eye_and_keeps_the_aim_and_the_placed_view() {
+        use bfe_presentation::layout::camera_output as o;
+        // An invented placed view: the eye at (2, 3, -4), turned half a radian about a tilted axis.
+        let mut camera = MapCamera::new([0.; 3], [960, 720]).unwrap();
+        let eye = three::Vector3::new(2., 3., -4.);
+        let mut turn = three::Quaternion::default();
+        turn.set_from_axis_angle(&three::Vector3::new(0.6, 0.8, 0.), 0.5);
+        let mut world = Matrix4::default();
+        world.compose(&eye, &turn, &three::Vector3::new(1., 1., 1.));
+        let mut view = world;
+        view.invert();
+        let mut output = vec![0.; 128];
+        output[o::POSITION..o::POSITION + 3].copy_from_slice(&[2., 3., -4.]);
+        output[o::INVERSE..o::INVERSE + 16].copy_from_slice(&view.elements);
+        output[o::PROJECTION] = 1.;
+        camera.accept_camera(&output);
+        assert_eq!(camera.slots[0], 16, "the view matrix is the scene's values[16..32]");
+        let (placed, aim) = (camera.snapshot().values, camera.aim());
+        let at = |camera: &MapCamera, p: [f64; 3]| {
+            let v = &camera.snapshot().values[16..32];
+            std::array::from_fn::<f64, 3, _>(|k| v[k] * p[0] + v[4 + k] * p[1] + v[8 + k] * p[2] + v[12 + k])
+        };
+        // Held half a metre below the simulation: only the eye moves, down, and the view still has it at its origin.
+        camera.draw_lifted(-0.5);
+        assert!((camera.position[1] - 2.5).abs() < 1e-12 && camera.position[0] == 2. && camera.position[2] == -4.);
+        assert!(at(&camera, camera.position).iter().all(|v| v.abs() < 1e-9), "{:?}", at(&camera, camera.position));
+        assert_eq!(camera.aim(), aim, "the angles a shot aims along");
+        for k in [0, 1, 2, 4, 5, 6, 8, 9, 10] {
+            assert_eq!(camera.snapshot().values[16 + k], placed[16 + k], "the view's turn");
+        }
+        // A second lift replaces the earlier one, and dropping it gives back the view the phase placed.
+        camera.draw_lifted(-0.2);
+        assert!((camera.position[1] - 2.8).abs() < 1e-12);
+        camera.drop_lift();
+        assert_eq!(camera.position, [2., 3., -4.]);
+        assert!(camera.snapshot().values.iter().zip(placed.iter()).all(|(a, b)| (a - b).abs() < 1e-12));
+        camera.draw_lifted(0.);
+        assert!(camera.snapshot().values.iter().zip(placed.iter()).all(|(a, b)| (a - b).abs() < 1e-12));
+    }
 
     #[test]
     fn saved_cockpit_perspective_applies_only_when_boarding() {
@@ -3613,19 +4046,24 @@ mod camera_tests {
         let pack = bfe_content::json::parse(
             r#"{"hdr":{"Enable":1,"DownSizeFactor":0.4,"NumBloomPasses":3.7,"MaxTotalWeight":1.3,"GlowThreshold":0.6,"GlowFactor":1.5}}"#,
         ).unwrap();
-        let bloom = swbf2_bloom(&pack).expect("bloom");
+        let bloom = swbf2_bloom(&pack);
         assert_eq!(bloom, Swbf2Bloom { threshold: 0.6, factor: 1.5, passes: 3., weight: 1.3, downsize: 0.4 });
+        // A map without its own HDR effect (Mos Eisley) blooms with the game's values, as the
+        // 2005 game does; a map naming some values keeps the game's for the rest.
         let none = bfe_content::json::parse(r#"{"hdr":null,"spaceDust":{}}"#).unwrap();
-        assert_eq!(swbf2_bloom(&none), None);
+        assert_eq!(swbf2_bloom(&none), SWBF2_BLOOM);
+        assert_eq!(SWBF2_BLOOM, Swbf2Bloom { threshold: 0.5, factor: 1., passes: 5., weight: 1.2, downsize: 0.25 });
+        let older = bfe_content::json::parse(r#"{"spaceDust":{}}"#).unwrap();
+        assert_eq!(swbf2_bloom(&older), SWBF2_BLOOM);
         let partial = bfe_content::json::parse(r#"{"hdr":{"GlowThreshold":0.6}}"#).unwrap();
-        assert_eq!(swbf2_bloom(&partial), None);
-        let (l2, _) = build_light2(&serde_json::json!({}), &bfe_content::Value::Null);
+        assert_eq!(swbf2_bloom(&partial), Swbf2Bloom { threshold: 0.6, ..SWBF2_BLOOM });
+        let (l2, _) = build_light2(&serde_json::json!({}), &bfe_content::Value::Null, None);
         assert_eq!(l2[shader::LIGHT2_META + 1], 3.);
     }
 
     #[test]
     fn a_2005_battle_blooms_by_light_bloom_and_a_2004_battle_by_bloom_and_glow() {
-        // 2005: the map's own bloom, by the Light Bloom setting alone.
+        // 2005: the map's bloom, by the Light Bloom setting alone.
         assert!(battle_bloom(true, true, false, true));
         assert!(!battle_bloom(true, true, true, false));
         assert!(!battle_bloom(true, false, true, true));
@@ -3661,7 +4099,7 @@ mod camera_tests {
             ]
         });
         let world = bfe_content::json::parse("{}").unwrap();
-        let (l2, metas) = build_light2(&map, &world);
+        let (l2, metas) = build_light2(&map, &world, None);
         assert_eq!(l2[shader::LIGHT2_BACK_DIR..shader::LIGHT2_BACK_DIR + 4], [0.0, 1.0, 0.0, 1.0]);
         assert_eq!(l2[shader::LIGHT2_BACK_COLOR..shader::LIGHT2_BACK_COLOR + 3], [0.25, 0.5, 0.75]);
         assert_eq!(l2[shader::LIGHT2_META], 0.0);
@@ -3679,7 +4117,7 @@ mod camera_tests {
             {"type":"box","name":"bay_box","size":[20,10,20]},
             {"type":"sphere","name":"shadow directional=0","size":[15,0,0]}
         ]}"#).unwrap();
-        let (l2, metas) = build_light2(&map, &world);
+        let (l2, metas) = build_light2(&map, &world, None);
         assert_eq!(l2[shader::LIGHT2_META], 2.0);
         // Slot 0: box with non-negative half-extents.
         assert_eq!(&l2[shader::LIGHT2_REGION_HALF..shader::LIGHT2_REGION_HALF + 3], &[20.0, 10.0, 20.0]);
@@ -3693,6 +4131,53 @@ mod camera_tests {
         assert_eq!(active.volume.inverse, metas[0].inverse);
         // Outside the suppression sphere -> global sun shadows stay active.
         assert!(select_regional_shadow(&metas, [19.0, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn build_light2_encodes_near_scene_fog_when_range_opens() {
+        let off = serde_json::json!({"lighting": {"fogColor": [10.0, 20.0, 30.0], "fogNear": 0.0, "fogFar": 0.0}});
+        let (l2, _) = build_light2(&off, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR + 3], 0.0);
+
+        let ridge = serde_json::json!({"lighting": {"fogColor": [102.0, 153.0, 204.0], "fogNear": 80.0, "fogFar": 600.0}});
+        let (l2, _) = build_light2(&ridge, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 4], [0.4, 0.6, 0.8, 1.0]);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 2], [80.0, 600.0]);
+
+        let marsh = serde_json::json!({"lighting": {"fogColor": [51.0, 102.0, 51.0, 128.0], "fogNear": -15.0, "fogFar": 75.0}});
+        let (l2, _) = build_light2(&marsh, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 4], [0.2, 0.4, 0.2, 1.0]);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 2], [-15.0, 75.0]);
+    }
+
+    #[test]
+    fn build_light2_encodes_terrain_light_flags_and_shadow_intensity() {
+        let night = serde_json::json!({
+            "globalLights": {"light1": "moon", "light2": "moon_fill"},
+            "lighting": {"backDirection": [0.0, 1.0, 0.0], "backColor": [60.0, 60.0, 70.0]},
+            "lights": [
+                {"name": "moon", "type": "directional", "direction": [0.0, -0.6, 0.8], "color": [0.4, 0.4, 0.5]},
+                {"name": "moon_fill", "type": "directional", "static": true, "direction": [0.0, 1.0, 0.0], "color": [0.2, 0.2, 0.2]}
+            ]
+        });
+        let (l2, _) = build_light2(&night, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_TERRAIN_LIGHT..shader::LIGHT2_TERRAIN_LIGHT + 4], [1.0, 0.0, 0.0, -1.0]);
+
+        let glacier = serde_json::json!({
+            "globalLights": {"light1": "key"},
+            "lights": [
+                {"name": "key", "type": "directional", "static": true, "castShadow": true, "direction": [0.0, -0.8, 0.6], "color": [1.0, 1.0, 1.0]}
+            ]
+        });
+        let (l2, _) = build_light2(&glacier, &bfe_content::Value::Null, Some(0.35));
+        assert_eq!(l2[shader::LIGHT2_TERRAIN_LIGHT..shader::LIGHT2_TERRAIN_LIGHT + 4], [0.0, 1.0, 0.0, 0.35]);
+
+        let pack = bfe_content::json::parse(r#"{"shadowIntensity":0.25}"#).unwrap();
+        assert_eq!(swbf2_shadow_intensity(&pack), Some(0.25));
+        let clamp = bfe_content::json::parse(r#"{"shadowIntensity":2.5}"#).unwrap();
+        assert_eq!(swbf2_shadow_intensity(&clamp), Some(1.0));
+        let none = bfe_content::json::parse(r#"{"shadowIntensity":null}"#).unwrap();
+        assert_eq!(swbf2_shadow_intensity(&none), None);
     }
 
     #[test]

@@ -354,7 +354,9 @@ What a 2005 mission adds, each empty for a 2004 battle:
   is dim and shows the seconds left in place of its key, and a press does not
   commit.
 - **The stage.** The picked class's own model in its idle stance, posed by
-  the class's animation player at the 60 Hz clock and skinned for the stage;
+  the class's animation player at the 60 Hz clock and skinned for the stage.
+  A held saber draws its lit blades from the hilt sockets, with the weapon's
+  own texture and dimensions. Individually stowed blades stay dark. It shows
   the mission's team icons (or its sides', where the content carries only
   those) beside the plates in place of the 2004 holograms; the mission's map
   picture on the hologram. The 2005 content has no room, so the 2004 look's

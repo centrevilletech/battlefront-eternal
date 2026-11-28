@@ -357,15 +357,14 @@ value per step along WindDirection), divided by ParticleMass. Each fixed vertex 
 sits rigidly on its one joint, one pass restores the cross, bend and stretch pairs
 to their rest lengths (only the free end moves when the other end is fixed), and
 the free vertices are pushed out of the class's spheres, cylinders and boxes on
-the body's joints. The game updates its cloth once per drawn frame; here steps are
-a fixed 1/144 s (the game drawn at 144 frames a second) with at most ten per drawn
-frame; a drawn frame blends the last two steps and places the fixed vertices on the
-drawn pose, so the cloth looks the same at any frame rate. A respawn, a teleport or a
-new body restarts a piece from its rest shape. So does a pose that jumps at one of the
-body's clip changes (a clip entered at its first frame, a new tumble phase) when a fixed
-vertex moves faster than 15 m/s there; the game has no such rule and throws its cloth
-with the jump, and inside a clip the authored motion always goes into the cloth.
-`BFE_DEV_SWBF2_CLOTH_NO_RESTART=1` turns this restart off. Up to 64 characters in view move
+the body's joints. As in the game's single-player loop, each drawn frame runs one update
+over the frame's whole elapsed time (at most 0.039 s, the game's step cap; a longer frame
+drops the rest), so the cloth moves as the game's does at the same frame rate, and a pose
+that jumps throws it as the game's is thrown. A respawn, a teleport or a new body restarts a piece from its rest
+shape carried by the fixed vertices' joints, settled by the step's own pair and shape
+passes before its first update (the carried shape tears where neighbouring vertices follow
+joints the pose turned apart; only fixed vertices moved farther apart than the cloth
+between them reaches leave a pair long). Up to 64 characters in view move
 their cloth at once; the next one draws its pieces in the rest shape, skinned to
 the nearest fixed joints, until a place frees up. Lower-detail body meshes in the
 original archives are currently absent from the prepared character data.

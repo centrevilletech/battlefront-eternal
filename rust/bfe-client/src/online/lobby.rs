@@ -83,9 +83,9 @@ pub fn scoreboard(message: &Value) -> Result<Board, &'static str> {
     Ok(board)
 }
 
-/// What a client sitting a 2005 match out knows: the server's notice, the
-/// latest score table of that match, chat, and an announced next battle,
-/// which it joins afresh when it has that battle's content.
+/// What a client sitting a match out knows, of either game: the server's
+/// notice, the latest score table of that match, chat, and an announced next
+/// battle, which it joins afresh when it has that battle's content.
 pub struct Lobby {
     token: String,
     mode: String,
@@ -235,6 +235,29 @@ mod tests {
         }
         let mut ended = good.clone(); ended["phase"] = 2.into(); ended["winner"] = 2.into();
         assert!(scoreboard(&ended).is_ok());
+    }
+
+    // During the end-of-battle hold (`battle.over && !battle.game_over`), the
+    // server's lobby table carries phase 2 with the winning team and must pass
+    // strict reading.
+    #[test]
+    fn the_server_table_during_the_end_hold_is_read() {
+        let table = bfe_sim::world::lobby::LobbyTable {
+            tick: 3723,
+            phase: 2,
+            winner: 2,
+            teams: vec![
+                bfe_sim::world::lobby::LobbyTeam { team: 1, label: "Republic".into(), score: 0, limit: 0 },
+                bfe_sim::world::lobby::LobbyTeam { team: 2, label: "CIS".into(), score: 12, limit: 0 },
+            ],
+            rows: Vec::new(),
+        };
+        let body = bfe_sim::world::lobby::board_body(MATCH, &table, |_| None);
+        let mut lobby = admitted(WRITES);
+        lobby.message(true, &record(SIT_OUT, notice(MATCH, "eli")), 0.).unwrap();
+        lobby.message(true, &record(BOARD, body), 1.).unwrap();
+        let read = lobby.board.as_ref().expect("the end-hold table is read");
+        assert_eq!((read.phase, read.winner), (2, 2));
     }
 
     #[test]

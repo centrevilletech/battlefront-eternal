@@ -10,6 +10,20 @@ use three::{Matrix4, Quaternion, Vector3};
 const HISTORY: usize = 16;
 /// Maximum torso aim pitch, matching the authored 0.7 * pi/2 vertical limit.
 const MAX_AIM_PITCH: f64 = 0.7 * std::f64::consts::FRAC_PI_2;
+/// How long after its jump clip starts the 2005 game draws a soldier leaving the ground (seconds): its animator starts
+/// the clip as soon as an update has entered the jump, the take-off moves him only in the next update (0.05 s), and
+/// the drawn time sits 0 to 1/3 of the way into an update at 60 frames a second, so 0.033 to 0.05 s; the middle.
+const TAKE_OFF_LAG: f64 = 0.042;
+
+/// A jump from the ground, drawn as the game draws it: the clip's opening crouch on the ground, the body rising after.
+#[derive(Clone, Copy, Debug)]
+struct TakeOff {
+    /// The jump's opening published tick (its clip's time 0) and the height of the ground it left.
+    tick: u32,
+    ground: f64,
+    /// The vertical speed it launched at.
+    launch: f64,
+}
 
 /// All character leases share storage allocated at admission.
 pub struct Arena {
@@ -79,6 +93,7 @@ struct ClipSample {
     blend: f64,
     blend_progress: f64,
     repeats: bool,
+    upper_held: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,11 +115,12 @@ pub struct Player {
     count: usize,
     states: [State; HISTORY],
     clips: [ClipSample; HISTORY],
-    placed: Option<(f64, Matrix4)>,
+    placed: Option<(f64, Matrix4, Option<[f64; 4]>, Matrix4)>,
     key: Option<(usize, Row, Option<Row>)>,
     changed: u32,
     blend: f64,
     upper_transition: bool,
+    upper_blend_lag: bool,
     upper_action: bool,
     last_action_time: f64,
     was_tumble_spin: bool,
@@ -115,12 +131,10 @@ pub struct Player {
     jump_count: u32,
     jump_started_tick: u32,
     jump_last_vy: f64,
+    take_off: Option<TakeOff>,
     steering: [f64; HISTORY],
     body_turn: [f64; HISTORY],
     aim_weights: [[f64; 2]; HISTORY],
-    /// The body's clip changes counted up to each publication (see [`Player::changes_at`]).
-    changes: [u32; HISTORY],
-    change_count: u32,
     aim_from: [f64; 2],
     pub trail: bool,
     fallback: Option<Direction>,
@@ -132,6 +146,7 @@ impl Player {
         self.count = 0;
         self.key = None;
         self.placed = None;
+        self.upper_blend_lag = false;
         self.last_action_time = 0.;
         self.was_tumble_spin = false;
         self.last_untumbled_root = Quaternion::default();
@@ -141,6 +156,7 @@ impl Player {
         self.jump_count = 0;
         self.jump_started_tick = 0;
         self.jump_last_vy = 0.;
+        self.take_off = None;
         self.aim_from = [0.; 2];
         self.trail = false;
         self.fallback = None;
@@ -165,9 +181,6 @@ impl Player {
             return false;
         }
         self.placed = None;
-        if previous.is_none() || self.states[self.newest].tumble.map(|t| t.phase) != s.tumble.map(|t| t.phase) {
-            self.change_count = self.change_count.wrapping_add(1);
-        }
         let advance = previous.map_or(0., |t| f64::from(s.tick - t) / 60.);
         let mut jump_restarted = false;
         let jump_elapsed = if s.air == super::state::Air::Jump && s.roll.is_none() {
@@ -179,7 +192,13 @@ impl Player {
             if self.jump_dir.is_none() {
                 self.jump_dir = Some(pick_dir());
                 self.jump_count = s.jump_count;
-                self.jump_started_tick = s.tick;
+                // A new jump after a prior publication has already elapsed by one step.
+                self.jump_started_tick = previous.map_or(s.tick, |t| t.max(s.tick.saturating_sub(1)));
+                // Leaving the ground (not a jump begun in the air): its crouch is drawn on that ground.
+                self.take_off = previous
+                    .map(|_| self.states[self.newest])
+                    .filter(|old| matches!(old.air, Air::Ground | Air::Land) && s.velocity[1] > 0.)
+                    .map(|old| TakeOff { tick: s.tick, ground: old.position[1], launch: s.velocity[1] });
             } else {
                 let restarted_jump = (s.jump_count != self.jump_count)
                     || (s.jump_count == 0 && s.velocity[1] - self.jump_last_vy > 4.0);
@@ -192,9 +211,12 @@ impl Player {
                         || matches!(next_dir, None | Some(Direction::Forward))
                     {
                         self.jump_dir = Some(next_dir);
-                        self.jump_started_tick = s.tick;
+                        self.jump_started_tick =
+                            previous.map_or(s.tick, |t| t.max(s.tick.saturating_sub(1)));
                         jump_restarted = true;
                     }
+                    // A second jump starts in the air: nothing holds the body there.
+                    self.take_off = None;
                     self.jump_count = s.jump_count;
                 }
             }
@@ -204,6 +226,9 @@ impl Player {
             self.jump_dir = None;
             self.jump_count = s.jump_count;
             self.jump_last_vy = s.velocity[1];
+            if s.air != Air::Fall {
+                self.take_off = None;
+            }
             None
         };
         let mut sample = c.tables.sample_after(
@@ -278,7 +303,6 @@ impl Player {
                 }
                 self.fallback = Some(s.impact.unwrap_or(Direction::Forward));
                 self.fallback_deaths += 1;
-                self.change_count = self.change_count.wrapping_add(1);
             }
             pose.next.copy_from_slice(pose.transition);
             // Rotate the held pose around its ground origin, away from impact.
@@ -328,7 +352,6 @@ impl Player {
                             && (sample.action.is_none() || upper_action)
                     });
                 self.upper_action = upper_action;
-                self.change_count = self.change_count.wrapping_add(1);
                 // The interval ending at this publication already elapsed.
                 self.changed = previous.unwrap_or(s.tick);
                 self.blend = if action_restarted {
@@ -343,6 +366,16 @@ impl Player {
                         }
                     })
                 };
+                // On a shared full-body locomotion change, lower advances its blend on its opening
+                // step while upper copies lower's clock and starts its blend at zero, holding the
+                // prior upper pose for that opening step whenever blend time is positive.
+                self.upper_blend_lag = previous.is_some()
+                    && rig.torso.is_some()
+                    && !self.upper_transition
+                    && !jump_restarted
+                    && !action_restarted
+                    && sample.action.is_none()
+                    && self.blend > 0.;
                 pose.transition.copy_from_slice(pose.next);
                 // The game writes the somersault onto the drawn pose's root only, after its clips are
                 // blended: no blend ever starts from it, so the root is back on its clip the moment the
@@ -414,21 +447,34 @@ impl Player {
             if let Some(r) = sample.action {
                 apply(r, sample.action_time, upper_action);
             }
+            let elapsed_ticks = s.tick.saturating_sub(self.changed);
             let progress = if self.blend > 0. {
-                f64::from(s.tick - self.changed) / (60. * self.blend)
+                f64::from(elapsed_ticks) / (60. * self.blend)
             } else {
                 1.
+            };
+            let upper_progress = if self.upper_blend_lag && self.blend > 0. {
+                f64::from(elapsed_ticks.saturating_sub(1)) / (60. * self.blend)
+            } else {
+                progress
             };
             let t = progress.clamp(0., 1.);
             aim_weights = [
                 self.aim_from[0] + (aim_target[0] - self.aim_from[0]) * t,
                 self.aim_from[1] + (aim_target[1] - self.aim_from[1]) * t,
             ];
-            if progress < 1. {
+            if progress < 1. || upper_progress < 1. {
                 for (i, (dst, from)) in pose.next.iter_mut().zip(pose.transition.iter()).enumerate()
                 {
-                    if !self.upper_transition || rig.upper[i] {
-                        *dst = between(*from, *dst, progress);
+                    if self.upper_transition {
+                        if rig.upper[i] && progress < 1. {
+                            *dst = between(*from, *dst, progress);
+                        }
+                    } else {
+                        let p = if rig.upper[i] { upper_progress } else { progress };
+                        if p < 1. {
+                            *dst = between(*from, *dst, p);
+                        }
                     }
                 }
             }
@@ -504,11 +550,13 @@ impl Player {
                     raw_time.clamp(0., dur)
                 }
             });
+            let elapsed_ticks = s.tick.saturating_sub(self.changed);
             let progress = if self.blend > 0. {
-                (f64::from(s.tick - self.changed) / (60. * self.blend)).min(1.)
+                (f64::from(elapsed_ticks) / (60. * self.blend)).min(1.)
             } else {
                 1.
             };
+            let upper_held = self.upper_blend_lag && elapsed_ticks <= 1;
             let action_id = if upper_action {
                 sample.action.and_then(|a| a.upper.or(a.base).or(a.lower))
             } else {
@@ -522,10 +570,10 @@ impl Player {
                 blend: self.blend,
                 blend_progress: progress,
                 repeats: row.repeats,
+                upper_held,
             }
         };
         self.clips[self.newest] = clip_sample;
-        self.changes[self.newest] = self.change_count;
         self.steering[self.newest] = yaw;
         self.body_turn[self.newest] = body;
         self.aim_weights[self.newest] = aim_weights;
@@ -533,6 +581,22 @@ impl Player {
         pose.history[start..start + pose.next.len()].copy_from_slice(pose.next);
         self.trail = sample.action.is_some_and(|a| a.attack);
         cut
+    }
+
+    /// Whether the clip published at `right` replaced the one at `left` within one tick (a new clip whose blend is a
+    /// tick or shorter). The game plays its clips on the drawn clock and starts a new one with the next drawn frame
+    /// after the update that asked for it, so every frame drawn toward that update already shows the new clip: such
+    /// a change is drawn at once, not faded across the tick between the two publications.
+    fn replaced_within_tick(&self, left: usize, right: usize) -> bool {
+        let (p, q) = (self.clips[left], self.clips[right]);
+        q.clip.is_some() && p.clip != q.clip && q.blend <= 1. / 60.
+    }
+
+    /// Whether the upper body finished its one-step opening hold between `left` and `right` on a clip
+    /// whose blend completes within one tick.
+    fn upper_replaced_within_tick(&self, left: usize, right: usize) -> bool {
+        let (p, q) = (self.clips[left], self.clips[right]);
+        p.upper_held && !q.upper_held && q.blend <= 1. / 60.
     }
 
     fn bracket(&self, tick: f64) -> (usize, usize, f64) {
@@ -549,6 +613,33 @@ impl Player {
         (later, later, 0.)
     }
 
+    /// The drawn height of a soldier rising from a jump off the ground, at display clock `tick` (`state` is the
+    /// soldier there), as the 2005 game draws it: his clip starts at the jump's first tick, his body leaves the ground
+    /// `TAKE_OFF_LAG` later (after the update that launches him, as the game's take-off moves him only in the next
+    /// one) and rises on the simulation's path that much behind, the lag shrinking with the rise so that he is where
+    /// the simulation has him from the top of the jump on. None outside that rise.
+    fn take_off_height(&self, tick: f64, state: &State) -> Option<f64> {
+        let t = self.take_off.filter(|_| state.air == Air::Jump)?;
+        let rise = (state.velocity[1] / t.launch).clamp(0., 1.);
+        if rise <= 0. {
+            return None;
+        }
+        // Our simulation has already moved for one tick at the jump's first tick; the game's had not.
+        let behind = (1. + TAKE_OFF_LAG * 60.) * rise;
+        let earlier = tick - behind;
+        if earlier <= f64::from(t.tick) - 1. {
+            return Some(t.ground);
+        }
+        Some(self.state_at(earlier).position[1].max(t.ground))
+    }
+
+    /// How far below where the simulation has him the soldier is drawn at display clock `tick` (metres, never
+    /// positive): non-zero only while a jump's take-off holds him (`take_off_height`).
+    pub fn take_off_lift(&self, tick: f64) -> f64 {
+        let state = self.state_at(tick);
+        self.take_off_height(tick, &state).map_or(0., |y| (y - state.position[1]).min(0.))
+    }
+
     /// Discrete fields take effect at their tick. The root follows the same
     /// two publications as the joints, including across the yaw wrap.
     pub fn state_at(&self, tick: f64) -> State {
@@ -562,14 +653,6 @@ impl Player {
         state.yaw = p.yaw + turn.sin().atan2(turn.cos()) * a;
         state.pitch = p.pitch + (q.pitch - p.pitch) * a;
         state
-    }
-
-    /// How many clip changes (a new clip or action, a restarted jump or action, a new tumble phase, the start of
-    /// the generic fall) the body had made by each of the two publications that bracket display clock `tick`:
-    /// the pose drawn at `tick` crosses a change when they differ.
-    pub fn changes_at(&self, tick: f64) -> (u32, u32) {
-        let (left, right, _) = self.bracket(tick);
-        (self.changes[left], self.changes[right])
     }
 
     /// Interpolated primary clip and transition timing at display clock `tick`,
@@ -599,7 +682,7 @@ impl Player {
                 (l_id, t, p.rate + a * (q.rate - p.rate), p.blend, bp)
             }
             _ => {
-                let s = if a >= 1. { q } else { p };
+                let s = if a >= 1. || (a > 0. && self.replaced_within_tick(left, right)) { q } else { p };
                 (s.clip?, s.time, s.rate, s.blend, s.blend_progress)
             }
         };
@@ -621,6 +704,7 @@ impl Player {
     pub fn place_at(&mut self, c: &Class, tick: f64, _distant: bool, pose: &mut Pose) -> Matrix4 {
         let state = self.state_at(tick);
         let [x, y, z] = state.position;
+        let y = self.take_off_height(tick, &state).unwrap_or(y);
         let position = Vector3::new(x, y, z);
         let yaw = state.yaw;
         let mut root = Matrix4::default();
@@ -631,9 +715,58 @@ impl Player {
 
     /// A seat supplies its complete displayed frame, including vehicle roll and pitch.
     pub fn place_on(&mut self, c: &Class, tick: f64, root: Matrix4, pose: &mut Pose) -> Matrix4 {
-        if self.placed == Some((tick, root)) {
-            return root;
+        if let Some((t, frame, None, resolved)) = self.placed {
+            if t == tick && frame == root {
+                return resolved;
+            }
         }
+        self.build_model_space(c, tick, pose);
+        Self::write_world_and_palette(c, &root, pose);
+        self.placed = Some((tick, root, None, root));
+        root
+    }
+
+    /// An animal seat (`HealthType = animal`, such as a tauntaun) aligns the posed
+    /// `pelvis` joint directly onto the saddle node (`seat`) while taking the
+    /// mount's hull orientation (`hull_rotation`), cancelling any baked ride-clip
+    /// root height.
+    pub fn place_on_animal(
+        &mut self,
+        c: &Class,
+        tick: f64,
+        seat: Matrix4,
+        hull_rotation: Quaternion,
+        pelvis: Option<usize>,
+        pose: &mut Pose,
+    ) -> Matrix4 {
+        let q_key = [hull_rotation.x, hull_rotation.y, hull_rotation.z, hull_rotation.w];
+        if let Some((t, frame, Some(q), resolved)) = self.placed {
+            if t == tick && frame == seat && q == q_key {
+                return resolved;
+            }
+        }
+        self.build_model_space(c, tick, pose);
+        let root = if let Some(p) = pelvis.filter(|&p| p < c.animation.rig.joints.len()) {
+            let e = &pose.model_space[p].elements;
+            let mut offset = Vector3::new(e[12], e[13], e[14]);
+            offset.apply_quaternion(&hull_rotation);
+            let position = Vector3::new(
+                seat.elements[12] - offset.x,
+                seat.elements[13] - offset.y,
+                seat.elements[14] - offset.z,
+            );
+            let mut m = Matrix4::default();
+            m.compose(&position, &hull_rotation, &Vector3::new(1., 1., 1.));
+            m
+        } else {
+            seat
+        };
+        Self::write_world_and_palette(c, &root, pose);
+        self.placed = Some((tick, seat, Some(q_key), root));
+        root
+    }
+
+    fn build_model_space(&self, c: &Class, tick: f64, pose: &mut Pose) {
         let (left, right, a) = self.bracket(tick);
         let state = self.state_at(tick);
         let rig = &c.animation.rig;
@@ -679,12 +812,15 @@ impl Player {
         } else {
             0.
         };
+        // The joints show a clip that replaced the last one within a tick from the frame that first sees it.
+        let lower_a = if a > 0. && self.replaced_within_tick(left, right) { 1. } else { a };
+        let upper_a = if a > 0. && self.upper_replaced_within_tick(left, right) { 1. } else { lower_a };
         for &i in &rig.order {
             let j = &rig.joints[i];
             let b = between(
                 pose.history[left * joints + i],
                 pose.history[right * joints + i],
-                a,
+                if rig.upper[i] { upper_a } else { lower_a },
             );
             let mut m = Matrix4::default();
             m.compose(&b.position, &b.rotation, &j.scale);
@@ -725,17 +861,21 @@ impl Player {
                     model.premultiply(&tilt).set_position_v3(&pivot);
                 }
             }
-            pose.world[i].multiply_matrices(&root, &pose.model_space[i]);
+        }
+    }
+
+    fn write_world_and_palette(c: &Class, root: &Matrix4, pose: &mut Pose) {
+        let rig = &c.animation.rig;
+        for &i in &rig.order {
+            pose.world[i].multiply_matrices(root, &pose.model_space[i]);
             if i < rig.mesh_joints {
                 let mut skin = pose.world[i];
-                skin.multiply(&j.inverse);
+                skin.multiply(&rig.joints[i].inverse);
                 for (dst, v) in pose.palette[i * 16..][..16].iter_mut().zip(skin.elements) {
                     *dst = v as f32;
                 }
             }
         }
-        self.placed = Some((tick, root));
-        root
     }
 }
 fn between(mut a: Local, b: Local, t: f64) -> Local {
@@ -753,6 +893,74 @@ mod offhand_tests {
     };
     use bfe_content::{actor::build_actor, json, zero_hash};
     use serde_json::json as j;
+
+    #[test]
+    fn animal_seat_places_pelvis_on_saddle_and_cancels_baked_ride_root_offset() {
+        let mesh = json::parse(
+            r#"{"attach":"hp_weapons","bones":[
+                {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"bone_root","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"bone_pelvis","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let dummy = zero_hash::crc_hex("DummyRoot");
+        let root_bone = zero_hash::crc_hex("bone_root");
+        let ride_crc = zero_hash::crc_hex("human_ride");
+        let samples: Vec<f32> = vec![
+            0., 0., 0., 1., 0.0, 2.059, -0.297,
+            0., 0., 0., 1., 0.0, 0.465, 0.141,
+        ];
+        let meta = json::parse(
+            &j!({"fps": 30, "banks": {"human": {"clips": [
+                {"crc": ride_crc, "flags": 0, "offset": 0, "frames": 1, "tracks": [dummy, root_bone]}
+            ]}}})
+            .to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"MaxSpeed": 5.0, "weapons": []}"#).unwrap();
+        let animation = Character::bind("rider", &def, &["human".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &json::parse("{}").unwrap()).unwrap();
+        let class = Class { name: String::new(), side: String::new(), model: String::new(), animation, tables };
+        let ride_id = class.animation.named_clip("human_ride").unwrap();
+        let pelvis = class.animation.rig.joint("bone_pelvis").unwrap();
+        let joints = class.animation.rig.joints.len();
+        let mut arena = Arena::new(1, joints).unwrap();
+        let mut pose = arena.slot(0, joints);
+        let mut player = Player::default();
+        let seated = State {
+            tick: 1,
+            seat: Some((1, 1, 0)),
+            seat_clip: Some(ride_id),
+            seat_time: 0.,
+            ..Default::default()
+        };
+        player.publish(&class, seated, &mut pose);
+
+        let yaw = 0.8_f64;
+        let hull_q = Quaternion::new(0., (yaw * 0.5).sin(), 0., (yaw * 0.5).cos());
+        let seat_pos = Vector3::new(10.0, 2.371, -5.0);
+        let mut seat = Matrix4::default();
+        seat.compose(&seat_pos, &hull_q, &Vector3::new(1., 1., 1.));
+
+        // Animal seat cancels DummyRoot + bone_root so bone_pelvis lands squarely on the saddle.
+        let root1 = player.place_on_animal(&class, 1., seat, hull_q, Some(pelvis), &mut pose);
+        let pe = &pose.world[pelvis].elements;
+        assert!((pe[12] - seat_pos.x).abs() < 1e-5, "pelvis x={}", pe[12]);
+        assert!((pe[13] - seat_pos.y).abs() < 1e-5, "pelvis y={}", pe[13]);
+        assert!((pe[14] - seat_pos.z).abs() < 1e-5, "pelvis z={}", pe[14]);
+        // Cached hit returns the same adjusted root.
+        let root2 = player.place_on_animal(&class, 1., seat, hull_q, Some(pelvis), &mut pose);
+        assert_eq!(root1, root2);
+
+        // Ordinary non-animal seat stays unchanged (offset remains above seat frame).
+        player.place_on(&class, 1., seat, &mut pose);
+        let pe_plain = &pose.world[pelvis].elements;
+        assert!((pe_plain[13] - (seat_pos.y + 2.059 + 0.465)).abs() < 1e-4);
+    }
 
     #[test]
     fn a_hit_over_a_swing_blends_half_way_and_is_gone_after_an_eighth_of_a_second() {
@@ -1459,6 +1667,88 @@ mod jump_tests {
     }
 
     #[test]
+    fn a_jump_off_the_ground_draws_its_crouch_there_and_rises_onto_the_path_by_the_top() {
+        // Invented flight: grounded at y 0 to tick 3, then a launch at 11 m/s under 18 m/s^2 that has already moved
+        // for one tick at the jump's first tick (4), as our simulation launches.
+        let class = jump_fixture(false);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        let mut player = Player::default();
+        let flight = |n: u32| {
+            let t = f64::from(n.saturating_sub(3)) / 60.;
+            (11. * t - 9. * t * t, 11. - 18. * t)
+        };
+        for n in 1..=3 {
+            player.publish(&class, State { tick: n, ..Default::default() }, &mut pose);
+        }
+        let mut drawn = Vec::new();
+        for n in 4..=60 {
+            let (y, vy) = flight(n);
+            player.publish(&class, State { tick: n, air: Air::Jump, position: [0., y, 0.], velocity: [0., vy, 0.], ..Default::default() }, &mut pose);
+            let state = player.state_at(f64::from(n));
+            drawn.push((n, y, player.take_off_height(f64::from(n), &state)));
+        }
+        // The clip's crouch (its first three ticks) is drawn on the ground the body left.
+        for &(n, y, d) in &drawn[..3] {
+            assert_eq!(d, Some(0.), "tick {n}: drawn {d:?}, the simulation at {y:.3}");
+        }
+        // Then the body rises behind the simulation's path, never down, and is on it from the top of the jump.
+        let mut last = 0.;
+        for &(n, y, d) in &drawn[3..] {
+            let (_, vy) = flight(n);
+            match d {
+                Some(h) => {
+                    assert!(vy > 0. && h <= y + 1e-9 && h >= last - 1e-9, "tick {n}: drawn {h:.3}, simulation {y:.3}");
+                    last = h;
+                }
+                None => assert!(vy <= 0.05, "tick {n}: the simulation still rises at {vy:.2} m/s"),
+            }
+        }
+        assert!(drawn.iter().any(|&(_, y, d)| d.is_some_and(|h| y - h > 0.2)), "the rise is drawn behind the path");
+        // A second jump starts in the air, and a jump begun while falling never left the ground: neither is held.
+        player.publish(&class, State { tick: 61, air: Air::Jump, jump_count: 1, position: [0., 3., 0.], velocity: [0., 11., 0.], ..Default::default() }, &mut pose);
+        assert_eq!(player.take_off_height(61., &player.state_at(61.)), None);
+        let mut falling = Player::default();
+        falling.publish(&class, State { tick: 1, air: Air::Fall, position: [0., 5., 0.], ..Default::default() }, &mut pose);
+        falling.publish(&class, State { tick: 2, air: Air::Jump, position: [0., 5., 0.], velocity: [0., 11., 0.], ..Default::default() }, &mut pose);
+        assert_eq!(falling.take_off_height(2., &falling.state_at(2.)), None);
+    }
+
+    #[test]
+    fn a_clip_that_replaced_the_last_within_a_tick_is_drawn_at_once_between_the_publications() {
+        // The fixture's one joint stands at the clip's height: 0 in the idle, 10 at the side jump's start (its blend
+        // 0.01 s, shorter than a tick); the fall blends in over 1 s.
+        let class = jump_fixture(true);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        let mut player = Player::default();
+        let height = |player: &mut Player, pose: &mut Pose, tick: f64| {
+            player.place_at(&class, tick, false, pose);
+            pose.model_space[0].elements[13]
+        };
+        player.publish(&class, State { tick: 1, ..Default::default() }, &mut pose);
+        player.publish(&class, State { tick: 2, air: Air::Jump, jump_count: 1, velocity: [5., 8., 0.], ..Default::default() }, &mut pose);
+        let start = height(&mut player, &mut pose, 2.);
+        let expected = 10. + 4. / 60.;
+        assert!((start - expected).abs() < 1e-6, "the jump's first pose: {start}");
+        // Every frame drawn between the two publications shows the new clip, as the game starts it with the next
+        // frame after the update that asked for it; before, these frames faded the idle into the crouch.
+        for tick in [1.25, 1.5, 1.75] {
+            let drawn = height(&mut player, &mut pose, tick);
+            assert!((drawn - start).abs() < 1e-6, "tick {tick}: drawn {drawn}, the new clip's pose {start}");
+            assert_eq!(player.clip_at(&class, tick).unwrap().name, "jump_left");
+        }
+        assert!(height(&mut player, &mut pose, 1.).abs() < 1e-6, "the idle is still drawn at its own tick");
+        // A clip that blends in over longer than a tick is still drawn between its publications.
+        player.publish(&class, State { tick: 3, air: Air::Jump, jump_count: 1, velocity: [5., 7.7, 0.], ..Default::default() }, &mut pose);
+        player.publish(&class, State { tick: 4, air: Air::Fall, velocity: [5., -1., 0.], ..Default::default() }, &mut pose);
+        let (a, b) = (height(&mut player, &mut pose, 3.), height(&mut player, &mut pose, 4.));
+        let mid = height(&mut player, &mut pose, 3.5);
+        assert!((a - b).abs() > 1e-4 && (mid - (a + b) / 2.).abs() < 1e-6, "between {a} and {b}: {mid}");
+        assert_eq!(player.clip_at(&class, 3.5).unwrap().name, "jump_left");
+    }
+
+    #[test]
     fn disabled_directional_jumps_always_select_neutral_jump_and_double_jump_restarts() {
         let disabled = jump_fixture(false);
         let mut arena = Arena::new(1, 1).unwrap();
@@ -1503,7 +1793,7 @@ mod jump_tests {
             &mut pose,
         );
         p.place_at(&enabled, 12., false, &mut pose);
-        assert!((pose.world[0].elements[13] - 20.).abs() < 1e-6);
+        assert!((pose.world[0].elements[13] - (20. + 4. / 60.)).abs() < 1e-6);
     }
 
     #[test]
@@ -2132,30 +2422,6 @@ mod jump_tests {
         assert!((up - 1.).abs() < 1e-4, "the tumble's first frame starts upright: up.y={up}");
     }
 
-    #[test]
-    fn a_pose_crosses_a_clip_change_only_between_the_publications_that_change_the_clip() {
-        let class = thrown_fixture();
-        let mut arena = Arena::new(1, class.animation.rig.joints.len()).unwrap();
-        let mut pose = arena.slot(0, class.animation.rig.joints.len());
-        let mut player = Player::default();
-        let thrown = |tick| State { tick, velocity: [0., 2., -10.], tumble: Some(tumble(TumblePhase::Thrown, 0.)), ..Default::default() };
-        for tick in 1..=3 {
-            player.publish(&class, thrown(tick), &mut pose);
-        }
-        let (a, b) = player.changes_at(2.5);
-        assert_eq!(a, b, "the same clip on: no change between ticks 2 and 3");
-        // A new tumble phase with a new clip.
-        player.publish(&class, State { tick: 4, velocity: [0., 0., -6.], tumble: Some(tumble(TumblePhase::Tumble, 0.)), ..Default::default() }, &mut pose);
-        let (c, d) = player.changes_at(3.5);
-        assert_eq!(c, b);
-        assert_ne!(c, d, "the pose between ticks 3 and 4 crosses the change");
-        let (e, f) = player.changes_at(4.);
-        assert_ne!(e, f, "at the changing tick the pose still crosses it (from tick 3)");
-        player.publish(&class, State { tick: 5, velocity: [0., 0., -5.], tumble: Some(tumble(TumblePhase::Tumble, 0.)), ..Default::default() }, &mut pose);
-        let (g, h) = player.changes_at(4.5);
-        assert_eq!((g, h), (d, d), "inside the new clip: no change");
-    }
-
     fn tumble(phase: crate::animation2::state::TumblePhase, angle: f64) -> crate::animation2::state::TumblePose {
         crate::animation2::state::TumblePose { phase, front: false, bounce: false, fly_dir: 1, elapsed: 0.1, angle, heading: 0. }
     }
@@ -2581,5 +2847,123 @@ mod jump_tests {
         // The animation block says Torso; the state's own child (FullBody) is not read.
         assert_eq!(row.aim_type, crate::animation2::state::AimType::Torso);
         assert!(!row.aim_type.locks_body_yaw());
+    }
+
+    #[test]
+    fn full_body_jump_holds_upper_body_one_tick_behind_lower_and_advances_first_step() {
+        let mesh = json::parse(
+            r#"{"bones":[
+                {"name":"bone_root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"bone_a_spine","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let root_h = zero_hash::crc_hex("bone_root");
+        let spine_h = zero_hash::crc_hex("bone_a_spine");
+        let mut samples = Vec::new();
+        let mut clips = Vec::new();
+        for (suffix, frames) in [
+            ("stand_idle", vec![(1.4_f32, 0.0_f32), (1.4, 0.0)]),
+            ("jump", vec![(1.0, 0.8), (1.6, 0.4), (2.2, 0.0)]),
+        ] {
+            clips.push(serde_json::json!({
+                "crc": zero_hash::crc_hex(&format!("cobalt_blade_{suffix}")),
+                "flags": 0,
+                "offset": samples.len(),
+                "frames": frames.len(),
+                "tracks": [root_h, spine_h]
+            }));
+            for (ry, _) in &frames {
+                samples.extend([0f32, 0., 0., 1., 0., *ry, 0.]);
+            }
+            for (_, pitch) in &frames {
+                let (s, c) = (*pitch * 0.5).sin_cos();
+                samples.extend([s, 0., 0., c, 0., 1., 0.]);
+            }
+        }
+        let meta = json::parse(
+            &serde_json::json!({"fps": 30, "banks": {"cobalt": {"clips": clips}}}).to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"weapons":[{"AnimationBank":"blade"}]}"#).unwrap();
+        let sets = json::parse(
+            r#"{"set":[{"values":["jump"],"children":[{"key":"BlendInTime","values":[0.01]}]}]}"#,
+        )
+        .unwrap();
+        let animation = Character::bind(
+            "leaper",
+            &def,
+            &["cobalt".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &sets, &bfe_content::Value::Null).unwrap();
+        let class = Class {
+            side: String::new(),
+            name: "leaper".into(),
+            model: String::new(),
+            animation,
+            tables,
+        };
+        let rig = &class.animation.rig;
+        let root_i = rig.joint("bone_root").unwrap();
+        let spine_i = rig.joint("bone_a_spine").unwrap();
+        let spine_pitch = |pose: &Pose| {
+            let e = &pose.model_space[spine_i].elements;
+            e[6].atan2(e[5])
+        };
+        let mut arena = Arena::new(1, rig.joints.len()).unwrap();
+        let mut pose = arena.slot(0, rig.joints.len());
+        let mut player = Player::default();
+
+        // Tick 1: standing upright.
+        player.publish(&class, State { tick: 1, ..Default::default() }, &mut pose);
+        player.place_at(&class, 1., false, &mut pose);
+        assert!((pose.model_space[root_i].elements[13] - 1.4).abs() < 1e-5);
+        assert!(spine_pitch(&pose).abs() < 1e-5);
+
+        // Tick 2: jump opens at t = 1/60 s (frame 0.5 -> root = 1.3, spine pitch in clip = 0.6).
+        // Lower snaps to jump(1/60), while upper holds stand_idle's upright pitch (0.0) for this step.
+        player.publish(
+            &class,
+            State { tick: 2, air: Air::Jump, velocity: [0., 8., 0.], ..Default::default() },
+            &mut pose,
+        );
+        player.place_at(&class, 2., false, &mut pose);
+        let root_t2 = pose.model_space[root_i].elements[13];
+        let pitch_t2 = spine_pitch(&pose);
+        assert!((root_t2 - 1.3).abs() < 1e-4, "lower enters jump at t=1/60 (1.3), got {root_t2}");
+        assert!(
+            pitch_t2.abs() < 1e-4,
+            "upper holds stand pitch 0.0 on opening jump step, got {pitch_t2}"
+        );
+
+        // Tick 3: jump at t = 2/60 s (frame 1.0 -> root = 1.6, spine pitch = 0.4).
+        // Both lower and upper now play jump(2/60), and intermediate draws snap upper rather than smearing.
+        player.publish(
+            &class,
+            State { tick: 3, air: Air::Jump, velocity: [0., 7.7, 0.], ..Default::default() },
+            &mut pose,
+        );
+        player.place_at(&class, 3., false, &mut pose);
+        let root_t3 = pose.model_space[root_i].elements[13];
+        let pitch_t3 = spine_pitch(&pose);
+        assert!((root_t3 - 1.6).abs() < 1e-4, "lower at t=2/60 (1.6), got {root_t3}");
+        assert!(
+            (pitch_t3 - 0.4).abs() < 1e-4,
+            "upper catches up to jump(2/60) pitch 0.4, got {pitch_t3}"
+        );
+        player.place_at(&class, 2.5, false, &mut pose);
+        let root_mid = pose.model_space[root_i].elements[13];
+        let pitch_mid = spine_pitch(&pose);
+        assert!((root_mid - 1.45).abs() < 1e-4, "lower interpolates smoothly (1.45), got {root_mid}");
+        assert!(
+            (pitch_mid - 0.4).abs() < 1e-4,
+            "upper snaps between tick 2 and 3 on a <=1/60s blend, got {pitch_mid}"
+        );
     }
 }

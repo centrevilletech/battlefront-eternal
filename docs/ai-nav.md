@@ -111,6 +111,15 @@ barriers: [{
 }]
 ```
 
+A Battlefront II mission turns barriers off and on by name
+(`DisableBarriers`, `EnableBarriers`): every barrier of that name is switched,
+whatever it guards (a team's spawn block, a gate). The mission's rules run while
+the bots' battle is busy inside the tick, so the change waits there and applies
+before any bot plans again; a Space hangar door's own barrier follows its door.
+It blocks and opens planning-graph arcs the same way
+(`BlockPlanningGraphArcs`, `UnblockPlanningGraphArcs`, by an arc's or an arc
+group's name): the routes then avoid them, as the game's routing tables do.
+
 The original game's barrier loader negates the translation's z and keeps the
 basis rows as stored. The runtime applies that adapter (`barrier_from_record`);
 the extractor writes the file's values.
@@ -601,7 +610,26 @@ can place an exposed touchdown beyond the landing hub and certify a walk back
 to it. Every distinct admitted soldier jump profile must complete the airborne
 segment. A changed collision body on the jump requires fresh certification.
 Above 32 distinct profiles the survey declines ordinary jump links. In interiors, room-sector polygons
-bound the floor search. Long multi-level arcs also sample near-endpoint bends
+bound the floor search. A hub point outside every room sector is outdoors (Hoth's snow field around
+Echo Base) and takes its floor from the whole column under it, as a map
+without sectors does. The game attaches a route's goal and tests its arrival
+on the flat, so a goal with no floor at its foot (a capture region's centre
+above the floor) is walked to from the nearest floor straight below it.
+A soldier holding a seat of a Space craft moves with its craft, and the game
+never routes a flyer over the ground graph, so its walk orders are dropped
+unplanned.
+A route's start that no checked start serves (out of reach of every surveyed
+floor, or every line from it crossing a barrier or failing the walk test)
+attaches as the game attaches it, by geometry alone: the smallest hub whose
+disc holds it on the flat, else the plain arc whose corridor holds it, else the
+nearest arc that is not one-way, however far; the soldier walks that first leg
+without the walk pre-test.
+The game's planner routes along every arc of its graph and tests no floor or
+walk on it. An arc on which the survey finds no walk between any floor levels
+of its two hubs therefore keeps one edge, between the two hubs' levels nearest
+in height, and a soldier walks that leg without the walk pre-test (its stall
+checks still apply), so the survey never splits what the graph connects.
+Long multi-level arcs also sample near-endpoint bends
 to locate ramps situated close to either hub. Door passages are surveyed with
 the door open. Barriers and planning groups gate locked doors, while surveyed
 proximity-door passages remain plannable so a soldier can approach and wait
@@ -609,7 +637,10 @@ briefly for the shutter to open before crossing (failing cleanly if it stays
 shut). Current colliders still govern every live segment and every non-door
 corridor.
 The junction uses a supported point within its disc that clears the enabled
-barriers. Jump corridors use the storeys
+barriers. A hub whose only floor lies inside barriers keeps that floor:
+missions switch barriers on and off during a battle, and the game tests a
+hub's point against them as they stand when it walks, so the routes test them
+live. Jump corridors use the storeys
 connected to the approach and exit. An ambiguous launch or landing is omitted.
 
 Blocking a planning group or changing an authored barrier invalidates the

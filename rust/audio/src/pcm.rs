@@ -142,6 +142,10 @@ impl Source {
     // planar scratch. add distinguishes the first segment from overlapping
     // segments feeding the same former stream GainNode.
     pub(crate) fn process(&mut self, data: &Sample, block: f64, out: &mut [f32], add: bool) {
+        self.process_resampled(data, block, out, add, false);
+    }
+
+    pub(crate) fn process_resampled(&mut self, data: &Sample, block: f64, out: &mut [f32], add: bool, sinc_resample: bool) {
         if !self.on || self.start >= block + FRAMES as f64 {
             return;
         }
@@ -198,6 +202,10 @@ impl Source {
         // three scheduling tests and a clock conversion for every sample.
         let begin = (self.start - block).clamp(0.0, FRAMES as f64) as usize;
         let limit = (self.stop - block).clamp(0.0, FRAMES as f64) as usize;
+        let table = if sinc_resample { Some(crate::voices::lanczos4_table()) } else { None };
+        let frames_i = frames as isize;
+        let has_ring = data.ring.is_some();
+        let read_floor = if has_ring { data.ring_read() } else { 0 };
         for i in begin..limit {
             let index = self.pos as usize;
             let fraction = self.pos - index as f64;
@@ -217,26 +225,112 @@ impl Source {
                 if let Some(r)=&data.ring { r.underrun.set(true); }
                 break;
             }
-            for c in 0..data.channels.min(CHANNELS) {
-                // The former buffer source extrapolates from the last two frames when a
-                // fractional read falls just beyond its final whole frame. Preserve this
-                // small tail instead of silently changing it to a held endpoint sample.
-                let value = if index == next && index >= 1 {
-                    let a = data.value(c, index - 1) as f64;
-                    let b = data.value(c, index) as f64;
-                    b + (b - a) * fraction
+            if let Some(table) = table {
+                if fraction == 0.0 {
+                    for c in 0..data.channels.min(CHANNELS) {
+                        let value = data.value(c, index);
+                        if add {
+                            out[c * FRAMES + i] += value;
+                        } else {
+                            out[c * FRAMES + i] = value;
+                        }
+                    }
+                } else if !has_ring {
+                    let w = crate::voices::lanczos4_weights_from(table, fraction);
+                    let mut idxs = [0usize; 8];
+                    for (t, slot) in idxs.iter_mut().enumerate() {
+                        let raw = index as isize + (t as isize - 3);
+                        *slot = if self.looping {
+                            raw.rem_euclid(frames_i) as usize
+                        } else {
+                            raw.clamp(0, frames_i - 1) as usize
+                        };
+                    }
+                    for c in 0..data.channels.min(CHANNELS) {
+                        let mut sum = 0.0;
+                        for t in 0..8 {
+                            sum += w[t] * data.value(c, idxs[t]) as f64;
+                        }
+                        let value = sum as f32;
+                        if add {
+                            out[c * FRAMES + i] += value;
+                        } else {
+                            out[c * FRAMES + i] = value;
+                        }
+                    }
+                } else if index >= read_floor + 3 && index + 4 < frames && data.available(index + 4) {
+                    let w = crate::voices::lanczos4_weights_from(table, fraction);
+                    for c in 0..data.channels.min(CHANNELS) {
+                        let mut sum = 0.0;
+                        for (t, &wt) in w.iter().enumerate() {
+                            sum += wt * data.value(c, index + t - 3) as f64;
+                        }
+                        let value = sum as f32;
+                        if add {
+                            out[c * FRAMES + i] += value;
+                        } else {
+                            out[c * FRAMES + i] = value;
+                        }
+                    }
+                } else if index >= read_floor + 1 && index + 2 < frames && data.available(index + 2) {
+                    let f = fraction;
+                    let f2 = f * f;
+                    let f3 = f2 * f;
+                    let w0 = -0.5 * f + f2 - 0.5 * f3;
+                    let w1 = 1.0 - 2.5 * f2 + 1.5 * f3;
+                    let w2 = 0.5 * f + 2.0 * f2 - 1.5 * f3;
+                    let w3 = -0.5 * f2 + 0.5 * f3;
+                    for c in 0..data.channels.min(CHANNELS) {
+                        let sum = w0 * data.value(c, index - 1) as f64
+                            + w1 * data.value(c, index) as f64
+                            + w2 * data.value(c, index + 1) as f64
+                            + w3 * data.value(c, index + 2) as f64;
+                        let value = sum as f32;
+                        if add {
+                            out[c * FRAMES + i] += value;
+                        } else {
+                            out[c * FRAMES + i] = value;
+                        }
+                    }
                 } else {
-                    (1.0 - fraction) * data.value(c, index) as f64
-                        + fraction * data.value(c, next) as f64
-                };
-                // Cursor interpolation uses doubles, then rounds to the source's f32
-                // output before any overlapping-source sum. Combining these operations
-                // would erase the former BufferSource-to-GainNode rounding boundary.
-                let value = value as f32;
-                if add {
-                    out[c * FRAMES + i] += value;
-                } else {
-                    out[c * FRAMES + i] = value;
+                    for c in 0..data.channels.min(CHANNELS) {
+                        let value = if index == next && index >= 1 && index - 1 >= read_floor {
+                            let a = data.value(c, index - 1) as f64;
+                            let b = data.value(c, index) as f64;
+                            b + (b - a) * fraction
+                        } else {
+                            (1.0 - fraction) * data.value(c, index) as f64
+                                + fraction * data.value(c, next) as f64
+                        } as f32;
+                        if add {
+                            out[c * FRAMES + i] += value;
+                        } else {
+                            out[c * FRAMES + i] = value;
+                        }
+                    }
+                }
+            } else {
+                for c in 0..data.channels.min(CHANNELS) {
+                    // The former buffer source extrapolates from the last two frames when a
+                    // fractional read falls just beyond its final whole frame. Preserve this
+                    // small tail instead of silently changing it to a held endpoint sample.
+                    let value = if index == next && index >= 1 {
+                        let a = data.value(c, index - 1) as f64;
+                        let b = data.value(c, index) as f64;
+                        b + (b - a) * fraction
+                    } else {
+                        (1.0 - fraction) * data.value(c, index) as f64
+                            + fraction * data.value(c, next) as f64
+                    };
+                    // Cursor interpolation uses doubles, then rounds to the source's f32
+                    // output before any overlapping-source sum. Combining these operations
+                    // would erase the former BufferSource-to-GainNode rounding boundary.
+                    let value = value as f32;
+                    if add {
+                        out[c * FRAMES + i] += value;
+                    } else {
+                        out[c * FRAMES + i] = value;
+                    }
                 }
             }
             self.pos += self.step;
@@ -324,12 +418,15 @@ impl Stream {
     // first source writes and later sources add into the same fixed scratch;
     // the shared stream gain is applied only after every segment contributes.
     pub fn process(&mut self, samples: &[Option<Sample>], block: u64, rate: f64, x86: bool) {
+        self.process_resampled(samples, block, rate, x86, false);
+    }
+    pub fn process_resampled(&mut self, samples: &[Option<Sample>], block: u64, rate: f64, x86: bool, sinc_resample: bool) {
         self.output.fill(0.0);
         let mut added = false;
         for source in &mut self.sources {
             if source.on {
                 if let Some(Some(sample)) = samples.get(source.sample) {
-                    source.process(sample, block as f64, &mut self.output, added);
+                    source.process_resampled(sample, block as f64, &mut self.output, added, sinc_resample);
                     added = true;
                 }
             }
@@ -389,5 +486,68 @@ impl Stream {
         self.upmix_filter=crate::biquad::Biquad::new(crate::biquad::Kind::Lowpass,7000.0,1.0,0.0,rate);
         for delay in &mut self.delays {delay.fill(0.0);}
         self.delay_at=[0;4];self.gains.fill(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_sinc_resampling_preserves_22k_passband_and_respects_ring_bounds() {
+        let run = |sinc: bool| -> Vec<f32> {
+            let total = 4410usize;
+            let mut sample = Sample::streaming(total, 1, 22050.0, 256);
+            let mut written = 0usize;
+            let fill = |sample: &mut Sample, written: &mut usize| {
+                while *written < total {
+                    let avail = sample.writable().min(total - *written).min(64);
+                    if avail == 0 {
+                        break;
+                    }
+                    let chunk: Vec<f32> = (0..avail)
+                        .map(|i| (2.0 * std::f64::consts::PI * 8000.0 * (*written + i) as f64 / 22050.0).sin() as f32)
+                        .collect();
+                    *written += avail;
+                    assert!(sample.append(&chunk, avail, *written == total));
+                }
+            };
+            fill(&mut sample, &mut written);
+            let mut src = Source::default();
+            src.start(0, &sample, 0.0, 0.0, 1.0, false, 48000.0);
+            let mut block = [0.0f32; FRAMES];
+            let mut out = Vec::with_capacity(32 * FRAMES);
+            for b in 0..32usize {
+                fill(&mut sample, &mut written);
+                block.fill(0.0);
+                src.process_resampled(&sample, (b * FRAMES) as f64, &mut block, false, sinc);
+                out.extend_from_slice(&block);
+            }
+            assert!(!sample.ring.as_ref().unwrap().underrun.get(), "ring must not underrun");
+            out
+        };
+        let dft_mag = |sig: &[f32], freq: f64| -> f64 {
+            let n = sig.len();
+            let (mut re, mut im, mut wsum) = (0.0, 0.0, 0.0);
+            for (i, &x) in sig.iter().enumerate() {
+                let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+                let ph = 2.0 * std::f64::consts::PI * freq * i as f64 / 48000.0;
+                re += x as f64 * w * ph.cos();
+                im -= x as f64 * w * ph.sin();
+                wsum += w;
+            }
+            2.0 * (re * re + im * im).sqrt() / wsum
+        };
+
+        let lin = run(false);
+        let sinc = run(true);
+        let peak = sinc.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(peak < 1.15, "ring-bounded Lanczos-4 must not produce wrap spikes, got peak={peak}");
+        let lin_db = 20.0 * dft_mag(&lin[512..2560], 8000.0).log10();
+        let sinc_db = 20.0 * dft_mag(&sinc[512..2560], 8000.0).log10();
+        let sinc_alias_dbc = 20.0 * (dft_mag(&sinc[512..2560], 14050.0) / dft_mag(&sinc[512..2560], 8000.0)).log10();
+        assert!(lin_db < -3.0, "expected linear droop > 3 dB, got {lin_db:.2} dB");
+        assert!(sinc_db > -0.8, "ring-bounded Lanczos-4 must preserve 8 kHz passband, got {sinc_db:.2} dB");
+        assert!(sinc_alias_dbc < -22.0, "ring-bounded Lanczos-4 must suppress alias, got {sinc_alias_dbc:.2} dBc");
     }
 }

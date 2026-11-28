@@ -9,6 +9,7 @@ description = "Master client, LAN discovery, server ping, direct connect, and se
 [dependencies]
 bfe-family = { path = "../bfe-family" }
 bfe-storage = { path = "../bfe-storage" }
+content = { path = "../content" }
 bfe-transport = { path = "../bfe-transport" }
 ed25519-dalek = "2"
 sha2 = "0.10"

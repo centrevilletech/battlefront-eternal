@@ -11,3 +11,4 @@ crate-type = ["rlib"]
 
 [dependencies]
 jsrt = { path = "../jsrt" }
+v8math = { path = "../v8math" }

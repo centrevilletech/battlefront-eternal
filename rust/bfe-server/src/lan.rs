@@ -153,6 +153,21 @@ pub fn clean_lan_server(msg: &Value, rinfo: SocketAddr, nonce: &str) -> Option<V
     out.insert("fingerprint".to_string(), Value::String(fingerprint));
     out.insert("query".to_string(), Value::String(query));
     out.insert("rotation".to_string(), Value::Array(rotation));
+    // A server that asks for a password says so (never the password itself).
+    if info.get("password") == Some(&Value::Bool(true)) {
+        out.insert("password".to_string(), Value::Bool(true));
+    }
+    // The games of the playlist, when the server names them: known family ids only.
+    if let Some(games) = info.get("games").and_then(Value::as_array) {
+        let known: Vec<Value> = games
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| matches!(*id, "swbf1" | "swbf2"))
+            .take(2)
+            .map(|id| Value::String(id.to_string()))
+            .collect();
+        out.insert("games".to_string(), Value::Array(known));
+    }
     out.insert("players".to_string(), json!(players));
     out.insert("maxPlayers".to_string(), json!(max_players));
     out.insert("relayPolicy".to_string(), Value::String("never".to_string()));
@@ -307,16 +322,17 @@ fn responder_loop<F>(
         let ip = normalize_ip(rinfo.ip());
         // Enforce 250 ms per-source-IP rate limit and 1024-entry recent map bound.
         {
-            let mut guard = recent.lock().unwrap();
+            let Ok(mut guard) = recent.lock() else { break };
             if let Some(&prev) = guard.get(&ip) {
                 if now.duration_since(prev) < Duration::from_millis(250) {
                     continue;
                 }
             }
-            guard.insert(ip, now);
-            if guard.len() > 1024 {
+            if !guard.contains_key(&ip) && guard.len() >= 1024 {
                 guard.retain(|_, &mut t| now.duration_since(t) < Duration::from_secs(10));
+                if guard.len() >= 1024 { continue; }
             }
+            guard.insert(ip, now);
         }
         let Ok(msg) = serde_json::from_slice::<Value>(&buf[..len]) else {
             continue;
@@ -410,7 +426,8 @@ pub fn discover_lan(timeout_ms: u64, port: u16) -> Vec<Value> {
     while Instant::now() < deadline {
         let mut received_any = false;
         for sock in [sock4.as_ref(), sock6.as_ref()].into_iter().flatten() {
-            while let Ok((len, rinfo)) = crate::sockets::recv_from(sock, &mut buf) {
+            for _ in 0..64 {
+                let Ok((len, rinfo)) = crate::sockets::recv_from(sock, &mut buf) else { break };
                 received_any = true;
                 if len == 0 || len > MAX_PACKET {
                     continue;
@@ -428,7 +445,7 @@ pub fn discover_lan(timeout_ms: u64, port: u16) -> Vec<Value> {
                 let is_v4 = !rinfo.ip().is_ipv6()
                     || matches!(rinfo.ip(), IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some());
                 let replace = match found.get(id) {
-                    None => true,
+                    None => found.len() < 1024,
                     Some(prev) => {
                         let prev_addr = prev
                             .get("address")

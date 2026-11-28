@@ -164,6 +164,7 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
     push_page_streams(world, cx)?;
     admitted.units = super::spawn::units(world)?;
     if family == bfe_family::GameFamily::Swbf2 {
+        crate::vehicles::module::f2::live_seats::set_level_seat_pitch_in(&mut world.fleet, true);
         crate::units::infantry::admit(world, content, defs, files, admitted.handles.mailbox, admitted.handles.player)
             .map_err(|message| AdmitError::Content { stage: Stage::Content, message })?;
     }

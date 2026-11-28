@@ -794,7 +794,7 @@ impl Phase {
             let id = self.engine.order_at(i);
             let v = &self.engine.voices[id];
             let mut shape = if self.engine.enhanced {
-                self.acoustics.shape(v.category, v.mode3d, v.distance, v.occluded.unwrap_or(0.0))
+                self.acoustics.shape_swbf2(v.category, v.mode3d, v.distance, v.curve, v.occluded.unwrap_or(0.0))
             } else {
                 Shape { send: self.space_send, ..Shape::default() }
             };

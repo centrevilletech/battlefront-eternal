@@ -30,19 +30,6 @@ pub fn to_int32(x: f64) -> i32 {
     to_uint32(x) as i32
 }
 
-/// ToUint32's result as the f64 JavaScript goes on holding (`x >>> 0`
-/// where the number, not the bits, is what flows on).
-#[inline(always)]
-pub fn uint32_as_f64(x: f64) -> f64 {
-    to_uint32(x) as f64
-}
-
-/// ToInt32's result as an f64 (`x | 0` where the number flows on).
-#[inline(always)]
-pub fn int32_as_f64(x: f64) -> f64 {
-    to_int32(x) as f64
-}
-
 /// ECMAScript ToIntegerOrInfinity: NaN becomes +0, the infinities stay,
 /// everything else truncates toward zero (`Math.trunc`).
 #[inline(always)]
@@ -52,29 +39,6 @@ pub fn to_integer_or_infinity(x: f64) -> f64 {
     } else {
         x.trunc()
     }
-}
-
-/// ToUint8Clamp, the conversion a `Uint8ClampedArray` store performs:
-/// clamp to [0, 255] with ties to even, NaN to 0.
-pub fn to_uint8_clamp(x: f64) -> u8 {
-    if x.is_nan() {
-        return 0;
-    }
-    if x <= 0.0 {
-        return 0;
-    }
-    if x >= 255.0 {
-        return 255;
-    }
-    let f = x.floor();
-    let r = if x - f > 0.5 {
-        f + 1.0
-    } else if x - f < 0.5 || (f as i64) % 2 == 0 {
-        f
-    } else {
-        f + 1.0
-    };
-    r as u8
 }
 
 /// `Math.fround`: the nearest float32, held as a double. Rust's
@@ -125,11 +89,6 @@ pub fn js_floor(x: f64) -> f64 {
 }
 
 #[inline(always)]
-pub fn js_ceil(x: f64) -> f64 {
-    x.ceil()
-}
-
-#[inline(always)]
 pub fn js_trunc(x: f64) -> f64 {
     x.trunc()
 }
@@ -144,12 +103,6 @@ pub fn js_sign(x: f64) -> f64 {
     } else {
         x
     }
-}
-
-/// `Math.abs`: -0 becomes +0; NaN stays NaN.
-#[inline(always)]
-pub fn js_abs(x: f64) -> f64 {
-    x.abs()
 }
 
 /// `Math.min(a, b)`: NaN if either is, and -0 below +0. As in
@@ -187,25 +140,6 @@ pub fn js_max(a: f64, b: f64) -> f64 {
     }
 }
 
-/// `Math.min` over every argument JavaScript was given, left to right
-/// (each step is the two-argument rule; no arguments gives +Infinity).
-pub fn js_min_all(xs: &[f64]) -> f64 {
-    let mut r = f64::INFINITY;
-    for &x in xs {
-        r = js_min(r, x);
-    }
-    r
-}
-
-/// `Math.max` over every argument (none gives -Infinity).
-pub fn js_max_all(xs: &[f64]) -> f64 {
-    let mut r = f64::NEG_INFINITY;
-    for &x in xs {
-        r = js_max(r, x);
-    }
-    r
-}
-
 /// `Math.hypot(...values)` as V8 computes it: the largest magnitude
 /// divides every value, the squares are summed with Kahan's
 /// compensation in argument order, and the root is scaled back. An
@@ -213,7 +147,6 @@ pub fn js_max_all(xs: &[f64]) -> f64 {
 /// NaN. The two-argument form is the port already proven in
 /// `rust/rays` (`movement::js_hypot2`, matched on 10^7 pairs); this
 /// is V8's general algorithm, of which that is the two-value case.
-/// `rust/v8math` will own this when it lands.
 pub fn js_hypot(values: &[f64]) -> f64 {
     let mut max = 0.0f64;
     let mut any_nan = false;
@@ -266,15 +199,6 @@ pub fn js_hypot3(a: f64, b: f64, c: f64) -> f64 {
 #[inline(always)]
 pub fn js_mod(a: f64, b: f64) -> f64 {
     a % b
-}
-
-/// The f64 bit pattern of a value, for exact comparisons in tests and
-/// hashes. JavaScript has no canonical NaN payload to preserve
-/// through its arithmetic, and neither do we: comparisons that must
-/// treat NaNs alike go through [`crate::same_value`].
-#[inline(always)]
-pub fn bits(x: f64) -> u64 {
-    x.to_bits()
 }
 
 #[cfg(test)]
@@ -330,8 +254,6 @@ mod tests {
         assert_eq!(js_sign(-0.0).to_bits(), (-0.0f64).to_bits());
         assert_eq!(js_sign(0.0).to_bits(), 0.0f64.to_bits());
         assert!(js_sign(f64::NAN).is_nan());
-        assert_eq!(js_min_all(&[]), f64::INFINITY);
-        assert_eq!(js_max_all(&[]), f64::NEG_INFINITY);
     }
 
     #[test]
@@ -360,14 +282,4 @@ mod tests {
         assert_eq!(clz32(f64::NAN), 32.0);
     }
 
-    #[test]
-    fn uint8_clamp_ties_to_even() {
-        assert_eq!(to_uint8_clamp(f64::NAN), 0);
-        assert_eq!(to_uint8_clamp(-3.0), 0);
-        assert_eq!(to_uint8_clamp(300.0), 255);
-        assert_eq!(to_uint8_clamp(0.5), 0);
-        assert_eq!(to_uint8_clamp(1.5), 2);
-        assert_eq!(to_uint8_clamp(2.5), 2);
-        assert_eq!(to_uint8_clamp(254.5), 254);
-    }
 }

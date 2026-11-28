@@ -155,9 +155,43 @@ pub fn surface(data: &Value, divisions: usize, rows: usize) -> Result<Surface, S
     }
     Ok(result)
 }
+/// A 2005 world reaches the client through `authored_json`, which writes every
+/// number as a float; the water's counts and indices (its grid, its cells'
+/// columns and rows, its shore patches' indices) are whole numbers in the
+/// prepared map and are read as such. Writes each whole number of the block back
+/// as an integer, as the 2004 world's own JSON has them.
+pub fn whole_numbers(value: &mut Value) {
+    match value {
+        Value::Number(n) => {
+            if let Some(v) = n.as_f64().filter(|v| v.fract() == 0. && v.abs() <= f64::from(i32::MAX)) {
+                *value = if v < 0. { Value::from(v as i32) } else { Value::from(v as u32) };
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(whole_numbers),
+        Value::Object(fields) => fields.values_mut().for_each(whole_numbers),
+        _ => {}
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_2005_water_block_written_with_floats_reads_its_counts_and_indices_as_whole_numbers() {
+        let authored = bfe_content::json::parse_bytes(br#"{"grid":6,"cell":8,"height":-1.5,"offset":[24,24],"cells":[[2,3,0],[4,1,1]],
+            "patches":[{"positions":[[0,-1.5,0],[2.25,-1.5,0],[0,-1.5,2]],"uvs":[[0,0],[0.5,0],[0,0.5]],"indices":[2,0,1]}]}"#).unwrap();
+        let mut water = crate::loader::authored_json(&authored);
+        assert!(water["patches"][0]["indices"][0].as_u64().is_none(), "the float form this fixes");
+        whole_numbers(&mut water);
+        assert_eq!(water["grid"].as_u64(), Some(6));
+        assert_eq!(water["cells"][1][0].as_u64(), Some(4));
+        assert_eq!(water["patches"][0]["indices"], serde_json::json!([2, 0, 1]));
+        assert_eq!(water["height"].as_f64(), Some(-1.5));
+        assert_eq!(water["patches"][0]["positions"][1][0].as_f64(), Some(2.25));
+        assert_eq!(water["cell"].as_f64(), Some(8.));
+        let source = bfe_render::water_resources::WaterSource::new(&water.to_string(), false).unwrap();
+        assert_eq!(source.grid, 6);
+        assert_eq!(source.near.index.len() % 3, 0);
+    }
     #[test]
     fn grid_winding_and_clipped_patch_indices() {
         let mut data = serde_json::json!({"cell":32.,"height":-4.,"offset":[16.,16.],"cells":[[0,0,0],[1,0,1]],"patches":[{"positions":[[0.,-4.,0.],[1.,-4.,0.],[0.,-4.,1.]],"uvs":[[0.,0.],[1.,0.],[0.,1.]],"indices":[0,1,2]}]});

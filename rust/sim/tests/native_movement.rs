@@ -20,7 +20,7 @@ fn install(cx: &Context, y: f32) -> u32 {
     let indices = vec![0, 2, 1, 0, 3, 2];
     let c = MapCollision {
         tri_bounds: triangle_bounds(&positions, &indices),
-        grid: Some(TriangleGrid::new(&terrain, &indices)),
+        grid: Some(TriangleGrid::new(&terrain, &indices).expect("fixture terrain")),
         positions: positions.into(),
         indices: indices.clone().into(),
         polygons: vec![0, 1].into(),

@@ -34,6 +34,7 @@ pub mod registry;
 pub mod three;
 pub mod value;
 pub mod vehicle_pack;
+pub mod vehicle_swbf2;
 pub mod world_anim;
 pub mod zero_hash;
 

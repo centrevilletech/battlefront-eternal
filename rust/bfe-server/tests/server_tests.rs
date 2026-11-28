@@ -95,18 +95,31 @@ fn temp_dir(prefix: &str) -> PathBuf {
 /// expected by `bfe-client` and `bfeserver`.
 fn network_contract_matches_transport_schema() {
     let c = NetworkContract::current();
-    assert_eq!(c.manifest_version, layout_contract::MANIFEST_VERSION);
-    assert_eq!(c.protocol, layout_contract::PROTOCOL);
+    assert_eq!(c.manifest_version as usize, layout_contract::MANIFEST_VERSION);
+    assert_eq!(c.protocol as usize, layout_contract::PROTOCOL);
     assert_eq!(c.profile, layout_contract::PROFILE);
     assert_eq!(c.simulation, layout_contract::SIMULATION);
-    assert_eq!(c.server_adapter_abi, layout_contract::SERVER_ADAPTER_ABI);
+    assert_eq!(c.server_adapter_abi as usize, layout_contract::SERVER_ADAPTER_ABI);
     assert_eq!(
-        c.own_correction_schema,
+        usize::from(c.own_correction_schema),
         layout_contract::OWN_CORRECTION_SCHEMA
     );
     let as_json = c.to_json();
     let parsed = validate_network_contract(&as_json).expect("valid contract");
     assert_eq!(parsed, c);
+}
+
+#[test]
+fn wire_contract_accepts_only_integral_schema_versions_in_range() {
+    let mut value = NetworkContract::current().to_json();
+    for schema in [1, 255, 256, 65535] {
+        value["ownCorrectionSchema"] = serde_json::json!(schema);
+        assert_eq!(validate_network_contract(&value).unwrap().to_json(), value);
+    }
+    for numeral in ["0", "-1", "65536", "4294967296", "18446744073709551615", "1.0", "1.5", "null", "\"1\""] {
+        value["ownCorrectionSchema"] = serde_json::from_str(numeral).unwrap();
+        assert_eq!(validate_network_contract(&value).unwrap_err(), "Invalid engine own correction schema");
+    }
 }
 
 /// Verifies that `ServerIdentity::load` generates and persists an Ed25519 keypair in SPKI DER
@@ -403,6 +416,13 @@ fn lan_discovery_responder_and_clean_lan_server_round_trip() {
         Some("LAN Test Server")
     );
     assert_eq!(cleaned.get("lan").and_then(Value::as_bool), Some(true));
+    assert!(cleaned.get("password").is_none() && cleaned.get("games").is_none(), "an open 2004 server's reply as before");
+    // A locked server's reply keeps only that a password is needed; games keep known ids only.
+    let mut locked = msg.clone();
+    locked["info"]["password"] = json!(true);
+    locked["info"]["games"] = json!(["swbf1", "swbf2", "swbf9"]);
+    let cleaned = clean_lan_server(&locked, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 18452), nonce).expect("locked lan server");
+    assert_eq!((cleaned["password"].clone(), cleaned["games"].clone()), (json!(true), json!(["swbf1", "swbf2"])));
 
     // Live UDP responder on an ephemeral high port
     let port = 29452u16;
@@ -3804,43 +3824,35 @@ fn operator_status_answers_without_configured_content() {
     service.wait_status("setup");
 }
 
-// The developer switch is compiled into no ordinary build, so the service
-// refuses a 2005 rotation with the variable set as it does without it.
+// The build plays both games: what refuses a 2005 rotation is game data that
+// is not prepared, never the game itself.
 #[test]
-fn the_service_refuses_a_2005_battle_whatever_its_environment() {
-    for switch in [None, Some("1")] {
-        let dir = temp_dir("startup-2005");
-        ServerConfig {
-            data: dir.to_string_lossy().into_owned(),
-            rotation: vec!["swbf2/tat2:gcw:eli".into()],
-            discovery: false,
-            master: String::new(),
-            ..Default::default()
-        }
-        .save_to_dir(&dir)
-        .unwrap();
-        let mut service = StartupService::spawn_with(dir, &[("BFE_DEV_SWBF2_ONLINE", switch)]);
-        service.wait_status("fault");
-        let log = fs::read_to_string(service.directory.join("service.log")).unwrap();
-        let why = "not hosting a match: Battlefront II (2005) is not available in this build";
-        assert!(log.contains(why) && !log.contains("hosted under"), "{switch:?}: {log}");
+fn the_service_refuses_a_2005_battle_only_for_its_missing_game_data() {
+    let dir = temp_dir("startup-2005");
+    ServerConfig {
+        data: dir.to_string_lossy().into_owned(),
+        rotation: vec!["swbf2/tat2:gcw:eli".into()],
+        discovery: false,
+        master: String::new(),
+        ..Default::default()
     }
+    .save_to_dir(&dir)
+    .unwrap();
+    let mut service = StartupService::spawn(dir);
+    service.wait_status("fault");
+    let log = fs::read_to_string(service.directory.join("service.log")).unwrap();
+    assert!(log.contains("holds no prepared game files") && !log.contains("not available"), "{log}");
 }
 
 #[cfg(unix)]
 #[test]
-fn operator_status_answers_while_content_loading_is_blocked() {
-    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+fn operator_can_recover_from_a_nonregular_map_file() {
     let dir = temp_dir("startup-loading");
     let content = minimal_content_dir(&dir);
     let map = content.join("maps/nab2/map.json");
     let original = fs::read(&map).unwrap();
     fs::remove_file(&map).unwrap();
-    let path = std::ffi::CString::new(map.as_os_str().as_bytes()).unwrap();
-    // A held FIFO reader models slow admission without sleeps inside the
-    // service or a test-only startup switch. No game content is required.
-    // SAFETY: path is a live NUL-terminated CString for this fixture's map.
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    assert!(std::process::Command::new("mkfifo").arg(&map).status().unwrap().success());
     let game = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let game_port = game.local_addr().unwrap().port();
     drop(game);
@@ -3855,30 +3867,10 @@ fn operator_status_answers_while_content_loading_is_blocked() {
     .save_to_dir(&dir)
     .unwrap();
     let mut service = StartupService::spawn(dir);
-    let start = Instant::now();
-    // Opening the writer proves that admission reached the file read. Hold
-    // it without bytes while querying the independently bound listener.
-    let mut writer = loop {
-        if let Ok(file) = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&map)
-        {
-            break file;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(3),
-            "admission did not open its map"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    service.wait_status("loading");
-    // Subsequent reads use the regular fixture; release this blocked read
-    // and prove that refused synthetic admission still answers as not ready.
+    service.wait_status("fault");
     fs::remove_file(&map).unwrap();
-    fs::write(&map, &original).unwrap();
-    writer.write_all(&original).unwrap();
-    drop(writer);
+    fs::write(&map, original).unwrap();
+    operator_request(&service.directory, &serde_json::json!({"action":"restart"}), service.port).unwrap();
     service.wait_status("running");
 }
 

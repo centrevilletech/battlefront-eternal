@@ -410,23 +410,49 @@ void main() {
   #elif defined(UNLIT)
     light = tint;
   #elif defined(TERRAIN)
+    // 2005 terrain lighting combines a per-pixel diffuse pass (baked vertex
+    // colour plus non-static directional lights, capped at 1) with a
+    // multiplicative detail pass that omits static lights and scales dynamic
+    // terrain light by its normalised sum. Static-sun worlds keep baked
+    // lighting un-squared and darken dynamic cast shadows toward the shadow
+    // intensity floor. Far terrain stays flat-lit.
     #ifdef FAR
-      light = vColor.rgb * 2.0;
-      #ifdef TERRAIN_RELIGHT
-        if (terrainShade > 0.5) light *= 0.5 + 0.5 * clamp(1.0 + (dot(normal, -sunDirection) / max(-sunDirection.y, 0.25) - 1.0) * 2.2, 0.0, 1.3);
-      #endif
+      vec3 terrainLight = vColor.rgb + sunColor * sunScale * max(-sunDirection.y, 0.0);
+      light = terrainLight / max(max(terrainLight.r, max(terrainLight.g, terrainLight.b)), 1.0);
     #else
-      light = min(vColor.rgb, bakedLit * mix(0.5, 1.0, shadow)) * 2.0;
-      #ifdef TERRAIN_RELIGHT
-        if (terrainShade > 0.5) {
-          float slope = clamp(1.0 + (dot(normal, -sunDirection) / max(-sunDirection.y, 0.25) - 1.0) * 2.2, 0.0, 1.3);
-          float sun = 0.5 + 0.5 * slope * shadow;
-          light = min(vColor.rgb * max(sun, 1.0), bakedLit * sun) * 2.0;
+      #ifdef EXTENDED_LIGHT
+        bool terrainSunDynamic = bfeTerrainLight.x > 0.5;
+        bool terrainBackDynamic = bfeTerrainLight.z > 0.5 && bfeBackLightDir.w > 0.5;
+        float terrainSun = terrainSunDynamic && dot(geoNormal, -sunDirection) > 0.0
+          ? max(dot(normal, -sunDirection), 0.0) : 0.0;
+        vec3 terrainBack = terrainBackDynamic
+          ? bfeBackLightColor.rgb * max(dot(normal, -bfeBackLightDir.xyz), 0.0) : vec3(0.0);
+        float terrainShadow = bfeTerrainLight.y > 0.5 ? shadow : 1.0;
+        vec3 litUnshadowed = vColor.rgb + sunColor * sunScale * terrainSun + terrainBack;
+        vec3 normUnshadowed = litUnshadowed / max(max(litUnshadowed.r, max(litUnshadowed.g, litUnshadowed.b)), 1.0);
+        if (terrainSunDynamic || terrainBackDynamic) {
+          if (bfeTerrainLight.w >= 0.0) {
+            light = min(litUnshadowed, vec3(1.0)) * normUnshadowed * mix(bfeTerrainLight.w, 1.0, terrainShadow);
+          } else {
+            vec3 litShadowed = vColor.rgb + sunColor * sunScale * terrainShadow * terrainSun + terrainBack;
+            light = min(litShadowed, vec3(1.0)) * normUnshadowed;
+          }
+        } else {
+          float shadowFloor = bfeTerrainLight.w >= 0.0 ? bfeTerrainLight.w : 0.5;
+          light = normUnshadowed * mix(shadowFloor, 1.0, terrainShadow);
         }
+      #else
+        float terrainSun = dot(geoNormal, -sunDirection) > 0.0 ? max(dot(normal, -sunDirection), 0.0) : 0.0;
+        vec3 terrainLight = vColor.rgb + sunColor * sunScale * shadow * terrainSun;
+        light = terrainLight / max(max(terrainLight.r, max(terrainLight.g, terrainLight.b)), 1.0);
       #endif
     #endif
   #elif defined(BAKED)
-    light = clamp(vColor.rgb + vPoint, 0.0, 1.0);
+    // The 2005 game sums a surface's light and scales the sum down so that its brightest channel is at most 1
+    // (its world vertex programs: max of the three channels, reciprocal, multiply), keeping the light's hue
+    // where a clamp of each channel would turn it white.
+    vec3 bakedLight = vColor.rgb + vPoint;
+    light = bakedLight / max(max(bakedLight.r, max(bakedLight.g, bakedLight.b)), 1.0);
   #else
     #ifdef DYNAMIC
       vec3 base = mix(ambientTop, ambientBottom, 0.5 * (1.0 - normal.y));
@@ -452,7 +478,11 @@ void main() {
       }
       direct += regDirect;
     #endif
-    light = clamp((base + direct + point) * tint, 0.0, 1.0);
+    // Summed, scaled down to a brightest channel of at most 1, then tinted (the game's order).
+    light = base + direct + point;
+    #ifndef DYNAMIC
+      light = light / max(max(light.r, max(light.g, light.b)), 1.0) * tint;
+    #endif
   #endif
 
   vec4 color = vec4(texel.rgb * light * brightness, texel.a);
@@ -467,7 +497,9 @@ void main() {
       float reach = max(1.0 - d2 / (radius * radius), 0.0);
       lamp += localLightColors[i] * reach * reach * max(dot(normal, delta * inversesqrt(max(d2, 0.0001))), 0.0);
     }
-    color.rgb = texel.rgb * clamp(light * brightness + lamp * tint, 0.0, 1.0);
+    // The lamps join the sum before it is scaled down, as the game's point and spot lights do.
+    vec3 litSum = light + lamp;
+    color.rgb = texel.rgb * litSum / max(max(litSum.r, max(litSum.g, litSum.b)), 1.0) * tint * brightness;
   #endif
 
   #ifdef SPECULAR
@@ -498,6 +530,16 @@ void main() {
       color.rgb = mix(color.rgb, fogColor, fog);
     #endif
   #else
+    #ifdef EXTENDED_LIGHT
+      if (bfeNearFogColor.w > 0.5) {
+        float nearFog = clamp((vDepth - bfeNearFogRange.x) / max(bfeNearFogRange.y - bfeNearFogRange.x, 0.0001), 0.0, 1.0);
+        #ifdef ADDITIVE
+          color.rgb *= 1.0 - nearFog;
+        #else
+          color.rgb = mix(color.rgb, bfeNearFogColor.rgb, nearFog);
+        #endif
+      }
+    #endif
     float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
     #ifdef BLENDED
       color.a *= near * near;

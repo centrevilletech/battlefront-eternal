@@ -1,6 +1,7 @@
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "interaction.slint";
 import { Surface } from "surface.slint";
+import { Motion, MotionClock, MotionRole } from "../motion.slint";
 
 export enum ButtonVariant { menu, small, dialog, accept, ghost }
 // button variants share one interaction owner. Pressed keeps the
@@ -23,6 +24,70 @@ export component PageButton inherits Interaction {
     in property <length> min-btn-width: root.small ? Theme.button-small-min-width : 0px;
     preferred-width: max(root.min-btn-width, label-text.preferred-width + 2 * root.pad-x);
     width: self.preferred-width;
+    // How it moves when its screen comes or goes (motion.slint): a menu button is a row of
+    // its column, the screen frame makes its bottom buttons feet; `motion-steady` keeps a
+    // foot still across a move (the same label in the same place on both screens).
+    in property <MotionRole> motion-role: root.variant == ButtonVariant.menu ? MotionRole.row : MotionRole.none;
+    in property <bool> motion-steady: false;
+    // Part of a panel its screen keeps while it leaves (Motion.leaving-panel).
+    in property <bool> motion-leaving: false;
+    clock := MotionClock {}
+    property <bool> is-leaving: clock.leaving || root.motion-leaving;
+    property <bool> is-entering: clock.entering && !root.motion-leaving;
+    property <bool> motion-back: root.motion-leaving ? Motion.leave-back : clock.back;
+    property <bool> moving: root.motion-role != MotionRole.none && (root.is-entering || root.is-leaving);
+    // Its place in the column: rows are stacked one button and one gap apart.
+    property <int> motion-index: round(root.y / max(1px, root.height + Theme.bfe-gap));
+    property <float> motion-p: root.motion-role == MotionRole.row
+        ? (root.is-leaving ? Motion.item-out(root.motion-index) : Motion.item-in(root.motion-index))
+        : (root.is-leaving ? Motion.foot-out : Motion.foot-in);
+    // The row lit as its screen leaves forward is the one chosen: it swells and flashes instead.
+    property <bool> leaving-now: root.is-leaving;
+    property <bool> chosen: false;
+    changed leaving-now => {
+        root.chosen = root.leaving-now && root.lit && !root.motion-back && root.motion-role == MotionRole.row;
+    }
+    property <bool> flashing: root.chosen && root.is-leaving;
+    // Playful focus sheen from the earlier client (looks.css .bfe-btn.active::after): a single
+    // 105-degree highlight sweeps across the button when focus lands on it, idle at rest.
+    property <bool> sheen-lit: root.lit && !root.dialog && root.variant != ButtonVariant.ghost && !root.is-leaving;
+    property <bool> sheen-pending: false;
+    property <bool> sheen-sweeping: false;
+    property <float> sheen-pos: root.sheen-sweeping ? 1.2 : -1.2;
+    animate sheen-pos {
+        duration: root.sheen-sweeping ? Theme.sheen-duration : 0ms;
+        easing: cubic-bezier(0.2, 0.7, 0.2, 1.0);
+    }
+    changed sheen-lit => {
+        if (root.sheen-lit) {
+            root.sheen-sweeping = false;
+            root.sheen-pending = true;
+        } else {
+            root.sheen-pending = false;
+            root.sheen-sweeping = false;
+        }
+    }
+    Timer {
+        interval: 40ms;
+        running: root.sheen-pending;
+        triggered => {
+            root.sheen-pending = false;
+            if (root.sheen-lit) {
+                root.sheen-sweeping = true;
+            }
+        }
+    }
+    property <float> motion-opacity: !root.moving ? 1
+        : root.motion-steady ? (root.is-leaving ? 0 : 1)
+        : root.is-leaving ? (root.flashing ? Motion.chosen-opacity : 1 - root.motion-p) : root.motion-p;
+    property <length> motion-x: !root.moving || root.motion-role != MotionRole.row || root.flashing ? 0px
+        : root.is-leaving ? root.motion-p * 5 * Theme.vw * (root.motion-back ? 1 : -1)
+        : (1 - root.motion-p) * 6 * Theme.vw * (root.motion-back ? -1 : 1);
+    property <length> motion-y: !root.moving || root.motion-role != MotionRole.foot || root.motion-steady ? 0px
+        : root.is-leaving ? root.motion-p * 1.6 * Theme.vh : (1 - root.motion-p) * 2.4 * Theme.vh;
+    inert: root.is-leaving;
+    transform-scale-x: root.flashing ? Motion.chosen-scale : 1;
+    transform-scale-y: self.transform-scale-x;
     opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
     accessible-role: button;
     accessible-label: root.label;
@@ -36,13 +101,16 @@ export component PageButton inherits Interaction {
         border-radius: Theme.bfe-dialog-button-radius + 3px;
     }
     skin := Surface {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        fill: root.variant == ButtonVariant.ghost ? transparent : root.dialog ? (root.variant == ButtonVariant.accept ? Theme.bfe-accent-fill : Theme.bfe-dialog-button-bg) : root.lit ? Theme.button-active-bg : Theme.button-bg;
+        x: root.motion-x; y: root.motion-y; width: parent.width; height: parent.height;
+        property <brush> base-fill: root.variant == ButtonVariant.ghost ? transparent : root.dialog ? (root.variant == ButtonVariant.accept ? Theme.bfe-accent-fill : Theme.bfe-dialog-button-bg) : root.lit ? Theme.button-active-bg : Theme.button-bg;
+        // The chosen row brightens as it swells (the earlier build's brightness(1.7)).
+        fill: root.flashing ? self.base-fill.brighter(Motion.chosen-glow) : self.base-fill;
+        fade: root.motion-opacity;
         edge: { width: root.variant == ButtonVariant.ghost ? 0px : root.dialog ? 1px : Theme.button-border.width,
             color: root.variant == ButtonVariant.accept ? transparent : (root.lit || (root.dialog && root.active)) ? Theme.button-active-border : root.dialog ? Theme.bfe-dialog-button-border : Theme.button-border.color };
         radius: root.dialog ? Theme.bfe-dialog-button-radius : Theme.button-radius;
         chamfer: root.dialog ? 0px : root.small ? Theme.button-small-chamfer : Theme.button-chamfer;
-        animate fill { duration: Theme.hover-duration; }
+        animate fill { duration: root.flashing ? 0ms : Theme.hover-duration; }
         // BF2 enlarges the selected chrome by three percent.
         transform-scale-x: root.lit && Theme.bf2 && !root.dialog ? 103% : 100%;
         transform-scale-y: self.transform-scale-x;
@@ -50,7 +118,23 @@ export component PageButton inherits Interaction {
         if Theme.eternal && !root.dialog && !root.lit: Rectangle {
             x: 0px; y: Theme.button-chamfer;
             width: 3px; height: parent.height - Theme.button-chamfer;
-            background: Theme.bfe-accent; opacity: 0.55;
+            background: Theme.bfe-accent; opacity: 0.55 * root.motion-opacity;
+        }
+        if root.sheen-lit && root.sheen-pos > -1.19 && root.sheen-pos < 1.19: Rectangle {
+            x: skin.chamfer * 0.5;
+            y: 0px;
+            width: max(0px, parent.width - skin.chamfer);
+            height: parent.height;
+            border-radius: min(skin.radius, parent.height / 2);
+            clip: true;
+            Rectangle {
+                x: parent.width * root.sheen-pos;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                background: @linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.30) 50%, transparent 70%);
+                opacity: root.motion-opacity;
+            }
         }
         label-text := Text {
             x: (parent.width - self.preferred-width) / 2;
@@ -67,6 +151,7 @@ export component PageButton inherits Interaction {
             stroke: Theme.bf2 && !root.dialog ? #111 : transparent;
             stroke-width: Theme.bf2 && !root.dialog ? 1px : 0px;
             stroke-style: outside;
+            opacity: root.motion-opacity;
         }
     }
 }

@@ -45,14 +45,14 @@ struct ServiceControl {
 impl OperatorControl for ServiceControl {
     /// Returns the service lifecycle state (`status` in `serve()`).
     fn status(&self) -> String {
-        self.status.read().unwrap().clone()
+        self.status.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Returns the active 60 Hz world simulation tick (`tick` in `serve()`).
     fn tick(&self) -> u64 {
         self.local
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|l| l.tick.load(Ordering::Relaxed))
             .unwrap_or(0)
@@ -65,7 +65,7 @@ impl OperatorControl for ServiceControl {
 
     /// Returns the latest startup or online registration error (`lastError`).
     fn error(&self) -> Option<String> {
-        self.error.read().unwrap().clone()
+        self.error.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Reports `multiplayerReady` for `GET /healthz`.
@@ -74,22 +74,22 @@ impl OperatorControl for ServiceControl {
     /// (`NativeWorldHost` admitted a real world through `Context::world_admit`).
     /// A server that serves an empty or unadmitted world must never report `multiplayerReady: true`.
     fn multiplayer_ready(&self) -> bool {
-        let st = self.status.read().unwrap().clone();
+        let st = self.status.read().unwrap_or_else(|e| e.into_inner()).clone();
         if st != "running" {
             return false;
         }
         self.local
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|l| l.ready.load(Ordering::Relaxed))
+            .map(|l| l.ready.load(Ordering::Acquire) && !l.worker_stopped())
             .unwrap_or(false)
     }
 
     /// Returns the active `NETWORK_CONTRACT` object when `LocalDedicatedServer` is running,
     /// or `Value::Null` in `"setup"` / `"fault"` mode (`networkContract` in `serve()`).
     fn network_contract(&self) -> Value {
-        if self.local.lock().unwrap().is_some() {
+        if self.local.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             NetworkContract::current().to_json()
         } else {
             Value::Null
@@ -100,7 +100,7 @@ impl OperatorControl for ServiceControl {
     fn players(&self) -> Vec<Value> {
         self.local
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|l| l.stats())
             .unwrap_or_default()
@@ -108,29 +108,35 @@ impl OperatorControl for ServiceControl {
 
     /// Returns UDP endpoint transport counters (`network?.metrics()` in `handleOperator`).
     fn transport_metrics(&self, reset: bool) -> Option<Value> {
-        let local = self.local.lock().unwrap();
+        let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
         let l = local.as_ref()?;
         Some(l.transport_metrics(reset))
     }
 
+    /// The online service's reachability facts, `null` without one (`OnlineServer::reachability`).
+    fn network(&self) -> Value {
+        let online = self.online.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        online.map_or(Value::Null, |online| online.reachability())
+    }
+
     /// Kicks a player from the active UDP game server (`network?.kick(cmd.id, cmd.reason)`).
     fn kick(&self, id: &str, reason: &str) {
-        if let Some(l) = self.local.lock().unwrap().as_ref() {
+        if let Some(l) = self.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             l.kick(id, reason);
         }
     }
 
     /// Broadcasts a server-wide administrative announcement (`worker.postMessage({ type: "announcement", text })`).
     fn announce(&self, text: &str) {
-        if let Some(l) = self.local.lock().unwrap().as_ref() {
+        if let Some(l) = self.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             l.announce(text);
         }
     }
 
     /// Validates that a running match exists for `restart` (`rotate(0, RESTART_DELAY_MS)`).
     fn restart(&self) -> Result<(), String> {
-        let st = self.status.read().unwrap().clone();
-        if st != "running" || self.local.lock().unwrap().is_none() {
+        let st = self.status.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if st != "fault" && (st != "running" || self.local.lock().unwrap_or_else(|e| e.into_inner()).is_none()) {
             return Err("No running match to restart".to_string());
         }
         if self.rotating.swap(true, Ordering::AcqRel) {
@@ -170,6 +176,54 @@ fn prompt(stdin: &mut io::StdinLock<'_>, label: &str) -> io::Result<String> {
 /// `validPlaylistEntry(entry)`: see [`bfe_server::config::valid_playlist_entry`].
 fn valid_playlist_entry(entry: &str) -> bool {
     bfe_server::config::valid_playlist_entry(entry)
+}
+
+/// Why a first match could not start, in plain words for the admin reading the console: what the
+/// game data holds, what the playlist asks for, and the one thing to do. Other errors as they are.
+fn plain_admission(err: &str, config: &ServerConfig) -> String {
+    use bfe_family::GameFamily;
+    use bfe_server::config::{resolve_content_root_for, rotation_family};
+    let has = |family| resolve_content_root_for(&config.data, family).is_ok();
+    let menu = "the menu (run bfeserver without arguments)";
+    if err.starts_with("no prepared content found under") || err.starts_with("map ") && err.contains(" is not present in ") {
+        let wanted = config.rotation.first().map(|entry| rotation_family(entry)).unwrap_or_default();
+        let name = |family| match family {
+            GameFamily::Swbf1 => "Battlefront (2004)",
+            GameFamily::Swbf2 => "Battlefront II (2005)",
+        };
+        let other = match wanted {
+            GameFamily::Swbf1 => GameFamily::Swbf2,
+            GameFamily::Swbf2 => GameFamily::Swbf1,
+        };
+        if !has(GameFamily::Swbf1) && !has(GameFamily::Swbf2) {
+            return format!(
+                "the game data folder {} holds no prepared game files. Run the server archive's install-server.sh with --game set to your copy of the game (the folder holding GameData), or set \"data\" to a folder Battlefront Eternal prepared.",
+                config.data
+            );
+        }
+        if !has(wanted) && has(other) {
+            return format!(
+                "the playlist starts with a {} battle, and this server's game data has only {}. Put {} battles first in the playlist with {menu}, or prepare the {} game's files too.",
+                name(wanted),
+                name(other),
+                name(other),
+                name(wanted)
+            );
+        }
+        let first = config.rotation.first().map(String::as_str).unwrap_or("");
+        return format!(
+            "the playlist's first battle ({first}) is not in this server's prepared game data. Start the playlist with a battle that is there, with {menu}, or prepare that map's game."
+        );
+    }
+    if err == "rotation must contain at least one map" {
+        return format!("the playlist is empty. Add a battle to it with {menu}.");
+    }
+    if let Some(entry) = err.strip_prefix("invalid rotation entry: ") {
+        return format!(
+            "the playlist names \"{entry}\", which is not a battle (a battle reads like swbf1/nab2:rep:conquest). Correct it or take it out with {menu}."
+        );
+    }
+    err.to_string()
 }
 
 /// Interactive live server administration submenu (`async function adminMenu(io)`).
@@ -286,6 +340,9 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             "2" => {
                 if let Ok(d) = prompt(&mut handle, "Prepared game data directory: ") {
                     if !d.trim().is_empty() {
+                        if config.data.is_empty() && config.rotation == bfe_server::config::default_rotation() {
+                            config.rotation = bfe_server::config::library_rotation(d.trim());
+                        }
                         config.data = fs::canonicalize(d.trim())
                             .unwrap_or_else(|_| PathBuf::from(d.trim()))
                             .to_string_lossy()
@@ -296,7 +353,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             "3" => {
                 if let Ok(r) = prompt(
                     &mut handle,
-                    "Comma-separated game/map:side:mode entries (for example swbf1/nab2:rep:conquest): ",
+                    "Comma-separated game/map:side:mode entries (for example swbf1/nab2:rep:conquest or swbf2/tat2:gcw:eli): ",
                 ) {
                     let entries: Vec<String> = r
                         .split(',')
@@ -377,7 +434,7 @@ fn launch_match(
     start: bfe_server::local_server::MatchStart<'_>,
     port: Option<bfe_server::local_server::GamePort>,
 ) -> Result<(), String> {
-    *control.status.write().unwrap() = "loading".to_string();
+    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
     let identity = ServerIdentity::load(directory)?;
     let op_for_ban = Arc::clone(operator);
     let online_for_ban = Arc::clone(control);
@@ -386,7 +443,7 @@ fn launch_match(
         if op_for_ban.banned(peer_id) {
             return true;
         }
-        if let Some(online) = online_for_ban.online.lock().unwrap().as_ref() {
+        if let Some(online) = online_for_ban.online.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             if online.globally_banned(peer_id) {
                 return true;
             }
@@ -424,9 +481,11 @@ fn launch_match(
             // The previous battle's announcement of this one stays until the online registration
             // names this battle too: a player who asks in between hears "next", never the old one.
             let announced = Arc::clone(&local.udp);
-            let settle = move || announced.lock().unwrap().pending_match = None;
-            *control.local.lock().unwrap() = Some(local);
-            *control.status.write().unwrap() = "running".to_string();
+            let settle = move || {
+                if let Ok(mut udp) = announced.lock() { udp.pending_match = None; }
+            };
+            *control.local.lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
+            *control.status.write().unwrap_or_else(|e| e.into_inner()) = "running".to_string();
 
             // When the operator has accepted the online processing notice, start `OnlineServer`
             // directory heartbeats and WebSocket rendezvous signaling (`if (config.onlineNoticeAccepted)`).
@@ -447,7 +506,7 @@ fn launch_match(
                         now_unix_ms(),
                     )
                 });
-                let kept = control.online.lock().unwrap().clone();
+                let kept = control.online.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(online) = kept {
                     online.next_battle(query, content_for_listing, active_cfg.rotation.clone(), browser_fn);
                     settle();
@@ -470,16 +529,16 @@ fn launch_match(
                         match online_arc.start() {
                             Ok(()) => {
                                 println!("Online server identity: {}", online_arc.id);
-                                *control.online.lock().unwrap() = Some(online_arc);
+                                *control.online.lock().unwrap_or_else(|e| e.into_inner()) = Some(online_arc);
                             }
                             Err(err) => {
-                                *control.error.write().unwrap() = Some(err.clone());
+                                *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                                 eprintln!("Online registration: {err}");
                             }
                         }
                     }
                     Err(err) => {
-                        *control.error.write().unwrap() = Some(err.clone());
+                        *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                         eprintln!("Online registration: {err}");
                     }
                 }
@@ -511,7 +570,7 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
     let started_at = now_unix_ms();
     // Why no match can start, for stderr and the health page; `fault` when the config is broken.
     let mut not_started: Option<(&str, String)> = None;
-    let mut config = match ServerConfig::load_checked(directory) {
+    let mut config = match ServerConfig::load_for_data(directory, std::env::var("BFE_DATA_DIR").ok()) {
         Ok(config) => config,
         Err(err) => {
             not_started = Some(("fault", err));
@@ -522,11 +581,8 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
         eprintln!("bfeserver: ignoring unusable environment value {bad}");
     }
     // The gate is never read from a file: it is the one this program was built
-    // with, or a developer build's switch.
-    config.gate = bfe_family::online_gate();
-    if config.gate != bfe_family::Gate::BUILT {
-        eprintln!("bfeserver: battles are hosted under {:?}", config.gate);
-    }
+    // with, which plays both games.
+    config.gate = bfe_family::Gate::BUILT;
     // A game this build cannot play is refused before anything else, even before
     // the content folder is known (the same check admission makes).
     if not_started.is_none() {
@@ -538,13 +594,18 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
         not_started = Some((
             "setup",
             format!(
-                "no prepared game data configured: set \"data\" in {} or BFE_DATA_DIR",
+                "no prepared game data yet. Run the server archive's install-server.sh with --game set to either installation or the folder holding both games to prepare it, or set \"data\" in {} (or BFE_DATA_DIR) to a folder of game files Battlefront Eternal prepared for Battlefront (2004), Battlefront II (2005) or both",
                 bfe_server::config::config_path_in(directory).display()
             ),
         ));
     }
     eprintln!("bfeserver: state directory {}", directory.display());
-    let operator = Arc::new(OperatorStore::open(directory)?);
+    let operator = Arc::new(OperatorStore::open(directory).map_err(|err| {
+        format!(
+            "bfeserver can't write its state folder {} ({err}). Run it as the user that owns that folder, or set BFE_STATE_DIR to a folder it can write.",
+            directory.display()
+        )
+    })?);
 
     let control = Arc::new(ServiceControl {
         started_at,
@@ -568,35 +629,91 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
         rotation::skip_missing_first(&mut config);
     }
     if let Some((status, why)) = not_started {
-        *control.status.write().unwrap() = status.to_string();
-        *control.error.write().unwrap() = Some(why.clone());
+        *control.status.write().unwrap_or_else(|e| e.into_inner()) = status.to_string();
+        *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
         eprintln!("bfeserver: not hosting a match: {why}");
     } else if let Err(err) =
         launch_match(directory, &config, &operator, &control, started_at, bfe_server::local_server::MatchStart::New(None), None)
     {
-        *control.status.write().unwrap() = "fault".to_string();
-        *control.error.write().unwrap() = Some(err.clone());
-        eprintln!("bfeserver: match admission failed: {err}");
+        *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
+        *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+        eprintln!("bfeserver: not hosting a match: {}", plain_admission(&err, &config));
     }
 
     println!("bfeserver service started; control menu: bfeserver");
     let _ = io::stdout().flush();
 
     let mut rotation = rotation::Rotation::default();
+    let mut active_config = config.clone();
+    let mut last_recovery = None;
     while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
         let restart = control.restart_requested.swap(false, Ordering::AcqRel);
+        if control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(LocalDedicatedServer::worker_stopped) {
+            *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".into();
+            let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(online) = online { online.close(); }
+            let previous = control.local.lock().unwrap_or_else(|e| e.into_inner()).take();
+            drop(previous);
+            rotation = rotation::Rotation::default();
+            control.rotating.store(false, Ordering::Release);
+            config = active_config.clone();
+            if last_recovery.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
+                let error = "battle stopped twice within one minute; use restart after correcting the server configuration";
+                eprintln!("bfeserver: {error}");
+                *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(error.into());
+            } else {
+                last_recovery = Some(now);
+                eprintln!("bfeserver: battle stopped unexpectedly; restarting with a fresh world and sessions");
+                *control.error.write().unwrap_or_else(|e| e.into_inner()) = None;
+                if let Err(err) = launch_match(directory, &config, &operator, &control, started_at,
+                    bfe_server::local_server::MatchStart::New(None), None) {
+                    eprintln!("bfeserver: battle recovery failed: {err}");
+                    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".into();
+                    *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err);
+                }
+            }
+            continue;
+        }
+        if restart && control.status() == "fault" {
+            let retry = ServerConfig::load_checked(directory).and_then(|mut saved| {
+                for bad in saved.apply_env(|name| std::env::var(name).ok()) {
+                    eprintln!("bfeserver: ignoring unusable environment value {bad}");
+                }
+                saved.gate = bfe_family::Gate::BUILT;
+                bfe_server::config::check_families(&saved.rotation, saved.gate)?;
+                launch_match(directory, &saved, &operator, &control, started_at,
+                    bfe_server::local_server::MatchStart::New(None), None)?;
+                config = saved.clone();
+                active_config = saved;
+                Ok(())
+            });
+            control.rotating.store(false, Ordering::Release);
+            match retry {
+                Ok(()) => {
+                    last_recovery = None;
+                    *control.error.write().unwrap_or_else(|e| e.into_inner()) = None;
+                    eprintln!("bfeserver: operator restarted the battle");
+                }
+                Err(error) => {
+                    eprintln!("bfeserver: operator restart failed: {error}");
+                    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".into();
+                    *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(error);
+                }
+            }
+            continue;
+        }
         let finished = control
             .local
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|local| local.finished.load(Ordering::Acquire));
         if !rotation.pending() && (restart || finished) {
             match rotation.schedule(&config, !restart, now) {
                 Ok(next) => {
                     control.rotating.store(true, Ordering::Release);
-                    if let Some(local) = control.local.lock().unwrap().as_ref() {
+                    if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                         local.match_rotate(&next.query, next.delay_ms);
                     }
                     eprintln!(
@@ -605,20 +722,21 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
                     );
                 }
                 Err(err) => {
-                    *control.error.write().unwrap() = Some(err.clone());
+                    *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                     eprintln!("battle rotation failed: {err}");
                 }
             }
         }
         if let Some(next) = rotation.take_ready(now) {
-            *control.status.write().unwrap() = "loading".to_string();
+            *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
             // No old snapshot baseline or own-player mapping crosses rounds, but the game port
             // outlives the battle (the next battle takes it over), and so do the online
             // registration, its signalling connection and its relay allocations.
-            if let Some(online) = control.online.lock().unwrap().as_ref() {
+            let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(online) = online {
                 online.hold_relays();
             }
-            let port = control.local.lock().unwrap().take().map(LocalDedicatedServer::hand_over);
+            let port = control.local.lock().unwrap_or_else(|e| e.into_inner()).take().map(LocalDedicatedServer::hand_over);
             match launch_match(
                 directory,
                 &next.config,
@@ -630,10 +748,13 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
                 },
                 port,
             ) {
-                Ok(()) => eprintln!("battle rotation ready: query={}", next.query),
+                Ok(()) => {
+                    active_config = next.config;
+                    eprintln!("battle rotation ready: query={}", next.query);
+                }
                 Err(err) => {
-                    *control.status.write().unwrap() = "fault".to_string();
-                    *control.error.write().unwrap() = Some(err.clone());
+                    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
+                    *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                     eprintln!("battle rotation admission failed: {err}");
                 }
             }
@@ -647,12 +768,13 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
     // (`POST /admin {"action": "stop"}` on the operator HTTP endpoint) or `SIGINT`/`SIGTERM` terminates the service.
     println!("bfeserver stopping: unregistering service and closing sessions");
     // Step 1: If registered with the online master directory, send `DELETE /v1/servers/:id` and close the signaling WebSocket.
-    if let Some(online) = control.online.lock().unwrap().take() {
+    let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(online) = online {
         online.close();
         println!("bfeserver unregistered from online master directory");
     }
     // Step 2: Stop the 60 Hz world tick thread, `BFE-LAN/1` UDP discovery responder, `/info` HTTP listener, and UDP game port.
-    if let Some(mut local) = control.local.lock().unwrap().take() {
+    if let Some(mut local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).take() {
         local.close();
         println!("bfeserver unregistered local game and LAN discovery listeners");
     }
@@ -661,6 +783,26 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
     operator.close();
     println!("bfeserver stopped");
     let _ = io::stdout().flush();
+    Ok(())
+}
+
+/// Check the same library and playlist the service will open before switching releases.
+fn check_saved_content(directory: &Path) -> Result<(), String> {
+    use bfe_server::config::{battle_digest, check_content, config_exists_in, entry_has_content, rotation_family};
+    if !config_exists_in(directory) {
+        return Err(format!("No config.json under {}", directory.display()));
+    }
+    let mut config = ServerConfig::load_for_data(directory, std::env::var("BFE_DATA_DIR").ok())?;
+    rotation::skip_missing_first(&mut config);
+    let checked = check_content(&config.data, &config.rotation, &config.ai, config.gate)?;
+    for (index, (entry, query)) in checked.rotation.iter().zip(&checked.queries).enumerate() {
+        if index == 0 && checked.fingerprint.is_some() {
+            continue;
+        }
+        if entry_has_content(&config.data, entry, &config.ai) {
+            battle_digest(&checked.root, rotation_family(entry), query)?;
+        }
+    }
     Ok(())
 }
 
@@ -680,6 +822,20 @@ fn main() {
         }
         Command::Version => {
             println!("bfeserver 0.1.0 (pre-release)");
+            return;
+        }
+        Command::MissionRecorder(arguments) => {
+            if let Err(error) = bfe_script::tool::run(&arguments) {
+                eprintln!("bfeserver: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Command::CheckContent => {
+            if let Err(error) = check_saved_content(&cli.dir.unwrap_or_else(state_dir)) {
+                eprintln!("bfeserver: {error}");
+                std::process::exit(1);
+            }
             return;
         }
         Command::Contract => {
@@ -739,5 +895,19 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_up_problems_read_in_plain_words() {
+        let config = ServerConfig { data: String::new(), rotation: vec!["zzz9".to_string()], ..ServerConfig::default() };
+        let said = plain_admission("invalid rotation entry: zzz9", &config);
+        assert!(said.starts_with("the playlist names \"zzz9\", which is not a battle"), "{said}");
+        assert!(plain_admission("rotation must contain at least one map", &config).starts_with("the playlist is empty."));
+        assert_eq!(plain_admission("something else", &config), "something else");
     }
 }

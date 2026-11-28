@@ -469,6 +469,7 @@ mod tests {
             observed: vec![None; 4],
             life_serial: 1,
             tick: 0,
+            flag_carriers: Vec::new(),
         }));
 
         let trigger_cast = |w: &mut World| {
@@ -643,6 +644,7 @@ mod tumble_tests {
             observed: vec![None; slot + 1],
             life_serial: 0,
             tick: 10,
+            flag_carriers: Vec::new(),
         }));
         (w, key)
     }
@@ -869,6 +871,7 @@ mod tumble_tests {
             observed: vec![None; slot + 1],
             life_serial: 0,
             tick: 10,
+            flag_carriers: Vec::new(),
         }));
 
         let run_look = |w: &mut World, action: F3Action, dx: f64, dy: f64| {

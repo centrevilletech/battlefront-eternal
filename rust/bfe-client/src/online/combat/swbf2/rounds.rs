@@ -90,7 +90,7 @@ pub(in crate::online::combat) fn prepare_rounds(
                 continue;
             }
         };
-        let mut row = style::row(&authored, true);
+        let mut row = style::row_swbf2_mounted(&authored, true);
         if def.get("base").and_then(Value::as_str) == Some("beam") {
             row[s::BEAM_GLOW_WIDTH] = beam_glow_width(def);
         }
@@ -105,8 +105,8 @@ pub(in crate::online::combat) fn prepare_rounds(
         {
             if let Ok(pixels) = battle.textures.cpu_pixels(*image) {
                 let hue = style::texture_hue(&pixels);
-                if !hue.is_empty() {
-                    row[s::LOOK_COLOR..s::LOOK_COLOR + 3].copy_from_slice(&style::vivid(&hue, 1.6));
+                if hue.len() >= 3 {
+                    row[s::LOOK_COLOR..s::LOOK_COLOR + 3].copy_from_slice(&hue[..3]);
                 }
             }
         }
@@ -228,10 +228,10 @@ impl Muzzle {
             .and_then(Value::as_str)
             .or_else(|| values(pack.get("bindings")?.get(weapon)?, "MuzzleFlash").last());
         let (radius, seconds, glow) = match preset {
-            Some(p) if p.eq_ignore_ascii_case("small_muzzle_flash") => (0.6, 0.1, [63., 63., 13.]),
-            Some(p) if p.eq_ignore_ascii_case("med_muzzle_flash") => (1., 0.15, [127., 127., 25.]),
+            Some(p) if p.eq_ignore_ascii_case("small_muzzle_flash") => (0.15, 0.1, [63., 63., 13.]),
+            Some(p) if p.eq_ignore_ascii_case("med_muzzle_flash") => (0.25, 0.15, [127., 127., 25.]),
             Some(p) if p.eq_ignore_ascii_case("large_muzzle_flash") => {
-                (1.8, 0.3, [191., 191., 37.])
+                (0.45, 0.3, [191., 191., 37.])
             }
             _ => (0., 0.1, [127., 127., 25.]),
         };
@@ -274,16 +274,25 @@ impl Muzzle {
             .then(|| self.color[3] * (2. * (1. - age / self.ticks)).min(1.))
     }
 }
-pub(super) struct MeshFlash {
+pub(in crate::online) struct MeshFlash {
     position: [f64; 3],
     direction: [f64; 3],
     tick: f64,
     muzzle: Muzzle,
+    pub(in crate::online) lit: bool,
 }
 impl MeshFlash {
     pub(super) fn at_barrel(bolt: &Bolt, muzzle: Muzzle) -> Option<Self> {
-        let length = bolt.direction.iter().map(|v| v * v).sum::<f64>().sqrt();
         let position: [f64; 3] = std::array::from_fn(|i| bolt.position[i] + bolt.offset[i]);
+        Self::at_point(position, bolt.direction, bolt.flight, muzzle)
+    }
+    pub(super) fn at_point(
+        position: [f64; 3],
+        direction: [f64; 3],
+        tick: f64,
+        muzzle: Muzzle,
+    ) -> Option<Self> {
+        let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
         if muzzle.radius <= 0.
             || muzzle.ticks <= 0.
             || !length.is_finite()
@@ -294,10 +303,20 @@ impl MeshFlash {
         }
         Some(Self {
             position,
-            direction: bolt.direction.map(|v| v / length),
-            tick: bolt.flight,
+            direction: direction.map(|v| v / length),
+            tick,
             muzzle,
+            lit: false,
         })
+    }
+    pub(in crate::online) fn muzzle(&self) -> Muzzle {
+        self.muzzle
+    }
+    pub(in crate::online) fn tick(&self) -> f64 {
+        self.tick
+    }
+    pub(in crate::online) fn position(&self) -> [f64; 3] {
+        self.position
     }
     pub(super) fn ends(&self) -> f64 {
         self.tick + self.muzzle.ticks
@@ -305,7 +324,7 @@ impl MeshFlash {
     fn opacity(&self, tick: f64) -> Option<f64> {
         self.muzzle.opacity(tick - self.tick)
     }
-    pub(super) fn draw(
+    pub(in crate::online) fn draw(
         &self,
         tick: f64,
         particles: &mut crate::online::particles::Particles,
@@ -479,25 +498,13 @@ impl Rounds {
                 let i = combat.styles.len();
                 combat.ordnance.style_input[..s::STRIDE].copy_from_slice(&row);
                 combat.ordnance.set_style(i);
-                let rail = (!is_beam && row[s::FADE_OUT_TIME] > 0.).then(|| {
-                    let rgb = ["LaserGlowColor", "LightColor"]
-                        .into_iter()
-                        .find_map(|key| def.get(key).and_then(Value::as_array));
-                    (
-                        std::array::from_fn(|i| {
-                            rgb.and_then(|c| c.get(i))
-                                .and_then(Value::as_f64)
-                                .unwrap_or([120., 160., 255.][i])
-                        }),
-                        speed * life,
-                    )
-                });
+                // Mounted, turret, space, and tracer rounds fade as normal bolts rather than sniper rails.
                 combat.styles.push(Style {
                     model: None,
                     impact,
                     explosion: [None; 2],
                     trail: None,
-                    rail,
+                    rail: None,
                     fade_out_ticks: 0.,
                 });
                 i

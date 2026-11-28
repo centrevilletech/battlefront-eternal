@@ -174,7 +174,8 @@ mod tests {
 /// A developer capture can replay the lead-in before it records the end at normal speed.
 pub(super) struct Recording {
     frames: Vec<Frame>,
-    pub(super) preroll: u64,
+    position: usize,
+    preroll: usize,
     generation: f64,
 }
 
@@ -193,14 +194,20 @@ impl Recording {
             .transpose()
             .map_err(|_| "invalid mission recording start")?
             .unwrap_or(0);
-        if preroll > frames.len() as u64 {
+        let preroll = usize::try_from(preroll).map_err(|_| "recording start exceeds its length")?;
+        if preroll > frames.len() {
             return Err("recording start exceeds its length".into());
         }
         Ok(Some(Self {
             frames,
+            position: 0,
             preroll,
             generation: 0.,
         }))
+    }
+
+    pub(super) fn in_preroll(&self) -> bool {
+        self.position < self.preroll
     }
 
     pub(super) fn tick<E: Engine>(
@@ -209,9 +216,10 @@ impl Recording {
         slot: &mut super::thread::PublicationSlot,
     ) -> Result<f64, String> {
         let neutral = Frame::default();
-        let input = self.frames.get(runtime.ticks as usize).unwrap_or(&neutral);
+        let input = self.frames.get(self.position).unwrap_or(&neutral);
         input.submit(runtime, self.generation)?;
         let tick = runtime.step_into_slot(slot)?;
+        self.position = self.position.saturating_add(1).min(self.frames.len());
         self.generation = slot.infantry.map_or(0., |s| s.generation);
         Ok(tick)
     }

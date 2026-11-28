@@ -1,4 +1,5 @@
 import { Theme, ControlState, MenuSound } from "theme.slint";
+import { Motion } from "motion.slint";
 import { ListEntry } from "components/list.slint";
 import {
     MenuRowItem,
@@ -36,15 +37,15 @@ import {
     BrowserRowItem,
     FactItem,
     MultiplayerScreen,
-    HostDialogModal,
+    HostScreen,
     DirectConnectModal,
+    PasswordModal,
     OnlineNoticeModal
 } from "screens/mp.slint";
 import {
     IaModel,
     SingleplayerScreen,
     InstantActionScreen,
-    InstantActionEraScreen,
     LoadingPageOverlay
 } from "screens/ia.slint";
 import {
@@ -57,6 +58,7 @@ import {
 } from "screens/setup.slint";
 
 export { Theme, MenuSound, ControlState } from "theme.slint";
+export { Motion } from "motion.slint";
 export { OptionsModel, OptionsRowItem, OptionsTabItem } from "screens/options.slint";
 export { OptionKind } from "components/option-row.slint";
 export { ListEntry } from "components/list.slint";
@@ -79,7 +81,7 @@ export {
     SetupPhaseItem,
     SetupActionItem
 } from "screens/setup.slint";
-export { MpModel, BrowserRowItem, FactItem } from "screens/mp.slint";
+export { MpModel, BrowserRowItem, FactItem, HostLine, PickTick, SettingRow } from "screens/mp.slint";
 
 export component GameUi inherits Window {
     background: transparent;
@@ -109,6 +111,19 @@ export component GameUi inherits Window {
     in property <[MenuRowItem]> rows: [];
     in property <int> selected-row: 0;
     in property <string> version-text: "";
+    // Moving between screens (motion.slint): the screen being left stays drawn while it leaves,
+    // with what it showed when the move began (each screen has its own rows, and only the screen
+    // shown is brought up to date); it takes no input.
+    in property <string> leaving-screen: "";
+    in property <[MenuRowItem]> profile-rows: [];
+    in property <int> profile-selected-row: 0;
+    function shows(screen: string) -> bool {
+        return root.shell-visible && !root.gameplay && (root.active-screen == screen || root.leaving-screen == screen);
+    }
+    // The screen coming up is drawn over the one leaving, whichever way the move goes.
+    function depth(screen: string) -> float {
+        return root.leaving-screen == screen && root.active-screen != screen ? -1 : 0;
+    }
 
     in-out property <int> theme-index: 2;
     in-out property <bool> theme-picker-open: false;
@@ -134,14 +149,22 @@ export component GameUi inherits Window {
     in property <string> popup-middle-label: "";
     in property <string> popup-cancel-label: "";
     in property <int> popup-selected-button: 0;
+    // The shell's popup, or the options popup, that was open is going (motion.slint): drawn a moment
+    // more, fading, answering nothing.
+    in property <bool> popup-closing: false;
+    in property <bool> options-popup-closing: false;
+    in property <string> dialog-closing: "";
 
     out property <bool> modal-open:
         root.profile-editing
         || root.discord-offer-open
         || root.steam-offer-open
         || root.popup-open
-        || MpModel.host-active
+        || root.popup-closing
+        || root.dialog-closing != ""
+        || (root.active-screen == "options" && root.options-popup-closing)
         || MpModel.direct-active
+        || MpModel.password-active
         || MpModel.notice-active
         || (root.active-screen == "options" && OptionsModel.modal-open);
     out property <bool> screen-ported: root.active-screen == "gate"
@@ -150,7 +173,7 @@ export component GameUi inherits Window {
         || root.active-screen == "options"
         || root.active-screen == "sp"
         || root.active-screen == "ia"
-        || root.active-screen == "ia-era"
+        || root.active-screen == "host"
         || MpModel.browser-active;
 
     callback gate-unlocked();
@@ -213,53 +236,67 @@ export component GameUi inherits Window {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "gate": GateScreen {
+        if root.shows("gate"): GateScreen {
+            z: root.depth("gate");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             prompt-text: root.prompt-text;
             prompt-opacity: root.prompt-opacity;
             use-underlay: true;
-            unlocked => { root.gate-unlocked(); }
+            unlocked => { if (root.active-screen == "gate") { root.gate-unlocked(); } }
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "main": MainMenuScreen {
+        if root.shows("main"): MainMenuScreen {
+            z: root.depth("main");
+            property <bool> live: root.active-screen == "main";
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             rows: root.rows;
-            selected-index: root.popup-open ? -1 : root.selected-row;
+            selected-index: self.live && root.popup-open ? -1 : root.selected-row;
             version-text: root.version-text;
             use-underlay: true;
-            row-selected(idx) => { root.row-selected(idx); }
-            row-activated(idx) => { root.row-activated(idx); }
+            row-selected(idx) => { if (self.live) { root.row-selected(idx); } }
+            row-activated(idx) => { if (self.live) { root.row-activated(idx); } }
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "profile": ProfileScreen {
+        if root.shows("profile"): ProfileScreen {
+            z: root.depth("profile");
+            property <bool> live: root.active-screen == "profile";
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             title: root.screen-title;
-            rows: root.rows;
-            selected-index: root.popup-open ? -1 : root.selected-row;
+            rows: root.profile-rows;
+            selected-index: self.live && root.popup-open ? -1 : root.profile-selected-row;
             use-underlay: true;
-            row-selected(idx) => { root.row-selected(idx); }
-            row-activated(idx) => { root.row-activated(idx); }
-            back-activated => { root.back-activated(); }
+            row-selected(idx) => { if (self.live) { root.row-selected(idx); } }
+            row-activated(idx) => { if (self.live) { root.row-activated(idx); } }
+            back-activated => { if (self.live) { root.back-activated(); } }
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "options": OptionsScreenHost {
+        if root.shows("options"): OptionsScreenHost {
+            z: root.depth("options");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             use-underlay: true;
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "sp": SingleplayerScreen {
+        if root.shows("sp"): SingleplayerScreen {
+            z: root.depth("sp");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "ia": InstantActionScreen {
+        if root.shows("ia"): InstantActionScreen {
+            z: root.depth("ia");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "ia-era": InstantActionEraScreen {
+        // Made with the browser, so its parts enter with it; drawn while it leaves.
+        // Its own chrome (brand, title, footer) animates independently of its browser body.
+        if root.shell-visible && !root.gameplay && (MpModel.browser-active || root.leaving-screen == "mp"): MultiplayerScreen {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
+            z: MpModel.browser-active ? 0 : -1;
+            visible: true;
         }
 
-        if root.shell-visible && !root.gameplay: MultiplayerScreen {
+        // A screen of its own: it moves in and out as the others do.
+        if root.shows("host"): HostScreen {
+            z: root.depth("host");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
@@ -300,59 +337,70 @@ export component GameUi inherits Window {
 
         // Profile callsign editor modal (always mounted so focus-profile-input() works when opened).
         profile-modal := ProfileModal {
-            visible: root.shell-visible && !root.gameplay && root.profile-editing;
+            visible: root.shell-visible && !root.gameplay && (root.profile-editing || root.dialog-closing == "profile");
+            closing: !root.profile-editing && root.dialog-closing == "profile";
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             draft <=> root.profile-draft;
             note: root.profile-note;
-            edited(val) => { root.profile-edited(val); }
-            saved(val) => { root.profile-saved(val); }
-            cancelled => { root.profile-cancelled(); }
+            edited(val) => { if (root.profile-editing) { root.profile-edited(val); } }
+            saved(val) => { if (root.profile-editing) { root.profile-saved(val); } }
+            cancelled => { if (root.profile-editing) { root.profile-cancelled(); } }
         }
 
-        if root.shell-visible && !root.gameplay && root.discord-offer-open: DiscordOfferModal {
+        if root.shell-visible && !root.gameplay && (root.discord-offer-open || root.dialog-closing == "discord"): DiscordOfferModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
+            closing: !root.discord-offer-open && root.dialog-closing == "discord";
             selected-button: root.discord-selected-button;
-            chosen(mode) => { root.discord-chosen(mode); }
+            chosen(mode) => { if (root.discord-offer-open) { root.discord-chosen(mode); } }
         }
 
-        if root.shell-visible && !root.gameplay && root.steam-offer-open: SteamOfferModal {
+        if root.shell-visible && !root.gameplay && (root.steam-offer-open || root.dialog-closing == "steam"): SteamOfferModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
+            closing: !root.steam-offer-open && root.dialog-closing == "steam";
             paragraphs: root.steam-paragraphs;
             status-text: root.steam-status-text;
             status-error: root.steam-status-error;
             accept-label: root.steam-accept-label;
             busy: root.steam-busy;
             selected-button: root.steam-selected-button;
-            declined => { root.steam-declined(); }
-            accepted => { root.steam-accepted(); }
+            declined => { if (root.steam-offer-open) { root.steam-declined(); } }
+            accepted => { if (root.steam-offer-open) { root.steam-accepted(); } }
         }
 
-        if root.shell-visible && !root.gameplay && root.active-screen == "options" && OptionsModel.modal-open: OptionsModalOverlay {
+        if root.shell-visible && !root.gameplay && root.active-screen == "options" && (OptionsModel.modal-open || root.options-popup-closing): OptionsModalOverlay {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-        }
-
-        if root.shell-visible && !root.gameplay: HostDialogModal {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            // The dim comes and goes with the popup (its colour, not an opacity: no layer); the box fades itself.
+            background: Theme.popup-backdrop.transparentize(OptionsModel.modal-open ? 1 - Motion.popup-fade : Motion.popup-out);
         }
 
         if root.shell-visible && !root.gameplay: DirectConnectModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
+            closing: !MpModel.direct-active && root.dialog-closing == "direct";
+        }
+
+        if root.shell-visible && !root.gameplay: PasswordModal {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            closing: !MpModel.password-active && root.dialog-closing == "password";
         }
 
         if root.shell-visible && !root.gameplay: OnlineNoticeModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
+            closing: !MpModel.notice-active && root.dialog-closing == "notice";
         }
 
-        if root.shell-visible && !root.gameplay && root.popup-open: ShellPopupModal {
+        // The popup's dim fades in over 0.2 s and out over 0.22 s (its colour, not an opacity: an opacity
+        // over the whole window would draw it through a layer), its box popping inside it.
+        if root.shell-visible && !root.gameplay && (root.popup-open || root.popup-closing): ShellPopupModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: Theme.popup-backdrop.transparentize(root.popup-open ? 1 - Motion.popup-fade : Motion.popup-out);
             message: root.popup-message;
             accept-label: root.popup-accept-label;
             middle-label: root.popup-middle-label;
             cancel-label: root.popup-cancel-label;
             selected-button: root.popup-selected-button;
-            accepted => { root.popup-button-activated(0); }
-            middle-activated => { root.popup-button-activated(1); }
-            cancelled => { root.popup-button-activated(root.popup-middle-label != "" ? 2 : 1); }
+            accepted => { if (root.popup-open) { root.popup-button-activated(0); } }
+            middle-activated => { if (root.popup-open) { root.popup-button-activated(1); } }
+            cancelled => { if (root.popup-open) { root.popup-button-activated(root.popup-middle-label != "" ? 2 : 1); } }
         }
 
         // The earlier build keeps the THEME picker above every dialog's blur and dim (it sits at z-index 10, over the

@@ -824,7 +824,7 @@ fn utf8(strings: &Strings, id: f64) -> Result<Vec<u8>> {
         .list
         .get(jsrt::to_uint32(id) as usize)
         .filter(|_| id >= 0.)
-        .map(|s| jsrt::text::text_encode(s))
+        .map(|s| String::from_utf16_lossy(s).into_bytes())
         .ok_or("invalid semantic string")
 }
 fn roster(input: &mut Input<'_>, strings: &Strings) -> Result<Vec<Vec<u8>>> {
@@ -1099,6 +1099,30 @@ if owner.semantic.get(p as usize).is_none() {return 0;}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_utf8_matches_every_code_unit_and_surrogate_pair() {
+        let mut strings = Strings::new();
+        strings.list.push(Vec::with_capacity(4));
+        let mut check = |units: &[u16], expected: &str| {
+            strings.list[0].clear();
+            strings.list[0].extend_from_slice(units);
+            assert_eq!(utf8(&strings, 0.).unwrap(), expected.as_bytes());
+        };
+        let mut buf = [0; 4];
+        for unit in 0..=u16::MAX {
+            let expected = char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER);
+            check(&[unit], expected.encode_utf8(&mut buf));
+        }
+        for high in 0xd800..=0xdbff {
+            for low in 0xdc00..=0xdfff {
+                let cp = 0x10000 + ((u32::from(high) - 0xd800) << 10) + u32::from(low) - 0xdc00;
+                check(&[high, low], char::from_u32(cp).unwrap().encode_utf8(&mut buf));
+            }
+        }
+        check(&[0xd800, 0xd800, 0xdc00, 0xdc00], "\u{fffd}\u{10000}\u{fffd}");
+        check(&[0x61, 0xd800, 0x62], "a\u{fffd}b");
+    }
 
     #[test]
     fn weapon_delta_retains_signed_zero_and_canonical_nullable_nan() {

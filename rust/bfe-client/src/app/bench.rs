@@ -90,11 +90,14 @@ pub(super) fn apply_view(view: &mut crate::scene::View) -> bool {
     true
 }
 
-pub(crate) fn apply_camera(camera: &mut crate::scene::MapCamera) {
+/// Returns whether a fixed comparison view replaced the camera.
+pub(crate) fn apply_camera(camera: &mut crate::scene::MapCamera) -> bool {
     let mut view = *camera.snapshot();
-    if apply_view(&mut view) {
+    let fixed = apply_view(&mut view);
+    if fixed {
         camera.drawn_view(view);
     }
+    fixed
 }
 
 /// Draw a fixed view of the prepared map through the battle renderer, without
@@ -222,6 +225,16 @@ pub(crate) fn drawn_arms(bridge: &crate::render_bridge::Bridge, records: usize) 
     let Some(mut log) = drawn_log() else { return };
     let arms = (0..records).fold(DIGEST, |hash, record| digest(hash, [record_digest(bridge, record)].into_iter()));
     let _ = writeln!(log.out, r#","arms":"{arms:x}"}}"#);
+}
+
+/// Logs one drawn menu, setup, or battle-pause frame when `BFE_BENCH` has `drawn=PATH`.
+pub(super) fn drawn_menu(phase: &str, screen: &str, leaving: &str, step_ms: f32, present_ms: f32) {
+    let Some(mut log) = drawn_log() else { return };
+    let t = log.started.elapsed().as_secs_f64() * 1000.;
+    let _ = writeln!(
+        log.out,
+        r#"{{"t":{t:.3},"phase":"{phase}","screen":"{screen}","leaving":"{leaving}","stepMs":{step_ms:.2},"presentMs":{present_ms:.2}}}"#
+    );
 }
 
 /// One line for the frame being drawn: `first..records` are the instance records of everything that can move.

@@ -328,7 +328,10 @@ impl Phase {
             }
         }
 
-        // 3. Cockpit 1st / 3rd person ambient chatter loop for mounted local player (VOICE category).
+        // 3. Cockpit 1st / 3rd person sound for mounted local player (VOICE category).
+        // Non-looping stream cockpit chatter (such as starfighter pilot radio) follows its
+        // authored PlayInterval gate through the shared logical VO queue rather than looping
+        // back-to-back or starving announcer lines. Looping cockpit sounds play continuously.
         let (want_cockpit, old_sound, old_voice, old_is_stream, mut cockpit_retry) = {
             let Some(swbf2) = self.swbf2() else { return };
             let want = swbf2.vehicles.own_vehicle_class.map_or(NONE, |class| {
@@ -348,6 +351,9 @@ impl Phase {
                 swbf2.vehicles.cockpit_retry,
             )
         };
+        let want_is_stream = want_cockpit != NONE && is_stream_sound(&self.engine, want_cockpit);
+        let want_periodic_vo = want_is_stream
+            && self.engine.sounds.get(want_cockpit).is_some_and(|s| !s.looping);
         if want_cockpit != old_sound {
             if old_voice != SILENT {
                 if old_is_stream {
@@ -355,11 +361,20 @@ impl Phase {
                 } else {
                     self.stop(old_voice, 0.2);
                 }
+            } else if old_sound != NONE && old_is_stream {
+                self.swbf2_cancel_vo_sound(old_sound, 0.2);
             }
             cockpit_retry.reset();
-            let (new_voice, new_is_stream) = if want_cockpit != NONE {
+            let (new_voice, new_is_stream) = if want_cockpit == NONE {
+                (SILENT, false)
+            } else if want_periodic_vo {
+                if !self.swbf2_vo_active_or_queued(want_cockpit) {
+                    self.swbf2_queue_vo(want_cockpit, None, false);
+                }
+                (SILENT, true)
+            } else {
                 let had_room = self.swbf2_loop_has_room(want_cockpit, false);
-                let (v, is_stream) = if is_stream_sound(&self.engine, want_cockpit) {
+                let (v, is_stream) = if want_is_stream {
                     let mut opts = Options::new(want_cockpit, VOICE);
                     opts.ask.looping = Some(true);
                     opts.fade = 0.25;
@@ -370,8 +385,6 @@ impl Phase {
                 let live = if is_stream { self.streams.playing(v) } else { self.playing(v) };
                 cockpit_retry.record(live, had_room);
                 (if live { v } else { SILENT }, is_stream)
-            } else {
-                (SILENT, false)
             };
             if let Some(swbf2) = self.swbf2_mut() {
                 swbf2.vehicles.cockpit_voice = new_voice;
@@ -380,37 +393,43 @@ impl Phase {
                 swbf2.vehicles.cockpit_retry = cockpit_retry;
             }
         } else if want_cockpit != NONE {
-            let live = if old_is_stream {
-                self.streams.playing(old_voice)
-            } else {
-                self.playing(old_voice)
-            };
-            if live {
-                cockpit_retry.note_live();
-                if let Some(swbf2) = self.swbf2_mut() {
-                    swbf2.vehicles.cockpit_retry = cockpit_retry;
+            if want_periodic_vo {
+                if !self.swbf2_vo_active_or_queued(want_cockpit) {
+                    self.swbf2_queue_vo(want_cockpit, None, false);
                 }
             } else {
-                let (new_voice, new_is_stream) = if self.swbf2_loop_should_retry(&mut cockpit_retry, dt, want_cockpit, NONE, None, false) {
-                    let had_room = self.swbf2_loop_has_room(want_cockpit, false);
-                    let (v, is_stream) = if is_stream_sound(&self.engine, want_cockpit) {
-                        let mut opts = Options::new(want_cockpit, VOICE);
-                        opts.ask.looping = Some(true);
-                        opts.fade = 0.25;
-                        (self.streams.play(&mut self.engine, opts), true)
-                    } else {
-                        (self.play_sound_at(want_cockpit, VOICE, NONE, None, Some(true)), false)
-                    };
-                    let now_live = if is_stream { self.streams.playing(v) } else { self.playing(v) };
-                    cockpit_retry.record(now_live, had_room);
-                    (if now_live { v } else { SILENT }, is_stream)
+                let live = if old_is_stream {
+                    self.streams.playing(old_voice)
                 } else {
-                    (SILENT, old_is_stream)
+                    self.playing(old_voice)
                 };
-                if let Some(swbf2) = self.swbf2_mut() {
-                    swbf2.vehicles.cockpit_voice = new_voice;
-                    swbf2.vehicles.cockpit_is_stream = new_is_stream;
-                    swbf2.vehicles.cockpit_retry = cockpit_retry;
+                if live {
+                    cockpit_retry.note_live();
+                    if let Some(swbf2) = self.swbf2_mut() {
+                        swbf2.vehicles.cockpit_retry = cockpit_retry;
+                    }
+                } else {
+                    let (new_voice, new_is_stream) = if self.swbf2_loop_should_retry(&mut cockpit_retry, dt, want_cockpit, NONE, None, false) {
+                        let had_room = self.swbf2_loop_has_room(want_cockpit, false);
+                        let (v, is_stream) = if want_is_stream {
+                            let mut opts = Options::new(want_cockpit, VOICE);
+                            opts.ask.looping = Some(true);
+                            opts.fade = 0.25;
+                            (self.streams.play(&mut self.engine, opts), true)
+                        } else {
+                            (self.play_sound_at(want_cockpit, VOICE, NONE, None, Some(true)), false)
+                        };
+                        let now_live = if is_stream { self.streams.playing(v) } else { self.playing(v) };
+                        cockpit_retry.record(now_live, had_room);
+                        (if now_live { v } else { SILENT }, is_stream)
+                    } else {
+                        (SILENT, old_is_stream)
+                    };
+                    if let Some(swbf2) = self.swbf2_mut() {
+                        swbf2.vehicles.cockpit_voice = new_voice;
+                        swbf2.vehicles.cockpit_is_stream = new_is_stream;
+                        swbf2.vehicles.cockpit_retry = cockpit_retry;
+                    }
                 }
             }
         }
@@ -713,8 +732,13 @@ impl Phase {
     }
 
     pub(crate) fn stop_swbf2_vehicles(&mut self) {
-        let (cockpit_voice, cockpit_is_stream, b_count) = match self.swbf2() {
-            Some(s) => (s.vehicles.cockpit_voice, s.vehicles.cockpit_is_stream, s.vehicles.buildings.len()),
+        let (cockpit_sound, cockpit_voice, cockpit_is_stream, b_count) = match self.swbf2() {
+            Some(s) => (
+                s.vehicles.cockpit_sound,
+                s.vehicles.cockpit_voice,
+                s.vehicles.cockpit_is_stream,
+                s.vehicles.buildings.len(),
+            ),
             None => return,
         };
         if cockpit_voice != SILENT {
@@ -723,6 +747,8 @@ impl Phase {
             } else {
                 self.stop(cockpit_voice, 0.05);
             }
+        } else if cockpit_sound != NONE && cockpit_is_stream {
+            self.swbf2_cancel_vo_sound(cockpit_sound, 0.05);
         }
         if let Some(swbf2) = self.swbf2_mut() {
             swbf2.vehicles.cockpit_voice = SILENT;

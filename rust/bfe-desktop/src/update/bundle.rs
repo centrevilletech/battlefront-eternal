@@ -81,7 +81,7 @@ fn beside(installed: &Path) -> Option<(PathBuf, PathBuf)> {
 /// The bundle identifier in an app's Info.plist (the XML form build/native/package-macos.py
 /// writes).
 fn bundle_identifier(bundle: &Path) -> Option<String> {
-    let text = fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
+    let text = bfe_content::files::read_text(&bundle.join("Contents/Info.plist"), 1024 * 1024).ok()?;
     let after = text.split_once("<key>CFBundleIdentifier</key>")?.1;
     let value = after.split_once("<string>")?.1.split_once("</string>")?.0.trim();
     (!value.is_empty()).then(|| value.to_string())
@@ -143,7 +143,7 @@ pub fn replace_installed_bundle(opts: &ReplaceOptions) -> ReplaceOutcome {
         _ => return ReplaceOutcome::Skipped("the installed app is not older"),
     }
     let refusal = opts.root.join(REFUSAL_RECORD);
-    if fs::read_to_string(&refusal).is_ok_and(|text| text.contains(&format!("\"{}\"", opts.own_version))) {
+    if bfe_content::files::read_text(&refusal, 1024 * 1024).is_ok_and(|text| text.contains(&format!("\"{}\"", opts.own_version))) {
         return ReplaceOutcome::Skipped("refused before for this version");
     }
     // A downloaded app that was never moved runs from a read-only copy the system made.

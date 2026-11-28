@@ -28,7 +28,7 @@ from zero_font import collect_fonts
 from zero_fx import effect, effects, textures as effect_textures
 from zero_hash import crc, fnv1a
 from zero_locl import localize
-from zero_mission2 import OPENING_MISSIONS, layer_name_parts, mission_assets, opening_manifest
+from zero_mission2 import OPENING_MISSIONS, layer_name_parts, merged_assets, mission_assets, opening_manifest
 from zero_model import (
     ADDITIVE,
     BOUNDS as MODEL_BOUNDS,
@@ -39,8 +39,8 @@ from zero_model import (
     collect_models,
     swbf2_surface,
 )
-from zero_paths import GAME, PUBLIC, write_text_lf
-from zero_saber import saber_hilts
+from zero_paths import GAME, PUBLIC, resolve, write_text_lf
+from zero_saber import bladeless_edges, saber_hilts
 from zero_scripts2 import script_chain, script_index, write_if_changed
 import zero_swbf2
 from zero_vehicle2 import vehicle_pack, vehicle_sections, write_pack
@@ -110,6 +110,11 @@ PLAYABLE_SIDE_BASES = frozenset({
     "droid",
 })
 
+
+
+# Classes whose model the side step also writes as a rig (craftrigs.*): the
+# flyers the space battle poses and the ground vehicles the hull pipeline draws.
+RIGGED_BASES = ("flyer", "commandflyer", "hover", "walker", "commandwalker")
 
 def _prop_dict(cls):
     """Last value per key from a class's ordered (key, value) props."""
@@ -289,7 +294,7 @@ def _load_sky_subarchive(map_id, sky_sub=None):
     """For space maps (spa*), read the planet's sub-archive inside spa/spa_sky.lvl."""
     if not sky_sub:
         return None, None, None
-    sky_path = GAME / zero_family.profile("swbf2").planet_folder(map_id) / "spa_sky.lvl"
+    sky_path = resolve(GAME, zero_family.profile("swbf2").planet_folder(map_id), "spa_sky.lvl")
     sky_bytes = sky_path.read_bytes()
     # Sky packages use the planet archive directory ids. Some never appear
     # as requests in a stock setup trace, but their folders still exist.
@@ -342,6 +347,17 @@ def _collect_section_resources(archives_with_sections):
             p_shapes.setdefault(k.lower(), v)
     classes = zero_swbf2.class_catalog(archives_with_sections)
     return models, far_models, skeletons, textures, c_meshes, p_shapes, classes
+
+
+def _write_textures_once(write_textures, textures, names, out_dir):
+    """write_textures with names that differ only in case written once, under their first spelling in
+    sorted order: the game reads them as one texture, and a disk that ignores case holds one file.
+    Every spelling maps to that file."""
+    spelling = {}
+    for name in sorted(names):
+        spelling.setdefault(name.lower(), name)
+    paths = write_textures(textures, set(spelling.values()), out_dir)
+    return {name: paths[spelling[name.lower()]] for name in names if spelling[name.lower()] in paths}
 
 
 def _fix_material_textures(model_sets, textures):
@@ -423,19 +439,41 @@ def _write_prop_attributes(models, records, skeletons, out):
     return {"skeletons": rigs, "attributesFile": filename}
 
 
-def _place_collision(model, matrix, meshes, shapes, skeleton, polys):
-    # Keep the archive mask per triangle for soldier, flyer and vehicle queries.
+# Collision mask bits (docs/formats.md): soldier 1, vehicle 2, building 4,
+# terrain 8, ordnance 16, flyer 32; 0 admits all six.
+MASK_ALL_BITS, MASK_VEHICLE, MASK_FLYER = 0x3F, 0x02, 0x20
+
+
+def collision_cleared(cls):
+    """The mask bits an object's class takes from its collision: the game
+    gives vehicles none of it for `VehicleCollision` CLEAR or NONE, and with
+    `UseVCollForFlyers` 1 flyers use that vehicle collision too (a hangar's
+    shield, which craft fly through and soldiers do not)."""
+    def last(key):
+        vals = [v for k, v in (cls or {}).get("props", ()) if k.lower() == key]
+        return (vals[-1] if vals else "").strip().lower()
+    if last("vehiclecollision") not in ("clear", "none"):
+        return 0
+    return MASK_VEHICLE | (MASK_FLYER if last("usevcollforflyers") == "1" else 0)
+
+
+def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cleared=0):
+    # Keep the archive mask per triangle for soldier, flyer and vehicle queries,
+    # less the bits the object's class takes away.
     masks = polys.setdefault("masks", bytearray())
+
+    def own(mask):
+        return ((mask or MASK_ALL_BITS) & ~cleared) & 0xFF if cleared else mask
     for positions, faces, mask in meshes.get(model, []):
         place_mesh(positions, faces, matrix, polys)
-        masks.extend(bytes([mask]) * (len(polys["poly"]) - len(masks)))
+        masks.extend(bytes([own(mask)]) * (len(polys["poly"]) - len(masks)))
     for shape in shapes.get(model, []):
         local = shape["matrix"]
         parent = shape.get("parent")
         if skeleton and parent in skeleton["names"]:
             local = mul(skeleton["model"][skeleton["names"].index(parent)], local)
         place_shape(shape["kind"], shape["size"], mul(matrix, local), polys)
-        masks.extend(bytes([shape.get("mask", 0)]) * (len(polys["poly"]) - len(masks)))
+        masks.extend(bytes([own(shape.get("mask", 0))]) * (len(polys["poly"]) - len(masks)))
 
 
 def _build_geometry_and_collision(
@@ -500,7 +538,7 @@ def _build_geometry_and_collision(
             if coll_key in c_meshes or coll_key in p_shapes:
                 skel = skeletons_by_lower.get(coll_key)
                 before = len(polys["idx"])
-                _place_collision(coll_key, matrix, c_meshes, p_shapes, skel, polys)
+                _place_collision(coll_key, matrix, c_meshes, p_shapes, skel, polys, collision_cleared(cls))
                 if len(polys["idx"]) > before:
                     placed_coll += 1
 
@@ -512,6 +550,34 @@ def _build_geometry_and_collision(
 def _instances(records):
     return [{"class": r["class"], "name": r["name"], "matrix": mat4(r["xfrm"]),
              "properties": r["props"]} for r in records]
+
+
+# A command post's bleed value for each side a team's name selects, in the game's order: neutral, alliance,
+# empire, republic, cis, any other name (locals), heroes, villains. A post class starts every army side at 10
+# and the others at 0; `ValueBleed_<Side>` sets one side and `ValueBleed` every side, the class's first, then
+# the placed post's own.
+BLEED_SIDES = ("Neutral", "Alliance", "Empire", "Republic", "Cis", "Locals")
+BLEED_DEFAULT = (0, 10, 10, 10, 10, 0, 10, 10)
+
+
+def _post_bleed(class_props, instance_props):
+    slots = {}
+    for name, slot in [("ValueBleed", None), *((f"ValueBleed_{side}", i) for i, side in enumerate(BLEED_SIDES))]:
+        slots[name.lower()] = slot
+        slots[f"{fnv1a(name):08x}"] = slot
+    bleed = list(BLEED_DEFAULT)
+    for key, value in [*class_props, *instance_props]:
+        if key.lower() not in slots:
+            continue
+        number = re.match(r"\s*([+-]?\d+)", str(value))
+        if number is None:
+            continue
+        slot = slots[key.lower()]
+        if slot is None:
+            bleed = [int(number[1])] * len(bleed)
+        else:
+            bleed[slot] = int(number[1])
+    return bleed
 
 
 def _summarize_placed_objects(records, classes_by_lower, locl, world_regions, animated_names):
@@ -556,14 +622,31 @@ def _summarize_placed_objects(records, classes_by_lower, locl, world_regions, an
                 "allyPath": props.get("AllyPath"),
                 "allyCount": int(float(props.get("AllyCount", 0))) if props.get("AllyCount") else 0,
                 "valueBleed": int(float(props.get("ValueBleed", 100))) if props.get("ValueBleed") else 100,
+                "bleed": _post_bleed((cls or {}).get("props") or (), rec["props"]),
                 "properties": [[k, v] for k, v in rec["props"]],
             })
     return posts, placed
 
 
-def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None):
+def planning(data, root_b, root_e):
+    """The planning graph a world archive leaves loaded and the span of the arc groups applied to it. The game
+    loads the chunks in order: each plan replaces the graph before it and a plnp applies its groups to the
+    graph loaded then, so the last plan holds, with the groups after it."""
+    plan_data, supplement = None, None
+    for t, b, e in chunks(data, root_b, root_e):
+        if t == b"plan":
+            plan_data, supplement = zero_swbf2.parse_plan_v2(data, b, e), None
+        elif t == b"plnp" and plan_data is not None:
+            supplement = (b, e)
+    return plan_data, supplement
+
+
+def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manifests=None):
     """Extract a 2005 map (base world + every named mode layer) into
-    PUBLIC/maps/<name>/."""
+    PUBLIC/maps/<name>/, with the record of each mission (`manifest`, or
+    `manifests` for several missions of the map)."""
+    if manifests is None:
+        manifests = [manifest] if manifest else []
     from extract import (
         Bucket,
         dome_models,
@@ -581,8 +664,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None):
     data = archive_path.read_bytes()
     print(f"map {name} (swbf2, {archive_path.name})...", flush=True)
 
-    assets = mission_assets(manifest, name)
-    ws = zero_swbf2.world_sections(data, name, assets["layers"], name_parts=layer_name_parts(GAME / "mission.lvl"),
+    assets = merged_assets(manifests, name)
+    ws = zero_swbf2.world_sections(data, name, assets["layers"], name_parts=layer_name_parts(resolve(GAME, "mission.lvl")),
                                    keep_unnamed=True)
     zero_swbf2.requested_layers(ws["layers"], assets["layers"], name)
     base_sec = ws["base"]
@@ -655,11 +738,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None):
     if terrain is not None and not value(dome_info, "TerrainEnable", [1])[0]:
         terrain = None
     weather = parse_weather(configs(data, b"fx__"))
-    plan_data = None
-    for t, b, e in chunks(data, root_b, root_e):
-        if t == b"plan":
-            plan_data = zero_swbf2.parse_plan_v2(data, b, e)
-            break
+    plan_data, supplement = planning(data, root_b, root_e)
 
     # Base world records, regions, lights, paths, portals
     world_name = base_sec["worlds"][0][0] if base_sec["worlds"] else name
@@ -780,7 +859,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None):
     (out / "collision_poly.bin").write_bytes(base_polys["poly"].tobytes())
     (out / "collision_mask.bin").write_bytes(base_polys.get("masks", b""))
 
-    locl = zero_addon.localization(GAME)
+    locl = zero_addon.localization(GAME, first=True)
     base_posts, base_placed = _summarize_placed_objects(base_records, classes_by_lower, locl, base_regions, animated_names)
 
     # Export all packages, including unreferenced packages whose spelling did not survive.
@@ -902,6 +981,14 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None):
     # into props.json + props.bin / props_index.bin
     live_models = {}
     all_placed = base_placed + [p for l in layers_out.values() for p in l["placedObjects"]]
+    # An animation group none of whose objects any world places animates nothing in the game.
+    placed_names = {(p.get("name") or "").lower() for p in all_placed}
+    for sec in [base_sec, *ws["layers"].values()]:
+        groups = sec["motion"]["groups"]
+        for group_name in [g for g, v in groups.items() if v["bindings"]
+                           and not any(b["object"].lower() in placed_names for b in v["bindings"])]:
+            print(f"  {name}: animation group {group_name} has no placed object; left out", flush=True)
+            del groups[group_name]
     # Variant and detachable meshes are already placed relative to the live object's model.
     variant_keys = {"DestroyedGeometryName", "UnbuiltGeometryName", "ChunkGeometryName",
                     "CarriedGeometryName", "DroppedInLandingZoneGeometryName", "HoloImageGeometry"}
@@ -982,11 +1069,12 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None):
     sky_texture = next((m["texture"] for m in meshes if m.get("sky") and m.get("texture")), None)
     minimap_texture = f"{world_name}_map"
     wanted_tex.add(minimap_texture)
-    texture_paths = write_textures(textures, wanted_tex, out / "textures")
+    texture_paths = _write_textures_once(write_textures, textures, wanted_tex, out / "textures")
 
     _update_motion_bounds(bounds, [sec["motion"] for sec in [base_sec, *ws["layers"].values()]],
                           all_placed, live_models, prop_coll, prop_polys)
-    _update_manifest_flight_bounds(bounds, manifest)
+    for manifest in manifests:
+        _update_manifest_flight_bounds(bounds, manifest)
     world_bounds = _finalize_bounds(bounds)
     if math.isfinite(sky_bounds[0][0]):
         for point in sky_bounds:
@@ -1034,18 +1122,21 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None):
         "classes": map_classes_out,
         "missions": {},
     }
-    if manifest and manifest.get("script"):
-        chain = script_chain(name, manifest, script_index((GAME / "mission.lvl").read_bytes()))
+    index = None
+    for manifest in manifests:
+        if not manifest.get("script"):
+            continue
+        index = index or script_index(resolve(GAME, "mission.lvl").read_bytes())
+        chain = script_chain(name, manifest, index)
         chain.write(PUBLIC)
         for record in chain.manifest["scripts"]:
             if "error" in record:
                 print(f"{manifest['script']}: {record['error']}", flush=True)
-        manifest_out["missions"][manifest["script"]] = {**assets, **chain.record()}
+        manifest_out["missions"][manifest["script"]] = {**mission_assets(manifest, name), **chain.record()}
     if base_sec["portals"] is not None:
         manifest_out["portals"] = base_sec["portals"]
     if plan_data is not None:
         manifest_out["plan"] = plan_data
-    supplement = child(data, root_b, root_e, b"plnp")
     if supplement:
         manifest_out["planningGroups"], packed = zero_swbf2.parse_plnp(data, *supplement)
         (out / "planning.bin").write_bytes(packed)
@@ -1220,8 +1311,13 @@ def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
     return bindings
 
 
-def _loadout_swbf2(props):
-    """Extract ordered weapon slots from a 2005 unit/vehicle/turret class's props."""
+def _loadout_swbf2(props, soldier=False):
+    """Extract ordered weapon slots from a 2005 unit/vehicle/turret class's props.
+
+    Soldier classes default an omitted WeaponChannel to 0 (primary trigger) and
+    clamp channels greater than 1 back to 0. Vehicles, turrets, and walker
+    droids default each WeaponSection to its section index.
+    """
     slots = []
     # Numbered WeaponName / WeaponName1..N (soldiers & heroes)
     numbered = {}
@@ -1252,15 +1348,23 @@ def _loadout_swbf2(props):
             else:
                 idx = int(suffix) if suffix.isdigit() else 0
                 numbered.setdefault(idx, {})["channel"] = v
+
+    def _channel(raw, default):
+        ch = int(float(raw)) if raw else default
+        if soldier:
+            return 1 if ch == 1 else 0
+        return ch
+
     for idx in sorted(numbered):
         if numbered[idx].get("weapon"):
             slots.append({
                 "slot": idx,
                 "weapon": numbered[idx]["weapon"],
                 "ammo": int(float(numbered[idx].get("ammo", 0))) if numbered[idx].get("ammo") else 0,
-                "channel": int(float(numbered[idx].get("channel", 0))) if numbered[idx].get("channel") else 0,
+                "channel": _channel(numbered[idx].get("channel"), 0),
             })
     for sidx, sec in enumerate(sections):
+        default_ch = 0 if soldier else sidx
         for w in sec["weapons"]:
             if w.get("weapon"):
                 slots.append({
@@ -1268,7 +1372,7 @@ def _loadout_swbf2(props):
                     "weaponSection": sec["section"],
                     "weapon": w["weapon"],
                     "ammo": int(float(w.get("ammo", 0))) if w.get("ammo") else 0,
-                    "channel": int(float(w.get("channel", sidx))) if w.get("channel") else sidx,
+                    "channel": _channel(w.get("channel"), default_ch),
                 })
     return slots
 
@@ -1321,6 +1425,21 @@ def extract_side_swbf2(side, units, shared, manifest=None):
     own_classes = zero_swbf2.read_all_classes(data, side_sections)
     _fix_material_textures((models,), textures)
 
+    # A mission loads a package by its name, and the classes it holds can carry other names: such a
+    # request brings the package's units.
+    packages = {h: (b, e) for h, b, e in named_subarchives(data)}
+    via_package = {}
+    for request in list(selected):
+        span = packages.get(fnv1a(request))
+        if span is None or zero_swbf2.resolve_class("entc", request, all_classes) is not None:
+            continue
+        for cname in zero_swbf2.read_all_classes(data, [span])["entc"]:
+            resolved = zero_swbf2.resolve_class("entc", cname, all_classes)
+            if (((resolved or {}).get("engineBase") or "").lower() in PLAYABLE_SIDE_BASES
+                    and "_default" not in cname.lower() and cname not in selected):
+                selected.append(cname)
+                via_package[cname] = request.lower()
+
     # Determine which classes to export (using resolved engineBase!)
     if not selected:
         for cname in sorted(own_classes["entc"]):
@@ -1347,7 +1466,7 @@ def extract_side_swbf2(side, units, shared, manifest=None):
                 if parsed_cb and parsed_cb.get("nameHash"):
                     combos.setdefault(parsed_cb["nameHash"], parsed_cb)
 
-    locl = zero_addon.localization(GAME)
+    locl = zero_addon.localization(GAME, first=True)
     folded_models = {k.lower(): v for k, v in models.items()}
     folded_skeletons = {k.lower(): v for k, v in skeletons.items()}
     folded_bounds = {k.lower(): v for k, v in MODEL_BOUNDS.items()}
@@ -1395,7 +1514,7 @@ def extract_side_swbf2(side, units, shared, manifest=None):
         package = animations["packages"].get(f"{fnv1a(req_name):08x}", {})
         character_banks = {n: anim_banks[n] for n in package.get("banks", [])}
         weapons = []
-        for slot in _loadout_swbf2(cls.get("props", ())):
+        for slot in _loadout_swbf2(cls.get("props", ()), soldier=(base == "soldier")):
             chain = _weapon_chain_swbf2(slot["weapon"], all_classes, unresolved)
             if chain:
                 w = {**slot, **chain}
@@ -1404,6 +1523,10 @@ def extract_side_swbf2(side, units, shared, manifest=None):
                                     folded_models, folded_skeletons, folded_textures)
                 if hilts:
                     w["saberHilts"] = hilts
+                edges = bladeless_edges(w, skel, animation_rigs.get(props.get("SkeletonName", "").lower()),
+                                        folded_skeletons)
+                if edges:
+                    w["bladelessEdges"] = edges
                 bindings = _combo_bindings(w, combos, character_banks, animations["fps"], props.get("AnimationName"))
                 if bindings:
                     w["comboBindings"] = bindings
@@ -1436,6 +1559,9 @@ def extract_side_swbf2(side, units, shared, manifest=None):
             "weapons": weapons,
             "properties": [[k, v] for k, v in cls.get("props", ())],
         }
+        if cname in via_package:
+            # The package a mission loads to bring this class (a name of its own).
+            unit_def["package"] = via_package[cname]
         sections = vehicle_sections(cls, all_classes)
         if sections is not None:
             unit_def["vehicleSections"] = sections
@@ -1482,26 +1608,37 @@ def extract_side_swbf2(side, units, shared, manifest=None):
             used_textures.update(part[k] for k in ("texture", "bump") if part.get(k))
     points = weapon_fire_points(carried, folded_skeletons, folded_models)
 
-    # Each starfighter's and gunship's model again as a rig: its parts in the
+    # Each craft's and ground vehicle's model again as a rig: its parts in the
     # space of the bone each hangs from, with its bones, so the craft's takeoff
-    # clip (wings, landing gear, the vulture droid's legs) can pose it.
+    # clip (wings, landing gear, the vulture droid's legs) can pose it and a
+    # hover tank's turrets and a walker's legs move with their bones.
     # Presentation only: craftrigs.json and its buffers, beside weapons.json.
     craft_models = sorted({d["model"].lower() for d in defs.values()
-                           if (d.get("base") or "").lower() in ("flyer", "commandflyer")
+                           if (d.get("base") or "").lower() in RIGGED_BASES
                            and d.get("model") and folded_models.get(d["model"].lower())
                            and folded_skeletons.get(d["model"].lower())})
     if craft_models:
         from extract import rig_parts
         from zero_model import bind_bones
-        rigged = {m: rig_parts(folded_models[m], folded_skeletons[m]) for m in craft_models}
+        flyer_models = {d["model"].lower() for d in defs.values()
+                        if (d.get("base") or "").lower() in ("flyer", "commandflyer") and d.get("model")}
+        rigged = {m: rig_parts(folded_models[m], folded_skeletons[m], keep_hard_skin=(m not in flyer_models))
+                  for m in craft_models}
         rig_records = write_meshes(rigged, craft_models, out, "craftrigs", local=True, swbf2=True)
+        for m, parts in rigged.items():
+            for part, record in zip(parts, rig_records.get(m, [])):
+                if part.get("bone") is None and part.get("joints"):
+                    record["joints"] = part["joints"]
+                if part.get("skinJoints"):
+                    record["skinJoints"] = part["skinJoints"]
+                    record["skinWeights"] = part["skinWeights"]
         for parts in rig_records.values():
             for part in parts:
                 used_textures.update(part[k] for k in ("texture", "bump") if part.get(k))
         write_text_lf(out / "craftrigs.json", json.dumps({"models": {
             m: {"bones": bind_bones(folded_skeletons[m]), "parts": rig_records.get(m, [])} for m in craft_models}}))
 
-    tex_paths = write_textures(textures, used_textures, out / "textures")
+    tex_paths = _write_textures_once(write_textures, textures, used_textures, out / "textures")
     parent_problems = _write_classes(out, all_classes)
     write_text_lf(out / "units.json", json.dumps({
         "family": "swbf2",
@@ -1541,7 +1678,7 @@ def extract_common_swbf2(shared):
 
     out = PUBLIC / "common"
     out.mkdir(parents=True, exist_ok=True)
-    core_path = GAME / "core.lvl"
+    core_path = resolve(GAME, "core.lvl")
     core_data = core_path.read_bytes() if core_path.exists() else b""
     fonts, pages = collect_fonts(core_data) if core_data else ({}, {})
     textures = dict(pages)
@@ -1562,13 +1699,13 @@ def extract_common_swbf2(shared):
                         wanted.add(parsed_c["texture"])
                         cloth_by_model.setdefault(parsed_c["model"].lower(), []).append(parsed_c)
 
-    tex_paths = write_textures(textures, wanted, out / "textures")
+    tex_paths = _write_textures_once(write_textures, textures, wanted, out / "textures")
     language = text_language(core_data, GAME, family="swbf2")
     write_text_lf(out / "common.json", json.dumps({
         "family": "swbf2",
         "fonts": fonts,
         "language": language,
-        "strings": {f"{h:08x}": v for h, v in localization(core_data, language).items()},
+        "strings": {f"{h:08x}": v for h, v in localization(core_data, language, first=True).items()},
         "textures": tex_paths,
         "animBanks": anim_banks,
         "animSkeletons": sorted(anim_skeletons.keys()),
@@ -1584,14 +1721,21 @@ def run_extraction(args):
     from zero_paths import shared_lock
 
     only = "map" if args.skip_shared else args.only
-    manifest = zero_family.preparation_manifest(json.loads(args.manifest.read_text(encoding="utf-8"))) if args.manifest else None
-    if manifest is None and only not in ("side", "common") and args.map in OPENING_MISSIONS:
+    manifests = [zero_family.preparation_manifest(json.loads(path.read_text(encoding="utf-8")))
+                 for path in args.manifest or ()]
+    if not manifests and only not in ("side", "common") and args.map in OPENING_MISSIONS:
         if zero_family.script_tool() or not args.side:
-            manifest = opening_manifest(args.map)
-    assets = mission_assets(manifest, args.map)
+            manifests = [opening_manifest(args.map)]
+    manifest = manifests[0] if manifests else None
+    assets = merged_assets(manifests, args.map)
     sides = args.side or list(assets["sides"])
+
+    def own_sides(mission):
+        # A mission's sound comes from the armies it loads itself.
+        return args.side or list(mission_assets(mission, args.map)["sides"]) if len(manifests) > 1 else sides
     if only == "audio":
-        write_mission_audio(args.map, manifest, sides)
+        for manifest in manifests or [None]:
+            write_mission_audio(args.map, manifest, own_sides(manifest))
         return 0
 
     shared = shared_archives()
@@ -1600,17 +1744,19 @@ def run_extraction(args):
             if not side_archive(side).is_file():
                 raise FileNotFoundError(side_archive(side))
             with shared_lock(f"side-{side}"):
-                requested = args.unit or classes_from_manifest(manifest or {}, side)
+                requested = args.unit or list(dict.fromkeys(
+                    name for m in manifests or [{}] for name in classes_from_manifest(m, side)))
                 previous = PUBLIC / "sides" / side / "units.json"
                 if only is None and requested and previous.exists():
                     requested = list(dict.fromkeys([*json.loads(previous.read_text()).get("requested", []), *requested]))
                 extract_side_swbf2(side, requested, shared, manifest=manifest)
                 encode_optional([PUBLIC / "sides" / side])
     if only in (None, "map"):
-        extract_map_swbf2(args.map, shared, sides, sky_sub=args.sky_sub, manifest=manifest)
+        extract_map_swbf2(args.map, shared, sides, sky_sub=args.sky_sub, manifests=manifests)
         encode_optional([PUBLIC / "maps" / args.map])
-        if assets["sound"]:
-            write_mission_audio(args.map, manifest, sides)
+        for manifest in manifests:
+            if mission_assets(manifest, args.map)["sound"]:
+                write_mission_audio(args.map, manifest, own_sides(manifest))
     if only in (None, "common"):
         with shared_lock("common"):
             extract_common_swbf2(shared)
@@ -1632,13 +1778,14 @@ def write_mission_audio(map_id, manifest, sides):
     active = [groups["base"], *zero_swbf2.requested_layers(groups["layers"], assets["layers"], map_id)]
     world_spans = [(b, e) for group in active for _, b, e in group["worlds"]]
     armies = [side_archive(side).read_bytes() for side in sides]
-    ingame = (GAME / "ingame.lvl").read_bytes()
+    ingame_path = resolve(GAME, "ingame.lvl")
+    ingame = ingame_path.read_bytes()
     sources = [(data, [group["range"] for group in active])]
     sources.extend((army, zero_swbf2.package_sections(army, assets["sides"].get(side, [])))
                    for side, army in zip(sides, armies))
     sources.append((ingame, list(iter_all_archives(ingame))))
     for path in zero_family.profile("swbf2").shared_archive_paths(GAME):
-        if path != GAME / "ingame.lvl":
+        if path != ingame_path:
             sources.append((path.read_bytes(), ()))
     result = write_audio(map_id, manifest["script"], calls, sides, data, armies, ingame,
                          class_sections=sources, world_spans=world_spans, mission_reader=zero_sound2.mission_audio,

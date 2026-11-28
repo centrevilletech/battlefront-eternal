@@ -91,6 +91,20 @@ impl PostChain {
         s[S::INVERSE_JITTERED..S::INVERSE_JITTERED+16].copy_from_slice(&inverse.elements);
     }
 
+    /// Extract and spread an isolated luminous layer with the current map's bloom.
+    /// Its last pass adds the blurred light to the visible canvas.
+    pub fn plan_bloom_overlay(&self, out: &mut [f64]) -> usize {
+        out.fill(0.);
+        let mut p = Planner { f: &self.input, out, count: 0, at: 0, program: 0, complete: true };
+        let glow = hdr_steps(&mut p, &self.input);
+        p.step(P::HDR_BLUR, None);
+        p.sampler(U::hdr_blur::MAP, glow);
+        // Four coincident taps copy this texel at the map's composite strength.
+        p.value(U::hdr_blur::OFFSET, &[0., 0.]);
+        p.value(U::hdr_blur::WEIGHT, &[self.input[F::HDR_FACTOR].max(0.) * 0.25]);
+        if p.complete { p.count } else { 0 }
+    }
+
     // Graphics.postSteps, Bloom.steps and Upscaler.steps. Programs and resource
     // identities were bound at loading/resize; no strings or shells are read.
     pub fn plan(&mut self, out: &mut [f64]) -> usize {
@@ -288,6 +302,36 @@ mod tests {
         assert!(reprojection(&current,&current,&inverse.elements).2);
     }
     #[test]
+    fn the_2005_games_own_five_bloom_passes_fit_the_chain_with_its_other_steps() {
+        // A map without its own bloom takes the game's 5 passes: with the other steps a
+        // frame can ask for, the plan still fits the chain and every step has a name.
+        let mut chain = PostChain::default();
+        chain.input[F::MODE] = M::SPATIAL as f64;
+        for (key, value) in [(F::INPUT_WIDTH, 640.), (F::INPUT_HEIGHT, 360.), (F::OUTPUT_WIDTH, 1280.), (F::OUTPUT_HEIGHT, 720.)] {
+            chain.input[key] = value;
+        }
+        for program in 0..P::COUNT { chain.input[F::PROGRAMS + program] = 100. + program as f64; }
+        for (slot, size) in [(R::SCENE, [640., 360.]), (R::BLOOM, [160., 90.]), (R::SCRATCH, [160., 90.])] {
+            chain.input[F::RESOURCES + slot * R::STRIDE..][..R::STRIDE].copy_from_slice(&[10. + slot as f64, 20. + slot as f64, size[0], size[1]]);
+        }
+        chain.input[F::BLOOM] = 1.;
+        chain.input[F::HDR] = 1.;
+        chain.input[F::HDR_THRESHOLD] = 0.5;
+        chain.input[F::HDR_FACTOR] = 1.;
+        chain.input[F::HDR_PASSES] = 5.;
+        chain.input[F::HDR_WEIGHT] = 1.2;
+        let mut steps = vec![0.; post::MAX_STEPS * post::STEP];
+        chain.begin();
+        let count = chain.plan(&mut steps);
+        assert!((8..=post::MAX_STEPS).contains(&count), "{count} steps");
+        let programs: Vec<f64> = steps[..count * post::STEP].as_chunks::<{ post::STEP }>().0.iter().map(|r| r[post::STEP_PROGRAM] - 100.).collect();
+        assert_eq!(programs.iter().filter(|p| **p == P::HDR_BLUR as f64).count(), 5);
+        // Every step the chain can hold has a name (a ninth step once had none).
+        for step in 0..post::MAX_STEPS {
+            assert_eq!(post::step_name(step), format!("post step {step}"));
+        }
+    }
+    #[test]
     fn a_2005_bloom_plans_the_games_passes_in_place_of_the_2004_bloom() {
         let mut chain = PostChain::default();
         chain.input[F::MODE] = M::OFF as f64;
@@ -324,6 +368,13 @@ mod tests {
         assert_eq!(uniform(rows[4], U::composite::GLOW)[0], 10. + R::SCRATCH as f64);
         assert_eq!(uniform(rows[4], U::composite::BLOOM_STRENGTH)[0], 0.);
         assert_eq!(uniform(rows[4], U::composite::GLOW_ADD)[0], 1.5);
+        let over = chain.plan_bloom_overlay(&mut steps);
+        assert_eq!(over, 5);
+        let add = &steps[(over - 1) * post::STEP..over * post::STEP];
+        assert_eq!(add[post::STEP_TARGET], post::TARGET_CANVAS);
+        assert_eq!(uniform(add, U::hdr_blur::MAP)[0], 10. + R::SCRATCH as f64);
+        assert_eq!(uniform(add, U::hdr_blur::OFFSET), [0., 0.]);
+        assert_eq!(uniform(add, U::hdr_blur::WEIGHT)[0] * 4., chain.input[F::HDR_FACTOR]);
         // Without the 2005 fact the 2004 bloom plans as before.
         chain.input[F::HDR] = 0.;
         let count = chain.plan(&mut steps);

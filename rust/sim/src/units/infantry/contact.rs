@@ -1531,6 +1531,7 @@ mod tests {
             overheated: false,
             shots_fired: 0,
             muzzle_offsets: Vec::new(),
+            muzzle_pivot: [0.0; 3],
             remote_operator: None,
             pending_remote_aim: None,
             pending_remote_fire: false,
@@ -1557,6 +1558,7 @@ mod tests {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret: Some(turret),
             terminal: None,
         };
@@ -1737,6 +1739,7 @@ mod tests {
             overheated: false,
             shots_fired: 0,
             muzzle_offsets: Vec::new(),
+            muzzle_pivot: [0.0; 3],
             remote_operator: None,
             pending_remote_aim: None,
             pending_remote_fire: false,
@@ -1763,6 +1766,7 @@ mod tests {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret: Some(turret),
             terminal: None,
         };

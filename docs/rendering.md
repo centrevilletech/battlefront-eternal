@@ -107,6 +107,10 @@ complex scenes, camera positions, GPUs, and shadow presets change the benefit.
 
 ## Enhanced water and command-post glow
 
+A 2005 map's water (Dagobah, Felucia, Kashyyyk, Naboo and Yavin 4 have some) is the
+same surface as the 2004 game's: its grid, cells and shore patches read from the
+prepared map, with their counts and indices as whole numbers.
+
 Water quality is independent of the other graphics settings:
 
 - **Low (original)** retains the 512×256 far-scene reflection and flipbook water.
@@ -209,10 +213,13 @@ sharing a skin pose refer to the same previous bone range.
   Glowing surfaces (the material's glow flag) draw unlit at their colour times
   `1 + a + a * a`, as the 2005 game does: an opaque one takes `a` from its
   texture's alpha (a glow mask), a cut-out or blended one glows at `a = 1`.
-- **Bloom**: a 2005 map blooms only when its world declares a bloom (`Effect("HDR")`,
-  kept in the mission effect pack as `hdr`): Space Mygeeto does, Mos Eisley does not.
+- **Bloom**: every 2005 map blooms, as the 2005 game does. A world's own bloom
+  (`Effect("HDR")`, kept in the mission effect pack as `hdr`) sets the values it
+  names (Space Mygeeto: threshold 0.7, factor 1, 4 passes); the rest, and every
+  value of a world without one (Mos Eisley), keep the game's own: a quarter of the
+  scene, 5 passes, weight 1.2, threshold 0.5, factor 1.
   The player's `bloomSwbf2` setting (LIGHT BLOOM) is the 2005 game's Light Bloom
-  option: on such a map it runs the game's steps in place of the 2004 bloom. It is
+  option: on a 2005 map it runs the game's steps in place of the 2004 bloom. It is
   on in a new settings folder, as the 2005 game starts on every PC that can run
   it, and no quality preset changes it; the 2004 bloom and glow setting does not
   reach a 2005 battle. A settings file records it only once the player changes it. The scene is drawn in
@@ -222,7 +229,7 @@ sharing a skin pose refer to the same previous bone range.
   then `NumBloomPasses` passes go back and forth between two such targets, each
   four diagonal taps `i + 0.5` texels away weighted `0.25 + (MaxTotalWeight - 1) * i
   / NumBloomPasses`, and the result is added to the finished frame times
-  `GlowFactor`. A 2005 map without one draws no bloom; the 2004 bloom is a 2004 look.
+  `GlowFactor`. The 2004 bloom is a 2004 look.
 - **Placed prop materials and animation**: Rigid placed props support
   derivative cotangent-frame bump mapping, specular highlights modulated by
   diffuse alpha gloss when present, emissive glow, UV scrolling, and two-pass
@@ -241,10 +248,14 @@ sharing a skin pose refer to the same previous bone range.
   presentation clock on live battle paths until driven by simulation ticks.
 - **Ground LOD and space scale**: Ground worlds keep their authored near/far
   LOD meshes, low-resolution far terrain, and three-layer painted terrain
-  blending across the authored dissolve band. Space worlds split rendering into
-  a far band (`25..8000 m`) and a near band (`0.3..600 m`) with a `[480, 580] m`
-  dissolve so kilometer-scale fleets and close hangar interiors both preserve
-  depth precision. Transparent far world surfaces and actors draw in a single
+  blending across the authored dissolve band. Space worlds read their
+  `NearSceneRange` as every 2005 map does (the 2005 game's near-scene camera
+  ends at that range and fades from its start; Original is the authored longest
+  pair, `[1100, 1600] m` on the stock Space maps): units, craft, buildings, ship
+  systems and every shot are drawn out to it, and the near band holds every
+  static ship part it reaches so a hull hides what is behind it. A far band
+  (`25 m` to `FarSceneRange`) draws the ship parts reaching past the fade's
+  start, so kilometer-scale fleets keep their depth precision. Transparent far world surfaces and actors draw in a single
   back-to-front order. Each two-sided surface draws its back and front together
   using the fade range of its source. Space skies render layered opaque, blended, and alpha-tested
   sky domes over `effects/sky-stars`, a procedurally generated provisional

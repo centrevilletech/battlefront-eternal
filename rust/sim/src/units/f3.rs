@@ -171,6 +171,23 @@ pub(crate) fn connection_rows_written_in(units: &super::owner::Units) -> (u32, u
 pub(crate) fn adopt_for_test_in(world_ctx: &mut crate::world::owner::World, reference: Ref<Unit>) {
     world_ctx.units.state.as_mut().expect("prepared unit service").owner.adopt(&world_ctx.sim.store, reference).unwrap();
 }
+#[cfg(test)]
+pub(crate) struct CensusUnitTables<'a> {
+    pub hit_policies: &'a [Option<crate::combat::impacts::HitPacket>],
+    pub blasts: &'a [Option<u32>],
+    pub secondary_ordnance: &'a [Vec<Option<(crate::store::DefId, u32)>>],
+    pub services: &'a [Vec<std::rc::Rc<WeaponService>>],
+}
+#[cfg(test)]
+pub(crate) fn census_tables_in(units: &super::owner::Units) -> Option<CensusUnitTables<'_>> {
+    let s = units.state.as_ref()?;
+    Some(CensusUnitTables {
+        hit_policies: &s.hit_policies,
+        blasts: &s.blasts,
+        secondary_ordnance: &s.secondary_ordnance,
+        services: &s.services,
+    })
+}
 /// A recon context by its connection's key (F3Recon.contexts).
 pub(crate) fn recon_context_by_key_in(world_ctx: &mut crate::world::owner::World, key: u32) -> Option<Ref<ReconContext>> {
     world_ctx.units.state.as_ref().expect("prepared unit service").recon.as_ref()?.context(&world_ctx.sim.store, key)

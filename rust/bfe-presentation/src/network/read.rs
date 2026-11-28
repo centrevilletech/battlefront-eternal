@@ -410,8 +410,8 @@ fn cosmetic(mut r: Reader, bounds: &PositionBounds, out: &mut Output) -> Result<
     let position = bounds.decode([r.position_code(width)?, r.position_code(width)?, r.position_code(width)?]);
     let yaw = r.u16()? as f64 / ANGLE;
     let pitch = r.i16()? / ANGLE;
-    let c = jsrt::v8math::cos(pitch);
-    let direction = [jsrt::v8math::sin(yaw) * c, jsrt::v8math::sin(pitch), jsrt::v8math::cos(yaw) * c];
+    let c = v8math::cos(pitch);
+    let direction = [v8math::sin(yaw) * c, v8math::sin(pitch), v8math::cos(yaw) * c];
     // A compact impact omits launch-only fields. When its declared schema
     // requires those fields, the source combat encoder supplies zeroes.
     let mut offset = [0.; 3];

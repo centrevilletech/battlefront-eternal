@@ -13,8 +13,12 @@ export component Surface inherits Rectangle {
     in property <bool> bottom-cut: true;
     in property <ChamferStyle> chamfer-style: ChamferStyle.diagonal;
     in property <[SurfaceShadow]> shadows: [];
+    // Fades the surface's own shapes, not what it holds: an opacity on an element with children
+    // draws it through a layer of its own, which costs a software renderer dearly every frame.
+    in property <float> fade: 1;
     for shadow in root.shadows: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.fade;
         background: transparent;
         border-top-left-radius: min(root.radius, root.height / 2);
         border-top-right-radius: min(root.radius, root.height / 2);
@@ -25,9 +29,10 @@ export component Surface inherits Rectangle {
         drop-shadow-blur: shadow.blur;
         drop-shadow-color: shadow.inset ? transparent : shadow.color;
     }
-    Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: root.blurred-underlay; image-fit: cover; }
+    Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: root.blurred-underlay; image-fit: cover; opacity: root.fade; }
     if root.chamfer == 0px: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opacity: root.fade;
         background: root.fill;
         border-color: root.edge.color;
         border-width: root.edge.width;
@@ -40,6 +45,7 @@ export component Surface inherits Rectangle {
         x: 0px; y: 0px;
         width: parent.width;
         height: parent.height;
+        opacity: root.fade;
         fill: root.fill;
         stroke: root.edge.color;
         stroke-width: root.edge.width;

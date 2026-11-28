@@ -19,6 +19,10 @@ use bfe_render::{
 };
 use bfe_shell::page::{BattleLook, SpawnFacts, SpawnLayout, MAX_CLASSES};
 use glow::HasContext;
+
+/// Height in metres framed between the class caption and the team header.
+pub(crate) const FIGURE_HEIGHT: f64 = 1.9;
+
 pub(super) struct PageBattle {
     pub spawn: bool,
     pub scoreboard: bool,
@@ -135,7 +139,7 @@ impl PageBattle {
             undrawn: 0.,
             director: director::Director::new(scene.spawn_shots.clone()),
             post: None,
-            shot: None,
+            shot: if swbf2 { scene.spawn_shots.first().copied() } else { None },
         })
     }
     /// The look the stage's backdrop takes: the 2004 look's room hides the
@@ -240,6 +244,7 @@ impl PageBattle {
         size: [i32; 2],
         theme: &str,
         countdown: bool,
+        first_life: bool,
     ) {
         self.dt = dt;
         self.undrawn += dt;
@@ -277,7 +282,7 @@ impl PageBattle {
             self.rig.open();
             self.building = -0.35;
             self.pulse = 1.;
-            self.director.open();
+            self.director.open(!self.room && first_life);
             self.post = None;
             self.was_open = true;
         }
@@ -497,8 +502,8 @@ impl PageBattle {
         projection: MapProjection,
         model: &SpawnModel,
         port: &super::battle::LiveSpawnPort,
-    ) {
-        let Some(gpu) = self.gpu.as_mut() else { return };
+    ) -> Result<(), String> {
+        let Some(gpu) = self.gpu.as_mut() else { return Ok(()) };
         let look = BattleLook::new(theme);
         let aspect = self.layout.width / self.layout.height;
         gpu.before(
@@ -523,8 +528,9 @@ impl PageBattle {
             dt,
         );
         let scale = if self.walker { 0.9 } else { 1. };
-        if let Some(characters) = &mut scene.characters {
-            // A 2005 battle's classes are the characters' models.
+        let walker = scene.online.as_ref().is_some_and(|units| units.has_walker_model(class));
+        if let Some(characters) = scene.characters.as_mut().filter(|_| !walker) {
+            // The 2005 soldier stage uses the same model and attachments as the battle.
             let records = characters.preview(
                 &mut scene.bridge,
                 class,
@@ -535,12 +541,7 @@ impl PageBattle {
                 look.index,
                 self.building,
             );
-            scene.bridge.r.core.state.reset();
-            scene
-                .bridge
-                .r
-                .interface
-                .draw(&mut scene.bridge.r.core, records);
+            scene.draw_deployment_figure(records)?;
         } else if let Some(online) = &mut scene.online {
             let records = online.preview(
                 &mut scene.bridge,
@@ -639,6 +640,7 @@ impl PageBattle {
             [sides[0].side.as_str(), sides[1].side.as_str()],
         );
         scene.bridge.r.core.state.reset();
+        Ok(())
     }
     pub fn direct(&self, view: &mut crate::scene::View) {
         if let Some(shot) = self.shot {

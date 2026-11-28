@@ -206,9 +206,15 @@ impl SoundCollision for Queries {
 struct EventInput<'a> {
     kind: &'a str,
     #[serde(default)]
+    action: &'a str,
+    #[serde(default)]
     owner_id: u32,
     #[serde(default)]
     owner_generation: u32,
+    #[serde(default)]
+    target_id: u32,
+    #[serde(default)]
+    target_generation: u32,
     #[serde(default)]
     weapon_id: usize,
     #[serde(default)]
@@ -235,7 +241,7 @@ fn no_building() -> usize {
     usize::MAX
 }
 // The record kinds that make a sound.
-const AUDIBLE: [&str; 7] = ["shot", "vo", "bounce", "pickup", "serve", "towAttach", "towRelease"];
+const AUDIBLE: [&str; 9] = ["shot", "vo", "bounce", "pickup", "serve", "towAttach", "towRelease", "power", "contact"];
 #[derive(Clone, Copy)]
 struct Shot {
     owner_id: u32,
@@ -267,7 +273,7 @@ struct HeroSaberTrack {
     generation: u32,
     weapon_hash: u32,
     state_hash: u32,
-    blades_off: u8,
+    lit_mask: u8,
     thrown: bool,
 }
 pub struct Sound {
@@ -303,7 +309,7 @@ pub struct Sound {
     voices_heard: crate::local::mission_view::VoicesHeard,
     pub event_counts: [u64; 28],
     pub foot_counts: [u64; 2],
-    saber_state: Option<(u32, u32, u32)>,
+    saber_state: Option<(u32, u32, u32, u8)>,
     saber_contact: u32,
     /// How many supply stations play their ambient loop now.
     pub station_loops: u64,
@@ -374,6 +380,12 @@ pub struct Sound {
     hero_saber_tracks: [Option<HeroSaberTrack>; MAX_HERO_SABERS],
     hero_hold_scratch: Vec<audio_control::swbf2::powers::PowerHoldInput>,
     hero_throw_scratch: Vec<audio_control::swbf2::powers::SaberThrowInput>,
+    // Wire-driven 2005 hero audio metadata and replicated display/throw state (used online when
+    // `receiver.hero_audio` is `None`).
+    swbf2_hero_classes: Vec<Option<super::sound_data::Swbf2HeroAudioClass>>,
+    wire_displays: std::collections::HashMap<(u32, u32), bfe_sim::wire::melee::Display>,
+    wire_throws: std::collections::HashMap<(u32, u32), (bfe_sim::wire::thrown::Throw, Option<bfe_sim::wire::thrown::Replay>)>,
+    wire_active_throws: Vec<(u32, u32)>,
 }
 impl Sound {
     pub fn new(prepared: Prepared, collision: Collision, world: u32) -> Self {
@@ -463,6 +475,10 @@ impl Sound {
             hero_throw_scratch: Vec::with_capacity(
                 audio_control::swbf2::powers::MAX_SABER_THROWS,
             ),
+            swbf2_hero_classes: prepared.swbf2_hero_classes,
+            wire_displays: std::collections::HashMap::with_capacity(64),
+            wire_throws: std::collections::HashMap::with_capacity(32),
+            wire_active_throws: Vec::with_capacity(audio_control::swbf2::powers::MAX_SABER_THROWS),
         }
     }
     /// The player's audio settings (Settings > Audio). A change builds the new
@@ -481,7 +497,7 @@ impl Sound {
     fn configure(&mut self, settings: &super::sound_output::AudioSettings, default: usize, widths: u32) {
         let room = (self.room_mask != 0).then_some((&self.room, self.room_mask));
         let (mut next, rendering) =
-            super::sound_output::build(settings, default, widths, room, self.volumes[0].clamp(0., 1.) as f32,
+            super::sound_output::build_for_family(self.runtime.phase.family(), settings, default, widths, room, self.volumes[0].clamp(0., 1.) as f32,
                 self.headphones.as_ref().map(|(filters, frames)| (filters.as_slice(), *frames)));
         crate::audio::want_channels(rendering.channels);
         if rendering.enhanced && self.enhanced_loading.is_none() && !self.enhanced_items.is_empty() {
@@ -548,6 +564,28 @@ impl Sound {
     }
     pub fn peak(&self) -> f32 {
         f32::from_bits(self.mail.peak.load(Ordering::Relaxed))
+    }
+    #[cfg(test)]
+    pub(crate) fn advance_test_clock(&self, frames: u32) {
+        self.mail.clock.fetch_add(u64::from(frames), Ordering::Release);
+    }
+    #[cfg(test)]
+    pub(crate) fn drain_test_mailbox(&self) {
+        let write = self.mail.write.load(Ordering::Acquire);
+        self.mail.read.store(write, Ordering::Release);
+    }
+    #[cfg(test)]
+    pub(crate) fn active_swbf2_sabers(&self) -> usize {
+        self.hero_saber_tracks
+            .iter()
+            .flatten()
+            .filter(|tr| {
+                self.runtime
+                    .phase
+                    .swbf2()
+                    .is_some_and(|sw| sw.sabers.blade_active(tr.emitter))
+            })
+            .count()
     }
     // Battle UI uses the same bounded event path as replicated effects.
     // Core-bank names and bus names resolve in the shared control runtime.
@@ -798,9 +836,141 @@ impl Sound {
         Some(super::sound_events::placed(kind, class, position))
     }
 
+    fn hero_class_for(
+        &self,
+        receiver: &Receiver,
+        slot: u32,
+        generation: u32,
+    ) -> Option<&super::sound_data::Swbf2HeroAudioClass> {
+        let class_id = if receiver.own.id == f64::from(slot)
+            && receiver.own.generation == f64::from(generation)
+        {
+            receiver.own.class
+        } else {
+            unit(receiver, slot, generation)?[r::CLASS_ID] as usize
+        };
+        self.swbf2_hero_classes.get(class_id)?.as_ref()
+    }
+
+    fn hero_saber_weapon_for(&self, receiver: &Receiver, slot: u32, generation: u32) -> Option<u32> {
+        self.hero_class_for(receiver, slot, generation)
+            .map(|c| c.saber_weapon_hash)
+            .filter(|&h| h != 0)
+            .or_else(|| {
+                self.hero_saber_tracks
+                    .iter()
+                    .flatten()
+                    .find(|tr| tr.slot == slot && tr.generation == generation)
+                    .map(|tr| tr.weapon_hash)
+                    .filter(|&h| h != 0)
+            })
+    }
+
+    fn swbf2_power_event(&mut self, receiver: &Receiver, source: &EventInput) {
+        if self.runtime.phase.family() != bfe_family::GameFamily::Swbf2
+            || receiver.hero_audio.is_some()
+        {
+            return;
+        }
+        use audio_control::engine::NONE;
+        use audio_control::swbf2::powers::{PowerAudioEvent, PowerAudioKind};
+        let kind = match source.action {
+            "cast" => PowerAudioKind::Cast,
+            "hit" => PowerAudioKind::Hit,
+            "thrown" => PowerAudioKind::Thrown,
+            "blocked" => PowerAudioKind::Blocked,
+            _ => return,
+        };
+        let emitter = resolve_hero_emitter(receiver, source.owner_id, source.owner_generation)
+            .unwrap_or(NONE);
+        let caster_pos = source
+            .position
+            .or_else(|| unit_position(receiver, source.owner_id, source.owner_generation))
+            .unwrap_or([0.0; 3]);
+        let target_pos = (source.target_id != 0)
+            .then(|| unit_position(receiver, source.target_id, source.target_generation))
+            .flatten();
+        let target_weapon_hash = (source.target_id != 0)
+            .then(|| self.hero_saber_weapon_for(receiver, source.target_id, source.target_generation))
+            .flatten()
+            .unwrap_or(0);
+        let caster_key = (u64::from(source.owner_id) << 32) | u64::from(source.owner_generation);
+        self.runtime.phase.push_power_event(PowerAudioEvent {
+            caster_key,
+            emitter,
+            weapon_hash: source.weapon_id as u32,
+            target_weapon_hash,
+            kind,
+            caster_pos,
+            target_pos,
+        });
+    }
+
+    fn swbf2_contact_event(&mut self, receiver: &Receiver, source: &EventInput) {
+        if self.runtime.phase.family() != bfe_family::GameFamily::Swbf2
+            || receiver.contacts.is_some()
+        {
+            return;
+        }
+        use audio_control::engine::NONE;
+        use audio_control::swbf2::saber::SaberEvent;
+        let Some(position) = source.position else {
+            return;
+        };
+        let weapon = source.weapon_id as u32;
+        let cue = match source.action {
+            "hit" | "throwHit" => {
+                let attacker = (source.owner_id != 0)
+                    .then(|| resolve_hero_emitter(receiver, source.owner_id, source.owner_generation))
+                    .flatten()
+                    .unwrap_or(NONE);
+                let weapon_class_hash = if weapon != 0 {
+                    weapon
+                } else {
+                    self.hero_saber_weapon_for(receiver, source.owner_id, source.owner_generation)
+                        .unwrap_or(0)
+                };
+                SaberEvent::Hit { owner: attacker, weapon_class_hash, position }
+            }
+            "blocked" => {
+                let defender = (source.target_id != 0)
+                    .then(|| resolve_hero_emitter(receiver, source.target_id, source.target_generation))
+                    .flatten()
+                    .unwrap_or(NONE);
+                let blade = (weapon != 0).then_some(weapon).or_else(|| {
+                    self.hero_saber_weapon_for(receiver, source.target_id, source.target_generation)
+                });
+                if let Some(weapon_class_hash) = blade {
+                    SaberEvent::Deflect { owner: defender, weapon_class_hash, position }
+                } else {
+                    SaberEvent::Block { owner: defender, sound_hash: 0, position }
+                }
+            }
+            "deflected" => {
+                let Some(weapon_class_hash) = (weapon != 0).then_some(weapon).or_else(|| {
+                    self.hero_saber_weapon_for(receiver, source.target_id, source.target_generation)
+                }) else {
+                    return;
+                };
+                let defender = (source.target_id != 0)
+                    .then(|| resolve_hero_emitter(receiver, source.target_id, source.target_generation))
+                    .flatten()
+                    .unwrap_or(NONE);
+                SaberEvent::Deflect { owner: defender, weapon_class_hash, position }
+            }
+            _ => return,
+        };
+        self.swbf2_push_saber_event(cue);
+    }
+
     // presentEntityEvent: `event.ownerId && (!u || u.generation !==
     // event.ownerGeneration)`. A record naming nobody is never waited for.
+    // A 2005 power or contact event that already carries its world position
+    // plays immediately even if its caster or thrower died on the same tick.
     fn known(&self, receiver: &Receiver, source: &EventInput) -> bool {
+        if matches!(source.kind, "power" | "contact") && source.position.is_some() {
+            return true;
+        }
         source.owner_id == 0
             || (source.owner_id as f64 == receiver.own.id && source.owner_generation as f64 == receiver.own.generation)
             || unit(receiver, source.owner_id, source.owner_generation).is_some()
@@ -841,6 +1011,14 @@ impl Sound {
             "bounce" | "pickup" => self.ordnance(source),
             "serve" => self.serve(source),
             "towAttach" | "towRelease" => self.tow(receiver, source),
+            "power" => {
+                self.swbf2_power_event(receiver, source);
+                return;
+            }
+            "contact" => {
+                self.swbf2_contact_event(receiver, source);
+                return;
+            }
             _ => None,
         };
         if let Some(event) = event {
@@ -861,6 +1039,30 @@ impl Sound {
         battle: ([f64; 4], bool),
         hulls: &super::hulls::Hulls,
     ) {
+        self.frame_inner(receiver, listener, dt, Some(prediction), battle, Some(hulls));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_for_test(
+        &mut self,
+        receiver: &Receiver,
+        listener: &[f64; 16],
+        dt: f64,
+        prediction: Option<&super::replay::Replay>,
+        battle: ([f64; 4], bool),
+    ) {
+        self.frame_inner(receiver, listener, dt, prediction, battle, None);
+    }
+
+    fn frame_inner(
+        &mut self,
+        receiver: &Receiver,
+        listener: &[f64; 16],
+        dt: f64,
+        prediction: Option<&super::replay::Replay>,
+        battle: ([f64; 4], bool),
+        hulls: Option<&super::hulls::Hulls>,
+    ) {
         if self.output.is_some() {
             return;
         }
@@ -878,7 +1080,38 @@ impl Sound {
             self.epoch = receiver.epoch;
             self.saber_contact = 0;
             self.hero_power_seq = 0;
-            self.hero_saber_tracks.fill(None);
+            for slot in &mut self.hero_saber_tracks {
+                if let Some(prev) = slot.take() {
+                    self.runtime.phase.push_saber_event(
+                        audio_control::swbf2::saber::SaberEvent::Extinguish {
+                            owner: prev.emitter,
+                            weapon_class_hash: prev.weapon_hash,
+                        },
+                    );
+                }
+            }
+            if self.saber_state.take().is_some() {
+                self.runtime.phase.push_saber_event(
+                    audio_control::swbf2::saber::SaberEvent::Extinguish {
+                        owner: OWN,
+                        weapon_class_hash: 0,
+                    },
+                );
+            }
+            self.wire_displays.clear();
+            self.wire_throws.clear();
+            self.wire_active_throws.clear();
+            if self.runtime.phase.family() == bfe_family::GameFamily::Swbf2 {
+                let space_extra = if receiver.space.is_some() {
+                    MAX_SPACE_HULLS + audio_control::swbf2::weapons::MAX_SPACE_ORDNANCE_LOOPS
+                } else {
+                    0
+                };
+                let hold_base = OWN + 1 + self.stations.len() + space_extra;
+                let throw_base = hold_base + audio_control::swbf2::powers::MAX_POWER_HOLDS;
+                self.runtime.phase.queue_power_holds(hold_base, &[]);
+                self.runtime.phase.queue_saber_throws(throw_base, &[]);
+            }
             self.space_tick = None;
             self.space_hull_lives.fill(None);
             self.space_hull_tricks.fill(bfe_sim::space::flight::SpaceTrick::None);
@@ -971,14 +1204,36 @@ impl Sound {
             if let Some(sample) = receiver.infantry.filter(|s| receiver.own.alive && s.generation == receiver.own.generation) {
                 if let Some(saber) = sample.saber {
                     use audio_control::swbf2::saber::SaberEvent;
-                    let next = (sample.id, sample.generation as u32, saber.state_hash);
+                    let posture = prediction
+                        .and_then(|p| p.body.as_ref())
+                        .map_or(receiver.own.posture, |b| usize::from(b.posture as u8));
+                    let air = prediction
+                        .and_then(|p| p.body.as_ref())
+                        .map_or(receiver.own.air, |b| b.air.map_or(0, |a| a as u8 + 1));
+                    let idle = saber.state_hash == audio_control::swbf2::zero_hash("IDLE");
+                    let global_on = saber.thrown.is_some()
+                        || (receiver.own.mount.is_none()
+                            && sample.tumble.is_none()
+                            && air != 3
+                            && (!idle || (posture != 1 && sample.roll.is_none())));
+                    let lit_mask = if global_on { !sample.blades_off & 0x0f } else { 0 };
+                    let next = (sample.id, sample.generation as u32, saber.state_hash, lit_mask);
                     if self.saber_state != Some(next) {
-                        self.swbf2_push_saber_event(SaberEvent::SetBladeActive {
-                            owner: OWN, weapon_class_hash: saber.weapon_hash, active: sample.blades_off != u8::MAX,
-                        });
-                        self.swbf2_push_saber_event(SaberEvent::ComboState {
-                            owner: OWN, combo_hash: saber.combo_hash, state_hash: saber.state_hash,
-                        });
+                        let prev = self.saber_state;
+                        if prev.is_none_or(|p| p.0 != next.0 || p.1 != next.1 || p.3 != next.3) {
+                            self.swbf2_push_saber_event(SaberEvent::SetBladeMask {
+                                owner: OWN,
+                                weapon_class_hash: saber.weapon_hash,
+                                lit_mask,
+                            });
+                        }
+                        if prev.is_none_or(|p| p.0 != next.0 || p.1 != next.1 || p.2 != next.2) {
+                            self.swbf2_push_saber_event(SaberEvent::ComboState {
+                                owner: OWN,
+                                combo_hash: saber.combo_hash,
+                                state_hash: saber.state_hash,
+                            });
+                        }
                         self.saber_state = Some(next);
                     }
                 }
@@ -989,19 +1244,21 @@ impl Sound {
             }
         }
         // The player's own rounds fired in this frame's replay are heard now.
-        self.replaying = prediction.ahead();
-        for shot in &prediction.shots {
-            let weapon = self.ahead.1.get(shot.weapon).copied().unwrap_or(0);
-            if self.ahead.0.get(weapon) == Some(&true) && self.pending.len() < self.pending.capacity() {
-                self.pending.push(Shot {
-                    owner_id: receiver.own.id as u32,
-                    owner_generation: receiver.own.generation as u32,
-                    weapon_id: weapon,
-                    channel: shot.button as usize,
-                    position: None,
-                    repair: false,
-                });
-                self.events += 1;
+        self.replaying = prediction.is_some_and(|p| p.ahead());
+        if let Some(prediction) = prediction {
+            for shot in &prediction.shots {
+                let weapon = self.ahead.1.get(shot.weapon).copied().unwrap_or(0);
+                if self.ahead.0.get(weapon) == Some(&true) && self.pending.len() < self.pending.capacity() {
+                    self.pending.push(Shot {
+                        owner_id: receiver.own.id as u32,
+                        owner_generation: receiver.own.generation as u32,
+                        weapon_id: weapon,
+                        channel: shot.button as usize,
+                        position: None,
+                        repair: false,
+                    });
+                    self.events += 1;
+                }
             }
         }
         for field in receiver.publications.iter() {
@@ -1024,6 +1281,56 @@ impl Sound {
                     if field.row[r::ID] == 200000. + state.0 as f64 {
                         if let Some(built) = self.built.get_mut(state.0) {
                             *built = state.1 == "built";
+                        }
+                    }
+                }
+            }
+            // Online 2005 hero combat display (schema 517) and thrown saber (schema 518)
+            // world fields feed saber hum/ignite/blade-mask/combo/choke/throw audio when no
+            // local `HeroAudioSnapshot` side channel exists.
+            if self.runtime.phase.family() == bfe_family::GameFamily::Swbf2
+                && receiver.hero_audio.is_none()
+                && field.row[r::KIND] == k::SUMMARY as f64
+            {
+                if field.row[r::SCHEMA] == bfe_sim::wire::melee::SCHEMA {
+                    let slot = field.row[r::ID] - bfe_sim::wire::melee::ID_BASE;
+                    if (0. ..f64::from(u16::MAX)).contains(&slot) && slot.fract() == 0. {
+                        if let Some(display) =
+                            bfe_sim::wire::melee::Display::decode(&field.bytes[..field.length])
+                        {
+                            let key = (slot as u32, field.row[r::GENERATION] as u32);
+                            if display.is_empty() {
+                                self.wire_displays.remove(&key);
+                            } else {
+                                self.wire_displays.insert(key, display);
+                            }
+                        }
+                    }
+                } else if field.row[r::SCHEMA] == bfe_sim::wire::thrown::SCHEMA {
+                    let slot = field.row[r::ID] - bfe_sim::wire::thrown::ID_BASE;
+                    if (0. ..f64::from(u16::MAX)).contains(&slot) && slot.fract() == 0. {
+                        if let Some(throw) =
+                            bfe_sim::wire::thrown::Throw::decode(&field.bytes[..field.length])
+                        {
+                            let key = (slot as u32, field.row[r::GENERATION] as u32);
+                            match throw.launch {
+                                Some(launch) => {
+                                    let entry =
+                                        self.wire_throws.entry(key).or_insert((throw, None));
+                                    entry.0 = throw;
+                                    let same = entry
+                                        .1
+                                        .as_ref()
+                                        .is_some_and(|r| r.launch().tick == launch.tick);
+                                    if !same {
+                                        entry.1 =
+                                            Some(bfe_sim::wire::thrown::Replay::new(launch));
+                                    }
+                                }
+                                None => {
+                                    self.wire_throws.remove(&key);
+                                }
+                            }
                         }
                     }
                 }
@@ -1103,19 +1410,21 @@ impl Sound {
         self.held = held;
         // Keep every displayed crossing even when the device has not consumed
         // another quantum yet. Do not run a second detector at audio cadence.
-        hulls.foot_sounds(|identity, foot, count, point| {
-            let Some((slot, _)) = receiver.active_slots().find(|(_, row)|
-                row[r::KIND] == k::VEHICLE as f64 &&
-                (row[r::ID] as u32, row[r::GENERATION] as u32) == identity) else { return; };
-            let mut event = super::sound_events::placed(event_kind::HULL_FOOT, usize::MAX, point);
-            event[event::OWNER] = (slot + 1) as f64;
-            event[event::VALUE] = foot as f64;
-            for _ in 0..count {
-                if self.pending_effects.len() < self.pending_effects.capacity() {
-                    self.pending_effects.push(event);
-                } else { self.refused += 1; }
-            }
-        });
+        if let Some(hulls) = hulls {
+            hulls.foot_sounds(|identity, foot, count, point| {
+                let Some((slot, _)) = receiver.active_slots().find(|(_, row)|
+                    row[r::KIND] == k::VEHICLE as f64 &&
+                    (row[r::ID] as u32, row[r::GENERATION] as u32) == identity) else { return; };
+                let mut event = super::sound_events::placed(event_kind::HULL_FOOT, usize::MAX, point);
+                event[event::OWNER] = (slot + 1) as f64;
+                event[event::VALUE] = foot as f64;
+                for _ in 0..count {
+                    if self.pending_effects.len() < self.pending_effects.capacity() {
+                        self.pending_effects.push(event);
+                    } else { self.refused += 1; }
+                }
+            });
+        }
         // Preserve control state while the device is stopped or its bounded
         // queue is full. Advancing it after dropping START would orphan a loop.
         let clock = self.mail.clock.load(Ordering::Acquire);
@@ -1395,16 +1704,18 @@ impl Sound {
             .copied()
             .filter(|i| *i != usize::MAX)
             .map_or(-1., |i| i as f64);
-        own[emitter::X..emitter::X + 3].copy_from_slice(&prediction.body.as_ref().map_or_else(
-            || {
-                prediction
-                    .fleet
-                    .state
-                    .as_ref()
-                    .map_or(receiver.own.position, |h| h.position)
-            },
-            |b| b.position,
-        ));
+        own[emitter::X..emitter::X + 3].copy_from_slice(
+            &prediction
+                .and_then(|p| p.body.as_ref())
+                .map_or_else(
+                    || {
+                        prediction
+                            .and_then(|p| p.fleet.state.as_ref())
+                            .map_or(receiver.own.position, |h| h.position)
+                    },
+                    |b| b.position,
+                ),
+        );
         own[emitter::ALIVE] = receiver.own.alive as u8 as f64;
         own[emitter::GENERATION] = receiver.own.generation;
         own[emitter::HEALTH] = receiver.own.health;
@@ -1417,7 +1728,7 @@ impl Sound {
         // predicted when it is. Air as the player sounds know it: 1 jumping,
         // 2 thrown down, 3 on a jetpack, 4 falling.
         let air = |code: u8| [0., 1., 4., 2., 3.].get(code as usize).copied().unwrap_or(0.);
-        if let Some(body) = prediction.body.as_ref() {
+        if let Some(body) = prediction.and_then(|p| p.body.as_ref()) {
             own[emitter::VX..emitter::VX + 3].copy_from_slice(&body.velocity);
             own[emitter::AIR] = air(body.air.map_or(0, |a| a as u8 + 1));
             own[emitter::POSTURE] = body.posture as u8 as f64;
@@ -1461,6 +1772,10 @@ impl Sound {
         }
         if receiver.hero_audio.is_some() {
             self.sync_hero_audio(receiver);
+        } else if receiver.infantry.is_none()
+            && self.runtime.phase.family() == bfe_family::GameFamily::Swbf2
+        {
+            self.sync_hero_audio_wire(receiver, prediction);
         }
         let runtime = &mut self.runtime;
         // SceneSounds.updateStations: every supply station is an emitter the
@@ -1490,49 +1805,51 @@ impl Sound {
         // only selected channel state is needed by PlayerSounds here.
         let mut counts = [0usize; 2];
         let mut selected_present = [false; 2];
-        let selected = prediction.selected();
+        let selected = prediction.map_or([0.; 2], |p| p.selected());
         runtime.phase.emitters[OWN][emitter::SELECTED0] = -1.;
         runtime.phase.emitters[OWN][emitter::SELECTED1] = -1.;
-        for state in prediction.weapons() {
-            let Some((metadata, channel)) = self
-                .prediction_weapons
-                .get(state.def.0.saturating_sub(1) as usize)
-            else {
-                continue;
-            };
-            let channel = (*channel).min(1);
-            let ordinal = counts[channel];
-            counts[channel] += 1;
-            if ordinal as f64 != selected[channel] {
-                continue;
+        if let Some(prediction) = prediction {
+            for state in prediction.weapons() {
+                let Some((metadata, channel)) = self
+                    .prediction_weapons
+                    .get(state.def.0.saturating_sub(1) as usize)
+                else {
+                    continue;
+                };
+                let channel = (*channel).min(1);
+                let ordinal = counts[channel];
+                counts[channel] += 1;
+                if ordinal as f64 != selected[channel] {
+                    continue;
+                }
+                let id = OWN + channel;
+                selected_present[channel] = true;
+                // These are selected-weapon slots, not permanent weapon objects.
+                // Retire the previous binding before a new gun takes its edge
+                // history, including when a seat weapon replaces an infantry gun.
+                if self.own_weapons[channel] != state.def.0 {
+                    retire_weapon(&mut runtime.phase, id);
+                    self.own_weapons[channel] = state.def.0;
+                }
+                let mut row = *metadata;
+                row[weapon::ID] = id as f64;
+                row[weapon::OWNER] = OWN as f64;
+                row[weapon::SELECTED] = (1 << channel) as f64;
+                row[weapon::ORDINAL] = ordinal as f64;
+                row[weapon::RELOADING] = (state.reload_left > 0.) as u8 as f64;
+                row[weapon::OVERHEATED] = state.overheated as u8 as f64;
+                row[weapon::CHARGING] = state.charging as u8 as f64;
+                row[weapon::FIRING] = state.firing as u8 as f64;
+                row[weapon::HEAT] = if state.overheated { state.heat } else { 0. };
+                row[weapon::HELD] = if state.charging { state.held } else { 0. };
+                row[weapon::WAIT] = state.wait;
+                row[weapon::EMPTY] = (!state.bottomless && state.clip <= 0.) as u8 as f64;
+                runtime.phase.observe_weapon(&row);
+                // Which weapon the channel holds (the arsenal's selection, as
+                // PlayerSounds compares it), so a switch plays WeaponChangeSound.
+                runtime.phase.emitters[OWN][[emitter::SELECTED0, emitter::SELECTED1][channel]] =
+                    ordinal as f64;
             }
-            let id = OWN + channel;
-            selected_present[channel] = true;
-            // These are selected-weapon slots, not permanent weapon objects.
-            // Retire the previous binding before a new gun takes its edge
-            // history, including when a seat weapon replaces an infantry gun.
-            if self.own_weapons[channel] != state.def.0 {
-                retire_weapon(&mut runtime.phase, id);
-                self.own_weapons[channel] = state.def.0;
-            }
-            let mut row = *metadata;
-            row[weapon::ID] = id as f64;
-            row[weapon::OWNER] = OWN as f64;
-            row[weapon::SELECTED] = (1 << channel) as f64;
-            row[weapon::ORDINAL] = ordinal as f64;
-            row[weapon::RELOADING] = (state.reload_left > 0.) as u8 as f64;
-            row[weapon::OVERHEATED] = state.overheated as u8 as f64;
-            row[weapon::CHARGING] = state.charging as u8 as f64;
-            row[weapon::FIRING] = state.firing as u8 as f64;
-            row[weapon::HEAT] = if state.overheated { state.heat } else { 0. };
-            row[weapon::HELD] = if state.charging { state.held } else { 0. };
-            row[weapon::WAIT] = state.wait;
-            row[weapon::EMPTY] = (!state.bottomless && state.clip <= 0.) as u8 as f64;
-            runtime.phase.observe_weapon(&row);
-            // Which weapon the channel holds (the arsenal's selection, as
-            // PlayerSounds compares it), so a switch plays WeaponChangeSound.
-            runtime.phase.emitters[OWN][[emitter::SELECTED0, emitter::SELECTED1][channel]] =
-                ordinal as f64;
         }
         for (channel, present) in selected_present.into_iter().enumerate() {
             if !present && self.own_weapons[channel] != 0 {
@@ -2103,6 +2420,7 @@ impl Sound {
 
         // 4. Player and bot lightsabers (ignite, hum, combo swings, throw pause, extinguish).
         let mut seen = [false; MAX_HERO_SABERS];
+        let idle_hash = audio_control::swbf2::zero_hash("IDLE");
         for s in snap.sabers() {
             let Some(emitter) = resolve_hero_emitter(receiver, s.owner_slot, s.owner_generation)
             else {
@@ -2114,23 +2432,32 @@ impl Sound {
             let idx = existing.or_else(|| self.hero_saber_tracks.iter().position(Option::is_none));
             let Some(idx) = idx else { continue };
             seen[idx] = true;
-            let active = s.blades_off != u8::MAX;
+            let global_on = saber_owner_global_on(
+                receiver,
+                &self.runtime.phase,
+                emitter,
+                s.owner_slot,
+                s.owner_generation,
+                s.thrown,
+                s.state_hash != idle_hash && s.state_hash != 0,
+            );
+            let lit_mask = if global_on { !s.blades_off & 0x0f } else { 0 };
             let next = HeroSaberTrack {
                 emitter,
                 slot: s.owner_slot,
                 generation: s.owner_generation,
                 weapon_hash: s.weapon_hash,
                 state_hash: s.state_hash,
-                blades_off: s.blades_off,
+                lit_mask,
                 thrown: s.thrown,
             };
             match self.hero_saber_tracks[idx] {
                 None => {
-                    if active {
-                        self.runtime.phase.push_saber_event(SaberEvent::SetBladeActive {
+                    if lit_mask != 0 {
+                        self.runtime.phase.push_saber_event(SaberEvent::SetBladeMask {
                             owner: emitter,
                             weapon_class_hash: s.weapon_hash,
-                            active: true,
+                            lit_mask,
                         });
                     }
                     if s.thrown {
@@ -2147,11 +2474,11 @@ impl Sound {
                     self.hero_saber_tracks[idx] = Some(next);
                 }
                 Some(prev) => {
-                    if prev.blades_off != s.blades_off || prev.weapon_hash != s.weapon_hash {
-                        self.runtime.phase.push_saber_event(SaberEvent::SetBladeActive {
+                    if prev.lit_mask != lit_mask || prev.weapon_hash != s.weapon_hash {
+                        self.runtime.phase.push_saber_event(SaberEvent::SetBladeMask {
                             owner: emitter,
                             weapon_class_hash: s.weapon_hash,
-                            active,
+                            lit_mask,
                         });
                     }
                     if prev.thrown != s.thrown {
@@ -2181,6 +2508,428 @@ impl Sound {
                 }
             }
         }
+    }
+
+    /// Drives 2005 hero holds, in-flight thrown sabers, and player + remote + bot
+    /// lightsabers purely from replicated `COMBAT_DISPLAY` and `THROWN` wire fields
+    /// when no local `HeroAudioSnapshot` side channel exists (online multiplayer).
+    pub(crate) fn sync_hero_audio_wire(
+        &mut self,
+        receiver: &Receiver,
+        prediction: Option<&super::replay::Replay>,
+    ) {
+        if self.runtime.phase.family() != bfe_family::GameFamily::Swbf2 {
+            return;
+        }
+        use audio_control::swbf2::powers::{
+            PowerHoldInput, SaberThrowInput, MAX_POWER_HOLDS,
+        };
+        use audio_control::swbf2::saber::SaberEvent;
+
+        // Drop wire displays and throws for units that died or left the snapshot so no
+        // continuous hum, choke hold, or thrown-saber loop leaks across death/despawn.
+        self.wire_displays
+            .retain(|&(slot, gen), _| live_hero_emitter(receiver, slot, gen).is_some());
+        self.wire_throws
+            .retain(|&(slot, gen), _| live_hero_emitter(receiver, slot, gen).is_some());
+
+        let space_extra = if receiver.space.is_some() {
+            MAX_SPACE_HULLS + audio_control::swbf2::weapons::MAX_SPACE_ORDNANCE_LOOPS
+        } else {
+            0
+        };
+        let hold_base = OWN + 1 + self.stations.len() + space_extra;
+        let throw_base = hold_base + MAX_POWER_HOLDS;
+
+        // 1. Continuous area-power holds (Force Choke) from `CastPose.holding`.
+        self.hero_hold_scratch.clear();
+        for (&(slot, gen), display) in &self.wire_displays {
+            let Some(cast) = display.cast.filter(|c| c.holding) else {
+                continue;
+            };
+            if self.hero_hold_scratch.len() == self.hero_hold_scratch.capacity() {
+                break;
+            }
+            let Some(emitter) = live_hero_emitter(receiver, slot, gen) else {
+                continue;
+            };
+            let caster_pos = emitter_position(&self.runtime.phase, emitter);
+            let mut target_pos = caster_pos;
+            let mut best_d2 = f64::INFINITY;
+            for (&(vs, vg), vd) in &self.wire_displays {
+                if vd.choked.is_none() || (vs, vg) == (slot, gen) {
+                    continue;
+                }
+                let Some(ve) = live_hero_emitter(receiver, vs, vg) else {
+                    continue;
+                };
+                let vp = emitter_position(&self.runtime.phase, ve);
+                let dx = vp[0] - caster_pos[0];
+                let dy = vp[1] - caster_pos[1];
+                let dz = vp[2] - caster_pos[2];
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    target_pos = vp;
+                }
+            }
+            self.hero_hold_scratch.push(PowerHoldInput {
+                key: (u64::from(slot) << 32) | u64::from(gen),
+                emitter,
+                weapon_hash: cast.weapon,
+                caster_pos,
+                target_pos,
+            });
+        }
+        self.runtime
+            .phase
+            .queue_power_holds(hold_base, &self.hero_hold_scratch);
+
+        // 2. In-flight thrown lightsabers replayed from `THROWN` launch parameters.
+        self.hero_throw_scratch.clear();
+        self.wire_active_throws.clear();
+        for (&(slot, gen), (_, replay_opt)) in &mut self.wire_throws {
+            let Some(replay) = replay_opt.as_mut() else {
+                continue;
+            };
+            let Some(emitter) = live_hero_emitter(receiver, slot, gen) else {
+                *replay_opt = None;
+                continue;
+            };
+            let (pos, yaw, tick, class_id) = if emitter == OWN {
+                let (pos, yaw) = prediction.and_then(|p| p.body.as_ref()).map_or(
+                    (receiver.own.position, receiver.own.yaw),
+                    |b| (b.position, b.aim_yaw),
+                );
+                let tick = prediction
+                    .filter(|p| p.ahead())
+                    .map_or(receiver.own.tick, |p| p.displayed_tick());
+                (pos, yaw, tick, receiver.own.class)
+            } else {
+                let Some((_, row)) = receiver
+                    .active_slots()
+                    .find(|(rslot, _)| rslot + 1 == emitter)
+                else {
+                    continue;
+                };
+                (
+                    [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]],
+                    row[r::YAW],
+                    receiver.clock.shown,
+                    row[r::CLASS_ID] as usize,
+                )
+            };
+            if let Some(sample) = replay.at(tick, pos, yaw) {
+                if self.wire_active_throws.len() < self.wire_active_throws.capacity() {
+                    self.wire_active_throws.push((slot, gen));
+                }
+                let throw_weapon = self
+                    .swbf2_hero_classes
+                    .get(class_id)
+                    .and_then(Option::as_ref)
+                    .map_or(0, |c| c.throw_weapon_hash);
+                if throw_weapon != 0
+                    && self.hero_throw_scratch.len() < self.hero_throw_scratch.capacity()
+                {
+                    let vel = [
+                        (sample.position[0] - sample.prev_position[0]) * 60.0,
+                        (sample.position[1] - sample.prev_position[1]) * 60.0,
+                        (sample.position[2] - sample.prev_position[2]) * 60.0,
+                    ];
+                    self.hero_throw_scratch.push(SaberThrowInput {
+                        key: (u64::from(slot) << 32) | u64::from(sample.launched_tick),
+                        owner: emitter,
+                        weapon_hash: throw_weapon,
+                        position: sample.position,
+                        velocity: vel,
+                    });
+                }
+            } else if replay.is_finished() {
+                *replay_opt = None;
+            }
+        }
+        self.wire_throws.retain(|_, (_, replay)| replay.is_some());
+        self.runtime
+            .phase
+            .queue_saber_throws(throw_base, &self.hero_throw_scratch);
+
+        // 3. Player, remote human, and bot lightsabers (ignite, hum, per-blade masks,
+        // combo swings, throw pause, extinguish) from `COMBAT_DISPLAY` + static class metadata.
+        let mut seen = [false; MAX_HERO_SABERS];
+        let idle_hash = audio_control::swbf2::zero_hash("IDLE");
+        let mut candidates = [(0usize, 0u32, 0u32, 0usize); MAX_HERO_SABERS];
+        let mut candidate_count = 0usize;
+        if receiver.own.alive && !receiver.own.walker && receiver.own.id > 0.0 {
+            candidates[candidate_count] = (
+                OWN,
+                receiver.own.id as u32,
+                receiver.own.generation as u32,
+                receiver.own.class,
+            );
+            candidate_count += 1;
+        }
+        for (rslot, row) in receiver.active_slots() {
+            if candidate_count >= MAX_HERO_SABERS {
+                break;
+            }
+            if row[r::KIND] as u32 != k::SOLDIER || row[r::DEAD] != 0.0 {
+                continue;
+            }
+            if row[r::ID] == receiver.own.id && row[r::GENERATION] == receiver.own.generation {
+                continue;
+            }
+            let slot = row[r::ID] as u32;
+            let gen = row[r::GENERATION] as u32;
+            let class_id = row[r::CLASS_ID] as usize;
+            if self
+                .swbf2_hero_classes
+                .get(class_id)
+                .and_then(Option::as_ref)
+                .is_none()
+            {
+                continue;
+            }
+            candidates[candidate_count] = (rslot + 1, slot, gen, class_id);
+            candidate_count += 1;
+        }
+        for &(emitter, slot, gen, class_id) in &candidates[..candidate_count] {
+            let Some(hero_class) = self.swbf2_hero_classes.get(class_id).and_then(Option::as_ref)
+            else {
+                continue;
+            };
+            let Some(display) = self.wire_displays.get(&(slot, gen)).copied() else {
+                continue;
+            };
+            let Some(melee) = display.melee else {
+                continue;
+            };
+            let existing = self.hero_saber_tracks.iter().position(|t| {
+                t.is_some_and(|tr| tr.slot == slot && tr.generation == gen)
+            });
+            let idx = existing.or_else(|| self.hero_saber_tracks.iter().position(Option::is_none));
+            let Some(idx) = idx else { continue };
+            seen[idx] = true;
+            let state_hash = hero_class
+                .state_hashes
+                .get(usize::from(melee.state))
+                .copied()
+                .unwrap_or(0);
+            let thrown = self.wire_active_throws.contains(&(slot, gen));
+            let active_combo = state_hash != idle_hash && state_hash != 0;
+            let global_on = saber_owner_global_on_wire(
+                receiver,
+                prediction,
+                &self.runtime.phase,
+                emitter,
+                slot,
+                gen,
+                display.tumble.is_some(),
+                thrown,
+                active_combo,
+            );
+            let lit_mask = if global_on { !melee.blades_off & 0x0f } else { 0 };
+            let next = HeroSaberTrack {
+                emitter,
+                slot,
+                generation: gen,
+                weapon_hash: hero_class.saber_weapon_hash,
+                state_hash,
+                lit_mask,
+                thrown,
+            };
+            match self.hero_saber_tracks[idx] {
+                None => {
+                    if lit_mask != 0 {
+                        self.runtime.phase.push_saber_event(SaberEvent::SetBladeMask {
+                            owner: emitter,
+                            weapon_class_hash: hero_class.saber_weapon_hash,
+                            lit_mask,
+                        });
+                    }
+                    if thrown {
+                        self.runtime.phase.push_saber_event(SaberEvent::SetThrown {
+                            owner: emitter,
+                            thrown: true,
+                        });
+                    }
+                    self.runtime.phase.push_saber_event(SaberEvent::ComboState {
+                        owner: emitter,
+                        combo_hash: hero_class.combo_hash,
+                        state_hash,
+                    });
+                    self.hero_saber_tracks[idx] = Some(next);
+                }
+                Some(prev) => {
+                    if prev.lit_mask != lit_mask || prev.weapon_hash != hero_class.saber_weapon_hash {
+                        self.runtime.phase.push_saber_event(SaberEvent::SetBladeMask {
+                            owner: emitter,
+                            weapon_class_hash: hero_class.saber_weapon_hash,
+                            lit_mask,
+                        });
+                    }
+                    if prev.thrown != thrown {
+                        self.runtime.phase.push_saber_event(SaberEvent::SetThrown {
+                            owner: emitter,
+                            thrown,
+                        });
+                    }
+                    if prev.state_hash != state_hash {
+                        self.runtime.phase.push_saber_event(SaberEvent::ComboState {
+                            owner: emitter,
+                            combo_hash: hero_class.combo_hash,
+                            state_hash,
+                        });
+                    }
+                    self.hero_saber_tracks[idx] = Some(next);
+                }
+            }
+        }
+        for (idx, present) in seen.into_iter().enumerate() {
+            if !present {
+                if let Some(prev) = self.hero_saber_tracks[idx].take() {
+                    self.runtime.phase.push_saber_event(SaberEvent::Extinguish {
+                        owner: prev.emitter,
+                        weapon_class_hash: prev.weapon_hash,
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn saber_owner_global_on_wire(
+    receiver: &Receiver,
+    prediction: Option<&super::replay::Replay>,
+    phase: &audio_control::phase::Phase,
+    emitter: usize,
+    slot: u32,
+    generation: u32,
+    wire_tumbling: bool,
+    thrown: bool,
+    active_combo: bool,
+) -> bool {
+    if thrown {
+        return true;
+    }
+    let Some(row) = phase.emitters.get(emitter) else {
+        return false;
+    };
+    if row[emitter::ALIVE] == 0.0 || row[emitter::MOUNTED] != 0.0 {
+        return false;
+    }
+    if emitter == OWN {
+        let own_swbf2 = prediction
+            .filter(|p| p.ahead())
+            .and_then(|p| p.swbf2_state());
+        let tumbling = own_swbf2.map_or(wire_tumbling, |s| s.tumble.is_some());
+        if tumbling || row[emitter::AIR] == 2.0 {
+            return false;
+        }
+        if active_combo {
+            return true;
+        }
+        let rolling = own_swbf2.map_or_else(
+            || receiver.swbf2_display(slot, generation).is_some_and(|d| d.roll.is_some()),
+            |s| s.roll.is_some(),
+        );
+        row[emitter::POSTURE] != 1.0 && !rolling
+    } else {
+        let seated = receiver
+            .active_slots()
+            .find(|(rslot, _)| rslot + 1 == emitter)
+            .is_some_and(|(_, u)| u[r::SEAT_PRESENT] != 0.0);
+        if seated || wire_tumbling || row[emitter::AIR] == 3.0 {
+            return false;
+        }
+        if active_combo {
+            return true;
+        }
+        let rolling = receiver.swbf2_display(slot, generation).is_some_and(|d| d.roll.is_some());
+        row[emitter::POSTURE] != 1.0 && !rolling
+    }
+}
+
+fn emitter_position(phase: &audio_control::phase::Phase, emitter: usize) -> [f64; 3] {
+    phase.emitters.get(emitter).map_or([0.0; 3], |row| {
+        [row[emitter::X], row[emitter::Y], row[emitter::Z]]
+    })
+}
+
+fn unit_position(receiver: &Receiver, slot: u32, generation: u32) -> Option<[f64; 3]> {
+    if receiver.own.id == f64::from(slot) && receiver.own.generation == f64::from(generation) {
+        return Some(receiver.own.position);
+    }
+    unit(receiver, slot, generation).map(|row| [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]])
+}
+
+fn live_hero_emitter(receiver: &Receiver, slot: u32, generation: u32) -> Option<usize> {
+    if receiver.own.alive
+        && receiver.own.id == f64::from(slot)
+        && receiver.own.generation == f64::from(generation)
+    {
+        return Some(OWN);
+    }
+    receiver
+        .active_slots()
+        .find(|(_, row)| {
+            row[r::KIND] as u32 == k::SOLDIER
+                && row[r::DEAD] == 0.0
+                && row[r::ID] == f64::from(slot)
+                && row[r::GENERATION] == f64::from(generation)
+        })
+        .map(|(rslot, _)| rslot + 1)
+}
+
+fn saber_owner_global_on(
+    receiver: &Receiver,
+    phase: &audio_control::phase::Phase,
+    emitter: usize,
+    slot: u32,
+    generation: u32,
+    thrown: bool,
+    active_combo: bool,
+) -> bool {
+    if thrown {
+        return true;
+    }
+    let Some(row) = phase.emitters.get(emitter) else {
+        return false;
+    };
+    if row[emitter::ALIVE] == 0.0 || row[emitter::MOUNTED] != 0.0 {
+        return false;
+    }
+    let tumbling = receiver
+        .powers
+        .as_deref()
+        .and_then(|p| p.unit(slot, f64::from(generation)))
+        .is_some_and(|p| p.tumble_phase != 0);
+    if emitter == OWN {
+        let local = receiver
+            .infantry
+            .filter(|s| s.id == slot && s.generation == f64::from(generation));
+        if tumbling || row[emitter::AIR] == 2.0 || local.is_some_and(|s| s.tumble.is_some()) {
+            return false;
+        }
+        if active_combo {
+            return true;
+        }
+        let rolling = local.is_some_and(|s| s.roll.is_some())
+            || receiver.swbf2_display(slot, generation).is_some_and(|d| d.roll.is_some());
+        row[emitter::POSTURE] != 1.0 && !rolling
+    } else {
+        let seated = receiver
+            .active_slots()
+            .find(|(rslot, _)| rslot + 1 == emitter)
+            .is_some_and(|(_, u)| u[r::SEAT_PRESENT] != 0.0);
+        if seated || tumbling || row[emitter::AIR] == 3.0 {
+            return false;
+        }
+        if active_combo {
+            return true;
+        }
+        let rolling = receiver.swbf2_display(slot, generation).is_some_and(|d| d.roll.is_some());
+        row[emitter::POSTURE] != 1.0 && !rolling
     }
 }
 
@@ -2488,6 +3237,7 @@ mod batch_tests {
             voice_segments: Vec::new(),
             prediction_weapons: Vec::new(),
             actor_limits: Vec::new(),
+            swbf2_hero_classes: Vec::new(),
             music: Vec::new(),
             streams: super::super::stream_assets::Assets::new(Vec::new(), Vec::new()),
             enhanced: Vec::new(),
@@ -2537,6 +3287,7 @@ mod batch_tests {
             yaw_rate: 1.5,
             pitch_rate: 1.5,
             alive: true,
+            health: None,
             held: true,
             fired: true,
             firing: true,
@@ -2732,6 +3483,7 @@ mod batch_tests {
             voice_segments: Vec::new(),
             actor_classes: Vec::new(),
             actor_limits: Vec::new(),
+            swbf2_hero_classes: Vec::new(),
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
@@ -2875,6 +3627,519 @@ mod batch_tests {
             started_tick1,
             "same snapshot must not double-play hero power one-shots"
         );
+    }
+
+    #[test]
+    fn saber_audio_follows_crouch_and_per_blade_mask_transitions() {
+        use audio_control::swbf2::{zero_hash, Swbf2Class};
+        use bfe_sim::units::infantry::hero_audio::{HeroAudioSnapshot, HeroSaberState};
+
+        let mut runtime = Runtime::new_for_family(13, bfe_family::GameFamily::Swbf2);
+        let mut output = Output::new(48000., 2, false, false, false, false, false);
+        output.reserve_controls(COMMANDS);
+        for slot in 0..audio::output::VOICES {
+            output.voice(slot, true);
+        }
+        output.voices.reserve_samples(1);
+        runtime.phase.engine.samples.push(audio_control::engine::Sample {
+            render_id: 0,
+            duration: 1.0,
+            rate: 48000.,
+            scale: 1.,
+            available: true,
+        });
+        let make_snd = |looping: bool| audio_control::engine::Sound {
+            kind: 1,
+            bus: usize::MAX,
+            pitch: 1.,
+            pitch_dev: 0.,
+            gain: 0.85,
+            gain_dev: 0.,
+            reverb: 0.,
+            looping,
+            pan: 0.,
+            mode3d: true,
+            doppler: true,
+            bias: 0.0001,
+            priority: 0.5,
+            curve: audio_control::engine::Curve { roll_in: 0., min: 15., mute: 80., max: 80., roll: 1. },
+            probability: 1.,
+            interval: 0.,
+            interval_dev: 0.,
+            random_position: false,
+            cycle: -2,
+            next: f64::NEG_INFINITY,
+            stream: usize::MAX,
+            entries: vec![audio_control::engine::Entry {
+                id: 0,
+                weight: 1.,
+                interval: 0.,
+                dev: 0.,
+                next: f64::NEG_INFINITY,
+            }],
+        };
+        // 0=turn_on, 1=turn_off, 2=on_hum
+        for (i, lp) in [(0, false), (1, false), (2, true)] {
+            runtime.phase.engine.sounds.push(make_snd(lp));
+            runtime.phase.swbf2_mut().unwrap().sound_groups.push(i as u32);
+        }
+        runtime.phase.classes = vec![[-1.; class::STRIDE]; 1];
+        runtime.phase.swbf2_mut().unwrap().classes = vec![Swbf2Class::default(); 1];
+        {
+            let sw = runtime.phase.swbf2_mut().unwrap();
+            sw.classes[0].saber_turn_on = 0;
+            sw.classes[0].saber_turn_off = 1;
+            sw.classes[0].saber_on_hum = 2;
+            sw.register_class_hash(zero_hash("inv_quad_blade"), 0);
+            sw.finalize_lookups();
+        }
+        let prepared = Prepared {
+            runtime,
+            output,
+            streams: super::super::stream_assets::Assets::new(Vec::new(), Vec::new()),
+            voice_segments: Vec::new(),
+            actor_classes: Vec::new(),
+            actor_limits: Vec::new(),
+            swbf2_hero_classes: Vec::new(),
+            weapon_classes: Vec::new(),
+            prediction_weapons: Vec::new(),
+            combat_classes: Vec::new(),
+            stations: Vec::new(),
+            posts: Vec::new(),
+            post_building: Vec::new(),
+            music: Vec::new(),
+            spaces: Vec::new(),
+            space_boxes: Vec::new(),
+            enhanced: Vec::new(),
+            enhanced_base: 0,
+            headphones: None,
+            sound_names: Vec::new(),
+        };
+        let collision = std::rc::Rc::new(std::cell::RefCell::new(Box::new(
+            bfe_sim::collision::CollisionOwner::new(),
+        )));
+        let mut sound = Sound::new(prepared, collision, 0);
+        sound.output = None;
+
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        receiver.own.id = 10.0;
+        receiver.own.generation = 1.0;
+        receiver.own.alive = true;
+        sound.runtime.phase.emitters[OWN][emitter::ID] = OWN as f64;
+        sound.runtime.phase.emitters[OWN][emitter::KIND] = 1.0;
+        sound.runtime.phase.emitters[OWN][emitter::ALIVE] = 1.0;
+        sound.runtime.phase.emitters[OWN][emitter::GENERATION] = 1.0;
+        sound.runtime.phase.entity_count = OWN + 1;
+
+        let idle_hash = zero_hash("IDLE");
+        let set_saber = |receiver: &mut Receiver, state_hash: u32, blades_off: u8| {
+            let mut snap = HeroAudioSnapshot::default();
+            snap.saber_count = 1;
+            snap.sabers[0] = Some(HeroSaberState {
+                owner_slot: 10,
+                owner_generation: 1,
+                weapon_hash: zero_hash("inv_quad_blade"),
+                combo_hash: 0,
+                state_hash,
+                blades_off,
+                thrown: false,
+                position: [0.0, 0.0, 0.0],
+                human: true,
+            });
+            receiver.hero_audio = Some(Box::new(snap));
+        };
+        let step = |sound: &mut Sound, receiver: &Receiver, wall: f64| {
+            sound.runtime.clear_output();
+            let f = &mut sound.runtime.phase.frame;
+            f.fill(0.0);
+            f[frame::DT] = 1.0 / 60.0;
+            f[frame::WALL_NOW] = wall;
+            f[frame::NOW] = wall;
+            f[frame::RATE] = 48000.0;
+            f[frame::RUNNING] = 1.0;
+            f[frame::MAX_VOICES] = 32.0;
+            f[frame::VIRTUAL_VOICES] = 64.0;
+            f[frame::FZ] = -1.0;
+            f[frame::UY] = 1.0;
+            f[frame::EFFECTS_VOLUME] = 1.0;
+            f[frame::CHANNELS] = 2.0;
+            f[frame::OWN] = OWN as f64;
+            sound.runtime.events.clear();
+            if !sound.runtime.phase.started {
+                let mut start = [0.; event::STRIDE];
+                start[event::KIND] = event_kind::START as f64;
+                sound.runtime.events.push(start);
+            }
+            sound.sync_hero_audio(receiver);
+            sound.runtime.step(&mut sound.queries);
+        };
+        let live_sounds = |sound: &Sound| -> Vec<usize> {
+            sound
+                .runtime
+                .phase
+                .engine
+                .voices
+                .iter()
+                .filter(|v| !v.done)
+                .map(|v| v.sound)
+                .collect()
+        };
+
+        // 1. Spawn standing with 2 front blades lit (bits 2,3 off): TurnOn + hum play.
+        set_saber(&mut receiver, idle_hash, 0b1100);
+        step(&mut sound, &receiver, 0.02);
+        let live = live_sounds(&sound);
+        assert!(live.contains(&0) && live.contains(&2), "spawn 2-blade ignite: {live:?}");
+        let hum_id = sound.runtime.phase.swbf2().unwrap().sabers.hum_voice(OWN);
+        assert_ne!(hum_id, audio_control::engine::SILENT);
+
+        // 2. Attack lights rear 2 blades (0b0011 -> 0b1111): plays TurnOn while keeping the SAME hum voice.
+        let before_starts = sound.runtime.phase.engine.stats[2];
+        set_saber(&mut receiver, zero_hash("SWING_ALL"), 0b0000);
+        step(&mut sound, &receiver, 0.04);
+        assert_eq!(sound.runtime.phase.swbf2().unwrap().sabers.hum_voice(OWN), hum_id);
+        assert_eq!(sound.runtime.phase.engine.stats[2], before_starts + 1, "rear blades ignite sound");
+
+        // 3. Returning to idle extinguishes rear 2 blades (0b1111 -> 0b0011): plays TurnOff while keeping hum.
+        let before_starts = sound.runtime.phase.engine.stats[2];
+        set_saber(&mut receiver, idle_hash, 0b1100);
+        step(&mut sound, &receiver, 0.06);
+        assert_eq!(sound.runtime.phase.swbf2().unwrap().sabers.hum_voice(OWN), hum_id);
+        assert!(live_sounds(&sound).contains(&1), "rear blades extinguish sound");
+        assert_eq!(sound.runtime.phase.engine.stats[2], before_starts + 1);
+
+        // 4. Crouching in IDLE extinguishes all blades: plays TurnOff and stops hum.
+        sound.runtime.phase.emitters[OWN][emitter::POSTURE] = 1.0;
+        let before_starts = sound.runtime.phase.engine.stats[2];
+        step(&mut sound, &receiver, 0.08);
+        assert!(!sound.runtime.phase.swbf2().unwrap().sabers.blade_active(OWN));
+        assert_eq!(sound.runtime.phase.engine.stats[2], before_starts + 1, "crouch TurnOffSound");
+
+        // 5. Standing back up re-ignites front 2 blades: plays TurnOn and starts hum again.
+        sound.runtime.phase.emitters[OWN][emitter::POSTURE] = 0.0;
+        step(&mut sound, &receiver, 0.20);
+        assert!(sound.runtime.phase.swbf2().unwrap().sabers.blade_active(OWN));
+        assert_ne!(sound.runtime.phase.swbf2().unwrap().sabers.hum_voice(OWN), audio_control::engine::SILENT);
+    }
+
+    #[test]
+    fn wire_online_hero_audio_drives_sabers_masks_combos_choke_throws_powers_contacts_and_cleanup() {
+        use audio_control::swbf2::{
+            zero_hash, ComboSoundSet, ComboSoundTrigger, ComboStateSounds, Swbf2Class,
+        };
+        use bfe_sim::combat::combo::LoopMode;
+        use bfe_sim::wire::{
+            melee::{CastPose, Display, MeleePose, TumblePose, ID_BASE, SCHEMA as MELEE_SCHEMA},
+            thrown::{Launch, Throw, ID_BASE as THROW_ID_BASE, SCHEMA as THROW_SCHEMA},
+        };
+
+        let mut runtime = Runtime::new_for_family(19, bfe_family::GameFamily::Swbf2);
+        let mut output = Output::new(48000., 2, false, false, false, false, false);
+        output.reserve_controls(COMMANDS);
+        for slot in 0..audio::output::VOICES {
+            output.voice(slot, true);
+        }
+        output.voices.reserve_samples(1);
+        runtime.phase.engine.samples.push(audio_control::engine::Sample {
+            render_id: 0,
+            duration: 1.0,
+            rate: 48000.,
+            scale: 1.,
+            available: true,
+        });
+        let make_snd = |looping: bool| audio_control::engine::Sound {
+            kind: 1,
+            bus: usize::MAX,
+            pitch: 1.,
+            pitch_dev: 0.,
+            gain: 0.85,
+            gain_dev: 0.,
+            reverb: 0.,
+            looping,
+            pan: 0.,
+            mode3d: true,
+            doppler: true,
+            bias: 0.0001,
+            priority: 0.5,
+            curve: audio_control::engine::Curve { roll_in: 0., min: 15., mute: 80., max: 80., roll: 1. },
+            probability: 1.,
+            interval: 0.,
+            interval_dev: 0.,
+            random_position: false,
+            cycle: -2,
+            next: f64::NEG_INFINITY,
+            stream: usize::MAX,
+            entries: vec![audio_control::engine::Entry {
+                id: 0,
+                weight: 1.,
+                interval: 0.,
+                dev: 0.,
+                next: f64::NEG_INFINITY,
+            }],
+        };
+        // Sounds:
+        // 0=turn_on, 1=turn_off, 2=on_hum, 3=swing_sfx, 4=saber_hit, 5=saber_deflect,
+        // 6=push_cast, 7=choke_hold_loop, 8=throw_launch, 9=throw_twirl_loop.
+        for (i, lp) in [
+            (0, false),
+            (1, false),
+            (2, true),
+            (3, false),
+            (4, false),
+            (5, false),
+            (6, false),
+            (7, true),
+            (8, false),
+            (9, true),
+        ] {
+            runtime.phase.engine.sounds.push(make_snd(lp));
+            runtime.phase.swbf2_mut().unwrap().sound_groups.push(i as u32);
+        }
+        runtime.phase.classes = vec![[-1.; class::STRIDE]; 5];
+        runtime.phase.swbf2_mut().unwrap().classes = vec![Swbf2Class::default(); 5];
+        // 1: push power weapon, 2: choke power weapon, 3: throw weapon, 4: throw ordnance twirl
+        runtime.phase.classes[1][class::FIRE] = 6.0;
+        runtime.phase.classes[2][class::FIRE_LOOP] = 7.0;
+        runtime.phase.classes[3][class::FIRE] = 8.0;
+        runtime.phase.classes[4][class::ORDNANCE] = 9.0;
+        let quad_blade = zero_hash("inv_quad_blade");
+        let caster_blade = zero_hash("inv_caster_blade");
+        let push_wpn = zero_hash("inv_push_wpn");
+        let choke_wpn = zero_hash("inv_choke_wpn");
+        let throw_wpn = zero_hash("inv_throw_wpn");
+        let throw_ord = zero_hash("inv_throw_ord");
+        let combo_hash = zero_hash("inv_combo");
+        let idle_hash = zero_hash("IDLE");
+        let swing_hash = zero_hash("SWING_ALL");
+        {
+            let sw = runtime.phase.swbf2_mut().unwrap();
+            // 0: quad_blade & caster_blade (shared test blade class)
+            sw.classes[0].saber_turn_on = 0;
+            sw.classes[0].saber_turn_off = 1;
+            sw.classes[0].saber_on_hum = 2;
+            sw.classes[0].saber_hit = 4;
+            sw.classes[0].saber_deflect = 5;
+            // 3: throw weapon -> throw ordnance (4)
+            sw.classes[3].ordnance_class = 4;
+
+            sw.register_class_hash(quad_blade, 0);
+            sw.register_class_hash(caster_blade, 0);
+            sw.register_class_hash(push_wpn, 1);
+            sw.register_class_hash(choke_wpn, 2);
+            sw.register_class_hash(throw_wpn, 3);
+            sw.register_class_hash(throw_ord, 4);
+            let cidx = sw.combos.len();
+            sw.combos.push(ComboSoundSet {
+                combo_hash,
+                states: vec![ComboStateSounds {
+                    state_hash: swing_hash,
+                    triggers: vec![ComboSoundTrigger { sound: 3, delay_s: 0.0 }],
+                }],
+            });
+            sw.register_combo_hash(combo_hash, cidx);
+            sw.finalize_lookups();
+        }
+
+        let hero_classes = vec![
+            None,
+            Some(super::super::sound_data::Swbf2HeroAudioClass {
+                saber_weapon_hash: quad_blade,
+                combo_hash,
+                state_hashes: vec![idle_hash, swing_hash],
+                throw_weapon_hash: throw_wpn,
+            }),
+            Some(super::super::sound_data::Swbf2HeroAudioClass {
+                saber_weapon_hash: caster_blade,
+                combo_hash,
+                state_hashes: vec![idle_hash, swing_hash],
+                throw_weapon_hash: 0,
+            }),
+        ];
+        let prepared = Prepared {
+            runtime,
+            output,
+            streams: super::super::stream_assets::Assets::new(Vec::new(), Vec::new()),
+            voice_segments: Vec::new(),
+            actor_classes: Vec::new(),
+            actor_limits: vec![[300., 9., 0.]; 3],
+            swbf2_hero_classes: hero_classes,
+            weapon_classes: Vec::new(),
+            prediction_weapons: Vec::new(),
+            combat_classes: Vec::new(),
+            stations: Vec::new(),
+            posts: Vec::new(),
+            post_building: Vec::new(),
+            music: Vec::new(),
+            spaces: Vec::new(),
+            space_boxes: Vec::new(),
+            enhanced: Vec::new(),
+            enhanced_base: 0,
+            headphones: None,
+            sound_names: Vec::new(),
+        };
+        let collision = std::rc::Rc::new(std::cell::RefCell::new(Box::new(
+            bfe_sim::collision::CollisionOwner::new(),
+        )));
+        let mut sound = Sound::new(prepared, collision, 0);
+        sound.output = None;
+
+        // Pure online Receiver: zero IA side channels (`hero_audio`, `contacts`, `infantry`, `powers` all None).
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        assert!(receiver.hero_audio.is_none());
+        assert!(receiver.contacts.is_none());
+        assert!(receiver.infantry.is_none());
+        assert!(receiver.powers.is_none());
+        receiver.epoch = 1.0;
+        receiver.clock.shown = 105.0;
+        receiver.own.id = 10.0;
+        receiver.own.generation = 1.0;
+        receiver.own.alive = true;
+        receiver.own.class = 1;
+        receiver.own.tick = 105.0;
+        // Remote caster hero at slot 20, gen 2, class 2 (receiver slot 0 => emitter 1).
+        let mut remote_row = [0.; r::STRIDE];
+        remote_row[r::KIND] = k::SOLDIER as f64;
+        remote_row[r::ID] = 20.0;
+        remote_row[r::GENERATION] = 2.0;
+        remote_row[r::CLASS_ID] = 2.0;
+        remote_row[r::POSITION] = 4.0;
+        remote_row[r::HEALTH] = 100.0;
+        remote_row[r::DEAD] = 0.0;
+        receiver.set_test_row(0, remote_row);
+
+        let push_display = |receiver: &mut Receiver, slot: u32, gen: u32, display: Display| {
+            let mut bytes = Vec::new();
+            display.encode_into(&mut bytes);
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::SUMMARY as f64;
+            row[r::SCHEMA] = MELEE_SCHEMA;
+            row[r::ID] = ID_BASE + f64::from(slot);
+            row[r::GENERATION] = f64::from(gen);
+            receiver.publications.push(&row, &bytes);
+        };
+        let push_throw = |receiver: &mut Receiver, slot: u32, gen: u32, throw: Throw| {
+            let mut bytes = Vec::new();
+            throw.encode_into(&mut bytes);
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::SUMMARY as f64;
+            row[r::SCHEMA] = THROW_SCHEMA;
+            row[r::ID] = THROW_ID_BASE + f64::from(slot);
+            row[r::GENERATION] = f64::from(gen);
+            receiver.publications.push(&row, &bytes);
+        };
+        let mut next_event_id = 1.0;
+        let mut push_schema8 = |receiver: &mut Receiver, tick: f64, json: &str| {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::COMBAT as f64;
+            row[r::SCHEMA] = 8.0;
+            row[r::ID] = next_event_id;
+            next_event_id += 1.0;
+            row[r::TICK] = tick;
+            receiver.publications.push(&row, json.as_bytes());
+        };
+
+        let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let step = |sound: &mut Sound, receiver: &mut Receiver| {
+            sound.advance_test_clock(800);
+            sound.frame_for_test(receiver, &listener, 1.0 / 60.0, None, ([100., 100., 100., 100.], false));
+            receiver.publications.clear();
+            sound.drain_test_mailbox();
+        };
+        let live_sounds = |sound: &Sound| -> Vec<usize> {
+            sound.runtime.phase.engine.voices.iter().filter(|v| !v.done).map(|v| v.sound).collect()
+        };
+
+        // 1. Own quad-blade hero spawns with 2 blades lit (0b1100 off), remote caster starts
+        // with 0 blades lit (0b1111 off) and holding Force Choke; also send power cast, burn (ignored),
+        // and melee hit/deflect contact events.
+        push_display(&mut receiver, 10, 1, Display {
+            melee: Some(MeleePose { state: 0, origin: 100., loop_mode: LoopMode::Wrap, clip_len: 1., blades_off: 0b1100, reaction: None, swing_turn: 0. }),
+            ..Display::default()
+        });
+        push_display(&mut receiver, 20, 2, Display {
+            melee: Some(MeleePose { state: 0, origin: 100., loop_mode: LoopMode::Wrap, clip_len: 1., blades_off: 0b1111, reaction: None, swing_turn: 0. }),
+            cast: Some(CastPose { weapon: choke_wpn, fire_anim: 0, origin: 100., holding: true }),
+            ..Display::default()
+        });
+        push_schema8(&mut receiver, 104., &format!(
+            r#"{{"kind":"power","action":"cast","weaponId":{push_wpn},"ownerId":20,"ownerGeneration":2,"position":[4,0,0]}}"#
+        ));
+        push_schema8(&mut receiver, 104., &format!(
+            r#"{{"kind":"power","action":"burn","weaponId":{push_wpn},"ownerId":20,"ownerGeneration":2,"position":[4,0,0],"name":"fx","duration":1}}"#
+        ));
+        push_schema8(&mut receiver, 104., &format!(
+            r#"{{"kind":"contact","action":"hit","weaponId":{quad_blade},"ownerId":10,"ownerGeneration":1,"targetId":20,"targetGeneration":2,"position":[2,1,0],"name":"left"}}"#
+        ));
+        push_schema8(&mut receiver, 104., &format!(
+            r#"{{"kind":"contact","action":"deflected","weaponId":{caster_blade},"ownerId":10,"ownerGeneration":1,"targetId":20,"targetGeneration":2,"position":[3,1,0]}}"#
+        ));
+
+        step(&mut sound, &mut receiver);
+        let live = live_sounds(&sound);
+        assert!(live.contains(&0), "own saber ignite missing: {live:?}");
+        assert!(live.contains(&2), "own saber hum missing: {live:?}");
+        assert!(live.contains(&4), "melee contact hit missing: {live:?}");
+        assert!(live.contains(&5), "melee contact deflect missing: {live:?}");
+        assert!(live.contains(&6), "power cast missing: {live:?}");
+        assert!(live.contains(&7), "choke hold loop missing: {live:?}");
+        assert!(sound.runtime.phase.swbf2().unwrap().sabers.blade_active(OWN));
+        assert!(!sound.runtime.phase.swbf2().unwrap().sabers.blade_active(1), "remote caster 0-blade mask stays silent");
+
+        // 2. Switch own hero to 4-blade SWING_ALL (combo sound 3) + throw saber launch & twirl;
+        // light 1 blade on remote caster and release choke hold.
+        receiver.clock.shown = 106.0;
+        receiver.own.tick = 106.0;
+        push_throw(&mut receiver, 10, 1, Throw {
+            press: Some(105.),
+            launch: Some(Launch {
+                tick: 105.,
+                origin: [0., 1.2, 1.],
+                direction: [0., 0., 1.],
+                speed: 18.,
+                out_time: 0.5,
+                return_time: 0.3,
+                rotation_rate: 4.,
+                release: [0., 1.2, 0.5],
+            }),
+        });
+        push_display(&mut receiver, 10, 1, Display {
+            melee: Some(MeleePose { state: 1, origin: 106., loop_mode: LoopMode::None, clip_len: 0.5, blades_off: 0b0000, reaction: None, swing_turn: 0. }),
+            ..Display::default()
+        });
+        push_display(&mut receiver, 20, 2, Display {
+            melee: Some(MeleePose { state: 0, origin: 106., loop_mode: LoopMode::Wrap, clip_len: 1., blades_off: 0b1110, reaction: None, swing_turn: 0. }),
+            ..Display::default()
+        });
+        step(&mut sound, &mut receiver);
+        let live = live_sounds(&sound);
+        assert!(live.contains(&3), "combo swing trigger missing: {live:?}");
+        assert!(live.contains(&8) && live.contains(&9), "thrown saber launch+twirl missing: {live:?}");
+        assert!(!live.contains(&7), "released choke loop must stop: {live:?}");
+        assert!(sound.runtime.phase.swbf2().unwrap().sabers.blade_active(1), "remote caster 1-blade mask ignited");
+
+        // 3. Catch own throw (twirl stops, own hum returns) and tumble remote caster (extinguishes blade).
+        receiver.clock.shown = 108.0;
+        receiver.own.tick = 108.0;
+        push_throw(&mut receiver, 10, 1, Throw::IDLE);
+        push_display(&mut receiver, 20, 2, Display {
+            melee: Some(MeleePose { state: 0, origin: 106., loop_mode: LoopMode::Wrap, clip_len: 1., blades_off: 0b1110, reaction: None, swing_turn: 0. }),
+            tumble: Some(TumblePose { phase: 1, flags: 1, origin: 107., angle_origin: 0., spin_rate: 5., heading: 0. }),
+            ..Display::default()
+        });
+        step(&mut sound, &mut receiver);
+        let live = live_sounds(&sound);
+        assert!(!live.contains(&9), "caught throw twirl must stop: {live:?}");
+        assert!(sound.runtime.phase.swbf2().unwrap().sabers.blade_active(OWN));
+        assert!(!sound.runtime.phase.swbf2().unwrap().sabers.blade_active(1), "tumbling hero must extinguish saber");
+
+        // 4. Epoch transition clears all wire state and extinguishes own hero cleanly (zero leaked loops).
+        receiver.epoch = 2.0;
+        step(&mut sound, &mut receiver);
+        assert!(!sound.runtime.phase.swbf2().unwrap().sabers.blade_active(OWN), "epoch reset must extinguish own saber");
+        assert!(sound.wire_displays.is_empty() && sound.wire_throws.is_empty());
+        let live_after_epoch = live_sounds(&sound);
+        assert!(!live_after_epoch.contains(&2) && !live_after_epoch.contains(&7) && !live_after_epoch.contains(&9),
+            "no hum/choke/throw loops may survive epoch reset: {live_after_epoch:?}");
     }
 }
 

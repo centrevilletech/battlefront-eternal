@@ -80,7 +80,8 @@ fn unit_class(cx: &mut Cx, def: &Value) -> Result<Call, AdmitError> {
     let id = definition_id(cx, DefinitionKind::Class, def)?;
     let captures = match def.get("CapturePosts") { None | Some(Value::Null) => true, Some(Value::Number(n)) => *n != 0.0, Some(_) => true };
     let vehicle = health_type(def.get("HealthType"), "") == "vehicle";
-    // `def.HealthGainEffect || 'Powerup_blue'`: a truthy value is the name.
+    // `def.HealthGainEffect || 'Powerup_blue'` (2004; a 2005 class has no
+    // default): a truthy value is the name.
     let effect = |value: Option<&Value>, fallback: &str| -> Result<String, AdmitError> {
         match value {
             Some(Value::String(s)) if !s.is_empty() => Ok(s.to_string()),
@@ -89,8 +90,9 @@ fn unit_class(cx: &mut Cx, def: &Value) -> Result<Call, AdmitError> {
             _ => Ok(fallback.to_string()),
         }
     };
-    let health = effect(def.get("HealthGainEffect"), "Powerup_blue")?;
-    let ammo = effect(def.get("AmmoGainEffect"), "Powerup_red")?;
+    let (health_default, ammo_default) = super::super::units::gain_effect_defaults(cx.battle.family);
+    let health = effect(def.get("HealthGainEffect"), health_default)?;
+    let ammo = effect(def.get("AmmoGainEffect"), ammo_default)?;
     let label = text(def.get("displayName"))?;
     let mut call = Call::default();
     let row = F4UnitClass { def: id, captures, vehicle, health_effect: cx.intern(&mut call, &health),
@@ -444,11 +446,37 @@ pub(crate) fn admit_rules(world: &mut World, cx: &mut Cx, calls: &mut Calls, bir
     if let Some(request) = world.battle.rule_request.as_ref().cloned() {
         let objects = mission_objects(world, cx, births);
         let regions = cx.battle.world.get("regions").and_then(bfe_content::Value::as_array);
-        let call = super::rule_selection::encode(&request, objects, regions, |call, label| cx.intern(call, label));
+        let flags = flag_placements(cx);
+        let space = crate::space::SpaceBattlefield::should_attach(cx.content);
+        let call = super::rule_selection::encode(&request, objects, regions, &flags, space, |call, label| cx.intern(call, label));
         dispatch(world, cx, calls, super::rule_selection::EXPORT, call)?;
         world.battle.rule_request = None;
     }
     Ok(())
+}
+
+/// The 2005 map's flags (placed objects of class base `flag`), in admission
+/// order: class, then name, team, home position and the class's `LifeSpan`,
+/// `MapTexture` and `MapScale`.
+fn flag_placements(cx: &Cx) -> Vec<(String, crate::battle::ctf::FlagHome)> {
+    let Some(data) = &cx.battle.swbf2 else { return Vec::new() };
+    let classes = data.map_admission.map_data.get("classes");
+    let property = |class: &str, key: &str| {
+        let properties = classes?.get(class)?.get("properties")?.as_array()?;
+        properties.iter().rev().filter_map(Value::as_array)
+            .find(|p| p.first().and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case(key)))
+            .and_then(|p| p.get(1)?.as_str().map(str::trim).map(str::to_owned))
+    };
+    let number = |class: &str, key: &str| property(class, key)?.parse::<f64>().ok().filter(|v| v.is_finite());
+    data.map_admission.placed.iter()
+        .filter(|o| o.base.eq_ignore_ascii_case("flag") && !o.name.is_empty())
+        .map(|o| (o.class.clone(), crate::battle::ctf::FlagHome {
+            name: o.name.clone(), team: f64::from(o.team), home: o.position, life_span: number(&o.class, "LifeSpan"),
+            map_icon: property(&o.class, "MapTexture").filter(|n| !n.is_empty()), map_scale: number(&o.class, "MapScale"),
+            geometry: property(&o.class, "GeometryName").filter(|n| !n.is_empty()),
+            carried_geometry: property(&o.class, "CarriedGeometryName").filter(|n| !n.is_empty()),
+        }))
+        .collect()
 }
 
 /// Build the host's cold index from authored instance names and the handles
@@ -481,6 +509,9 @@ fn mission_objects(world: &mut World, cx: &Cx, animations: &[(F4Handle, Vec<Stri
                 }
             }
         }
+    }
+    for (index, (class, flag)) in flag_placements(cx).into_iter().enumerate() {
+        rows.push(NamedObject { object: ObjectHandle::Flag(index as u32), name: Some(flag.name), class: Some(class) });
     }
     let s = &world.sim.store;
     let label = |id| String::from_utf16_lossy(world.sim.strings.units(id));

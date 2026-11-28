@@ -84,8 +84,17 @@ impl World<'_, '_> {
     }
     fn recycle(&mut self, s: &mut Store, r: Ref<Character>) {
         f4_core::recycle(&mut self.w.battle, s, r);
+        if let Some(mode) = super::f4_tail::event_rules_mut(self.w) {
+            mode.reset_personal_points(r);
+        }
+        if let Some(award) = self.w.battle.hero_award.as_mut() {
+            award.roster_changed(r, None);
+        }
     }
     fn reassign(&mut self, s: &Store, r: Ref<Character>) {
+        if let Some(award) = self.w.battle.hero_award.as_mut() {
+            award.roster_changed(r, s.character.get(r).map(|c| c.team as usize));
+        }
         if self.born == Some(r) {
             self.born = None;
             f4_core::mark_character_in(&mut self.w.battle, r);
@@ -98,6 +107,9 @@ impl World<'_, '_> {
     }
 }
 impl RosterWorld for World<'_, '_> {
+    fn is_swbf2_mission(&self) -> bool {
+        self.w.movement.family() == bfe_family::GameFamily::Swbf2 && self.w.has_mission()
+    }
     fn recycle_record(&mut self, s: &mut Store, r: Ref<Character>) {
         self.recycle(s, r);
     }

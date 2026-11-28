@@ -23,6 +23,11 @@ pub(super) struct Cockpit<'a> {
 }
 
 impl Cockpit<'_> {
+    /// Whether the Space flight frame holds the player's seat (a craft's or a chair gun's).
+    pub(super) fn seated(&self) -> bool {
+        self.vehicle.is_some()
+    }
+
     pub(super) fn view<'a>(&'a self, mission: BattleView<'a>) -> BattleView<'a> {
         match self.vehicle {
             Some(vehicle) => BattleView {
@@ -32,6 +37,7 @@ impl Cockpit<'_> {
                 contacts: &self.contacts,
                 systems: if self.systems.is_empty() { mission.systems } else { &self.systems },
                 leaving: mission.leaving || self.leaving,
+                enter_prompt: None,
                 ..mission
             },
             None => BattleView {
@@ -196,6 +202,7 @@ impl FlightMap {
             boost: (now.energy_max > 0.).then(|| gauge(old.energy, now.energy, now.energy_max)),
             slots,
             landing: now.can_land.then_some(Caption::Key("ifs.controls.General.Land_Takeoff")),
+            ground: None,
         };
         Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), target, contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
     }

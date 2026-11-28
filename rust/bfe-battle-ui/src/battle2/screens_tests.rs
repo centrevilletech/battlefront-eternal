@@ -35,6 +35,11 @@ pub(super) fn view() -> BattleView<'static> {
         events: &[],
         scores: &[],
         leaving: false,
+        flags: &[],
+        markers: &[],
+        hero_offer: None,
+        names: &[],
+        enter_prompt: None,
     }
 }
 fn draws(s: &mut Screens, v: &BattleView<'_>, f: f32) -> (Vec<f32>, Vec<f32>) {
@@ -122,6 +127,7 @@ fn a_landing_hint_draws_the_current_pilot_key_and_keeps_its_unbound_action() {
         boost: None,
         slots: [None; 2],
         landing: Some(Caption::Literal("Zone")),
+        ground: None,
     };
     for (seat, key, expected) in [
         (Seat::Pilot, "Q", [true, false, true]),
@@ -579,6 +585,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
             boost: Some(health),
             slots: [None, None],
             landing: Some(caption),
+            ground: None,
         });
         surface.batch.begin();
         // Most of the batch is already taken by the world's overlays.
@@ -781,6 +788,7 @@ fn turret_seat_draws_heat_ring_symmetric_cooldown_arcs_and_overheat_notice() {
         boost: None,
         slots: [Some(base_slot), None],
         landing: None,
+        ground: None,
     });
     screens.draw(&mut surface, &v, [1024., 768.], 0.5);
     let heat_quads = |surface: &OwnedUiSurface| -> usize {
@@ -936,6 +944,7 @@ fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
         boost: None,
         slots: [Some(primary), Some(secondary)],
         landing: None,
+        ground: None,
     });
     // Full clip: 10 clip segments, no primary refire, 3 of 5 secondary segments at 0.6.
     screens.draw(&mut surface, &v, [1024., 768.], 0.5);

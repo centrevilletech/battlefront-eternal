@@ -94,6 +94,37 @@ impl Streams {
     /// The sound and category of every stream voice playing (bench telemetry).
     pub fn census(&self) -> impl Iterator<Item = (usize, usize)> + '_ { self.voices.iter().filter(|v| v.active && v.sounding).map(|v| (v.sound, v.category)) }
     pub fn busy(&self, bus: usize, e: &Engine) -> bool { self.voices.iter().any(|v| v.active && v.sounding && e.sounds[v.sound].bus == bus) }
+    pub(crate) fn is_unavailable(&self, e: &Engine, segment: usize) -> bool { self.unavailable(e, segment) }
+    pub(crate) fn first_playable(&self, e: &Engine, sound_id: usize) -> Option<usize> { self.first_playable_segment(e, sound_id) }
+    pub fn has_active_sound(&self, sound: usize) -> bool { self.voices.iter().any(|v| v.active && v.sound == sound) }
+    pub(crate) fn stop_sound(&mut self, e: &mut Engine, sound: usize, fade: f64) {
+        for id in 0..STREAM_VOICES {
+            if self.voices[id].active && self.voices[id].sound == sound {
+                self.stop_id(e, id, fade);
+            }
+        }
+    }
+    pub(crate) fn lowest_active_in_group(
+        &self,
+        pred: impl Fn(usize) -> bool,
+        score_of: impl Fn(usize, Option<Point>) -> f64,
+    ) -> Option<(usize, f64)> {
+        let mut best: Option<(usize, f64)> = None;
+        for (id, v) in self.voices.iter().enumerate() {
+            if v.active && pred(v.stream) {
+                let sc = score_of(v.sound, v.position);
+                if best.is_none_or(|(_, cur)| sc < cur) {
+                    best = Some((id, sc));
+                }
+            }
+        }
+        best
+    }
+    pub(crate) fn stop_voice_id(&mut self, e: &mut Engine, id: usize, fade: f64) {
+        if id < self.voices.len() {
+            self.stop_id(e, id, fade);
+        }
+    }
     /// Counts all currently active stream voices across every stream channel.
     pub fn active_count(&self) -> usize { self.voices.iter().filter(|v| v.active).count() }
     /// Counts active stream voices whose stream index matches `pred`.
@@ -299,8 +330,17 @@ impl Streams {
             let mut gain = self.level(e, id); let v = &mut self.voices[id]; let reverb = e.sounds[v.sound].reverb; let mode3d = e.sounds[v.sound].mode3d;
             if let Some(position) = v.position {
                 if v.spatial {
-                    let (distance, span, local) = e.listener.place(position); let shape = if e.enhanced { acoustics.shape(v.category, true, distance, 0.0) } else { crate::engine::Shape { send: space_send, ..Default::default() } };
-                    gain *= v.placement.curve.gain(distance); if !e.enhanced { gain *= v.placement.curve.openal(distance); } gain *= shape.gain;
+                    let (distance, span, local) = e.listener.place(position);
+                    let shape = if e.enhanced {
+                        if e.swbf2_voice_scoring {
+                            acoustics.shape_swbf2(v.category, true, distance, v.placement.curve, 0.0)
+                        } else {
+                            acoustics.shape(v.category, true, distance, 0.0)
+                        }
+                    } else {
+                        crate::engine::Shape { send: space_send, ..Default::default() }
+                    };
+                    gain *= v.placement.curve.gain(distance); if !e.enhanced && !e.swbf2_voice_scoring { gain *= v.placement.curve.openal(distance); } gain *= shape.gain;
                     Self::place(e, id, &mut v.placement, local, span, shape, reverb);
                 } else if mode3d { gain *= v.placement.curve.gain(length(sub(position, e.listener.ear))); }
             }
@@ -323,7 +363,7 @@ impl Streams {
             if sent != v.sent { v.sent = sent; e.placements.extend_from_slice(&[(64 + id * 12) as f64, p[0], p[1], p[2], spread, lfe]); }
         }
         if e.enhanced && (shape.cutoff - v.cutoff).abs() > 10.0 { v.cutoff = shape.cutoff; e.commands.extend_from_slice(&[render::STREAM_PARAM as f64, id as f64, 0.0, shape.cutoff.min(e.sample_rate / 2.0), 0.03, e.now]); }
-        let send = shape.send * if e.enhanced { reverb } else { 1.0 };
+        let send = shape.send * if e.enhanced || e.swbf2_voice_scoring { reverb } else { 1.0 };
         if v.send_target.set(send, e.now, 0.05) { e.commands.extend_from_slice(&[render::STREAM_PARAM as f64, id as f64, 1.0, send, 0.05, e.now]); }
     }
 }

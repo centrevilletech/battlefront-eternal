@@ -22,6 +22,12 @@ use three::Vector3;
 /// them for another native command or a foreign body service.
 pub trait PhaseWorld: SpawningWorld + RulesWorld {
     fn visit_members(&mut self, s: &mut Store, visit: &mut dyn FnMut(&mut Store, Member));
+    /// The space battle's flying craft: each pilot's Character with his craft's
+    /// bounding sphere (centre, radius). None outside a space battle.
+    fn flying(&mut self, _s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) { out.clear(); }
+    /// The Characters carrying a flag after this tick's flag step, for the
+    /// soldiers' movement (a carrier may not jet).
+    fn flag_carriers(&mut self, _s: &Store, _carriers: &[Ref<Character>]) {}
     fn award_capture(&mut self, s: &mut Store, post: Ref<Post>) {
         let mut seen = 0;
         self.visit_members(s, &mut |s, m| {
@@ -70,12 +76,17 @@ pub struct Scratch {
     victims: Vec<Victim>,
     points: Vec<Vector3>,
     spawning: spawning::Scratch,
+    walkers: Vec<super::ctf::Walker>,
+    flag_events: Vec<Event>,
+    flying: Vec<(Ref<Character>, [f64; 3], f64)>,
+    carriers: Vec<Ref<Character>>,
 }
 impl Scratch {
     pub fn reserve_spawn_points(&mut self,points:usize){self.spawning.reserve_points(points);}
     pub fn new(members: usize, posts: usize, mobile: usize, victims: usize) -> Self {
         Self { capturers: Vec::with_capacity(members), events: Vec::with_capacity(posts),
-            mobile: Vec::with_capacity(mobile), victims: Vec::with_capacity(victims), points: Vec::with_capacity(victims), spawning: spawning::Scratch::new(posts + mobile, 0) }
+            mobile: Vec::with_capacity(mobile), victims: Vec::with_capacity(victims), points: Vec::with_capacity(victims), spawning: spawning::Scratch::new(posts + mobile, 0),
+            walkers: Vec::new(), flag_events: Vec::new(), flying: Vec::new(), carriers: Vec::new() }
     }
 }
 
@@ -157,9 +168,55 @@ pub fn update_battle_with_scratch<W: PhaseWorld + ?Sized>(
         else { spawning::clock(s, dt, world); }
     }
     rules.tick(s, dt, strings, &stats_active, world);
+    step_flags(dt, s, world, scratch, rules);
     if ai {
         if let Some(waves) = rules.mission_waves() { if dt > 0.0 { waves.update(s, strings, world, random, &mut scratch.spawning); } }
         else { spawning::update_characters_with_scratch(s, dt, strings, world, random, &mut scratch.spawning); }
+    }
+}
+
+/// Capture the Flag: carriers carry or fall, lying flags count down or are
+/// taken, watched regions report who came in; the mode script hears it all in
+/// the next rules delivery. It follows the rules tick, so a mission's setup
+/// (run on its first tick) settles its flags before any soldier can reach one.
+fn step_flags<W: PhaseWorld + ?Sized>(dt: f64, s: &mut Store, world: &mut W, scratch: &mut Scratch, rules: &mut RuleSet) {
+    let RuleSet::EventDriven(mode) = rules else { return };
+    let Some(ctf) = mode.ctf_mut() else { return };
+    scratch.walkers.clear();
+    let walkers = &mut scratch.walkers;
+    world.visit_members(s, &mut |s, m| {
+        let Some(character) = m.character.filter(|_| !m.removed && m.soldier) else { return };
+        use super::ctf::{Seat, PICKUP_REACH};
+        // A seated soldier is at his craft (its place and bound radius) or at a gun that is no craft.
+        let craft = m.seated.then(|| {
+            let seat = s.character.get(character)?.unit.and_then(|u| s.unit.get(u))?.seat?;
+            let vehicle = s.seat_lease.get(seat).filter(|l| !l.released)?.vehicle?;
+            s.vehicle.get(vehicle).map(|v| (v.position, v.bound_radius))
+        });
+        let (seat, position, reach) = match craft {
+            None => (Seat::Foot, m.position, PICKUP_REACH),
+            Some(None) => (Seat::Turret, m.position, PICKUP_REACH),
+            Some(Some((at, radius))) => (Seat::Craft, at, PICKUP_REACH + radius),
+        };
+        walkers.push(super::ctf::Walker { character, team: m.team, position, alive: m.alive, held: m.held, seat, reach });
+    });
+    // A pilot in space is where his craft is, and touches with its bounding sphere.
+    world.flying(s, &mut scratch.flying);
+    for &(character, at, radius) in &scratch.flying {
+        let craft = |team| super::ctf::Walker { character, team, position: at, alive: true, held: false,
+            seat: super::ctf::Seat::Craft, reach: super::ctf::PICKUP_REACH + radius };
+        match scratch.walkers.iter_mut().find(|w| w.character == character) {
+            Some(w) => *w = craft(w.team),
+            None => if let Some(c) = s.character.get(character) { scratch.walkers.push(craft(c.team)) },
+        }
+    }
+    scratch.flag_events.clear();
+    ctf.step(dt, &scratch.walkers, &mut scratch.flag_events);
+    scratch.carriers.clear();
+    scratch.carriers.extend(ctf.flags.iter().filter_map(|f| f.carrier));
+    world.flag_carriers(s, &scratch.carriers);
+    if let Some(queue) = world.rule_events() {
+        for event in scratch.flag_events.drain(..) { queue.push(event); }
     }
 }
 

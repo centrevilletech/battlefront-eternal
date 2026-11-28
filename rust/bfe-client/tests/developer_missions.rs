@@ -602,7 +602,7 @@ fn scripted_flight_can_defeat_an_idle_player() {
         mode: options.mode.clone(), seed: options.seed,
     };
     let preferences = MissionPreferences {
-        direct_spawn: true, assault_target: Some(1), bots_per_team: Some(0),
+        direct_spawn: true, assault_target: Some(1), bots_per_team: Some(0), ..Default::default()
     };
     let context = Context::new();
     let (prepared, _) = Prepared::developer_mission_in(context.clone(), &root, &options, &selection, preferences).unwrap();
@@ -1044,6 +1044,7 @@ fn instant_action_space_sortie_boards_flies_fires_lands_and_uses_chair_gun() {
         direct_spawn: true,
         assault_target: None,
         bots_per_team: Some(0),
+        ..Default::default()
     };
     let context = Context::new();
     let (prepared, _) =

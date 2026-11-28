@@ -120,6 +120,8 @@ class InventoryTests(unittest.TestCase):
                 "firstperson/rigs/spindle.json": b"{}",
                 "firstperson/rigs/spindle.bin": b"xyz",
                 "firstperson/rigs/spindle_index.bin": b"ijk",
+                "common/shell/load2.json": b"{}",
+                "common/hud/presentation.json": b"{}",
             }
             for name, contents in files.items():
                 path = work / name
@@ -155,6 +157,11 @@ class InventoryTests(unittest.TestCase):
             rows = [[row, 2], ["common/optional.bin", 0]]
             if key == "common":
                 rows.extend([["firstperson/manifest.json", 1], ["firstperson/anims.bin", 4]])
+                # The loading screen and the battle interface: without either the step is not done.
+                interface = [["common/shell/load2.json", 9], ["common/hud/presentation.json", 7]]
+                for left_out in interface:
+                    self.assertFalse(products.core_present(key, rows + [r for r in interface if r is not left_out]))
+                rows.extend(interface)
             self.assertTrue(products.core_present(key, rows))
         self.assertFalse(products.core_present("map:loom", [["maps/loom/map.json", 20]]))
         self.assertFalse(products.core_present("map:loom", [["maps/loom/map.json", 20], ["maps/loom/geom.bin", 0]]))
@@ -190,6 +197,13 @@ class InventoryTests(unittest.TestCase):
             index.unlink()
             self.assertFalse(products.first_person_complete(root, products.inventory(root)["common"]))
 
+    def test_an_older_generation_prepares_its_maps_again_and_its_armies_when_they_predate_the_hull_rigs(self):
+        from zero_mission2 import HULL_RIGS_VERSION, MAPS_CURRENT_VERSION, still_done
+        done = ["map:alpha", "side:north", "effects:alpha", "common", "audio:alphabank"]
+        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION - 1), ["effects:alpha", "common", "audio:alphabank"])
+        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION), ["map:alpha", "effects:alpha", "common", "audio:alphabank"])
+        self.assertEqual(still_done(done, HULL_RIGS_VERSION), ["side:north", "effects:alpha", "common", "audio:alphabank"])
+
     def test_ownership_before_any_write(self):
         from zero_mission2 import PREPARED_VERSION
         modern = {"family": "swbf2", "swbf2Version": PREPARED_VERSION}
@@ -210,7 +224,13 @@ class InventoryTests(unittest.TestCase):
             ({marker: {"family": "swbf2"}}, None), ({marker: b"", "other": b"keep"}, None),
             ({new: modern, marker: {"family": "swbf1"}}, None), ({"maps/weave/map.json": {"world": "weave", "missions": {}}}, None),
             ({new: modern, "maps/weave/map.json": {"world": "weave", "missions": {}}}, None),
-            ({new: modern, "common/shell": None}, None), ({new: modern, "common/common.json": b""}, "dedicated"),
+            ({new: modern, "common/common.json": b""}, "dedicated"),
+            # The 2005 loading screen's own folder (empty when a copy stopped early), and the 2004 shell's
+            # catalog beside it or in its place.
+            ({new: modern, "common/shell": None}, "dedicated"),
+            ({new: modern, "common/shell/load2.json": {}, "common/shell/load": None}, "dedicated"),
+            ({new: modern, "common/shell/shell.json": {}}, None),
+            ({new: modern, "common/shell/load2.json": {}, "common/shell/shell.json": {}}, None),
             ({"player-file": b"keep"}, None),
         ]
         with tempfile.TemporaryDirectory() as tmp:

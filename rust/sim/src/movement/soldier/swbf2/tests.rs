@@ -59,7 +59,7 @@ fn terrain(end: f32, slope: f32, building: Option<[f32; 12]>) -> (u32, collision
     let terrain = build(Positions::F32(&floor), &indices);
     let map = MapCollision {
         tri_bounds: triangle_bounds(&positions, &indices),
-        grid: Some(TriangleGrid::new(&floor, &indices)),
+        grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
         positions: positions.into(),
         indices: indices.clone().into(),
         polygons: vec![0, 1].into(),
@@ -1692,6 +1692,42 @@ fn fast_flat_ground_push_enters_tumble_directly_and_getup_locks_look() {
     assert!((46..=50).contains(&getup_ticks), "back getup ticks={getup_ticks}");
     assert!(rig.state.tumble.is_none());
     assert_eq!(rig.mover().lock, 0.0, "lock cleared when GetUp finishes");
+}
+
+#[test]
+fn a_hero_holding_a_flag_jumps_but_has_no_force_double_jump() {
+    use crate::combat::combo::{step_soldier_combo_and_move_carrying, ComboInput, ComboMachine, ComboState, WeaponMeleeSpec};
+    let doc = serde_json::json!({
+        "nameHash": "0000beef",
+        "states": [{ "name": "IDLE", "children": [{ "key": "Duration", "values": [0.0] }] }]
+    });
+    let machine = ComboMachine::from_json_value(&doc, &WeaponMeleeSpec::default(), 30.0, |_| Some(0.5)).unwrap();
+    let jumps = |carrying: bool| {
+        let mut rig = Rig::new(false);
+        rig.tuning.energy_capacity = 60.0;
+        rig.tuning.energy_cost_jump = 0.0;
+        rig.tuning.jump_height = 3.0;
+        rig.tuning.jetpack = Some(Jetpack {
+            physics: Jet { jump: 8.0, push: 0.0, recharge: 0.0, cost: 0.0, initial: 0.0, min_border: 0.0, hover: false },
+            acceleration: 10.0,
+            energy_cost: 24.0,
+            force_jump: true,
+        });
+        rig.state = State::new(&rig.tuning);
+        let mut combo_state = ComboState::new(&machine);
+        for _ in 0..2 {
+            rig.movement
+                .with_soldier_scene(&mut rig.collision, rig.id, |mover, scene| {
+                    step_soldier_combo_and_move_carrying(&machine, &mut combo_state, &ComboInput::default(), mover,
+                        &mut rig.state, &rig.tuning, &Input { jump: true, ..Input::default() }, Actions::default(),
+                        scene, DT, carrying)
+                })
+                .unwrap();
+        }
+        (rig.state.jump_count, rig.mover().air)
+    };
+    assert_eq!(jumps(false), (2, Air::Jump), "a free hero jumps twice");
+    assert_eq!(jumps(true), (1, Air::Jump), "a carrier keeps his ground jump only");
 }
 
 #[test]

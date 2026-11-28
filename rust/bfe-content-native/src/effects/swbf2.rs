@@ -180,7 +180,28 @@ fn checked(library: &Value) -> Result<super::Effects, String> {
     Ok(compiled)
 }
 
+/// Appends the Enhanced exhaust's effect groups and mounts (enhanced_exhaust.rs)
+/// to the pack's own tables, keeping every authored entry where it is.
+fn add_enhanced_exhaust(pack: &mut Value) -> Result<(), String> {
+    let made = super::enhanced_exhaust::additions(&crate::loader::authored_json(pack));
+    let read = |v: &serde_json::Value| bfe_content::json::parse(&v.to_string()).map_err(|e| e.to_string());
+    let Value::Object(table) = pack else { return Ok(()) };
+    let table = Rc::make_mut(table);
+    for (key, rows) in [("effects", &made.effects), ("mounts", &made.mounts)] {
+        if rows.is_empty() { continue; }
+        let Some(Value::Object(inner)) = table.get(key).cloned() else { continue };
+        let mut inner = inner;
+        let inner_table = Rc::make_mut(&mut inner);
+        for (name, value) in rows {
+            inner_table.set(Rc::from(name.as_str()), read(value)?);
+        }
+        table.set(Rc::from(key), Value::Object(inner));
+    }
+    Ok(())
+}
+
 fn admit(mut pack: Value) -> Result<(Value, super::Effects), String> {
+    add_enhanced_exhaust(&mut pack)?;
     let empty = object(Vec::new());
     let library = pack.get("effects").unwrap_or(&empty);
     if let Ok(compiled) = checked(library) {
@@ -209,7 +230,7 @@ fn admit(mut pack: Value) -> Result<(Value, super::Effects), String> {
 pub(crate) fn read(textures: &Library, directory: &str) -> Option<(Value, super::Effects)> {
     let file = format!("{directory}/effects.json");
     let load = || {
-        let bytes = match std::fs::read(textures.path(&file)?) {
+        let bytes = match bfe_content::files::read_file(&textures.path(&file)?, 32 * 1024 * 1024) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.to_string()),

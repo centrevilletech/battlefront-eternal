@@ -3,7 +3,8 @@
 use crate::cameras::{Camera,bias,vector,layout::{input as I,cascade as O,lens as N,limit as L}};
 use three::{Vector3 as V,Matrix4,Matrix3,Box3};
 use three::matrix::CoordinateSystem::WebGL;
-use jsrt::{v8math as m,conv::js_min};
+use jsrt::conv::js_min;
+use v8math as m;
 use crate::shader::{SHADOW_VALUES,SHADOW_MATRICES,SHADOW_PLANES,SHADOW_SLICES};
 
 #[derive(Clone,Copy)]

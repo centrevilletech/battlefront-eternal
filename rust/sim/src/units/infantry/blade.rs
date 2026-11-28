@@ -87,6 +87,70 @@ fn attached_frame(record: &str) -> Result<(&str, Matrix4), String> {
     Ok((joint, frame))
 }
 
+/// A melee weapon's damage edges on the rig `rig`: its hilts' blades, in
+/// the weapon's fire point order, with the edges attached directly to a body
+/// joint among them; then the edges that draw no blade (a creature's claws),
+/// in their fire points' order.
+fn damage_edges(rig: &Rig, weapon: &Value) -> Result<Vec<Edge>, String> {
+    // The rig joint a hilt or a bladeless edge hangs from: its attachment's
+    // name or bone, else the bone's CRC.
+    let mount = |record: &Value| {
+        let attachment = record.get("attachment").ok_or("missing hilt attachment")?;
+        ["name", "bone"]
+            .iter()
+            .find_map(|k| rig.joint(field(attachment, k)))
+            .or_else(|| {
+                u32::from_str_radix(field(attachment, "boneCrc"), 16)
+                    .ok()
+                    .and_then(|crc| rig.joints.iter().position(|j| j.crc == crc))
+            })
+            .ok_or("unbound hilt attachment")
+    };
+    let socket = |record: &Value| {
+        let mut offset = Matrix4::default();
+        let values = array(record, "transform");
+        if values.len() != 16 {
+            return Err("invalid blade transform extent");
+        }
+        for (out, value) in offset.elements.iter_mut().zip(values) {
+            *out = value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or("invalid blade transform")?;
+        }
+        Ok(offset)
+    };
+    let mut edges = Vec::new();
+    for hilt in array(weapon, "saberHilts") {
+        let joint = mount(hilt)?;
+        for blade in array(hilt, "blades") {
+            edges.push(Edge { joint, offset: socket(blade)? });
+        }
+    }
+    // A damage edge may be attached directly to a body joint, independently
+    // of the weapon model and its visible emitters. Preserve weapon order.
+    let mut visible = edges.into_iter();
+    let mut edges = Vec::new();
+    for (field, value) in super::pairs(weapon) {
+        if field.eq_ignore_ascii_case("FirePointName") {
+            if let Some(edge) = visible.next() {
+                edges.push(edge);
+            }
+        } else if field.eq_ignore_ascii_case("AttachedFirePoint") {
+            let (bone, offset) = attached_frame(value)?;
+            let joint = rig
+                .joint(bone)
+                .ok_or_else(|| format!("missing attached firepoint joint {bone}"))?;
+            edges.push(Edge { joint, offset });
+        }
+    }
+    edges.extend(visible);
+    for edge in array(weapon, "bladelessEdges") {
+        edges.push(Edge { joint: mount(edge)?, offset: socket(edge)? });
+    }
+    Ok(edges)
+}
+
 /// Whether a blade end last recorded on tick `last` carries over to `tick`: only to the very next
 /// one, and never across the end of the tick range.
 fn follows(last: u32, tick: u32) -> bool {
@@ -197,52 +261,7 @@ impl BladePose {
                 Ok::<_, String>((id, character.clips[id].duration()))
             })
             .collect::<Result<_, _>>()?;
-        let mut edges = Vec::new();
-        for hilt in array(weapon, "saberHilts") {
-            let attachment = hilt.get("attachment").ok_or("missing hilt attachment")?;
-            let joint = ["name", "bone"]
-                .iter()
-                .find_map(|k| character.rig.joint(field(attachment, k)))
-                .or_else(|| {
-                    u32::from_str_radix(field(attachment, "boneCrc"), 16)
-                        .ok()
-                        .and_then(|crc| character.rig.joints.iter().position(|j| j.crc == crc))
-                })
-                .ok_or("unbound hilt attachment")?;
-            for blade in array(hilt, "blades") {
-                let mut offset = Matrix4::default();
-                let values = array(blade, "transform");
-                if values.len() != 16 {
-                    return Err("invalid blade transform extent".into());
-                }
-                for (out, value) in offset.elements.iter_mut().zip(values) {
-                    *out = value
-                        .as_f64()
-                        .filter(|v| v.is_finite())
-                        .ok_or("invalid blade transform")?;
-                }
-                edges.push(Edge { joint, offset });
-            }
-        }
-        // A damage edge may be attached directly to a body joint, independently
-        // of the weapon model and its visible emitters. Preserve weapon order.
-        let mut visible = edges.into_iter();
-        let mut edges = Vec::new();
-        for (field, value) in super::pairs(weapon) {
-            if field.eq_ignore_ascii_case("FirePointName") {
-                if let Some(edge) = visible.next() {
-                    edges.push(edge);
-                }
-            } else if field.eq_ignore_ascii_case("AttachedFirePoint") {
-                let (bone, offset) = attached_frame(value)?;
-                let joint = character
-                    .rig
-                    .joint(bone)
-                    .ok_or_else(|| format!("missing attached firepoint joint {bone}"))?;
-                edges.push(Edge { joint, offset });
-            }
-        }
-        edges.extend(visible);
+        let edges = damage_edges(&character.rig, weapon)?;
         if machine
             .states
             .iter()
@@ -451,6 +470,46 @@ mod tests {
         assert!(follows(u32::MAX - 1, u32::MAX));
         assert!(!follows(u32::MAX, 0), "the tick bound does not wrap round to tick 0");
         assert!(!follows(u32::MAX, u32::MAX));
+    }
+
+    // An invented claw weapon: one drawn blade on the palm named by its fire
+    // point, a body-joint edge, and two edges that draw no blade, which
+    // follow in their order on the joints they hang from (by name or CRC).
+    #[test]
+    fn edges_that_draw_no_blade_follow_the_blades_on_their_own_joints() {
+        let root = Matrix4::default().elements;
+        let json = serde_json::json!({"parts":[],"bones":[
+            {"name":"base","parent":-1,"local":root},
+            {"name":"palm","parent":0,"local":root},
+            {"name":"knuckle","parent":1,"local":root}
+        ]});
+        let actor = bfe_content::actor::build_actor(
+            &bfe_content::json::parse_bytes(&serde_json::to_vec(&json).unwrap()).unwrap(),
+            &[],
+        )
+        .unwrap();
+        let meta = bfe_content::json::parse_bytes(br#"{"fps":30}"#).unwrap();
+        let bank = Archive::new(&meta, &[]).unwrap();
+        let rig = Character::bind("beast", &Value::Null, &[], &actor, &bank, &bank).unwrap().rig;
+        let mut moved = root;
+        moved[12] = 0.75;
+        let knuckle_crc = format!("{:08x}", rig.joints[rig.joint("knuckle").unwrap()].crc);
+        let weapon = serde_json::json!({
+            "properties": [["FirePointName", "tip"], ["AttachedFirePoint", "base 0 1 0 0 0 0.5"]],
+            "saberHilts": [{"attachment": {"name": "palm"}, "blades": [{"transform": root}]}],
+            "bladelessEdges": [
+                {"attachment": {"name": "knuckle"}, "transform": moved, "length": 0.0, "width": 0.05},
+                {"attachment": {"name": "elsewhere", "boneCrc": knuckle_crc}, "transform": root}
+            ]
+        });
+        let weapon = bfe_content::json::parse_bytes(&serde_json::to_vec(&weapon).unwrap()).unwrap();
+        let edges = damage_edges(&rig, &weapon).unwrap();
+        let joints: Vec<_> = edges.iter().map(|e| e.joint).collect();
+        let at = |name| rig.joint(name).unwrap();
+        assert_eq!(joints, [at("palm"), at("base"), at("knuckle"), at("knuckle")]);
+        assert_eq!((edges[2].offset.elements[12], edges[3].offset.elements[12]), (0.75, 0.));
+        let unbound = bfe_content::json::parse_bytes(br#"{"bladelessEdges":[{"attachment":{"name":"tail"},"transform":[]}]}"#).unwrap();
+        assert_eq!(damage_edges(&rig, &unbound).err().as_deref(), Some("unbound hilt attachment"));
     }
 
     #[test]

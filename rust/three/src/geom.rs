@@ -8,7 +8,6 @@
 //! target written only on a hit, as three leaves it.
 
 use jsrt::conv::{js_max, js_min};
-use jsrt::v8math;
 
 use crate::mathutils::clamp;
 use crate::matrix::{Matrix3, Matrix4};

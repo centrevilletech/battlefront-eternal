@@ -77,7 +77,7 @@ class EffectBindings(unittest.TestCase):
             self.assertEqual(fx.glow_textures({"ordc/a": {"base": base}}), {fx.GLOW_TEXTURE})
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
-            pack = {"version": fx.PACK_VERSION, "hdr": None, **{k: {} for k in
+            pack = {"version": fx.PACK_VERSION, "hdr": None, "bloomFromLevel": True, **{k: {} for k in
                     ("effects", "models", "textures", "bindings", "mounts", "links", "beams")},
                     "rounds": {"ordc/a": {"base": "beam"}}, "missing": {"textures": []}}
             (out / "effects.json").write_text(json.dumps(pack))
@@ -163,7 +163,49 @@ class EffectBindings(unittest.TestCase):
             (out / "effects.json").write_text(json.dumps(pack))
             self.assertFalse(fx.pack_current(out))
             (out / "effects.json").write_text(json.dumps({**pack, "hdr": None}))
+            self.assertFalse(fx.pack_current(out), "no bloom, from before the whole level was searched for one")
+            (out / "effects.json").write_text(json.dumps({**pack, "hdr": None, "bloomFromLevel": True}))
             self.assertTrue(fx.pack_current(out))
+            bloom = {"DownSizeFactor": 0.5, "NumBloomPasses": 4.0, "MaxTotalWeight": 1.05, "GlowThreshold": 0.7, "GlowFactor": 1.0}
+            (out / "effects.json").write_text(json.dumps({**pack, "hdr": bloom}))
+            self.assertTrue(fx.pack_current(out), "a pack that has its bloom keeps it")
+
+    def test_the_world_bloom_is_read_from_the_level_config_that_declares_it_whatever_its_name(self):
+        world, other = b"world level", b"side level"
+        trees = {(world, 1): [("Effect", ["ColorControl"], [("Enable", [1], [])])],
+                 (world, 2): [("Effect", ["Hdr"], [("GlowThreshold", [0.7], [])])],
+                 (other, 3): [("Effect", ["Hdr"], [("GlowThreshold", [0.2], [])])]}
+        definitions = {fx.fnv1a("loom1"): (world, 1, 0), fx.fnv1a("weft"): (world, 2, 0), fx.fnv1a("bobbin"): (other, 3, 0)}
+        real = fx.read_config
+        try:
+            fx.read_config = lambda data, b, e: trees[(data, b)]
+            self.assertEqual(fx.world_bloom(definitions, world, "loom1")["GlowThreshold"], 0.7,
+                             "the map's own config has none: the level's other config that declares one")
+            self.assertIsNone(fx.world_bloom({fx.fnv1a("bobbin"): (other, 3, 0)}, world, "loom1"),
+                              "a config of another level is not the world's")
+            trees[(world, 1)] = [("Effect", ["Hdr"], [("GlowThreshold", [0.4], [])])]
+            self.assertEqual(fx.world_bloom(definitions, world, "loom1")["GlowThreshold"], 0.4,
+                             "the config named after the map comes first")
+        finally:
+            fx.read_config = real
+
+    def test_world_shadow_intensity_reads_enabled_shadow_effect_and_clamps(self):
+        self.assertIsNone(fx.shadow_intensity([("Effect", ["Shadow"], [("Enable", [0], []), ("Intensity", [0.3], [])])]))
+        self.assertEqual(fx.shadow_intensity([("Effect", ["Shadow"], [("Enable", [1], [])])]), 0.5)
+        self.assertEqual(fx.shadow_intensity([("Effect", ["Shadow"], [("Enable", [1], []), ("Intensity", [0.35], [])])]), 0.35)
+        self.assertEqual(fx.shadow_intensity([("Effect", ["Shadow"], [("Enable", [1], []), ("Intensity", [1.8], [])])]), 1.0)
+        world, other = b"world level", b"side level"
+        trees = {(world, 1): [("Effect", ["ColorControl"], [("Enable", [1], [])])],
+                 (world, 2): [("Effect", ["Shadow"], [("Enable", [1], []), ("Intensity", [0.25], [])])],
+                 (other, 3): [("Effect", ["Shadow"], [("Enable", [1], []), ("Intensity", [0.9], [])])]}
+        definitions = {fx.fnv1a("loom1"): (world, 1, 0), fx.fnv1a("weft"): (world, 2, 0), fx.fnv1a("bobbin"): (other, 3, 0)}
+        real = fx.read_config
+        try:
+            fx.read_config = lambda data, b, e: trees[(data, b)]
+            self.assertEqual(fx.world_shadow(definitions, world, "loom1"), 0.25)
+            self.assertIsNone(fx.world_shadow({fx.fnv1a("bobbin"): (other, 3, 0)}, world, "loom1"))
+        finally:
+            fx.read_config = real
 
     def test_particle_budget_counts_both_bindings_and_placed_nested_emitters(self):
         def emitter(limit, children):

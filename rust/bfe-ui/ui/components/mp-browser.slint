@@ -16,8 +16,13 @@ export struct BrowserRowItem {
     location: string,
     country: string,
     compatible: bool,
-    // Badge after the name: OTHER VERSION, NO DIRECT ADDRESS, or empty.
+    // Badge after the name: what stops or limits this player's join
+    // (NEEDS BATTLEFRONT II, OTHER VERSION, ...), or empty.
     tag: string,
+    // The games the server's playlist needs: 2004, 2005 or 2004 + 2005.
+    games: string,
+    // The server asks for a password: a padlock before its name.
+    locked: bool,
 }
 
 // Key/value fact pair in the `GAME INFO` inspector grid (`PLAYERS`, `PING`, `LOCATION`,
@@ -190,11 +195,25 @@ export component FlagCodeBadge inherits Rectangle {
 // Single row in the 7-column server browser list (`.bfe-browser-row`).
 export component BrowserServerRow inherits Interaction {
     in property <BrowserRowItem> item;
+    in property <int> row-index: 0;
     in property <bool> selected-row: false;
     in property <bool> browser-focused: true;
     // Every click on the row (a use site that sets `activated` would replace the double-click logic below).
     callback picked();
     callback double-clicked();
+
+    // Fresh server-row entrance cascade (server-browser-view.js: 0.3s ease-out, 28ms stagger, idle at rest).
+    property <bool> row-entered: false;
+    property <float> enter-p: root.row-entered ? 1.0 : 0.0;
+    animate enter-p {
+        duration: 300ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1.0);
+    }
+    Timer {
+        interval: min(root.row-index, 10) * 28ms + 1ms;
+        running: !root.row-entered;
+        triggered => { root.row-entered = true; }
+    }
 
     height: min(40px, max(28px, 3.7 * Theme.vh));
 
@@ -229,11 +248,18 @@ export component BrowserServerRow inherits Interaction {
     // Row background fill (`.bfe-browser-row.selected` uses `var(--bfe-list-selected)` or `var(--bfe-row-focus)` + `1px solid var(--bfe-accent)`)
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: root.selected-row ? (root.browser-focused ? Theme.bfe-row-focus : Theme.bfe-list-selected)
+        background: root.selected-row && !root.browser-focused ? Theme.bfe-list-selected
             : root.hovered ? Theme.bfe-list-hover
             : transparent;
         border-width: root.selected-row ? 1px : 0px;
         border-color: root.selected-row ? Theme.bfe-accent : transparent;
+        animate background { duration: Theme.row-duration; }
+    }
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: Theme.bfe-row-focus;
+        opacity: root.selected-row && root.browser-focused ? 1 : 0;
+        animate opacity { duration: Theme.row-duration; }
     }
 
     // Left 3px accent bar when the selected row is inside the focused browser list
@@ -243,7 +269,7 @@ export component BrowserServerRow inherits Interaction {
     }
 
     HorizontalLayout {
-        x: root.pad-x;
+        x: root.pad-x - (1 - root.enter-p) * 1.2 * Theme.vw;
         y: 0px;
         width: parent.width - 2 * root.pad-x;
         height: parent.height;
@@ -255,6 +281,26 @@ export component BrowserServerRow inherits Interaction {
             spacing: 8px;
             alignment: start;
 
+            if root.item.locked: Rectangle {
+                width: 12px;
+                height: 15px;
+                y: (parent.height - self.height) / 2;
+                // The shackle, then the body.
+                Path {
+                    x: 2px; y: 0px; width: 8px; height: 8px;
+                    viewbox-width: 8; viewbox-height: 8;
+                    commands: "M 1 8 L 1 4 A 3 3 0 0 1 7 4 L 7 8";
+                    stroke: root.text-ink;
+                    stroke-width: 1.6px;
+                    fill: transparent;
+                }
+                Rectangle {
+                    x: 0px; y: 7px; width: 12px; height: 8px;
+                    background: root.text-ink;
+                    border-radius: 1px;
+                }
+            }
+
             Text {
                 text: root.item.name;
                 font-family: Theme.font-family;
@@ -265,6 +311,28 @@ export component BrowserServerRow inherits Interaction {
                 vertical-alignment: center;
                 overflow: elide;
                 horizontal-stretch: 1;
+            }
+
+            if root.item.games != "": Rectangle {
+                width: games-txt.preferred-width + 10px;
+                height: 16px;
+                y: (parent.height - self.height) / 2;
+                border-width: 1px;
+                border-color: Theme.bfe-text-dim;
+                background: transparent;
+
+                games-txt := Text {
+                    x: 5px; y: 0px;
+                    width: parent.width - 10px;
+                    height: parent.height;
+                    text: root.item.games;
+                    font-family: Theme.font-family;
+                    font-size: 9px;
+                    font-weight: 700;
+                    letter-spacing: 1px;
+                    color: Theme.bfe-text-dim;
+                    vertical-alignment: center;
+                }
             }
 
             if root.item.tag != "": Rectangle {
@@ -483,6 +551,7 @@ export component BrowserFactsGrid inherits GridLayout {
 }
 
 // Loading scan bar (`.bfe-scan`: `width: min(320px, 40%); height: 3px; background: var(--bfe-track)`).
+// Sweeps across the track over 1.1s while mounted in loading state; unmounted at rest.
 export component BrowserScanBar inherits Rectangle {
     width: min(320px, 30 * Theme.vw);
     height: 3px;
@@ -490,8 +559,13 @@ export component BrowserScanBar inherits Rectangle {
     background: Theme.bfe-track;
     clip: true;
 
+    property <float> t: mod(animation-tick() / 1ms, 1100) / 1100;
+    property <float> eased: self.t < 0.5
+        ? 4 * self.t * self.t * self.t
+        : 1 - 4 * (1 - self.t) * (1 - self.t) * (1 - self.t);
+
     Rectangle {
-        x: parent.width * 0.275;
+        x: parent.width * (-0.35 + 1.365 * parent.eased);
         y: 0px;
         width: parent.width * 0.35;
         height: parent.height;
@@ -504,6 +578,8 @@ export component BrowserPreviewCard inherits VerticalLayout {
     in property <bool> has-image: false;
     in property <image> preview-image;
     in property <string> caption: "";
+    // Shown in an empty frame: the name of the battle's game, never a black box.
+    in property <string> mark: "";
     spacing: 0.6 * Theme.vh;
     alignment: center;
 
@@ -524,6 +600,22 @@ export component BrowserPreviewCard inherits VerticalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             source: root.preview-image;
             image-fit: cover;
+        }
+        if !root.has-image && root.mark != "": Text {
+            x: 0.08 * parent.width;
+            width: 0.84 * parent.width;
+            y: 0px;
+            height: parent.height;
+            text: root.mark;
+            font-family: Theme.font-family;
+            // One line per word of the game's name, "BATTLEFRONT" fitting the frame's width.
+            font-size: min(15px, max(8px, parent.width / 10));
+            font-weight: 800;
+            letter-spacing: 0.08 * self.font-size;
+            color: Theme.bfe-text-dim;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: no-wrap;
         }
     }
 

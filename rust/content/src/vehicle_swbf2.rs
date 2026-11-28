@@ -1,0 +1,1061 @@
+//! The 2005 game's ground craft, in the record shape the hull pipeline reads.
+//!
+//! A 2005 battle's vehicle pack (hulls' classes, rigs, collision, pads) is made at load from the
+//! mission's own data: the placed pads and the classes each team's side brings (the same rule the
+//! 2004 import follows: a pad names one class per faction and role, and a team takes the class of
+//! its faction and of its role, attacker or defender), the side's class records (their settings,
+//! seats and weapons) and the map's vehicle pack (rig and collision). The record made is the one
+//! the 2004 import writes, so the hulls, their seats, weapons, AI and publication run the one
+//! pipeline for both games.
+
+use crate::battle::{Battle, VehicleBufs};
+use crate::clips::{load_clips_by_crc, Clips};
+use crate::odf::fnv;
+use crate::value::{Object, Value};
+use crate::vehicle_pack::{Swbf2VehicleClass, Swbf2VehicleModel, Swbf2VehiclePack, COLLISION_MASK_ORDNANCE};
+use crate::zero_hash;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// What the mission's script said of its two teams: each one's faction name (`SetTeamName`).
+#[derive(Clone, Debug, Default)]
+pub struct TeamSetup {
+    pub factions: [Option<String>; 2],
+}
+
+fn num(n: f64) -> Value {
+    Value::Number(n)
+}
+
+fn text(s: &str) -> Value {
+    Value::str(s)
+}
+
+fn arr(items: Vec<Value>) -> Value {
+    Value::Array(Rc::new(items))
+}
+
+fn obj(entries: Vec<(&str, Value)>) -> Value {
+    Value::Object(Rc::new(Object::from_written(entries.into_iter().map(|(k, v)| (Rc::from(k), v)).collect())))
+}
+
+fn numbers(values: impl IntoIterator<Item = f64>) -> Value {
+    arr(values.into_iter().map(num).collect())
+}
+
+/// The faction prefix a pad's class keys use (`ClassRepATK`): a faction the pads do not name
+/// takes the locals'.
+fn prefix(faction: &str) -> &'static str {
+    match faction.to_ascii_lowercase().as_str() {
+        "all" | "alliance" => "All",
+        "cis" => "CIS",
+        "imp" | "empire" => "Imp",
+        "rep" | "republic" => "Rep",
+        _ => "Loc",
+    }
+}
+
+/// A property by name, authored as the name or as its hash.
+fn property<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let hashed = fnv(name);
+    pairs
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name) || *key == hashed)
+        .map(|(_, value)| value.as_str())
+}
+
+/// The class a pad brings for a team: the class of its faction and role.
+pub fn pad_class(properties: &[(String, String)], faction: &str, attacking: bool) -> Option<String> {
+    let key = format!("Class{}{}", prefix(faction), if attacking { "ATK" } else { "DEF" });
+    property(properties, &key).filter(|class| !class.is_empty()).map(str::to_ascii_lowercase)
+}
+
+/// The names the seat reader recognises, whether the file kept them as names or as hashes.
+const KNOWN: &[&str] = &[
+    "ControlSection", "WeaponSection", "WeaponName", "WeaponAmmo", "NextAimer", "NextBarrel", "AimerNodeName",
+    "FirePointName", "FireNodeName", "AimerPitchLimits", "AimerYawLimits", "AimerYawRate", "AimerPitchRate",
+    "HierarchyLevel", "FireOutsideLimits", "BarrelNodeName", "BarrelRecoil", "BarrelLength", "PitchLimits",
+    "YawLimits", "EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue", "FirstPersonFOV", "ThirdPersonFOV",
+    "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "ChunkSection", "GeometryName", "AddSpringBody",
+    "BodySpringLength", "BodyVelocitySpringFactor", "BodyVelocityDampFactor", "BodyOmegaXSpringFactor",
+    "BodyOmegaXDampFactor", "BodyOmegaZSpringFactor", "BodyOmegaZDampFactor", "LegPairCount", "LegBoneLeft",
+    "LegBoneRight", "LegBoneTopLeft", "LegBoneTopRight", "TerrainLeft", "TerrainRight", "FootBoneLeft",
+    "FootBoneRight", "LegRayHitLength", "WalkerWidth", "WalkerOrientRoll", "ExplosionOffset",
+    "DeathAnimationExplosion", "DeathAnimationExplosionTime", "FinalExplosionOffset", "FinalExplosion",
+    "AnimationName", "AnimationSpeed",
+];
+
+/// The name a property key stands for: the file's own name, or the known name a hash is of.
+fn resolve(key: &str) -> String {
+    // The two hashes of the section marker whose name the files never spell.
+    if key.eq_ignore_ascii_case("4cbe283c") || key.eq_ignore_ascii_case("1cd9f762") {
+        return "ControlSection".into();
+    }
+    // The name of a walker's leg pair, whose key the files never spell.
+    if key.eq_ignore_ascii_case("2aea4add") {
+        return "LegPair".into();
+    }
+    if key.len() == 8 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Some(name) = KNOWN.iter().find(|name| fnv(name).eq_ignore_ascii_case(key)) {
+            return (*name).into();
+        }
+    }
+    KNOWN.iter().find(|name| name.eq_ignore_ascii_case(key)).map_or_else(|| key.to_string(), |name| (*name).into())
+}
+
+/// A seat's camera and aim keys, which each read anew: a section's later value replaces its earlier.
+const OVERWRITTEN: &[&str] = &[
+    "PitchLimits", "YawLimits", "EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue", "FirstPersonFOV",
+    "ThirdPersonFOV", "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "f2aa4a90",
+];
+const AIMER_KEYS: &[&str] =
+    &["AimerPitchLimits", "AimerYawLimits", "AimerYawRate", "AimerPitchRate", "HierarchyLevel", "FireOutsideLimits"];
+const BARREL_KEYS: &[&str] = &["BarrelNodeName", "BarrelRecoil", "BarrelLength"];
+
+#[derive(Default)]
+struct AimerRec {
+    node: Option<String>,
+    fire_point: Option<String>,
+    keys: Vec<(String, String)>,
+    barrels: Vec<Vec<(String, String)>>,
+}
+
+#[derive(Default)]
+struct WeaponRec {
+    aimers: Vec<AimerRec>,
+    class: Option<String>,
+    ammo: Option<f64>,
+}
+
+#[derive(Default)]
+struct SeatRec {
+    name: String,
+    /// The seat's own vehicle position (`common.vehiclepositions.*`), as the seat names it at its start.
+    position: Option<String>,
+    settings: Object,
+    weapons: Vec<WeaponRec>,
+    aimers: Vec<AimerRec>,
+}
+
+enum Owner {
+    Seat,
+    Weapon(usize),
+}
+
+impl AimerRec {
+    fn names_something(&self) -> bool {
+        self.node.as_deref().is_some_and(|n| !n.is_empty())
+            || self.barrels.iter().any(|b| {
+                b.iter().any(|(k, v)| (k == "BarrelNodeName" || k == "FirePointName") && !v.is_empty())
+            })
+    }
+
+    fn value(&self) -> Value {
+        let mut entries: Vec<(Rc<str>, Value)> = Vec::new();
+        if let Some(node) = &self.node {
+            entries.push((Rc::from("node"), text(node)));
+        }
+        if let Some(point) = &self.fire_point {
+            entries.push((Rc::from("FirePointName"), text(point)));
+        }
+        for (k, v) in &self.keys {
+            entries.push((Rc::from(k.as_str()), text(v)));
+        }
+        if !self.barrels.is_empty() {
+            let barrels = self
+                .barrels
+                .iter()
+                .map(|b| Value::Object(Rc::new(Object::from_written(b.iter().map(|(k, v)| (Rc::from(k.as_str()), text(v))).collect()))))
+                .collect();
+            entries.push((Rc::from("barrels"), arr(barrels)));
+        }
+        Value::Object(Rc::new(Object::from_written(entries)))
+    }
+}
+
+/// The aimer a key belongs to: the current one, else a new one on the current weapon (or on the seat
+/// when no weapon has been named yet).
+fn ensure_aimer(seat: &mut SeatRec, weapon: Option<usize>, aimer: &mut Option<(Owner, usize)>, barrel: &mut Option<usize>) {
+    if aimer.is_some() {
+        return;
+    }
+    *barrel = None;
+    *aimer = Some(match weapon {
+        Some(w) => {
+            seat.weapons[w].aimers.push(AimerRec::default());
+            (Owner::Weapon(w), seat.weapons[w].aimers.len() - 1)
+        }
+        None => {
+            seat.aimers.push(AimerRec::default());
+            (Owner::Seat, seat.aimers.len() - 1)
+        }
+    });
+}
+
+fn aimer_mut<'a>(seat: &'a mut SeatRec, owner: &Owner, index: usize) -> &'a mut AimerRec {
+    match owner {
+        Owner::Seat => &mut seat.aimers[index],
+        Owner::Weapon(w) => &mut seat.weapons[*w].aimers[index],
+    }
+}
+
+fn leading_number(value: &str) -> Option<f64> {
+    let trimmed = value.trim_start();
+    let end = trimmed
+        .char_indices()
+        .take_while(|(_, c)| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+        .map(|(i, c)| i + c.len_utf8())
+        .last()?;
+    (1..=end).rev().find_map(|n| trimmed.get(..n).and_then(|s| s.parse::<f64>().ok())).filter(|n| n.is_finite())
+}
+
+/// The seats of a class from its ordered properties: each control section's settings, its weapon
+/// slots with their aimers and barrels.
+fn seats(properties: &[(String, String)]) -> Vec<SeatRec> {
+    let mut seats: Vec<SeatRec> = Vec::new();
+    let mut weapon: Option<usize> = None;
+    let mut aimer: Option<(Owner, usize)> = None;
+    let mut barrel: Option<usize> = None;
+    for (raw_key, value) in properties {
+        let key = resolve(raw_key);
+        if key.eq_ignore_ascii_case("ChunkSection") {
+            break;
+        }
+        if key == "ControlSection" && value == "BODY" && seats.last().is_some_and(|s| s.name == "BODY") {
+            continue;
+        }
+        // A class with no control sections keeps each seat under a vehicle position of its own (the pilot's,
+        // then the gunner's, then the rear rider's): a position of another role than the seat's, after the seat's
+        // first weapon, begins the next seat.
+        // A position spelled `common.vehicleposition.*` belongs to a weapon, not to a seat.
+        let seat_position = (key == "VehiclePosition" && value.starts_with("common.vehiclepositions.")).then_some(value);
+        // A seat that holds no weapon yet takes the position as its own (a one-rider walker names a pilot and then
+        // a gunner for the one rider).
+        let new_position = seat_position.is_some_and(|p| {
+            seats.last().is_some_and(|s| !s.weapons.is_empty() && s.position.as_deref().is_some_and(|held| held != p))
+        });
+        if key == "ControlSection" || seats.is_empty() || new_position {
+            let name = if key == "ControlSection" {
+                value.clone()
+            } else if new_position {
+                format!("SEAT{}", seats.len() + 1)
+            } else {
+                "BODY".to_string()
+            };
+            seats.push(SeatRec { name, ..Default::default() });
+            weapon = None;
+            aimer = None;
+            barrel = None;
+        }
+        if let (Some(position), Some(seat)) = (seat_position, seats.last_mut()) {
+            seat.position.get_or_insert_with(|| position.clone());
+        }
+        let seat = seats.last_mut().expect("a seat was pushed");
+        match key.as_str() {
+            "WeaponSection" => {
+                seat.weapons.push(WeaponRec::default());
+                weapon = Some(seat.weapons.len() - 1);
+                aimer = None;
+                barrel = None;
+            }
+            "WeaponName" => {
+                let at = *weapon.get_or_insert_with(|| {
+                    seat.weapons.push(WeaponRec::default());
+                    seat.weapons.len() - 1
+                });
+                seat.weapons[at].class = Some(value.clone());
+            }
+            "WeaponAmmo" if weapon.is_some() => {
+                seat.weapons[weapon.expect("checked")].ammo = leading_number(value).or(Some(0.0));
+            }
+            "NextAimer" => {
+                aimer = None;
+                barrel = None;
+            }
+            "NextBarrel" => barrel = None,
+            "AimerNodeName" | "FirePointName" | "FireNodeName" => {
+                ensure_aimer(seat, weapon, &mut aimer, &mut barrel);
+                let (owner, index) = aimer.as_ref().expect("ensured");
+                let record = aimer_mut(seat, owner, *index);
+                if key == "AimerNodeName" {
+                    record.node = Some(value.clone());
+                } else if let Some(at) = barrel {
+                    set_pair(&mut record.barrels[at], "FirePointName", value);
+                } else {
+                    record.fire_point = Some(value.clone());
+                }
+            }
+            k if AIMER_KEYS.contains(&k) || BARREL_KEYS.contains(&k) => {
+                ensure_aimer(seat, weapon, &mut aimer, &mut barrel);
+                let (owner, index) = aimer.as_ref().expect("ensured");
+                let record = aimer_mut(seat, owner, *index);
+                if BARREL_KEYS.contains(&k) {
+                    if barrel.is_none() {
+                        record.barrels.push(Vec::new());
+                        barrel = Some(record.barrels.len() - 1);
+                    }
+                    set_pair(&mut record.barrels[barrel.expect("set above")], k, value);
+                } else {
+                    set_pair(&mut record.keys, k, value);
+                }
+            }
+            k if OVERWRITTEN.contains(&k) => seat.settings.set(Rc::from(k), text(value)),
+            k => {
+                if !seat.settings.has(k) {
+                    seat.settings.set(Rc::from(k), text(value));
+                }
+            }
+        }
+    }
+    // A record that names no aimer node and no barrel aims nothing: its limits are the seat's.
+    for seat in &mut seats {
+        let mut stray: Vec<(String, String)> = Vec::new();
+        let mut keep = |aimers: &mut Vec<AimerRec>| {
+            let mut kept = Vec::new();
+            for aimer in aimers.drain(..) {
+                if aimer.names_something() {
+                    kept.push(aimer);
+                } else {
+                    stray.extend(aimer.fire_point.map(|point| ("FirePointName".to_string(), point)));
+                    stray.extend(aimer.keys);
+                }
+            }
+            *aimers = kept;
+        };
+        keep(&mut seat.aimers);
+        for weapon in &mut seat.weapons {
+            keep(&mut weapon.aimers);
+        }
+        for (k, v) in stray {
+            if !seat.settings.has(&k) {
+                seat.settings.set(Rc::from(k.as_str()), text(&v));
+            }
+        }
+    }
+    seats
+}
+
+fn set_pair(list: &mut Vec<(String, String)>, key: &str, value: &str) {
+    match list.iter_mut().find(|(k, _)| k == key) {
+        Some(slot) => slot.1 = value.to_string(),
+        None => list.push((key.to_string(), value.to_string())),
+    }
+}
+
+/// A hover's springs: each `AddSpringBody x y z r` is a sphere in the hull's frame pressed in at most
+/// its travel (half its radius unless set), with six factors on its lift, the lift's damping, its pitch,
+/// the pitch's damping, its roll and the roll's damping. The pitch factor is -1 in front (z over 0.1),
+/// 1 behind (under -0.1), else 0; the roll factor 1 on the +x side, -1 on the other, else 0; the rest 1.
+/// The body keys that follow change the spring added last. Six at most.
+fn springs(properties: &[(String, String)]) -> Vec<Value> {
+    const FACTORS: [&str; 6] = [
+        "BodyVelocitySpringFactor", "BodyVelocityDampFactor", "BodyOmegaXSpringFactor", "BodyOmegaXDampFactor",
+        "BodyOmegaZSpringFactor", "BodyOmegaZDampFactor",
+    ];
+    struct Spring {
+        at: [f64; 3],
+        radius: f64,
+        length: f64,
+        factors: [f64; 6],
+    }
+    let mut out: Vec<Spring> = Vec::new();
+    let mut travel = 0.5;
+    for (raw_key, value) in properties {
+        let key = resolve(raw_key);
+        if key == "GeometryName" {
+            travel = 0.5;
+        } else if raw_key.eq_ignore_ascii_case("77d6d149") {
+            travel = leading_number(value).unwrap_or(travel);
+        } else if key == "AddSpringBody" {
+            let parts: Vec<f64> = value.split_whitespace().filter_map(|p| p.parse::<f64>().ok()).collect();
+            if parts.len() < 4 || out.len() >= 6 {
+                continue;
+            }
+            let (x, y, z, r) = (parts[0], parts[1], parts[2], parts[3]);
+            let pitch = if z > 0.1 { -1.0 } else if z < -0.1 { 1.0 } else { 0.0 };
+            let roll = if x > 0.1 { 1.0 } else if x < -0.1 { -1.0 } else { 0.0 };
+            out.push(Spring { at: [x, y, z], radius: r, length: travel * r, factors: [1.0, 1.0, pitch, 1.0, roll, 1.0] });
+        } else if key == "BodySpringLength" {
+            if let Some(last) = out.last_mut() {
+                last.length = leading_number(value).unwrap_or(last.length);
+            }
+        } else if let Some(i) = FACTORS.iter().position(|name| *name == key) {
+            if let Some(last) = out.last_mut() {
+                last.factors[i] = leading_number(value).unwrap_or(last.factors[i]);
+            }
+        }
+    }
+    out.into_iter()
+        .map(|s| {
+            obj(vec![
+                ("at", numbers(s.at)),
+                ("radius", num(s.radius)),
+                ("length", num(s.length)),
+                ("factors", numbers(s.factors)),
+            ])
+        })
+        .collect()
+}
+
+fn pairs_of(unit: &Value) -> Vec<(String, String)> {
+    crate::map::read_property_pairs(unit.get("properties"))
+}
+
+/// The unit's weapon record of a class, as the side's loader made it.
+fn weapon_record<'a>(unit: &'a Value, class: &str) -> Option<&'a Value> {
+    unit.get("weapons")?.as_array()?.iter().find(|w| {
+        ["class", "weapon"].iter().any(|key| w.get(key).and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case(class)))
+    })
+}
+
+fn seat_value(seat: &SeatRec, unit: &Value) -> Value {
+    let weapons = seat
+        .weapons
+        .iter()
+        .filter_map(|w| {
+            let class = w.class.as_deref()?;
+            let record = weapon_record(unit, class)?;
+            let mut def = record.as_object().cloned().unwrap_or_default();
+            def.set(Rc::from("ammo"), num(w.ammo.unwrap_or(0.0)));
+            let aimers = if w.aimers.is_empty() { &seat.aimers } else { &w.aimers };
+            Some(obj(vec![
+                ("aimers", arr(aimers.iter().map(AimerRec::value).collect())),
+                ("class", text(class)),
+                ("ammo", num(w.ammo.unwrap_or(0.0))),
+                ("def", Value::Object(Rc::new(def))),
+            ]))
+        })
+        .collect();
+    let mut entries = vec![
+        ("name", text(&seat.name)),
+        ("settings", Value::Object(Rc::new(seat.settings.clone()))),
+        ("weapons", arr(weapons)),
+    ];
+    // The seat's own place (`common.vehiclepositions.pilot`, `.gunner`, `.rear`): the one a seat's HUD and seat list are
+    // named for. `settings.VehiclePosition` holds the earliest position of any kind the seat names, which a weapon's
+    // singular `common.vehicleposition.*` could precede.
+    if let Some(position) = &seat.position {
+        entries.push(("position", text(position)));
+    }
+    if !seat.aimers.is_empty() {
+        entries.push(("aimers", arr(seat.aimers.iter().map(AimerRec::value).collect())));
+    }
+    obj(entries)
+}
+
+/// The clips a walker's bank holds for the walker class.
+const WALKER_ACTIONS: [&str; 12] = [
+    "idle", "death01", "idle_to_leftfoot", "idle_to_rightfoot", "leftfoot_to_idle", "rightfoot_to_idle",
+    "leftfoot_up", "rightfoot_up", "turnl", "turnr", "walk_leftfoot_rightfoot", "walk_rightfoot_leftfoot",
+];
+
+/// A side's animation bank: its description and floats.
+struct Bank {
+    meta: Value,
+    floats: Rc<[f32]>,
+}
+
+fn to_four_places(v: f64) -> f64 {
+    (v * 1e4).round() / 1e4 + 0.0
+}
+
+fn numbers_of(value: &str) -> Option<Vec<f64>> {
+    value.split_whitespace().map(|p| p.parse::<f64>().ok().filter(|n| n.is_finite())).collect()
+}
+
+/// Where a walker's foot primitive meets the ground, in the model's frame: the primitive's centre less its up
+/// axis times half the height it reports (a sphere's diameter, a cylinder's or box's second size).
+fn foot_bottom(kind: u8, size: [f64; 3], matrix: &[f64; 16]) -> [f64; 3] {
+    let height = match kind {
+        0 | 1 | 3 => 2.0 * size[0],
+        2 | 4 => size[1],
+        _ => 0.0,
+    };
+    [0, 1, 2].map(|i| to_four_places(matrix[12 + i] - matrix[4 + i] * height / 2.0))
+}
+
+/// A walker's leg pairs as the class keeps them: each pair's left and right foot primitive, leg and foot
+/// bones and where the foot's bottom sits in the hull's frame. None for a walker without leg pairs or whose
+/// feet the model lacks.
+fn leg_pairs(properties: &[(String, String)], model: &Swbf2VehicleModel) -> Option<Value> {
+    struct Side {
+        prim: String,
+        leg: String,
+        foot: String,
+    }
+    struct Pair {
+        name: String,
+        left: Side,
+        right: Side,
+    }
+    let blank = || Side { prim: String::new(), leg: String::new(), foot: String::new() };
+    let (mut ray, mut width, mut orient) = (2.5, 1.0, false);
+    let mut pairs: Vec<Pair> = Vec::new();
+    for (raw_key, value) in properties {
+        let key = resolve(raw_key);
+        if key.eq_ignore_ascii_case("ChunkSection") {
+            break;
+        }
+        let lower = value.to_ascii_lowercase();
+        match key.as_str() {
+            "LegPair" => pairs.push(Pair { name: value.clone(), left: blank(), right: blank() }),
+            "TerrainLeft" | "TerrainRight" | "LegBoneLeft" | "LegBoneRight" | "FootBoneLeft" | "FootBoneRight" => {
+                let Some(pair) = pairs.last_mut() else { continue };
+                let side = if key.ends_with("Left") { &mut pair.left } else { &mut pair.right };
+                if key.starts_with("Terrain") {
+                    side.prim = lower;
+                } else if key.starts_with("LegBone") {
+                    side.leg = lower;
+                } else {
+                    side.foot = lower;
+                }
+            }
+            "LegRayHitLength" => ray = leading_number(value).unwrap_or(2.5),
+            "WalkerWidth" => width = leading_number(value).unwrap_or(1.0),
+            "WalkerOrientRoll" => orient = leading_number(value).unwrap_or(0.0) != 0.0,
+            _ => {}
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for pair in &pairs {
+        let mut sides = Vec::new();
+        for side in [&pair.left, &pair.right] {
+            let shape = model.primitives.iter().find(|p| p.name.eq_ignore_ascii_case(&side.prim))?;
+            let at = foot_bottom(shape.kind, shape.size, &shape.matrix);
+            sides.push(obj(vec![
+                ("prim", text(&side.prim)),
+                ("leg", text(&side.leg)),
+                ("foot", text(&side.foot)),
+                ("at", numbers(at)),
+            ]));
+        }
+        let right = sides.pop()?;
+        let left = sides.pop()?;
+        out.push(obj(vec![("name", text(&pair.name)), ("left", left), ("right", right)]));
+    }
+    Some(obj(vec![("rayLength", num(ray)), ("width", num(width)), ("orientRoll", Value::Bool(orient)), ("pairs", arr(out))]))
+}
+
+/// What a walker's blast and dying read: where the blast goes off, the effects played while its death clip runs,
+/// their interval, where the final blast goes off, and how long the dying lasts (None without a death clip).
+fn walker_fx(properties: &[(String, String)], clips: Option<&Clips>, animation_speed: f64, model: &Swbf2VehicleModel) -> Value {
+    let mut entries: Vec<(&str, Value)> = Vec::new();
+    if let Some(legs) = leg_pairs(properties, model) {
+        entries.push(("legs", legs));
+    }
+    let (mut effects, mut interval, mut final_offset) = (Vec::new(), 0.4, [0.0; 3]);
+    let mut blast_offset = None;
+    for (raw_key, value) in properties {
+        match resolve(raw_key).as_str() {
+            "ChunkSection" => break,
+            "ExplosionOffset" => blast_offset = numbers_of(value).filter(|n| n.len() >= 3).map(|n| [n[0], n[1], n[2]]).or(blast_offset),
+            "DeathAnimationExplosion" if effects.len() < 4 => effects.push(text(value)),
+            "DeathAnimationExplosionTime" => interval = leading_number(value).unwrap_or(0.4),
+            "FinalExplosionOffset" => {
+                if let Some(n) = numbers_of(value).filter(|n| n.len() >= 3) {
+                    final_offset = [n[0], n[1], n[2]];
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(offset) = blast_offset {
+        entries.push(("explosionOffset", numbers(offset)));
+    }
+    let death = clips.and_then(|c| c.get("death01")).filter(|c| c.frames_f64() > 0.0);
+    if let Some(death) = death {
+        let speed = if animation_speed == 0.0 { 1.0 } else { animation_speed };
+        entries.push(("dying", obj(vec![
+            ("effects", arr(effects)),
+            ("interval", num(interval)),
+            ("finalOffset", numbers(final_offset)),
+            ("span", num(to_four_places(death.frames_f64() / death.fps / speed))),
+        ])));
+    }
+    obj(entries)
+}
+
+/// The bank's clips of a walker bound to its rig, written as the hull pipeline's animation record
+/// (each clip's floats appended to `floats`).
+fn walker_animation(bank_name: &str, bank: &Bank, bones: &[String], floats: &mut Vec<f32>) -> Option<(Clips, Value)> {
+    let names: HashMap<String, Vec<String>> =
+        WALKER_ACTIONS.iter().map(|name| (zero_hash::crc_hex(name), vec![(*name).to_string()])).collect();
+    let (clips, stats) = load_clips_by_crc(&bank.meta, &bank.floats, &[bank_name.to_string()], bones, &names).ok()?;
+    if stats.banks.is_empty() {
+        return None;
+    }
+    let mut written: Vec<(Rc<str>, Value)> = Vec::new();
+    let mut fps = 30.0;
+    for clip in clips.list.iter().filter(|c| WALKER_ACTIONS.contains(&c.name.as_str())) {
+        fps = clip.fps;
+        let offset = floats.len();
+        floats.extend_from_slice(clip.data());
+        written.push((Rc::from(clip.name.as_str()), obj(vec![
+            ("frames", clip.frames.clone()),
+            ("flags", num(if clip.root_motion { 1.0 } else { 0.0 })),
+            ("tracks", numbers(clip.tracks.iter().copied())),
+            ("offset", num(offset as f64)),
+            ("travel", numbers([clip.stride, 0.0, 0.0])),
+        ])));
+    }
+    if written.is_empty() {
+        return None;
+    }
+    let meta = obj(vec![("fps", num(fps)), ("clips", Value::Object(Rc::new(Object::from_written(written))))]);
+    Some((clips, meta))
+}
+
+/// One class's record, the name of its model and, for a walker, its animation record.
+struct Built {
+    record: Value,
+    model: String,
+    animation: Option<Value>,
+}
+
+fn class_record(
+    name: &str,
+    unit: &Value,
+    class: &Swbf2VehicleClass,
+    pack: &Swbf2VehiclePack,
+    bank: Option<&Bank>,
+    expc: Option<&Value>,
+    floats: &mut Vec<f32>,
+    flyers: bool,
+) -> Option<Built> {
+    let base = unit.get("base").and_then(Value::as_str)?;
+    if !(matches!(base, "hover" | "walker" | "commandwalker") || (flyers && base == "flyer")) {
+        return None;
+    }
+    let pairs = pairs_of(unit);
+    let seats = seats(&pairs);
+    let body = seats.first()?;
+    let model = class
+        .model
+        .clone()
+        .or_else(|| body.settings.get("GeometryName").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| name.to_string())
+        .to_ascii_lowercase();
+    let label = unit.get("displayName").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty()).unwrap_or(name);
+    let explosion = unit
+        .get("explosion")
+        .filter(|e| e.as_object().is_some())
+        .map_or(Value::Null, crate::battle::coerce_swbf2_explosion);
+    let walking = matches!(base, "walker" | "commandwalker");
+    let (mut fx, mut animation, mut final_explosion) = (obj(vec![]), None, None);
+    if walking {
+        let pack_model = pack.collision_model_for(name)?;
+        let bones: Vec<String> = pack_model.skeleton.iter().map(|j| j.name.to_ascii_lowercase()).collect();
+        let bank_name = body.settings.get("AnimationName").and_then(Value::as_str).unwrap_or(&model).to_ascii_lowercase();
+        let clips = bank.and_then(|b| walker_animation(&bank_name, b, &bones, floats));
+        let speed = body.settings.get("AnimationSpeed").and_then(Value::as_str).and_then(leading_number).unwrap_or(1.0);
+        fx = walker_fx(&pairs, clips.as_ref().map(|(c, _)| c), speed, pack_model);
+        animation = clips.map(|(_, meta)| meta);
+        if fx.get("dying").is_some() {
+            final_explosion = pairs
+                .iter()
+                .find(|(k, _)| resolve(k) == "FinalExplosion")
+                .and_then(|(_, v)| expc?.get(v).or_else(|| expc?.get(&v.to_ascii_lowercase())))
+                .map(crate::battle::coerce_swbf2_explosion);
+        }
+    }
+    let settings = body.settings.clone();
+    let mut entries = vec![
+        ("base", text(base)),
+        ("model", text(&model)),
+        ("settings", Value::Object(Rc::new(settings))),
+        ("seats", arr(seats.iter().map(|s| seat_value(s, unit)).collect())),
+        ("explosion", explosion),
+        ("fx", fx),
+        ("label", text(label)),
+    ];
+    if base == "hover" {
+        entries.push(("springs", arr(springs(&pairs))));
+    }
+    if let Some(blast) = final_explosion {
+        entries.push(("finalExplosion", blast));
+    }
+    Some(Built { record: obj(entries), model, animation })
+}
+
+/// A model's rig as the hull pipeline reads it: its bones, bounds and (none yet) drawn parts.
+fn rig(pack: &Swbf2VehiclePack, class: &str, unit: &Value) -> Option<Value> {
+    let model = pack.collision_model_for(class)?;
+    let bones: Vec<Value> = model
+        .skeleton
+        .iter()
+        .map(|joint| {
+            obj(vec![
+                ("name", text(&joint.name.to_ascii_lowercase())),
+                ("parent", num(joint.parent.map_or(-1.0, |p| p as f64))),
+                ("local", numbers(joint.local)),
+            ])
+        })
+        .collect();
+    let mut entries = vec![("bones", arr(bones))];
+    if let Some(bounds) = unit.get("bounds").filter(|b| b.as_array().is_some()) {
+        entries.push(("box", bounds.clone()));
+    }
+    if let Some(sphere) = unit.get("sphere").filter(|s| s.as_array().is_some()) {
+        entries.push(("sphere", sphere.clone()));
+    }
+    entries.push(("parts", arr(Vec::new())));
+    Some(obj(entries))
+}
+
+fn collision(pack: &Swbf2VehiclePack, class: &str) -> Option<Value> {
+    let geometry = pack.collision_model_for(class)?.build_collision_geometry(COLLISION_MASK_ORDNANCE);
+    if geometry.indices.is_empty() {
+        return None;
+    }
+    Some(obj(vec![
+        ("positions", numbers(geometry.positions.iter().map(|&p| f64::from(p)))),
+        ("indices", numbers(geometry.indices.iter().map(|&i| f64::from(i)))),
+        ("polygons", numbers(geometry.polygons.iter().map(|&p| f64::from(p)))),
+    ]))
+}
+
+fn find_unit<'a>(battle: &'a Battle, class: &str) -> Option<(&'a str, &'a Value)> {
+    battle.sides.iter().find_map(|side| {
+        side.units
+            .as_object()?
+            .entries()
+            .find(|(name, _)| name.eq_ignore_ascii_case(class))
+            .map(|(_, def)| (side.name.as_str(), def))
+    })
+}
+
+/// Gives a 2005 ground battle its vehicle pack: the pads the mission's layers place, the classes the
+/// teams bring to them and each class's record, rig and collision. A battle with no pads or with no
+/// craft class it can run keeps `vehicle_def` unset.
+pub fn attach(battle: &mut Battle, setup: &TeamSetup) -> Result<(), String> {
+    let Some(swbf2) = battle.swbf2.clone() else { return Ok(()) };
+    let admission = &swbf2.map_admission;
+    let Some(pack) = admission.vehicle_pack.as_ref() else { return Ok(()) };
+    // A map with no terrain flies its craft in the space battlefield; its hulls on the ground stay here.
+    let flies_in_hulls = admission.has_terrain;
+    let posts: Vec<String> = admission
+        .command_posts
+        .iter()
+        .filter_map(|p| p.get("name").and_then(Value::as_str).map(str::to_ascii_lowercase))
+        .collect();
+    let mut classes: Vec<(String, Value, String)> = Vec::new();
+    let mut rigs: Vec<(String, Value)> = Vec::new();
+    let mut collisions: Vec<(String, Value)> = Vec::new();
+    let mut animations: Vec<(String, Value)> = Vec::new();
+    let mut animation_floats: Vec<f32> = Vec::new();
+    let mut banks: HashMap<String, Option<Rc<Bank>>> = HashMap::new();
+    let expc = admission.map_classes.as_ref().and_then(|c| c.get("expc"));
+    let mut spawns: Vec<Value> = Vec::new();
+    for placed in admission.placed.iter().filter(|p| p.base.eq_ignore_ascii_case("vehiclespawn")) {
+        let mut choices: Vec<(Rc<str>, Value)> = Vec::new();
+        for (index, team) in [1_u32, 2].into_iter().enumerate() {
+            let Some(faction) = setup.factions[index].as_deref() else { continue };
+            // Team 1 takes the pad's attacking class and team 2 its defending one (the pads' own
+            // keys are the proof: in every mission the side the pad names as attacker is team 1's, whatever
+            // `SetAttackingTeam` says); a pad that names only the other role serves the team all the same.
+            let Some(name) = pad_class(&placed.properties, faction, team == 1)
+                .or_else(|| pad_class(&placed.properties, faction, team != 1)) else { continue };
+            if !classes.iter().any(|(known, _, _)| *known == name) {
+                let (Some((side, unit)), Some(pack_class)) = (find_unit(battle, &name), pack.class(&name)) else { continue };
+                let bank = banks
+                    .entry(side.to_string())
+                    .or_insert_with(|| {
+                        let (_, meta, bytes) = swbf2.side_anim_banks.iter().find(|(n, _, _)| n == side)?;
+                        let floats = crate::bin_arrays::f32s(bytes).ok()?;
+                        Some(Rc::new(Bank { meta: meta.clone(), floats: Rc::from(floats) }))
+                    })
+                    .clone();
+                let Some(built) = class_record(
+                    &name, unit, pack_class, pack, bank.as_deref(), expc, &mut animation_floats, flies_in_hulls,
+                ) else { continue };
+                if !rigs.iter().any(|(m, _)| *m == built.model) {
+                    let (Some(r), Some(c)) = (rig(pack, &name, unit), collision(pack, &name)) else { continue };
+                    rigs.push((built.model.clone(), r));
+                    collisions.push((built.model.clone(), c));
+                    if let Some(meta) = built.animation {
+                        animations.push((built.model.clone(), meta));
+                    }
+                }
+                classes.push((name.clone(), built.record, built.model));
+            }
+            if classes.iter().any(|(known, _, _)| *known == name) {
+                choices.push((Rc::from(team.to_string().as_str()), text(&name)));
+            }
+        }
+        if choices.is_empty() {
+            continue;
+        }
+        let post = property(&placed.properties, "ControlZone").unwrap_or("").to_ascii_lowercase();
+        let post = if posts.contains(&post) { post } else { String::new() };
+        let respawn = property(&placed.properties, "SpawnTime").and_then(leading_number).unwrap_or(45.0);
+        spawns.push(obj(vec![
+            ("name", text(&format!("{}_{}", placed.name, spawns.len()))),
+            ("matrix", numbers(placed.matrix)),
+            ("team", num(f64::from(placed.team))),
+            ("post", text(&post)),
+            ("respawnTime", num(respawn)),
+            ("decayTime", property(&placed.properties, "DecayTime").and_then(leading_number).map_or(Value::Null, num)),
+            ("expireEnemy", property(&placed.properties, "ExpireTimeEnemy").and_then(leading_number).map_or(Value::Null, num)),
+            ("expireField", property(&placed.properties, "ExpireTimeField").and_then(leading_number).map_or(Value::Null, num)),
+            ("classes", Value::Object(Rc::new(Object::from_written(choices)))),
+        ]));
+    }
+    if classes.is_empty() {
+        return Ok(());
+    }
+    let named = |list: Vec<(String, Value)>| {
+        Value::Object(Rc::new(Object::from_written(list.into_iter().map(|(k, v)| (Rc::from(k.as_str()), v)).collect())))
+    };
+    let class_list = classes.into_iter().map(|(name, record, _)| (name, record)).collect();
+    let empty_shape = obj(vec![("positions", arr(Vec::new())), ("indices", arr(Vec::new())), ("polygons", arr(Vec::new()))]);
+    battle.vehicle_def = Some(obj(vec![
+        ("version", num(1.0)),
+        ("animations", named(animations)),
+        ("classes", named(class_list)),
+        ("spawns", arr(spawns)),
+        ("models", named(rigs)),
+        ("collision", named(collisions)),
+        ("blockers", empty_shape),
+        ("extras", obj(vec![])),
+        ("effects", obj(vec![])),
+        ("textures", obj(vec![])),
+    ]));
+    let none: Rc<[u8]> = Rc::from(Vec::new());
+    battle.vehicle_bufs = Some(VehicleBufs {
+        models: none.clone(),
+        models_index: none.clone(),
+        extras: none.clone(),
+        extras_index: none,
+        animations: (!animation_floats.is_empty()).then(|| {
+            let bytes: Vec<u8> = animation_floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+            Rc::from(bytes)
+        }),
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn a_pad_brings_the_class_of_a_teams_faction_and_role() {
+        let pad = pairs(&[
+            ("ClassRepATK", "Zed_Glider"),
+            (&fnv("ClassCISDEF"), "zed_crawler"),
+            ("ClassRepDEF", "zed_glider_b"),
+        ]);
+        assert_eq!(pad_class(&pad, "rep", true).as_deref(), Some("zed_glider"));
+        assert_eq!(pad_class(&pad, "REP", false).as_deref(), Some("zed_glider_b"));
+        assert_eq!(pad_class(&pad, "cis", false).as_deref(), Some("zed_crawler"));
+        assert_eq!(pad_class(&pad, "cis", true), None);
+        assert_eq!(pad_class(&pad, "imp", true), None);
+    }
+
+    #[test]
+    fn a_vehicle_position_of_another_role_begins_the_next_seat_when_no_section_does() {
+        // A rider named for two positions before any weapon is one seat.
+        let rider = seats(&pairs(&[
+            ("VehiclePosition", "common.vehiclepositions.pilot"),
+            ("VehiclePosition", "common.vehiclepositions.gunner"),
+            ("WeaponSection", "1"),
+            ("WeaponName", "zed_laser"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "zed_cannon"),
+        ]));
+        assert_eq!(rider.len(), 1);
+        assert_eq!(rider[0].weapons.len(), 2);
+        let props = pairs(&[
+            ("VehiclePosition", "common.vehiclepositions.pilot"),
+            ("WeaponSection", "1"),
+            ("WeaponName", "zed_nose"),
+            ("VehiclePosition", "common.vehicleposition.pilot"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "zed_wing"),
+            ("VehiclePosition", "common.vehiclepositions.gunner"),
+            ("PitchLimits", "-15 15"),
+            ("WeaponName", "zed_top"),
+            ("VehiclePosition", "common.vehiclepositions.gunner"),
+            ("VehiclePosition", "common.vehiclepositions.rear"),
+            ("YawLimits", "120 240"),
+            ("WeaponName", "zed_rear"),
+        ]);
+        let seats = seats(&props);
+        let weapons: Vec<Vec<Option<&str>>> = seats.iter().map(|s| s.weapons.iter().map(|w| w.class.as_deref()).collect()).collect();
+        assert_eq!(weapons, vec![vec![Some("zed_nose"), Some("zed_wing")], vec![Some("zed_top")], vec![Some("zed_rear")]]);
+        assert_eq!(seats[1].settings.get("PitchLimits").and_then(Value::as_str), Some("-15 15"));
+        assert_eq!(seats[2].settings.get("YawLimits").and_then(Value::as_str), Some("120 240"));
+        // Each seat's own place is exported beside its settings, never a weapon's singular one.
+        let places: Vec<Option<String>> = seats
+            .iter()
+            .map(|seat| seat_value(seat, &Value::Null).get("position").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert_eq!(
+            places,
+            vec![
+                Some("common.vehiclepositions.pilot".to_string()),
+                Some("common.vehiclepositions.gunner".to_string()),
+                Some("common.vehiclepositions.rear".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn seats_take_the_earliest_value_of_a_setting_the_last_of_a_camera_key_and_keep_each_weapons_aimers() {
+        let hash = fnv("AddSpringBody");
+        let props = pairs(&[
+            ("MaxHealth", "900"),
+            ("4cbe283c", "BODY"),
+            ("MaxHealth", "1000"),
+            ("PitchLimits", "-7 12"),
+            ("PitchLimits", "-5 20"),
+            ("WeaponName", "zed_cannon"),
+            ("WeaponAmmo", "0"),
+            ("AimerNodeName", "gun_a"),
+            ("FirePointName", "hp_a"),
+            ("NextAimer", ""),
+            ("AimerNodeName", "gun_b"),
+            ("AimerYawLimits", "-30 30"),
+            ("BarrelNodeName", "barrel_b"),
+            ("BarrelLength", "2.0"),
+            ("4cbe283c", "TURRET1"),
+            ("WeaponName", "zed_turret_gun"),
+            ("FirePointName", "hp_t"),
+            (&hash, "0.0 0.5 2.0 1.5"),
+        ]);
+        let seats = seats(&props);
+        assert_eq!(seats.len(), 2);
+        assert_eq!(seats[0].name, "BODY");
+        assert_eq!(seats[0].settings.get("MaxHealth").and_then(Value::as_str), Some("900"));
+        assert_eq!(seats[0].settings.get("PitchLimits").and_then(Value::as_str), Some("-5 20"));
+        let gun = &seats[0].weapons[0];
+        assert_eq!(gun.class.as_deref(), Some("zed_cannon"));
+        assert_eq!(gun.aimers.len(), 2);
+        assert_eq!(gun.aimers[0].node.as_deref(), Some("gun_a"));
+        assert_eq!(gun.aimers[0].fire_point.as_deref(), Some("hp_a"));
+        assert_eq!(gun.aimers[1].barrels.len(), 1);
+        assert_eq!(seats[1].name, "TURRET1");
+        // A fire point that names no aimer node and no barrel aims nothing: it is the seat's.
+        assert!(seats[1].weapons[0].aimers.is_empty());
+        assert_eq!(seats[1].settings.get("FirePointName").and_then(Value::as_str), Some("hp_t"));
+    }
+
+    fn invented_walker_model() -> Swbf2VehicleModel {
+        let prim = |name: &str, kind: u8, size: [f64; 3], at: [f64; 3]| crate::vehicle_pack::Swbf2VehiclePrimitive {
+            name: name.into(),
+            parent: String::new(),
+            joint: None,
+            kind,
+            size,
+            matrix: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, at[0], at[1], at[2], 1.0],
+            mask: 8,
+            collides_with: Vec::new(),
+            positions: Vec::new(),
+            indices: Vec::new(),
+        };
+        Swbf2VehicleModel {
+            name: "zed_walker".into(),
+            primitives: vec![
+                prim("p_left_pad", 0, [0.5, 0.0, 0.0], [-1.0, 1.5, 0.25]),
+                prim("p_right_pad", 4, [1.0, 2.0, 1.0], [1.0, 2.0, 0.25]),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_walkers_leg_pairs_name_their_feet_and_where_each_foots_bottom_meets_the_ground() {
+        let model = invented_walker_model();
+        let props = pairs(&[
+            ("LegPairCount", "1"),
+            ("2aea4add", "front_pair"),
+            ("TerrainLeft", "P_Left_Pad"),
+            ("LegBoneLeft", "bone_left_thigh"),
+            ("FootBoneLeft", "bone_left_foot"),
+            ("TerrainRight", "p_right_pad"),
+            ("LegBoneRight", "bone_right_thigh"),
+            ("LegRayHitLength", "3.5"),
+            ("WalkerOrientRoll", "1"),
+        ]);
+        let legs = leg_pairs(&props, &model).expect("a pair whose feet the model has");
+        assert_eq!(legs.get("rayLength").and_then(Value::as_f64), Some(3.5));
+        assert_eq!(legs.get("width").and_then(Value::as_f64), Some(1.0));
+        assert!(matches!(legs.get("orientRoll"), Some(Value::Bool(true))));
+        let pair = legs.get("pairs").unwrap().at(0).unwrap();
+        assert_eq!(pair.get("name").and_then(Value::as_str), Some("front_pair"));
+        let at = |side: &str| -> Vec<f64> { pair.get(side).unwrap().get("at").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect() };
+        // A sphere's height is its diameter: the bottom lies a radius below its centre.
+        assert_eq!(at("left"), [-1.0, 1.0, 0.25]);
+        // A box's height is its second size.
+        assert_eq!(at("right"), [1.0, 1.0, 0.25]);
+        assert_eq!(pair.get("left").unwrap().get("leg").and_then(Value::as_str), Some("bone_left_thigh"));
+        // A pair whose foot the model lacks gives no legs at all.
+        assert!(leg_pairs(&pairs(&[("2aea4add", "back"), ("TerrainLeft", "p_missing"), ("TerrainRight", "p_right_pad")]), &model).is_none());
+        assert!(leg_pairs(&pairs(&[("MaxSpeed", "5")]), &model).is_none());
+    }
+
+    #[test]
+    fn a_walker_dies_over_its_death_clip_and_its_blast_goes_off_where_the_class_says() {
+        let model = invented_walker_model();
+        let props = pairs(&[
+            ("ExplosionOffset", "0.0 4.5 1.0"),
+            ("DeathAnimationExplosion", "zed_spark_a"),
+            ("DeathAnimationExplosion", "zed_spark_b"),
+            ("DeathAnimationExplosionTime", "0.8"),
+            ("FinalExplosionOffset", "0.0 2.5 0.5"),
+        ]);
+        let clip = |name: &str, frames: f64| crate::clips::Clip {
+            name: name.into(),
+            fps: 30.0,
+            frames: Value::Number(frames),
+            tracks: vec![0.0],
+            floats: Rc::from(vec![0.0f32; 7]),
+            start: 0,
+            end: 7,
+            duration: 1.0,
+            root_motion: false,
+            stride: 0.0,
+            speed: 0.0,
+        };
+        let clips = Clips { list: vec![clip("idle", 10.0), clip("death01", 90.0)] };
+        let fx = walker_fx(&props, Some(&clips), 2.0, &model);
+        assert_eq!(fx.get("explosionOffset").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect::<Vec<_>>(), [0.0, 4.5, 1.0]);
+        let dying = fx.get("dying").expect("a walker with a death clip dies over it");
+        assert_eq!(dying.get("span").and_then(Value::as_f64), Some(1.5));
+        assert_eq!(dying.get("interval").and_then(Value::as_f64), Some(0.8));
+        assert_eq!(dying.get("effects").and_then(Value::as_array).map(<[Value]>::len), Some(2));
+        assert_eq!(dying.get("finalOffset").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect::<Vec<_>>(), [0.0, 2.5, 0.5]);
+        // Without a death clip it is gone at once, as every other hull is.
+        assert!(walker_fx(&props, None, 1.0, &model).get("dying").is_none());
+    }
+
+    #[test]
+    fn springs_get_their_pitch_and_roll_factors_from_where_they_sit_and_the_body_keys_change_the_last() {
+        let hash = fnv("AddSpringBody");
+        let length = fnv("BodySpringLength");
+        let props = pairs(&[
+            (&hash, "0.0 0.7 1.5 1.4"),
+            (&hash, "-0.5 0.7 -1.0 1.4"),
+            (&length, "0.9"),
+            ("BodyOmegaXSpringFactor", "-2.0"),
+            (&hash, "0.5 0.7 0.0 2.0"),
+        ]);
+        let list = springs(&props);
+        assert_eq!(list.len(), 3);
+        let factors = |i: usize| -> Vec<f64> { list[i].get("factors").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect() };
+        assert_eq!(factors(0), [1.0, 1.0, -1.0, 1.0, 0.0, 1.0]);
+        assert_eq!(factors(1), [1.0, 1.0, -2.0, 1.0, -1.0, 1.0]);
+        assert_eq!(list[1].get("length").and_then(Value::as_f64), Some(0.9));
+        assert_eq!(list[0].get("length").and_then(Value::as_f64), Some(0.7));
+        let mut last = factors(2);
+        last.truncate(3);
+        assert_eq!(last, [1.0, 1.0, 0.0]);
+    }
+}

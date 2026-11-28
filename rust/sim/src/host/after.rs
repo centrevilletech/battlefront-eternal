@@ -149,6 +149,24 @@ impl Authority {
             powers.clear();
             self.swbf2_powers = powers;
             emit_res?;
+            if let Some(capture) = self.capture.as_ref() {
+                let mut contacts = std::mem::take(&mut self.swbf2_contacts);
+                contacts.clear();
+                let mut cursor = self.swbf2_contact_seq;
+                let collect_res = context
+                    .world(|w| collect_swbf2_contacts(w, &mut cursor, &mut contacts))
+                    .map_err(|e| e.message().to_string());
+                self.swbf2_contact_seq = cursor;
+                let emit_res = collect_res.and_then(|()| {
+                    for ev in &contacts {
+                        emit_contact(capture, context, tick - 1.0, ev)?;
+                    }
+                    Ok(())
+                });
+                contacts.clear();
+                self.swbf2_contacts = contacts;
+                emit_res?;
+            }
         }
         self.bind_dispensers(context)?;
         if descriptor.len() >= F3Boundary::WORDS {
@@ -404,5 +422,128 @@ fn emit_power(
         put("duration", Token::Number(seconds));
     }
     capture.emit(context, tick, "power", 0.0, &fields[..len])?;
+    Ok(())
+}
+
+/// One Battlefront II melee/deflection contact staged for schema-8 publication
+/// without mutating `infantry.contacts` (which Instant Action reads directly).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PublishedContact {
+    action: &'static str,
+    weapon: u32,
+    owner: Option<(u32, u32)>,
+    target: (u32, u32),
+    position: [f64; 3],
+    direction: Option<&'static str>,
+}
+
+fn collect_swbf2_contacts(
+    w: &crate::world::owner::World,
+    cursor: &mut u32,
+    out: &mut Vec<PublishedContact>,
+) {
+    use crate::combat::combo::DeflectDirection as D;
+    use crate::units::infantry::contact::{Cause, Outcome};
+    let Some(infantry) = w.units.infantry.as_deref() else {
+        return;
+    };
+    let Some(contacts) = w.infantry_contacts() else {
+        return;
+    };
+    if contacts.latest < *cursor {
+        *cursor = 0;
+    }
+    let dir_name = |d: D| match d {
+        D::Left | D::FrontLeft => "left",
+        D::Right | D::FrontRight => "right",
+        D::Back => "back",
+        D::Forward => "forward",
+    };
+    for e in contacts.since(*cursor) {
+        *cursor = e.sequence;
+        let owner = e.source.map(|src| (src.slot, src.generation));
+        let target = (e.target.slot, e.target.generation);
+        let entry = match (e.cause, e.outcome) {
+            (Cause::Saber { weapon, .. }, Outcome::Hit) => PublishedContact {
+                action: "hit",
+                weapon,
+                owner,
+                target,
+                position: e.point,
+                direction: Some(dir_name(e.direction)),
+            },
+            (Cause::Throw { weapon: throw_weapon, .. }, Outcome::Hit) => {
+                let weapon = e
+                    .source
+                    .and_then(|src| infantry.saber_weapon_hash(src.slot, src.generation))
+                    .unwrap_or(throw_weapon);
+                PublishedContact {
+                    action: "throwHit",
+                    weapon,
+                    owner,
+                    target,
+                    position: e.point,
+                    direction: Some(dir_name(e.direction)),
+                }
+            }
+            (_, Outcome::Blocked) => {
+                let weapon = infantry
+                    .saber_weapon_hash(e.target.slot, e.target.generation)
+                    .unwrap_or(0);
+                PublishedContact {
+                    action: "blocked",
+                    weapon,
+                    owner,
+                    target,
+                    position: e.point,
+                    direction: None,
+                }
+            }
+            (_, Outcome::Deflected) => {
+                let Some(weapon) = infantry.saber_weapon_hash(e.target.slot, e.target.generation)
+                else {
+                    continue;
+                };
+                PublishedContact {
+                    action: "deflected",
+                    weapon,
+                    owner,
+                    target,
+                    position: e.point,
+                    direction: None,
+                }
+            }
+            _ => continue,
+        };
+        out.push(entry);
+    }
+}
+
+fn emit_contact(
+    capture: &super::capture::Capture,
+    context: &crate::abi::context::Context,
+    tick: f64,
+    ev: &PublishedContact,
+) -> Result<(), String> {
+    use super::capture::Token;
+    let mut fields = [("", Token::Null); 9];
+    let mut len = 0usize;
+    let mut put = |key, value| {
+        fields[len] = (key, value);
+        len += 1;
+    };
+    put("action", Token::Text(ev.action));
+    put("weaponId", Token::Number(f64::from(ev.weapon)));
+    if let Some((slot, generation)) = ev.owner {
+        put("ownerId", Token::Number(f64::from(slot)));
+        put("ownerGeneration", Token::Number(f64::from(generation)));
+    }
+    put("targetId", Token::Number(f64::from(ev.target.0)));
+    put("targetGeneration", Token::Number(f64::from(ev.target.1)));
+    put("position", Token::Vector(Some(ev.position)));
+    if let Some(dir) = ev.direction {
+        put("name", Token::Text(dir));
+    }
+    capture.emit(context, tick, "contact", 0.0, &fields[..len])?;
     Ok(())
 }

@@ -90,7 +90,10 @@ freed when it dies.
   handles cover, squad orders and recovery. In a 2005 fight an equipped
   saber selects the melee engagement described below. When the fight ends,
   the bot returns to its goal.
-- Mounted bots keep the released seat policies.
+- Mounted bots keep the released seat policies, except the pilot of a ground hull: it follows its goal like a
+  soldier on foot (the wait order, the route destination, the hunt and patrol choices), and the released seat
+  policies still aim, fire, board and leave. A hull is routed by the corridors of its size, or steered toward
+  the goal within the barriers where none reaches it (docs/vehicles.md, "2005 ground craft").
 
 What each kind does:
 

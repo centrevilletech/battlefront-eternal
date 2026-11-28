@@ -38,7 +38,7 @@ pub fn templates(def: &Value, floats: &[f32], indices: &[u32], animations: Rc<[f
         let shape = bfe_content::collision::json_shape(col);
         let parts = models.get(name).cloned().unwrap_or_default();
         let wheel_radii = bfe_content::derived::wheel_radii(&parts);
-        let muzzle_tips = bfe_content::derived::vehicle_muzzle_tips(rig, &parts);
+        let muzzle_tips = bfe_content::derived::vehicle_muzzle_tips(rig, &parts)?;
         let clips = match def.get("animations").and_then(|a| a.get(name)).filter(|m| m.truthy()) {
             Some(meta) => {
                 let names: Vec<String> = bfe_content::derived::rig_bones(rig).into_iter().map(|b| b.name).collect();

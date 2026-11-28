@@ -409,6 +409,33 @@ class SchedulerTests(unittest.TestCase):
         self.assertFalse(prepare.satisfied("common", {"common"}))
         self.assertTrue(prepare.satisfied("map:nab2", {"map:bes1"}))
 
+    def test_a_tools_progress_goes_on_as_its_steps(self):
+        """A tool a step runs is asked for its progress; its @@ progress lines
+        become running step events of that step, the rest passes through, and
+        a tool run outside a step is not asked."""
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "tool.py").write_text(
+                "import os\n"
+                "print('asked' if os.environ.get('BFE_STEP_PROGRESS') else 'not asked')\n"
+                "print('@@{\"event\": \"progress\", \"progress\": 0.25}')\n"
+                "print('@@{\"event\": \"progress\", \"progress\": \"x\"}')\n")
+            events, lines = [], []
+            with patch.object(prepare, "TOOLS", Path(directory)), \
+                    patch.object(prepare, "emit", lambda kind, **fields: events.append((kind, fields))), \
+                    patch.object(prepare, "say", lines.append):
+                plan = [prepare.step("audio:x", "extra", "Enhancing sound: x", 6, True, lambda: prepare.run_tool("tool.py"))]
+                prepare.run_steps(plan, 2, lambda item, ok, started: None)
+                prepare.run_tool("tool.py")
+        progress = [fields for kind, fields in events if fields.get("status") == "running"]
+        self.assertEqual(progress, [dict(key="audio:x", label="Enhancing sound: x", phase="extra", weight=6,
+                                         status="running", progress=0.25)])
+        self.assertEqual([line for line in lines if not line.startswith("$")],
+                         ["asked", '@@{"event": "progress", "progress": "x"}', "not asked",
+                          '@@{"event": "progress", "progress": 0.25}', '@@{"event": "progress", "progress": "x"}'])
+        self.assertIsNone(prepare.progress_of("samples 12 made"))
+        self.assertEqual(prepare.progress_of('@@{"event": "progress", "progress": 1.5}'), 1.)
+
 
 if __name__ == "__main__":
     unittest.main()

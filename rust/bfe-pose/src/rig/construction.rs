@@ -129,7 +129,7 @@ pub fn vehicle(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let class = json::parse(&input.class.to_string()).map_err(|e| e.to_string())?;
     let model = json::parse(&input.rig.to_string()).map_err(|e| e.to_string())?;
     let desc = hull_records(&class, &model, &input.muzzle_tips, input.animated, input.has_clips);
-    let mut rig = HullRig::new(&desc);
+    let mut rig = HullRig::try_new(&desc)?;
     // Node ids include the root and static bone before muzzle markers. The
     // terminal identity scene is native bookkeeping, not a resource shell.
     let nodes: Vec<Record> = rig.tree.nodes.iter().take(rig.scene as usize).enumerate().map(|(i,n)| {
@@ -248,6 +248,7 @@ fn build_batches(bytes: &[u8], materials: Option<&[usize]>) -> Result<Vec<u8>, S
     let input: BatchInput = serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
     if materials.is_some_and(|m| m.len() != input.parts.len()) { return Err("model part material count".into()); }
     let model = json::parse(&input.rig.to_string()).map_err(|e|e.to_string())?;
+    bfe_content::derived::validate_rig(&model)?;
     let bones = bfe_content::derived::rig_bones(&model);
     let mut world: Vec<Matrix4> = vec![Matrix4::default();bones.len()+1];
     // Authored locals are used directly for rigid vertices. Recomposition

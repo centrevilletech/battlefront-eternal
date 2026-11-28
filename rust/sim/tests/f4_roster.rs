@@ -3,8 +3,9 @@ use bfe_sim::battle::{commands::{Commands, Result as CommandResult}, roster::{se
 use bfe_sim::gen::*;
 use bfe_sim::store::{Ref, StrId};
 #[derive(Default)]
-struct World { records: Option<bfe_sim::battle::stat_records::Records>, events: Vec<&'static str>, commands: Option<Commands>, lives: Vec<F4Handle>, reads: usize }
+struct World { swbf2_mission: bool, records: Option<bfe_sim::battle::stat_records::Records>, events: Vec<&'static str>, commands: Option<Commands>, lives: Vec<F4Handle>, reads: usize }
 impl RosterWorld for World {
+    fn is_swbf2_mission(&self) -> bool { self.swbf2_mission }
     fn recycle_record(&mut self, s: &mut Store, c: Ref<Character>) { if let Some(records) = &mut self.records { records.reset(s, c); } }
     fn unit_alive(&mut self, s: &Store, u: Ref<Unit>) -> bool { self.reads += 1; s.unit.get(u).unwrap().alive }
     fn reassigned(&mut self, s: &Store, c: Ref<Character>) {
@@ -78,6 +79,31 @@ fn selection_reads_later_bots_even_after_finding_a_dead_slot() {
     let (mut s, mut w) = setup(); let first = character(&mut s, 1, None); character(&mut s, 1, Some(true)); character(&mut s, 1, Some(false));
     assert_eq!(roster::reserve_with(&mut s, 1.0, PlayerId::F64(1.0), &[], &mut w), Ok(first));
     assert_eq!(w.reads, 2); assert_eq!(w.events, ["detach", "life"]);
+}
+
+#[test]
+fn a_2004_join_takes_the_first_dead_bot_or_first_bot_even_if_it_is_a_hero() {
+    for both_alive in [false, true] {
+        let (mut s, mut w) = setup();
+        let first = character(&mut s, 1, Some(true));
+        let second = character(&mut s, 1, Some(both_alive));
+        let released_choice = if both_alive { first } else { second };
+        s.character.get_mut(released_choice).unwrap().hero = Some(true);
+
+        let joined = roster::reserve_with(&mut s, 1., PlayerId::F64(7.), &[], &mut w);
+        assert_eq!(joined, Ok(released_choice), "both bots alive: {both_alive}");
+    }
+}
+
+#[test]
+fn a_join_preserves_a_fielded_hero_when_an_ordinary_place_is_available() {
+    let (mut s, mut w) = setup();
+    w.swbf2_mission = true;
+    let hero = character(&mut s, 1, Some(true));
+    s.character.get_mut(hero).unwrap().hero = Some(true);
+    let soldier = character(&mut s, 1, Some(true));
+    assert_eq!(roster::reserve_with(&mut s, 1., PlayerId::F64(7.), &[], &mut w), Ok(soldier));
+    assert!(s.character.get(hero).unwrap().unit.is_some());
 }
 
 impl roster::PlayersWorld for World {

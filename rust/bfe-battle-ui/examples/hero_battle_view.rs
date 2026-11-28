@@ -136,6 +136,10 @@ fn main() {
         events: &events,
         scores: &scores,
         leaving: false,
+        flags: &[],
+        markers: &[],
+        hero_offer: None,
+        names: &[],
         ..BattleView::for_hero_assault(now.tick, phase, (7, 3), map, "reeds_map", teams)
     };
 

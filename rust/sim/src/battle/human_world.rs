@@ -26,6 +26,21 @@ pub struct Prepared {
     pub classic:bool,
     pub rosters:Vec<Vec<StrId>>,
     pub classes:Vec<StrId>,
+    /// The player's team and its roster with the team's hero after it, while the battle offers the
+    /// player the hero (the game's deployment screen lists it last): their own choices may take it.
+    pub offer:Option<(usize,Vec<StrId>)>,
+}
+impl Prepared {
+    /// Follows the battle's open offer to this player: `offered` is the team and the hero's class.
+    pub fn follow_offer(&mut self,offered:Option<(usize,StrId)>) {
+        let current=self.offer.as_ref().map(|(t,r)|(*t,r.last().copied()));
+        if current==offered.map(|(t,c)|(t,Some(c))) {return;}
+        self.offer=offered.map(|(t,class)|{
+            let mut roster=self.rosters.get(t).cloned().unwrap_or_default();
+            roster.push(class);
+            (t,roster)
+        });
+    }
 }
 pub struct Human {
     state:human_owned::Human,
@@ -90,7 +105,9 @@ impl<S:PlayerServices> human_owned::Services for Context<'_,S> {
     fn dead(&mut self,s:&Store)->bool {self.services.local().and_then(|r|s.unit.get(r)).is_none_or(|u|u.combat.dead)}
     fn over(&mut self,s:&Store)->bool {s.battle.over}
     fn roster(&mut self,_:&Store,team:f64)->&[StrId] {
-        if team>=0.0 && team.is_finite() && team.fract()==0.0 {self.prepared.rosters.get(team as usize).map_or(&[],Vec::as_slice)} else {&[]}
+        if !(team>=0.0 && team.is_finite() && team.fract()==0.0) {return &[];}
+        if let Some((t,roster))=&self.prepared.offer {if *t==team as usize {return roster;}}
+        self.prepared.rosters.get(team as usize).map_or(&[],Vec::as_slice)
     }
     fn classic(&mut self,_:&Store)->bool {self.prepared.classic}
     fn character_spawn(&mut self,s:&Store)->Option<(bool,f64)> {
@@ -149,3 +166,21 @@ impl<S:PlayerServices> human_owned::Services for Context<'_,S> {
 
 struct NoDraws;
 impl Draws for NoDraws {fn next(&mut self)->f64 {panic!("auto respawn must not draw from AI")}}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_offered_player_may_take_the_hero_after_their_teams_classes_until_the_offer_ends() {
+        let mut prepared = Prepared { character: None, classic: true, rosters: vec![vec![], vec![StrId(1), StrId(2)], vec![StrId(3)]],
+            classes: vec![StrId(1), StrId(2), StrId(3), StrId(9)], offer: None };
+        prepared.follow_offer(Some((1, StrId(9))));
+        assert_eq!(prepared.offer, Some((1, vec![StrId(1), StrId(2), StrId(9)])));
+        prepared.follow_offer(Some((1, StrId(9))));
+        assert_eq!(prepared.offer.as_ref().map(|(_, r)| r.len()), Some(3), "the same offer keeps its roster");
+        prepared.follow_offer(None);
+        assert_eq!(prepared.offer, None);
+        assert_eq!(prepared.rosters[1], vec![StrId(1), StrId(2)], "the team's own roster never changes");
+    }
+}

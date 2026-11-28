@@ -1020,11 +1020,18 @@ impl OnlineSpace {
             let cur = self.turret_aims[i];
             let prev = self.prev_turret_aims[i];
             self.prev_turret_aims[i] = cur;
+            let state = self
+                .meta
+                .building_by_index
+                .get(&bidx)
+                .and_then(|&slot| self.building_states.get(slot))
+                .and_then(|s| *s);
             frame.turrets.push(Aim {
                 building: bidx,
                 previous: prev,
                 current: cur,
-                alive: true,
+                alive: state.map_or(true, |s| s.alive),
+                health: state.map(|s| s.health),
                 // The gun's class, weapon, rates and fire state are not on the wire.
                 ..Default::default()
             });
@@ -1900,6 +1907,7 @@ mod tests {
             overheated: false,
             shots_fired: 0,
             muzzle_offsets: Vec::new(),
+            muzzle_pivot: [0.0; 3],
             remote_operator: None,
             pending_remote_aim: None,
             pending_remote_fire: false,
@@ -1930,6 +1938,7 @@ mod tests {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret: Some(turret),
             terminal: None,
         };
@@ -2661,5 +2670,28 @@ mod tests {
         space.publish_snapshot(19, 1, None, &mut history);
         let next = history.latest().unwrap();
         assert!(next.rounds.is_empty() && next.deaths.is_empty());
+    }
+
+    #[test]
+    fn online_turret_aim_reflects_building_destruction_and_rebuild_summary() {
+        let (meta, _) = test_meta();
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut history = History::new(meta.counts);
+        // Before any building summary arrives, turret defaults alive with unknown health.
+        space.publish_snapshot(1, 1, None, &mut history);
+        let t0 = history.latest().unwrap().turrets[0];
+        assert_eq!((t0.building, t0.alive, t0.health), (7, true, None));
+        // Server publishes building 7 destroyed (id = 200_000 + 7).
+        let dead = br#"[7,"destroyed",0.0,1,null,0,0,0,0,false,false]"#;
+        space.receive_building_summary(200_007, dead);
+        space.publish_snapshot(4, 1, None, &mut history);
+        let t1 = history.latest().unwrap().turrets[0];
+        assert_eq!((t1.building, t1.alive, t1.health), (7, false, Some(0.0)));
+        // Server publishes building 7 rebuilt at 120 HP.
+        let rebuilt = br#"[7,"built",120.0,1,null,0,0,0,0,false,false]"#;
+        space.receive_building_summary(200_007, rebuilt);
+        space.publish_snapshot(7, 1, None, &mut history);
+        let t2 = history.latest().unwrap().turrets[0];
+        assert_eq!((t2.building, t2.alive, t2.health), (7, true, Some(120.0)));
     }
 }

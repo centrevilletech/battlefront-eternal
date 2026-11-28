@@ -134,7 +134,7 @@ impl Context {
         self.owned(|w| {
             // Without bots no unit count says how many places a side has.
             let army_size=(!options.bots.fielded).then_some(crate::battle::roster::MAX_TEAM_SIZE);
-            let (admitted,_,resources)=mission::prepare(w,files,options,selection,preferences,true,
+            let (admitted,_,resources)=mission::prepare(w,files,options,selection,preferences,true,&mut |_,_|{},
                 |w,content,files,opts|admit_network_content(w,content,files,opts,army_size))?;
             crate::wire::store_source::publish_mission(w,admitted.handles.store_source);
             Ok((admitted,resources))
@@ -241,6 +241,38 @@ impl Context {
     /// the bodiless interval between a team choice and the next spawn.
     pub fn world_network_team(&self, player: u32) -> Result<Option<f64>, Error> {
         self.owned(|w| w.input.players.pool.get(player as usize).map(|p| p.team))
+    }
+
+    /// Declines any hero offer currently open to `player` on the authoritative world so the
+    /// award passes the hero on to the next eligible teammate on the next tick.
+    pub fn world_network_decline_hero_offer(&self, player: u32) -> Result<bool, Error> {
+        self.owned(|w| {
+            let Some(handle) = w
+                .input
+                .players
+                .pool
+                .get(player as usize)
+                .and_then(|p| p.character.clone())
+            else {
+                return false;
+            };
+            let Some(character) =
+                crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, &handle)
+            else {
+                return false;
+            };
+            let Some(place) = w
+                .sim
+                .store
+                .spawning
+                .characters
+                .iter()
+                .position(|&c| c == character)
+            else {
+                return false;
+            };
+            w.decline_hero_offer(place)
+        })
     }
 
     /// SnapshotHost links carry transport measurements and native lane counters.

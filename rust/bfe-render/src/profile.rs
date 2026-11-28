@@ -79,7 +79,6 @@ impl<C: HasContext> Profile<C> {
         // Some drivers expose a timestamp period that differs from wall time.
         // Calibrate once when tracing starts, before collecting battle samples.
         // Ordinary play never pays this synchronisation or diagnostic delay.
-        #[cfg(not(target_arch="wasm32"))]
         if self.gpu_supported { self.gpu_scale = calibrate_gpu_clock(gl); }
     }
     pub fn clock(&self) -> Option<CpuSample> { (self.enabled && self.frame % 7 == 0).then(CpuSample::now) }
@@ -147,7 +146,6 @@ impl<C: HasContext> Profile<C> {
     }
 }
 
-#[cfg(not(target_arch="wasm32"))]
 fn calibrate_gpu_clock<C: HasContext>(gl: &C) -> f64 {
     unsafe {
         let Ok(start) = gl.create_query() else { return 1.; };

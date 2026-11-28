@@ -1,6 +1,7 @@
 //! Joining a 2005 match: the hello that asks for the match discovery
 //! described, and the check of the server's signed answer. A 2004 battle's
-//! join never comes here: its hello and its check are the released ones.
+//! join comes here only to sit it out; a join that plays it makes the
+//! released hello and check.
 use bfe_sim::wire::revisions::{self, Descriptor, Plan, Request, Supports};
 use bfe_transport::layout::network_contract as contract;
 use serde_json::{json, Value};
@@ -120,8 +121,15 @@ fn hello_offering(expected: &Expected, name: &str, supports: &Supports) -> Vec<u
         "content": expected.content, "name": name, "battle": request.json()})).expect("bounded client hello")
 }
 
+// A join of a 2004 battle, which only a client sitting it out makes here: its
+// map is a bare 2004 name.
+fn expected_2004(expected: &Expected) -> bool {
+    !bfe_family::swbf2::names_swbf2(&expected.map)
+}
+
 /// Checks the server's signed hello against the match the client asked for,
-/// before any of the match's messages are read.
+/// before any of the match's messages are read. A join that sits a 2004
+/// battle out is checked against the released answer of this version.
 pub fn accept(server_hello: &[u8], expected: &Expected) -> Result<Joined, Refusal> {
     let hello: Value = serde_json::from_slice(server_hello).map_err(|_| Refusal::Malformed)?;
     let field = |key| hello.get(key);
@@ -130,6 +138,17 @@ pub fn accept(server_hello: &[u8], expected: &Expected) -> Result<Joined, Refusa
     let (Some(protocol), Some(profile), Some(simulation)) = (protocol, profile, simulation) else { return Err(Refusal::Malformed) };
     if protocol != contract::PROTOCOL as u64 || profile != contract::PROFILE || simulation != contract::SIMULATION {
         return Err(Refusal::Version(super::info::version_mismatch(simulation)));
+    }
+    if expected_2004(expected) {
+        // A 2004 battle's answer is the released one: one naming a 2005
+        // match means the server runs that now. A client sitting the 2004
+        // battle out reads its records at this build's own revisions, which
+        // a server of this version writes.
+        if field("battle").is_some() { return Err(Refusal::Changed); }
+        let records = revisions::Table::of(revisions::WRITES);
+        let plan = revisions::plan(&records, &Supports::of(revisions::SUPPORTS)).map_err(|u| Refusal::Version(u.text()))?;
+        let descriptor = Descriptor { mode: expected.mode.clone(), map: expected.map.clone(), token: expected.token.clone(), records };
+        return Ok(Joined { descriptor, plan, role: Role::SitOut });
     }
     // A server whose answer names no 2005 match runs a 2004 battle now.
     let Some(battle) = field("battle") else { return Err(Refusal::Changed) };
@@ -242,6 +261,23 @@ mod tests {
         assert_eq!(accept(&signed(Some(descriptor(TOKEN, &optional_input))), &expected()), Err(Refusal::Malformed));
         assert_eq!(accept(&signed(Some(json!({"family": "swbf2"}))), &expected()), Err(Refusal::Malformed));
         assert_eq!(accept(b"{}", &expected()), Err(Refusal::Malformed));
+    }
+
+    // A join that sits a 2004 battle out takes the released answer of this
+    // version, which names no 2005 match, in that role, reading the records
+    // at this build's own revisions; an answer naming a 2005 match means the
+    // server runs that now, and another version is refused as one.
+    #[test]
+    fn a_join_sitting_a_2004_battle_out_takes_the_released_answer_of_this_version() {
+        let sitting = Expected { mode: "conquest".into(), map: "kam1".into(), token: TOKEN.into(), content: None };
+        let joined = accept(&signed(None), &sitting).unwrap();
+        assert_eq!((joined.role, joined.descriptor.map.as_str(), joined.descriptor.token.as_str()), (Role::SitOut, "kam1", TOKEN));
+        assert_eq!(joined.plan, revisions::plan(&Table::of(WRITES), &Supports::of(revisions::SUPPORTS)).unwrap());
+        assert_eq!(accept(&signed(Some(descriptor(TOKEN, WRITES))), &sitting), Err(Refusal::Changed));
+        let mut older: Value = serde_json::from_slice(&signed(None)).unwrap();
+        older["simulation"] = json!("bfe-sim-1");
+        assert!(matches!(accept(&serde_json::to_vec(&older).unwrap(), &sitting), Err(Refusal::Version(_))));
+        assert_eq!(accept(b"{}", &sitting), Err(Refusal::Malformed));
     }
 
     #[test]

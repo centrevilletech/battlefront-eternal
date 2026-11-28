@@ -72,6 +72,10 @@
       "explosion",
       "dynamic",
       "presentation"
+    ],
+    "OrdnanceStyleFlag": [
+      "swbf2",
+      "mounted"
     ]
   },
   "records": {
@@ -132,7 +136,8 @@
       "lookLightRadius": 1,
       "flight": 1,
       "gravity": 1,
-      "beamGlowWidth": 1
+      "beamGlowWidth": 1,
+      "styleFlags": 1
     },
     "NetCommand": {
       "kind": 1,
