@@ -603,6 +603,31 @@ fn due_win_timer_survives_128_deaths_and_multi_listener_cap_and_invalidation() {
     assert_eq!(overflow_rules.host().outcome, None);
 }
 
+// The launcher's Conquest Reinforcements percentage scales each team's FIRST finite count its
+// script sets (the game's SetReinforcementCount on a Conquest mission); later counts and an
+// unlimited one stay as set, and a battle without the percentage keeps its counts and digest.
+#[test]
+fn a_conquest_reinforcement_percentage_scales_only_each_teams_first_count() {
+    let chain = || probe_chain("07_init_tickets_and_outcomes", FIXTURE_INIT_OUTCOMES);
+    let load = |percent: Option<u32>| {
+        let mut rules = ScriptRules::new(chain(), ScriptRulesConfig::strict(201)).unwrap();
+        rules.host.mode_limits.reinforcement_percent = percent;
+        rules.run_load().unwrap();
+        rules
+    };
+    let initial = |rules: &ScriptRules, team| rules.host().team_setup(team).and_then(|t| t.initial_reinforcements);
+    let plain = load(None);
+    assert_eq!((initial(&plain, 1), initial(&plain, 2)), (Some(rules::events::Reinforcements::Finite(0)), Some(rules::events::Reinforcements::Finite(2))));
+    let scaled = load(Some(150));
+    // Team 1 sets 3 (scaled to 4), then 0 (kept); team 2 sets 2 (scaled to 3).
+    assert_eq!((initial(&scaled, 1), initial(&scaled, 2)), (Some(rules::events::Reinforcements::Finite(0)), Some(rules::events::Reinforcements::Finite(3))));
+    assert_eq!(scaled.host().mode_limits.scaled_teams, 0b110, "one mark per team slot scaled");
+    let mut unscaled = ScriptRules::new(chain(), ScriptRulesConfig::strict(201)).unwrap();
+    unscaled.run_load().unwrap();
+    assert_eq!(plain.authoritative_digest(), unscaled.authoritative_digest(), "no percentage: the digest as before");
+    assert_ne!(plain.authoritative_digest(), scaled.authoritative_digest());
+}
+
 #[test]
 fn init_ticket_boundary_rosters_unlimited_spawn_and_outcome_validation() {
     let mut w = synthetic_world();
@@ -1122,7 +1147,7 @@ fn a_network_capture_replicates_class_room_open_to_a_human() {
     t2.classes = vec![UnitClassSetup { class_name: "raider".into(), min_units: 1, max_units: Some(1) }];
     let setups: std::collections::BTreeMap<i32, TeamSetup> = [(1, t1), (2, t2)].into();
     let waves = Waves::new(10.0, 0.5, true, &setups);
-    if let Some(rules) = f4_tail::event_rules_mut_for_test(&mut w) {
+    if let Some(rules) = f4_tail::event_rules_mut(&mut w) {
         rules.waves = Some(waves);
         if let Some(script) = rules.mission_mut() {
             script.host.setup.teams = setups;
@@ -1167,6 +1192,58 @@ fn a_network_capture_replicates_class_room_open_to_a_human() {
     w.sim.store.unit.get_mut(u2).unwrap().alive = false;
     let (cr2, st2) = sample_room(&w, &mut bank);
     assert_eq!((cr2, st2), (cr1, st1));
+}
+
+// A human soldier on foot who goes outside the battlefield: the 2005 rule counts his 6.5 s down, the
+// mission state publishes for his roster slot the tick it runs out (an online client warns him from it),
+// coming back clears it, and staying out kills him at its end.
+#[test]
+fn a_human_on_foot_outside_the_battlefield_is_published_leaving_until_he_comes_back_or_dies() {
+    use crate::ai::nav::{boundary::Boundary, math::Vec3};
+    use crate::wire::mission::{read_state, Bank, State, PERSONAL_SLOTS, STATE_SCHEMA};
+    let mut w = synthetic_world();
+    let (human_u, human_c) = spawn_soldier(&mut w, 1.0, true);
+    let chain = ScriptChain::new(
+        "08_identity_and_systems",
+        vec![ScriptChunk { name: "08_identity_and_systems".to_string(), bytes: FIXTURE_IDENTITY_SYSTEMS.into() }],
+    );
+    admit_test_script(&mut w, chain, ScriptRulesConfig::strict(301), "identity", None, Vec::new());
+    if let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(human_u).unwrap().soldier { body.position = [0.0, 0.0, 0.0]; }
+    // A battlefield of one square around (x, z), its corners in the boundary's winding.
+    let field = |w: &mut Root, x: f64, z: f64| {
+        let at = |dx: f64, dz: f64| Vec3 { x: x + dx, y: 0.0, z: z + dz };
+        f4_tail::battlefield_mut_for_test(w).unwrap().boundary =
+            Boundary::new(&[vec![at(-20.0, -20.0), at(-20.0, 20.0), at(20.0, 20.0), at(20.0, -20.0)]]);
+    };
+    let slot = w.sim.store.battle.characters.iter().position(|c| *c == human_c).unwrap();
+    let published = |w: &Root, tick: u32| -> Option<u32> {
+        let mut bank = Bank::default();
+        bank.sample(w, tick);
+        bank.offers().iter().filter(|o| o.schema == STATE_SCHEMA).find_map(|o| match read_state(&o.payload[2..]) {
+            Ok(State::Leaving(rows)) if usize::from(rows.field) == slot / PERSONAL_SLOTS => rows.rows[slot % PERSONAL_SLOTS],
+            _ => None,
+        })
+    };
+    let alive = |w: &Root| { let u = w.sim.store.unit.get(human_u).unwrap(); u.alive && !u.combat.dead };
+    field(&mut w, 0.0, 0.0);
+    tick_world(&mut w, 0.5);
+    assert_eq!(published(&w, 100), None, "inside");
+    field(&mut w, 500.0, 500.0);
+    tick_world(&mut w, 0.5);
+    assert_eq!(published(&w, 100), Some(100 + 360), "outside: 6.5 s less the half second just spent, in ticks");
+    tick_world(&mut w, 0.5);
+    assert_eq!(published(&w, 100), Some(100 + 330));
+    field(&mut w, 0.0, 0.0);
+    tick_world(&mut w, 0.5);
+    assert_eq!(published(&w, 100), None, "back inside: the warning goes");
+    field(&mut w, 500.0, 500.0);
+    for _ in 0..13 {
+        tick_world(&mut w, 0.5);
+        assert!(alive(&w) && published(&w, 100).is_some());
+    }
+    tick_world(&mut w, 0.5);
+    assert!(!alive(&w), "6.5 s outside: killed outright");
+    assert_eq!(published(&w, 100), None, "the dead are not shown leaving");
 }
 
 #[test]
@@ -1316,7 +1393,7 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
     for (name, value) in [
         ("SprintAccelerateTime", "0.42"), ("EnergyBar", "61"), ("EnergyRestore", "3"),
         ("EnergyRestoreIdle", "7"), ("EnergyDrainSprint", "4"), ("EnergyMinSprint", "9"),
-        ("EnergyCostJump", "5"), ("EnergyCostRoll", "3"), ("JumpHeight", "1.3"),
+        ("EnergyCostJump", "5"), ("EnergyCostJumpSprint", "5"), ("EnergyCostRoll", "3"), ("JumpHeight", "1.3"),
         ("JumpForwardSpeedFactor", "0.72"), ("JumpStrafeSpeedFactor", "0.81"), ("RollSpeedFactor", "1.4"),
     ] {
         controls.push(json!([name, value]));
@@ -1404,11 +1481,47 @@ fn flat_admission(mission: FlatMission, seed: u32, target: Option<u32>, wall: bo
     let (files, options, selection) = flat_files(mission, seed, wall);
     let mut world = Root::new();
     let (admitted, journal, telemetry) = admit::mission::admit_developer_mission(&mut world, &files, &options, &selection,
-        admit::mission::MissionPreferences { assault_target: target, bots_per_team: Some(3), direct_spawn: true }).unwrap();
+        admit::mission::MissionPreferences { assault_target: target, bots_per_team: Some(3), direct_spawn: true, ..Default::default() }).unwrap();
     assert_eq!(journal.selection, selection);
     world.step_init(&admitted.setup);
 
     (world, admitted, telemetry)
+}
+
+#[test]
+fn a_joining_player_starts_without_the_previous_occupants_mission_points() {
+    use crate::abi::context::Context;
+    use crate::battle::rules::events::{Event, FlagChange, FLAG_PICKUP_POINTS};
+    let (files, options, selection) = flat_files(FlatMission::invented(), 23, false);
+    let context = Context::new();
+    context.world_network_mission_content(&files, &options, &selection, Default::default()).unwrap();
+    context.owned(|w| {
+        let bots: Vec<_> = w.sim.store.spawning.teams[1].characters.iter().copied()
+            .filter(|&r| !w.sim.store.character.get(r).unwrap().human).collect();
+        assert!(bots.len() > 1);
+        for &bot in &bots {
+            w.battle.rule_events.as_mut().unwrap().push(Event::FlagChanged { flag: 0, change: FlagChange::PickedUp(bot) });
+        }
+        tick_world(w, 1. / 60.);
+        assert_eq!(w.event_rules().unwrap().personal_points().len(), bots.len());
+        let tickets = |w: &Root| [1., 2.].map(|t| w.sim.store.battle.reinforcements.get(t).copied());
+        let before = tickets(w);
+        let team_points = *w.event_rules().unwrap().team_points();
+
+        let reserve = F4RosterCommand { op: RoOperation::Reserve, team: 1., player_id: PlayerId::F64(7.), ..Default::default() };
+        w.sim.calls.result(F4RosterCommand::WORDS, |row, heap| reserve.put(row, heap));
+        crate::battle::f4_roster::f4_roster_command_in(w).unwrap();
+        let player = bots.iter().find(|&&r| w.sim.store.character.get(r).unwrap().human).unwrap();
+        let entrant = w.sim.store.character.get(*player).unwrap();
+        assert_eq!((entrant.kills, entrant.team_kills, entrant.deaths, entrant.captures), (0., 0., 0., 0.));
+        assert!(entrant.unit.is_none());
+        assert_eq!(tickets(w), before);
+        let mode = w.event_rules().unwrap();
+        assert_eq!(mode.personal_points().len(), bots.len() - 1);
+        assert!(mode.personal_points().iter().all(|p| p.character != *player && p.points == FLAG_PICKUP_POINTS));
+        assert_eq!(*mode.team_points(), team_points);
+    }).unwrap();
+    context.dispose().unwrap();
 }
 
 #[test]
@@ -3357,6 +3470,8 @@ fn target_and_degraded_deadlines_use_authority_ticks_and_standings() {
         (10, 2, 1_801, Some(BattleOutcome::Victory(2))),
         (11, 2, 1_801, Some(BattleOutcome::Victory(2))),
         (12, 2, 4_201, Some(BattleOutcome::Victory(2))),
+        (13, 2, 4_000, None),
+        (14, 2, 1_801, Some(BattleOutcome::Victory(1))),
     ] {
         let mut world = synthetic_world();
         let (shooter, _) = spawn_soldier(&mut world, 1.0, false);
@@ -3636,4 +3751,150 @@ fn a_shown_timer_reports_the_ticks_it_has_left_running_or_stopped() {
     for remaining in [0., -3., f64::NAN] {
         assert_eq!(ShownTimer::of(&timer(remaining, false), None).left, 0, "{remaining}");
     }
+}
+
+// The flag fields the battle publishes, read back as a client reads them, say
+// what the authority shows (`flag_sights`), each flag at its own two ids.
+fn assert_flags_on_the_wire(w: &Root, sights: &[crate::battle::ctf::FlagSight]) {
+    use crate::wire::mission::{read_flag, Bank, Flag, FLAG_SCHEMA};
+    let mut bank = Bank::default();
+    bank.sample(w, 1);
+    let fields: Vec<Flag<'_>> = bank.offers().iter().filter(|o| o.schema == FLAG_SCHEMA).map(|o| read_flag(&o.payload[2..]).unwrap()).collect();
+    assert_eq!(fields.len(), 2 * sights.len());
+    for (index, sight) in sights.iter().enumerate() {
+        let field = |id: u32| *fields.iter().find(|f| f.id() == id).expect("a flag field");
+        assert_eq!(field(index as u32), Flag::Place { index: index as u8, position: sight.position.map(|axis| axis as f32),
+            carrier: sight.carrier.map(|(slot, team)| (slot as u16, team)), dropped: sight.dropped, home_in: sight.home_in.map(|left| left as f32) });
+        assert_eq!(field(0x100 | index as u32), Flag::Look { index: index as u8, team: sight.team, map_scale: sight.map_scale.map(|scale| scale as f32),
+            map_icon: sight.map_icon.as_deref().unwrap_or(""), geometry: sight.geometry.as_deref().unwrap_or("") });
+    }
+}
+
+#[test]
+fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_flag_host_calls() {
+    use crate::battle::ctf::{Ctf, FlagHome};
+    let mut w = synthetic_world();
+    let (runner, runner_c) = spawn_soldier(&mut w, 1.0, false);
+    let (guard, _) = spawn_soldier(&mut w, 2.0, false);
+    let stand = |w: &mut Root, unit: Ref<Unit>, at: [f64; 3]| {
+        if let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(unit).unwrap().soldier { body.position = at; }
+    };
+    stand(&mut w, runner, [0.0, 0.0, 20.0]);
+    stand(&mut w, guard, [-30.0, 0.0, 0.5]);
+    let gate = |x: f64| RegionDesc { r#type: RegionType::Sphere, matrix: None, center: Some(vec![x, 0.0, 0.0]), size: vec![3.0, 0.0, 0.0] };
+    let ctf = Ctf::new(
+        vec![("north_gate".into(), gate(30.0)), ("south_gate".into(), gate(-30.0))],
+        vec![FlagHome { name: "banner".into(), team: 2.0, home: [-30.0, 0.0, 0.0], life_span: Some(4.0),
+            map_icon: Some("pennant".into()), map_scale: Some(0.5), geometry: Some("pole".into()), carried_geometry: None }],
+    );
+    let objects = vec![NamedObject { object: ObjectHandle::Flag(0), name: Some("banner".into()), class: Some("test_banner".into()) }];
+    let params = ModeParameters { command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT, timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT, score_limit: None, time_limit: None };
+    let mut rules = ScriptRules::with_goal_handles(probe_chain("banner", include_bytes!("../../../tests/lua/26_banner.luac")),
+        ScriptRulesConfig::strict(26), w.goal_handles()).unwrap();
+    let setup = rules.run_load().unwrap().clone();
+    apply_load_setup_to_world(&setup, &mut w);
+    let telemetry = rules.attach_telemetry();
+    w.prepare_script_rules("banner", params, rules).unwrap();
+    prepare_mission_tail(&mut w);
+    f4_tail::select_rules_with_ctf(&mut w, GameFamily::Swbf2, "banner", params, objects, Some(Box::new(ctf))).unwrap();
+    tick_world(&mut w, 0.0);
+    let tally = |w: &Root| { let t = telemetry.read(); assert!(!t.faulted, "{:?}", w.mission_state().unwrap().0.host().diagnostics); (t.scores[1], t.scores[2]) };
+    let run = |w: &mut Root, ticks: usize| for _ in 0..ticks { tick_world(w, 0.5) };
+    let mut markers = Vec::new();
+    w.marker_sights(&mut markers);
+    let shown = |m: &[super::state::MarkerSight]| m.iter().map(|m| (m.icon.to_string(), m.position, (m.size * 10.).round(), m.team, m.color.to_string())).collect::<Vec<_>>();
+    assert_eq!(shown(&markers), vec![
+        ("pennant_icon".into(), [-30.0, 0.0, 0.0], 6.0, 1, "YELLOW".into()),
+        ("gate_icon".into(), [30.0, 0.0, 0.0], 12.0, 0, "RED".into()),
+    ], "the banner's marker where it lies and the gate's at its centre, scale times 0.3");
+    run(&mut w, 2);
+    assert_eq!(tally(&w), (0, 0), "its own team may not take the banner");
+    // The script hears what the flags did on the tick after.
+    stand(&mut w, runner, [-30.5, 0.0, 0.0]);
+    run(&mut w, 2);
+    assert_eq!(tally(&w), (0, 1));
+    let mut sights = Vec::new();
+    w.flag_sights(&mut sights);
+    assert_flags_on_the_wire(&w, &sights);
+    let slot = w.sim.store.battle.characters.iter().position(|c| *c == runner_c);
+    assert_eq!(sights.iter().map(|f| (f.team, f.carrier, f.dropped)).collect::<Vec<_>>(), vec![(2, slot.map(|s| (s, 1)), false)]);
+    assert_eq!((sights[0].map_icon.as_deref(), sights[0].map_scale), (Some("pennant"), Some(0.5)));
+    assert_eq!(sights[0].geometry.as_deref(), Some("pole_aloft"), "carried: the model the script set");
+    w.marker_sights(&mut markers);
+    assert_eq!(markers.len(), 1, "taken: the script removed the banner's marker");
+    stand(&mut w, runner, [30.0, 0.0, 1.0]);
+    run(&mut w, 3);
+    assert_eq!(tally(&w), (1, 101), "delivered at the north gate, then sent home");
+    stand(&mut w, runner, [-30.0, 0.0, 0.0]);
+    run(&mut w, 2);
+    stand(&mut w, runner, [0.0, 0.0, 0.0]);
+    run(&mut w, 1);
+    w.sim.store.unit.get_mut(runner).unwrap().alive = false;
+    run(&mut w, 2);
+    assert_eq!(tally(&w), (1, 112), "taken again and dropped where he fell");
+    let lying = w.event_rules().and_then(|r| r.ctf()).map(|c| (c.flags[0].position, c.flags[0].dropped));
+    assert_eq!(lying, Some(([0.0, crate::battle::ctf::DROP_RAISE, 0.0], true)));
+    w.flag_sights(&mut sights);
+    assert_flags_on_the_wire(&w, &sights);
+    assert_eq!((sights[0].carrier, sights[0].dropped, sights[0].home_in), (None, true, Some(3.5)));
+    assert_eq!(sights[0].geometry.as_deref(), Some("pole"), "lying: its class's model");
+    run(&mut w, 6);
+    assert_eq!(tally(&w), (1, 112), "a dropped banner with a home region lies for its life span");
+    run(&mut w, 2);
+    assert_eq!(tally(&w), (1, 212));
+    let personal = w.mission_state().unwrap().1.iter().find(|p| p.character == runner_c).map(|p| p.points);
+    assert_eq!(personal, Some(12), "1 per pick-up and 10 for the delivery");
+}
+
+#[test]
+fn each_mode_reports_its_own_score_target_to_the_view_and_wire() {
+    use crate::wire::mission::{read_state, Bank, Match, State, STATE_SCHEMA};
+    const FIXTURE: &[u8] = include_bytes!("../../../tests/lua/27_score_targets.luac");
+
+    let run = |mode_id: u32, mut cfg: ScriptRulesConfig| -> (Option<u32>, Match) {
+        let mut w = synthetic_world();
+        cfg.assault_num_bots = Some(mode_id);
+        // Deliberately admit with Assault's 180 so the test fails unless each mode's
+        // script overrides or clears the target for its own rules.
+        let _ = admit_test_script(&mut w, probe_chain("targets", FIXTURE), cfg, "test", Some(180), Vec::new());
+        let view_target = w.mission_view().unwrap().score().target;
+        let mut bank = Bank::default();
+        bank.sample(&w, 1);
+        let offer = bank.offers().iter().find(|o| o.schema == STATE_SCHEMA && o.id == 0).expect("Match state offer");
+        let State::Match(published) = read_state(&offer.payload[2..]).expect("decode Match") else {
+            panic!("expected Match state");
+        };
+        assert_eq!(view_target, published.target);
+        (view_target, published)
+    };
+
+    // Hunt: 50 by default, or the configured hunt score limit.
+    let (hunt, m) = run(1, ScriptRulesConfig::strict(27));
+    assert_eq!((hunt, m.points_shown), (Some(50), [true, true]));
+    let mut custom_hunt = ScriptRulesConfig::strict(27);
+    custom_hunt.hunt_score_limit = Some(35);
+    assert_eq!(run(1, custom_hunt).0, Some(35));
+
+    // Hero Assault: 180 by default, or the configured assault score limit.
+    let (eli, m) = run(2, ScriptRulesConfig::strict(27));
+    assert_eq!((eli, m.points_shown), (Some(180), [true, true]));
+    let mut custom_eli = ScriptRulesConfig::strict(27);
+    custom_eli.assault_score_limit = Some(90);
+    assert_eq!(run(2, custom_eli).0, Some(90));
+
+    // XL/Uber: the limit the script set with ScriptCB_SetUberScoreLimit.
+    let (xl, m) = run(3, ScriptRulesConfig::strict(27));
+    assert_eq!((xl, m.points_shown), (Some(275), [true, true]));
+
+    // Capture the Flag (1-flag and 2-flag): the capture limit read from ScriptCB_GetCTFCaptureLimit.
+    let (ctf, m) = run(4, ScriptRulesConfig::strict(27));
+    assert_eq!((ctf, m.points_shown), (Some(5), [true, true]));
+
+    // Space Assault: shows team points without ShowHuntScoreLimit, keeps the assault target.
+    let (ass, m) = run(5, ScriptRulesConfig::strict(27));
+    assert_eq!((ass, m.points_shown), (Some(180), [true, true]));
+
+    // Conquest: tickets only, no score target.
+    let (con, m) = run(6, ScriptRulesConfig::strict(27));
+    assert_eq!((con, m.points_shown, m.reinforcements), (None, [false, false], [Some(120), Some(120)]));
 }

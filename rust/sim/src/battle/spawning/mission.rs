@@ -136,7 +136,9 @@ impl Waves {
                 if chosen.is_none_or(|i| i >= CLASS_CAPACITY) {
                     continue;
                 }
-            } else {
+            } else if chosen.is_none_or(|i| !(s.spawning.teams[t].classes[i].hero && ch(s, r).hero == Some(true))) {
+                // A bot the hero award chose keeps the hero's class (rules::hero_award); others take the
+                // picker's.
                 let alive = alive_by_class(s, t);
                 let Some(i) = self.bot_class(s, t, &alive, random, world) else {
                     continue;

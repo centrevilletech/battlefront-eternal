@@ -16,7 +16,3 @@ serde = { version = "1", features = ["derive"] }
 [dev-dependencies]
 serde_json = "1"
 
-# `bfe_dev_online` compiles the developer switch for online play. Nothing in the
-# repository sets it (`src/dev_online.rs`).
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(bfe_dev_online)"] }

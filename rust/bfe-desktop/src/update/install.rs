@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -181,6 +181,15 @@ pub fn download_to_file(
     mode: Option<u32>,
     timeout_ms: u64,
 ) -> Result<(), String> {
+    let entry = ManifestFileEntry { path: String::new(), sha256: expected_sha256.into(), size: expected_size,
+        mode, blob: None, compressed_size: None };
+    install_blob(open_url_reader(url, timeout_ms)?, dest, &entry)
+}
+
+fn install_blob(reader: impl Read, dest: &Path, entry: &ManifestFileEntry) -> Result<(), String> {
+    let expected_size = entry.size;
+    // Older manifests omit the compressed size. Allow block overhead for incompressible files.
+    let limit = entry.compressed_size.unwrap_or_else(|| expected_size.saturating_add(expected_size / 128).saturating_add(65536));
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -199,7 +208,7 @@ pub fn download_to_file(
     let _ = fs::remove_file(&temp);
 
     let result: Result<(), String> = (|| {
-        let reader = open_url_reader(url, timeout_ms)?;
+        let mut input = reader.take(limit.saturating_add(1));
         let file = File::create(&temp).map_err(|e| e.to_string())?;
         let mut hashing_writer = HashingFileWriter {
             file,
@@ -207,11 +216,14 @@ pub fn download_to_file(
         };
 
         let written = decompress_zstd_stream(
-            reader,
+            &mut input,
             &mut hashing_writer,
             expected_size,
             "Blob exceeded declared size",
         )?;
+        if input.limit() == 0 || entry.compressed_size.is_some() && input.limit() != 1 {
+            return Err("Compressed blob size does not match the release".into());
+        }
         hashing_writer
             .file
             .flush()
@@ -226,11 +238,11 @@ pub fn download_to_file(
         }
         let digest = hashing_writer.hasher.finalize();
         let actual_sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        if actual_sha256 != expected_sha256.to_ascii_lowercase() {
+        if actual_sha256 != entry.sha256.to_ascii_lowercase() {
             return Err(format!("SHA-256 mismatch for {}", dest.display()));
         }
 
-        apply_file_mode(&temp, mode);
+        apply_file_mode(&temp, entry.mode);
         fs::rename(&temp, dest).map_err(|e| e.to_string())?;
         Ok(())
     })();
@@ -431,7 +443,7 @@ where
     let completed_count = Arc::new(AtomicUsize::new(0));
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
-    let worker_count = opts.concurrency.max(1).min(total.max(1));
+    let worker_count = opts.concurrency.clamp(1, 32).min(total.max(1));
     let install_res: Result<(), String> = thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
@@ -491,14 +503,7 @@ where
                     } else {
                         let blob_rel = blob_path_for(entry)?;
                         let url = join_url(&base_url, &blob_rel)?;
-                        download_to_file(
-                            &url,
-                            &dest,
-                            &entry.sha256,
-                            entry.size,
-                            entry.mode,
-                            timeout_ms,
-                        )?;
+                        install_blob(open_url_reader(&url, timeout_ms)?, &dest, entry)?;
                         downloaded_ref.fetch_add(1, Ordering::SeqCst);
                     }
                     completed_ref.fetch_add(1, Ordering::SeqCst);

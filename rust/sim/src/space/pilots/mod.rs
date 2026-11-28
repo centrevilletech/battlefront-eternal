@@ -2080,6 +2080,17 @@ impl PilotBots {
                 }
             }
         }
+        let craft_ceiling = match bot.target {
+            PilotTarget::Craft { index, .. } => {
+                let space = world.space.as_deref_mut().unwrap();
+                if space.fighters.get(index).is_some_and(|t| !super::aim::craft_flying(t)) {
+                    super::aim::offset_ceiling(&mut space.rng)
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        };
         let (aim, throttle, want_primary, want_secondary, lock, line) = {
             let space = world.space.as_deref().unwrap();
             let profile = &space.profiles[f.profile_index];
@@ -2123,6 +2134,29 @@ impl PilotBots {
             let run_weapon = if building { object_weapon(profile, loadout, shielded, lockable).map(|i| &profile.weapons[i]) } else { None };
             let main = if building { run_weapon.filter(|w| usable(w, true, range)).or(primary.or(secondary)) } else { primary.or(secondary) };
             let mut aim_point = lead(f.position, point, velocity, main.map_or(0.0, |w| w.round_speed()));
+            // At a craft, a bot pilot aims off the lead point by one tenth of
+            // the target's sphere of miss (zero when a human rides the
+            // shooter's craft) along its own drifting direction.
+            if let PilotTarget::Craft { index, .. } = bot.target {
+                let t = &space.fighters[index];
+                let bubble = main.map_or(super::aim::RELEASED_MISS_BUBBLE, |w| w.ai_bubble);
+                let shooter_scale = if super::aim::human_aboard(&space.fighters[f.id]) {
+                    0.0
+                } else {
+                    super::aim::FLYER_SHOOTER_SHARE
+                };
+                aim_point = super::aim::miss_point_scaled(
+                    f.position,
+                    aim_point,
+                    space.craft_spheres[f.id].dir,
+                    space.craft_spheres[index].radius,
+                    super::aim::human_aboard(t),
+                    super::aim::craft_flying(t),
+                    craft_ceiling,
+                    bubble,
+                    shooter_scale,
+                );
+            }
             // Rounds that fall are aimed over the point by their fall on the way.
             let fall = main.map_or(0.0, |w| drop_over(w, dist(aim_point, f.position)));
             aim_point[1] += fall;

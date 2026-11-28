@@ -94,6 +94,39 @@ pub fn style(def: Content) -> Numbers {
     }
 }
 
+/// Battlefront II (2005) bolt look: preserves authored `LaserGlowColor` hue,
+/// `LaserLength`, and core/glow width proportions without stretching short
+/// blaster bolts by `GlowLength` or darkening mid-tones with `vivid(..., 1.6)`.
+pub fn style_swbf2(def: Content) -> Numbers {
+    let width = super::or(def.laser_width.unwrap_or(0.0), 0.1);
+    let heavy = super::or(def.glow_length.unwrap_or(0.0), 0.0) == 0.0;
+    let glow = max(width, if heavy { 0.26 } else { 0.0 });
+    let color = sheath(
+        def.laser_glow_color
+            .as_deref()
+            .or(def.light_color.as_deref())
+            .unwrap_or(&[255.0; 4]),
+    );
+    Numbers {
+        texture_hue: heavy,
+        color,
+        glow,
+        core: min(max(width * 0.45, if heavy { 0.05 } else { 0.0 }), 0.14),
+        length: max(
+            super::or(def.laser_length.unwrap_or(0.0), 1.0),
+            if heavy { 2.5 } else { 0.0 },
+        ),
+        brightness: if width >= 0.3 { 1.15 } else { 1.0 },
+        light_radius: max(super::or(def.light_radius.unwrap_or(0.0), 0.0), 2.5 + glow * 5.0),
+        light_color: color01(def.light_color.as_deref()),
+        glow_color: color01(def.laser_glow_color.as_deref()),
+        glow_length: def.glow_length.unwrap_or_else(|| {
+            let length = def.laser_length.unwrap_or(0.0);
+            if length != 0.0 { length * 3.0 } else { 0.0 }
+        }),
+    }
+}
+
 // textureHue weights saturated texels; white cores and dark
 // fringes must not wash out the sheath. An empty result means a grey texture.
 pub fn texture_hue(data: &[u8]) -> Vec<f64> {
@@ -130,8 +163,12 @@ pub fn visual_damage(amount: f64) -> f64 { max(-50.0,amount) }
 // PageOrdnance.send: class defaults, flight classification and every style
 // scalar are compiled here. Batch handles remain opaque resource identities.
 pub fn row(content:&Content,look:bool)->[f64;crate::ordnance_layout::ordnance_style::STRIDE]{
+    row_with(content, look, style(content.clone()))
+}
+
+fn row_with(content:&Content,look:bool,n:Numbers)->[f64;crate::ordnance_layout::ordnance_style::STRIDE]{
     use crate::ordnance_layout::{ordnance_style as s,flight};
-    let mut row=[0.0;s::STRIDE];let n=style(content.clone());
+    let mut row=[0.0;s::STRIDE];
     row[s::CORE_BATCH] = -1.0;row[s::GLOW_BATCH] = -1.0;row[s::BEAM_BATCH] = -1.0;
     row[s::LASER_WIDTH]=content.laser_width.unwrap_or(0.0);row[s::LASER_LENGTH]=content.laser_length.unwrap_or(0.0);
     row[s::GLOW_LENGTH]=n.glow_length;row[s::GLOW_RAW]=content.glow_length.unwrap_or(0.0);
@@ -144,6 +181,68 @@ pub fn row(content:&Content,look:bool)->[f64;crate::ordnance_layout::ordnance_st
         row[s::LOOK_CORE]=n.core;row[s::LOOK_LENGTH]=n.length;row[s::LOOK_BRIGHTNESS]=n.brightness;row[s::LOOK_LIGHT_RADIUS]=n.light_radius;
     }row
 }
+/// Maximum bolt streak length (LaserLength, GlowLength, BlurLength) in 2005 battles (metres).
+pub const SWBF2_MAX_BOLT_LENGTH: f64 = 128.0;
+
+fn clamp_swbf2_length(value: f64) -> f64 {
+    if value.is_finite() { min(value, SWBF2_MAX_BOLT_LENGTH) } else { value }
+}
+
+// 2005 Enhanced bolt proportions: clamp authored lengths at 128 m and let wide
+// space turret and gunship bolts scale past the 2004 infantry 0.11 m core cap.
+fn style_mounted(def: Content) -> Numbers {
+    let width = super::or(def.laser_width.unwrap_or(0.0), 0.1);
+    let laser_length = def.laser_length.map(clamp_swbf2_length);
+    let glow_raw = def.glow_length.map(clamp_swbf2_length);
+    let heavy = super::or(glow_raw.unwrap_or(0.0), 0.0) == 0.0;
+    let glow = max(width, if heavy { 0.26 } else { 0.0 });
+    let color = sheath(def.laser_glow_color.as_deref().or(def.light_color.as_deref()).unwrap_or(&[255.0; 4]));
+    Numbers {
+        texture_hue: heavy,
+        color: vivid(&color, 1.6),
+        glow,
+        core: max(width * 0.24, if heavy { 0.05 } else { 0.0 }),
+        length: min(
+            SWBF2_MAX_BOLT_LENGTH,
+            max(
+                max(
+                    max(super::or(laser_length.unwrap_or(0.0), 1.0), super::or(glow_raw.unwrap_or(0.0), 0.0) * 0.6),
+                    width * 6.0,
+                ),
+                if heavy { 2.5 } else { 0.0 },
+            ),
+        ),
+        brightness: if width >= 0.3 { 1.15 } else { 1.0 },
+        light_radius: max(super::or(def.light_radius.unwrap_or(0.0), 0.0), 2.5 + glow * 5.0),
+        light_color: color01(def.light_color.as_deref()),
+        glow_color: color01(def.laser_glow_color.as_deref()),
+        glow_length: glow_raw.unwrap_or_else(|| {
+            let length = laser_length.unwrap_or(0.0);
+            if length != 0.0 { min(length * 3.0, SWBF2_MAX_BOLT_LENGTH) } else { 0.0 }
+        }),
+    }
+}
+
+pub fn row_swbf2(content: &Content, look: bool) -> [f64; crate::ordnance_layout::ordnance_style::STRIDE] {
+    use crate::ordnance_layout::ordnance_style_flag as sf;
+    family_row(content, look, style_swbf2(content.clone()), 1 << sf::SWBF2)
+}
+
+pub fn row_swbf2_mounted(content: &Content, look: bool) -> [f64; crate::ordnance_layout::ordnance_style::STRIDE] {
+    use crate::ordnance_layout::ordnance_style_flag as sf;
+    family_row(content, look, style_mounted(content.clone()), (1 << sf::SWBF2) | (1 << sf::MOUNTED))
+}
+
+fn family_row(content: &Content, look: bool, numbers: Numbers, flags: u32) -> [f64; crate::ordnance_layout::ordnance_style::STRIDE] {
+    use crate::ordnance_layout::ordnance_style as s;
+    let mut row = row_with(content, look, numbers);
+    for field in [s::LASER_LENGTH, s::GLOW_LENGTH, s::GLOW_RAW, s::BLUR_LENGTH, s::LOOK_LENGTH] {
+        row[field] = clamp_swbf2_length(row[field]);
+    }
+    row[s::STYLE_FLAGS] = f64::from(flags);
+    row
+}
+
 pub fn resources(content:&Content,role:u32,enhanced:bool)->serde_json::Value{
     if enhanced {return serde_json::json!({"hue":if content.glow_length.unwrap_or(0.0)==0.0{content.laser_texture.as_deref()}else{None}});}
     if role==2 {serde_json::json!({"beam":content.laser_texture.as_deref().filter(|n|!n.is_empty()).unwrap_or("lightglow")})}
@@ -166,5 +265,42 @@ mod tests {
     fn hue_skips_white_dark_and_transparent_texels() {
         assert_eq!(texture_hue(&[255,255,255,255, 4,0,0,255, 0,255,0,0, 200,50,0,255]), vec![1.0,0.25,0.0]);
         assert!(texture_hue(&[255,255,255,255, 1]).is_empty());
+    }
+    #[test]
+    fn swbf2_style_preserves_authored_length_core_ratio_and_glow_hue() {
+        let def: Content = serde_json::from_str(
+            r#"{"LaserWidth":0.1,"LaserLength":0.75,"GlowLength":3.0,"LaserGlowColor":[80,120,240,100]}"#,
+        )
+        .unwrap();
+        let classic_2004 = row(&def, true);
+        let swbf2 = row_swbf2(&def, true);
+        // 2004 behavior stays unchanged (glow-stretched length, pow 1.6 vivid hue).
+        assert!((classic_2004[crate::ordnance_layout::ordnance_style::LOOK_LENGTH] - 1.8).abs() < 1e-12);
+        // 2005 preserves authored LaserLength, wider core radius, and linear normalized hue.
+        assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_LENGTH] - 0.75).abs() < 1e-12);
+        assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_CORE] - 0.045).abs() < 1e-12);
+        assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_GLOW] - 0.1).abs() < 1e-12);
+        assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_COLOR] - (80.0 / 240.0)).abs() < 1e-12);
+        assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_COLOR + 1] - 0.5).abs() < 1e-12);
+        assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_COLOR + 2] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn swbf2_style_clamps_lengths_at_128m_and_keeps_wide_bolt_core_uncapped() {
+        use crate::ordnance_layout::{ordnance_style as s, ordnance_style_flag as sf};
+        let def: Content = serde_json::from_str(
+            r#"{"LaserWidth":1.5,"LaserLength":160,"GlowLength":1800,"BlurLength":2400}"#,
+        ).unwrap();
+        // 2004 style stays capped at 0.11 m core and unclamped lengths.
+        let r04 = row(&def, true);
+        assert_eq!(r04[s::STYLE_FLAGS], 0.0);
+        assert_eq!(r04[s::LOOK_CORE], 0.11);
+        assert_eq!(r04[s::GLOW_LENGTH], 1800.0);
+        // 2005 style clamps lengths to 128 m, scales core past 0.11 m, and sets the SWBF2 flag.
+        let r05 = row_swbf2_mounted(&def, true);
+        assert_eq!(r05[s::STYLE_FLAGS], f64::from((1 << sf::SWBF2) | (1 << sf::MOUNTED)));
+        assert_eq!((r05[s::LASER_LENGTH], r05[s::GLOW_LENGTH], r05[s::GLOW_RAW], r05[s::BLUR_LENGTH]), (128.0, 128.0, 128.0, 128.0));
+        assert!((r05[s::LOOK_CORE] - 0.36).abs() < 1e-12);
+        assert_eq!(r05[s::LOOK_LENGTH], 128.0);
     }
 }

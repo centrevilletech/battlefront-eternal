@@ -98,7 +98,7 @@ pub fn read_bundled_tree(dir: &Path) -> Option<Vec<TreeFileEntry>> {
         dir.join(TREE_FILE),
         dir.join(INSTALL_RECORD),
     ] {
-        let Ok(raw) = fs::read(&candidate) else {
+        let Ok(raw) = bfe_content::files::read_file(&candidate, 32 * 1024 * 1024) else {
             continue;
         };
         if let Ok(parsed) = serde_json::from_slice::<BundledTree>(&raw) {

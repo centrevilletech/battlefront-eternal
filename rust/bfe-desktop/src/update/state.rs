@@ -237,7 +237,7 @@ pub fn normalize_state(raw: State) -> State {
 /// Mirrors `readState` in the desktop host.
 pub fn read_state(root: &Path) -> State {
     let path = state_file_path(root);
-    let Ok(bytes) = fs::read(&path) else {
+    let Ok(bytes) = bfe_content::files::read_file(&path, 1024 * 1024) else {
         return State::default();
     };
     let Ok(parsed) = serde_json::from_slice::<State>(&bytes) else {
@@ -287,7 +287,7 @@ pub fn installed_versions(root: &Path, platform: Option<&str>) -> Vec<InstalledV
         };
         let ver_dir = dir.join(&name);
         let record_path = ver_dir.join(INSTALL_RECORD);
-        let Ok(raw) = fs::read(&record_path) else {
+        let Ok(raw) = bfe_content::files::read_file(&record_path, 32 * 1024 * 1024) else {
             continue;
         };
         let Ok(record) = serde_json::from_slice::<InstallRecord>(&raw) else {

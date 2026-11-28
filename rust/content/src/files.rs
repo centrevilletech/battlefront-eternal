@@ -3,9 +3,10 @@
 //! native tools read the content folder (`DirFiles`). Paths are the URL
 //! paths the game fetches, without the leading slash: `maps/nab2/map.json`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::io::{self, Read};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -36,6 +37,32 @@ impl Files for MemFiles {
     }
 }
 
+/// Read a regular file up to the caller's byte budget, including if the file grows during the read.
+pub fn read_file(path: &Path, limit: u32) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "expected a regular file within the size limit");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    if !std::fs::metadata(path)?.is_file() { return Err(invalid()); }
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > limit.into() { return Err(invalid()); }
+    let mut bytes = Vec::new();
+    (&mut file).take(limit.into()).read_to_end(&mut bytes)?;
+    if bytes.len() == limit as usize && file.read(&mut [0])? != 0 { return Err(invalid()); }
+    Ok(bytes)
+}
+
+/// A UTF-8 configuration or content record with the same file budget.
+pub fn read_text(path: &Path, limit: u32) -> io::Result<String> {
+    String::from_utf8(read_file(path, limit)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 /// A content folder on disk (`BFE_CONTENT_DIR`), read once a file for one game
 /// family (flat `<content>` for `swbf1`, `<content>/swbf2/.content` for `swbf2`).
 /// Records every path asked for, found or not, so a host knows what to fetch.
@@ -44,9 +71,16 @@ pub struct DirFiles {
     pub family: GameFamily,
     cache: RefCell<BTreeMap<String, Option<Rc<[u8]>>>>,
     pub asked: RefCell<Vec<String>>,
+    bytes_left: Cell<u32>,
+    refused: Cell<bool>,
 }
 
 impl DirFiles {
+    /// Admission must distinguish a missing optional file from exhaustion of the read budget.
+    pub fn check_budget(&self) -> Result<(), String> {
+        if self.refused.get() { Err("prepared content exceeds the file or path budget".into()) } else { Ok(()) }
+    }
+
     /// Opens a shared content root and resolves `family` once via [`family_dir`].
     pub fn new(root: impl Into<PathBuf>, family: GameFamily) -> Self {
         let root = family_dir(&root.into(), family);
@@ -60,6 +94,8 @@ impl DirFiles {
             family,
             cache: RefCell::new(BTreeMap::new()),
             asked: RefCell::new(Vec::new()),
+            bytes_left: Cell::new(1024 * 1024 * 1024),
+            refused: Cell::new(false),
         }
     }
 }
@@ -77,8 +113,24 @@ impl Files for DirFiles {
         if let Some(hit) = self.cache.borrow().get(path) {
             return hit.clone();
         }
+        if self.cache.borrow().len() >= 65_536 || path.len() > 4096
+            || Path::new(path).components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        {
+            self.refused.set(true);
+            return None;
+        }
         self.asked.borrow_mut().push(path.to_string());
-        let bytes = std::fs::read(self.root.join(path)).ok().map(Rc::from);
+        let limit = self.bytes_left.get().min(512 * 1024 * 1024);
+        let bytes = match read_file(&self.root.join(path), limit) {
+            Ok(bytes) => {
+                self.bytes_left.set(self.bytes_left.get() - bytes.len() as u32);
+                Some(Rc::from(bytes))
+            }
+            Err(e) => {
+                if e.kind() == io::ErrorKind::InvalidData { self.refused.set(true); }
+                None
+            }
+        };
         self.cache.borrow_mut().insert(path.to_string(), bytes.clone());
         bytes
     }
@@ -122,6 +174,7 @@ impl Files for Recorder<'_> {
         if let Some(seen) = self.seen.borrow().files.get(path) {
             return seen.as_deref().map(Rc::from);
         }
+        if path.len() > 4096 || self.seen.borrow().files.len() >= 65_536 { return None; }
         let bytes = self.files.read(path);
         self.seen.borrow_mut().files.insert(path.to_string(), bytes.as_deref().map(Arc::from));
         bytes

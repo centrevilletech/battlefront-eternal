@@ -23,7 +23,7 @@ Bug reports, fixes, tests and documentation are all welcome.
 [docs/development.md](docs/development.md) covers setup, preparing data
 from your own copy of the game, controls and testing. `cargo test --locked`
 in `rust/` runs the unit tests without any game files. Desktop and map checks
-need data prepared from your own Steam or GOG copy.
+need data prepared from your own Steam or GOG copy of the game they use.
 
 ## Pull requests
 
@@ -39,7 +39,8 @@ Open an issue with:
 
 - the version line from the bottom right of the main menu;
 - your platform (Windows version, or Linux distribution);
-- whether your copy of the game is from Steam or GOG;
+- which game you were playing (Battlefront (2004) or Battlefront II (2005))
+  and whether your copy of it is from Steam or GOG;
 - the steps that reproduce the problem.
 
 Report security problems privately instead: see [SECURITY.md](SECURITY.md).

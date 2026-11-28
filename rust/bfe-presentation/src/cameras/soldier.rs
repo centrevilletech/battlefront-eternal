@@ -85,6 +85,8 @@ pub struct Soldier {
     /// distance from `TrackCenter`. False keeps the 2004 fanned five-ray
     /// solver unchanged.
     pub near_clearance: bool,
+    /// 2005 soldiers: the followed TrackCenter, trailing the soldier's at the game's MoveTension.
+    pub tracked: V,
     clear_slots: [f64; 5],
     clear_slot: u8,
     clear_smooth: f64,
@@ -221,8 +223,29 @@ impl Soldier {
                     self.clear_slot = 0;
                     self.clear_smooth = 1.0;
                 }
-                self.reach = self.clearance_swbf2(world, pivot, boom, cam, dt, false);
-                cam.p = plus(pivot, boom, self.reach);
+                // The game eases the camera's place toward its target at the section's MoveTension on each of the
+                // camera's signed axes: 30 a second on all six for every 2005 soldier class (none sets it), half
+                // when prone, and a target more than 250 m away is taken at once. With one rate on every axis that
+                // is a plain ease, and the part of the target that moves is the soldier: so the followed point
+                // (TrackCenter) trails him at that rate and the boom, its wall rays and the near distance hang
+                // from it, as before, while turning the view stays immediate.
+                let rate = SWBF2_MOVE_TENSION * if input.posture == 2 { 0.5 } else { 1.0 };
+                if fresh || self.tracked.distance_to(&pivot) > SWBF2_SNAP_DISTANCE {
+                    self.tracked = pivot;
+                } else {
+                    self.tracked = mix(self.tracked, pivot, 1.0 - M::exp(-rate * dt));
+                }
+                let followed = self.tracked;
+                self.reach = self.clearance_swbf2(world, followed, boom, cam, dt, false);
+                cam.p = plus(followed, boom, self.reach);
+                // Trailing the soldier must not bring the eye nearer his own TrackCenter than the near distance
+                // (or than the rule itself puts it, for a boom shorter than that).
+                let floor = (boom.length() * self.reach).min(cam.near);
+                let from_pivot = sub(cam.p, pivot);
+                let length = from_pivot.length();
+                if length < floor && length > 1e-9 {
+                    cam.p = plus(pivot, from_pivot, floor / length);
+                }
                 self.rest = cam.p;
                 self.lag = V::new(0.0, 0.0, 0.0);
                 self.fresh = false;
@@ -339,6 +362,10 @@ pub fn clearance<C: Cast>(
 
 /// 2005 game chase-camera parallel-ray offset from the boom (m).
 const SWBF2_PARALLEL_RAY_OFFSET: f64 = 0.4;
+/// 2005 game chase-camera place easing rate per camera axis (1/s): the section's MoveTension default.
+const SWBF2_MOVE_TENSION: f64 = 30.0;
+/// 2005 game chase camera: a target farther than this from the camera's place is taken at once (m).
+const SWBF2_SNAP_DISTANCE: f64 = 250.0;
 /// 2005 game obstruction-fraction hold band while obstructed.
 const SWBF2_CLEAR_HOLD: f64 = 0.15;
 /// 2005 game obstruction-fraction linear ease-out rate (1/s).

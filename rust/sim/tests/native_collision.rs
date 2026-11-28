@@ -16,7 +16,7 @@ fn map(y: f32) -> MapCollision {
     let ground = floor(y - 4.0);
     MapCollision {
         tri_bounds: triangle_bounds(&positions, &indices),
-        grid: Some(TriangleGrid::new(&ground, &indices)),
+        grid: Some(TriangleGrid::new(&ground, &indices).expect("fixture terrain")),
         positions: positions.into(),
         indices: indices.clone().into(),
         polygons: vec![17, 18].into(),

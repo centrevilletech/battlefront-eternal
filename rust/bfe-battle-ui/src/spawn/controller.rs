@@ -58,6 +58,14 @@ impl SpawnScreenController {
         }
     }
 
+    /// The shared launcher for a 2005 mission uses its currently eligible command posts.
+    pub fn for_mission(height: f64) -> Self {
+        let mut controller = Self::new(height);
+        controller.family = GameFamily::Swbf2;
+        controller.model.cycle_from_pick = true;
+        controller
+    }
+
     /// Constructs a `SpawnScreenController` for `family`, returning [`GameFamilyError`]
     /// if `family` is [`GameFamily::Swbf2`].
     pub fn try_with_family(family: GameFamily, height: f64) -> Result<Self, GameFamilyError> {

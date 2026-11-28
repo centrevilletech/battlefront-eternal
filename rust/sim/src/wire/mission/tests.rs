@@ -243,3 +243,79 @@ fn a_bank_keeps_its_storage_and_says_when_a_field_changed() {
     assert_eq!(at, still);
     assert_ne!(first, changed);
 }
+
+// A flag's place and its look read back as written, at their own ids; a body
+// that is out of range, says two contrary things or has a byte left over is
+// refused whole.
+#[test]
+fn a_flag_reads_back_as_written_and_refuses_what_cannot_be() {
+    let written = |flag: Flag<'_>| { let mut out = Vec::new(); write_flag(&flag, &mut out); out };
+    let carried = Flag::Place { index: 2, position: [1.5, -2.0, 300.25], carrier: Some((40, 2)), dropped: false, home_in: None };
+    let dropped = Flag::Place { index: 0, position: [0.0, 0.25, 0.0], carrier: None, dropped: true, home_in: Some(3.5) };
+    let home = Flag::Place { index: 3, position: [9.0, 0.0, -9.0], carrier: None, dropped: false, home_in: None };
+    let look = Flag::Look { index: 1, team: 0, map_scale: Some(0.75), map_icon: "hud_flag_icon", geometry: "com_icon_flag" };
+    let bare = Flag::Look { index: 1, team: 2, map_scale: None, map_icon: "", geometry: "" };
+    for flag in [carried, dropped, home, look, bare] {
+        let body = written(flag);
+        assert_eq!(read_flag(&body), Ok(flag));
+        let mut longer = body.clone();
+        longer.push(0);
+        assert_eq!(read_flag(&longer), Err(INVALID), "{flag:?} with a byte left over");
+        for cut in 0..body.len() { assert_eq!(read_flag(&body[..cut]), Err(INVALID), "{flag:?} cut at {cut}"); }
+    }
+    assert_eq!((carried.id(), look.id(), bare.id()), (2, 0x101, 0x101));
+    assert_eq!(written(carried).len().max(written(dropped).len()) + 2, FLAG_PLACE_BYTES);
+    assert!(written(look).len() + 2 <= FLAG_LOOK_BYTES);
+    let refused = |flag: Flag<'_>, change: &dyn Fn(&mut Vec<u8>)| { let mut body = written(flag); change(&mut body); read_flag(&body).map(drop) };
+    assert_eq!(refused(carried, &|b| b[1] = FLAG_FIELDS as u8), Err(INVALID), "past the last flag");
+    assert_eq!(refused(carried, &|b| b[2] |= 2), Err(INVALID), "carried and dropped");
+    assert_eq!(refused(home, &|b| b[2] |= 8), Err(INVALID), "an unknown bit");
+    assert_eq!(refused(dropped, &|b| b[2] &= !2), Err(INVALID), "a time to go home without being dropped");
+    assert_eq!(refused(dropped, &|b| { let at = b.len() - 4; b[at..].copy_from_slice(&(-1.0f32).to_le_bytes()); }), Err(INVALID), "a negative time");
+    assert_eq!(refused(carried, &|b| { let at = b.len() - 1; b[at] = 8; }), Err(INVALID), "a carrier's team past 7");
+    assert_eq!(refused(home, &|b| b[3..7].copy_from_slice(&f32::NAN.to_le_bytes())), Err(INVALID), "a place that is not a number");
+    assert_eq!(refused(look, &|b| b[2] = 8), Err(INVALID), "a team past 7");
+    assert_eq!(refused(look, &|b| b[4..8].copy_from_slice(&0.0f32.to_le_bytes())), Err(INVALID), "a small-map size of nothing");
+    assert_eq!(refused(look, &|b| b[0] = 2), Err(INVALID), "an unknown tag");
+}
+
+// A hero offer reads back as written; it names a hero, and nothing is left over.
+#[test]
+fn a_hero_offer_reads_back_as_written() {
+    let offer = HeroOffer { slot: 37, due: 9_000, hero: "Ferry Keeper", class: "ferry_keeper" };
+    let mut body = Vec::new();
+    write_hero_offer(&offer, &mut body);
+    assert_eq!(read_hero_offer(&body), Ok(offer));
+    assert_eq!(body.len() + 2, HERO_OFFER_BYTES - 2 * MAX_TEXT + offer.hero.len() + offer.class.len());
+    let mut longer = body.clone();
+    longer.push(0);
+    assert_eq!(read_hero_offer(&longer), Err(INVALID));
+    for cut in 0..body.len() { assert_eq!(read_hero_offer(&body[..cut]), Err(INVALID)); }
+    let mut nameless = Vec::new();
+    write_hero_offer(&HeroOffer { hero: "", ..offer }, &mut nameless);
+    assert_eq!(read_hero_offer(&nameless), Err(INVALID), "an offer names its hero");
+    let mut classless = Vec::new();
+    write_hero_offer(&HeroOffer { class: "", ..offer }, &mut classless);
+    assert_eq!(read_hero_offer(&classless), Err(INVALID), "and his class");
+}
+
+// The battle's offers become fields at the offered human's ROSTER slot (an offer names his place in the
+// spawning list, which need not be in the roster's order), ending at the tick its seconds run out.
+#[test]
+fn a_hero_offer_goes_to_the_offered_humans_roster_slot_until_its_seconds_run_out() {
+    use crate::battle::rules::hero_award::HeroOfferSight;
+    use crate::store::Ref;
+    let (a, b, c) = (Ref::new(1, 1), Ref::new(2, 1), Ref::new(3, 1));
+    let spawning = [a, b, c];
+    let roster = [c, b, a];
+    let offers = [
+        HeroOfferSight { place: 0, hero: "Hill Keeper".into(), class: "hill_keeper".into(), seconds: 26.5 },
+        HeroOfferSight { place: 1, hero: String::new(), class: "reed_warden".into(), seconds: 10.0 },
+        HeroOfferSight { place: 7, hero: "Nobody".into(), class: "empty_place".into(), seconds: 10.0 },
+        HeroOfferSight { place: 2, hero: "Quarry Pilot".into(), class: "quarry_pilot".into(), seconds: 0.0 },
+    ];
+    let fields: Vec<_> = hero_offer_fields(&offers, &spawning, &roster, 1_000).collect();
+    assert_eq!(fields, [HeroOffer { slot: 2, due: 1_000 + 1_590, hero: "Hill Keeper", class: "hill_keeper" },
+        HeroOffer { slot: 0, due: 1_000, hero: "Quarry Pilot", class: "quarry_pilot" }],
+        "no name and no such place are left out");
+}

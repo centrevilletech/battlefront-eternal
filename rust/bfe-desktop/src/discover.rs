@@ -217,6 +217,47 @@ pub const PREFIX_GOG_FOLDERS: &[&str] = &[
     "drive_c/Program Files/GOG Galaxy/Games",
 ];
 
+/// Relative paths on Windows drive roots (`C:\..Z:\`) checked for retail disc
+/// (LucasArts), Origin / EA App, and Amazon Games installations.
+pub const DRIVE_PC_STORE_FOLDERS: &[&str] = &[
+    "Program Files (x86)\\LucasArts",
+    "Program Files\\LucasArts",
+    "LucasArts",
+    "Program Files (x86)\\Origin Games",
+    "Program Files\\Origin Games",
+    "Origin Games",
+    "Games\\Origin Games",
+    "Program Files\\EA Games",
+    "Program Files (x86)\\EA Games",
+    "Program Files\\Electronic Arts\\EA Games",
+    "Program Files (x86)\\Electronic Arts\\EA Games",
+    "EA Games",
+    "Games\\EA Games",
+    "Amazon Games\\Library",
+    "Program Files\\Amazon Games\\Library",
+    "Program Files (x86)\\Amazon Games\\Library",
+    "Games\\Amazon Games\\Library",
+];
+
+/// Relative paths inside Wine, CrossOver, Whisky, Heroic, or Bottles prefixes
+/// checked for retail disc (LucasArts), Origin / EA App, and Amazon Games installs.
+pub const PREFIX_PC_STORE_FOLDERS: &[&str] = &[
+    "drive_c/Program Files (x86)/LucasArts",
+    "drive_c/Program Files/LucasArts",
+    "drive_c/LucasArts",
+    "drive_c/Program Files (x86)/Origin Games",
+    "drive_c/Program Files/Origin Games",
+    "drive_c/Origin Games",
+    "drive_c/Program Files/EA Games",
+    "drive_c/Program Files (x86)/EA Games",
+    "drive_c/Program Files/Electronic Arts/EA Games",
+    "drive_c/Program Files (x86)/Electronic Arts/EA Games",
+    "drive_c/EA Games",
+    "drive_c/Amazon Games/Library",
+    "drive_c/Program Files/Amazon Games/Library",
+    "drive_c/Program Files (x86)/Amazon Games/Library",
+];
+
 /// Metadata for a validated prepared content directory (`common/common.json` + `maps/*`).
 ///
 /// Mirrors the object returned by `inspectContent` and `findContent` in the desktop host.
@@ -606,9 +647,61 @@ fn walk_ignore_case_all(root: &Path, parts: &[&str]) -> Vec<PathBuf> {
     current
 }
 
-/// Finds the `_lvl_pc` directory inside a 2005 (`swbf2`) installation, checking
-/// canonical `GameData/data/_lvl_pc` first so case-sensitive split trees that
-/// also hold 2004 `GameData/Data/_LVL_PC` resolve the 2005 folder cleanly.
+/// Returns true when `lvl` contains the 2004 (`swbf1`) `_LVL_PC` markers:
+/// a `SIDE` entry and a `Common/<language>/common.lvl` file.
+fn is_swbf1_lvl_pc(lvl: &Path) -> bool {
+    let Some(side) = child_ignore_case(lvl, "SIDE") else {
+        return false;
+    };
+    let Some(common) = child_ignore_case(lvl, "Common") else {
+        return false;
+    };
+    if !side.exists() || !common.exists() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(&common) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            let sub = common.join(entry.file_name());
+            if child_ignore_case(&sub, "common.lvl").is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Finds the `_LVL_PC` directory inside a 2004 (`swbf1`) installation or mounted
+/// disc / direct-data folder, checking `GameData/Data/_LVL_PC` first, then
+/// `Data/_LVL_PC`, `_LVL_PC`, and `dir` itself.
+pub fn find_swbf1_lvl_pc(dir: &Path) -> Option<PathBuf> {
+    if dir.as_os_str().is_empty() {
+        return None;
+    }
+    if let Some(lvl) = walk_ignore_case(dir, &["GameData", "Data", "_LVL_PC"]) {
+        if is_swbf1_lvl_pc(&lvl) {
+            return Some(lvl);
+        }
+    }
+    for parts in [&["Data", "_LVL_PC"][..], &["_LVL_PC"][..]] {
+        if let Some(lvl) = walk_ignore_case(dir, parts) {
+            if is_swbf1_lvl_pc(&lvl) {
+                return Some(lvl);
+            }
+        }
+    }
+    if is_swbf1_lvl_pc(dir) {
+        return Some(dir.to_path_buf());
+    }
+    None
+}
+
+/// Finds the `_lvl_pc` directory inside a 2005 (`swbf2`) installation or mounted
+/// disc / direct-data folder, checking canonical `GameData/data/_lvl_pc` first so
+/// case-sensitive split trees that also hold 2004 `GameData/Data/_LVL_PC` resolve
+/// the 2005 folder cleanly.
 pub fn find_swbf2_lvl_pc(dir: &Path) -> Option<PathBuf> {
     let candidates = walk_ignore_case_all(dir, &["GameData", "data", "_lvl_pc"]);
     for lvl in &candidates {
@@ -619,13 +712,30 @@ pub fn find_swbf2_lvl_pc(dir: &Path) -> Option<PathBuf> {
             return Some(lvl.clone());
         }
     }
+    for parts in [&["data", "_lvl_pc"][..], &["_lvl_pc"][..]] {
+        for lvl in walk_ignore_case_all(dir, parts) {
+            if lvl.is_dir()
+                && child_ignore_case(&lvl, "side").is_some_and(|p| p.is_dir())
+                && has_swbf2_root_lvls(&lvl)
+            {
+                return Some(lvl);
+            }
+        }
+    }
+    if dir.is_dir()
+        && child_ignore_case(dir, "side").is_some_and(|p| p.is_dir())
+        && has_swbf2_root_lvls(dir)
+    {
+        return Some(dir.to_path_buf());
+    }
     candidates.into_iter().find(|p| p.is_dir())
 }
 
 /// Validated game installation directory and its identified family.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidatedInstall {
-    /// Resolved path to the installation root (containing `GameData`).
+    /// Resolved path to the installation root (containing `GameData`, or a
+    /// mounted disc / direct-data folder with readable `_LVL_PC` archives).
     pub dir: PathBuf,
     /// Identified game family (`swbf1` or `swbf2`).
     #[serde(default)]
@@ -640,12 +750,35 @@ fn has_swbf2_root_lvls(lvl: &Path) -> bool {
         .all(|name| child_ignore_case(lvl, name).is_some_and(|p| p.is_file()))
 }
 
+/// Returns true when `dir` is a standard `GameData`-rooted install for `family`.
+fn has_gamedata_install(dir: &Path, family: GameFamily) -> bool {
+    match family {
+        GameFamily::Swbf1 => walk_ignore_case(dir, &["GameData", "Data", "_LVL_PC"])
+            .is_some_and(|lvl| is_swbf1_lvl_pc(&lvl)),
+        GameFamily::Swbf2 => {
+            let has_exe = walk_ignore_case(dir, &["GameData", "BattlefrontII.exe"])
+                .is_some_and(|p| p.is_file());
+            if !has_exe {
+                return false;
+            }
+            walk_ignore_case_all(dir, &["GameData", "data", "_lvl_pc"])
+                .into_iter()
+                .any(|lvl| {
+                    lvl.is_dir()
+                        && child_ignore_case(&lvl, "side").is_some_and(|p| p.is_dir())
+                        && has_swbf2_root_lvls(&lvl)
+                })
+        }
+    }
+}
+
 /// Inspects `dir` to verify that it contains a genuine install for `family`.
 ///
 /// Each family checks its own positive markers:
 /// - `swbf1` uses [`inspect_install`].
-/// - `swbf2` requires `GameData/BattlefrontII.exe`, `GameData/data/_lvl_pc/side`,
-///   and root `common.lvl`, `core.lvl`, `mission.lvl`, `ingame.lvl`, `shell.lvl`.
+/// - `swbf2` requires `BattlefrontII.exe` (under `GameData/` or directly in a
+///   mounted disc / direct-data folder), `side/`, and root `common.lvl`,
+///   `core.lvl`, `mission.lvl`, `ingame.lvl`, `shell.lvl` under `_lvl_pc/`.
 ///
 /// If a folder holds complete markers for both games (even across distinct
 /// `Data/_LVL_PC` and `data/_lvl_pc` trees on case-sensitive disks), each
@@ -655,6 +788,7 @@ pub fn inspect_install_for(dir: &Path, family: GameFamily) -> Option<ValidatedIn
         return inspect_install(dir);
     }
     let has_bf2_exe = walk_ignore_case(dir, &["GameData", "BattlefrontII.exe"])
+        .or_else(|| child_ignore_case(dir, "BattlefrontII.exe"))
         .is_some_and(|p| p.is_file());
     if !has_bf2_exe {
         return None;
@@ -673,6 +807,31 @@ pub fn inspect_install_for(dir: &Path, family: GameFamily) -> Option<ValidatedIn
     })
 }
 
+/// Resolves a player-chosen folder for `family`, accepting the installation root,
+/// any nested folder inside it (`GameData`, `Data`, `_LVL_PC`), or a mounted disc /
+/// direct-data folder without a `GameData/` wrapper.
+///
+/// Prefers a standard `GameData`-rooted install (checking `folder` first, then up
+/// to three parent folders) so choosing a nested folder resolves cleanly to the
+/// root holding `Battlefront*.exe` and `AddOn/`.
+pub fn resolve_chosen_install(folder: &Path, family: GameFamily) -> Option<ValidatedInstall> {
+    if has_gamedata_install(folder, family) {
+        return inspect_install_for(folder, family);
+    }
+    for ancestor in folder.ancestors().skip(1).take(3) {
+        if has_gamedata_install(ancestor, family) {
+            return inspect_install_for(ancestor, family);
+        }
+    }
+    let candidates: Vec<&Path> = folder.ancestors().take(3).collect();
+    for ancestor in candidates.into_iter().rev() {
+        if let Some(found) = inspect_install_for(ancestor, family) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Inspects `dir` against both supported game families and returns the matching
 /// [`ValidatedInstall`], if any.
 pub fn inspect_any_install(dir: &Path) -> Option<ValidatedInstall> {
@@ -680,33 +839,213 @@ pub fn inspect_any_install(dir: &Path) -> Option<ValidatedInstall> {
 }
 
 /// Inspects `dir` to verify that it contains a genuine Star Wars Battlefront (2004) install:
-/// `GameData/Data/_LVL_PC` (any case) with a `SIDE` and a `Common` entry and a `common.lvl`.
+/// `GameData/Data/_LVL_PC` (or a direct `Data/_LVL_PC` / `_LVL_PC` disc or data folder, any
+/// case) with a `SIDE` and a `Common` entry and a `common.lvl`.
 pub fn inspect_install(dir: &Path) -> Option<ValidatedInstall> {
-    let lvl = walk_ignore_case(dir, &["GameData", "Data", "_LVL_PC"])?;
-    let side = child_ignore_case(&lvl, "SIDE")?;
-    let common = child_ignore_case(&lvl, "Common")?;
-    if !side.exists() || !common.exists() {
-        return None;
-    }
-    let entries = fs::read_dir(&common).ok()?;
-    let mut has_common_lvl = false;
-    for entry in entries.flatten() {
-        if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-            let sub = common.join(entry.file_name());
-            if child_ignore_case(&sub, "common.lvl").is_some() {
-                has_common_lvl = true;
-                break;
-            }
-        }
-    }
-    if !has_common_lvl {
-        return None;
-    }
+    let _lvl = find_swbf1_lvl_pc(dir)?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     Some(ValidatedInstall {
         dir: resolve_from(&cwd, dir),
         family: GameFamily::Swbf1,
     })
+}
+
+/// Explains in plain words why a folder chosen by the player was not accepted as a
+/// Star Wars: Battlefront (2004), Star Wars: Battlefront II (2005), or prepared
+/// game data folder, naming what is missing or why the layout cannot be read.
+pub fn diagnose_unrecognized_folder(folder: &Path, include_swbf2: bool) -> String {
+    if !folder.is_dir() {
+        return "That path is not a readable folder.".to_string();
+    }
+
+    let has_entry = |name: &str| child_ignore_case(folder, name).is_some();
+    let has_any_cab = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".cab"))
+        });
+
+    let raw_lvl_pc = walk_ignore_case(folder, &["GameData", "Data", "_LVL_PC"])
+        .or_else(|| walk_ignore_case(folder, &["Data", "_LVL_PC"]))
+        .or_else(|| walk_ignore_case(folder, &["_LVL_PC"]))
+        .or_else(|| {
+            (has_entry("SIDE") || has_entry("Common") || has_entry("core.lvl") || has_entry("mission.lvl"))
+                .then(|| folder.to_path_buf())
+        });
+
+    // 1. Console disc / folder layouts (PlayStation 2 or Original Xbox).
+    let has_ps2_elf = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name().to_str().is_some_and(|n| {
+                let u = n.to_ascii_uppercase();
+                u.starts_with("SLUS_") || u.starts_with("SLES_") || u.starts_with("SLPM_")
+            })
+        });
+    if has_entry("SYSTEM.CNF")
+        || has_ps2_elf
+        || has_entry("_LVL_PS2")
+        || walk_ignore_case(folder, &["DATA", "_LVL_PS2"]).is_some()
+    {
+        return "This looks like a PlayStation 2 disc or folder (_LVL_PS2 / SYSTEM.CNF). Console disc formats are not supported yet; choose a PC installation instead.".to_string();
+    }
+    if has_entry("default.xbe")
+        || has_entry("_LVL_XBOX")
+        || walk_ignore_case(folder, &["Data", "_LVL_XBOX"]).is_some()
+    {
+        return "This looks like an Xbox disc or folder (_LVL_XBOX / default.xbe). Console disc formats are not supported yet; choose a PC installation instead.".to_string();
+    }
+
+    // 2. Retail PC installer disc or ISO whose game archives are still packed in CABs.
+    if raw_lvl_pc.is_none()
+        && (has_entry("data1.cab")
+            || has_entry("data2.cab")
+            || has_entry("data1.hdr")
+            || has_entry("setup.inx")
+            || (has_entry("setup.exe") && (has_entry("autorun.inf") || has_any_cab)))
+    {
+        return "This looks like an installer disc or image whose game files are packed in installer archives (such as data1.cab). Install the game first, then choose the installed folder.".to_string();
+    }
+
+    // 3. Mac application bundle or Mac data folder.
+    let folder_is_app = folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".app"));
+    let has_bf_app = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name().to_str().is_some_and(|n| {
+                let l = n.to_ascii_lowercase();
+                l.ends_with(".app") && l.contains("battlefront")
+            })
+        });
+    if folder_is_app
+        || has_bf_app
+        || walk_ignore_case(folder, &["Contents", "MacOS"]).is_some()
+        || has_entry("_LVL_MAC")
+        || walk_ignore_case(folder, &["Data", "_LVL_MAC"]).is_some()
+    {
+        return "This looks like a Mac application bundle rather than a PC installation. Choose a Windows/PC installation folder containing GameData.".to_string();
+    }
+
+    // 4. Split data1/_lvl_pc or data2/_lvl_pc bundled layout.
+    if !has_entry("GameData")
+        && (walk_ignore_case(folder, &["data1", "_lvl_pc"]).is_some()
+            || walk_ignore_case(folder, &["data2", "_lvl_pc"]).is_some())
+    {
+        return "This folder uses a split data1/_lvl_pc or data2/_lvl_pc layout without the 2004/2005 GameData folder and executables Battlefront Eternal reads.".to_string();
+    }
+
+    // 5. Incomplete 2005 (Battlefront II) folder: name the exact missing files/folders.
+    let has_bf2_exe = walk_ignore_case(folder, &["GameData", "BattlefrontII.exe"])
+        .or_else(|| child_ignore_case(folder, "BattlefrontII.exe"))
+        .is_some_and(|p| p.is_file());
+    let has_bf2_root_hint = raw_lvl_pc.as_ref().is_some_and(|lvl| {
+        ["ingame.lvl", "inshell.lvl", "common.lvl", "shell.lvl"]
+            .iter()
+            .any(|name| child_ignore_case(lvl, name).is_some_and(|p| p.is_file()))
+    });
+    if include_swbf2 && (has_bf2_exe || has_bf2_root_hint) {
+        let mut missing = Vec::new();
+        let gd = child_ignore_case(folder, "GameData");
+        if !has_bf2_exe {
+            missing.push(if gd.is_some() {
+                "GameData/BattlefrontII.exe"
+            } else {
+                "BattlefrontII.exe"
+            });
+        }
+        match raw_lvl_pc {
+            None => missing.push(if gd.is_some() {
+                "GameData/data/_lvl_pc"
+            } else {
+                "data/_lvl_pc"
+            }),
+            Some(ref lvl) => {
+                if !child_ignore_case(lvl, "side").is_some_and(|p| p.is_dir()) {
+                    missing.push("side/");
+                }
+                for name in ["common.lvl", "core.lvl", "mission.lvl", "ingame.lvl", "shell.lvl"] {
+                    if !child_ignore_case(lvl, name).is_some_and(|p| p.is_file()) {
+                        missing.push(name);
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            return format!(
+                "This looks like an incomplete Star Wars: Battlefront II (2005) folder. Missing: {}.",
+                missing.join(", ")
+            );
+        }
+    }
+
+    // 6. Incomplete 2004 (Battlefront) folder: name the exact missing files/folders.
+    let has_bf1_exe = walk_ignore_case(folder, &["GameData", "Battlefront.exe"])
+        .or_else(|| child_ignore_case(folder, "Battlefront.exe"))
+        .is_some_and(|p| p.is_file());
+    let has_gamedata = child_ignore_case(folder, "GameData").is_some_and(|p| p.is_dir());
+    if has_bf1_exe || has_gamedata || raw_lvl_pc.is_some() {
+        let mut missing = Vec::new();
+        match raw_lvl_pc {
+            None => missing.push(if has_gamedata {
+                "GameData/Data/_LVL_PC"
+            } else {
+                "Data/_LVL_PC"
+            }),
+            Some(ref lvl) => {
+                if child_ignore_case(lvl, "SIDE").is_none() {
+                    missing.push("SIDE/");
+                }
+                match child_ignore_case(lvl, "Common") {
+                    None => missing.push("Common/<language>/common.lvl"),
+                    Some(common) => {
+                        let has_common_lvl = fs::read_dir(&common)
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .any(|e| {
+                                e.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
+                                    && child_ignore_case(&common.join(e.file_name()), "common.lvl")
+                                        .is_some()
+                            });
+                        if !has_common_lvl {
+                            missing.push("Common/<language>/common.lvl");
+                        }
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            return format!(
+                "This looks like an incomplete Star Wars: Battlefront (2004) folder. Missing: {}.",
+                missing.join(", ")
+            );
+        }
+    }
+
+    // 7. Incomplete prepared game data folder.
+    if (folder.join("maps").is_dir() || folder.join("common").is_dir())
+        && !folder.join("common/common.json").is_file()
+    {
+        return "This looks like incomplete prepared game data. Missing: common/common.json."
+            .to_string();
+    }
+
+    if include_swbf2 {
+        "That folder holds neither Star Wars: Battlefront (2004), Star Wars: Battlefront II (2005), nor prepared game data. Choose the folder containing GameData (or a mounted disc with Data/_LVL_PC).".to_string()
+    } else {
+        "That folder holds neither Star Wars: Battlefront (2004) nor prepared game data. Choose the folder containing GameData (or a mounted disc with Data/_LVL_PC).".to_string()
+    }
 }
 
 /// Lists sorted lowercase add-on directory IDs installed under `<dir>/GameData/AddOn`.
@@ -1056,6 +1395,220 @@ pub fn parse_heroic_installed_for(text: &str, family: GameFamily) -> Vec<PathBuf
     out
 }
 
+/// Strips a trailing `Battlefront.exe` / `BattlefrontII.exe` (and optional `GameData`)
+/// from a registry `ExePath` value so it resolves to the installation root folder.
+fn normalize_registry_install_dir(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let without_sep = trimmed.trim_end_matches(['\\', '/']);
+    let lower = without_sep.to_ascii_lowercase();
+    for suffix in [
+        "\\gamedata\\battlefront.exe",
+        "/gamedata/battlefront.exe",
+        "\\gamedata\\battlefrontii.exe",
+        "/gamedata/battlefrontii.exe",
+        "\\battlefront.exe",
+        "/battlefront.exe",
+        "\\battlefrontii.exe",
+        "/battlefrontii.exe",
+    ] {
+        if lower.ends_with(suffix) {
+            return without_sep[..without_sep.len() - suffix.len()].to_string();
+        }
+    }
+    without_sep.to_string()
+}
+
+/// Parses retail disc (LucasArts), Origin / EA App, and Amazon Games registry records
+/// for `family` from a Wine `system.reg` file or `reg.exe query` output.
+pub fn parse_pc_install_registry_for(
+    text: &str,
+    prefix: Option<&Path>,
+    family: GameFamily,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut section_header = String::new();
+    let mut section_name = String::new();
+    let mut section_paths: Vec<String> = Vec::new();
+
+    let is_path_key = |key_lower: &str| {
+        matches!(
+            key_lower,
+            "install path"
+                | "installpath"
+                | "install dir"
+                | "installdir"
+                | "installlocation"
+                | "installdirectory"
+                | "exepath"
+        )
+    };
+
+    let flush = |header: &mut String,
+                 name: &mut String,
+                 paths: &mut Vec<String>,
+                 out: &mut Vec<PathBuf>| {
+        let context = if !name.is_empty() {
+            name.as_str()
+        } else {
+            header.as_str()
+        };
+        for raw in paths.drain(..) {
+            let normalized = normalize_registry_install_dir(&raw);
+            if normalized.is_empty() {
+                continue;
+            }
+            if record_matches_family(context, &normalized, family) {
+                let resolved =
+                    wine_path(prefix, &normalized).unwrap_or_else(|| PathBuf::from(&normalized));
+                out.push(resolved);
+            }
+        }
+        header.clear();
+        name.clear();
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush(
+                &mut section_header,
+                &mut section_name,
+                &mut section_paths,
+                &mut dirs,
+            );
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.contains(']') {
+            flush(
+                &mut section_header,
+                &mut section_name,
+                &mut section_paths,
+                &mut dirs,
+            );
+            if let Some(end) = trimmed.find(']') {
+                section_header = trimmed[1..end].replace("\\\\", "\\");
+            }
+            continue;
+        }
+        if trimmed
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("hkey_"))
+        {
+            flush(
+                &mut section_header,
+                &mut section_name,
+                &mut section_paths,
+                &mut dirs,
+            );
+            section_header = trimmed.to_string();
+            continue;
+        }
+        // Wine system.reg format: `"Install Path"="C:\\Program Files\\LucasArts\\..."`
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            if let Some(eq_idx) = rest.find("\"=\"") {
+                let key = &rest[..eq_idx];
+                let val_part = &rest[eq_idx + 3..];
+                if let Some(end_quote) = val_part.rfind('"') {
+                    let k_lower = key.to_ascii_lowercase();
+                    let value = val_part[..end_quote].replace("\\\\", "\\");
+                    if k_lower == "displayname" || k_lower == "gamename" {
+                        section_name = value;
+                    } else if is_path_key(&k_lower) {
+                        section_paths.push(value);
+                    }
+                }
+            }
+            continue;
+        }
+        // Windows `reg.exe query` format (value names may contain spaces such as `Install Path`):
+        // `    Install Path    REG_SZ    C:\Program Files (x86)\LucasArts\...`
+        for reg_type in ["REG_EXPAND_SZ", "REG_SZ"] {
+            if let Some(pos) = trimmed.find(reg_type) {
+                let before = trimmed[..pos].trim();
+                let after = trimmed[pos + reg_type.len()..].trim();
+                if !before.is_empty() && !after.is_empty() {
+                    let k_lower = before.to_ascii_lowercase();
+                    if k_lower == "displayname" || k_lower == "gamename" {
+                        section_name = after.to_string();
+                    } else if is_path_key(&k_lower) {
+                        section_paths.push(after.to_string());
+                    }
+                }
+                break;
+            }
+        }
+    }
+    flush(
+        &mut section_header,
+        &mut section_name,
+        &mut section_paths,
+        &mut dirs,
+    );
+    dirs
+}
+
+/// Parses Heroic Games Launcher's Amazon Games (`nile`) `installed.json` for installs
+/// matching `family`.
+pub fn parse_nile_installed_for(text: &str, family: GameFamily) -> Vec<PathBuf> {
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    if let Some(arr) = data.as_array() {
+        entries.extend(arr.iter());
+    } else if let Some(obj) = data.as_object() {
+        if let Some(installed) = obj.get("installed").and_then(|v| v.as_array()) {
+            entries.extend(installed.iter());
+        } else {
+            entries.extend(obj.values());
+        }
+    }
+    let mut out = Vec::new();
+    for item in entries {
+        let Some(install_path) = item
+            .get("path")
+            .or_else(|| item.get("install_path"))
+            .and_then(|v| v.as_str())
+        else {
+            continue;
+        };
+        if install_path.is_empty() {
+            continue;
+        }
+        let title = item
+            .get("title")
+            .or_else(|| item.get("app_name"))
+            .or_else(|| item.get("appName"))
+            .or_else(|| item.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if record_matches_family(title, install_path, family) {
+            out.push(PathBuf::from(install_path));
+        }
+    }
+    out
+}
+
+/// Queries one Windows registry subtree via `reg.exe query <key> /s`.
+#[cfg(target_os = "windows")]
+fn query_windows_registry_key(key: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new("reg.exe")
+        .args(["query", key, "/s"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_windows_registry_key(_key: &str) -> Option<String> {
+    None
+}
+
 /// Candidate default Steam root directories for the given platform, home folder, and environment.
 ///
 /// Mirrors `steamRoots` in the desktop host.
@@ -1221,19 +1774,21 @@ fn common_folders(library: &Path, family: GameFamily) -> Vec<PathBuf> {
     dirs
 }
 
-/// Discovers Wine, CrossOver, Whisky and Heroic prefix directories under `home` that contain `drive_c`.
+/// Discovers Wine, CrossOver, Whisky, Heroic, and Bottles prefix directories under `home` that contain `drive_c`.
 fn wine_prefixes(home: Option<&Path>) -> Vec<PathBuf> {
     let Some(h) = home else {
         return Vec::new();
     };
     let mut prefixes = vec![h.join(".wine")];
-    // Lutris's prefixes, CrossOver's and Whisky's bottles, and the prefix Heroic gives each game.
+    // Lutris's prefixes, CrossOver's and Whisky's bottles, Bottles prefixes, and Heroic's prefixes.
     for parent in [
         h.join("Games"),
         h.join("Library/Application Support/CrossOver/Bottles"),
         h.join("Library/Containers/com.isaacmarovitz.Whisky/Bottles"),
         h.join("Games/Heroic/Prefixes"),
         h.join("Games/Heroic/Prefixes/default"),
+        h.join(".local/share/bottles/bottles"),
+        h.join(".var/app/com.usebottles.bottles/data/bottles/bottles"),
     ] {
         if let Ok(entries) = fs::read_dir(&parent) {
             for entry in entries.flatten() {
@@ -1295,6 +1850,18 @@ pub fn gog_records_for(
         }
     }
 
+    // On Windows, also read GOG's Windows registry entries directly.
+    if platform == "win32" || platform == "windows" {
+        for key in [
+            "HKLM\\SOFTWARE\\WOW6432Node\\GOG.com\\Games",
+            "HKLM\\SOFTWARE\\GOG.com\\Games",
+        ] {
+            if let Some(raw) = query_windows_registry_key(key) {
+                dirs.extend(parse_gog_registry_for(&raw, None, family));
+            }
+        }
+    }
+
     dirs
 }
 
@@ -1338,6 +1905,141 @@ pub fn gog_folders(platform: &str, home: Option<&Path>) -> Vec<PathBuf> {
         }
         for prefix in wine_prefixes(Some(h)) {
             for rel in PREFIX_GOG_FOLDERS {
+                let candidate = prefix.join(rel);
+                if candidate.exists() {
+                    folders.push(candidate);
+                }
+            }
+        }
+    }
+    folders
+}
+
+/// Reads additional PC store and retail install records for `family`: Heroic's Amazon
+/// Games (`nile`) manifest, Wine prefix `system.reg` LucasArts / EA / Origin / Amazon
+/// keys, and on Windows the matching registry subtrees.
+pub fn pc_store_records_for(
+    platform: &str,
+    home: Option<&Path>,
+    env: &BTreeMap<String, String>,
+    family: GameFamily,
+) -> Vec<(PathBuf, String)> {
+    let mut records: Vec<(PathBuf, String)> = Vec::new();
+    let mut nile_files = Vec::new();
+
+    if platform == "win32" || platform == "windows" {
+        if let Some(appdata) = env.get("APPDATA").filter(|s| !s.is_empty()) {
+            nile_files.push(PathBuf::from(appdata).join("heroic/nile_config/nile/installed.json"));
+        }
+    } else if platform == "darwin" || platform == "macos" {
+        if let Some(h) = home {
+            nile_files.push(
+                h.join("Library/Application Support/heroic/nile_config/nile/installed.json"),
+            );
+        }
+    } else if let Some(h) = home {
+        let config = env
+            .get("XDG_CONFIG_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| h.join(".config"));
+        nile_files.push(config.join("heroic/nile_config/nile/installed.json"));
+        nile_files.push(
+            h.join(
+                ".var/app/com.heroicgameslauncher.hgl/config/heroic/nile_config/nile/installed.json",
+            ),
+        );
+    }
+
+    for file in nile_files {
+        if let Ok(raw) = fs::read_to_string(&file) {
+            for dir in parse_nile_installed_for(&raw, family) {
+                records.push((dir, "your Amazon Games library".to_string()));
+            }
+        }
+    }
+
+    let classify_record = |dir: &Path| -> String {
+        let lower = dir.to_string_lossy().to_ascii_lowercase();
+        if lower.contains("amazon") {
+            "your Amazon Games library".to_string()
+        } else if lower.contains("origin")
+            || lower.contains("ea games")
+            || lower.contains("electronic arts")
+        {
+            "your EA / Origin library".to_string()
+        } else {
+            "your retail installation".to_string()
+        }
+    };
+
+    for prefix in wine_prefixes(home) {
+        if let Ok(raw) = fs::read_to_string(prefix.join("system.reg")) {
+            for dir in parse_pc_install_registry_for(&raw, Some(&prefix), family) {
+                let how = classify_record(&dir);
+                records.push((dir, how));
+            }
+        }
+    }
+
+    if platform == "win32" || platform == "windows" {
+        for key in [
+            "HKLM\\SOFTWARE\\WOW6432Node\\LucasArts",
+            "HKLM\\SOFTWARE\\LucasArts",
+            "HKLM\\SOFTWARE\\WOW6432Node\\LucasArts Entertainment Company LLC",
+            "HKLM\\SOFTWARE\\LucasArts Entertainment Company LLC",
+            "HKLM\\SOFTWARE\\WOW6432Node\\EA Games",
+            "HKLM\\SOFTWARE\\EA Games",
+            "HKLM\\SOFTWARE\\WOW6432Node\\Origin Games",
+            "HKLM\\SOFTWARE\\Origin Games",
+            "HKCU\\SOFTWARE\\Amazon Games",
+        ] {
+            if let Some(raw) = query_windows_registry_key(key) {
+                for dir in parse_pc_install_registry_for(&raw, None, family) {
+                    let how = classify_record(&dir);
+                    records.push((dir, how));
+                }
+            }
+        }
+    }
+
+    records
+}
+
+/// Parent folders where retail CD/DVD (LucasArts), Origin / EA App, or Amazon Games
+/// installers place PC copies.
+pub fn pc_store_folders(platform: &str, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    if platform == "win32" || platform == "windows" {
+        for code in b'C'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", code as char));
+            if !root.exists() {
+                continue;
+            }
+            for rel in DRIVE_PC_STORE_FOLDERS {
+                let candidate = root.join(rel);
+                if candidate.exists() {
+                    folders.push(candidate);
+                }
+            }
+        }
+    }
+    if let Some(h) = home {
+        for rel in [
+            "Games/Origin Games",
+            "Games/EA Games",
+            "Games/Amazon Games/Library",
+            "Amazon Games/Library",
+            "Games/LucasArts",
+            "LucasArts",
+        ] {
+            let candidate = h.join(rel);
+            if candidate.exists() {
+                folders.push(candidate);
+            }
+        }
+        for prefix in wine_prefixes(Some(h)) {
+            for rel in PREFIX_PC_STORE_FOLDERS {
                 let candidate = prefix.join(rel);
                 if candidate.exists() {
                     folders.push(candidate);
@@ -1645,6 +2347,38 @@ pub fn find_game_installs_for(opts: &FindGameOptions, family: GameFamily) -> Vec
                 );
             }
         }
+        let Ok(entries) = fs::read_dir(&parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else {
+                continue;
+            };
+            let matches = if family == GameFamily::Swbf1 {
+                name.to_lowercase().contains("battlefront")
+            } else {
+                matches_family_name(&name, family)
+            };
+            if !matches {
+                continue;
+            }
+            add(
+                &parent.join(name),
+                "folder",
+                format!("a copy in {}", parent.display()),
+            );
+        }
+    }
+
+    // Step 7: retail CD/DVD (LucasArts), Origin / EA App, and Amazon Games records and folders.
+    for (candidate, how) in pc_store_records_for(&opts.platform, opts.home.as_deref(), &opts.env, family)
+    {
+        add(&candidate, "folder", how);
+    }
+    for parent in pc_store_folders(&opts.platform, opts.home.as_deref()) {
         let Ok(entries) = fs::read_dir(&parent) else {
             continue;
         };

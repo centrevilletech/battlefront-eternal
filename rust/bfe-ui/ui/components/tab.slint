@@ -25,6 +25,7 @@ export component PageTab inherits Interaction {
         bottom-cut: false;
         edge: { width: root.visual-state == ControlState.focused ? 2px : Theme.bf2 ? 2px : 0px,
             color: root.visual-state == ControlState.focused ? Theme.bfe-accent : #23272d };
+        animate fill { duration: Theme.tab-duration; }
     }
     text := Text {
         x: root.badge == "" ? 0px : (parent.width - (self.preferred-width + root.badge-gap + root.badge-w)) / 2;
@@ -37,6 +38,7 @@ export component PageTab inherits Interaction {
         font-weight: 400;
         letter-spacing: 0.16 * self.font-size;
         color: root.text-color;
+        animate color { duration: Theme.tab-duration; }
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;

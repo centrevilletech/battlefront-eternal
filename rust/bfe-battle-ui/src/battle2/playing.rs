@@ -7,14 +7,14 @@ use bfe_render::hud_model2::{Widget, PLANE};
 use bfe_render::interface::{rotate_z, translate, Color, UV};
 
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     p: &mut Painter<'_>,
     v: &BattleView<'_>,
     f: f32,
     takeoff_key: &str,
-    memory: &mut Stats,
-    flashes: &mut super::space::Flashes,
-    outside: &mut Leaving,
+    hero_keys: &[String; 2],
+    memory: &mut Memory,
 ) {
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
@@ -24,6 +24,7 @@ pub(super) fn draw(
         || body.is_some_and(|b| {
             !b.reticle.is_empty() || !b.slots.iter().flatten().any(|s| s.kind == SlotKind::Saber)
         });
+    names(p, v);
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
@@ -38,9 +39,11 @@ pub(super) fn draw(
             .filter(|_| !scoped)
             .map_or(anchor, |xy| p.viewport_point([f64::from(xy[0]), f64::from(xy[1])]));
         let offset = [at[0] - anchor[0], at[1] - anchor[1]];
+        // A ground hull's seat aims with its own weapon's reticle picture.
+        let seat_reticle = v.vehicle.and_then(|seat| seat.ground).map(|ground| ground.reticle);
         reticle(
             p,
-            body.map_or("", |b| b.reticle),
+            body.map(|b| b.reticle).or(seat_reticle).unwrap_or(""),
             v.target.as_ref(),
             &v.aim,
             at,
@@ -52,6 +55,10 @@ pub(super) fn draw(
             if let Some(body) = body {
                 weapon_rings(p, &body.slots, v.tick, f, offset);
             }
+        }
+        // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
+        if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
+            weapon_rings(p, &seat.slots, v.tick, f, offset);
         }
     }
     if let Some(target) = &v.target {
@@ -75,18 +82,189 @@ pub(super) fn draw(
         }
         gauge(p, "player1.energyFraction", body.stamina, f, None);
         equipment(p, &body.slots, v.tick, f);
+        if let Some(prompt) = v.enter_prompt {
+            super::space::tooltip(p, "", prompt);
+        }
     }
     scores(p, v);
     // Space Assault switches the small map off; its critical systems use that corner.
     if v.mode == super::Mode::SpaceAssault {
-        super::space::assault(p, v, f, flashes);
+        super::space::assault(p, v, f, &mut memory.flashes);
     } else {
         radar(p, v, f);
     }
     timer(p, v);
-    stats(p, v, f, memory);
+    stats(p, v, f, &mut memory.stats);
+    flags(p, v, f, &mut memory.flag_marks);
+    hero_offer(p, v, hero_keys);
     messages(p, v);
-    leaving(p, v, f, outside);
+    leaving(p, v, f, &mut memory.leaving);
+}
+
+/// When each flag mark last turned on or off (battle seconds) and the count it
+/// last showed, for the definition's fades: the player's carried flag, then the
+/// four flag states, then their four counts.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FlagMarks {
+    marks: [(bool, f64); 9],
+    counts: [u32; 4],
+}
+
+/// Opacity of a mark switched on or off at `since`: rising over its fade-in,
+/// falling over its fade-out.
+fn switched(fade: [f64; 3], on: bool, age: f64) -> f64 {
+    let [rise, _, fall] = fade;
+    match on {
+        true if rise > 0. => (age / rise).min(1.),
+        true => 1.,
+        false if fall > 0. => (1. - age / fall).max(0.),
+        false => 0.,
+    }
+}
+
+/// The names over other players: the HUD's small font, centred over the point with its foot
+/// on it, with a drop shadow, in the team's colour at the name's fade.
+fn names(p: &mut Painter<'_>, v: &BattleView<'_>) {
+    if v.names.is_empty() {
+        return;
+    }
+    p.place(CENTRE);
+    let setting = Setting { font: "gamefont_small", align: 2, valign: 1, shadow: true, scale: 1., spacing: super::paint::TEXT_SPACING };
+    for tag in v.names.iter().filter(|tag| tag.alpha > 0.) {
+        let at = p.viewport_point([f64::from(tag.at[0]), f64::from(tag.at[1])]);
+        let mut color = team_color(tag.friendly);
+        color[3] *= f64::from(tag.alpha);
+        p.set_line(setting, at, [0., 0.], color, format_args!("{}", tag.name));
+    }
+}
+
+/// The game's flag marks (`player1flags`): the player's own carried flag, and
+/// for each state a flag can be in one picture (two for a carried flag) with a
+/// count beside it from two flags on, as its HUD counts them (see
+/// [`super::FlagCounts`]), each fading in and out by its definition.
+fn flags(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut FlagMarks) {
+    let layout = &p.catalog.layout;
+    let Some(group) = layout.named("player1flags") else {
+        return;
+    };
+    let counts = super::FlagCounts::of(v.flags, v.team);
+    let frac = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
+    let now = (v.tick as f64 + f64::from(frac)) / 60.;
+    let state = [
+        counts.player_carried,
+        counts.friend_carried > 0,
+        counts.friend_dropped > 0,
+        counts.enemy_carried > 0,
+        counts.enemy_dropped > 0,
+        counts.friend_carried > 1,
+        counts.friend_dropped > 1,
+        counts.enemy_carried > 1,
+        counts.enemy_dropped > 1,
+    ];
+    let shown = [counts.friend_carried, counts.friend_dropped, counts.enemy_carried, counts.enemy_dropped];
+    for (mark, on) in memory.marks.iter_mut().zip(state) {
+        if mark.0 != on {
+            *mark = (on, now);
+        }
+    }
+    for (last, count) in memory.counts.iter_mut().zip(shown) {
+        if count > 1 {
+            *last = count;
+        }
+    }
+    p.place(group.pin);
+    let pictures: [&[&str]; 5] = [
+        &["player1_1stperson_hastheflag"],
+        &["player1.flag.friend.carried", "player1.flag.friend.team.carried"],
+        &["player1.flag.friend.dropped"],
+        &["player1.flag.enemy.carried", "player1.flag.enemy.team.carried"],
+        &["player1.flag.enemy.dropped"],
+    ];
+    for (names, &(on, since)) in pictures.iter().zip(&memory.marks) {
+        for name in *names {
+            if let Some(w) = layout.named(name) {
+                let alpha = switched(w.fade, on, now - since);
+                if alpha > 0. {
+                    p.icon(w.rect, &w.bitmap, [w.color[0], w.color[1], w.color[2], w.color[3] * alpha]);
+                }
+            }
+        }
+    }
+    let numbers = [
+        "player1.flag.friend.carried.number",
+        "player1.flag.friend.dropped.number",
+        "player1.flag.enemy.carried.number",
+        "player1.flag.enemy.dropped.number",
+    ];
+    for ((name, &(on, since)), count) in numbers.iter().zip(&memory.marks[5..]).zip(memory.counts) {
+        if let Some(w) = layout.named(name) {
+            let alpha = switched(w.fade, on, now - since);
+            if alpha > 0. {
+                p.game_text(w, w.at, [w.color[0], w.color[1], w.color[2], w.color[3] * alpha], format_args!("{count}"));
+            }
+        }
+    }
+}
+
+/// The game's "Play as %s?" (its text table's id): the hero offer's message.
+pub(super) const HERO_OFFER_KEY: &str = "add5467c";
+
+/// The game's hero offer (`player1.heroSelect`): "Play as <hero>?" and the whole seconds left to take
+/// it, while a hero is offered to the player, as its HUD shows them.
+fn hero_offer(p: &mut Painter<'_>, v: &BattleView<'_>, keys: &[String; 2]) {
+    let Some(offer) = v.hero_offer else {
+        return;
+    };
+    let layout = &p.catalog.layout;
+    let Some(group) = layout.named("player1.heroSelect") else {
+        return;
+    };
+    p.place(group.pin);
+    if let Some(w) = layout.named("player1.heroSelectMessage") {
+        // Draw each line of the localized offer below the preceding line.
+        // The controls follow the hero name.
+        let pattern = Caption::Key(HERO_OFFER_KEY).resolve(p.catalog);
+        let step = p.surface.line_height(&w.font) * super::paint::TEXT_SCALE;
+        let pattern = with_keys(pattern, keys);
+        // The game's second line names both keys, longer than the HUD's usual bound on one label.
+        let bound = std::mem::replace(&mut p.glyph_limit, OFFER_GLYPHS);
+        for (row, line) in pattern.split('\n').enumerate() {
+            let line = line.trim_end_matches('\r');
+            let at = [w.at[0], w.at[1] + step * row as f64];
+            match line.split_once("%s") {
+                Some((head, tail)) => p.game_text(w, at, w.color, format_args!("{head}{}{tail}", offer.hero)),
+                None => p.game_text(w, at, w.color, format_args!("{line}")),
+            }
+        }
+        p.glyph_limit = bound;
+    }
+    if let Some(w) = layout.named("player1.heroSelectTimer") {
+        let left = offer.seconds.max(0.).ceil() as u32;
+        p.game_text(w, w.at, w.color, format_args!("{left}"));
+    }
+}
+
+/// Glyph capacity for a line of the localized hero offer, including two
+/// player-assigned key names.
+const OFFER_GLYPHS: usize = 96;
+
+/// Substitute the assigned Accept and Decline keys in order.
+/// The two bracketed fields may contain different bindings.
+/// All other text, including line breaks, comes from the supplied pattern.
+pub(super) fn with_keys(pattern: &str, keys: &[String; 2]) -> String {
+    let mut out = String::with_capacity(pattern.len() + 16);
+    let mut rest = pattern;
+    for key in keys {
+        let Some((head, after)) = rest.split_once('[') else { break };
+        let Some((_, tail)) = after.split_once(']') else { break };
+        out.push_str(head);
+        out.push('[');
+        out.push_str(if key.is_empty() { &after[..after.len() - tail.len() - 1] } else { key });
+        out.push(']');
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// When the "Leaving Battlefield" warning appeared, in battle seconds, while it shows.
@@ -140,6 +318,15 @@ fn leaving(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Leaving
     p.set_line(setting, centre, [0.; 2], color, format_args!("{text}"));
 }
 
+/// What the playing screen remembers from one frame to the next.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Memory {
+    pub(super) stats: Stats,
+    pub(super) flashes: super::space::Flashes,
+    pub(super) leaving: Leaving,
+    pub(super) flag_marks: FlagMarks,
+}
+
 /// The player's own points and kills as last drawn, the last change of each, and the battle
 /// time of that change in seconds.
 #[derive(Clone, Copy, Debug, Default)]
@@ -150,7 +337,7 @@ pub(super) struct Stats {
 }
 
 /// Opacity `age` seconds after the element was enabled, by its fade times.
-fn fade(w: &Widget, age: f64) -> f64 {
+pub(super) fn fade(w: &Widget, age: f64) -> f64 {
     let [rise, hold, fall] = w.fade;
     if rise > 0. && age < rise {
         age / rise
@@ -798,6 +985,33 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) -> Option<[f64; 4]> {
         };
         p.icon([x + dx - half, y + dy - half, 2. * half, 2. * half], post_art, color);
     }
+    // The mission script's markers, sized as the script set them (the plane's 10 units at
+    // size 1, INFERRED), in their own colour. Out of range they are not shown.
+    for marker in v.markers.iter().filter(|m| !m.icon.is_empty()) {
+        let uv = point(marker.map, f);
+        let dx = (uv[0] - center[0]) * 2. / span[0];
+        let dy = (uv[1] - center[1]) * 2. / span[1];
+        if dx.hypot(dy) * r > r - 5. {
+            continue;
+        }
+        let [dx, dy] = rotate(r * dx, r * dy);
+        let half = 5. * f64::from(marker.size);
+        p.icon([x + dx - half, y + dy - half, 2. * half, 2. * half], marker.icon, marker.color.map(f64::from));
+    }
+    // Each flag under its class's small-map picture, at its own place or its carrier's; a
+    // neutral flag in white. Out of range it is not shown.
+    for flag in v.flags.iter().filter(|g| !g.icon.is_empty()) {
+        let uv = point(flag.map, f);
+        let dx = (uv[0] - center[0]) * 2. / span[0];
+        let dy = (uv[1] - center[1]) * 2. / span[1];
+        if dx.hypot(dy) * r > r - 5. {
+            continue;
+        }
+        let [dx, dy] = rotate(r * dx, r * dy);
+        let half = 5. * f64::from(flag.icon_scale);
+        let color = if flag.team == 0 { WHITE } else { team_color(flag.team == v.team) };
+        p.icon([x + dx - half, y + dy - half, 2. * half, 2. * half], flag.icon, color);
+    }
     if let Some(north) = layout.named("NorthSmall") {
         let [dx, dy] = [north.at[0] - x, north.at[1] - y];
         p.projected_image(
@@ -1011,4 +1225,17 @@ fn timer(p: &mut Painter<'_>, v: &BattleView<'_>) {
     let left = timer.due.saturating_sub(v.tick).div_ceil(60);
     p.place(w.pin);
     p.game_text(w, w.at, w.color, format_args!("{:02}:{:02}", left / 60, left % 60));
+}
+
+#[cfg(test)]
+mod flag_fade_tests {
+    use super::switched;
+
+    #[test]
+    fn a_flag_mark_fades_in_and_out_over_its_definition_times() {
+        let fade = [0.5, 0., 0.2];
+        assert_eq!([0., 0.25, 0.5, 2.].map(|age| switched(fade, true, age)), [0., 0.5, 1., 1.]);
+        assert_eq!([0., 0.1, 0.2, 1.].map(|age| switched(fade, false, age)), [1., 0.5, 0., 0.]);
+        assert_eq!((switched([0.; 3], true, 0.), switched([0.; 3], false, 0.)), (1., 0.));
+    }
 }

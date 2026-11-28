@@ -1,7 +1,8 @@
-//! The 2005 game's availability gate opened, for a test that hosts or joins
-//! a 2005 battle. It is a value the test hands to what it starts (a server's
-//! configuration, a client's join), never a switch for the process: tests in
-//! the same binary that check the closed gate keep [`bfe_family::Gate::BUILT`].
+//! A gate that plays every game, for a test that hosts or joins a battle of
+//! either game. It is a value the test hands to what it starts (a server's
+//! configuration, a client's join), never a switch for the process. The
+//! build's own gate ([`bfe_family::Gate::BUILT`]) plays both games too; this
+//! one stays a test-only value whose marker no shipped binary may carry.
 //!
 //! No crate that ships depends on this one; only `[dev-dependencies]` name it.
 //! The release checks (`build/ci/check-release-gate.sh`) refuse a dependency
@@ -37,10 +38,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_open_gate_plays_both_games_and_leaves_the_built_gate_closed() {
+    fn the_open_gate_plays_both_games_as_the_build_does() {
         assert!(OPEN.plays(GameFamily::Swbf1) && OPEN.plays(GameFamily::Swbf2));
-        assert!(!Gate::BUILT.plays(GameFamily::Swbf2));
-        assert!(!GameFamily::Swbf2.is_available());
+        assert_eq!(OPEN, Gate::BUILT);
+        assert!(GameFamily::Swbf2.is_available());
         assert_eq!(format!("{OPEN:?}"), format!("Gate({MARKER:?})"));
     }
 }

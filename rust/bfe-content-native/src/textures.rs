@@ -83,6 +83,10 @@ impl Library {
             images: Vec::new(),
         })
     }
+    /// Canonical content root directory for this library.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     /// Prepared paths are content-relative names. Query strings are a client
     /// cache detail; traversal and external schemes are never asset identifiers.
     pub fn path(&self, name: &str) -> Result<PathBuf, String> {
@@ -108,7 +112,7 @@ impl Library {
         Ok(path)
     }
     pub fn read(&self, name: &str) -> Result<Vec<u8>, String> {
-        std::fs::read(self.path(name)?).map_err(|e| format!("asset {name}: {e}"))
+        bfe_content::files::read_file(&self.path(name)?, 512 * 1024 * 1024).map_err(|e| format!("asset {name}: {e}"))
     }
     fn twins(&mut self, folder: &str) -> Result<(), String> {
         if self.folders.contains_key(folder) {
@@ -117,7 +121,7 @@ impl Library {
         let mut entries = BTreeMap::new();
         if self.compressed {
             let path = self.path(&format!("{folder}/ktx2.json"))?;
-            match std::fs::read(path) {
+            match bfe_content::files::read_file(&path, 32 * 1024 * 1024) {
                 Ok(bytes) => {
                     let manifest: Value =
                         serde_json::from_slice(&bytes).map_err(|e| format!("KTX2 index: {e}"))?;

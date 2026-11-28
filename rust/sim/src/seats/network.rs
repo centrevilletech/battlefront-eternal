@@ -5,7 +5,7 @@
 
 use super::boarding::{seat_control, seat_look_with, LookAccess, LookField, NativeLook, LookScales, SeatControl};
 use super::lease::person_lease;
-use super::hulls::{clamp_aim, rest_aim, HullSide, Hulls};
+use super::hulls::{clamp_aim, rest_aim_with, HullSide, Hulls};
 use super::SeatWorld;
 use crate::gen::{SeatLease, Store, Vehicle};
 use crate::store::Ref;
@@ -223,7 +223,7 @@ impl<W: SeatWorld + ?Sized> CycleAccess for NativeCycle<'_, W> {
     fn move_lease(&mut self, lease: Self::Lease, to: f64) -> Result<(), Self::Error> { self.hulls.move_seat(self.st, self.world, lease, to as usize); Ok(()) }
     fn aim(&mut self, hull: usize, to: f64) -> Result<(), Self::Error> {
         let v = self.st.vehicle.get_mut(self.hulls.hulls[hull].vehicle).unwrap();
-        if to == 0.0 { rest_aim(v, 0); } else { clamp_aim(v, to as usize); } Ok(())
+        if to == 0.0 { rest_aim_with(v, 0, self.hulls.level_seat_pitch); } else { clamp_aim(v, to as usize); } Ok(())
     }
     fn clear_sticks(&mut self, hull: usize) -> Result<(), Self::Error> {
         let v = self.st.vehicle.get_mut(self.hulls.hulls[hull].vehicle).unwrap(); v.stick_x = Some(0.0); v.stick_y = Some(0.0); Ok(())

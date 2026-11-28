@@ -41,7 +41,7 @@ fn floor() -> (u32, collision::State) {
     let terrain = build(Positions::F32(&ground), &indices);
     let map = MapCollision {
         tri_bounds: triangle_bounds(&positions, &indices),
-        grid: Some(TriangleGrid::new(&ground, &indices)),
+        grid: Some(TriangleGrid::new(&ground, &indices).expect("fixture terrain")),
         positions: positions.into(),
         indices: indices.clone().into(),
         polygons: vec![0, 1].into(),

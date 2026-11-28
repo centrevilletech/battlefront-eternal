@@ -1,0 +1,378 @@
+//! A scripted player in a headless 2005 battle, through the seat code every player shares: he spawns at the post of
+//! his team nearest a hull of a class, walks to the hull and presses use, goes through the hull's seats with the
+//! next-seat key, aims and fires each seat's guns on both triggers, drives from seat 0 (a craft that flies
+//! takes off first) and gets out. One `PLAYER {json}` line says what happened.
+//!
+//! `BFE_SWBF2_PREPARED` names the prepared 2005 content (`<content>/swbf2/.content`); `BFE_PLAYER_CASE` is
+//! `map:era:mode|team|soldier class|vehicle class`; `BFE_PLAYER_BOTS` (default 0) the bots per team and
+//! `BFE_MISSION_SEED` the seed.
+
+use bfe_client::generated_input::{ClientAction, ClientCommand, ClientFlightAction, ClientFlightCommand, ClientHeld, ClientLook};
+use bfe_client::local::{launch::Prepared, runtime::Runtime, thread::PublicationSlot};
+use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
+use bfe_sim::{
+    abi::context::Context,
+    units::infantry::Controls,
+    world::admit::{
+        mission::{MissionPreferences, MissionSelection},
+        Bots, Options,
+    },
+};
+use std::collections::BTreeMap;
+
+const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+const RIGHT: u32 = 1 << ClientHeld::Right as u32;
+const LEFT: u32 = 1 << ClientHeld::Left as u32;
+const JUMP: u32 = 1 << ClientHeld::Space as u32;
+const FIRE: u32 = 1 << ClientHeld::Primary as u32;
+const FIRE_SECOND: u32 = 1 << ClientHeld::Secondary as u32;
+const USE: u32 = 1 << ClientAction::Use as u32;
+const NEXT_SEAT: u32 = 1 << ClientAction::NextPrimary as u32;
+
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars().take(600) {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// What the script reads of the player's own soldier.
+#[derive(Clone, Copy)]
+struct Body {
+    position: [f64; 3],
+    aim_yaw: f64,
+    alive: bool,
+    seat: Option<(u32, u32)>,
+}
+
+fn turn(error: f64) -> f64 {
+    let mut e = error;
+    while e > std::f64::consts::PI { e -= std::f64::consts::TAU; }
+    while e < -std::f64::consts::PI { e += std::f64::consts::TAU; }
+    e
+}
+
+type Counts = BTreeMap<(usize, usize), (u32, f64, f64)>;
+
+#[test]
+#[ignore = "requires prepared 2005 content (BFE_SWBF2_PREPARED) and a case (BFE_PLAYER_CASE)"]
+fn a_scripted_player_boards_drives_fires_and_leaves() {
+    let (Some(root), Ok(case)) = (std::env::var_os("BFE_SWBF2_PREPARED"), std::env::var("BFE_PLAYER_CASE")) else { return };
+    let parts: Vec<&str> = case.split('|').collect();
+    let [mission, team, soldier, class] = parts[..] else { panic!("case is mission|team|soldier|class") };
+    let team: u8 = team.parse().unwrap();
+    let mut m = mission.split(':');
+    let (map, era, mode) = (m.next().unwrap(), m.next().unwrap(), m.next().unwrap());
+    let seed: u32 = std::env::var("BFE_MISSION_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let bots: u32 = std::env::var("BFE_PLAYER_BOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let options = Options {
+        family: bfe_content::GameFamily::Swbf2, map: map.into(), mode: mode.into(),
+        side: std::env::var("BFE_PLAYER_SIDE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| soldier.split('_').next().unwrap_or("all").into()), unit: None, seed,
+        bots: Bots::read("classic", "medium", "full"), ..Default::default()
+    };
+    let selection = MissionSelection { family: options.family, map: map.into(), era: era.into(), mode: mode.into(), seed };
+    let preferences = MissionPreferences { bots_per_team: Some(bots), ..Default::default() };
+    let context = Context::new();
+    let (prepared, _) = Prepared::developer_mission_in(context.clone(), std::path::Path::new(&root), &options, &selection, preferences)
+        .unwrap_or_else(|e| panic!("admission: {e}"));
+    let mut slot = PublicationSlot::new_preallocated();
+    // BFE_PLAYER_RECEIVER: run as the window does, through the display receiver, which says by itself whether the player
+    // is in flight controls (the seat he sits in) and what context his keys are in.
+    let through_receiver = std::env::var_os("BFE_PLAYER_RECEIVER").is_some();
+    let mut runtime = if through_receiver {
+        Runtime::new(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS).unwrap()
+    } else {
+        Runtime::new_into_slot(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS, &mut slot).unwrap()
+    };
+
+    let class_units: Vec<u16> = class.encode_utf16().collect();
+    let mut log: Vec<String> = Vec::new();
+    // A pilot of a craft in flight sends flight controls: `flying` says so, `takeoff` is pressed once.
+    let (mut flying, mut takeoff) = (false, false);
+    // One tick: the held keys, the action presses and the mouse counts.
+    macro_rules! tick {
+        ($held:expr, $actions:expr, $look:expr) => {{
+            let next = runtime.tick() + 1.;
+            let look: [f64; 2] = $look;
+            let command = ClientCommand { tick: next, sequence: next, generation: if through_receiver { runtime.receiver().own.generation } else { slot.infantry.map_or(0., |s| s.generation) },
+                held: $held, actions: $actions, look_count: 1, has_aspect: true, aspect: 16. / 9., has_mouse_scale: true,
+                mouse_scale: 1., ..Default::default() };
+            let flight = ClientFlightCommand { scale: 1., curve: 1.,
+                actions: u32::from(takeoff) << ClientFlightAction::Takeoff as u32, ..Default::default() };
+            takeoff = false;
+            if through_receiver {
+                runtime.infantry_input(next, Controls::default()).unwrap();
+                runtime.step(&command, &ClientLook { x: look[0], y: look[1] }, &flight).unwrap();
+            } else {
+                runtime.submit(&command, &ClientLook { x: look[0], y: look[1] }, &flight, runtime.tick(), None, flying).unwrap();
+                runtime.infantry_input(next, Controls::default()).unwrap();
+                runtime.step_into_slot(&mut slot).unwrap();
+            }
+        }};
+    }
+    let nearest = || -> Option<(Body, Option<(u32, [f64; 3], f64)>)> {
+        context.owned(|w| {
+            let human = w.human_body().map(|h| Body { position: h.position, aim_yaw: h.aim_yaw, alive: h.alive, seat: h.seat })?;
+            let mut best: Option<(u32, [f64; 3], f64)> = None;
+            w.vehicle_positions(|hull, name, alive, at, _| {
+                if !alive || name != &class_units[..] { return; }
+                let d = ((at[0] - human.position[0]).powi(2) + (at[2] - human.position[2]).powi(2)).sqrt();
+                if best.is_none_or(|b| d < b.2) { best = Some((hull, at, d)); }
+            });
+            Some((human, best))
+        }).ok().flatten()
+    };
+    // Every hull of the battle, for the failure line: class, alive, where.
+    let hulls = || -> String {
+        context.owned(|w| {
+            let mut out = Vec::new();
+            w.vehicle_positions(|h, name, alive, at, _| out.push(format!("{h}:{}:{}:[{:.0},{:.0},{:.0}]", String::from_utf16_lossy(name), u8::from(alive), at[0], at[1], at[2])));
+            out.join(" ")
+        }).unwrap_or_default()
+    };
+    let fail = |stage: &str, log: &[String], extra: &str| {
+        println!("PLAYER {{\"case\":{},\"stage\":{},{extra}\"hulls\":{},\"log\":{}}}", quoted(&case), quoted(stage), quoted(&hulls()), quoted(&log.join("; ")));
+    };
+
+    // 0. the pads put their hulls out on tick one (a pad whose post has no owner waits for one); the post is the
+    // team's own nearest a hull of the class.
+    let mut found = None;
+    for _ in 0..7200 {
+        tick!(0, 0, [0.0, 0.0]);
+        found = context.owned(|w| {
+            let mut posts: Vec<(String, f64, [f64; 3], bool)> = Vec::new();
+            w.post_census(|name, owner, at, active| posts.push((String::from_utf16_lossy(name), owner, at, active)));
+            let mut hulls: Vec<[f64; 3]> = Vec::new();
+            w.vehicle_positions(|_, name, alive, at, _| if alive && name == &class_units[..] { hulls.push(at); });
+            posts.into_iter().filter(|p| p.1 == f64::from(team) && p.3)
+                .filter_map(|p| hulls.iter().map(|h| ((h[0] - p.2[0]).hypot(h[2] - p.2[2]), p.0.clone())).min_by(|a, b| a.0.total_cmp(&b.0)))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        }).unwrap();
+        if found.is_some() { break; }
+    }
+    let Some((post_distance, post)) = found else { return fail("post", &log, "") };
+    log.push(format!("post {post} {post_distance:.0} m from a hull"));
+    runtime.spawn_human(team, soldier, &post).unwrap();
+
+    // 1. spawn
+    let mut spawned = false;
+    for _ in 0..3000 {
+        tick!(0, 0, [0.0, 0.0]);
+        if context.owned(|w| w.human_body().is_some_and(|h| h.alive)).unwrap_or(false) { spawned = true; break; }
+    }
+    log.push(format!("spawned {spawned} at tick {}", runtime.tick()));
+    if !spawned { return fail("spawn", &log, ""); }
+
+    // 2. face the hull and walk to it; the look gain is learnt from the opening turns.
+    let (mut gain, mut last_yaw, mut last_x) = (0.0_f64, f64::NAN, 0.0_f64);
+    let mut boarded = None;
+    let mut start_distance = None;
+    let (mut best_distance, mut detour, mut side) = (f64::INFINITY, 0u32, 1.0_f64);
+    for step in 0..6000 {
+        let Some((human, hull)) = nearest() else { return fail("lost", &log, "") };
+        if let Some(seat) = human.seat { boarded = Some(seat); log.push(format!("seated after {step} steps")); break; }
+        if !human.alive { log.push("the player died".into()); break; }
+        let Some((_, at, distance)) = hull else { log.push("no hull of the class alive".into()); break };
+        start_distance.get_or_insert(distance);
+        // A wall in the way: when the distance has not closed by a metre in two seconds, sidestep for a second and jump.
+        if step % 120 == 0 {
+            if best_distance - distance < 1.0 { detour = 60; side = -side; }
+            best_distance = best_distance.min(distance);
+        }
+        let error = turn((at[0] - human.position[0]).atan2(at[2] - human.position[2]) - human.aim_yaw);
+        if last_yaw.is_finite() && last_x != 0.0 {
+            let moved = turn(human.aim_yaw - last_yaw);
+            if moved.abs() > 1e-6 { gain = moved / last_x; }
+        }
+        let x = if gain == 0.0 { 40.0 } else if error.abs() < 0.02 { 0.0 } else { (error / gain).clamp(-400.0, 400.0) };
+        last_yaw = human.aim_yaw;
+        last_x = x;
+        let mut held = if error.abs() < 0.3 && distance > 2.0 { FORWARD } else { 0 };
+        if detour > 0 {
+            detour -= 1;
+            held |= if side > 0.0 { RIGHT } else { LEFT };
+            if detour % 20 == 0 { held |= JUMP; }
+        }
+        let pressed = if error.abs() < 0.3 && distance < 9.0 && step % 8 == 0 { USE } else { 0 };
+        tick!(held, pressed, [x, 0.0]);
+    }
+    let Some((hull_slot, first_seat)) = boarded else {
+        let (human, hull) = nearest().map_or((None, None), |(h, t)| (Some(h), t));
+        let extra = format!("\"startDistance\":{:.1},\"endDistance\":{:.1},\"lookGain\":{gain:.5},\"human\":{},",
+            start_distance.unwrap_or(-1.0), hull.map_or(-1.0, |h| h.2),
+            human.map_or("null".into(), |h| format!("[{:.1},{:.1},{:.1}]", h.position[0], h.position[1], h.position[2])));
+        return fail("board", &log, &extra);
+    };
+    // The hull he took is of the class he went for.
+    let boarded_class = context.owned(|w| {
+        let mut name = String::new();
+        w.vehicle_positions(|h, n, _, _, _| if h == hull_slot { name = String::from_utf16_lossy(n); });
+        name
+    }).unwrap();
+    if boarded_class != class {
+        log.push(format!("took a {boarded_class} instead"));
+        return fail("wrong-hull", &log, "");
+    }
+
+    // BFE_PLAYER_LEAVE_FIRST: get out again where he got in, three tries a second and a half apart.
+    if through_receiver {
+        let r = runtime.receiver();
+        println!("RECEIVER after boarding: mount {:?} kind {} uses_flight_controls {} in_aircraft {}", r.own.mount, r.own.mount_kind, r.uses_flight_controls(), r.in_aircraft());
+    }
+    if std::env::var_os("BFE_PLAYER_LEAVE_FIRST").is_some() {
+        let mut left_at = None;
+        for attempt in 0..3u32 {
+            tick!(0, USE, [0.0, 0.0]);
+            for _ in 0..90 { tick!(0, 0, [0.0, 0.0]); }
+            if context.owned(|w| w.human_body().is_some_and(|h| h.seat.is_none())).unwrap() { left_at = Some(attempt + 1); break; }
+        }
+        println!("PLAYER {{\"case\":{},\"stage\":\"leave-at-pad\",\"leftOnTry\":{}}}", quoted(&case), left_at.map_or("null".to_string(), |n| n.to_string()));
+        return;
+    }
+    // A craft that flies: the pilot takes off first (a gun on a craft that is not in the air holds its fire).
+    let hull_flies = context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().is_some_and(|h| h.2);
+    let position = || context.owned(|w| {
+        let mut p = [0.0; 3];
+        w.vehicle_positions(|h, _, _, a, _| if h == hull_slot { p = a; });
+        p
+    }).unwrap();
+    let flat = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    // Where the pad is: where the hull stood when he took its seat.
+    let pad_at = position();
+    let mut climb = 0.0;
+    if hull_flies {
+        let ground = pad_at;
+        flying = true;
+        takeoff = true;
+        for _ in 0..240 { tick!(FORWARD, 0, [0.0, 0.0]); }
+        climb = position()[1] - ground[1];
+        log.push(format!("took off, climbed {climb:.1} m"));
+    }
+
+    // 3. every seat in turn: aim, then fire for 1.5 s on each trigger and see what the hull fired.
+    let seat_count = context.owned(|w| { let mut n = 0; w.vehicle_seats(hull_slot, |_, _, _, _, _, _, _, _| n += 1); n }).unwrap();
+    let mut rows = Vec::new();
+    let mut visited = vec![first_seat];
+    let mut seat_gain = 0.0_f64;
+    for round in 0..seat_count.max(1) {
+        let Some((_, index)) = context.owned(|w| w.human_body()).unwrap().and_then(|h| h.seat) else { break };
+        if round > 0 && visited.contains(&index) { break; }
+        if round > 0 { visited.push(index); }
+        flying = hull_flies && index == 0;
+        // Aim along the middle of the seat's arc (the hull's heading when it has none): a gun holds its fire outside
+        // its limits. The seat's look gain is learnt on the way.
+        let arc_middle = {
+            let mut m = 0.0;
+            context.owned(|w| w.vehicle_seats(hull_slot, |i, _, _, _, _, y, _, _| if i == index as usize { m = y.map_or(0.0, |y| (y[0] + y[1]) / 2.0); })).unwrap();
+            m
+        };
+        let (mut last_aim, mut last_move) = (f64::NAN, 0.0_f64);
+        for _ in 0..90 {
+            let heading = context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().map_or(0.0, |h| h.0);
+            let mut aim = 0.0;
+            context.owned(|w| w.vehicle_seats(hull_slot, |i, _, yaw, _, _, _, _, _| if i == index as usize { aim = yaw; })).unwrap();
+            if last_aim.is_finite() && last_move != 0.0 {
+                let moved = turn(aim - last_aim);
+                if moved.abs() > 1e-6 { seat_gain = moved / last_move; }
+            }
+            let error = turn(heading + arc_middle - aim);
+            let x = if seat_gain == 0.0 { 40.0 } else if error.abs() < 0.01 { 0.0 } else { (error / seat_gain).clamp(-300.0, 300.0) };
+            last_aim = aim;
+            last_move = x;
+            tick!(0, 0, [x, 0.0]);
+        }
+        let aim_error = {
+            let heading = context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().map_or(0.0, |h| h.0);
+            let mut aim = 0.0;
+            context.owned(|w| w.vehicle_seats(hull_slot, |i, _, yaw, _, _, _, _, _| if i == index as usize { aim = yaw; })).unwrap();
+            turn(heading + arc_middle - aim)
+        };
+        let census = |context: &Context| -> Counts {
+            context.owned(|w| {
+                let mut out: Counts = BTreeMap::new();
+                w.vehicle_weapons(hull_slot, |seat, weapon, fired, damage, velocity| { out.insert((seat, weapon), (fired, damage, velocity)); });
+                out
+            }).unwrap()
+        };
+        let before = census(&context);
+        for _ in 0..90 { tick!(FIRE, 0, [0.0, 0.0]); }
+        let after = census(&context);
+        for _ in 0..30 { tick!(0, 0, [0.0, 0.0]); }
+        let before_second = census(&context);
+        for _ in 0..90 { tick!(FIRE_SECOND, 0, [0.0, 0.0]); }
+        let after_second = census(&context);
+        let mut view = String::from("null");
+        context.owned(|w| w.vehicle_seats(hull_slot, |i, held, yaw, pitch, p, y, human, buttons| if i == index as usize {
+            view = format!("{{\"held\":{held},\"aimYaw\":{yaw:.3},\"pitch\":{pitch:.3},\"pitchLimits\":[{:.3},{:.3}],\"yawLimits\":{},\"leaseHuman\":{},\"buttons\":{buttons:?}}}", p[0], p[1],
+                y.map_or("null".to_string(), |y| format!("[{:.3},{:.3}]", y[0], y[1])), human.map_or("null".to_string(), |h| h.to_string()));
+        })).unwrap();
+        let delta = |before: &Counts, after: &Counts| -> String {
+            after.iter().filter(|((seat, _), _)| *seat == index as usize).map(|((_, weapon), (n, damage, velocity))| {
+                let was = before.get(&(index as usize, *weapon)).map_or(0, |b| b.0);
+                format!("{{\"weapon\":{weapon},\"rounds\":{},\"damage\":{damage:.1},\"velocity\":{velocity:.1}}}", n - was)
+            }).collect::<Vec<_>>().join(",")
+        };
+        let (fired, fired_second) = (delta(&before, &after), delta(&before_second, &after_second));
+        rows.push(format!("{{\"seat\":{index},\"aimError\":{aim_error:.3},\"seatLookGain\":{seat_gain:.5},\"primary\":[{fired}],\"secondary\":[{fired_second}],\"view\":{view}}}"));
+        tick!(0, NEXT_SEAT, [0.0, 0.0]);
+        for _ in 0..10 { tick!(0, 0, [0.0, 0.0]); }
+    }
+    // 4. back to seat 0; drive forward, strafe, turn with the mouse.
+    for _ in 0..seat_count {
+        if context.owned(|w| w.human_body()).unwrap().and_then(|h| h.seat).is_some_and(|(_, i)| i == first_seat) { break; }
+        tick!(0, NEXT_SEAT, [0.0, 0.0]);
+        for _ in 0..10 { tick!(0, 0, [0.0, 0.0]); }
+    }
+    flying = hull_flies && first_seat == 0;
+    let start = position();
+    for _ in 0..240 { tick!(FORWARD, 0, [0.0, 0.0]); }
+    let after_forward = position();
+    for _ in 0..120 { tick!(RIGHT, 0, [0.0, 0.0]); }
+    let after_strafe = position();
+    let facing = context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().map_or(0.0, |h| h.0);
+    let step_x = if seat_gain == 0.0 { 0.0 } else { 0.8 / 120.0 / seat_gain };
+    for _ in 0..120 { tick!(FORWARD, 0, [step_x, 0.0]); }
+    let facing_after = context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().map_or(0.0, |h| h.0);
+    let after_turn = position();
+    // 5. leave
+    for _ in 0..30 { tick!(0, 0, [0.0, 0.0]); }
+    let mut left = false;
+    for _ in 0..10 {
+        tick!(0, USE, [0.0, 0.0]);
+        for _ in 0..20 { tick!(0, 0, [0.0, 0.0]); }
+        if context.owned(|w| w.human_body().is_some_and(|h| h.seat.is_none())).unwrap() { left = true; break; }
+    }
+    let mut held_after = 0;
+    context.owned(|w| w.vehicle_seats(hull_slot, |_, held, _, _, _, _, _, _| held_after += usize::from(held))).unwrap();
+    // 6. left empty away from its pad the hull decays, and the pad puts a new one out when its clock is run.
+    let hull_alive = || context.owned(|w| {
+        let mut alive = false;
+        w.vehicle_positions(|h, _, a, _, _| if h == hull_slot { alive = a; });
+        alive
+    }).unwrap();
+    // The pad's hull is the same record in a new life: alive again, back on its pad.
+    let pad_refilled = || context.owned(|w| {
+        let mut again = false;
+        w.vehicle_positions(|h, _, a, at, _| if a && h == hull_slot && flat(at, pad_at) < 8.0 { again = true; });
+        again
+    }).unwrap();
+    let (mut gone_after, mut refilled_after) = (None, None);
+    if left {
+        for seconds in 0..150u32 {
+            for _ in 0..60 { tick!(0, 0, [0.0, 0.0]); }
+            if gone_after.is_none() && !hull_alive() { gone_after = Some(seconds + 1); }
+            if gone_after.is_some() && refilled_after.is_none() && pad_refilled() { refilled_after = Some(seconds + 1); break; }
+        }
+    }
+    println!("PLAYER {{\"case\":{},\"stage\":\"done\",\"hull\":{hull_slot},\"flyer\":{hull_flies},\"climb\":{climb:.1},\"seats\":{seat_count},\"firstSeat\":{first_seat},\"visited\":{visited:?},\"rows\":[{}],\"forwardMetres\":{:.1},\"strafeMetres\":{:.1},\"turnMetres\":{:.1},\"turnedByMouse\":{:.2},\"left\":{left},\"seatsHeldAfter\":{held_after},\"lookGain\":{gain:.5},\"goneAfterSeconds\":{},\"padRefilledAfterSeconds\":{},\"log\":{}}}",
+        quoted(&case), rows.join(","), flat(start, after_forward), flat(after_forward, after_strafe), flat(after_strafe, after_turn), turn(facing_after - facing),
+        gone_after.map_or("null".to_string(), |s| s.to_string()), refilled_after.map_or("null".to_string(), |s| s.to_string()), quoted(&log.join("; ")));
+    runtime.close();
+}

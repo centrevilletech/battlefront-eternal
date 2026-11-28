@@ -482,6 +482,78 @@ pub fn record_manifest_with_config(
     })
 }
 
+/// Run only the top-level chunk of `script_name` (no setup phases) under the same
+/// recording host as [`record_manifest_with_config`], then snapshot the named
+/// globals it left behind, in the order asked (`Nil` for one it did not set).
+///
+/// This reads data a script declares as tables, such as a list of missions.
+pub fn record_globals(
+    archive: &ScriptArchive<'_>,
+    script_name: &str,
+    names: &[String],
+    options: RecorderOptions,
+) -> Result<Vec<(String, RecordedValue)>, ScriptError> {
+    let entry = archive.get(script_name).ok_or_else(|| {
+        ScriptError::runtime(format!("script '{script_name}' not found in archive"))
+    })?;
+    let mut host = RecorderHost {
+        archive,
+        profile: options.profile,
+        current_phase: "chunk".to_string(),
+        loaded_scripts: vec![entry.name.clone()],
+        calls: Vec::new(),
+        unresolved_queries: Vec::new(),
+        limits: options.recorder_limits,
+        total_nodes: 0,
+        total_string_bytes: 0,
+        next_audio_stream_handle: 0,
+    };
+    let scan = match &options.scan {
+        Some(scan) => std::rc::Rc::clone(scan),
+        None => std::rc::Rc::new(scan_archive(archive, recorder_chunk_limits(&options.vm_limits))),
+    };
+    let mut vm: Vm<RecorderHost<'_>> = Vm::with_limits(options.vm_limits)?;
+    vm.set_output_sink(OutputSink::Discard);
+    vm.open_stdlib()?;
+    install_profile_bindings(
+        &mut vm,
+        options.profile,
+        &options.answers,
+        &scan.host_functions,
+        &options.extra_host_functions,
+    )?;
+    let chunk_cl = vm.load_chunk_bytes(entry.body)?;
+    let mut results = Vec::new();
+    vm.call_into(&mut host, Value::Closure(chunk_cl), &[], &mut results)?;
+    let (mut nodes, mut bytes) = (0usize, 0usize);
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let value = vm.get_global(name)?;
+        let recorded =
+            snapshot_value_bounded(&vm, value, options.recorder_limits, &mut nodes, &mut bytes)?;
+        out.push((name.clone(), recorded));
+    }
+    Ok(out)
+}
+
+/// Serialize named values (as from [`record_globals`]) to one pretty-printed
+/// JSON object in the manifest's lossless value encoding.
+pub fn globals_to_json_bounded(
+    values: &[(String, RecordedValue)],
+    max_bytes: usize,
+) -> Result<String, ScriptError> {
+    let mut out = String::new();
+    push_bounded(&mut out, "{", max_bytes)?;
+    for (i, (name, value)) in values.iter().enumerate() {
+        push_bounded(&mut out, if i == 0 { "\n  " } else { ",\n  " }, max_bytes)?;
+        push_json_str_bounded(name, &mut out, max_bytes)?;
+        push_bounded(&mut out, ": ", max_bytes)?;
+        write_value_json_bounded(value, &mut out, 2, max_bytes)?;
+    }
+    push_bounded(&mut out, "\n}\n", max_bytes)?;
+    Ok(out)
+}
+
 fn bind_generic_host_fn(
     vm: &mut Vm<RecorderHost<'_>>,
     name: &str,

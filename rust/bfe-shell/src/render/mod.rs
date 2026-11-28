@@ -123,7 +123,7 @@ impl ShellTextures {
     /// Returns the live composited movie, or Instant Action's static art.
     pub fn backdrop_for(&self, screen: ScreenId) -> u32 {
         match screen {
-            ScreenId::InstantAction | ScreenId::InstantActionEra => self.get("his_brief_bg"),
+            ScreenId::InstantAction => self.get("his_brief_bg"),
             _ => self.movie,
         }
     }

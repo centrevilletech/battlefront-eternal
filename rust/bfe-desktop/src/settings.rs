@@ -17,8 +17,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bfe_family::GameFamily;
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,7 @@ pub const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
 /// Mirrors `LIMIT` in the desktop host.
 pub const LIMIT: usize = 256 * 1024;
 
-static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+static SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// Stored player settings record `{ complete, values }`.
 ///
@@ -763,6 +764,19 @@ pub fn get_setting(user_data_dir: &Path, key: &str) -> Option<String> {
     None
 }
 
+fn create_save_temp(dir: &Path, file_name: &str, seq: &AtomicU32) -> io::Result<(PathBuf, fs::File)> {
+    let pid = std::process::id();
+    loop {
+        let number = seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let path = dir.join(format!("{file_name}.{pid}.{number}.tmp"));
+        match fs::File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// Writes `bytes` to `<dir>/<file_name>.<pid>.<seq>.tmp` and renames it over
 /// `<dir>/<file_name>`. Removes the temporary file if either step fails.
 pub(crate) fn write_atomic(
@@ -772,11 +786,11 @@ pub(crate) fn write_atomic(
     readable: impl FnOnce(&[u8]) -> bool,
 ) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    let pid = std::process::id();
-    let tmp_path = dir.join(format!("{file_name}.{pid}.{seq}.tmp"));
+    let (tmp_path, mut temp) = create_save_temp(dir, file_name, &SAVE_SEQ)?;
     let dst_path = dir.join(file_name);
-    if let Err(err) = fs::write(&tmp_path, bytes) {
+    let written = temp.write_all(bytes);
+    drop(temp);
+    if let Err(err) = written {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
@@ -787,4 +801,22 @@ pub(crate) fn write_atomic(
         return Err(err);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod temp_tests {
+    use super::*;
+
+    #[test]
+    fn save_number_wrap_keeps_an_existing_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let seq = AtomicU32::new(u32::MAX - 1);
+        let occupied = dir.path().join(format!("settings.{}.0.tmp", std::process::id()));
+        fs::write(&occupied, b"other writer").unwrap();
+        let (last, _first) = create_save_temp(dir.path(), "settings", &seq).unwrap();
+        let (next, _second) = create_save_temp(dir.path(), "settings", &seq).unwrap();
+        assert!(last.ends_with(format!("settings.{}.{}.tmp", std::process::id(), u32::MAX)));
+        assert!(next.ends_with(format!("settings.{}.1.tmp", std::process::id())));
+        assert_eq!(fs::read(occupied).unwrap(), b"other writer");
+    }
 }

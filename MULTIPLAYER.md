@@ -1,13 +1,14 @@
 # Battlefront Eternal: multiplayer
 
-Multiplayer works today in the native desktop client (`bfe-client`) on Windows
-and Linux: LAN games, an online server browser with measured ping, direct
-connect by address, hosting from the app, hole punching and TURN relays, IPv4
+Multiplayer works today in the native desktop client (`bfe-client`) on Windows,
+Linux and macOS, in battles of Battlefront (2004) and Battlefront II (2005):
+LAN games, an online server browser with measured ping, direct connect by
+address, hosting from the app, hole punching and TURN relays, IPv4
 and IPv6, locally generated player identities, kick and ban, and an optional
 shared ban list. A battle holds up to 64 players (32 a side), and bots fill the
 empty slots: the Enhanced AI by default on a new server and in a new player's
 Instant Action, Classic or none when the host or player chooses. The transport is the engine's encrypted native UDP (BFE-UDP/1,
-protocol 4; see [docs/native-udp-transport.md](docs/native-udp-transport.md));
+protocol 5; see [docs/native-udp-transport.md](docs/native-udp-transport.md));
 WebRTC and protocol 2 are retired. The dedicated server, `bfeserver`, is built
 from `rust/bfe-server` in this workspace and packaged for standalone Linux
 servers alongside [battlefront-eternal-server](https://github.com/centrevilletech/battlefront-eternal-server),
@@ -15,10 +16,16 @@ and servers update themselves from the release channel
 ([docs/server-updates.md](docs/server-updates.md)). `bfe-client` also supports
 direct online joins from the command line ([docs/native-client.md](docs/native-client.md)).
 
-Planned, not built yet: macOS releases (only an experimental manual build
-exists, and it does not self-update), SteamCMD game acquisition and
-server-data bundles for dedicated servers, TURN over TCP or TLS for networks
-that block UDP, Battlefront II, and custom maps and mods.
+Planned, not built yet: SteamCMD game acquisition and server-data bundles for
+dedicated servers, TURN over TCP or TLS for networks
+that block UDP, and custom maps and mods.
+
+Battlefront II (2005) battles are open to players for testing: a server's
+playlist can mix Battlefront (2004) and Battlefront II (2005) battles, and a
+server or a player can have either game or both. A dedicated server can prepare either installation or both. It can also play
+2005 battles from the app's prepared `swbf2/.content` folder
+([docs/native-server.md](docs/native-server.md)). The README lists which
+maps and modes each game plays and which it does not play yet.
 
 The rest of this document is the design behind that and the roadmap beyond it.
 Where a section describes something that is not built, it says so. The
@@ -26,16 +33,16 @@ networking foundation (the fixed clock, commands, snapshots, the local server
 thread) is in [docs/runtime-architecture.md](docs/runtime-architecture.md), and
 the current wire contract is in [docs/network-contract.md](docs/network-contract.md).
 
-*Battlefront Eternal* is the name of the project: it plays the 2004 game's maps
-and, later, Battlefront II's (2005) in one engine, from the player's own copies
-of the games. The Steam versions of both originals are the reference for
-behavior. Multiplayer is designed for both games from the start.
+*Battlefront Eternal* is the name of the project: it plays the maps of
+Battlefront (2004) and of Battlefront II (2005) in one engine, from the
+player's own copies of the games, in the combinations the README lists. The
+Steam versions of both originals are the reference for behavior. Multiplayer is designed for both games from the start.
 
 ## Summary
 
 | Decision | Design |
 | --- | --- |
-| Native desktop app (`bfe-client`) on Windows and Linux (Omarchy and Ubuntu); macOS is planned | Native Rust client, encrypted UDP networking, signed releases |
+| Native desktop app (`bfe-client`) on Windows, Linux (Omarchy and Ubuntu) and macOS (Apple silicon) | Native Rust client, encrypted UDP networking, signed releases |
 | Players can HOST public servers from the desktop app, as well as LAN/private games | Launch the actual `bfeserver` runtime in the background; same public listing and relay support as a VPS |
 | Dedicated servers must run on a VPS with no GPU | Standalone headless `bfeserver` binary; no display server, graphics context or rendering work |
 | Planned: Steam sign-in is the primary CLI setup path | SteamCMD downloads the operator's owned game, then local extraction prepares server data; no desktop or GPU required. Today the operator supplies an owned copy of the game ([docs/server-updates.md](docs/server-updates.md)) |
@@ -46,27 +53,27 @@ behavior. Multiplayer is designed for both games from the start.
 | Global bans with operator choice | Optional shared ban list; each operator can honor or ignore it independently of local bans |
 | Closing the app offers keep-running or stop-server | Background `bfeserver` survives client exit and can be managed on reopening |
 | Stats stay per server | No global aggregation or leaderboard for now |
-| Launch with the BF1 GUI; a unified BF1/BF2 GUI is planned | Family-specific in-match HUDs remain separate from the front-end choice |
+| One front end for both games | Family-specific in-match HUDs remain separate from the front-end choice |
 | Custom maps and mods are planned after launch | Reserve pack identities and compatibility metadata now |
 | Official releases are stable only | One official stable update channel for client and server (releases currently ship on a development-preview channel) |
-| Check and auto-update the desktop client on boot; enforce versions | Signed updates, recovery, offline startup and an explicit compatibility gate (Windows and Linux; macOS is planned) |
+| Check and auto-update the desktop client on boot; enforce versions | Signed updates, recovery, offline startup and an explicit compatibility gate (Windows, Linux and macOS) |
 | Official services are run by the project, and anyone can run their own | The master's web endpoints sit behind an ordinary HTTPS reverse proxy; the relay uses separate ports; capacity and abuse limits remain necessary |
 | MULTIPLAYER offers LAN and ONLINE | Also direct connect by address, as the original had; the original's screens and strings where they fit |
 | The server browser shows whether this player connects directly or through a relay | Today it shows the server's relay policy; planned: per-player path checks, explicit unchecked/checking states, actual active path shown while connected |
 | ONLINE lists servers from a master server at `online.battlefronteternal.com`; settings can point at any other | The master also does signaling, player identity and relay credentials; a client can list several masters and merge them |
 | The master is open source, ships as a Docker container, and runs HTTPS over IPv4 and IPv6 from day one | Its own public repository; a Compose file behind an HTTPS reverse proxy, plus a compatible relay stack |
 | Linux dedicated servers: one install, runs as a service, a menu instead of config files | `bfeserver`: a native Rust service running the client's own simulation, a systemd service, with a numbered setup menu (`bfeserver` with no arguments); the fuller menu below is planned |
-| Direct connections to a public IPv4 or IPv6 address; otherwise through `relay.battlefronteternal.com` | Native encrypted UDP (BFE-UDP/1, protocol 4) replaced WebRTC; direct, hole punching, then relay |
+| Direct connections to a public IPv4 or IPv6 address; otherwise through `relay.battlefronteternal.com` | Native encrypted UDP (BFE-UDP/1, protocol 5) replaced WebRTC; direct, hole punching, then relay |
 | A playlist editor with rules per map; optional location sharing | Location off by default for players and hosts; coarse location only when enabled |
 | Notice before entering the online server browser | Explain IP processing, conditional relay use and independent operators; separate optional location permission |
 | An opt-in profanity filter | Plus a client-side filter each player controls |
 | A sponsor logo and website in the server browser | Logos hidden until backend approval; optional display; re-hosted by the master |
-| BF1 and BF2 maps in one playlist; the HUD follows the map | Every id names its game (its family); rules and interface come per family |
+| Battlefront (2004) and Battlefront II (2005) maps in one playlist; the HUD follows the map | Every id names its game (its family); rules and interface come per family |
 
 ## Goals
 
-1. LAN and online play using the BF1 GUI at launch. A new unified GUI for
-   both games is planned afterward; the in-match HUD follows the map family.
+1. LAN and online play from one front end for both games; the in-match HUD
+   follows the map family.
 2. Anyone can run a dedicated server on Linux: one install command, then a
    menu. Lead with Steam sign-in to acquire and prepare owned game data on
    the server; client-exported bundles remain available. Nobody edits a config file.
@@ -99,7 +106,7 @@ behavior. Multiplayer is designed for both games from the start.
 
 | Name | What it is |
 | --- | --- |
-| client | The native desktop app (`bfe-client`) for Windows and Linux (Omarchy/Ubuntu); macOS is planned |
+| client | The native desktop app (`bfe-client`) for Windows, Linux (Omarchy/Ubuntu) and macOS |
 | `bfeserver` | The dedicated server (`rust/bfe-server`): a systemd service, with a menu planned |
 | master server | `online.battlefronteternal.com`: the server list, signaling, identity, relay credentials. It is a directory, not skill-based matchmaking |
 | relay | `relay.battlefronteternal.com`: authenticated forwarding for servers players cannot reach directly |
@@ -143,9 +150,10 @@ defaults below are final.
 
 ## Two games from day one
 
-Battlefront II support is later work. These choices cost little now and a
-lot once servers and saved playlists exist.
-[docs/battlefront-ii.md](docs/battlefront-ii.md) turns them into a work plan.
+These choices were made before Battlefront II (2005) support was built,
+because they cost little early and a lot once servers and saved playlists
+exist. [docs/battlefront-ii.md](docs/battlefront-ii.md) turns them into a work
+plan; the README lists which Battlefront II maps and modes play today.
 
 1. **Ids name their family.** Maps, missions, sides, classes and content are
    `swbf1/hot1` and `swbf2/hot1`. The two games use the same short codes for
@@ -194,12 +202,10 @@ lot once servers and saved playlists exist.
    (HUD, spawn screen, scoreboard, end screens, loading screen, pause menu
    theme); and its audio mapping (voice-over, music). The clock, collision,
    commands, snapshots and networking are shared.
-6. **BF2's modes are scripts.** BF1's conquest rules are ported into the
-   engine. BF2 writes much of its modes in Lua mission scripts
-   (the mod tools ship them: `ObjectiveConquest`, `ObjectiveCTF` and so on),
-   in Lua 5.0 where BF1 used 4.0 (`tools/zero_lua.py`). Running BF2's modes
-   means either a Lua 5.0 runtime inside the simulation, on the server too, or
-   porting each mode. Decide before BF2 work starts.
+6. **Battlefront II missions run locally and on the dedicated server.**
+   The simulation runs the Lua 5.0 mission bytecode prepared from the
+   player's installation. The mission sets objectives, keeps score and
+   ends the battle. The 2004 game uses its own Conquest rules.
 7. **The protocol names the family.** A map change carries `{family, map,
    era, mode, content hash, rules version}`. Entity state is made of
    components each family registers (BF2's stamina is one BF1 never sends),
@@ -214,13 +220,11 @@ lot once servers and saved playlists exist.
    ([docs/network-two-games.md](docs/network-two-games.md)).
 8. **Content is per family and per map.** A server advertises the content its
    playlist needs, and the client compares that with what the player imported
-   (see [Versions and content](#versions-and-content)). The plan is that a
-   player without BF2 can still join a mixed server and sits its BF2 maps out
-   (see below). Protocol 4 has this sit-out role for a 2005 match on the wire,
-   on the server and in the client: chat and the score table, no world, the
-   loading screen with the reason, and the next battle joined on its own. The
-   2005 game is not available in any build yet, so a client sits every 2005
-   battle out; a 2004 battle refuses content that differs, as released.
+   (see [Versions and content](#versions-and-content)). A player missing a
+   2005 map can join a mixed server and sit out that battle. The loading
+   screen explains why, chat and scores stay available, and the client joins
+   the next compatible battle automatically. A 2004 battle rejects a join
+   when the player's game data differs from the server's.
 9. **The HUD switches during loading.** The loading screen belongs to the
    incoming map's family, and the HUD, spawn screen and scoreboard swap
    behind it.
@@ -268,7 +272,8 @@ LAN and ONLINE share one session list:
 
 Joining: ENTER PASSWORD: if needed, JOINING SESSION ..., the content and
 version check, the loading screen, then the spawn screen (or the spectator
-lobby for missing content). Failures use the original's messages.
+lobby for missing content). The player's soldier appears in the world when
+deployment succeeds. Failures use the original's messages.
 
 In battle: Tab's scoreboard (implemented: every player and bot with kills,
 deaths and command post points, and each player's ping; the original's
@@ -394,8 +399,7 @@ The plan is that a missing map never forces a player out of a mixed
 playlist: they stay connected, sitting the battle out, and see the lobby,
 score, chat and next map. Today a 2004 battle refuses a client whose game data
 differs from the server's with the version text, as released; a 2005 match
-gives such a client the sit-out role, as it gives every client while the 2005
-game is not available in the build.
+gives such a client the sit-out role.
 Without the map's geometry and textures there is no 3D world to display.
 Follow cameras require the needed presentation assets and compatible data;
 otherwise the UI explains what is missing. No retail files are downloaded
@@ -526,7 +530,7 @@ original's HOSTING BANDWIDTH, measured instead of asked.
 
 ### Wire contract
 
-Online play uses one contract with nothing to negotiate: protocol `4` (the
+Online play uses one contract with nothing to negotiate: protocol `5` (the
 native UDP transport, BFE-UDP/1), the current
 simulation revision and profile `snapshot-delta-v1`
 ([docs/network-contract.md](docs/network-contract.md)). Direct connections, the
@@ -730,8 +734,8 @@ controls before setting capacity.
 
 ### Hosting from the client
 
-HOST starts the bundled **bfeserver** from the native desktop client on Windows
-and Linux (macOS is planned). It uses the same server entry point, simulation,
+HOST starts the bundled **bfeserver** from the native desktop client on
+Windows, Linux and macOS. It uses the same server entry point, simulation,
 protocol and configuration model as the standalone Linux service. The local
 player joins through the normal connection interface; the client manages the
 server over loopback HTTP authenticated with `<state>/operator-token`
@@ -856,8 +860,8 @@ First-run GAME DATA would lead with:
    interactive account login and whatever Steam Guard challenge SteamCMD
    presents; never require disabling Steam Guard. Keep password/code input
    out of process arguments, shell history, application logs and telemetry.
-3. Offer supported retail editions explicitly, starting with Battlefront
-   (2004); BF2 becomes available when its importer exists. Check entitlement
+3. Offer supported retail editions explicitly, for each game, starting with
+   Battlefront (2004). Check entitlement
    and download access through SteamCMD and explain missing licenses or
    unavailable depots. Do not assume anonymous downloads or that ownership
    of one edition grants another.
@@ -1326,9 +1330,9 @@ and clear descriptions of each server's moderation.
   aggregation or global leaderboard. Operators own storage, retention and
   reset policies and disclose them to players. Detailed stat fields and
   export/backup format remain implementation work.
-- **Interface:** BF1 GUI at launch, with Battlefront Eternal branding. A new
-  unified front end covering BF1 and BF2 is in scope for later work. Keep the
-  menu model separate from its view; the map-family HUD rule is unchanged.
+- **Interface:** one front end for both games, with Battlefront Eternal
+  branding. Keep the menu model separate from its view; the map-family HUD
+  rule is unchanged.
 - **Custom content:** custom maps and mods are in scope after launch. Reserve
   namespaced pack IDs, dependency/version manifests and compatibility checks
   now. Permissions, sandboxing and any opt-in download/distribution flow need
@@ -1352,12 +1356,11 @@ direction:
 3. Original host defaults: AI UNITS PER TEAM with humans, spawn invincibility,
    player caps and hosting bandwidth behavior; check them against the original
    game before setting defaults.
-4. BF2 scripted modes: evaluate a Lua 5.0 runtime versus mode ports.
-5. Measured player and spectator limits, bandwidth and tick/encoding cost;
+4. Measured player and spectator limits, bandwidth and tick/encoding cost;
    relay capacity, regions and abuse policy.
-6. Bundle dependency closure, canonical hashing and retail-edition
+5. Bundle dependency closure, canonical hashing and retail-edition
    equivalence.
-7. Implementable details for custom packs and the later unified GUI.
+6. Implementable details for custom packs.
 
 ## Validation plan
 
@@ -1406,6 +1409,6 @@ Each of these answers a question before the design leans on it:
 | Dedicated-server setup: SteamCMD acquisition, server-data bundles, the menu and CLI, packages | An operator prepares a GPU-free VPS through Steam sign-in or bundle import, then three PCs join without editing config files |
 | 64-player qualification | Full battles on separate machines meet the tick, bandwidth and delivered-state-age gates |
 | macOS | Signed, notarized builds that self-update |
-| Battlefront II | BF2 extraction, the swbf2 rules and interface, mixed playlists, content checks and spectator transitions between families; a rotation alternates BF1 and BF2 maps, each with its own HUD |
-| Follow-up | Custom maps/mods, a unified BF1/BF2 GUI, and advanced spectator cameras and replays (timing open); each gets its own implementation and validation plan |
+| More of Battlefront II | The 2005 maps and modes the README lists as not there yet, and spectator transitions between families |
+| Follow-up | Custom maps/mods, and advanced spectator cameras and replays (timing open); each gets its own implementation and validation plan |
 | Later consideration | Voice, optional account linking, any global stats proposal; no launch dependency |

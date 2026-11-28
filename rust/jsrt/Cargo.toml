@@ -9,7 +9,3 @@ description = "The simulation's number semantics, kept from its first (JavaScrip
 # A plain library, linked by the simulation and its hosts.
 [lib]
 crate-type = ["rlib"]
-
-[dependencies]
-# V8 13.6's transcendental Math, bit for bit (src/v8math.rs re-exports it).
-v8math = { path = "../v8math" }

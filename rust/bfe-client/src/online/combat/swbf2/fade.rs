@@ -112,7 +112,7 @@ pub(in crate::online::combat) fn step_rows(base: &[f64; s::STRIDE], def: &Value,
         record["LaserGlowColor"] = serde_json::json!(glow);
         record["LightColor"] = serde_json::json!(light);
         let authored: style::Content = serde_json::from_value(record).unwrap_or_default();
-        let row = style::row(&authored, true);
+        let row = style::row_swbf2(&authored, true);
         [row[s::LOOK_COLOR], row[s::LOOK_COLOR + 1], row[s::LOOK_COLOR + 2]]
     };
     let own_look = look(fade.glow[0], fade.light[0]);

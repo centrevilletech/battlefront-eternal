@@ -1,3 +1,4 @@
+import { Motion } from "../motion.slint";
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Surface } from "surface.slint";
 import { PageButton, ButtonVariant } from "button.slint";
@@ -5,6 +6,14 @@ import { PageText, TextRole } from "typography.slint";
 
 export component PopupBox inherits Surface {
     in property <string> message;
+    // Comes up from 0.94 of its size, fading in, overshooting a little (motion.slint).
+    property <int> made-popup: -1;
+    init => { root.made-popup = Motion.popups; }
+    property <float> pop: root.made-popup == Motion.popups ? Motion.popup-in : 1;
+    // And goes back to 0.94, fading out, when it closes.
+    property <bool> closing: root.made-popup == Motion.popups && Motion.popup-closing;
+    opacity: root.closing ? 1 - Motion.popup-out : min(1, root.pop);
+    transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * root.pop;
     in property <string> accept-label: "OK";
     in property <string> middle-label;
     in property <string> cancel-label;

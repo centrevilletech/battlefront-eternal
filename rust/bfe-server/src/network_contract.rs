@@ -4,24 +4,24 @@ use bfe_transport::layout::network_contract as contract;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// Full multiplayer engine network contract (`validateNetworkContract` return shape).
+/// Validated multiplayer engine network contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkContract {
-    pub manifest_version: usize,
-    pub protocol: usize,
+    pub manifest_version: u32,
+    pub protocol: u32,
     pub profile: String,
     pub simulation: String,
     #[serde(rename = "serverAdapterABI")]
-    pub server_adapter_abi: usize,
-    pub own_correction_schema: usize,
+    pub server_adapter_abi: u32,
+    pub own_correction_schema: u16,
 }
 
 /// Subset of the network contract advertised on `/info`, LAN discovery, master listings, and the
-/// `BFE-UDP/1` handshake (`export function wireCompatibility(contract)`).
+/// `BFE-UDP/1` handshake.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireCompatibility {
-    pub protocol: usize,
+    pub protocol: u32,
     pub profile: String,
     pub simulation: String,
 }
@@ -36,12 +36,12 @@ impl NetworkContract {
     /// Returns the active compiled network contract (`loadNetworkContract`).
     pub fn current() -> Self {
         Self {
-            manifest_version: contract::MANIFEST_VERSION,
-            protocol: contract::PROTOCOL,
+            manifest_version: contract::MANIFEST_VERSION as u32,
+            protocol: contract::PROTOCOL as u32,
             profile: contract::PROFILE.to_string(),
             simulation: contract::SIMULATION.to_string(),
-            server_adapter_abi: contract::SERVER_ADAPTER_ABI,
-            own_correction_schema: contract::OWN_CORRECTION_SCHEMA,
+            server_adapter_abi: contract::SERVER_ADAPTER_ABI as u32,
+            own_correction_schema: contract::OWN_CORRECTION_SCHEMA as u16,
         }
     }
 
@@ -58,21 +58,19 @@ impl NetworkContract {
     }
 }
 
-/// Validates a network contract JSON object (`export function validateNetworkContract(value)`).
+/// Validates the integer fields and simulation revision in a network contract.
 pub fn validate_network_contract(value: &Value) -> Result<NetworkContract, String> {
     let Some(obj) = value.as_object() else {
         return Err("Missing engine network contract".to_string());
     };
-    if obj.get("manifestVersion").and_then(Value::as_u64) != Some(contract::MANIFEST_VERSION as u64)
-    {
+    let integer = |name: &str| obj.get(name).and_then(|value| u32::deserialize(value).ok());
+    if integer("manifestVersion") != Some(contract::MANIFEST_VERSION as u32) {
         return Err("Unsupported engine network manifest version".to_string());
     }
-    if obj.get("serverAdapterABI").and_then(Value::as_u64)
-        != Some(contract::SERVER_ADAPTER_ABI as u64)
-    {
+    if integer("serverAdapterABI") != Some(contract::SERVER_ADAPTER_ABI as u32) {
         return Err("Unsupported engine server adapter ABI".to_string());
     }
-    if obj.get("protocol").and_then(Value::as_u64) != Some(contract::PROTOCOL as u64)
+    if integer("protocol") != Some(contract::PROTOCOL as u32)
         || obj.get("profile").and_then(Value::as_str) != Some(contract::PROFILE)
     {
         return Err("Unsupported engine transport contract".to_string());
@@ -84,20 +82,17 @@ pub fn validate_network_contract(value: &Value) -> Result<NetworkContract, Strin
     if !valid_simulation_revision(sim) {
         return Err("Invalid engine simulation revision".to_string());
     }
-    let schema = obj
-        .get("ownCorrectionSchema")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if !(1..=65535).contains(&schema) {
-        return Err("Invalid engine own correction schema".to_string());
-    }
+    let schema = obj.get("ownCorrectionSchema")
+        .and_then(|value| u16::deserialize(value).ok())
+        .filter(|&version| version > 0)
+        .ok_or("Invalid engine own correction schema")?;
     Ok(NetworkContract {
-        manifest_version: contract::MANIFEST_VERSION,
-        protocol: contract::PROTOCOL,
+        manifest_version: contract::MANIFEST_VERSION as u32,
+        protocol: contract::PROTOCOL as u32,
         profile: contract::PROFILE.to_string(),
         simulation: sim.to_string(),
-        server_adapter_abi: contract::SERVER_ADAPTER_ABI,
-        own_correction_schema: schema as usize,
+        server_adapter_abi: contract::SERVER_ADAPTER_ABI as u32,
+        own_correction_schema: schema,
     })
 }
 

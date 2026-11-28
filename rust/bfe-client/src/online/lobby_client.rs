@@ -1,6 +1,6 @@
-//! The connection of a client sitting a 2005 match out because it does not
-//! have the map: authenticated like a battle join, but with no world, map,
-//! prediction or camera. It reads the notice, the score table and chat, sends
+//! The connection of a client sitting a battle out because it does not have
+//! the map, of either game: authenticated like a battle join, but with no
+//! world, map, prediction or camera. It reads the notice, the score table and chat, sends
 //! global chat, and hands the app an announced next battle to join afresh
 //! when the player has that battle's content.
 use super::{lobby::Lobby, match2005::{self, Expected, Joined}};
@@ -21,8 +21,9 @@ pub struct LobbyClient {
 }
 
 impl LobbyClient {
-    /// A connection opened with the 2005 hello of `expected`, whose content
-    /// is None: the server gives it the sit-out role.
+    /// A connection opened with the hello of `expected`, whose content is
+    /// None: the server gives it the sit-out role (a 2005 hello offering no
+    /// digest, a 2004 hello asking for it).
     pub fn connect(endpoint: Box<Endpoint>, expected: Expected) -> Self {
         Self::resume(endpoint, expected, Default::default())
     }
@@ -36,6 +37,10 @@ impl LobbyClient {
         Self { endpoint, expected, joined: None, held, lobby, connecting_at, changed: false, refusal: None }
     }
     pub fn joined(&self) -> Option<&Joined> { self.joined.as_ref() }
+    /// The game of the battle sat out: a 2005 match names a qualified map.
+    pub fn game(&self) -> bfe_family::GameFamily {
+        if bfe_family::swbf2::names_swbf2(&self.expected.map) { bfe_family::GameFamily::Swbf2 } else { bfe_family::GameFamily::Swbf1 }
+    }
     /// Whether the match ended while this connection joined it, or the
     /// server refused the join for its version or for a match that ended: the
     /// caller looks for the server's current battle again, as a battle join
@@ -49,6 +54,18 @@ impl LobbyClient {
     /// signed answer names the match asked for, and nothing once the join is
     /// known to be for a match the server no longer runs.
     pub fn receive(&mut self) -> Result<(), String> {
+        match self.pump() {
+            // A 2004 battle admits a join that sits it out without naming its
+            // match: a notice of another match means the battle changed while
+            // joining, which is followed as a refused 2005 join's change is.
+            Err(fault) if fault == match2005::CHANGED && self.joined.is_some() && self.lobby.notice.is_none() => {
+                self.changed = true;
+                Ok(())
+            }
+            other => other,
+        }
+    }
+    fn pump(&mut self) -> Result<(), String> {
         if self.changed { return Ok(()); }
         let mut overflow = false;
         let (held, lobby, checked) = (&mut self.held, &mut self.lobby, self.joined.is_some());

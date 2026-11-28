@@ -302,6 +302,30 @@ class EnhancedStreamsTests(unittest.TestCase):
             with mock.patch.object(audio, "OUT", out), mock.patch.object(audio, "PUBLIC", public):
                 self.assertEqual(audio.repair_streams(), (0, 0))
 
+    def test_progress_is_said_by_length_when_asked(self):
+        """Progress counts the sound made against the whole by length; sound
+        made before leaves the whole; nothing is printed unless asked."""
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            streams = Path(directory) / "streams"
+            streams.mkdir()
+            (streams / "mus.json").write_text(json.dumps({"segments": {"a": [0, 4, 48000, 24000], "b": [4, 4, 24000, 24000]}}))
+            with mock.patch.object(audio, "PUBLIC", Path(directory)):
+                self.assertEqual(audio.streams_seconds(["mus", "missing"]), 3.)
+            said = io.StringIO()
+            with mock.patch.dict(os.environ, {"BFE_STEP_PROGRESS": "1"}), contextlib.redirect_stdout(said):
+                progress = audio.Progress(3.)
+                progress.whole += 1.
+                progress.add(1.)
+                progress.said = 0.
+                progress.add(1., before=True)
+            self.assertEqual([json.loads(line[2:])["progress"] for line in said.getvalue().splitlines()], [0.25, 0.333])
+            quiet = io.StringIO()
+            with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(quiet):
+                audio.Progress(3.).add(1.)
+            self.assertEqual(quiet.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

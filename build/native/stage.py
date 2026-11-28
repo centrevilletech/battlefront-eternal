@@ -328,7 +328,8 @@ def stage_tree(
     for py_file in sorted(tools_src.glob('*.py')):
         shutil.copy2(py_file, tools_dst / py_file.name)
         (tools_dst / py_file.name).chmod(0o644)
-    shutil.copy2(tools_src / 'content-version.json', tools_dst / 'content-version.json')
+    for name in ('content-version.json', 'swbf2-held-missions.txt'):
+        shutil.copy2(tools_src / name, tools_dst / name)
     (tools_dst / 'content-version.json').chmod(0o644)
 
     toolchain_dst = resources / 'toolchain'
@@ -380,13 +381,10 @@ def stage_host_runtime(dst: Path, server: Path, repo_root: Path = REPO_ROOT) -> 
 
 
 def refuse_open_gate(binaries) -> None:
-    """Refuses a client or server binary that can open the 2005 game: one that
-    contains the marker of the test-only crate rust/bfe-test-gate, which no
-    shipped crate may depend on, or of the developer switch for online play,
-    which only `--cfg bfe_dev_online` compiles (build/ci/check-release-gate.sh
-    checks both in CI)."""
-    for source, what in (('rust/bfe-test-gate/src/lib.rs', 'the test-only open gate'),
-                         ('rust/bfe-family/src/dev_online.rs', 'the developer switch for online play')):
+    """Refuses a client or server binary that contains the marker of the
+    test-only crate rust/bfe-test-gate, which no shipped crate may depend on
+    (build/ci/check-release-gate.sh checks the same in CI)."""
+    for source, what in (('rust/bfe-test-gate/src/lib.rs', 'the test-only gate'),):
         text = (REPO_ROOT / source).read_text()
         found = [line for line in text.splitlines() if line.startswith('pub const MARKER: &str = "')]
         if len(found) != 1:
@@ -407,7 +405,7 @@ def main() -> None:
     parser.add_argument('--release-json', default=None, type=Path, help='Optional path to bfe-release.json')
     args = parser.parse_args()
 
-    # A release never ships a binary that can open the 2005 game.
+    # A shipped program must use the built-in game support, never a test's substitute.
     refuse_open_gate([args.client_bin, args.server_bin])
     tc_dir = args.toolchain_dir or default_toolchain_dir(args.platform)
     manifest = stage_tree(

@@ -36,7 +36,6 @@ impl Prepare {
     }
 }
 // CPU-only catalog inspection also supports game-file-free host contracts.
-#[cfg_attr(target_arch="wasm32",wasm_bindgen::prelude::wasm_bindgen)]
 pub fn program_warmup_keys(family:u32,cascades:u32,lamps:bool,shadows:bool)->String {
     Prepare::keys(family,cascades,lamps,shadows)
 }

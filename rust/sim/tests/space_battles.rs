@@ -26,9 +26,39 @@ static TEST_SERIAL: Mutex<()> = Mutex::new(());
 #[global_allocator]
 static GLOBAL: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
 
+// Measure only this thread: `space_step_tick` and the Space wire bank run synchronously on the
+// calling thread, so a process-wide counter would falsely charge allocations from sibling test
+// runner threads finishing under machine load.
 fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, u32) {
-    let (out, totals) = bfe_test_alloc::measure_all(f);
-    (out, totals.allocations)
+    bfe_test_alloc::measure_thread(f)
+}
+
+#[test]
+fn count_allocs_tracks_this_thread_and_ignores_other_threads() {
+    use std::sync::{Arc, Barrier};
+    let (_, own) = count_allocs(|| {
+        let v = vec![1u8; 64];
+        std::hint::black_box(v.len())
+    });
+    assert!(own > 0, "an allocation on this thread must be counted");
+
+    let start = Arc::new(Barrier::new(2));
+    let done = Arc::new(Barrier::new(2));
+    let (s, d) = (Arc::clone(&start), Arc::clone(&done));
+    let worker = std::thread::spawn(move || {
+        s.wait();
+        for _ in 0..64 {
+            let v = vec![7u8; 256];
+            std::hint::black_box(v.as_ptr());
+        }
+        d.wait();
+    });
+    start.wait();
+    let (_, cross) = count_allocs(|| {
+        done.wait();
+    });
+    worker.join().unwrap();
+    assert_eq!(cross, 0, "allocations on sibling threads must not taint this thread's count");
 }
 
 #[test]

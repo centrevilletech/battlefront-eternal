@@ -110,8 +110,6 @@ pub fn actor_depth(&mut self, source: u32, authored: &str, skin: i32, map: i32) 
         if self.actor_resources.crowd.source==Some(source){self.r.core.geometry_count(geometry,self.actor_resources.crowd.drawn);}
         let count=self.actor_resources.sources.get(source as usize).map_or(0,|s|s.index.len());
         // GPU recreation keeps the already qualified CPU descriptor bank.
-        #[cfg(target_arch="wasm32")]
-        if self.rebuilding{return Ok(None);}
         self.actor_resources.depth.descriptor(&self.r.core,program,geometry,count,policy.flags&3,map,(skin>=0).then_some(skin as u32)).map_err(|e|e.to_string()) }
 pub fn actor_depth_frame(&mut self)  { self.actor_resources.depth.publish(&mut self.r.core,&mut self.r.shadow.input); }
 pub fn actor_material(&mut self, source: u32, authored: &str, skin: bool, cascades: u32, lamps: bool, view: bool, samplers: &[i32]) -> Result<Vec<f64>,String> { use bfe_render::actor_layout::descriptor as D;
@@ -130,11 +128,26 @@ pub fn actor_material(&mut self, source: u32, authored: &str, skin: bool, cascad
         self.actor_resources.recipes.push((source,style.clone(),skin,view));
         self.r.instances.actor_descriptors.push(bfe_render::actor_resources::InstanceDescriptor{program,geometry,groups:if style.kind=="shock"{0}else{source_data.facts.groups.len()},textures,flags:material.flags,blend,skin,scroll:material.scroll,bounds:source_data.facts.bounds,body:source_data.facts.groups.len()>0});
         let mut row=vec![0.;D::LEN];row[D::HANDLE]=handle as f64;row[D::BLENDED]=u8::from(material.blended) as f64;row[D::LAMPS]=u8::from(material.defines.iter().any(|(n,_)|n=="DYNAMIC")) as f64;row[D::HEATED]=u8::from(material.heated) as f64;row[D::COUNT]=source_data.index.len() as f64;row[D::BOUNDS..D::BOUNDS+10].copy_from_slice(&source_data.facts.bounds);self.actor_resources.materials.insert(cache,row.clone());Ok(row) }
-pub fn actor_settings(&mut self, cascades: u32, lamps: bool) -> Result<(),String> { for i in 0..self.actor_resources.recipes.len(){let(source,style,skin,view)=self.actor_resources.recipes[i].clone();
+pub fn actor_settings(&mut self, cascades: u32, lamps: bool) -> Result<(),String> { for i in 0..self.actor_recipe_count(){self.actor_setting(i,cascades,lamps)?;}self.r.core.state.reset();Ok(()) }
+/// How many actor materials `actor_settings` revisits; a loading step goes
+/// through them one at a time (`actor_setting`, then `r.core.state.reset`).
+pub fn actor_recipe_count(&self) -> usize { self.actor_resources.recipes.len() }
+/// How many programs `actor_settings` would build now: the materials not
+/// owned yet, each once.
+pub fn actor_setting_builds(&self, cascades: u32, lamps: bool) -> u32 {
+    let mut new: Vec<String> = vec![];
+    for (_, style, skin, view) in &self.actor_resources.recipes {
+        if let Ok(material) = bfe_render::actor_resources::Material::new(style, *skin, if *view { 0 } else { cascades }, lamps, false) {
+            if !self.r.core.has_owned_program(&material.key) && !new.contains(&material.key) { new.push(material.key); }
+        }
+    }
+    u32::try_from(new.len()).unwrap_or(u32::MAX)
+}
+pub fn actor_setting(&mut self, i: usize, cascades: u32, lamps: bool) -> Result<(),String> { let(source,style,skin,view)=self.actor_resources.recipes[i].clone();
             let material=bfe_render::actor_resources::Material::new(&style,skin,if view{0}else{cascades},lamps,false).map_err(|e|e.to_string())?;
             let program=self.r.core.add_owned_program(&material.key).map_err(|e|e.to_string())?;let geometry=self.actor_resources.geometry(&mut self.r.core,source,&material.key,style.kind=="shock").map_err(|e|e.to_string())?;
             let descriptor=&mut self.r.instances.actor_descriptors[i];descriptor.program=program;descriptor.geometry=geometry;if let Some(blend)=descriptor.blend{self.r.instances.blend_program(blend,program);}
-        }self.r.core.state.reset();Ok(()) }
+        Ok(()) }
 pub fn camera_scene_lights_frame(&mut self, root: u32, generation: u32, role: u32, source: u32, source_generation: u32, view: bool, now: f64, handle: f64)  { let Some(pack)=self.r.cameras.pack_leases.touch(handle)else{return;};self.r.scene.point_lights_frame(&mut self.r.cameras,root as usize,generation as f64,role as usize,source as usize,source_generation as f64,view,now,pack); }
 pub fn camera_scene_view_frame(&mut self, role: u32)  { use bfe_render::cameras::layout::{camera as C,role as R,lens as N};
         use bfe_render::scene::layout::scene_view as V;
@@ -655,8 +668,8 @@ pub fn scene_visibility_visits(&mut self) -> u32 { self.r.scene.visibility_visit
 pub fn scene_drawable_visits(&mut self) -> u32 { self.r.scene.drawable_visits.min(u32::MAX as u64) as u32 }
 pub fn scene_visibility_builds(&mut self) -> u32 { self.r.scene.visibility_builds.min(u32::MAX as u64) as u32 }
 pub fn scene_bounds_updates(&mut self) -> u32 { self.r.scene.bounds_updates.min(u32::MAX as u64) as u32 }
-pub fn scene_rejected(&mut self) -> u32 { self.r.scene.rejected.min(u32::MAX as u64) as u32 }
-pub fn scene_clipped(&mut self) -> u32 { self.r.scene.clipped.min(u32::MAX as u64) as u32 }
+pub fn scene_rejected(&mut self) -> u32 { self.r.scene.rejected }
+pub fn scene_clipped(&mut self) -> u32 { self.r.scene.clipped }
 pub fn geometry_buffer_data(&mut self, g: u32, slot: u32, data: &[u8])  { self.r.core.geometry_buffer_data(g, slot, data) }
 pub fn geometry_index_data(&mut self, g: u32, data: &[u8])  { self.r.core.geometry_index_data(g, data) }
 pub fn geometry_buffer_sub_data(&mut self, g: u32, slot: u32, offset: i32, data: &[u8])  { self.r.core.geometry_buffer_sub_data(g, slot, offset, data) }
@@ -1779,10 +1792,30 @@ impl BfeRenderer {
     // One typed settings command replaces every material version scan. Its
     // cold compiler shares the journal's retained authored streams and bytes.
     pub fn static_world_settings(&mut self, near: &[u32], far: &[u32]) -> Result<(),String> {
+        for i in 0..self.static_world_count(){self.static_world_setting(i,near,far)?;}
+        Ok(())
+    }
+    /// How many static worlds `static_world_settings` revisits; a loading step
+    /// goes through them one at a time (`static_world_setting`).
+    pub fn static_world_count(&self) -> usize { self.static_recipes.len() }
+    /// At most how many programs `static_world_setting` builds when lamp
+    /// lighting changes: only a near, dynamic, lit world's material reads the
+    /// lamps (`Material::new`), so only those can change program.
+    pub fn static_world_lamp_builds(&self) -> u32 {
+        let reads_lamps = |r: &super::StaticRecipe| {
+            !r.far_view && self.static_sources.get(r.source as usize).is_some_and(|s| {
+                let record = &s.record;
+                !record.terrain && record.dynamic && record.flags & 1 != 0 && record.flags & 0x40 == 0 && record.color_kind.as_deref() != Some("lit")
+            })
+        };
+        u32::try_from(self.static_recipes.iter().filter(|r| reads_lamps(r)).count()).unwrap_or(u32::MAX)
+    }
+    pub fn static_world_setting(&mut self, i: usize, near: &[u32], far: &[u32]) -> Result<(),String> {
 // Temporarily borrow the journal to apply typed settings in timeline
         // order; allocation commands retain stable ids during later recovery.
         let recipes=std::mem::take(&mut self.static_recipes);
-        let result=(||{for (i,r) in recipes.iter().enumerate(){let old=self.static_worlds[i];self.compile_static_world(r.source,r.far_view,r.low_res_scale,&r.samplers,if old.far{far}else{near},r.order,r.slot,r.object,Some(old))?;}Ok(())})();
+        let r=&recipes[i];let old=self.static_worlds[i];
+        let result=self.compile_static_world(r.source,r.far_view,r.low_res_scale,&r.samplers,if old.far{far}else{near},r.order,r.slot,r.object,Some(old)).map(|_|());
         self.static_recipes=recipes;
         result
     }

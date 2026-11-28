@@ -234,7 +234,12 @@ An undecided healthy match has no duration limit. When a primary team first
 reaches the declared points target, a 1,800-tick grace period starts. At expiry
 the host uses the current scores. If either primary team is at or above the
 target, the higher score wins and equal scores draw. If both are below, a new
-grace period begins the next time a primary team reaches the target.
+grace period begins the next time a primary team reaches the target. A mission that names its own limit for the HUD (`ScriptCB_ShowHuntScoreLimit`:
+1 the hunt limit, 2 the assault limit, 3 the uber limit) or reads its capture
+limit (`ScriptCB_GetCTFCaptureLimit`) is measured and shown against that limit
+instead, as the 2005 objective scripts end their battles there: Hunt plays to
+50, Capture the Flag to 5, an XL battle to its 350 points, and Conquest uses
+tickets with no score target.
 
 A queue overflow, a disabled listener, or an abandoned timer or victory callback starts one
 36,000-tick deadline. Victory callbacks include a primary team's target-score
@@ -311,6 +316,38 @@ Authority timers use simulation time. A four-second arm expires after 240 fixed
 ticks. A stop, reset or deletion invalidates the remaining callbacks for that
 expiry. Initial ticket, score and timer
 writes refused by the world appear in the host diagnostics.
+
+### Command posts and Conquest (2005)
+
+A 2005 Conquest runs on the game's own scripts. Capture and neutralize are the shared command post rules
+(`battle::posts`); the mission listens and steers. These calls are served when a mission calls them (through the
+unknown-global path) rather than set as globals, so a mission that never calls them keeps its script state:
+
+- `OnFinishCapture(callback)` and `OnFinishNeutralize(callback)` call back with the post and a table of the
+  characters holding it (empty: not tracked); `OnCommandPostKill(callback)` with the post and its killer (nil: not
+  tracked); `OnCommandPostRespawn(callback)` with the post. Each has its `Release` form.
+- `GetCommandPostBleedValue(post, team)` is the post's prepared bleed value for the side the team's `SetTeamName`
+  selects (neutral, alliance, empire, republic, cis, any other name, heroes, villains).
+- `SetBleedRate(team, rate)` and `GetBleedRate(team)` keep the team's rate (for the HUD); the battle takes no ticket
+  by it. The bleeding is the mission's own: its Conquest script runs a timer set to one second at that rate and takes a
+  ticket at each elapse while the team has more tickets than living members, so the last tickets go by deaths.
+- `GetNumTeamMembersAlive(team)`: the team's members with a living body, heroes included.
+- `SetVictoryTimer(timer, team)` and `SetDefeatTimer(timer, team)` keep the timer the HUD shows;
+  `MapAddEntityMarker` and `MapRemoveEntityMarker` are map screen markers; `SetHeroClass(team, class)` names the
+  team's hero.
+
+With the battle's heroes on, the hero award (`battle::rules::hero_award`) gives each team's hero as the game's hero
+page sets: it unlocks when the team's best human's points reach the page's value (a team of bots: its members' points
+together) or after the page's seconds; it goes to a human before any bot, by points, fewest points or at random; a bot
+chosen leaves its body and comes back as the hero, a human is offered it for their next spawn (thirty seconds); a fallen
+hero's team has one again after the page's seconds, or unlocks it anew. The page's settings reach the battle as
+`MissionPreferences::heroes` (default: by points, 10, the best player, back after 90 seconds). A member's points
+count kills by the game's own table (an enemy bot 1, an enemy human 2, a teammate -2, oneself -1) and taking a
+command post alone: one soldier who neutralizes an enemy post and then captures it, nobody else in its region at
+either moment, earns 5, as the stock game's scoreboard shows. A hero's points do not grow. Other takes (a neutral
+post, several soldiers, help) and the kill bonuses for special cases are not counted yet.
+
+A post's name reaches its building when it has one; that building answers with the post's owner as its team.
 
 ## What is planned (not yet implemented)
 

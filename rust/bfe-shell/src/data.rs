@@ -168,6 +168,22 @@ pub struct MapEraInfo {
     pub attacker: Option<u32>,
     /// Unmodified JSON value of the era entry from `shell.json`.
     pub raw: Value,
+    /// The era's name in the game's own words (the 2005 game's maps), or
+    /// `None` for a 2004 map, whose era picker has its own names.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The modes a 2005 map has prepared in this era, each with its name in the
+    /// game's own words; empty for a 2004 map (it plays the default mode).
+    #[serde(default)]
+    pub modes: Vec<MapMode>,
+}
+
+/// One prepared mode of a 2005 map's era: its code (`"eli"`, `"con"`, ...)
+/// and its name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct MapMode {
+    pub code: String,
+    pub label: String,
 }
 
 impl MapEraInfo {
@@ -394,6 +410,10 @@ pub struct ShellData {
     pub movies: BTreeMap<String, ScreenMovie>,
     /// Extracted map entries with per-era metadata, flyover clips, and loading stage sequences.
     pub maps: Vec<ShellMap>,
+    /// Each prepared 2005 map's first loading picture by map id, as a path
+    /// under the 2005 game data (`common/shell/<picture>` named by `load2.json`).
+    #[serde(default)]
+    pub swbf2_pictures: BTreeMap<String, String>,
     /// Shell music tracks (`shell_soundtrack` and screen-specific cues like `shell_galacticconquest`).
     pub music: Vec<MusicTrack>,
     /// Transition whoosh sound URLs (`shell_transition1..10`).
@@ -408,6 +428,38 @@ pub struct ShellData {
     pub fonts: BTreeMap<String, ShellFont>,
     /// Resolved texture URLs for every atlas page referenced by `fonts`.
     pub pages: BTreeMap<String, String>,
+    /// The 2005 game's words for its maps and modes, read with its maps
+    /// ([`swbf2_texts`]): each map's `"Planet: Place"` title and line (by map
+    /// id), each mode's name and line (by mode code).
+    #[serde(default)]
+    pub later_texts: Swbf2Texts,
+    /// Which prepared 2005 missions play (`swbf2/.content/missions.json`, written
+    /// by the preparation): `None` when the file is absent, and then every
+    /// prepared mission counts as playable.
+    #[serde(default)]
+    pub later_playable: Option<std::collections::BTreeSet<String>>,
+    /// Each prepared map's picture as a file under the content folder, by
+    /// `<family>/<map>` ([`map_pictures`]).
+    #[serde(default)]
+    pub map_pictures: BTreeMap<String, String>,
+}
+
+/// The 2005 game's own descriptions of its maps and modes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Swbf2Texts {
+    /// Map id -> (title, line): `mapname.description.<map>` split at its first line break.
+    pub maps: BTreeMap<String, (String, String)>,
+    /// Mode code -> (name, line): `modename.description.<mode>` split the same way.
+    pub modes: BTreeMap<String, (String, String)>,
+}
+
+impl ShellData {
+    /// The games this player has prepared, `[2004, 2005]`: a game with a
+    /// prepared map in the menus' data.
+    pub fn prepared_games(&self) -> [bool; 2] {
+        let has = |family| self.maps.iter().any(|m| m.family == family && m.extracted != Some(false));
+        [has(bfe_family::GameFamily::Swbf1), has(bfe_family::GameFamily::Swbf2)]
+    }
 }
 
 /// Resolves a path from `shell.json`: relative to `root` (defaulting to
@@ -786,6 +838,7 @@ pub fn read_maps(maps: Option<&Value>, strings: &BTreeMap<String, String>) -> Ve
                             teams,
                             attacker,
                             raw: era_val.clone(),
+                            ..MapEraInfo::default()
                         },
                     );
                 }
@@ -1124,6 +1177,10 @@ pub fn read_shell_data(
         strings,
         fonts,
         pages,
+        later_texts: Swbf2Texts::default(),
+        later_playable: None,
+        map_pictures: BTreeMap::new(),
+        swbf2_pictures: BTreeMap::new(),
     }
 }
 
@@ -1134,6 +1191,183 @@ pub fn read_shell_data(
 /// manifests (`common/shell/shell.json`, `common/common.json`, and
 /// `common/raster-hud/manifest.json`) to exist and parse cleanly under `content_dir`.
 /// Returns an `Err` naming the exact file path and I/O or JSON error on failure.
+/// The 2005 game's string for `key` in the prepared `strings` of its common
+/// data, which keys each string by the hash of its name.
+fn swbf2_string<'a>(strings: Option<&'a serde_json::Map<String, Value>>, key: &str) -> Option<&'a str> {
+    strings?.get(&bfe_content::zero_hash::fnv1a_hex(key))?.as_str().map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// The key the 2005 game names a mode by: `modename.name.<code>`, but for the
+/// two modes whose code is short for a longer name.
+fn swbf2_mode_key(code: &str) -> String {
+    let name = match code {
+        "eli" => "elimination",
+        "ass" => "assault",
+        other => other,
+    };
+    format!("modename.name.{name}")
+}
+
+/// The 2005 game data of `content_dir`: `swbf2/.content`, or `content_dir`
+/// itself when that is the 2005 game data.
+pub fn swbf2_dir(content_dir: &Path) -> std::path::PathBuf {
+    if bfe_content::layout::is_swbf2_marked_dir(content_dir) {
+        content_dir.to_path_buf()
+    } else {
+        bfe_content::layout::family_dir(content_dir, GameFamily::Swbf2)
+    }
+}
+
+/// Each prepared 2005 map's first loading picture (`load2.json` `maps.<map>.pictures`),
+/// as a path under the 2005 game data; empty without that file.
+pub fn swbf2_pictures(content_dir: &Path) -> BTreeMap<String, String> {
+    let Some(load) = std::fs::read(swbf2_dir(content_dir).join("common/shell/load2.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return BTreeMap::new();
+    };
+    load.get("maps")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(map, entry)| {
+            let picture = entry.get("pictures")?.as_array()?.first()?.as_str()?;
+            (!picture.contains("..")).then(|| (map.clone(), format!("common/shell/{picture}")))
+        })
+        .collect()
+}
+
+/// The 2005 game's maps prepared in `content_dir` (its game data in
+/// `swbf2/.content`, or `content_dir` itself when that is the 2005 game data):
+/// one entry per map folder holding a prepared mission
+/// (`maps/<map>/scripts/<era>-<mode>.json`), its title, eras and modes in the
+/// game's own words (`mapname.name.<map>`, `common.era.<era>`,
+/// `modename.name.<mode>`), the map's id or the code where the game names
+/// none. Sorted by title. Empty when the 2005 game is not prepared, or not
+/// completely (no loading screen data, `common/shell/load2.json`).
+pub fn swbf2_maps(content_dir: &Path) -> Vec<ShellMap> {
+    let dir = swbf2_dir(content_dir);
+    // A battle of the 2005 game opens on its loading screen: without its data
+    // the game is not completely prepared and none of its maps is offered.
+    if !dir.join("common/shell/load2.json").is_file() {
+        return Vec::new();
+    }
+    let Ok(folders) = std::fs::read_dir(dir.join("maps")) else { return Vec::new() };
+    let common: Option<Value> = std::fs::read(dir.join("common/common.json")).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let strings = common.as_ref().and_then(|c| c.get("strings")).and_then(Value::as_object);
+    let mut maps = Vec::new();
+    for folder in folders.flatten() {
+        let Some(id) = folder.file_name().to_str().map(str::to_ascii_lowercase) else { continue };
+        if !folder.path().join("map.json").is_file() {
+            continue;
+        }
+        let Ok(scripts) = std::fs::read_dir(folder.path().join("scripts")) else { continue };
+        let mut eras: BTreeMap<String, MapEraInfo> = BTreeMap::new();
+        for script in scripts.flatten() {
+            let name = script.file_name();
+            let Some((era, mode)) = name.to_str().and_then(|n| n.strip_suffix(".json")).and_then(|n| n.split_once('-')) else { continue };
+            if !matches!(era, "cw" | "gcw") || mode.is_empty() {
+                continue;
+            }
+            let info = eras.entry(era.to_string()).or_insert_with(|| MapEraInfo {
+                extracted: Some(true),
+                teams: if era == "cw" { vec!["rep".into(), "cis".into()] } else { vec!["all".into(), "imp".into()] },
+                label: Some(swbf2_string(strings, &format!("common.era.{era}")).unwrap_or(era).to_ascii_uppercase()),
+                ..MapEraInfo::default()
+            });
+            let label = swbf2_string(strings, &swbf2_mode_key(mode)).unwrap_or(mode).to_ascii_uppercase();
+            info.modes.push(MapMode { code: mode.to_string(), label });
+        }
+        if eras.is_empty() {
+            continue;
+        }
+        for info in eras.values_mut() {
+            info.modes.sort_by(|a, b| a.label.cmp(&b.label).then(a.code.cmp(&b.code)));
+        }
+        let title = swbf2_string(strings, &format!("mapname.name.{id}"));
+        maps.push(ShellMap {
+            family: GameFamily::Swbf2,
+            name: title.unwrap_or(&id).to_ascii_uppercase(),
+            title_resolved: title.is_some(),
+            id,
+            name_key: None,
+            extracted: Some(true),
+            eras,
+            fly: None,
+            load: None,
+        });
+    }
+    maps.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    maps
+}
+
+// A description string: its title line and the rest.
+fn split_description(text: &str) -> (String, String) {
+    let text = text.replace("\r\n", "\n");
+    match text.split_once('\n') {
+        Some((title, line)) => (title.trim().to_string(), line.trim().to_string()),
+        None => (String::new(), text.trim().to_string()),
+    }
+}
+
+/// The 2005 game's descriptions of the prepared 2005 maps in `maps` and of
+/// their modes (`mapname.description.<map>`, `modename.description.<mode>`,
+/// the latter by the key its name uses).
+pub fn swbf2_texts(content_dir: &Path, maps: &[ShellMap]) -> Swbf2Texts {
+    let common: Option<Value> = std::fs::read(swbf2_dir(content_dir).join("common/common.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let strings = common.as_ref().and_then(|c| c.get("strings")).and_then(Value::as_object);
+    let mut texts = Swbf2Texts::default();
+    for map in maps.iter().filter(|m| m.family == GameFamily::Swbf2) {
+        if let Some(text) = swbf2_string(strings, &format!("mapname.description.{}", map.id)) {
+            texts.maps.insert(map.id.clone(), split_description(text));
+        }
+        for era in map.eras.values() {
+            for mode in &era.modes {
+                let key = swbf2_mode_key(&mode.code).replacen("modename.name.", "modename.description.", 1);
+                if let Some(text) = swbf2_string(strings, &key) {
+                    texts.modes.insert(mode.code.clone(), split_description(text));
+                }
+            }
+        }
+    }
+    texts
+}
+
+/// Each prepared map's picture, from the player's prepared loading screens:
+/// a 2004 map's last loading picture (its level, `shell.json`), a 2005 map's
+/// first (`common/shell/load2.json`, written with a complete 2005
+/// preparation). Files under `content_dir`, by `<family>/<map>`; a map whose
+/// picture is not on disk has none.
+pub fn map_pictures(content_dir: &Path, maps: &[ShellMap], swbf2: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut keep = |family: GameFamily, id: &str, path: std::path::PathBuf| {
+        if path.is_file() {
+            out.insert(format!("{}/{id}", family.as_str()), path.to_string_lossy().into_owned());
+        }
+    };
+    for map in maps.iter().filter(|m| m.family == GameFamily::Swbf1) {
+        if let Some(stage) = map.load.as_ref().and_then(|load| load.stages.last()) {
+            keep(GameFamily::Swbf1, &map.id, content_dir.join(stage.url.trim_start_matches('/')));
+        }
+    }
+    let game = swbf2_dir(content_dir);
+    for map in maps.iter().filter(|m| m.family == GameFamily::Swbf2) {
+        if let Some(rel) = swbf2.get(&map.id) {
+            keep(GameFamily::Swbf2, &map.id, game.join(rel));
+        }
+    }
+    out
+}
+
+/// Prepared Battlefront II missions available in the Instant Action and host menus.
+pub fn swbf2_playable(content_dir: &Path) -> Option<std::collections::BTreeSet<String>> {
+    Some(bfe_content_native::missions::playable(&swbf2_dir(content_dir))?.into_iter().collect())
+}
+
 pub fn try_load_shell_data_from_dir(content_dir: &Path) -> Result<ShellData, String> {
     let read_json = |rel: &str| -> Result<Value, String> {
         let file_path = content_dir.join(rel);
@@ -1145,7 +1379,13 @@ pub fn try_load_shell_data_from_dir(content_dir: &Path) -> Result<ShellData, Str
     let shell = read_json("common/shell/shell.json")?;
     let common = read_json("common/common.json")?;
     let raster = read_json("common/raster-hud/manifest.json")?;
-    Ok(read_shell_data(Some(&shell), Some(&common), Some(&raster)))
+    let mut data = read_shell_data(Some(&shell), Some(&common), Some(&raster));
+    data.maps.extend(swbf2_maps(content_dir));
+    data.later_texts = swbf2_texts(content_dir, &data.maps);
+    data.later_playable = swbf2_playable(content_dir);
+    data.swbf2_pictures = swbf2_pictures(content_dir);
+    data.map_pictures = map_pictures(content_dir, &data.maps, &data.swbf2_pictures);
+    Ok(data)
 }
 
 /// Loads `common/shell/shell.json`, `common/common.json`, and
@@ -1163,13 +1403,127 @@ pub fn load_shell_data_from_dir(content_dir: &Path) -> ShellData {
     let shell = read_json("common/shell/shell.json");
     let common = read_json("common/common.json");
     let raster = read_json("common/raster-hud/manifest.json");
-    read_shell_data(shell.as_ref(), common.as_ref(), raster.as_ref())
+    let mut data = read_shell_data(shell.as_ref(), common.as_ref(), raster.as_ref());
+    data.maps.extend(swbf2_maps(content_dir));
+    data.later_texts = swbf2_texts(content_dir, &data.maps);
+    data.later_playable = swbf2_playable(content_dir);
+    data.swbf2_pictures = swbf2_pictures(content_dir);
+    data.map_pictures = map_pictures(content_dir, &data.maps, &data.swbf2_pictures);
+    data
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // A 2005 mission is offered when the preparation says it plays and does not
+    // say it cannot be drawn yet; a file older than the `drawn` mark keeps every
+    // mission that plays.
+    #[test]
+    fn a_2005_mission_this_version_cannot_draw_is_not_offered() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-drawn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("swbf2/.content/missions.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, json!({ "missions": [
+            { "id": "swbf2/dag1:cw:con", "plays": true, "drawn": true },
+            { "id": "swbf2/nab2:cw:con", "plays": true, "drawn": false },
+            { "id": "swbf2/tat2:gcw:eli", "plays": true },
+            { "id": "swbf2/kas2:cw:con", "plays": false, "drawn": true },
+            { "id": "swbf2/myg1:cw:con", "plays": true, "drawn": "no" },
+        ]}).to_string()).unwrap();
+        let offered: Vec<String> = swbf2_playable(&root).unwrap().into_iter().collect();
+        assert_eq!(offered, ["swbf2/dag1:cw:con", "swbf2/myg1:cw:con", "swbf2/tat2:gcw:eli"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // A map's picture is a file of the prepared loading screens: a 2004 map's
+    // last loading picture, a 2005 map's first; a picture the folder lacks is none.
+    #[test]
+    fn each_maps_picture_is_a_prepared_loading_picture() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-map-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        };
+        write("common/shell/load/far_level_3.png");
+        write("swbf2/.content/common/shell/load/qv7b/one.png");
+        let load2 = json!({ "maps": {
+            "qv7b": { "pictures": ["load/qv7b/one.png", "load/qv7b/two.png"] },
+            "ka3x": { "pictures": ["load/ka3x/gone.png"] },
+        }});
+        std::fs::write(root.join("swbf2/.content/common/shell/load2.json"), load2.to_string()).unwrap();
+        let stage = |url: &str| LoadStage { url: url.into(), target: None };
+        let map = |family, id: &str, load| ShellMap {
+            family, id: id.into(), name: id.to_uppercase(), title_resolved: true, name_key: None,
+            extracted: Some(true), eras: BTreeMap::new(), fly: None, load,
+        };
+        let maps = [
+            map(GameFamily::Swbf1, "far1", Some(MapLoad { planet: None, planet_key: None,
+                stages: vec![stage("/common/shell/load/far_galaxy_0.png"), stage("/common/shell/load/far_level_3.png")] })),
+            map(GameFamily::Swbf1, "far2", None),
+            map(GameFamily::Swbf2, "qv7b", None),
+            map(GameFamily::Swbf2, "ka3x", None),
+        ];
+        let pictures = map_pictures(&root, &maps, &swbf2_pictures(&root));
+        assert_eq!(pictures.keys().collect::<Vec<_>>(), ["swbf1/far1", "swbf2/qv7b"]);
+        assert!(pictures["swbf1/far1"].ends_with("far_level_3.png") && pictures["swbf2/qv7b"].ends_with("qv7b/one.png"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // The 2005 maps a player has prepared are read from the game data: one
+    // entry per map folder with a prepared mission, its eras and modes from
+    // the missions' names, titles and labels in the game's own words (hashed
+    // keys) or the codes where it names none. A folder without its map, a
+    // mission of an era the game lacks and a stray file are left out. Without
+    // the 2005 game data there are none.
+    #[test]
+    fn the_prepared_2005_maps_are_read_from_the_game_data() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-swbf2-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(swbf2_maps(&root).is_empty());
+        let game = root.join("swbf2/.content");
+        let write = |rel: &str, text: &str| {
+            let path = game.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for rel in ["maps/qv7b/map.json", "maps/qv7b/scripts/cw-con.json", "maps/qv7b/scripts/gcw-con.json",
+            "maps/qv7b/scripts/gcw-eli.json", "maps/qv7b/scripts/old-con.json", "maps/qv7b/scripts/notes.txt",
+            "maps/ka3x/map.json", "maps/ka3x/scripts/cw-ass.json", "maps/nomap/scripts/cw-con.json"] {
+            write(rel, "{}");
+        }
+        // Not completely prepared: no loading screen data, no maps offered.
+        assert!(swbf2_maps(&root).is_empty());
+        write("common/shell/load2.json", "{}");
+        let key = bfe_content::zero_hash::fnv1a_hex;
+        let strings = json!({
+            key("mapname.name.qv7b"): "Lantern Hollow", key("common.era.cw"): "Old War",
+            key("modename.name.con"): "Take and Hold", key("modename.name.elimination"): "Champions",
+        });
+        write("common/common.json", &json!({ "strings": strings }).to_string());
+        let maps = swbf2_maps(&root);
+        let summary: Vec<_> = maps.iter().map(|m| (m.family, m.id.as_str(), m.name.as_str(), m.title_resolved,
+            m.eras.iter().map(|(era, info)| (era.as_str(), info.label.clone().unwrap(),
+                info.modes.iter().map(|mode| (mode.code.as_str(), mode.label.as_str())).collect::<Vec<_>>())).collect::<Vec<_>>())).collect();
+        assert_eq!(summary, vec![
+            (GameFamily::Swbf2, "ka3x", "KA3X", false, vec![("cw", "OLD WAR".to_string(), vec![("ass", "ASS")])]),
+            (GameFamily::Swbf2, "qv7b", "LANTERN HOLLOW", true, vec![
+                ("cw", "OLD WAR".to_string(), vec![("con", "TAKE AND HOLD")]),
+                ("gcw", "GCW".to_string(), vec![("eli", "CHAMPIONS"), ("con", "TAKE AND HOLD")])]),
+        ]);
+        // The menus' loader adds them beside the 2004 maps.
+        assert_eq!(load_shell_data_from_dir(&root).maps.len(), 2);
+        // Each map's first loading picture, under the 2005 game data; a path that climbs out is refused.
+        assert!(load_shell_data_from_dir(&root).swbf2_pictures.is_empty());
+        write("common/shell/load2.json", r#"{"maps":{"dune7":{"pictures":["load/dune7/a/dune_1.png","load/dune7/a/dune_2.png"]},"void3":{"pictures":["../../x.png"]},"bare":{}}}"#);
+        let pictures = load_shell_data_from_dir(&root).swbf2_pictures;
+        assert_eq!(pictures.into_iter().collect::<Vec<_>>(), [("dune7".to_string(), "common/shell/load/dune7/a/dune_1.png".to_string())]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     // Verifies that `resolve_url` prefixes relative paths with `SHELL_ROOT`
     // (`/common/shell`), strips leading `./`, preserves root-relative paths,

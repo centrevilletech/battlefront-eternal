@@ -564,7 +564,7 @@ impl Output {
             if !self.streams[slot].on {
                 continue;
             }
-            self.streams[slot].process(&self.voices.samples, self.frame, self.rate, self.x86);
+            self.streams[slot].process_resampled(&self.voices.samples, self.frame, self.rate, self.x86, self.voices.sinc_resample);
             // The speaker-test panel addresses a physical lane after mix processing.
             // Keep these tones outside user volume, mono fold and dynamics so selecting
             // a speaker still identifies that speaker under any listening preset.
@@ -1113,10 +1113,12 @@ impl Output {
     /// neither cuts nor restarts what is playing. `live` keeps this output's
     /// empty sources; the caller then swaps the two.
     pub fn take_sources(&mut self, live: &mut Output) {
+        let sinc = self.voices.sinc_resample;
         std::mem::swap(&mut self.voices, &mut live.voices);
         std::mem::swap(&mut self.streams, &mut live.streams);
         std::mem::swap(&mut self.placements, &mut live.placements);
         self.voices.filtered = self.enhanced;
+        self.voices.set_sinc_resample(sinc);
         self.frame = live.frame;
         self.reattach();
     }
@@ -1128,5 +1130,25 @@ impl Output {
         self.voice_commands.reserve(words);
         self.voices.command_storage(words);
         for stream in &mut self.streams {stream.filter.reserve(CHANNELS);}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn take_sources_preserves_sinc_resample_setting() {
+        let mut live = Output::new(48000.0, 2, false, false, false, false, true);
+        live.voices.set_sinc_resample(true);
+        let mut next = Output::new(48000.0, 2, true, false, false, false, true);
+        next.voices.set_sinc_resample(true);
+        next.take_sources(&mut live);
+        assert!(next.voices.sinc_resample, "switching settings for 2005 must preserve sinc_resample");
+
+        let mut sw1 = Output::new(48000.0, 2, true, false, false, false, true);
+        assert!(!sw1.voices.sinc_resample);
+        sw1.take_sources(&mut next);
+        assert!(!sw1.voices.sinc_resample, "2004 output must keep sinc_resample disabled");
     }
 }

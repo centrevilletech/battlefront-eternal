@@ -366,6 +366,12 @@ void main() {
     #endif
   #endif
 
+  #ifdef EXTENDED_LIGHT
+    if (bfeNearFogColor.w > 0.5) {
+      float nearFog = clamp((vDepth - bfeNearFogRange.x) / max(bfeNearFogRange.y - bfeNearFogRange.x, 0.0001), 0.0, 1.0);
+      color.rgb = mix(color.rgb, bfeNearFogColor.rgb, nearFog);
+    }
+  #endif
   float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
   #ifdef BLENDED
     color.a *= near * near;

@@ -85,6 +85,10 @@ impl EffectBody {
             velocity: self.velocity,
             health,
             thrusting,
+            deck: 0.,
+            lifting: false,
+            ground: f64::INFINITY,
+            lift: 1.,
         }
     }
 }
@@ -272,9 +276,11 @@ impl MissionEffects {
         self.explosion(EffectClass::Entity(class), 0, cause, water, at)
     }
 
-    /// A complete fixed-step hull snapshot, including the observed engine and damage state.
-    pub fn ship_state(&mut self, body: EffectBody, thrusting: bool, hull_fraction: f64) -> bool {
-        self.mounts.ship(body, thrusting, hull_fraction)
+    /// A craft's hull, engine and damage state where the display draws it this
+    /// frame (`tick` is the display's).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ship_drawn(&mut self, body: EffectBody, tick: f64, thrusting: bool, deck: f64, lifting: bool, ground: f64, lift: f64, hull_fraction: f64) -> bool {
+        self.mounts.ship_drawn(body, tick, thrusting, deck, lifting, ground, lift, hull_fraction)
     }
 
     /// A stationary charge began emitting its ordnance class's trail at the armed position.
@@ -399,7 +405,7 @@ impl Combat {
         let mut accepted = false;
         if let Some(mesh) = super::rounds::MeshFlash::at_barrel(&bolt, muzzle) {
             if fx.barrel_flashes.len() < fx.barrel_flashes.capacity() {
-                fx.barrel_flashes.push(((u32::MAX, u32::MAX), mesh));
+                fx.barrel_flashes.push(((u32::MAX, u32::MAX), 0, mesh));
                 accepted = true;
             } else {
                 fx.refused = fx.refused.saturating_add(1);

@@ -1,9 +1,4 @@
-//! The generator's tests on its own schema
-//! (rust/sim/schema-test/shelf.json, generated into `gen_test`): every type a
-//! field can have goes through the sync rows and the replay values and
-//! comes back the same. tests/sim-schema.test.js checks the JavaScript the
-//! same schema makes, and the rows it writes for a map, word for word, are
-//! the ones `a_map_s_words_are_its_entries` expects here.
+//! Round trips for generated store fields, replay values and map entry words.
 
 use crate::gen_test::*;
 use crate::store::block::Block;

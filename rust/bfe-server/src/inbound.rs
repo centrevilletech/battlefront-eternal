@@ -92,7 +92,7 @@ impl Inbound {
         source.over = true;
         self.dropped = self.dropped.saturating_add(1);
         self.dropped_bytes = self.dropped_bytes.saturating_add(u32::try_from(len).unwrap_or(u32::MAX));
-        if source.over_seconds + 1 >= OVER_SECONDS {
+        if source.over_seconds >= OVER_SECONDS - 1 {
             Verdict::Close
         } else {
             Verdict::Drop

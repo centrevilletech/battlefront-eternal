@@ -725,6 +725,12 @@ pub struct SpaceProjectile {
     pub expire_blast: SpaceExplosionSpec,
     /// The one a guided rocket sets off instead past its boost threshold.
     pub guided_blast_boost: SpaceExplosionSpec,
+    /// Fire-point barrel index used to re-anchor a live beam across its lifespan.
+    pub beam_barrel: u16,
+    /// True when a beam re-anchors to its live emitter muzzle and aim each tick.
+    pub beam_reanchor: bool,
+    /// True after a live beam has already emitted a wire impact record.
+    pub beam_struck_once: bool,
 }
 
 impl Default for SpaceProjectile {
@@ -767,6 +773,9 @@ impl Default for SpaceProjectile {
             blast: SpaceExplosionSpec::NONE,
             expire_blast: SpaceExplosionSpec::NONE,
             guided_blast_boost: SpaceExplosionSpec::NONE,
+            beam_barrel: 0,
+            beam_reanchor: false,
+            beam_struck_once: false,
         }
     }
 }
@@ -921,6 +930,9 @@ impl SpaceOrdnancePool {
             m.small(p.from_infantry); m.small(p.is_tracer);
             m.option_small(p.ignore_body);
             m.small(p.pass_through);
+            m.small(u32::from(p.beam_barrel));
+            m.small(p.beam_reanchor);
+            m.small(p.beam_struck_once);
             m.bits(p.guided_boost_threshold);
             if let Some(owner) = p.owner_unit { m.small(owner.slot); m.small(owner.gen); }
             for n in p.previous_position.into_iter().chain(p.scales).chain([
@@ -1121,11 +1133,8 @@ pub fn try_fire_fighter_weapon(
             {
                 rt.reload_timer = spec.reload_time;
             }
-            if barrage && rt.clock.salvos == 0 {
-                rt.barrage_remaining = rt.barrage_remaining.saturating_sub(1);
-                if rt.barrage_remaining == 0 && spec.barrage_delay > 0.0 {
-                    rt.barrage_timer = spec.barrage_delay;
-                }
+            if barrage && rt.clock.salvos == 0 && rt.barrage_remaining == 0 && spec.barrage_delay > 0.0 {
+                rt.barrage_timer = spec.barrage_delay;
             }
         }
         if rounds.is_none() {
@@ -1135,14 +1144,16 @@ pub fn try_fire_fighter_weapon(
                 && !rt.overheated
                 && rt.reload_timer <= 0.0
                 && !(barrage && rt.barrage_timer > 0.0);
-            if may_start && !loaded && rt.clock.done() {
+            let starting_shot = rt.clock.done();
+            if may_start && !loaded && starting_shot {
                 rt.reload_timer = spec.reload_time;
             }
             if !rt.clock.due(spec, may_start && loaded, &mut left) {
                 break;
             }
-            if barrage && rt.barrage_remaining == 0 {
-                rt.barrage_remaining = rng.next_range_u32(spec.barrage_min.max(1), spec.barrage_max);
+            if barrage && starting_shot && rt.barrage_remaining == 0 {
+                let lo = spec.barrage_min.max(1).min(spec.barrage_max);
+                rt.barrage_remaining = rng.next_range_u32(lo, spec.barrage_max);
             }
             rounds = Some(spec.shots_per_salvo.max(1));
         }
@@ -1267,9 +1278,15 @@ pub fn try_fire_fighter_weapon(
             blast: spec.blast,
             expire_blast: spec.expire_blast,
             guided_blast_boost: spec.guided_blast_boost,
+            beam_barrel: barrel_idx as u16,
+            beam_reanchor: spec.ordnance_kind == SpaceOrdnanceKind::Beam,
+            beam_struck_once: false,
         };
         if pool.spawn_weapon(proj, &spec.name, barrel_idx.checked_rem(spec.muzzles.len())).is_some() {
             emitted += 1;
+        }
+        if barrage {
+            rt.barrage_remaining = rt.barrage_remaining.saturating_sub(1);
         }
         rounds = rounds.map(|n| n - 1);
     }
@@ -1335,6 +1352,9 @@ pub fn plant_boarding_timebomb(
         },
         expire_blast: SpaceExplosionSpec::NONE,
         guided_blast_boost: SpaceExplosionSpec::NONE,
+        beam_barrel: 0,
+        beam_reanchor: false,
+        beam_struck_once: false,
     })
 }
 

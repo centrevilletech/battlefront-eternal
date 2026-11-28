@@ -25,7 +25,7 @@ use crate::ordnance_layout::{
     call_kind as ck, flight, net_command as nc, net_flag, net_kind as nk, net_type as nt,
     ordnance_call as cl, ordnance_flag as fl, ordnance_frame as fr, ordnance_header as hd,
     ordnance_kind as kind, ordnance_limits as lim, ordnance_record as rc, ordnance_status as status,
-    ordnance_style as st, VERSION,
+    ordnance_style as st, ordnance_style_flag as sf, VERSION,
 };
 use three::{Quaternion, Vector3};
 use v8math::{exp, hypot3, max, min};
@@ -104,7 +104,20 @@ struct Style {
     gravity: f64,
     // The width of a beam's second pass; 0 for a beam that draws only its core.
     beam_glow_width: f64,
+    // Style flags (ordnance_style_flag bits); 0 for all 2004 styles.
+    style_flags: u32,
     set: bool,
+}
+
+impl Style {
+    #[inline]
+    fn is_swbf2(&self) -> bool {
+        self.style_flags & (1 << sf::SWBF2) != 0
+    }
+    #[inline]
+    fn is_mounted(&self) -> bool {
+        self.style_flags & (1 << sf::MOUNTED) != 0
+    }
 }
 
 /// What the kernel keeps of a bolt between frames: ordnance.js' `presented`
@@ -557,6 +570,9 @@ pub struct Ordnance {
     frame: u32,
     /// `boltSeed`.
     bolt_seed: f64,
+    /// Battlefront II (2005) classic bolts emit one additive glow strip at `1.0 * width`
+    /// half-width without the 2004 client's dual glow passes.
+    swbf2_bolts: bool,
 }
 
 impl Default for Ordnance {
@@ -605,7 +621,12 @@ impl Ordnance {
             },
             frame: 0,
             bolt_seed: 0.0,
+            swbf2_bolts: false,
         }
+    }
+
+    pub fn set_swbf2_bolts(&mut self, enabled: bool) {
+        self.swbf2_bolts = enabled;
     }
 
     pub fn calls(&self) -> &[f64] {
@@ -656,6 +677,7 @@ impl Ordnance {
             flight: s[st::FLIGHT] as u32,
             gravity: s[st::GRAVITY],
             beam_glow_width: s[st::BEAM_GLOW_WIDTH],
+            style_flags: s[st::STYLE_FLAGS] as u32,
             set: true,
         };
     }
@@ -686,6 +708,7 @@ impl Ordnance {
         row[st::FLIGHT] = f64::from(s.flight);
         row[st::GRAVITY] = s.gravity;
         row[st::BEAM_GLOW_WIDTH] = s.beam_glow_width;
+        row[st::STYLE_FLAGS] = f64::from(s.style_flags);
         Some(row)
     }
 
@@ -866,7 +889,7 @@ impl Ordnance {
                 .light(position, [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75], s.look_light_radius);
             return;
         }
-        let width = or(s.laser_width, 0.3) / 2.0;
+        let width = if s.is_swbf2() { or(s.laser_width, 0.3) } else { or(s.laser_width, 0.3) / 2.0 };
         self.out.quad(
             s.beam,
             end,
@@ -890,11 +913,12 @@ impl Ordnance {
             return;
         }
         let [r, g, b] = s.glow_color;
+        let width = if s.is_swbf2() { s.beam_glow_width } else { s.beam_glow_width / 2.0 };
         self.out.quad(
             s.glow,
             end,
             [r, g, b, fade],
-            s.beam_glow_width / 2.0,
+            width,
             length,
             [direction.x, direction.y, direction.z],
             None,
@@ -1036,8 +1060,9 @@ impl Ordnance {
         }
         let presented = slot.is_some_and(|i| self.views.table[i].presented);
         // A fast bolt can travel several metres before its first rendered
-        // frame: show that first interval back to the muzzle.
-        let first_draw = !presented && !ended;
+        // frame: show that first interval back to the muzzle in 2004, while
+        // 2005 bolts keep their authored LaserLength from the first frame.
+        let first_draw = !presented && !ended && !self.swbf2_bolts;
         if flown > 1e-8 {
             if let Some(i) = slot {
                 self.views.table[i].presented = true;
@@ -1063,7 +1088,7 @@ impl Ordnance {
         };
         // Enhanced sniper shots: a rail from the gun as drawn to where the
         // round is, which the host's trace object draws and fades.
-        if sniper && s.fade_out > 0.0 {
+        if sniper && !s.is_mounted() && s.fade_out > 0.0 {
             let mut origin = position;
             origin.add_scaled_vector(&direction, -source_flown);
             let mut start = origin;
@@ -1106,40 +1131,53 @@ impl Ordnance {
                 .light(&light_at, [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75], s.look_light_radius);
             return;
         }
-        // Classic bolts: the 2004 game's two textured strips trailing back from
-        // the head, the core (LaserLength by LaserWidth, half as wide at the
-        // tail) and a glow twice as wide in LaserGlowColor, drawn twice.
+        // Classic bolts: 2004 uses half-scaled core and double glow; 2005 uses
+        // LaserWidth directly as core half-width and one glow pass at 2 * LaserWidth.
         let width = or(s.laser_width, 0.1) * thin;
+        let swbf2 = self.swbf2_bolts || s.is_swbf2();
         // Fading, the core's alpha and every channel of the glow's colour are
         // scaled by what is left of the bolt.
         if s.core >= 0 {
             let length = self.out.bolt_span(&bolt, min(or(s.laser_length, 1.0), bolt.drawn));
             let axis = self.out.bolt_axis;
-            self.out.quad(s.core, &p, [1.0, 1.0, 1.0, fade], width / 2.0, length, axis, Some(CORE_TAPER));
+            let core_half = if s.is_mounted() { width } else { width / 2.0 };
+            self.out.quad(s.core, &p, [1.0, 1.0, 1.0, fade], core_half, length, axis, Some(CORE_TAPER));
         }
         if s.glow >= 0 && !(s.glow_length == 0.0 || s.glow_length.is_nan()) {
             let length = self.out.bolt_span(&bolt, min(s.glow_length, bolt.drawn));
             let axis = self.out.bolt_axis;
             let [cr, cg, cb] = s.glow_color;
-            let bright = 1.35 * fade;
-            self.out.quad(
-                s.glow,
-                &p,
-                [cr * bright, cg * bright, cb * bright, fade],
-                width * 1.2,
-                length,
-                axis,
-                Some(GLOW_TAPER),
-            );
-            self.out.quad(
-                s.glow,
-                &p,
-                [cr * fade, cg * fade, cb * fade, 0.28 * fade],
-                width * 3.2,
-                length,
-                axis,
-                Some(GLOW_TAPER),
-            );
+            if swbf2 {
+                self.out.quad(
+                    s.glow,
+                    &p,
+                    [cr * fade, cg * fade, cb * fade, fade],
+                    if s.is_mounted() { width * 2.0 } else { width },
+                    length,
+                    axis,
+                    Some(GLOW_TAPER),
+                );
+            } else {
+                let bright = 1.35 * fade;
+                self.out.quad(
+                    s.glow,
+                    &p,
+                    [cr * bright, cg * bright, cb * bright, fade],
+                    width * 1.2,
+                    length,
+                    axis,
+                    Some(GLOW_TAPER),
+                );
+                self.out.quad(
+                    s.glow,
+                    &p,
+                    [cr * fade, cg * fade, cb * fade, 0.28 * fade],
+                    width * 3.2,
+                    length,
+                    axis,
+                    Some(GLOW_TAPER),
+                );
+            }
         }
         self.out.light(&light_at, s.light_color, or(s.light_radius, 0.0));
     }
@@ -1645,7 +1683,7 @@ mod style_row_tests {
         assert!(ord.style_row(3).is_none(), "an unset style has no row");
         let row: Vec<f64> = (0..st::STRIDE).map(|i| match i {
             st::CORE_BATCH | st::GLOW_BATCH | st::BEAM_BATCH => i as f64 - 1.0,
-            st::FLIGHT => 2.0,
+            st::FLIGHT | st::STYLE_FLAGS => 2.0,
             _ => 0.25 * i as f64 + 0.5,
         }).collect();
         ord.style_input[..st::STRIDE].copy_from_slice(&row);
@@ -1684,5 +1722,110 @@ mod style_row_tests {
         let glow = lim::QUADS_PER_HANDLE;
         assert!((shape[glow * 4] - 0.625).abs() < 1e-6, "half of the glow width");
         assert_eq!(&color[glow * 4..glow * 4 + 3], &[0.5, 0.25, 0.125]);
+    }
+
+    #[test]
+    fn swbf2_classic_bolt_emits_single_glow_pass_while_2004_keeps_dual_pass() {
+        let run = |swbf2: bool| {
+            let mut ord = Ordnance::new();
+            ord.set_swbf2_bolts(swbf2);
+            ord.style_input[..st::STRIDE].fill(0.0);
+            ord.style_input[st::CORE_BATCH] = 0.0;
+            ord.style_input[st::GLOW_BATCH] = 1.0;
+            ord.style_input[st::BEAM_BATCH] = -1.0;
+            ord.style_input[st::LASER_WIDTH] = 0.2;
+            ord.style_input[st::LASER_LENGTH] = 1.0;
+            ord.style_input[st::GLOW_LENGTH] = 3.0;
+            ord.style_input[st::GLOW_COLOR..st::GLOW_COLOR + 3].copy_from_slice(&[0.2, 0.4, 0.8]);
+            ord.set_style(0);
+            ord.input[fr::VERSION] = VERSION as f64;
+            ord.input[fr::RECORDS] = 1.0;
+            ord.input[fr::ENHANCED_BOLTS] = 0.0;
+            let at = fr::STRIDE;
+            ord.input[at..at + rc::STRIDE].fill(0.0);
+            ord.input[at + rc::KIND] = kind::BOLT as f64;
+            ord.input[at + rc::STYLE] = 0.0;
+            ord.input[at + rc::KEY] = 1.0;
+            ord.input[at + rc::FLAGS] = ((1 << fl::LINEAR) | (1 << fl::HAS_CLOCK)) as f64;
+            ord.input[at + rc::POSITION + 2] = 10.0;
+            ord.input[at + rc::DIRECTION + 2] = 1.0;
+            ord.input[at + rc::SPEED] = 100.0;
+            ord.input[at + rc::LIFE] = 1.0;
+            ord.input[at + rc::FLIGHT_TICK] = 0.0;
+            ord.input[at + rc::CLOCK_TICK] = 6.0;
+            ord.present();
+            let glow = lim::QUADS_PER_HANDLE;
+            let [_, color, shape, _, _, _] = ord.quad_arrays();
+            (
+                ord.counts()[0],
+                ord.counts()[1],
+                shape[glow * 4],
+                [color[glow * 4], color[glow * 4 + 1], color[glow * 4 + 2], color[glow * 4 + 3]],
+            )
+        };
+        let (core_2004, glow_2004, w_2004, c_2004) = run(false);
+        assert_eq!((core_2004, glow_2004), (1, 2));
+        assert!((w_2004 - 0.24).abs() < 1e-6);
+        assert!((c_2004[0] - 0.27).abs() < 1e-6);
+
+        let (core_2005, glow_2005, w_2005, c_2005) = run(true);
+        assert_eq!((core_2005, glow_2005), (1, 1));
+        assert!((w_2005 - 0.2).abs() < 1e-6);
+        assert!((c_2005[0] - 0.2).abs() < 1e-6);
+        assert!((c_2005[1] - 0.4).abs() < 1e-6);
+        assert!((c_2005[2] - 0.8).abs() < 1e-6);
+        assert!((c_2005[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn swbf2_bolt_does_not_overstretch_on_first_draw_while_2004_keeps_first_draw_span() {
+        let measure = |swbf2: bool, enhanced: bool| {
+            let mut ord = Ordnance::new();
+            ord.set_swbf2_bolts(swbf2);
+            ord.style_input[..st::STRIDE].fill(0.0);
+            ord.style_input[st::CORE_BATCH] = 0.0;
+            ord.style_input[st::GLOW_BATCH] = 1.0;
+            ord.style_input[st::BEAM_BATCH] = -1.0;
+            ord.style_input[st::LASER_WIDTH] = 0.12;
+            ord.style_input[st::LASER_LENGTH] = 0.75;
+            ord.style_input[st::GLOW_LENGTH] = 0.75;
+            ord.style_input[st::LOOK_LENGTH] = 0.75;
+            ord.style_input[st::LOOK_CORE] = 0.06;
+            ord.style_input[st::LOOK_GLOW] = 0.14;
+            ord.style_input[st::LOOK_BRIGHTNESS] = 1.0;
+            ord.style_input[st::LOOK_COLOR..st::LOOK_COLOR + 3].copy_from_slice(&[1.0, 0.2, 0.2]);
+            ord.style_input[st::GLOW_COLOR..st::GLOW_COLOR + 3].copy_from_slice(&[1.0, 0.2, 0.2]);
+            ord.set_style(0);
+            ord.input[fr::VERSION] = VERSION as f64;
+            ord.input[fr::RECORDS] = 1.0;
+            ord.input[fr::ENHANCED_BOLTS] = if enhanced { 1.0 } else { 0.0 };
+            let at = fr::STRIDE;
+            ord.input[at..at + rc::STRIDE].fill(0.0);
+            ord.input[at + rc::KIND] = kind::BOLT as f64;
+            ord.input[at + rc::STYLE] = 0.0;
+            ord.input[at + rc::KEY] = 7.0;
+            ord.input[at + rc::FLAGS] = ((1 << fl::LINEAR) | (1 << fl::HAS_CLOCK)) as f64;
+            ord.input[at + rc::POSITION + 2] = 0.0;
+            ord.input[at + rc::DIRECTION + 2] = 1.0;
+            ord.input[at + rc::SPEED] = 180.0;
+            ord.input[at + rc::LIFE] = 1.0;
+            ord.input[at + rc::MERGE] = 12.0;
+            ord.input[at + rc::FLIGHT_TICK] = 0.0;
+            ord.input[at + rc::CLOCK_TICK] = 1.0; // flown = 3.0 m on first rendered frame
+            ord.present();
+            if enhanced {
+                let [heads, tails, _, _] = ord.blaster_arrays();
+                (heads[2] - tails[2]).abs() as f64
+            } else {
+                let [_, _, shape, _, _, _] = ord.quad_arrays();
+                shape[2] as f64
+            }
+        };
+        // 2004 keeps the first-draw stretch back to the muzzle (3.0 m).
+        assert!((measure(false, true) - 3.0).abs() < 1e-4);
+        assert!((measure(false, false) - 3.0).abs() < 1e-4);
+        // 2005 stays compact at its authored 0.75 m bolt length from frame 1.
+        assert!((measure(true, true) - 0.75).abs() < 1e-4);
+        assert!((measure(true, false) - 0.75).abs() < 1e-4);
     }
 }

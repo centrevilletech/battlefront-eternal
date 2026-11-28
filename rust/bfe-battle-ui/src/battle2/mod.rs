@@ -8,6 +8,7 @@ mod paint;
 pub use menu::{Action, Hit, Menu, Response};
 pub use paint::Style;
 pub use playing::POST_CONTACT;
+pub use space::{ENTER_TURRET, ENTER_VEHICLE, SWITCH_SEATS};
 mod state;
 pub use state::*;
 mod observation;

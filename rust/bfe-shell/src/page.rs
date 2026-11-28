@@ -3,7 +3,7 @@
 mod battle;
 mod browser;
 mod media;
-mod motion;
+pub(crate) mod motion;
 use crate::{
     render::ShellTextures,
     screens::{PopupState, ScreenId, ShellApp},
@@ -23,7 +23,50 @@ pub enum Hit {
     Popup(usize),
 }
 
+/// A value easing to a new target over a fixed time on the wall clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide {
+    from: f64,
+    to: f64,
+    started: f64,
+    seconds: f64,
+    curve: [f64; 4],
+}
+impl Glide {
+    pub const fn new(value: f64, seconds: f64, curve: [f64; 4]) -> Self {
+        Self { from: value, to: value, started: f64::NEG_INFINITY, seconds, curve }
+    }
+    pub fn at(&self, now: f64) -> f64 {
+        let t = (now - self.started) / self.seconds;
+        if t >= 1. {
+            return self.to;
+        }
+        let [x1, y1, x2, y2] = self.curve;
+        self.from + (self.to - self.from) * motion::ease(t, x1, y1, x2, y2)
+    }
+    /// Head for `target` from wherever it is now.
+    pub fn toward(&mut self, target: f64, now: f64) {
+        if target != self.to {
+            self.from = self.at(now);
+            self.to = target;
+            self.started = now;
+        }
+    }
+}
+
 pub struct Page {
+    /// Wall-clock seconds of this frame, for the backdrop's moves between screens.
+    pub clock: f64,
+    /// The screen up is a wide one (Instant Action, the server browser, an option page): the backdrop's
+    /// two movies part 7 % further to the sides.
+    pub wide: bool,
+    /// Explicit backdrop dim override (glides smoothly over 0.45 s ease). When `None`, falls back to `ScreenId`.
+    pub dimmed: Option<bool>,
+    /// Explicit backdrop depth override (0..=4, glides over 1.6 s). When `None`, uses `app.stack.len() - 1`.
+    pub depth: Option<f64>,
+    part: Glide,
+    dim: Glide,
+    depth_glide: Glide,
     pub browser: BrowserView,
     pub media: MediaTextures,
     input_state: Option<(ScreenId, u8)>,
@@ -49,8 +92,6 @@ pub struct Page {
     text: HashMap<String, Vec<u16>>,
     screen: ScreenId,
     pub entered: f64,
-    depth_from: f64,
-    depth_target: f64,
 }
 impl Page {
     pub fn new(body: Font, logo: Font) -> Self {
@@ -71,6 +112,14 @@ impl Page {
             glyphs: body.glyphs.clone(),
         };
         Self {
+            clock: 0.,
+            wide: false,
+            dimmed: None,
+            depth: None,
+            // The earlier build's backdrop: 1.6 s cubic-bezier(.2, .8, .2, 1) for the parting & depth, 0.45 s ease for the dim.
+            part: Glide::new(0., 1.6, [0.2, 0.8, 0.2, 1.]),
+            dim: Glide::new(0., 0.45, [0.25, 0.1, 0.25, 1.]),
+            depth_glide: Glide::new(0., 1.6, [0.2, 0.8, 0.2, 1.]),
             prose: Font {height: regular.height,glyphs:regular.glyphs.clone()},
             mono: Font {height: regular.height,glyphs:regular.glyphs.clone()},
             regular,
@@ -96,8 +145,6 @@ impl Page {
             text: HashMap::new(),
             screen: ScreenId::Gate,
             entered: 0.,
-            depth_from: 0.,
-            depth_target: 0.,
         }
     }
     /// Native select keyboard behavior stays local to the theme control;
@@ -239,15 +286,20 @@ impl Page {
             id
         };
         if self.screen != id {
-            let drift = motion::ease((a.pulse_elapsed - self.entered) / 1.6, 0.2, 0.8, 0.2, 1.);
-            self.depth_from += (self.depth_target - self.depth_from) * drift;
-            self.depth_target = a.stack.len().saturating_sub(1).min(4) as f64;
             self.screen = id;
             self.entered = a.pulse_elapsed;
             self.text.clear();
             self.dropdown = false;
             self.discord_offer = false;
         }
+        let now_clock = if self.clock > 0. { self.clock } else { a.pulse_elapsed };
+        let depth_target = self
+            .depth
+            .unwrap_or_else(|| a.stack.len().saturating_sub(1).min(4) as f64)
+            .clamp(0., 4.);
+        self.depth_glide.toward(depth_target, now_clock);
+        let depth = self.depth_glide.at(now_clock);
+        let scale = 1. + depth * 0.035;
         b.begin();
         // anchor uses a 1024-wide plane. Scale its two axes independently so
         // CSS viewport units retain their actual pixel positions at any aspect.
@@ -263,8 +315,18 @@ impl Page {
         // MovieBackdrop's current left/right textures. Arrival, fade and depth
         // belong to Page; the provider owns playback and can change either
         // image/handle every frame without changing this presentation.
+        self.part.toward(if self.wide { 1. } else { 0. }, now_clock);
+        let part = self.part.at(now_clock);
         let points = [(0., 1.), (0.30, 1.), (0.58, 0.6), (0.94, 0.), (1., 0.)];
         for (side, frame) in self.media.backdrops.into_iter().enumerate() {
+            let arrival = motion::ease(
+                (now_clock - if side == 0 { 0.1 } else { 0.5 }) / 2.6,
+                0.16,
+                0.84,
+                0.24,
+                1.,
+            );
+            let shift = ((1. - arrival) * w * 0.09 + part * w * 0.56 * 0.07) * if side == 0 { -1. } else { 1. };
             for pair in points.windows(2) {
                 let (u, alpha) = pair[0];
                 let (next, end_alpha) = pair[1];
@@ -285,18 +347,7 @@ impl Page {
                         alpha,
                     )
                 };
-                let drift = motion::ease((a.pulse_elapsed - self.entered) / 1.6, 0.2, 0.8, 0.2, 1.);
-                let depth = self.depth_from + (self.depth_target - self.depth_from) * drift;
-                let scale = 1. + depth * 0.035;
                 let uv = uv.map(|v| 0.5 + (v - 0.5) / scale);
-                let arrival = motion::ease(
-                    (a.pulse_elapsed - if side == 0 { 0.1 } else { 0.5 }) / 2.6,
-                    0.16,
-                    0.84,
-                    0.24,
-                    1.,
-                );
-                let shift = (1. - arrival) * w * 0.09 * if side == 0 { -1. } else { 1. };
                 Self::gradient(
                     b,
                     m,
@@ -383,7 +434,7 @@ impl Page {
             self.discord_offer = true;
             self.discord_cursor = 0;
         }
-        if !matches!(
+        let dimmed = self.dimmed.unwrap_or(!matches!(
             id,
             ScreenId::Gate
                 | ScreenId::Main
@@ -391,9 +442,17 @@ impl Page {
                 | ScreenId::OptionsPage(_)
                 | ScreenId::Singleplayer
                 | ScreenId::InstantAction
-                | ScreenId::InstantActionEra
-        ) {
-            Self::rect(b, m, [0., 0., w, h], solid, [0., 0., 0., 0.5]);
+        ));
+        // The dim comes and goes over 0.45 s with the screens that have it.
+        self.dim.toward(if dimmed { 0.5 } else { 0. }, now_clock);
+        let dim = self.dim.at(now_clock);
+        if dim > 0. {
+            let dim_rgb = match a.settings.menu_theme.as_str() {
+                "bf1" => [2. / 255., 10. / 255., 30. / 255.],
+                "bf2" => [6. / 255., 14. / 255., 30. / 255.],
+                _ => [2. / 255., 3. / 255., 6. / 255.],
+            };
+            Self::rect(b, m, [0., 0., w, h], solid, [dim_rgb[0], dim_rgb[1], dim_rgb[2], dim]);
         }
     }
 }
@@ -440,6 +499,21 @@ mod tests {
             .any(|d| [99, 101, 102, 201, 202].contains(&d.texture)));
     }
     #[test]
+    fn the_backdrop_glides_on_wall_time_and_turns_back_from_where_it_is() {
+        let mut part = super::Glide::new(0., 1.6, [0.2, 0.8, 0.2, 1.]);
+        part.toward(1., 10.);
+        assert_eq!(part.at(10.), 0.);
+        let half = part.at(10.8);
+        assert!(half > 0.5 && half < 1.);
+        assert_eq!(part.at(11.6), 1.);
+        // Sampling it more often changes nothing; a new target starts from the value now.
+        assert_eq!(part.at(10.8), half);
+        part.toward(0., 10.8);
+        assert_eq!(part.at(10.8), half);
+        assert_eq!(part.at(12.4), 0.);
+    }
+
+    #[test]
     fn discord_offer_keys_and_dismissal() {
         let mut app = ShellApp::new(crate::data::ShellData::default(), None);
         app.unlock_gate();
@@ -455,5 +529,34 @@ mod tests {
         assert_eq!(page.discord_cursor, 1);
         assert_eq!(page.discord_key("Enter"), Some(Some("game")));
         assert!(!page.discord_offer);
+    }
+
+    #[test]
+    fn explicit_dim_and_depth_glide_on_wall_clock() {
+        let mut app = ShellApp::new(crate::data::ShellData::default(), None);
+        app.unlock_gate();
+        let mut page = Page::new(Font::default(), Font::default());
+        let textures = ShellTextures::default();
+        let mut batch = Batch::default();
+        page.clock = 1.0;
+        page.dimmed = Some(false);
+        page.depth = Some(0.0);
+        page.draw(&mut batch, &textures, &app, 1280., 720.);
+        let un_dimmed_count = batch.count;
+
+        page.dimmed = Some(true);
+        page.depth = Some(2.0);
+        // First frame with dimmed=true starts the 0.45 s glide at clock=1.0.
+        page.draw(&mut batch, &textures, &app, 1280., 720.);
+        page.clock = 1.225;
+        page.draw(&mut batch, &textures, &app, 1280., 720.);
+        assert_eq!(batch.count, un_dimmed_count + 1);
+        let mid_alpha = batch.tint[(batch.count - 1) * 16 + 3];
+        assert!(mid_alpha > 0.1 && mid_alpha < 0.49, "mid dim alpha {mid_alpha}");
+
+        page.clock = 1.5;
+        page.draw(&mut batch, &textures, &app, 1280., 720.);
+        let full_alpha = batch.tint[(batch.count - 1) * 16 + 3];
+        assert!((full_alpha - 0.5).abs() < 1e-4, "full dim alpha {full_alpha}");
     }
 }

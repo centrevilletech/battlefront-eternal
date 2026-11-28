@@ -19,7 +19,7 @@ pub struct PoseHistory {
     pub poses: Vec<f64>, pub selected: Vec<u32>, pub records: Vec<u32>,
     pub current: Vec<f32>, previous: Vec<f32>,
     models: Vec<Model>, skins: Vec<Skin>, flyers:Vec<Flyer>, prepared: usize, frame: u64, writes:u64,
-    pub clipped: u64,
+    pub clipped: u32,
 }
 
 impl PoseHistory {
@@ -28,7 +28,7 @@ impl PoseHistory {
     // SkyFlyers.motionFrame consumed the stepped fact once per displayed
     // history frame. A failed frame must leave later stepped facts pending.
     pub fn flyer(&mut self)->u32{
-        if self.flyers.len()>=l::SKY{self.clipped+=1;return 0;}
+        if self.flyers.len()>=l::SKY{self.clipped = self.clipped.saturating_add(1);return 0;}
         self.flyers.push(Flyer{checked:None,still:true});self.flyers.len() as u32
     }
     // Bit zero is the still uniform; bit one acknowledges consuming the
@@ -47,7 +47,7 @@ impl PoseHistory {
         let skinned=model.skin!=NONE;
         let target=if !skinned{None}else{self.skins.get(model.skin)};
         if let Some(target)=target{
-            if count<target.count||(0..target.count).any(|i|skin(i).is_none_or(|s|s.len()!=16)){self.clipped+=1;return false;}
+            if count<target.count||(0..target.count).any(|i|skin(i).is_none_or(|s|s.len()!=16)){self.clipped = self.clipped.saturating_add(1);return false;}
             for i in 0..target.count{
                 let Some(source)=skin(i)else{return false;};
                 self.current[target.start+i*16..target.start+(i+1)*16].copy_from_slice(source);
@@ -62,7 +62,7 @@ impl PoseHistory {
     // once even when several groups or held parts draw from the same skin.
     pub fn skin(&mut self, count: usize) -> u32 {
         if count > l::HISTORY_BONES.saturating_sub(self.current.len()/16) {
-            self.clipped += 1; return 0;
+            self.clipped = self.clipped.saturating_add(1); return 0;
         }
         let id = self.skins.len(); let start = self.current.len();
         self.current.resize(start + count*16, 0.);
@@ -74,7 +74,7 @@ impl PoseHistory {
     }
     pub fn model(&mut self, skin: u32, bind: &[f64]) -> u32 {
         if self.models.len() >= l::HISTORY_MODELS || (skin != 0 && skin as usize > self.skins.len()) {
-            self.clipped += 1; return 0;
+            self.clipped = self.clipped.saturating_add(1); return 0;
         }
         let mut matrix = IDENTITY;
         if bind.len() == 16 { matrix.copy_from_slice(bind); }
@@ -92,7 +92,7 @@ impl PoseHistory {
     // A cold skeleton replacement gets its own current/previous skin span.
     // Pose continuity remains a mesh decision, independent of skin storage.
     pub fn reskin(&mut self,id:u32,skin:u32){
-        if skin==0 || skin as usize>self.skins.len(){self.clipped+=1;return;}
+        if skin==0 || skin as usize>self.skins.len(){self.clipped = self.clipped.saturating_add(1);return;}
         if let Some(model)=self.models.get_mut(id.wrapping_sub(1) as usize){model.skin=skin as usize-1;}
     }
     pub fn release(&mut self, id: u32) {
@@ -102,7 +102,7 @@ impl PoseHistory {
     // long pause with no commits. Squared distance preserves JS f64 order.
     pub fn prepare(&mut self, count: usize) {
         self.prepared=count.min(self.selected.len());
-        if count>self.prepared {self.clipped+=1;}
+        if count>self.prepared {self.clipped = self.clipped.saturating_add(1);}
         for ordinal in 0..self.prepared {
             let id=self.selected[ordinal].wrapping_sub(1) as usize;
             let Some(model)=self.models.get_mut(id).filter(|m|m.alive) else {continue;};
@@ -138,9 +138,9 @@ impl PoseHistory {
             if let Some(skin)=self.skins.get_mut(model.skin) {
                 if skin.written==self.writes{continue;}skin.written=self.writes;
                 let offset=input[row+m::REC_BONE_AT];
-                if !offset.is_finite() || offset<0. || offset.fract()!=0. || offset>m::MAX_BONES as f64 {self.clipped+=1;continue;}
+                if !offset.is_finite() || offset<0. || offset.fract()!=0. || offset>m::MAX_BONES as f64 {self.clipped = self.clipped.saturating_add(1);continue;}
                 let start=offset as usize*16;let length=skin.count*16;
-                if start>bones.len() || start>previous.len() || length>bones.len().saturating_sub(start) || length>previous.len().saturating_sub(start) {self.clipped+=1;continue;}
+                if start>bones.len() || start>previous.len() || length>bones.len().saturating_sub(start) || length>previous.len().saturating_sub(start) {self.clipped = self.clipped.saturating_add(1);continue;}
                 bones[start..start+length].copy_from_slice(&self.current[skin.start..skin.start+length]);
                 previous[start..start+length].copy_from_slice(&self.previous[skin.start..skin.start+length]);
             }

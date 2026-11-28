@@ -4,7 +4,7 @@
 #
 #   sudo ./install-server.sh [--game DIR] [--root DIR] [--state DIR] [--now]
 #
-#   --game DIR   the owned game (the folder holding GameData): game data is prepared from it when
+#   --game DIR   one owned installation, or the folder holding both games. Game data is prepared when
 #                a server has none, or has data older tools prepared
 #   --root DIR   where releases and prepared data go (default /opt/bfeserver)
 #   --state DIR  for a new server: its state folder (default /var/lib/bfeserver)
@@ -76,8 +76,6 @@ else
   run rm -rf "$DEST"
   run mv "$DEST.new" "$DEST"
 fi
-run ln -sfn "$VERSION" "$ROOT/rust/current.new"
-run mv -T "$ROOT/rust/current.new" "$ROOT/rust/current"
 
 # The servers: units that run the Node.js server (src/main.js --serve) or bfeserver.
 FOUND=$(grep -l -E '^ExecStart=.*(src/main\.js|bfeserver)[^ ]* +--serve' "$UNITS"/bfeserver*.service 2>/dev/null || true)
@@ -120,28 +118,27 @@ fi
 
 # The game data each server uses: kept when tools of this version's content format prepared it.
 current_data() { # current_data DIR: true when DIR holds data in this release's content format
-  "$PY" - "$1" "$HERE/tools/content-version.json" <<'PY'
-import json, sys
-from pathlib import Path
-data, want = Path(sys.argv[1]), json.load(open(sys.argv[2]))
-try: have = json.loads((data / ".prepare.json").read_text())
-except Exception: sys.exit(1)
-ok = (data / "maps").is_dir() and have.get("mapImportVersion") == want["maps"] and not have.get("failed")
-sys.exit(0 if ok else 1)
-PY
+  [ -n "$1" ] || return 1
+  if [ -n "$GAME" ]; then
+    "$PY" "$HERE/tools/prepare_server.py" check --game "$GAME" --data "$1"
+  else
+    "$PY" "$HERE/tools/prepare_server.py" check --data "$1"
+  fi
 }
 PREPARED=
 prepare_data() { # prepare once per run into $ROOT/data/$VERSION
   [ -n "$PREPARED" ] && return 0
   [ -n "$GAME" ] || { [ -f /etc/bfeserver-update.json ] && GAME=$(jvalue /etc/bfeserver-update.json retail); }
-  [ -n "$GAME" ] && [ -d "$GAME/GameData" ] || die "game data must be prepared: give --game <folder holding GameData>"
+  [ -n "$GAME" ] || die "game data must be prepared: give --game an installation or the folder holding both games"
+  families=$("$PY" "$HERE/tools/prepare_server.py" families --game "$GAME") || die "cannot find an owned game under $GAME"
   OUT=$ROOT/data/$VERSION
+  if [ "$families" != swbf1 ]; then OUT=$OUT-$(echo "$families" | tr ',' '-'); fi
   if current_data "$OUT"; then PREPARED=$OUT; return 0; fi
   say "preparing game data from $GAME into $OUT (several minutes; the servers keep playing)"
   run rm -rf "$OUT.staging"
   run mkdir -p "$OUT.staging"
-  (cd "$HERE/tools" && BFE_GAME_DIR=$GAME BFE_CONTENT_DIR=$OUT.staging KTX2_ENCODER=off PYTHONDONTWRITEBYTECODE=1 \
-    PATH="$HERE/toolchain/bin:$PATH" "$PY" -u prepare.py --core-only > "$OUT.staging/prepare.log" 2>&1) \
+  (cd "$HERE/tools" && KTX2_ENCODER=off PYTHONDONTWRITEBYTECODE=1 \
+    PATH="$HERE/toolchain/bin:$PATH" "$PY" -u prepare_server.py prepare --game "$GAME" --data "$OUT.staging" --server "$HERE/bfeserver" > "$OUT.staging/prepare.log" 2>&1) \
     || die "preparation failed: see $OUT.staging/prepare.log"
   current_data "$OUT.staging" || die "preparation incomplete: see $OUT.staging/prepare.log"
   run chmod -R a+rX,go-w "$OUT.staging"
@@ -154,19 +151,26 @@ say "3. each server: drop-in, data, restart when empty"
 CHANGED_UNITS=
 for unit_file in $FOUND; do
   unit=$(basename "$unit_file" .service)
-  env_of() { systemctl show -p Environment --value "$unit" | tr ' ' '\n' | sed -n "s/^$1=//p" | tail -1; }
+  env_of() {
+    systemctl show -p Environment --value "$unit" | "$PY" -c 'import shlex,sys
+prefix=sys.argv[1]+"="
+print(next((s[len(prefix):] for s in reversed(shlex.split(sys.stdin.read())) if s.startswith(prefix)), ""))' "$1"
+  }
   state=$(env_of BFE_STATE_DIR); [ -n "$state" ] || state=$NEW_STATE
   hport=$(env_of PORT); [ -n "$hport" ] || hport=18450
   cfg=$state/config.json
-  data=$(env_of BFE_DATA_DIR); [ -n "$data" ] || { [ -f "$cfg" ] && data=$(jvalue "$cfg" data); } || true
+  override=$(env_of BFE_DATA_DIR)
+  data=$override; [ -n "$data" ] || { [ -f "$cfg" ] && data=$(jvalue "$cfg" data); } || true
   gport=18451; [ -f "$cfg" ] && [ -n "$(jvalue "$cfg" gamePort)" ] && gport=$(jvalue "$cfg" gamePort)
   echo "$unit: state $state, health :$hport, game :$gport, data ${data:-none}"
   data_line=
+  data_env() { "$PY" -c 'import json,sys; print("Environment="+json.dumps("BFE_DATA_DIR="+sys.argv[1].replace("%","%%"), ensure_ascii=False))' "$1"; }
   if [ -n "$data" ] && current_data "$data"; then
+    [ -z "$override" ] || data_line=$(data_env "$override")
     echo "$unit: its game data is in this release's format: kept"
   elif [ -n "$data" ] || [ -n "$GAME" ] || [ "$NEW" = 1 ]; then
     prepare_data
-    data_line="Environment=BFE_DATA_DIR=$PREPARED"
+    data_line=$(data_env "$PREPARED")
     echo "$unit: plays on $PREPARED (its config.json keeps its own \"data\"; the drop-in overrides it)"
   fi
   dropin=$UNITS/$unit.service.d/50-bfeserver.conf
@@ -180,6 +184,8 @@ for unit_file in $FOUND; do
   if cmp -s "$dropin.new" "$dropin"; then rm -f "$dropin.new"; echo "unchanged: $dropin"
   else mv "$dropin.new" "$dropin"; echo "+ wrote $dropin"; CHANGED_UNITS="$CHANGED_UNITS $unit"; fi
 done
+run ln -sfn "$VERSION" "$ROOT/rust/current.new"
+run mv -T "$ROOT/rust/current.new" "$ROOT/rust/current"
 run systemctl daemon-reload
 
 for unit_file in $FOUND; do

@@ -242,7 +242,7 @@ fn map_option_kind(item: &bfe_interface::widgets::OptionsItem) -> SlintOptionKin
 
 /// The key-capture prompt and the confirm and OK popups are screens of their own that are not
 /// flagged `modal`, but they sit over the screen like dialogs, so they go on the dialog layer.
-fn shows_as_modal(screen: &bfe_interface::screen::MenuScreen) -> bool {
+pub(super) fn shows_as_modal(screen: &bfe_interface::screen::MenuScreen) -> bool {
     screen.modal || screen.key_capture.is_some() || matches!(screen.id.as_str(), "confirm" | "ok")
 }
 
@@ -298,6 +298,16 @@ pub(super) fn update_visible_capacities(shell: &mut ShellHost) {
             }
         }
     }
+}
+
+pub(super) fn dim_behind(shell: &ShellHost) -> bool {
+    shell
+        .options_ctrl
+        .stack
+        .screens
+        .iter()
+        .rfind(|s| !shows_as_modal(s))
+        .is_some_and(|base| base.dim_behind)
 }
 
 pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
@@ -492,21 +502,27 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
     model.set_middle_label(middle_label.into());
     model.set_left_focused(left_focused);
     model.set_middle_focused(middle_focused);
-    sync_rows(&models.hub_rows, &hub_rows);
-    model.set_selected_hub_row(selected_hub_row);
+    // A page keeps the hub's rows as they were: the hub stays drawn a moment while it leaves.
+    if base.id == "options" {
+        sync_rows(&models.hub_rows, &hub_rows);
+        model.set_selected_hub_row(selected_hub_row);
+    }
     model.set_hub_rows_focused(hub_rows_focused);
-    sync_rows(&models.option_rows, &option_rows);
-    model.set_selected_option(selected_option);
-    model.set_first_option(first_option);
+    // And the hub keeps the last page's rows, tabs and bindings: that page stays drawn a moment while it leaves.
+    if base.id != "options" {
+        sync_rows(&models.option_rows, &option_rows);
+        model.set_selected_option(selected_option);
+        model.set_first_option(first_option);
+        model.set_option_note(option_note.into());
+        sync_rows(&models.tabs, &tabs_vec);
+        model.set_active_tab(active_tab.into());
+        model.set_selected_tab(selected_tab);
+        model.set_controls_heading(controls_heading.into());
+        sync_binding_entries(&models.binding_entries, &binding_entries);
+        model.set_selected_binding(selected_binding);
+    }
     model.set_options_focused(options_focused);
-    model.set_option_note(option_note.into());
-    sync_rows(&models.tabs, &tabs_vec);
-    model.set_active_tab(active_tab.into());
-    model.set_selected_tab(selected_tab);
     model.set_tabs_focused(tabs_focused);
-    model.set_controls_heading(controls_heading.into());
-    sync_binding_entries(&models.binding_entries, &binding_entries);
-    model.set_selected_binding(selected_binding);
     model.set_bindings_focused(bindings_focused);
 
     let top = &screens[top_idx];

@@ -18,9 +18,7 @@ fn scene(reverse: bool) -> (State, Collision) {
         version: 0, statics: None, broad: Default::default() });
     let mut queries = Collision::new(0,None);
     queries.name_body(0,0); queries.name_body(1,1);
-    // SAFETY: flags_ptr lends the fixed reservation owned by queries. No cast
-    // or other loan is active, and both writes are within its prepared bank.
-    unsafe { std::slice::from_raw_parts_mut(queries.flags_ptr(),2).copy_from_slice(&[1,0]); }
+    assert!(queries.prediction_flags(&[1., 0.]));
     (state,queries)
 }
 fn cast(scene: &mut (State,Collision)) {
@@ -31,22 +29,14 @@ fn cast(scene: &mut (State,Collision)) {
 fn hull_queries_are_isolated_when_interleaved_and_on_separate_threads() {
     let mut a=scene(false); let mut b=scene(true);
     let mut boundary = Box::new(collision::CollisionOwner::new());
-    // SAFETY: only this test accesses these independent boundary reservations.
-    // All following casts use their own buffers, including on worker threads.
-    unsafe {
-        std::slice::from_raw_parts_mut(boundary.candidates_ptr(),2).fill(9876);
-        std::slice::from_raw_parts_mut(boundary.enabled_ptr(),2).fill(87);
-    }
+    boundary.candidates_mut()[..2].fill(9876);
+    boundary.enabled_mut()[..2].fill(87);
     for _ in 0..32 {cast(&mut a);cast(&mut b);cast(&mut a);}
     let threads:Vec<_>=(0..4).map(|i|std::thread::spawn(move|| {
         let mut scene=scene(i%2==0);
         for _ in 0..2000 {cast(&mut scene);}
     })).collect();
     for thread in threads {thread.join().unwrap();}
-    // SAFETY: threads have joined. These reservations are alive for the test
-    // owner and were initialized above, before any native query ran.
-    unsafe {
-        assert_eq!(std::slice::from_raw_parts(boundary.candidates_ptr(),2),[9876,9876]);
-        assert_eq!(std::slice::from_raw_parts(boundary.enabled_ptr(),2),[87,87]);
-    }
+    assert_eq!(boundary.candidates_mut()[..2], [9876, 9876]);
+    assert_eq!(boundary.enabled_mut()[..2], [87, 87]);
 }

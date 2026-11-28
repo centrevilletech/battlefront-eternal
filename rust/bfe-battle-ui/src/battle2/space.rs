@@ -1,6 +1,14 @@
 use super::paint::Painter;
-use super::playing::{equipment, gauge, team_color, weapon_rings, CENTRE};
-use super::{Gauge, Seat, Vehicle};
+use super::playing::{equipment, fade, gauge, team_color, weapon_rings, CENTRE};
+use super::{Caption, Gauge, GroundSeat, Occupant, Seat, Vehicle};
+
+/// The seat-change hint is stored under a numeric localization key.
+/// Read its text from the prepared HUD.
+pub const SWITCH_SEATS: &str = "47ea53d7";
+/// Localization key for boarding a vehicle on foot.
+pub const ENTER_VEHICLE: &str = "7f5dc765";
+/// Localization key for operating a turret on foot.
+pub const ENTER_TURRET: &str = "053d95e9";
 
 pub(super) fn flight(
     p: &mut Painter<'_>,
@@ -14,17 +22,83 @@ pub(super) fn flight(
         gauge(p, "player1.energyFraction", energy, f, None);
     }
     equipment(p, &seat.slots, tick, f);
-    p.place(CENTRE);
-    weapon_rings(p, &seat.slots, tick, f, [0., 0.]);
-    if seat.seat == Seat::Pilot {
-        if let Some(prompt) = seat.landing {
-            tooltip(p, takeoff_key, prompt);
+    // A craft's rings stay at the centre; a ground seat's follow its reticle (see `playing::draw`).
+    if seat.ground.is_none() {
+        p.place(CENTRE);
+        weapon_rings(p, &seat.slots, tick, f, [0., 0.]);
+    }
+    let landing = (seat.seat == Seat::Pilot).then_some(seat.landing).flatten();
+    if let Some(prompt) = landing {
+        tooltip(p, takeoff_key, prompt);
+    }
+    if let Some(ground) = seat.ground {
+        seating(p, &ground, tick, f);
+        // Entering a hull with more than one seat brings the seat-change hint for as long as
+        // the seating chart shows (its lifetime is the chart's, INFERRED from the frames).
+        if landing.is_none() && ground.seats.len() > 1 && shown(p, ground.boarded_at, tick, f) > 0. {
+            tooltip(p, "", Caption::Key(SWITCH_SEATS));
         }
     }
 }
 
+/// How far the seating group shows `since` the given tick, by its fade times (in 0.25 s, held
+/// 4 s, out 0.25 s in the game's definition).
+fn shown(p: &Painter<'_>, since: u32, tick: u32, f: f32) -> f64 {
+    let Some(group) = p.catalog.layout.named("player1vehicleseatinggroup") else {
+        return 0.;
+    };
+    let Some(ticks) = tick.checked_sub(since) else {
+        return 0.;
+    };
+    let fraction = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
+    let age = (f64::from(ticks) + f64::from(fraction)) / 60.;
+    fade(group, age).clamp(0., 1.)
+}
+
+/// The game's seating chart (`player1vehicleseating`): one row per seat, seat 0 lowest at the
+/// widget's place and each next seat above it by the row below's text height, as the 2005
+/// game's frames show; each row in its occupant's look (the player himself, another player, a
+/// bot) with the occupant's name, or the empty seat's look with the seat's position. Shown when
+/// the player takes a seat, by the group's fade times.
+fn seating(p: &mut Painter<'_>, ground: &GroundSeat<'_>, tick: u32, f: f32) {
+    let opacity = shown(p, ground.seated_at, tick, f);
+    if opacity <= 0. {
+        return;
+    }
+    let catalog = p.catalog;
+    let layout = &catalog.layout;
+    let Some(list) = layout.named("player1vehicleseating") else {
+        return;
+    };
+    p.place(list.pin);
+    let mut y = list.at[1];
+    for row in ground.seats {
+        let (icon, text) = match row.occupant {
+            Occupant::Empty => ("Empty", "EmptyText"),
+            Occupant::Own => ("self", "SelfText"),
+            Occupant::Player => ("Player", "PlayerText"),
+            Occupant::Ai => ("AI", "AIText"),
+        };
+        if let Some(w) = layout.child(list, icon) {
+            let mut color = w.color;
+            color[3] *= opacity;
+            p.model(&w.mesh, [w.at[0], y], w.scale, color);
+        }
+        let Some(w) = layout.child(list, text) else {
+            continue;
+        };
+        let caption = if row.occupant == Occupant::Empty { row.position } else { row.name };
+        let mut color = w.color;
+        color[3] *= opacity;
+        let value = caption.resolve(catalog);
+        // Each row is centred on its line; the next seat's row stands one line higher.
+        p.game_line(w, [w.at[0], y], [0., 0.], 2, color, format_args!("{value}"));
+        y -= p.line_height(&w.font);
+    }
+}
+
 /// The game's control hints use the tooltip strip at the bottom centre.
-fn tooltip(p: &mut Painter<'_>, key: &str, prompt: super::Caption<'_>) {
+pub(super) fn tooltip(p: &mut Painter<'_>, key: &str, prompt: super::Caption<'_>) {
     let Some(w) = p.catalog.layout.binding("text", "player1.tooltips") else {
         return;
     };
@@ -35,8 +109,15 @@ fn tooltip(p: &mut Painter<'_>, key: &str, prompt: super::Caption<'_>) {
     }
     let text = prompt.resolve(p.catalog);
     let gap = if key.is_empty() { "" } else { " " };
+    // Hints can contain a full sentence and use a larger glyph limit than labels.
+    let labels = p.glyph_limit;
+    p.glyph_limit = TOOLTIP_GLYPHS;
     p.game_text(w, w.at, w.color, format_args!("{key}{gap}{text}"));
+    p.glyph_limit = labels;
 }
+
+/// The most glyphs of one tooltip line.
+const TOOLTIP_GLYPHS: usize = 96;
 
 /// Colour of a critical system's mark by the health left (red, yellow, green), as the 2005
 /// game ramps it; black once destroyed.

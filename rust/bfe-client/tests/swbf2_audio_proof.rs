@@ -15,7 +15,7 @@ use audio_control::swbf2::zero_hash;
 use audio_control::{Collision as SoundCollision, Hit, Point};
 use bfe_client::online::enhanced_audio;
 use bfe_client::online::sound_data::Prepared as SoundPrepared;
-use bfe_client::online::sound_output::{build as build_output, AudioSettings};
+use bfe_client::online::sound_output::{build_for_family, AudioSettings};
 use bfe_content::Value;
 use bfe_content_native::{GameFamily, Loader};
 use std::collections::BTreeSet;
@@ -319,7 +319,7 @@ impl Renderer {
             mono: false,
             clarity: true,
         };
-        let (mut output, _) = build_output(&settings, 2, 1 << 2, None, 1.0, None);
+        let (mut output, _) = build_for_family(bfe_family::GameFamily::Swbf2, &settings, 2, 1 << 2, None, 1.0, None);
         output.take_sources(&mut sp.output);
         let mut enhanced_samples_loaded = 0usize;
         if enhanced && use_upscaled && !sp.enhanced.is_empty() {

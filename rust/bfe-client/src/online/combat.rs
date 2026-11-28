@@ -16,7 +16,7 @@ use bfe_presentation::{
     ordnance_layout::{
         call_kind as ck, net_command as n, net_flag as nf, net_kind as nk, net_type as nt, ordnance_call as call, ordnance_flag as flag,
         ordnance_frame as f, ordnance_header as h, ordnance_kind as kind, ordnance_limits as limits, ordnance_record as r,
-        ordnance_style as s, VERSION,
+        ordnance_style as s, ordnance_style_flag as sf, VERSION,
     },
 };
 use bfe_presentation::sniper_layout::{sniper_flare as flare, sniper_limits as sn, sniper_streak as streak};
@@ -366,6 +366,10 @@ impl Combat {
         let effect_names = library.handles.clone();
         let effect = |name: &str| effect_names.iter().find(|(n, _)| n == name).map(|(_, id)| *id);
         let mut ordnance = Ordnance::new();
+        let swbf2 = content.content.battle.family == bfe_content::GameFamily::Swbf2;
+        if swbf2 {
+            ordnance.set_swbf2_bolts(true);
+        }
         let mut definitions = vec![None; defs.registry.combat.len() + 1];
         let mut styles = Vec::new();
         let mut quads = Vec::new();
@@ -408,6 +412,7 @@ impl Combat {
             row[s::CORE_BATCH] = if laser.is_empty() { -1. } else { quad(laser, &mut prepared) };
             row[s::GLOW_BATCH] = quad("lightglow", &mut prepared);
             row[s::BEAM_BATCH] = if base == "beam" { quad(if laser.is_empty() { "lightglow" } else { laser }, &mut prepared) } else { -1. };
+            let clamp_len = |v: f64| if swbf2 && v.is_finite() { v.min(style::SWBF2_MAX_BOLT_LENGTH) } else { v };
             for (at, key) in [
                 (s::LASER_WIDTH, "LaserWidth"),
                 (s::LASER_LENGTH, "LaserLength"),
@@ -416,15 +421,20 @@ impl Combat {
                 (s::FADE_OUT_TIME, "FadeOutTime"),
                 (s::LIGHT_RADIUS, "LightRadius"),
             ] {
-                row[at] = number(def, key);
+                let value = number(def, key);
+                row[at] = if matches!(at, s::LASER_LENGTH | s::GLOW_RAW | s::BLUR_LENGTH) {
+                    clamp_len(value)
+                } else {
+                    value
+                };
             }
-            row[s::GLOW_LENGTH] = def.get("GlowLength").and_then(bfe_content::Value::as_f64).unwrap_or_else(|| {
+            row[s::GLOW_LENGTH] = clamp_len(def.get("GlowLength").and_then(bfe_content::Value::as_f64).unwrap_or_else(|| {
                 if row[s::LASER_LENGTH] != 0. {
                     row[s::LASER_LENGTH] * 3.
                 } else {
                     0.
                 }
-            });
+            }));
             row[s::LIGHT_COLOR..s::LIGHT_COLOR + 3].copy_from_slice(&color(def, "LightColor"));
             row[s::GLOW_COLOR..s::GLOW_COLOR + 3].copy_from_slice(&color(def, "LaserGlowColor"));
             row[s::FLIGHT] = if base == "bullet" || base == "fatray" {
@@ -441,7 +451,11 @@ impl Combat {
             // texture's saturated texels when that texture has one
             // (textureHue).
             let authored: style::Content = serde_json::from_value(authored_look(def)).unwrap_or_default();
-            let look = style::row(&authored, true);
+            let look = if swbf2 {
+                style::row_swbf2(&authored, true)
+            } else {
+                style::row(&authored, true)
+            };
             row[s::LOOK_COLOR..s::LOOK_COLOR + 3].copy_from_slice(&look[s::LOOK_COLOR..s::LOOK_COLOR + 3]);
             for at in [s::LOOK_GLOW, s::LOOK_CORE, s::LOOK_LENGTH, s::LOOK_BRIGHTNESS, s::LOOK_LIGHT_RADIUS] {
                 row[at] = look[at];
@@ -449,11 +463,17 @@ impl Combat {
             let hue=style::resources(&authored,0,true)["hue"].as_str().and_then(|name|prepared.textures.get(name))
                 .and_then(|image|content.textures.cpu_pixels(*image).ok()).map(|pixels|style::texture_hue(&pixels));
             if let Some(hue) = hue.filter(|hue| !hue.is_empty()) {
-                row[s::LOOK_COLOR..s::LOOK_COLOR + 3].copy_from_slice(&style::vivid(&hue, 1.6));
+                if swbf2 && hue.len() >= 3 {
+                    row[s::LOOK_COLOR..s::LOOK_COLOR + 3].copy_from_slice(&hue[..3]);
+                } else {
+                    row[s::LOOK_COLOR..s::LOOK_COLOR + 3].copy_from_slice(&style::vivid(&hue, 1.6));
+                }
             }
-            // Only a 2005 beam draws a second pass; a 2004 style keeps its zero.
-            if base == "beam" && content.content.battle.family == bfe_content::GameFamily::Swbf2 {
-                row[s::BEAM_GLOW_WIDTH] = swbf2::beam_glow_width(def);
+            if swbf2 {
+                row[s::STYLE_FLAGS] = (1u32 << sf::SWBF2) as f64;
+                if base == "beam" {
+                    row[s::BEAM_GLOW_WIDTH] = swbf2::beam_glow_width(def);
+                }
             }
             ordnance.set_style(index);
             let terrain = def.get("ImpactEffectTerrain").and_then(bfe_content::Value::as_str);
@@ -479,7 +499,8 @@ impl Combat {
             let name = def.get("GeometryName").and_then(bfe_content::Value::as_str).unwrap_or("");
             let trail = def.get("TrailEffect").and_then(bfe_content::Value::as_str).and_then(effect);
             let fade_out_ticks = if base == "beam" { number(def, "FadeOutTime").max(0.) * 60. } else { 0. };
-            let rail = (number(def, "FadeOutTime") > 0.).then(|| (rail_color(def), number(def, "Velocity") * number(def, "LifeSpan")));
+            let rail = (!(swbf2 && base == "beam") && number(def, "FadeOutTime") > 0.)
+                .then(|| (rail_color(def), number(def, "Velocity") * number(def, "LifeSpan")));
             styles.push(Style { model: Model::new(content, bridge, textures, name, shadow_cascades)?, impact, explosion, trail, rail, fade_out_ticks });
         }
         // PredictedShots.fire: only a bolt flies straight enough to draw
@@ -515,8 +536,12 @@ impl Combat {
             .collect();
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
+        let mut presented: bfe_presentation::Content = serde_json::from_value(library.descriptor.clone()).map_err(|e| e.to_string())?;
+        // A 2005 model particle stands as its effect is turned (a shield
+        // generator's glass tank upright round its beam).
+        presented.held_model_turn = content.content.battle.family == bfe_content::GameFamily::Swbf2;
         let effects = bfe_presentation::Presentation::new(
-            serde_json::from_value(library.descriptor.clone()).map_err(|e| e.to_string())?,
+            presented,
             bfe_presentation::Limits { effects: 1024, emitters: 4096, particles: particle_limit, commands: 2048, events: 32768 },
         );
         let mut particles = prepared.admit(content, bridge, textures, resources)?;
@@ -1508,6 +1533,11 @@ impl Combat {
                 }
             }
         }
+        if let Some(mission) = &mut self.mission_effects {
+            mission.flush_launches(tick, &self.bolts[..self.top], &mut self.effects, |owner, def| {
+                muzzle(owner, def)
+            });
+        }
         // PredictedShots.update and draw: the player's own bolts on the
         // frame clock, each until its flight (and fade) is over.
         let now = self.clock;
@@ -1945,6 +1975,19 @@ mod record_tests {
     fn every_bolt_and_the_net_record_fit_the_ordnance_input() {
         assert!(super::BOLTS + super::COSMETICS + 1 <= super::limits::RECORDS);
     }
+}
+
+#[cfg(test)]
+pub(super) fn census_color(def: &bfe_content::Value, key: &str) -> [f64; 3] {
+    color(def, key)
+}
+#[cfg(test)]
+pub(super) fn census_authored_look(def: &bfe_content::Value) -> serde_json::Value {
+    authored_look(def)
+}
+#[cfg(test)]
+pub(super) fn census_rail_color(def: &bfe_content::Value) -> [f64; 3] {
+    rail_color(def)
 }
 
 fn lookup_effect_released(effect_names: &[(String, usize)], name: &str) -> Option<usize> {

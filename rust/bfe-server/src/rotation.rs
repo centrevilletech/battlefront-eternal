@@ -1,7 +1,7 @@
 //! rotate's playlist position, fresh match token and admission deadline.
 //! Scheduling is cold: keep the finished world visible until its delay expires.
 use bfe_server::{
-    config::{check_families, entry_has_content, names_swbf2, query_for_rotation_family, rotation_family, with_friendly_fire, ServerConfig},
+    config::{check_families, entry_has_content, names_swbf2, query_for_rotation_family, rotation_family, with_ai_settings, with_friendly_fire, ServerConfig},
     local_server::{random_match_hex, with_match_param},
 };
 use std::time::{Duration, Instant};
@@ -75,7 +75,7 @@ impl Rotation {
         check_families(&active.rotation[..1], active.gate)?;
         let token = random_match_hex();
         let query = with_match_param(
-            &with_friendly_fire(&query_for_rotation_family(family, &active.rotation[0], &active.ai)?, active.friendly_fire),
+            &with_ai_settings(&with_friendly_fire(&query_for_rotation_family(family, &active.rotation[0], &active.ai)?, active.friendly_fire), &active),
             &token,
         );
         let delay_ms = if advance {
@@ -87,15 +87,14 @@ impl Rotation {
             3_000
         };
         self.index = index;
-        self.next = Some(PendingMatch {
+        Ok(self.next.insert(PendingMatch {
             config: active,
             family,
             query,
             token,
             delay_ms,
             at: now + Duration::from_millis(delay_ms),
-        });
-        Ok(self.next.as_ref().unwrap())
+        }))
     }
 
     /// Take a plan once. Listener teardown and admission run on the service

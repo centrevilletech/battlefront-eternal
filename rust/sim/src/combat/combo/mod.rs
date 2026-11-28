@@ -1823,6 +1823,26 @@ pub fn step_soldier_combo_and_move(
     scene: &mut Scene<'_>,
     dt: f64,
 ) -> Result<(StepOutput, bool), ProfileError> {
+    step_soldier_combo_and_move_carrying(machine, combo_state, combo_input, mover, move_state, base_tuning,
+        base_input, base_actions, scene, dt, false)
+}
+
+/// [`step_soldier_combo_and_move`] for a soldier who may be holding a flag: a
+/// carrier's jet jump (a hero's Force double jump) neither starts nor goes on.
+#[allow(clippy::too_many_arguments)]
+pub fn step_soldier_combo_and_move_carrying(
+    machine: &ComboMachine,
+    combo_state: &mut ComboState,
+    combo_input: &ComboInput,
+    mover: &mut Mover,
+    move_state: &mut move2::State,
+    base_tuning: &move2::Tuning,
+    base_input: &MoveInput,
+    base_actions: move2::Actions,
+    scene: &mut Scene<'_>,
+    dt: f64,
+    carrying: bool,
+) -> Result<(StepOutput, bool), ProfileError> {
     let moving = mover.velocity.x * mover.velocity.x + mover.velocity.z * mover.velocity.z >= 1.0;
     let body = BodyContext::from_mover(mover, move_state, moving);
 
@@ -1878,7 +1898,7 @@ pub fn step_soldier_combo_and_move(
         false,
         dt,
     );
-    let prep = prepare_movement_hook(
+    let mut prep = prepare_movement_hook(
         base_tuning,
         base_input,
         base_actions,
@@ -1886,6 +1906,7 @@ pub fn step_soldier_combo_and_move(
         &filtered_combo,
         &out,
     );
+    prep.override_.end_jet |= carrying;
     let permission = crate::movement::advance_profiled(
         mover,
         &prep.input,

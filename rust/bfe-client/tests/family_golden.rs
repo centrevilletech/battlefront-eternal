@@ -26,14 +26,19 @@ use std::path::{Path, PathBuf};
 
 const RELEASED: &str = include_str!("../../bfe-family/tests/fixtures/corpus_2004_client_golden.json");
 const RELEASED_SETTINGS: &str = include_str!("../../bfe-family/tests/fixtures/player_settings_2004_golden.json");
-const UNAVAILABLE: &str = "Battlefront II (2005) is not available in this build";
-/// A join of a 2005 battle this build does not play: the map-free connection.
+/// A join of a 2005 battle whose game data the player has not prepared: the
+/// map-free connection.
 const SITS_OUT: &str = "sits out";
+/// A join of a 2004 battle whose map the player has not prepared: the same
+/// connection, asked for in the 2004 hello.
+const SITS_OUT_2004: &str = "sits out a 2004 battle";
 
-// What a join made of a reply: SITS_OUT for a 2005 battle it sits out, having
-// read no content; else the reason it stopped ("" when it went on).
+// What a join made of a reply: SITS_OUT for a 2005 battle it sits out and
+// SITS_OUT_2004 for a 2004 one, having read no content; else the reason it
+// stopped ("" when it went on).
 fn join_outcome(address: &str, root: &Path, identity: &Path) -> String {
-    match info::prepare(address, root, identity, "Pilot", None, bfe_family::Gate::BUILT) {
+    match info::prepare(address, root, identity, "Pilot", None, None, bfe_family::Gate::BUILT) {
+        Ok((_, selection, _)) if selection.sits_out() && selection.family == GameFamily::Swbf1 => SITS_OUT_2004.into(),
         Ok((_, selection, _)) if selection.sits_out() => SITS_OUT.into(),
         Ok(_) => String::new(),
         Err(error) => error.to_string(),
@@ -58,7 +63,7 @@ fn every_2004_entry_keeps_the_released_host_browser_and_playlist_answers() {
         .collect();
     let contract = ServerContract::current();
     let mut differences = Vec::new();
-    let (mut approved, mut approved_differences) = (0, Vec::new());
+    let (mut approved, mut approved_2005, mut approved_differences) = (0, 0, Vec::new());
     for row in &rows {
         let input = row["input"].as_str().unwrap();
         let mut note = |what: &str, now: Value| {
@@ -74,11 +79,23 @@ fn every_2004_entry_keeps_the_released_host_browser_and_playlist_answers() {
         note("id", json!(item.map_id()));
         let two = ServerEntry { id: "s".into(), name: "S".into(), rotation: vec![item.clone(), item.clone()], ..ServerEntry::default() };
         let next = describe_server(&two, &catalog, &contract).facts.into_iter().find(|(k, _)| *k == "NEXT").map(|(_, v)| v);
+        // The second approved change: a well-formed 2005 entry is named in the
+        // game's words (its title, else its id and the year, and its mode), never
+        // by the raw qualified id a released client showed.
+        let well_formed_2005 = bfe_family::swbf2::Entry::parse_complete(input)
+            .or_else(|| bfe_family::swbf2::Entry::parse_short(input))
+            .is_some();
         match approved_next_title(input, &catalog) {
             Some(title) => {
                 approved += 1;
                 if next.as_deref() != Some(title) {
                     approved_differences.push(format!("next {input:?}: approved {title:?}, now {next:?}"));
+                }
+            }
+            None if well_formed_2005 => {
+                approved_2005 += 1;
+                if next.as_deref().is_none_or(|n| n.starts_with("SWBF2/")) {
+                    approved_differences.push(format!("next {input:?}: a 2005 entry in the game's words, now {next:?}"));
                 }
             }
             None => note("next", json!(next)),
@@ -99,6 +116,7 @@ fn every_2004_entry_keeps_the_released_host_browser_and_playlist_answers() {
     }
     assert!(rows.len() > 200);
     assert!(approved > 0, "the corpus exercises the approved NEXT title");
+    assert!(approved_2005 > 0, "the corpus exercises the 2005 NEXT title");
     differences.extend(approved_differences);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
@@ -159,13 +177,13 @@ fn legacy_listing_text_allows_a_fresh_check_of_the_pinned_server() {
 fn a_cached_probe_allows_a_new_check_of_the_current_game() {
     let contract = ServerContract::current();
     let mut browser = bfe_online::browser::ServerBrowser::new(contract.clone());
-    // A fresh reply whose current battle is the 2005 game is not joinable from
-    // the list; one whose next battle is (its current one is 2004) is: the next
-    // one is sat out when it comes.
+    // The build plays both games: a fresh reply whose current or next battle
+    // is the 2005 game is joinable from the list as a cached one is (a player
+    // without its game data sits it out when it comes).
     for (body, probe_playable, cached_playable) in [
-        (r#"{"id":"one","rotation":["swbf2/moon:rep"]}"#, false, true),
+        (r#"{"id":"one","rotation":["swbf2/moon:rep"]}"#, true, true),
         (r#"{"id":"one","next":{"query":"?map=swbf2/moon"}}"#, true, true),
-        (r#"{"id":"one","battle":{"family":"swbf2"}}"#, false, false),
+        (r#"{"id":"one","battle":{"family":"swbf2"}}"#, true, true),
     ] {
         let probe = ServerEntry::read_info(body.as_bytes()).unwrap();
         assert_eq!(compatible(&probe, &contract), probe_playable, "{body}");
@@ -252,8 +270,8 @@ fn reply(query: &str) -> Value {
     })
 }
 
-// A released reply (with JSON nulls) reads and goes on to the content, which is
-// missing here. A reply that names the 2005 game anywhere is sat out by this
+// A released reply (with JSON nulls) reads as a 2004 battle, whose map this
+// player has not prepared: it is sat out, reading no content. A reply that names the 2005 game anywhere is sat out by this
 // build, which does not play that game: it reads no content. A game this build
 // does not know, two games or a next battle it cannot load are refused before
 // the content, before the endpoint and before the player identity file is made.
@@ -265,10 +283,10 @@ fn a_released_reply_reads_and_a_2005_reply_is_sat_out_before_content() {
     let query = "?map=kam1&side=cw&ai=enhanced&seed=1&match=00000000000000000000000000000000";
     let prepare = |body: Value| join_outcome(&info_server(body, 1), &root, &identity);
 
-    assert_eq!(prepare(reply(query)), "missing map content");
+    assert_eq!(prepare(reply(query)), SITS_OUT_2004);
     let mut odd = reply("?map=kam1&side=all&family=swbf2&ai=enhanced&seed=1");
     odd["rotation"] = json!(["swbf1/kam1:all&family=swbf2:duel"]);
-    assert_eq!(prepare(odd), "missing map content", "a 2004 entry's side text is not a declaration");
+    assert_eq!(prepare(odd), SITS_OUT_2004, "a 2004 entry's side text is not a declaration");
 
     // Each of these names the 2005 game in one place and nothing else names a game.
     let mut sat_out = Vec::new();
@@ -290,7 +308,9 @@ fn a_released_reply_reads_and_a_2005_reply_is_sat_out_before_content() {
     // sat out when it comes.
     let mut next = reply(query);
     next["next"] = json!({"query": "?map=swbf2/kam1&side=all&ai=enhanced&seed=1&match=11111111111111111111111111111111", "delayMs": 0});
-    assert_eq!(prepare(next), "missing map content");
+    assert_eq!(prepare(next), SITS_OUT_2004);
+    // Those joins went on to the endpoint, which made the player identity; none of the refusals below may.
+    std::fs::remove_file(&identity).unwrap();
     // An announced next battle in another namespace cannot be loaded: refused before content.
     let mut unusable = reply(query);
     unusable["next"] = json!({"query": "?map=swbf9/kam1&side=all&match=11111111111111111111111111111111", "delayMs": 0});
@@ -335,8 +355,10 @@ fn every_reply_a_released_client_read_still_reads_and_every_game_it_names_counts
         r#""battle":{"map":"kam1","family":7},"rotation":[{"family":null,"map":"kam1"}]"#.to_string(),
         r#""battle":{"family":"swbf1","family":"SWBF1"},"rotation":["swbf1/kam1:all:conquest"]"#.to_string(),
     ] {
-        assert_eq!(prepare(released.clone()), "missing map content", "{released}");
+        assert_eq!(prepare(released.clone()), SITS_OUT_2004, "{released}");
     }
+    // Those joins went on to the endpoint, which made the player identity; none of the refusals below may.
+    std::fs::remove_file(&identity).unwrap();
     for two in [
         r#""rotation":[{"family":"swbf1","map":"swbf2/kam1","mode":"eli"}]"#,
         r#""rotation":[{"map":"swbf2/kam1","family":"swbf1","mode":"eli"}]"#,
@@ -363,15 +385,17 @@ fn the_browser_and_the_join_read_every_row_alike() {
     let root = dir.join("no-content");
     let identity = dir.join("identity.key");
     let current = ServerContract::current();
+    // A well-formed 2005 battle is joinable: the join sits it out here (no
+    // game data prepared). A row the join refuses is not joinable in the list.
     for (row, joinable, outcome) in [
-        (r#""query":"?map=kam1&side=all","rotation":["swbf2/tat2::eli"]"#, false, SITS_OUT),
-        (r#""query":"?map=kam1&side=all","rotation":["swbf2/tat2"]"#, false, SITS_OUT),
-        (r#""query":"?map=kam1&side=all","rotation":["SWBF2/tat2:gcw:eli"]"#, false, SITS_OUT),
+        (r#""query":"?map=kam1&side=all","rotation":["swbf2/tat2::eli"]"#, true, SITS_OUT),
+        (r#""query":"?map=kam1&side=all","rotation":["swbf2/tat2"]"#, true, SITS_OUT),
+        (r#""query":"?map=kam1&side=all","rotation":["SWBF2/tat2:gcw:eli"]"#, true, SITS_OUT),
         (r#""query":"?map=kam1&side=all","rotation":["SWBF2/tat2"]"#, true, ""),
         (r#""query":"?map=kam1&side=all","rotation":[" swbf2/nab2/rep"]"#, true, ""),
         (r#""query":"?map=kam1&side=all","rotation":[{"family":"swbf1","map":"swbf2/tat2"}]"#, false, "two games"),
-        (r#""query":"?map=kam1&side=all","rotation":[{"map":"SWBF2/tat2"}]"#, false, SITS_OUT),
-        (r#""query":"?map=swbf2%2Ftat2&side=all""#, false, SITS_OUT),
+        (r#""query":"?map=kam1&side=all","rotation":[{"map":"SWBF2/tat2"}]"#, true, SITS_OUT),
+        (r#""query":"?map=swbf2%2Ftat2&side=all""#, true, SITS_OUT),
         (r#""query":"?m%61p=tat2&map=swbf2/tat2&side=all""#, true, ""),
         (r#""query":"?map&map=swbf2/tat2""#, true, ""),
         (r#""query":"?map=kam1&side=all","battle":{"map":"tat2","family":"swbf9"}"#, false, "does not know"),
@@ -380,7 +404,7 @@ fn the_browser_and_the_join_read_every_row_alike() {
         (r#""query":"?side=all","battle":{"map":"tat2","era":"gcw"}"#, true, ""),
         (r#""query":"?map=kam1&side=all","rotation":["mods/kam1:all:conquest",{"family":"swbf2","map":"tat2"}]"#, true, ""),
         (r#""query":"?map=kam1&side=all","rotation":[{"map":"mods/hot1"},{"map":"SWBF1/hot1"}]"#, true, ""),
-        (r#""query":"?map=kam1","battle":["swbf2/one"]"#, false, SITS_OUT),
+        (r#""query":"?map=kam1","battle":["swbf2/one"]"#, true, SITS_OUT),
         (r#""query":"?map=kam1","battle":["kam1","","rep","cw","custom"],"next":{"query":"?map=swbf2%2Fone"}"#, true, ""),
         (r#""query":"?map=kam1","battle":["kam1","","rep","cw","custom"],"next":{"query":"?map=swbf9%2Fone"}"#, false, "cannot load"),
         (r#""query":"?map=kam1","next":{"query":"?map=next"}"#, true, ""),
@@ -395,10 +419,15 @@ fn the_browser_and_the_join_read_every_row_alike() {
         let listed = ServerEntry::read_info(text.as_bytes()).unwrap_or_else(|e| panic!("{row}: {e}"));
         assert_eq!(compatible(&listed, &current), joinable, "browser {row}");
         let join = join_outcome(&raw_info_server(text.clone(), 1), &root, &identity);
-        let admitted = join == "missing map content" || join == "invalid content selection";
+        // A battle is admitted when the join goes on with it: a well-formed 2005 battle sat out (no game data
+        // prepared here), a 2004 battle sat out without its map, or read on to the content when its query names
+        // no map (here: none prepared, or an invalid selection).
+        let admitted = join == SITS_OUT || join == SITS_OUT_2004 || join == "missing map content" || join == "invalid content selection";
         assert_eq!(admitted, joinable, "join {row}: {join}");
-        if !joinable {
-            assert!(join == SITS_OUT && outcome == SITS_OUT || join != SITS_OUT && join.contains(outcome), "join {row}: {join}");
+        if outcome == SITS_OUT {
+            assert_eq!(join, SITS_OUT, "join {row}");
+        } else if !joinable {
+            assert!(join.contains(outcome), "join {row}: {join}");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -427,7 +456,7 @@ fn an_announced_2005_battle_is_taken_as_a_current_one() {
 }
 
 #[test]
-fn launch_arguments_naming_two_games_or_the_2005_game_are_refused_before_content() {
+fn launch_arguments_naming_two_games_are_refused_and_the_2005_game_reaches_its_content() {
     let dir = scratch("local");
     let root = dir.join("no-content").display().to_string();
     let parse = |args: &[&str]| {
@@ -441,8 +470,9 @@ fn launch_arguments_naming_two_games_or_the_2005_game_are_refused_before_content
         &["--local", "swbf2/kam1", "--mode", "hunt"],
         &["--local", "kam1", "--family", "swbf2"],
     ] {
+        // Two games are refused; the 2005 game reaches its content (missing here).
         let refused = Prepared::new(&parse(args)).err().unwrap_or_default();
-        assert!(refused == UNAVAILABLE || refused.contains("name different games"), "{args:?}: {refused}");
+        assert!(!refused.is_empty() && !refused.contains("not available"), "{args:?}: {refused}");
     }
     // A 2004 launch reaches its content (missing here), as it always did.
     let missing = Prepared::new(&parse(&["--local", "kam1", "--side", "rep"])).err().unwrap_or_default();

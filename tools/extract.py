@@ -75,7 +75,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The game as Steam installs it, copied whole: data/game/install holds
 # GameData (the game program, and Data/_LVL_PC with the archives) and Manuals.
 # BFE_GAME_DIR reads an installation in place instead (tools/zero_paths.py).
-from zero_paths import GAME, shared_lock, write_text_lf  # noqa: E402
+from zero_paths import GAME, resolve, shared_lock, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 
@@ -104,7 +104,7 @@ def first_person_archive(name):
     if not parts:
         return None
     parts[-1] = parts[-1] if parts[-1].lower().endswith(".lvl") else parts[-1] + ".lvl"
-    path = GAME / zero_family.profile().fpm_dir
+    path = resolve(GAME, zero_family.profile().fpm_dir)
     for part in parts:
         exact = path / part
         if not exact.exists():
@@ -979,14 +979,16 @@ def invert_rigid(m):
     return [rt[0], rt[1], rt[2], 0.0, rt[3], rt[4], rt[5], 0.0, rt[6], rt[7], rt[8], 0.0, inv_t[0], inv_t[1], inv_t[2], 1.0]
 
 
-def rig_parts(parts, skeleton):
+def rig_parts(parts, skeleton, keep_hard_skin=False):
     """A model's parts for posing at runtime, each in the space of the bone it
     hangs from. A hard-skinned part is split into one part per bone, each
-    triangle going with its first vertex's bone. A soft-skinned part (the
-    sarlacc tentacle, Jabba, the rancor) stays whole, in the model's space,
-    each vertex with its three bones and weights: split by bone, its
-    pieces came apart wherever the creature bent (metres apart at the
-    tentacle's joints)."""
+    triangle going with its first vertex's bone, unless `keep_hard_skin` is set
+    and the part has triangles spanning multiple bones (e.g. a 2005 creature or
+    walker hull drawn by the skinned hull pipeline, where splitting rips the
+    body open at every joint). A soft-skinned part (the sarlacc tentacle,
+    Jabba, the rancor) stays whole, in the model's space, each vertex with its
+    three bones and weights: split by bone, its pieces came apart wherever the
+    creature bent (metres apart at the tentacle's joints)."""
     out = []
     for part in parts:
         if part.get("skinJoints") and skeleton:
@@ -998,6 +1000,11 @@ def rig_parts(parts, skeleton):
             joints = [bmap[k] if k < len(bmap) and bmap[k] < len(skeleton["names"]) else 0 for k in part["skin"]]
         if not joints or not skeleton:
             out.append(part)
+            continue
+        if keep_hard_skin and any(len({joints[v] for v in part["indices"][i:i + 3]}) > 1
+                                  for i in range(0, len(part["indices"]) - 2, 3)):
+            out.append({**part, "bone": None, "joints": joints,
+                        "local_positions": part["positions"], "local_normals": part["normals"]})
             continue
         names = skeleton["names"]
         groups = {}
@@ -2367,7 +2374,7 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     used |= {part["texture"] for parts in fx_meshes.values() for part in parts} | fx_textures
 
     # The HUD's fonts and text, from core.lvl.
-    core = GAME / "core.lvl"
+    core = resolve(GAME, "core.lvl")
     core_data = core.read_bytes() if core.exists() else b""
     fonts, pages = collect_fonts(core_data)
     fonts = {name: font for name, font in fonts.items() if name in HUD_FONTS}
@@ -2420,7 +2427,8 @@ def main():
                         help="one part alone: the sides' units (--side), what every side shares (from the sides extracted so far "
                              "and the catalog's maps), the map with its audio and AI, or the audio alone")
     parser.add_argument("--skip-shared", action="store_true", help="the map alone, its sides and common/ being extracted already (tools/prepare.py); --only map")
-    parser.add_argument("--manifest", type=Path, help="optional JSON manifest from bfe-script-tool (swbf2)")
+    parser.add_argument("--manifest", type=Path, action="append",
+                        help="optional JSON manifest from bfe-script-tool (swbf2; repeatable: one per mission of the map)")
     parser.add_argument("--sky-sub", help="optional sky sub-archive name in spa_sky.lvl (swbf2)")
     args = parser.parse_args()
     if zero_family.is_swbf2():

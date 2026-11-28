@@ -163,10 +163,36 @@ fn pull_values(pose: &HullPose, pad: &[f64; 16], visual: [f64; 3]) -> Vec<f64> {
 /// The stage: `new Vehicles` then attachF2, every call dispatched in the
 /// page's order and kept in `rows`.
 pub fn construct(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(), AdmitError> {
-    if cx.battle.family == bfe_content::GameFamily::Swbf2 && cx.battle.vehicle_def.is_none() {
-        return construct_swbf2_props_only(world, cx, rows);
+    if cx.battle.family == bfe_content::GameFamily::Swbf2 {
+        return if cx.battle.vehicle_def.is_none() {
+            construct_swbf2_props_only(world, cx, rows)
+        } else {
+            construct_swbf2_with_vehicles(world, cx, rows)
+        };
     }
     construct_swbf1(world, cx, rows)
+}
+
+/// A 2005 ground battle with craft: the 2005 props' bodies, then the same hull construction the
+/// 2004 battle runs (every hull of the pads' classes, the pads, the seats and weapons).
+fn construct_swbf2_with_vehicles(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(), AdmitError> {
+    let data = cx.battle.vehicle_def.clone().ok_or_else(|| error("a battle with craft has no vehicle pack"))?;
+    let kernel = cx.ids.kernel.as_ref().ok_or(AdmitError::Unavailable(Stage::Kernels))?.world as usize;
+    construct_swbf2_prop_bodies(world, cx)?;
+    let mut props = Vec::new();
+    let posed = prop_poses(world, cx, &mut props);
+    rows.calls.push((Stage::Fleet, props));
+    posed?;
+    let mut gear = Vec::new();
+    let landed = gear_feet(world, cx, &mut gear);
+    rows.calls.push((Stage::Fleet, gear));
+    landed?;
+    let mut poses = Vec::new();
+    let constructed = construct_vehicles(world, cx, &data, kernel, &mut poses);
+    rows.calls.push((Stage::Fleet, poses));
+    let (mut made, hulls, extras, shapes) = constructed?;
+    for m in &mut made { m.target = world.sim.store.units.add(|id| Member::VehicleTarget(Ref::new(id, 0))); }
+    attach_f2(world, cx, rows, &data, &mut made, &hulls, &extras, &shapes, kernel)
 }
 
 // Released 2004 fleet::construct kept verbatim.
@@ -424,7 +450,11 @@ fn attach_f2(world: &mut World, cx: &mut Cx, rows: &mut Rows, data: &Value, made
     // tuning, then the seat owner (fleet::prefix), with the fleet imported
     // between the tuning and f2_seats_init as F2Sim's constructor does.
     let mut planned_strings = cx.strings.clone();
-    let mut prefix = fleet::prefix(cx.battle, &mut planned_strings)?;
+    let mut prefix = if cx.battle.family == bfe_content::GameFamily::Swbf2 {
+        fleet::prefix_with_collision(cx.battle, &cx.content.collision, &mut planned_strings)?
+    } else {
+        fleet::prefix(cx.battle, &mut planned_strings)?
+    };
     let seats_init = prefix.pop().filter(|export| export.name == "f2_seats_init").ok_or_else(|| error("the pack prefix does not end with f2_seats_init"))?;
     let mut calls = Vec::with_capacity(prefix.len());
     for export in prefix { calls.push(export.in_context(cx, Stage::Fleet)?); }

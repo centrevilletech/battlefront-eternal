@@ -8,7 +8,7 @@ use super::posts::{self, post_ref, spawn_post, SpawnFacts};
 use super::rules::{new_character, spend};
 use super::world::SpawningWorld;
 use super::stats::{Text, ContextText};
-use crate::gen::{Character, PlayerId, PostRef, Spawn, SpawnClass, SpawnPost, SpawnTeam, Spawning, Store, Unit};
+use crate::gen::{Character, PlayerId, PostRef, Spawn, SpawnClass, SpawnPost, SpawnTeam, Spawning, Store, Unit, Vehicle};
 use crate::store::{Nullable, Ref, StrId, Strings, TypedArray};
 use jsrt::conv::{fround, to_int32};
 
@@ -986,11 +986,13 @@ pub fn update_character_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r
 fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bool, world: &mut W,
     random: &mut dyn ContextDraws<W>, scratch: &mut Scratch) -> [f64; 4] {
     let view = posts::spawn_facts(s, post, world);
+    let avoid = world.avoids_hulls();
     if let SpawnPost::Post(r) = post {
         let ai = s.post.get(r).expect("a post").ai.as_ref();
         let path = ai.and_then(|a| if allied { a.ally_path.as_ref() } else { a.spawn_path.as_ref() });
         if let Some(path) = path.filter(|p| p.present && !p.points.is_empty()) {
-            return path.points[(random.next_in(world) % path.points.len() as f64) as usize];
+            let first = (random.next_in(world) % path.points.len() as f64) as usize;
+            return if avoid { first_clear_of_hulls(s, &path.points, first) } else { path.points[first] };
         }
     }
     if !allied && view.class_spawn_points > 0.0 {
@@ -1006,11 +1008,30 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
         };
         if !points.is_empty() {
             let i = random.next_in(world) % view.class_spawn_points;
-            return points.get(i as usize).copied().unwrap_or(points[0]);
+            let first = i as usize;
+            return if avoid && first < points.len() { first_clear_of_hulls(s, points, first) } else { points.get(first).copied().unwrap_or(points[0]) };
         }
     }
     let yaw = if view.yaw != 0.0 && !view.yaw.is_nan() { view.yaw } else { 0.0 };
     [view.position[0], view.position[1], view.position[2], yaw]
+}
+
+/// Whether a living hull stands over a point: the point in the hull's own frame lies inside its footprint, a
+/// soldier's width and a little height beyond it.
+fn hull_covers(v: &Vehicle, at: [f64; 3]) -> bool {
+    let (m, d) = (&v.matrix, [at[0] - v.matrix[12], at[1] - v.matrix[13], at[2] - v.matrix[14]]);
+    let local = [d[0] * m[0] + d[1] * m[1] + d[2] * m[2], d[0] * m[4] + d[1] * m[5] + d[2] * m[6], d[0] * m[8] + d[1] * m[9] + d[2] * m[10]];
+    let reach = [0.6, 1.0, 0.6];
+    (0..3).all(|i| (local[i] - v.center[i]).abs() <= v.size[i] * 0.5 + reach[i])
+}
+
+/// The point of a spawn path a soldier is set down at when the draw chose `first`: that point, or the next one
+/// of the path that no living hull covers (a vehicle pad lies on some spawn paths, and a soldier set down inside
+/// a hull's body cannot walk out of it). Every point covered: the drawn one.
+fn first_clear_of_hulls(s: &Store, points: &[[f64; 4]], first: usize) -> [f64; 4] {
+    (0..points.len()).map(|k| points[(first + k) % points.len()])
+        .find(|p| !s.vehicle.iter().any(|(_, v)| v.alive && hull_covers(v, [p[0], p[1], p[2]])))
+        .unwrap_or(points[first])
 }
 
 /// spawn(character): into the world; if the class can't be
@@ -1182,3 +1203,36 @@ pub fn objective_position<W: super::world::PostsWorld + ?Sized>(s: &Store, r: Re
 }
 
 pub(crate) mod mission;
+
+#[cfg(test)]
+mod hull_tests {
+    use super::*;
+
+    fn hull_at(x: f64, alive: bool) -> Vehicle {
+        let mut matrix = [0.0; 16];
+        for i in [0, 5, 10, 15] { matrix[i] = 1.0; }
+        matrix[12] = x;
+        Vehicle { alive, matrix, center: [0.0, 1.0, 0.0], size: [8.0, 3.0, 9.0], ..Default::default() }
+    }
+
+    #[test]
+    fn a_spawn_point_a_living_hull_covers_is_passed_over_for_the_next_point_of_its_path() {
+        let points = [[10.0, 0.0, 0.0, 0.0], [1.0, 0.0, 2.0, 0.0], [40.0, 0.0, 0.0, 0.0]];
+        let mut store = Store::default();
+        store.vehicle.insert(hull_at(0.0, true));
+        // A point clear of the hull is the one drawn; a covered one gives way to the next that is clear, round the path's end.
+        assert_eq!(first_clear_of_hulls(&store, &points, 0), points[0]);
+        assert_eq!(first_clear_of_hulls(&store, &points, 1), points[2]);
+        assert_eq!(first_clear_of_hulls(&store, &points, 2), points[2]);
+        // The hull's body reaches a soldier's width beyond its footprint, and no further.
+        assert!(hull_covers(&hull_at(0.0, true), [4.5, 0.0, 0.0]));
+        assert!(!hull_covers(&hull_at(0.0, true), [4.7, 0.0, 0.0]));
+        // A hull that is gone covers nothing; every point covered: the drawn one.
+        let mut gone = Store::default();
+        gone.vehicle.insert(hull_at(0.0, false));
+        assert_eq!(first_clear_of_hulls(&gone, &points, 1), points[1]);
+        let mut walled = Store::default();
+        for x in [10.0, 1.0, 40.0] { walled.vehicle.insert(hull_at(x, true)); }
+        assert_eq!(first_clear_of_hulls(&walled, &points, 1), points[1]);
+    }
+}

@@ -29,7 +29,8 @@ import { createHash } from "node:crypto";
 import fsSync, { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { FEED, fetchRelease, fetchTree } from "./feed.js";
+import { FEED, fetchRelease, fetchTree, readBody } from "./feed.js";
+import { readTextFile } from "./fs.js";
 import { installRelease } from "./install.js";
 import { UPDATE_KEYS } from "./keys.js";
 import { INSTALL_RECORD, installedVersions, platformKey, versionsDir } from "./state.js";
@@ -117,14 +118,19 @@ export function serverTree(tree) {
 // The game data a release prepares is named by its inputs: the tools and
 // the Python they run on (the manifest's hashes of them). Releases with the
 // same inputs share prepared data.
-export function dataKey(tree) {
+export function dataKey(tree, families = "swbf1") {
   const lines = tree.files.filter((file) => DATA_INPUTS.some((part) => file.path.startsWith(part))).map((file) => `${file.path} ${file.sha256}`).sort();
+  if (families.includes("swbf2")) {
+    const recorder = tree.files.find((file) => file.path === "resources/host-runtime/server/bfeserver");
+    if (!recorder) throw Error("The release has no Battlefront II mission recorder");
+    lines.push(families, recorder.sha256);
+  }
   return createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 32);
 }
 
 export function readUpdateState(root) {
   let state = {};
-  try { state = JSON.parse(fsSync.readFileSync(path.join(root, STATE_FILE), "utf8")) ?? {}; } catch {}
+  try { state = JSON.parse(readTextFile(path.join(root, STATE_FILE))) ?? {}; } catch {}
   state = { bad: [], prepareFailures: {}, instances: {}, ...state };
   // A state from before instances: it described the main server.
   if (state.current || state.pending) {
@@ -187,9 +193,15 @@ export async function runPreparation({ version, retail, out, jobs, user, spawnIm
     BFE_GAME_DIR: retail, BFE_CONTENT_DIR: out, KTX2_ENCODER: "off",
     PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1", PYTHONIOENCODING: "utf-8",
   };
+  const helper = path.join(tools, "prepare_server.py");
+  const twoGames = exists(helper);
+  const args = twoGames
+    ? ["-u", helper, "prepare", "--game", retail, "--data", out, "--jobs", String(jobs),
+       "--server", path.join(version, RUNTIME.server, "bfeserver")]
+    : ["-u", path.join(tools, "prepare.py"), "--core-only", "--jobs", String(jobs)];
   const logFile = fsSync.createWriteStream(path.join(out, "prepare.log"), { flags: "a" });
   const code = await new Promise((resolve, reject) => {
-    const child = spawnImpl(python, ["-u", path.join(tools, "prepare.py"), "--core-only", "--jobs", String(jobs)], { cwd: tools, env, ...ids, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnImpl(python, args, { cwd: tools, env, ...ids, stdio: ["ignore", "pipe", "pipe"] });
     let buffer = "";
     const line = (text) => {
       if (!text.startsWith("@@")) return;
@@ -213,7 +225,10 @@ export async function runPreparation({ version, retail, out, jobs, user, spawnIm
   });
   await new Promise((resolve) => logFile.end(resolve));
   let state = null;
-  try { state = JSON.parse(await fs.readFile(path.join(out, ".prepare.json"), "utf8")); } catch {}
+  for (const file of [".prepare.json", "swbf2/.content/.prepare-swbf2.json"]) {
+    try { state = JSON.parse(readTextFile(path.join(out, file), 32 << 20)); break; }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
   if (code !== 0 || !state || !Array.isArray(state.failed) || state.failed.length || state.skipped?.length) {
     throw Error(`Preparation failed (exit ${code}${state?.failed?.length ? `; ${state.failed.join(", ")}` : ""}); see ${path.join(out, "prepare.log")}`);
   }
@@ -228,7 +243,7 @@ export async function ensureData({ root, versionDir, key, config, state, prepare
   if (exists(path.join(dir, DATA_RECORD))) return dir;
   const failures = state.prepareFailures[key] ?? 0;
   if (failures >= MAX_PREPARE_ATTEMPTS) throw Error(`Preparation of this release's game data failed ${failures} times; waiting for a newer release`);
-  if (!exists(path.join(config.retail, "GameData"))) throw Error(`No owned game to prepare from at ${config.retail} (the folder holding GameData)`);
+  if (!exists(config.retail)) throw Error(`No owned game to prepare from at ${config.retail}`);
   const staging = path.join(root, "data", `.staging-${key}-${process.pid}`);
   await fs.rm(staging, { recursive: true, force: true });
   log(`preparing game data ${key} with ${path.basename(versionDir)}'s tools from ${config.retail}`);
@@ -257,8 +272,13 @@ export async function ensureData({ root, versionDir, key, config, state, prepare
 // The battles a server plays: its rotation, as queries.
 export function rotationQueries(stateDir) {
   try {
-    const config = JSON.parse(fsSync.readFileSync(path.join(stateDir, "config.json"), "utf8"));
-    return (config.rotation ?? []).map((entry) => /^swbf1\/([a-z0-9_-]+):([a-z0-9_-]+)/i.exec(entry)).filter(Boolean).map((match) => `?map=${match[1]}&side=${match[2]}`);
+    const config = JSON.parse(readTextFile(path.join(stateDir, "config.json")));
+    return (config.rotation ?? []).flatMap((entry) => {
+      const first = /^swbf1\/([a-z0-9_-]+):([a-z0-9_-]+)/i.exec(entry);
+      if (first) return [`?map=${first[1]}&side=${first[2]}`];
+      const second = /^swbf2\/([a-z0-9_]+):(cw|gcw|):([a-z0-9_]+)$/.exec(entry);
+      return second ? [`?map=swbf2/${second[1]}&era=${second[2]}&mode=${second[3]}`] : [];
+    });
   } catch {
     return ["?map=nab2&side=rep"];
   }
@@ -267,7 +287,7 @@ export function rotationQueries(stateDir) {
 // The release's network contract, once every battle it is to play has
 // fingerprinted on the data (a missing or unreadable file stops it here,
 // not after the swap).
-export async function checkRelease({ engine, data, queries }) {
+export async function checkRelease({ engine, data, queries = [], stateDirs = [] }) {
   const { NETWORK_CONTRACT } = await import(pathToFileURL(path.join(engine, "src", "runtime", "network-contract.js")).href);
   const { contentHash } = await import(pathToFileURL(path.join(engine, "src", "runtime", "content-hash.js")).href);
   const fetcher = async (name) => {
@@ -275,6 +295,14 @@ export async function checkRelease({ engine, data, queries }) {
     catch (error) { if (error.code === "ENOENT") return new Response("", { status: 404 }); throw error; }
   };
   for (const query of new Set(queries)) await contentHash(query, fetcher);
+  const server = path.join(path.dirname(engine), "server", "bfeserver");
+  for (const dir of stateDirs) {
+    const result = spawnSync(server, ["--dir", dir, "--check-content"], {
+      env: { ...process.env, BFE_DATA_DIR: data }, encoding: "utf8",
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw Error(result.stderr.trim() || `Could not check the playlist in ${dir}`);
+  }
   return NETWORK_CONTRACT;
 }
 
@@ -283,7 +311,7 @@ export async function checkRelease({ engine, data, queries }) {
 async function getJson(url, fetchImpl, timeoutMs = 3000) {
   const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw Error(`${url} answered ${response.status}`);
-  return response.json();
+  return JSON.parse((await readBody(response, 131072)).toString("utf8"));
 }
 
 // How many players are on the server: a number, or null when that cannot be
@@ -411,7 +439,7 @@ export async function cleanup({ root, keepVersions, links = [root], manualDone =
   const keep = new Set(keepVersions.filter(Boolean));
   const dataInUse = new Set();
   for (const version of keep) {
-    try { dataInUse.add(JSON.parse(fsSync.readFileSync(path.join(versionsDir(root), version, VERSION_DATA), "utf8")).key); } catch {}
+    try { dataInUse.add(JSON.parse(readTextFile(path.join(versionsDir(root), version, VERSION_DATA))).key); } catch {}
   }
   for (const dir of links) {
     const data = currentLinks(dir, ["game-data"])["game-data"];
@@ -440,7 +468,7 @@ function takeLock(root) {
       return () => fsSync.rmSync(file, { force: true });
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const holder = Number(fsSync.readFileSync(file, "utf8"));
+      const holder = Number(readTextFile(file));
       if (Number.isInteger(holder) && holder > 0 && alive(holder)) return null;
       fsSync.rmSync(file, { force: true });
     }
@@ -481,7 +509,7 @@ async function updateLocked({ config, fetchImpl, keys, platform, control, prepar
     // 1. Install.
     const tree = await fetchTree({ release, platform, fetch: fetchImpl, base: config.feed });
     if (!tree) throw Error(`${release.version} has no ${platform} build`);
-    const wanted = serverTree(tree), key = dataKey(wanted);
+    const wanted = serverTree(tree);
     const sources = installedVersions(root).map((item) => item.dir);
     const installed = await installRelease({ root, release, tree: wanted, sources, fetch: fetchImpl, base: config.feed, platform: "linux" });
     const versionDir = installed.dir;
@@ -490,14 +518,31 @@ async function updateLocked({ config, fetchImpl, keys, platform, control, prepar
     if (release.revision && !exists(revisionFile)) await fs.writeFile(revisionFile, JSON.stringify({ revision: release.revision }));
 
     // 2. Game data.
+    const helper = path.join(versionDir, "resources", "tools", "prepare_server.py");
+    let families = "swbf1";
+    if (exists(helper) && exists(config.retail)) {
+      const python = path.join(versionDir, "resources", "toolchain", "python", "bin", "python3");
+      const result = spawnSync(python, [helper, "families", "--game", config.retail], {
+        encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      });
+      if (result.error) throw result.error;
+      if (result.status !== 0) throw Error(result.stderr.trim() || `Could not read games in ${config.retail}`);
+      families = result.stdout.trim();
+    }
+    const key = dataKey(wanted, families);
     const dataDir = await ensureData({ root, versionDir, key, config, state, prepare });
     await fs.writeFile(path.join(versionDir, VERSION_DATA), JSON.stringify({ key }) + "\n");
 
     // 3. Check every battle any server plays (once per release and data:
     // runs that wait for empty servers keep what the first found).
-    const checked = state.checked?.version === release.version && state.checked.key === key ? state.checked.contract : null;
-    const contract = checked ?? await checkRelease({ engine: path.join(versionDir, RUNTIME.engine), data: dataDir, queries: instances.flatMap((instance) => rotationQueries(instance.stateDir)) });
-    state.checked = { version: release.version, key, contract };
+    const stateDirs = instances.map((instance) => instance.stateDir).filter((dir) => exists(path.join(dir, "config.json")));
+    const rotations = createHash("sha256");
+    for (const dir of stateDirs) rotations.update(dir).update(fsSync.readFileSync(path.join(dir, "config.json")));
+    const rotationKey = rotations.digest("hex");
+    const checked = state.checked?.version === release.version && state.checked.key === key && state.checked.rotationKey === rotationKey;
+    const checks = exists(helper) ? { stateDirs } : { queries: stateDirs.flatMap(rotationQueries) };
+    const contract = checked ? state.checked.contract : await checkRelease({ engine: path.join(versionDir, RUNTIME.engine), data: dataDir, ...checks });
+    state.checked = { version: release.version, key, contract, rotationKey };
 
     // 4. Move each server once nobody plays on it.
     const moved = [], waiting = [];
@@ -564,7 +609,7 @@ export async function restartIfRequired({ config, instances, state, players, fet
     if (count !== 0) { log(`the system asks for a restart; waiting for empty servers (${instance.name}: ${count ?? "unknown"})`); return false; }
   }
   let packages = "";
-  try { packages = fsSync.readFileSync(`${config.rebootFlag}.pkgs`, "utf8").split(/\s+/).filter(Boolean).join(", "); } catch {}
+  try { packages = readTextFile(`${config.rebootFlag}.pkgs`).split(/\s+/).filter(Boolean).join(", "); } catch {}
   state.lastReboot = new Date().toISOString();
   writeUpdateState(config.root, state);
   log(`restarting the system for its updates${packages ? ` (${packages})` : ""}`);
@@ -643,7 +688,7 @@ WantedBy=multi-user.target
 
 function loadConfig(file) {
   let own = {};
-  if (file && exists(file)) own = JSON.parse(fsSync.readFileSync(file, "utf8"));
+  if (file && exists(file)) own = JSON.parse(readTextFile(file));
   return { ...DEFAULTS, ...own, configFile: file };
 }
 

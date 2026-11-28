@@ -6,7 +6,7 @@
 //! world fields, the receiver for the reliable ones); what is stored is the
 //! newest of each, and a new epoch starts with nothing but the roster.
 use super::{hud::{Hud, HudOwnSummary}, receiver::Receiver, replay::Replay};
-use crate::local::mission_view::{hud_timer, label, Admission, Body, Label, Notice, NoticeAt, Objective, Observation, Participant, Pose, Slot, System, TeamInfo};
+use crate::local::mission_view::{hud_timer, label, Admission, Body, Label, NamePoint, Notice, NoticeAt, Objective, Observation, Participant, Pose, Slot, System, TeamInfo};
 use bfe_presentation::network_layout::{net_kind as k, net_limits as l, net_record as r};
 use bfe_sim::battle::script::MissionScore;
 use bfe_sim::units::infantry::contact::LifeId;
@@ -39,12 +39,16 @@ enum MissionTimer {
 /// definition's place in the battle's weapon list.
 #[derive(Clone, Copy)]
 pub struct Loadout {
-    pub(super) name: Label,
-    pub(super) base: Label,
-    pub(super) icon: Label,
-    pub(super) reticle: Label,
-    pub(super) power: bool,
-    pub(super) rounds: f64,
+    pub(crate) name: Label,
+    pub(crate) base: Label,
+    pub(crate) icon: Label,
+    pub(crate) icon_fallback: Label,
+    pub(crate) reticle: Label,
+    pub(crate) power: bool,
+    pub(crate) rounds: f64,
+    pub(crate) display_refire: bool,
+    /// The numbers its heat and refire gauges read, as Instant Action reads them.
+    pub(crate) gauges: bfe_sim::units::infantry::screen::GaugeNumbers,
 }
 
 /// What the screens' observation takes from the battle's HUD: the player's
@@ -53,25 +57,42 @@ pub struct Loadout {
 pub trait Panel {
     fn summary(&self) -> &HudOwnSummary;
     fn health(&self, class: usize) -> f64;
+    fn shield(&self, _class: usize) -> f64 { 0. }
     fn loadout(&self, definition: u32) -> Option<(Loadout, usize)>;
     /// The roster slot of a unit life's character, as the unit summaries say it.
     fn unit_slot(&self, _id: u32, _generation: u32) -> Option<usize> { None }
+    /// A class's CollisionRootScale (how tall its soldiers stand).
+    fn class_scale(&self, _class: usize) -> f64 { 1. }
 }
 
 impl Panel for Hud {
     fn summary(&self) -> &HudOwnSummary { &self.own_summary }
     fn health(&self, class: usize) -> f64 { self.class_health(class) }
+    fn shield(&self, class: usize) -> f64 { self.class_shield(class) }
     fn loadout(&self, definition: u32) -> Option<(Loadout, usize)> { self.weapon_loadout(definition) }
     fn unit_slot(&self, id: u32, generation: u32) -> Option<usize> { self.feed_unit_slot(id, generation) }
+    fn class_scale(&self, class: usize) -> f64 { Hud::class_scale(self, class) }
 }
 
 impl Loadout {
     pub(super) fn of(record: &bfe_content::Value) -> Self {
-        let text = |key: &str| label(record.get(key).and_then(bfe_content::Value::as_str).unwrap_or(""));
+        let text = |key: &str| label(record.get(key).and_then(bfe_content::Value::as_str).unwrap_or("").trim());
         let number = |key: &str| bfe_content::odf::num(record.get(key), 0.);
         let base = text("base");
-        Self { name: text("displayName"), base, icon: text("HUDTag"), reticle: text("ReticuleTexture"),
-            power: number("EnergyDrain") > 0. || base.as_str() == "areaeffectweapon", rounds: number("RoundsPerClip") }
+        let icon = ["HUDTag", "HUDModel", "class"]
+            .into_iter()
+            .find_map(|key| record.get(key).and_then(bfe_content::Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+            .map_or_else(Label::new, label);
+        let geometry = text("GeometryName");
+        let icon_fallback = if geometry.is_empty() { text("IconTexture") } else { geometry };
+        let display_refire = record.get("DisplayRefire").map_or(true, |v| bfe_content::odf::num(Some(v), 1.) != 0.);
+        // The gauges' numbers convert as the local screens' definitions do (ToNumber; none is not a number).
+        let gauge = |key: &str| bfe_content::js::to_number(record.get(key));
+        let gauges = bfe_sim::units::infantry::screen::GaugeNumbers {
+            heat_per_shot: gauge("HeatPerShot"), heat_threshold: gauge("HeatThreshold"), reload_time: gauge("ReloadTime"), shot_delay: gauge("ShotDelay"),
+        };
+        Self { name: text("displayName"), base, icon, icon_fallback, reticle: text("ReticuleTexture"),
+            power: number("EnergyDrain") > 0. || base.as_str() == "areaeffectweapon", rounds: number("RoundsPerClip"), display_refire, gauges }
     }
 }
 
@@ -83,6 +104,11 @@ pub struct Mission {
     personal: Box<[Option<i32>; SLOTS]>,
     goals: Box<[Option<Goal>; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]>,
     systems: Box<[Option<System>; wire::SYSTEMS]>,
+    /// Capture the Flag: each flag's place and its look, as their fields last said.
+    flags: [(Option<FlagPlace>, Option<FlagLook>); wire::FLAG_FIELDS],
+    /// Each open hero offer as its field said: the offered human's roster
+    /// slot, the tick it ends, the hero's name.
+    hero_offers: Vec<(u16, u32, String, String)>,
     deployments: Box<[Option<wire::Deployment>; SLOTS]>,
     classes: Box<[Option<u16>; SLOTS]>,
     /// The authority tick each roster slot's leaving countdown runs out, while he is outside the battlefield.
@@ -108,6 +134,25 @@ pub struct Mission {
 
 const INVALID: &str = "invalid Battlefront II mission record";
 
+/// A flag's place as its field said: where it is, its carrier's roster slot
+/// and team, whether it lies dropped, and the seconds before it goes home.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FlagPlace {
+    position: [f64; 3],
+    carrier: Option<(u16, u8)>,
+    dropped: bool,
+    home_in: Option<f64>,
+}
+
+/// A flag's team and looks as its field said.
+#[derive(Clone, Debug, PartialEq)]
+struct FlagLook {
+    team: u8,
+    map_scale: Option<f64>,
+    map_icon: Option<Arc<str>>,
+    geometry: Option<Arc<str>>,
+}
+
 impl Mission {
     /// The mission of a battle whose registry named its teams; `class` gives
     /// the class name of a registry id.
@@ -127,6 +172,8 @@ impl Mission {
             personal: Box::new([None; SLOTS]),
             goals: Box::new([None; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]),
             systems: Box::new([None; wire::SYSTEMS]),
+            flags: Default::default(),
+            hero_offers: Vec::with_capacity(2),
             deployments: Box::new([None; SLOTS]),
             classes: Box::new([None; SLOTS]),
             leaving: Box::new([None; SLOTS]),
@@ -172,6 +219,8 @@ impl Mission {
         self.personal.fill(None);
         self.goals.fill(None);
         self.systems.fill(None);
+        self.flags = Default::default();
+        self.hero_offers.clear();
         self.deployments.fill(None);
         self.classes.fill(None);
         self.leaving.fill(None);
@@ -183,7 +232,7 @@ impl Mission {
 
     /// Whether `schema` is one of the mission's world fields.
     pub fn carries(schema: u16) -> bool {
-        schema == wire::STATE_SCHEMA || schema == wire::SYSTEM_SCHEMA
+        schema == wire::STATE_SCHEMA || schema == wire::SYSTEM_SCHEMA || schema == wire::FLAG_SCHEMA || schema == wire::HERO_OFFER_SCHEMA
     }
 
     /// Installs one world field, checked whole again: its revision and body,
@@ -192,6 +241,27 @@ impl Mission {
         let (revision, body) = bfe_sim::wire::revisions::split_revision(payload)?;
         if revision != wire::REVISION { return Err(INVALID); }
         self.begun = true;
+        if schema == wire::FLAG_SCHEMA {
+            let flag = wire::read_flag(body)?;
+            if flag.id() != id { return Err(INVALID); }
+            match flag {
+                wire::Flag::Place { index, position, carrier, dropped, home_in } => {
+                    self.flags[usize::from(index)].0 = Some(FlagPlace { position: position.map(f64::from), carrier, dropped, home_in: home_in.map(f64::from) });
+                }
+                wire::Flag::Look { index, team, map_scale, map_icon, geometry } => {
+                    let text = |value: &str| (!value.is_empty()).then(|| Arc::<str>::from(value));
+                    self.flags[usize::from(index)].1 = Some(FlagLook { team, map_scale: map_scale.map(f64::from), map_icon: text(map_icon), geometry: text(geometry) });
+                }
+            }
+            return Ok(());
+        }
+        if schema == wire::HERO_OFFER_SCHEMA {
+            let offer = wire::read_hero_offer(body)?;
+            if u32::from(offer.slot) != id { return Err(INVALID); }
+            self.hero_offers.retain(|(slot, _, _, _)| *slot != offer.slot);
+            self.hero_offers.push((offer.slot, offer.due, offer.hero.to_owned(), offer.class.to_owned()));
+            return Ok(());
+        }
         if schema == wire::SYSTEM_SCHEMA {
             let system = wire::read_system(body)?;
             if u32::from(system.index) != id { return Err(INVALID); }
@@ -236,10 +306,46 @@ impl Mission {
         Ok(())
     }
 
+    /// The battle's flags as their fields said, each once both its place and
+    /// its look have come, as Instant Action shows them from the authority
+    /// (`World::flag_sights`).
+    pub fn flag_sights(&self, out: &mut Vec<bfe_sim::battle::ctf::FlagSight>) {
+        out.clear();
+        out.extend(self.flags.iter().filter_map(|(place, look)| {
+            let (place, look) = (place.as_ref()?, look.as_ref()?);
+            Some(bfe_sim::battle::ctf::FlagSight {
+                team: look.team, position: place.position, carrier: place.carrier.map(|(slot, team)| (usize::from(slot), team)),
+                dropped: place.dropped, home_in: place.home_in, map_icon: look.map_icon.clone(), map_scale: look.map_scale,
+                geometry: look.geometry.clone(),
+            })
+        }));
+    }
+
+    /// The open hero offers as the HUD shows them at authority tick `tick`: at
+    /// the offered human's roster slot (the place the screens look him up by
+    /// online), with the seconds left until the tick it ends.
+    pub fn hero_offer_sights(&self, tick: u32, out: &mut Vec<bfe_sim::battle::rules::hero_award::HeroOfferSight>) {
+        out.clear();
+        out.extend(self.hero_offers.iter().map(|(slot, due, hero, class)| bfe_sim::battle::rules::hero_award::HeroOfferSight {
+            place: usize::from(*slot), hero: hero.clone(), class: class.clone(), seconds: f64::from(due.saturating_sub(tick)) / 60.0,
+        }));
+    }
+
     /// Clears what the removed field at `id` held: an empty chunk has no
     /// field of its own to say so, and a system the mission stops naming
     /// leaves the screens with its field.
     pub fn remove(&mut self, schema: u16, id: u32) -> Result<(), &'static str> {
+        if schema == wire::FLAG_SCHEMA {
+            let (look, at) = (id & 0x100 != 0, usize::try_from(id & !0x100).map_err(|_| INVALID)?);
+            if id >> 9 != 0 || at >= wire::FLAG_FIELDS { return Err(INVALID); }
+            if look { self.flags[at].1 = None } else { self.flags[at].0 = None }
+            return Ok(());
+        }
+        if schema == wire::HERO_OFFER_SCHEMA {
+            let slot = u16::try_from(id).map_err(|_| INVALID)?;
+            self.hero_offers.retain(|(at, _, _, _)| *at != slot);
+            return Ok(());
+        }
         if schema == wire::SYSTEM_SCHEMA {
             let at = usize::try_from(id).map_err(|_| INVALID)?;
             if at >= wire::SYSTEMS { return Err(INVALID); }
@@ -390,16 +496,20 @@ impl Mission {
             .map(|(id, goal)| Objective { id: id as u32, team: goal.team.into(), key: goal.key, complete: goal.completed }));
         out.systems.clear();
         out.systems.extend(self.systems.iter().flatten());
+        self.flag_sights(&mut out.flags);
+        self.hero_offer_sights(tick, &mut out.hero_offers);
         out.notices.clear();
         out.notices.extend(self.notices.iter());
 
         self.bodies(receiver, hud, replay, tick, out);
+        self.name_points(receiver, hud, out);
         self.slots(receiver, hud, replay, tick, out);
         self.mark_hits(receiver, tick);
         out.hit_marker = self.hit;
         self.lock(receiver, hud, tick, out);
         self.set_own_leaving(self.own_soldier_leaving(receiver, tick));
         out.leaving = leaving(receiver.own.alive, self.own_leaving, receiver.space_online.as_deref().and_then(|space| space.own_body.as_ref()));
+        out.enterable_mount = None;
     }
 
     // The pose a life was last seen at, remembered by its id alone. The id
@@ -412,12 +522,12 @@ impl Mission {
         before
     }
 
-    // Every soldier the snapshots show, and the player's own from his own
+    // Every on-foot body the snapshots show, and the player's own from his own
     // correction. A soldier in a seat, a vehicle's or a Space craft's (the
     // craft's field lists its crew), has no body on the screens.
     fn bodies(&mut self, receiver: &Receiver, hud: &impl Panel, replay: &Replay, tick: u32, out: &mut Observation) {
         out.bodies.clear();
-        for row in receiver.active().filter(|row| row[r::KIND] == f64::from(k::SOLDIER) && row[r::SEAT_PRESENT] == 0.
+        for row in receiver.active().filter(|row| matches!(row[r::KIND] as u32, k::SOLDIER | k::DROIDEKA) && row[r::SEAT_PRESENT] == 0.
             && !receiver.is_space_seated(row[r::ID] as u32)) {
             let (slot, generation) = (row[r::ID] as u32, row[r::GENERATION] as u32);
             let own = row[r::ID] == receiver.own.id && row[r::GENERATION] == receiver.own.generation;
@@ -429,24 +539,51 @@ impl Mission {
             let class = row[r::CLASS_ID] as usize;
             let max_health = hud.health(class) as f32;
             let display = receiver.swbf2_display(slot, generation);
-            let position = match (&replay.displayed, own) {
-                (Some(body), true) => body.position,
-                _ => std::array::from_fn(|i| row[r::POSITION + i]),
+            let walker = row[r::KIND] == f64::from(k::DROIDEKA);
+            let shown = if walker {
+                replay.walker.map(|body| body.position)
+            } else {
+                replay.displayed.as_ref().map(|body| body.position)
             };
+            let position = shown.filter(|_| own).unwrap_or_else(|| std::array::from_fn(|i| row[r::POSITION + i]));
             let now = Pose {
                 position: [position[0] as f32, position[2] as f32],
                 yaw: if own { replay.view[0] as f32 } else { row[r::YAW] as f32 },
                 health: if own { receiver.own.health as f32 } else { row[r::HEALTH] as f32 },
                 // His own as he predicts it; another's display says his share.
-                energy: match replay.swbf2_energy(class).filter(|_| own) {
-                    Some(energy) => energy as f32,
-                    None => display.map_or(0., |display| display.energy as f32),
+                energy: if own && walker {
+                    receiver.own.shield.unwrap_or(0.) as f32
+                } else {
+                    replay.swbf2_energy(class).filter(|_| own)
+                        .map_or_else(|| display.map_or(0., |d| d.energy as f32), |energy| energy as f32)
                 },
             };
             let life = LifeId { slot, slab: 0, generation };
             let before = self.track_pose(life, tick, now);
             out.bodies.push(Body { life, team: row[r::TEAM] as u8, human: own, alive: if own { receiver.own.alive } else { row[r::DEAD] == 0. && row[r::HEALTH] > 0. },
-                awarded: false, before, now, max_health, max_energy: 1., guarding: false });
+                awarded: false, before, now, max_health, max_energy: if walker { hud.shield(class) as f32 } else { 1. }, guarding: false });
+        }
+    }
+
+    // Where the game sets every other player's name: over his soldier on foot or his droideka,
+    // 1.2 times the unit's own height in its posture above its feet (the program's name
+    // drawing; a soldier's height from his class's shapes, see `hud_target::unit_height`).
+    fn name_points(&self, receiver: &Receiver, hud: &impl Panel, out: &mut Observation) {
+        out.name_points.clear();
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        for row in receiver.active().filter(|row| {
+            let kind = row[r::KIND] as u32;
+            (kind == k::SOLDIER && row[r::SEAT_PRESENT] == 0. && !receiver.is_space_seated(row[r::ID] as u32)) || kind == k::DROIDEKA
+        }) {
+            let (slot, generation) = (row[r::ID] as u32, row[r::GENERATION] as u32);
+            if (slot, generation) == own || row[r::DEAD] != 0. || row[r::HEALTH] <= 0. {
+                continue;
+            }
+            let Some(character) = hud.unit_slot(slot, generation) else { continue };
+            let class = row[r::CLASS_ID] as usize;
+            let height = super::hud_target::unit_height(row[r::KIND] as u32, row[r::STATE] as u32, row[r::POSTURE], hud.class_scale(class));
+            let head = [row[r::POSITION] as f32, (row[r::POSITION + 1] + 1.2 * height) as f32, row[r::POSITION + 2] as f32];
+            out.name_points.push(NamePoint { life: LifeId { slot, slab: 0, generation }, team: row[r::TEAM] as u8, character, head });
         }
     }
 
@@ -537,11 +674,13 @@ impl Mission {
             let count = |share: f64| (!unlimited && share.is_finite()).then(|| (share * loadout.rounds.max(1.) + 0.5).floor() as u32);
             let ready_in = if weapon.reload_left > weapon.wait { weapon.reload_left } else { weapon.wait };
             // The clip's share is the predicted arsenal's, under a local view's
-            // rule. The heat and refire gauges also need the weapon's own heat
-            // and timing values, which the online loadout table does not hold:
-            // they stay empty online.
+            // rule; the heat and refire gauges are the local screens' rule
+            // (`screen::gauges`) on the predicted weapon, whose heat the
+            // server's corrections carry.
+            let (heat, overheated, refire) =
+                bfe_sim::units::infantry::screen::gauges(loadout.gauges, weapon.heat, weapon.overheated, weapon.reload_left, weapon.wait);
             out.slots[channel] = Some(Slot { id: weapon.def.0, name: loadout.name, base: loadout.base, power: loadout.power, icon: loadout.icon,
-                icon_fallback: Default::default(),
+                icon_fallback: loadout.icon_fallback,
                 reticle: loadout.reticle, rounds: count(weapon.clip), reserve: if weapon.bottomless { None } else { count(weapon.reserve) },
                 charge: weapon.charging.then_some(weapon.charge as f32), changed,
                 ready: (ready_in.is_finite() && ready_in > 0.).then(|| tick.saturating_add((ready_in * 60.).ceil() as u32)),
@@ -550,7 +689,9 @@ impl Mission {
                     let now = weapon.clip.clamp(0., 1.) as f32;
                     (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.clip).map_or(now, |(_, last)| last), now)
                 }),
-                heat: None, overheated: false, refire: None });
+                heat: heat.map(|now| (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.heat).map_or(now, |(_, last)| last), now)),
+                overheated,
+                refire: refire.map(|now| (old[channel].filter(|slot| slot.id == weapon.def.0).and_then(|slot| slot.refire).map_or(now, |(_, last)| last), now)) });
         }
     }
 }

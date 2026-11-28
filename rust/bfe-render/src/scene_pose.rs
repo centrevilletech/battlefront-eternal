@@ -12,7 +12,7 @@ impl Default for Model{fn default()->Self{Self{generation:0,node_start:0,node_co
 pub struct ScenePoses {
  pub stream:Vec<f64>,pub stream_info:[f64;crate::scene_pose_layout::pose_tree_header::STRIDE],bindings:Vec<SkinBinding>,
  pub input:Vec<f64>,owners:Vec<Owner>,nodes:Vec<Pose>,pub skins:Vec<f32>,
- pub changed:Vec<usize>,pub heads:Vec<usize>,pub rejected:u64,pub clipped:u64,
+ pub changed:Vec<usize>,pub heads:Vec<usize>,pub rejected:u32,pub clipped:u32,
 }
 impl Default for ScenePoses{
  fn default()->Self{Self{stream:Vec::new(),stream_info:[0.;crate::scene_pose_layout::pose_tree_header::STRIDE],bindings:Vec::new(),input:vec![0.;h::STRIDE],owners:Vec::new(),nodes:Vec::new(),skins:Vec::new(),changed:Vec::new(),heads:Vec::new(),rejected:0,clipped:0}}
@@ -25,17 +25,17 @@ impl ScenePoses {
  pub fn register(&mut self,owner:usize,owner_generation:u32,id:usize,generation:u32,node_start:usize,node_count:usize,skin_start:usize,skin_count:usize)->bool {
   if owner==0||owner>=limit::OWNERS||id>=limit::MODELS||owner_generation==0||generation!=owner_generation
    ||node_start>limit::SOURCE_NODES||node_count>limit::SOURCE_NODES.saturating_sub(node_start)
-   ||skin_start>limit::BONES||skin_count>limit::BONES.saturating_sub(skin_start){self.rejected+=1;return false;}
+   ||skin_start>limit::BONES||skin_count>limit::BONES.saturating_sub(skin_start){self.rejected = self.rejected.saturating_add(1);return false;}
   if self.owners.len()<=owner{self.owners.resize_with(owner+1,Owner::default);}
-  let o=&mut self.owners[owner];if owner_generation<o.generation{self.rejected+=1;return false;}
+  let o=&mut self.owners[owner];if owner_generation<o.generation{self.rejected = self.rejected.saturating_add(1);return false;}
   if owner_generation!=o.generation{o.nodes.clear();o.skins.clear();o.models.clear();o.sequence=0;o.generation=owner_generation;}
   if o.models.len()<=id{o.models.resize(id+1,Model::default());}
-  let previous=o.models[id];if generation<previous.generation{self.rejected+=1;return false;}
+  let previous=o.models[id];if generation<previous.generation{self.rejected = self.rejected.saturating_add(1);return false;}
   if o.nodes.len()<node_start+node_count{o.nodes.resize(node_start+node_count,NONE);}
   if o.skins.len()<skin_start+skin_count{o.skins.resize(skin_start+skin_count,NONE);}
   let missing=o.nodes[node_start..node_start+node_count].iter().filter(|&&n|n==NONE).count();
   let skin_missing=o.skins[skin_start..skin_start+skin_count].iter().filter(|&&n|n==NONE).count();
-  if self.nodes.len()+missing>limit::NODES||self.skins.len()/16+skin_missing>limit::BONES{self.clipped+=1;return false;}
+  if self.nodes.len()+missing>limit::NODES||self.skins.len()/16+skin_missing>limit::BONES{self.clipped = self.clipped.saturating_add(1);return false;}
   for slot in &mut o.nodes[node_start..node_start+node_count]{if *slot==NONE{*slot=self.nodes.len();self.nodes.push(Pose::default());self.heads.push(NONE);}}
   for slot in &mut o.skins[skin_start..skin_start+skin_count]{if *slot==NONE{*slot=self.skins.len()/16;self.skins.resize(self.skins.len()+16,0.);}}
   if generation!=previous.generation{for &slot in &o.nodes[node_start..node_start+node_count]{self.nodes[slot].valid=false;}}
@@ -63,30 +63,30 @@ impl ScenePoses {
  // prefix or bad skin cannot partially replace a live model's world/history.
  pub fn apply(&mut self)->usize {
   self.changed.clear();
-  let Some(owner)=index(self.input[h::OWNER],self.owners.len())else{self.rejected+=1;return 0;};
+  let Some(owner)=index(self.input[h::OWNER],self.owners.len())else{self.rejected = self.rejected.saturating_add(1);return 0;};
   let sequence=self.input[h::SEQUENCE];let generation=self.owners[owner].generation;
-  if self.input[h::GENERATION]!=generation as f64||!sequence.is_finite()||sequence<1.||sequence.fract()!=0.||sequence>9_007_199_254_740_991.||sequence<=self.owners[owner].sequence as f64{self.rejected+=1;return 0;}
+  if self.input[h::GENERATION]!=generation as f64||!sequence.is_finite()||sequence<1.||sequence.fract()!=0.||sequence>9_007_199_254_740_991.||sequence<=self.owners[owner].sequence as f64{self.rejected = self.rejected.saturating_add(1);return 0;}
   let count=|v:f64,max:usize|index(v,max.saturating_add(1));
-  let Some(worlds)=count(self.input[h::WORLDS],self.nodes.len())else{self.clipped+=1;return 0;};
-  let Some(skins)=count(self.input[h::SKINS],self.skins.len()/16)else{self.clipped+=1;return 0;};
-  let Some(binds)=count(self.input[h::BINDS],limit::MODELS)else{self.clipped+=1;return 0;};
+  let Some(worlds)=count(self.input[h::WORLDS],self.nodes.len())else{self.clipped = self.clipped.saturating_add(1);return 0;};
+  let Some(skins)=count(self.input[h::SKINS],self.skins.len()/16)else{self.clipped = self.clipped.saturating_add(1);return 0;};
+  let Some(binds)=count(self.input[h::BINDS],limit::MODELS)else{self.clipped = self.clipped.saturating_add(1);return 0;};
   let skin_at=h::STRIDE+worlds*w::STRIDE;let bind_at=skin_at+skins*s::STRIDE;let end=bind_at+binds*b::STRIDE;
-  if end>self.input.len()||self.input[h::WORDS]!=end as f64{self.clipped+=1;return 0;}
+  if end>self.input.len()||self.input[h::WORDS]!=end as f64{self.clipped = self.clipped.saturating_add(1);return 0;}
   for i in 0..worlds{
    let r=&self.input[h::STRIDE+i*w::STRIDE..h::STRIDE+(i+1)*w::STRIDE];
    let valid=index(r[w::MODEL],limit::MODELS).zip(index(r[w::INDEX],limit::SOURCE_NODES))
     .and_then(|(model,node)|self.slot(owner,model,generation,node)).is_some()&&r[w::GENERATION]==generation as f64;
-   if !valid{self.rejected+=1;return 0;}
+   if !valid{self.rejected = self.rejected.saturating_add(1);return 0;}
   }
   for i in 0..skins{
    let r=&self.input[skin_at+i*s::STRIDE..skin_at+(i+1)*s::STRIDE];
    let valid=index(r[s::MODEL],limit::MODELS).zip(index(r[s::INDEX],limit::BONES))
     .and_then(|(model,skin)|self.skin_slot(owner,model,generation,skin)).is_some()&&r[s::GENERATION]==generation as f64;
-   if !valid{self.rejected+=1;return 0;}
+   if !valid{self.rejected = self.rejected.saturating_add(1);return 0;}
   }
   for i in 0..binds{
    let r=&self.input[bind_at+i*b::STRIDE..bind_at+(i+1)*b::STRIDE];
-   if index(r[b::MODEL],limit::MODELS).and_then(|id|self.model(owner,id,generation)).is_none()||r[b::GENERATION]!=generation as f64{self.rejected+=1;return 0;}
+   if index(r[b::MODEL],limit::MODELS).and_then(|id|self.model(owner,id,generation)).is_none()||r[b::GENERATION]!=generation as f64{self.rejected = self.rejected.saturating_add(1);return 0;}
   }
   self.owners[owner].sequence=sequence as u64;
   for i in 0..worlds{
@@ -124,10 +124,10 @@ impl ScenePoses{
  // skinned mesh also declares where its native bind inverse is published.
  #[allow(clippy::too_many_arguments)]
  pub fn register_skin(&mut self,owner:usize,id:usize,generation:u32,skin:usize,node:usize,bind_index:usize,bones:&[u32],inverses:&[f64])->bool{
-  let Some(model)=self.model(owner,id,generation).copied()else{self.rejected+=1;return false;};
+  let Some(model)=self.model(owner,id,generation).copied()else{self.rejected = self.rejected.saturating_add(1);return false;};
   if bind_index>=model.node_count||bones.len()>limit::BONES||inverses.len()!=bones.len()*16||self.slot(owner,id,generation,node).is_none()
    ||bones.iter().any(|&n|self.slot(owner,id,generation,n as usize).is_none())
-   ||(0..bones.len()).any(|i|self.skin_slot(owner,id,generation,skin+i).is_none()){self.rejected+=1;return false;}
+   ||(0..bones.len()).any(|i|self.skin_slot(owner,id,generation,skin+i).is_none()){self.rejected = self.rejected.saturating_add(1);return false;}
   let inverse=inverses.as_chunks::<16>().0.to_vec();
   // Re-admitting a pooled mesh replaces its binding rather than leaving an
   // older inverse later in the model chain to overwrite the new skin.
@@ -145,15 +145,15 @@ impl ScenePoses{
  // pose changes. Stale generations leave the last successful phase intact.
  pub fn import_stream(&mut self)->usize{
   self.changed.clear();let a=&self.stream_info;
-  let Some(owner)=index(a[th::OWNER],self.owners.len())else{self.rejected+=1;return 0;};
-  let Some(id)=index(a[th::MODEL],limit::MODELS)else{self.rejected+=1;return 0;};
-  let generation=a[th::GENERATION];if generation.fract()!=0.||generation<1.||generation>u32::MAX as f64{self.rejected+=1;return 0;}
-  let generation=generation as u32;let Some(model)=self.model(owner,id,generation).copied()else{self.rejected+=1;return 0;};
-  let Some(kind)=index(a[th::KIND],tk::VEHICLE+1)else{self.rejected+=1;return 0;};
-  let stride=match kind{tk::TREE=>tn::STRIDE,tk::VEHICLE=>vn::STRIDE,_=>{self.rejected+=1;return 0;}};
-  if a[th::COUNT]!=model.node_count as f64||model.node_count>self.stream.len()/stride{self.clipped+=1;return 0;}
-  let Some(words)=index(a[th::WORDS],self.stream.len().saturating_add(1))else{self.clipped+=1;return 0;};
-  if model.node_count>words/stride{self.clipped+=1;return 0;}
+  let Some(owner)=index(a[th::OWNER],self.owners.len())else{self.rejected = self.rejected.saturating_add(1);return 0;};
+  let Some(id)=index(a[th::MODEL],limit::MODELS)else{self.rejected = self.rejected.saturating_add(1);return 0;};
+  let generation=a[th::GENERATION];if generation.fract()!=0.||generation<1.||generation>u32::MAX as f64{self.rejected = self.rejected.saturating_add(1);return 0;}
+  let generation=generation as u32;let Some(model)=self.model(owner,id,generation).copied()else{self.rejected = self.rejected.saturating_add(1);return 0;};
+  let Some(kind)=index(a[th::KIND],tk::VEHICLE+1)else{self.rejected = self.rejected.saturating_add(1);return 0;};
+  let stride=match kind{tk::TREE=>tn::STRIDE,tk::VEHICLE=>vn::STRIDE,_=>{self.rejected = self.rejected.saturating_add(1);return 0;}};
+  if a[th::COUNT]!=model.node_count as f64||model.node_count>self.stream.len()/stride{self.clipped = self.clipped.saturating_add(1);return 0;}
+  let Some(words)=index(a[th::WORDS],self.stream.len().saturating_add(1))else{self.clipped = self.clipped.saturating_add(1);return 0;};
+  if model.node_count>words/stride{self.clipped = self.clipped.saturating_add(1);return 0;}
   // Qualify every trailing vehicle inverse before replacing any world. A
   // short packet cannot borrow the previous model's tail in the shared bank.
   if kind==tk::VEHICLE{
@@ -161,12 +161,12 @@ impl ScenePoses{
    for _ in 0..self.bindings.len(){
     if binding==NONE{break;}let b=&self.bindings[binding];
     let start=model.node_count.saturating_mul(stride).saturating_add(b.bind_index.saturating_mul(16));
-    if start>words||16>words-start{self.clipped+=1;return 0;}binding=b.next;
+    if start>words||16>words-start{self.clipped = self.clipped.saturating_add(1);return 0;}binding=b.next;
    }
   }
   let world=if kind==tk::TREE{tn::WORLD}else{vn::WORLD};let mut count=0;
   for i in 0..model.node_count{
-   let Some(slot)=self.slot(owner,id,generation,model.node_start+i)else{self.rejected+=1;return 0;};
+   let Some(slot)=self.slot(owner,id,generation,model.node_start+i)else{self.rejected = self.rejected.saturating_add(1);return 0;};
    let at=i*stride;let source=at+world;let pose=&mut self.nodes[slot];
    if kind==tk::TREE&&self.stream[at+tn::CHANGED]==0.&&pose.valid{continue;}
    if !pose.valid||(0..16).any(|k|pose.world[k].to_bits()!=self.stream[source+k].to_bits()){
@@ -184,7 +184,7 @@ impl ScenePoses{
    if kind==tk::VEHICLE{
     let start=model.node_count*stride+b.bind_index*16;
     if start+16<=self.stream.len(){let slot=self.owners[owner].nodes[b.node];let mut inverse=IDENTITY;inverse.copy_from_slice(&self.stream[start..start+16]);self.nodes[slot].inverse=Some(inverse);}
-    else{self.clipped+=1;}
+    else{self.clipped = self.clipped.saturating_add(1);}
    }
    for i in 0..b.bones.len(){
     let slot=self.owners[owner].nodes[b.bones[i]];let target=self.owners[owner].skins[b.skin+i]*16;

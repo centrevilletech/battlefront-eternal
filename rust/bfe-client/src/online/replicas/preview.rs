@@ -114,6 +114,11 @@ impl Replicas {
     /// Page's ClassPreview uses the normal soldier pose and instance banks.
     /// Class changes select prepared rigs; they never borrow a live soldier.
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn has_walker_model(&self, class: usize) -> bool {
+        self.classes.get(class).copied().flatten()
+            .is_some_and(|model| self.models[model].preview_animation.lengths.is_some())
+    }
+
     pub fn preview(
         &mut self,
         bridge: &mut Bridge,

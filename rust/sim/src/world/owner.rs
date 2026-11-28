@@ -174,6 +174,23 @@ impl World {
         result
     }
 
+    /// Enable or disable the battle's 2005 planning barriers named `name`
+    /// (`EnableBarriers` / `DisableBarriers`): the 2005 game finds every
+    /// barrier of that name and sets its enabled state, whatever it is. False
+    /// when no barrier has the name or the battle has no 2005 navigation.
+    /// A change made while the bots' battle is on loan (a mission's rules run
+    /// inside the tick) is applied when it comes back, before any bot plans.
+    /// Block (`true`) or unblock the 2005 planning-graph arcs matching `name`
+    /// (`BlockPlanningGraphArcs` / `UnblockPlanningGraphArcs`), now or when
+    /// the bots' battle comes back.
+    pub(crate) fn nav_block_planning_arcs(&mut self, name: &str, blocked: bool) -> bool {
+        self.ai.nav_call(name, crate::ai::owned::owner::NavCall::Arcs(blocked))
+    }
+
+    pub(crate) fn nav_set_barriers_enabled(&mut self, name: &str, enabled: bool) -> bool {
+        self.ai.set_barriers_enabled(name, enabled)
+    }
+
     /// Start (or keep, if already active for the same unit life and within
     /// 0.1 m of `target`) an external routed ground walk for `unit` on a 2005
     /// map. Uses a dedicated pre-reserved external control slot so Classic/Goal

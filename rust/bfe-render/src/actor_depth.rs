@@ -35,20 +35,12 @@ impl Bank {
         let id=self.descriptors.len() as u32;self.descriptors.push(Descriptor{program,geometry,count,side,map,skin,uniforms});Ok(Some(id))
     }
     // Every publisher marks changed skin rows in one retained input bank.
-    // Shader consumers share those sampler ids; no per-object WASM upload or
-    // DataTexture descriptor is needed in shadows or interface previews.
+    // Shadows and interface previews share those sampler ids.
     pub fn upload<C:HasContext,M:MultiDraw>(&mut self,core:&mut Core<C,M>){
         for (id,skin) in self.skins.iter_mut().enumerate(){let serial=self.input[id];if !skin.alive||serial==skin.serial||serial.is_nan(){continue;}
             let words=skin.size*skin.size*4;let base=skin.base;if base.checked_add(words).is_none_or(|n|n>self.bones.len()){self.clipped=self.clipped.saturating_add(1);continue;}
             let gl=&core.gl;let texture=core.textures.get(skin.texture as usize).copied();
             unsafe{
-                // These pixel-store enums belong to WebGL. Native GL rejects
-                // them; raw bone texels need neither browser conversion.
-                #[cfg(target_arch="wasm32")]
-                {
-                    gl.pixel_store_i32(crate::core::UNPACK_FLIP_Y_WEBGL,0);
-                    gl.pixel_store_i32(crate::core::UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
-                }
                 gl.pixel_store_i32(glow::UNPACK_ALIGNMENT,1);gl.bind_texture(glow::TEXTURE_2D,texture);gl.tex_sub_image_2d(glow::TEXTURE_2D,0,0,0,skin.size as i32,skin.size as i32,glow::RGBA,glow::FLOAT,glow::PixelUnpackData::Slice(Some(crate::core::bytes(&self.bones[base..base+words]))));}skin.serial=serial;
         }core.state.reset();
     }

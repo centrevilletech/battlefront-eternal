@@ -11,6 +11,7 @@ use bfe_sim::{
     store::Strings,
 };
 
+#[derive(Default)]
 pub struct Teams {
     relations: [[f64; 8]; 8],
     locals: [bool; 8],

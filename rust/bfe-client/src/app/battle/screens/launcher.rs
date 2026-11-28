@@ -15,12 +15,60 @@ use bfe_shell::page::MAX_CLASSES;
 
 /// The 2005 game's own line for a class that has reached its limit.
 const FULL_LINE: &str = "d3cd201e";
+/// The game's hero offer question, "Play as %s?" (its text table's id; the HUD's too).
 
 /// What the launcher keeps of a 2005 mission between frames.
 #[derive(Default)]
 pub(in crate::app::battle) struct Feed {
     admitted: bool,
     objectives: (u32, u32),
+    /// The awarded hero's row while it shows: its team's side and its class.
+    hero: Option<(usize, String)>,
+}
+
+/// What the hero's row did this frame, for the launcher's picked class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum HeroRow {
+    Unchanged,
+    /// The row appeared at this index of the player's team: the game shows it picked.
+    Offered(usize),
+    /// The row went (the offer was taken, declined or ran out): pick this class if the
+    /// picked one went with it.
+    Gone(usize),
+}
+
+/// The awarded hero on the spawn screen, the game's way (its deployment screen lists the hero
+/// last, below the team's classes, with its name and loadout): `row` (the hero's entry and
+/// registry id) is added at the end of the offered player's own team (`side`) while the offer
+/// is open, and taken away when it ends. `shown` remembers the row between frames.
+pub(super) fn hero_row(
+    rosters: &mut [Vec<SpawnClassEntry>; 2],
+    ids: &mut [Vec<usize>; 2],
+    shown: &mut Option<(usize, String)>,
+    side: usize,
+    row: Option<(SpawnClassEntry, usize)>,
+) -> HeroRow {
+    let wanted = row.as_ref().map(|(entry, _)| (side, entry.class_name.clone()));
+    if *shown == wanted {
+        return HeroRow::Unchanged;
+    }
+    let mut out = HeroRow::Unchanged;
+    if let Some((was, class)) = shown.take() {
+        if rosters[was].last().is_some_and(|entry| entry.class_name == class) {
+            rosters[was].pop();
+            ids[was].pop();
+        }
+        out = HeroRow::Gone(0);
+    }
+    if let (Some((entry, id)), Some(kept)) = (row, wanted) {
+        if rosters[side].len() < MAX_CLASSES {
+            rosters[side].push(SpawnClassEntry { eligible: true, ..entry });
+            ids[side].push(id);
+            *shown = Some(kept);
+            out = HeroRow::Offered(rosters[side].len() - 1);
+        }
+    }
+    out
 }
 
 fn phase_of(alive: bool, own: &HudOwnSummary) -> &'static str {
@@ -70,7 +118,8 @@ impl Live {
         observed: &Observation,
         hud: &Hud,
         (own_team, own_alive): (u8, bool),
-    ) {
+        declined: Option<&(usize, String)>,
+    ) -> HeroRow {
         if !self.feed.admitted {
             self.admit_launcher(port, observed, hud);
         }
@@ -106,6 +155,34 @@ impl Live {
             };
             port.mission.points[side] = points.then_some(observed.score.target.unwrap_or(0));
         }
+        // The hero offered to this player: its row on his own team and the game's question with
+        // the seconds left; the battle takes a spawn as the hero as the offer's acceptance.
+        // (Not one he declined.) The game's deployment screen asks nothing: the offer's question is the
+        // battle HUD's, and its keys open this screen with the hero's row picked.
+        let offer = observed
+            .local_character
+            .and_then(|(place, _)| observed.hero_offers.iter().find(|offer| offer.place == place))
+            .filter(|offer| declined.is_none_or(|(place, class)| *place != offer.place || *class != offer.class));
+        port.mission.hero_offer = None;
+        let row = offer.map(|offer| {
+            let meta = hud.class_meta.iter().find(|c| c.class_name == offer.class);
+            let entry = SpawnClassEntry {
+                class_name: offer.class.clone(),
+                display_name: offer.hero.clone(),
+                weapons: meta.map(|m| m.weapons.clone()).unwrap_or_default(),
+                eligible: true,
+            };
+            (entry, meta.map_or(0, |m| m.registry_id))
+        });
+        let side = usize::from(port.human.team == 2);
+        let changed = hero_row(&mut port.rosters, &mut port.class_registry_ids, &mut self.feed.hero, side, row);
+        // The class checks above read the player's listed classes, which name no hero: the
+        // offered hero stays open while its row shows.
+        if let Some((side, _)) = &self.feed.hero {
+            if let Some(entry) = port.rosters[*side].last_mut() {
+                entry.eligible = true;
+            }
+        }
         for (post, meta) in port.posts.iter_mut().zip(&hud.post_meta) {
             post.owner = hud.post_capture(&meta.name).map_or(meta.team, |row| row.0 as u8);
             post.eligible = meta.active && !observed.posts_hidden;
@@ -130,6 +207,7 @@ impl Live {
                 }
             }
         }
+        changed
     }
 
     /// Builds the teams, rosters and posts from the mission's admission.
@@ -226,6 +304,28 @@ mod tests {
         assert_eq!(roster.iter().map(|c| c.eligible).collect::<Vec<_>>(), [true, false, false]);
         open_classes(&mut roster, &[11, 12, 13], false, &[], &[false, true]);
         assert_eq!(roster.iter().map(|c| c.eligible).collect::<Vec<_>>(), [false, true, true]);
+    }
+
+    // The awarded hero, as the game's deployment screen shows it: the last row of the offered
+    // player's own team while the offer is open (picked when it appears), open whatever the
+    // listed classes say, and gone when the offer ends; the other team never shows it.
+    #[test]
+    fn the_offered_hero_is_the_last_row_of_the_players_team_while_the_offer_is_open() {
+        let entry = |name: &str| SpawnClassEntry { class_name: name.into(), eligible: true, ..Default::default() };
+        let mut rosters = [vec![entry("oak"), entry("fir")], vec![entry("yew")]];
+        let mut ids = [vec![11, 12], vec![21]];
+        let mut shown = None;
+        let hero = || Some((SpawnClassEntry { class_name: "canopy_guard".into(), display_name: "Canopy Warden".into(), ..Default::default() }, 19));
+        assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, None), HeroRow::Unchanged);
+        assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, hero()), HeroRow::Offered(2));
+        assert_eq!(rosters[0].iter().map(|c| c.class_name.as_str()).collect::<Vec<_>>(), ["oak", "fir", "canopy_guard"]);
+        assert!(rosters[0][2].eligible && ids[0] == [11, 12, 19] && rosters[1].len() == 1, "the other team keeps its rows");
+        // Frame after frame while the offer is open: nothing more is added.
+        assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, hero()), HeroRow::Unchanged);
+        assert_eq!(rosters[0].len(), 3);
+        // Taken, declined or past its 30 s: the row goes.
+        assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, None), HeroRow::Gone(0));
+        assert_eq!((rosters[0].len(), ids[0].len(), shown.is_none()), (2, 2, true));
     }
 
     #[test]

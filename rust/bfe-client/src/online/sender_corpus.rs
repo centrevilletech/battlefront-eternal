@@ -5,28 +5,31 @@
 //! released build with this same file.
 use super::*;
 
-struct Rng(u64);
+use bfe_wide::{Fnv, Wide};
+
+struct Rng(Wide);
 impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
+    fn next(&mut self) -> Wide {
+        self.0 = self.0.xor(self.0.shl(13));
+        self.0 = self.0.xor(self.0.shr(7));
+        self.0 = self.0.xor(self.0.shl(17));
         self.0
     }
-    fn below(&mut self, n: u64) -> u64 { self.next() % n }
+
+    fn below(&mut self, n: u32) -> u32 { self.next().rem(n) }
 }
 
-fn mix(digest: &mut u64, n: f64) {
-    for b in n.to_bits().to_le_bytes() { *digest = (*digest ^ u64::from(b)).wrapping_mul(0x100000001b3); }
+fn mix(digest: &mut Fnv, n: f64) {
+    digest.bytes(&n.to_le_bytes());
 }
 
 const RELEASED: &str = "edges=733181;digest=eb187cacb3fcfeb0";
 
 #[test]
 fn a_2004_sender_writes_what_the_released_sender_wrote() {
-    let mut r = Rng(0x5e4d_2004_0015);
-    let mut digest = 0xcbf2_9ce4_8422_2325u64;
-    let mut edges = 0u64;
+    let mut r = Rng(Wide::new(0x5e4d, 0x2004_0015));
+    let mut digest = Fnv::new();
+    let mut edges = 0u32;
     for case in 0..2_000u32 {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.welcomed = true;
@@ -38,19 +41,19 @@ fn a_2004_sender_writes_what_the_released_sender_wrote() {
             if r.below(16) == 0 { receiver.own.flight = if receiver.own.flight.is_some() { None } else { Some(0) }; }
             let command = ClientCommand {
                 // Every bit a desktop can set, including ones a 2004 battle has no use for.
-                held: (r.next() & 0x7ff) as u32,
-                actions: (r.next() & 0xffff) as u32 & if r.below(3) == 0 { 0xffff } else { 0x7fcf },
-                primary_count: r.below(4) as u32,
-                secondary_count: r.below(3) as u32,
+                held: r.next().low() & 0x7ff,
+                actions: r.next().low() & 0xffff & if r.below(3) == 0 { 0xffff } else { 0x7fcf },
+                primary_count: r.below(4),
+                secondary_count: r.below(3),
                 mouse_scale: [1., 0.5, 2.5][r.below(3) as usize],
                 has_mouse_scale: r.below(2) == 0,
                 ..Default::default()
             };
             let look = ClientLook { x: [0., 0.25, -3.][r.below(3) as usize], y: [0., 0.5][r.below(2) as usize] };
-            let flight = ClientFlightCommand { held: (r.next() & 0x7) as u32, actions: (r.next() & 0xf) as u32, ..Default::default() };
+            let flight = ClientFlightCommand { held: r.next().low() & 0x7, actions: r.next().low() & 0xf, ..Default::default() };
             sender.tick(&command, &look, &flight, &receiver, 40., 1000. + step as f64 * 16.);
             for row in &sender.edges[..sender.edge_count] { for &n in row.iter() { mix(&mut digest, n); } }
-            edges += sender.edge_count as u64;
+            edges = edges.saturating_add(u32::try_from(sender.edge_count).unwrap());
             for state in [sender.latest, sender.backup].into_iter().flatten() {
                 for n in [state.sequence, state.tick, f64::from(state.held), state.look[0], state.look[1], state.revision] { mix(&mut digest, n); }
             }
@@ -58,6 +61,7 @@ fn a_2004_sender_writes_what_the_released_sender_wrote() {
             mix(&mut digest, sender.refused as f64);
         }
     }
+    let digest = digest.finish();
     let text = format!("edges={edges};digest={digest:016x}");
     println!("released sender {text}");
     assert_eq!(text, RELEASED);

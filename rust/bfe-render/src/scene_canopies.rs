@@ -17,7 +17,7 @@ pub struct CanopySelection {
     active_count: usize,
     last: [f64; v::STRIDE],
     valid: bool,
-    pub clipped: u64,
+    pub clipped: u32,
 }
 impl Default for CanopySelection {
     fn default() -> Self {
@@ -33,7 +33,7 @@ impl CanopySelection {
     // of the preceding group's bounds or retained active leaf positions.
     pub fn reserve(&mut self, count: usize, generation: u32) {
         let count = count.min(limits::GROUPS);
-        if generation == 0 || generation < self.generation { self.clipped += 1; return; }
+        if generation == 0 || generation < self.generation { self.clipped = self.clipped.saturating_add(1); return; }
         let replaced = generation != self.generation || count * 4 != self.bounds.len();
         if replaced {
             self.active.fill(usize::MAX); self.active_count = 0;
@@ -52,7 +52,7 @@ impl CanopySelection {
         self.output[h::CHANGED] = 0.;
         for i in 0..self.active_count { self.output[h::STRIDE + i * s::STRIDE + s::CHANGED] = 0.; }
         if self.view[v::GENERATION] != self.generation as f64 {
-            self.valid = false; self.clipped += 1;
+            self.valid = false; self.clipped = self.clipped.saturating_add(1);
             self.output[h::COUNT] = 0.; self.output[h::SHOWN] = 0.; return 0;
         }
         self.output[h::SHOWN] = (self.active_count > 0 && self.view[v::LAYERS] as i64 as u32 & self.view[v::NODE_LAYERS] as i64 as u32 != 0) as u8 as f64;
@@ -87,7 +87,7 @@ impl CanopySelection {
                 if distance.sqrt() - sphere[3] < limits::FAR as f64 {
                     if self.candidates.len() < self.candidates.capacity() {
                         self.candidates.push((id, distance));
-                    } else { self.clipped += 1; }
+                    } else { self.clipped = self.clipped.saturating_add(1); }
                 }
             }
         }
@@ -129,5 +129,20 @@ impl CanopySelection {
         self.output[h::COUNT] = count as f64;
         self.output[h::SHOWN] = (count > 0 && self.view[v::LAYERS] as i64 as u32 & self.view[v::NODE_LAYERS] as i64 as u32 != 0) as u8 as f64;
         count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_generations_saturate_without_admitting_groups() {
+        let mut groups = CanopySelection { clipped: u32::MAX - 1, ..Default::default() };
+        for _ in 0..2 {
+            groups.reserve(1, 0);
+            assert_eq!(groups.clipped, u32::MAX);
+            assert!(groups.bounds.is_empty());
+        }
     }
 }

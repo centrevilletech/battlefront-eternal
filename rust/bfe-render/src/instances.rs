@@ -351,14 +351,12 @@ impl<C: HasContext> InstancePass<C> {
                 self.tex_height = new_height;
                 stats.gl_calls += 1;
             }
-            crate::core::spare_view_slot();
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, tex_width as i32, upload_height as i32, glow::RGBA, glow::FLOAT,
                 glow::PixelUnpackData::Slice(Some(bytes(&self.rows[..upload_height * tex_width * 4]))));
             stats.gl_calls += 1;
             if bone_cursor > 0 {
                 state.bind_texture(gl, stats, UNIT_BONES, Some(self.bone_texture));
                 let rows = (bone_cursor * 4).div_ceil(self.bone_texels);
-                crate::core::spare_view_slot();
                 gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, self.bone_texels as i32, rows as i32, glow::RGBA, glow::FLOAT,
                     glow::PixelUnpackData::Slice(Some(bytes(&self.bone_upload[..rows * self.bone_texels * 4]))));
                 stats.gl_calls += 1;

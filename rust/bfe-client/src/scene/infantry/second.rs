@@ -1,0 +1,477 @@
+use super::*;
+use crate::online::cameras::DrawnDeath;
+use three::Matrix4;
+
+pub(super) struct Second {
+    pub(super) arms: first_person2::Views,
+    pub(super) weapons: Vec<Vec<usize>>,
+}
+
+impl Second {
+    pub(super) fn poll(
+        state: &mut Admission,
+        world: &mut crate::local::thread::WorldThread,
+        receiver: &mut Receiver,
+        now: f64,
+    ) -> Result<usize, String> {
+        let second = state
+            .second
+            .as_mut()
+            .expect("2005 presentation selected at admission");
+        world.poll_infantry(receiver, now, |observed| second.arms.observe(observed))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn camera(
+        state: &mut Admission,
+        resources: &mut Replicas,
+        receiver: &Receiver,
+        replay: &Replay,
+        camera: &mut MapCamera,
+        rider_eye: Option<[f64; 3]>,
+        drawn: DrawnDeath,
+        dt: f64,
+    ) -> f64 {
+        let state = state
+            .second
+            .as_mut()
+            .expect("2005 presentation selected at admission");
+        state.arms.observe(receiver);
+        let cue = resources.cameras.frame_infantry(
+            receiver,
+            replay,
+            &mut resources.hulls,
+            &mut resources.turrets,
+            camera,
+            rider_eye,
+            drawn,
+            dt,
+            state.arms.class_fov(receiver.own.class),
+            &state.weapons,
+        );
+        if resources.cameras.eye_view && !receiver.uses_flight_controls() {
+            if let Some((offset, turn)) = state.arms.roll_motion(receiver.clock.shown) {
+                camera.apply_arm_motion(offset, turn);
+            }
+        }
+        cue
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pose(
+        state: &mut Admission,
+        resources: &mut Replicas,
+        receiver: &Receiver,
+        replay: &Replay,
+        world: &[f64; 16],
+        cue: f64,
+        dt: f64,
+        piloting: bool,
+        bridge: &mut Bridge,
+    ) {
+        let state = state
+            .second
+            .as_mut()
+            .expect("2005 presentation selected at admission");
+        state.arms.enabled = resources.cameras.eye_view && !piloting;
+        state.arms.look = resources.infantry_view_light(receiver, world);
+        state
+            .arms
+            .frame(receiver, replay.displayed.as_ref(), world, cue, dt);
+        state
+            .arms
+            .present_flash(&mut resources.lights, &mut resources.combat.particles, bridge);
+    }
+
+    fn ordnance(
+        state: &Admission,
+        resources: &mut Replicas,
+        receiver: &Receiver,
+        replay: &Replay,
+        characters: Option<&mut crate::characters::Characters>,
+        dt: f64,
+        bridge: &mut Bridge,
+    ) {
+        let state = state
+            .second
+            .as_ref()
+            .expect("2005 presentation selected at admission");
+        resources.present_infantry_ordnance(receiver, replay, characters, dt, bridge, &state.arms);
+    }
+
+    pub(super) async fn admit(
+        views: first_person2::Prepared,
+        content: &BattleContent,
+        bridge: &mut Bridge,
+        textures: &[u32],
+    ) -> Result<Self, String> {
+        let defs = content.defs()?;
+        let mut weapons = vec![Vec::new(); defs.registry.classes.len() + 1];
+        for class in &defs.classes {
+            if let Some(id) = class.registry_id {
+                weapons[id as usize] = class.weapons.clone();
+            }
+        }
+        let arms = views.admit(content, bridge, textures).await?;
+        Ok(Self { arms, weapons })
+    }
+}
+
+impl Scene {
+    pub(in super::super) fn present_second(
+        &mut self,
+        receiver: &Receiver,
+        replay: &Replay,
+        history: &History,
+        camera: &mut MapCamera,
+        dt: f64,
+    ) {
+        let timer = self.bridge.r.core.profile.clock();
+        if let Some(shadows) = &mut self.shadows {
+            shadows.frame_time(dt);
+        }
+        if let Some(resources) = &mut self.online {
+            camera.drop_lift();
+            crate::app::bench::apply_camera(camera);
+            let mut world = Matrix4::default();
+            world
+                .elements
+                .copy_from_slice(&camera.snapshot().values[16..32]);
+            world.invert();
+            resources.items.hide_piloted_remote = receiver.own.remote.is_some()
+                && (camera.first_person || receiver.own.remote_zoom_step != 0);
+            resources.animation_view(camera);
+            let replica_timer = self.bridge.r.core.profile.clock();
+            resources.frame(
+                receiver,
+                receiver.clock.shown,
+                dt.min(8. / 60.),
+                camera.position,
+                replay,
+                history,
+                &mut self.bridge,
+            );
+            self.bridge
+                .r
+                .core
+                .profile
+                .cpu("replica presentation", replica_timer);
+            let camera_timer = self.bridge.r.core.profile.clock();
+            let rider_eye = resources.prepare_camera(receiver, replay, &world.elements);
+            let drawn = DrawnDeath {
+                held_camera: resources
+                    .animated
+                    .held_camera(receiver.own.id as u32, receiver.own.generation as u32),
+                chest: resources.drawn_chest(receiver),
+                killer_feet: resources
+                    .cameras
+                    .killer()
+                    .and_then(|(id, generation)| resources.drawn_feet(id, generation)),
+            };
+            let cue = Second::camera(
+                &mut self.infantry,
+                resources,
+                receiver,
+                replay,
+                camera,
+                rider_eye,
+                drawn,
+                dt,
+            );
+            let mut piloting = false;
+            resources.hidden_crew.clear();
+            if let Some(characters) = &mut self.characters {
+                characters.set_hidden_crew(&[]);
+                characters.set_chair_riders(&[]);
+            }
+            if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
+                let own_override = replay.space.as_ref().and_then(|s| s.override_pose.as_ref());
+                fleet.sample(
+                    history,
+                    receiver.clock.shown,
+                    camera,
+                    dt.min(8. / 60.),
+                    own_override,
+                );
+                if let Some((frame, alpha)) = history.sample(receiver.clock.shown) {
+                    piloting = frame.mount.is_some()
+                        || own_override.is_some()
+                        || history.latest().is_some_and(|latest| latest.mount.is_some());
+                    resources.hidden_crew.extend_from_slice(&frame.hidden_crew);
+                    if let Some(latest) = history.latest() {
+                        for &id in &latest.hidden_crew {
+                            if !resources.hidden_crew.contains(&id) {
+                                resources.hidden_crew.push(id);
+                            }
+                        }
+                    }
+                    use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+                    for row in receiver
+                        .active()
+                        .filter(|row| row[r::KIND] as u32 == k::SOLDIER)
+                    {
+                        let id = (row[r::ID] as u32, row[r::GENERATION] as u32);
+                        if receiver.is_space_seated(id.0) && !resources.hidden_crew.contains(&id) {
+                            resources.hidden_crew.push(id);
+                        }
+                    }
+                    if let Some(characters) = &mut self.characters {
+                        characters.set_hidden_crew(&resources.hidden_crew);
+                        characters.set_chair_riders(&frame.chair_riders);
+                    }
+                    let mount_class = match own_override {
+                        Some(crate::local::flight_view::OwnSpaceOverride::Pilot {
+                            class, ..
+                        }) => Some(*class),
+                        _ => crate::local::flight_view::mounted(frame).map(|h| h.class),
+                    };
+                    resources
+                        .sound
+                        .swbf2_set_own_mount(mount_class, camera.first_person);
+                    fleet.place_props(&mut self.static_content, frame, alpha);
+                } else if own_override.is_some() {
+                    piloting = true;
+                }
+            }
+            // Fixed comparison views must select the same lights and effects
+            // as their drawn camera, after the player's camera phase too.
+            let fixed = crate::app::bench::apply_camera(camera);
+            world
+                .elements
+                .copy_from_slice(&camera.snapshot().values[16..32]);
+            world.invert();
+            resources.first_person.enabled = resources.cameras.eye_view && !piloting;
+            if let Some(characters) = &mut self.characters {
+                let scale = resources
+                    .shot_aim
+                    .borrow()
+                    .classes
+                    .get(receiver.own.class)
+                    .map_or(1., |class| class.scale);
+                let hidden = piloting || resources.cameras.hides_infantry(receiver, camera, scale);
+                characters.network(receiver, replay, resources, hidden);
+                resources.present_swbf2_powers(receiver, characters, dt.min(8. / 60.));
+            }
+            let scope_view = if receiver.own.remote.is_some() {
+                camera.first_person
+            } else {
+                resources.cameras.eye_view
+            };
+            self.bridge.hud_model.input[bfe_render::hud_model::layout::HudFrame::SCOPE] =
+                if resources.hud.scoped && scope_view {
+                    resources.hud.scope as f64
+                } else {
+                    0.
+                };
+            resources.animation_view(camera);
+            self.bridge
+                .r
+                .core
+                .profile
+                .cpu("camera preparation", camera_timer);
+            resources.finish_frame(
+                receiver,
+                replay,
+                &world.elements,
+                cue,
+                &mut self.bridge.r.core.profile,
+            );
+            Second::pose(
+                &mut self.infantry,
+                resources,
+                receiver,
+                replay,
+                &world.elements,
+                cue,
+                dt,
+                piloting,
+                &mut self.bridge,
+            );
+            resources.capture_shot_scene(receiver, replay, camera);
+            if let (false, Some(characters)) = (fixed, &self.characters) {
+                camera.draw_lifted(
+                    characters.take_off_lift((receiver.own.id as u32, receiver.own.generation as u32)),
+                );
+                world
+                    .elements
+                    .copy_from_slice(&camera.snapshot().values[16..32]);
+                world.invert();
+            }
+            let ordnance_timer = self.bridge.r.core.profile.clock();
+            Second::ordnance(
+                &self.infantry,
+                resources,
+                receiver,
+                replay,
+                self.characters.as_mut(),
+                dt.min(8. / 60.),
+                &mut self.bridge,
+            );
+            self.bridge
+                .r
+                .core
+                .profile
+                .cpu("ordnance presentation", ordnance_timer);
+            let effects_timer = self.bridge.r.core.profile.clock();
+            if let Some(characters) = &mut self.characters {
+                let arms_visible = self
+                    .infantry
+                    .second
+                    .as_ref()
+                    .is_some_and(|s| s.arms.is_visible());
+                resources.present_swbf2_arcs(
+                    receiver,
+                    characters,
+                    arms_visible,
+                    dt.min(8. / 60.),
+                    &world,
+                    &camera.snapshot().values[..16],
+                    self.size[1] as f64,
+                    &mut self.bridge,
+                );
+            } else {
+                resources.present_arcs(
+                    receiver,
+                    replay,
+                    dt.min(8. / 60.),
+                    &world,
+                    &camera.snapshot().values[..16],
+                    self.size[1] as f64,
+                    None,
+                    &mut self.bridge,
+                );
+            }
+            resources.present_shields(
+                dt.min(8. / 60.),
+                camera.position,
+                &camera.snapshot().values,
+                self.render_size,
+                self.depth_texture,
+                &mut self.bridge,
+            );
+            resources.present_weather(
+                dt.min(8. / 60.),
+                camera.position,
+                &camera.snapshot().values,
+                self.render_size,
+                &mut self.resources,
+                &mut self.bridge,
+            );
+            resources.present_holograms(
+                receiver,
+                dt.min(8. / 60.),
+                camera.position,
+                &camera.snapshot().values,
+                &world.elements,
+                &mut self.bridge,
+            );
+            self.bridge
+                .r
+                .core
+                .profile
+                .cpu("environment effects", effects_timer);
+            let hud_timer = self.bridge.r.core.profile.clock();
+            resources
+                .lights
+                .frame(dt.min(8. / 60.), camera.position, camera.far());
+            camera.set_lights(&resources.lights.packed, resources.lights.count);
+            let mounted = resources.cameras.mounted_aim(camera).or_else(|| {
+                resources
+                    .space_fleet
+                    .as_ref()
+                    .and_then(|fleet| fleet.pilot_aim(camera))
+            });
+            let ray = match mounted {
+                Some(aim) => Some((
+                    camera.position,
+                    std::array::from_fn(|k| aim.point[k] - camera.position[k]),
+                )),
+                None => resources.aim_ray(receiver, replay),
+            };
+            resources.hud.target(&mut self.bridge, receiver, replay, ray);
+            let reticle = mounted.or_else(|| {
+                resources
+                    .reticle_point(receiver, replay)
+                    .map(|point| crate::online::hud::Aim {
+                        point,
+                        project_x: false,
+                    })
+            });
+            resources
+                .hud
+                .aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
+            if let Some((frame, alpha)) = receiver
+                .space
+                .as_ref()
+                .and_then(|s| s.sample(receiver.clock.shown))
+            {
+                frame.draw_lock(alpha, camera.snapshot(), &mut self.bridge);
+            }
+            if let Some(view) = &receiver.mission_view {
+                resources.sound.swbf2_mission_voices(view);
+            }
+            resources.sound.bleed = [resources.hud.teams[1][3], resources.hud.teams[2][3]];
+            resources.sound.own_feet = resources.own_feet(receiver);
+            std::mem::swap(&mut resources.sound.turret_seats, &mut resources.hulls.sound_turrets);
+            resources.sound.frame(
+                receiver,
+                &world.elements,
+                dt,
+                replay,
+                resources.hud.audio_facts(),
+                &resources.hulls,
+            );
+            self.bridge
+                .r
+                .core
+                .profile
+                .cpu("HUD and sound presentation", hud_timer);
+        }
+        self.bridge.r.core.profile.cpu("presentation", timer);
+    }
+}
+
+impl MapCamera {
+    fn apply_arm_motion(&mut self, offset: three::Vector3, turn: three::Quaternion) {
+        let mut world = three::Matrix4::default();
+        world.elements.copy_from_slice(&self.view.values[16..32]);
+        world.invert();
+        let mut motion = three::Matrix4::default();
+        motion.compose(&offset, &turn, &three::Vector3::new(1., 1., 1.));
+        world.multiply(&motion);
+        self.position.copy_from_slice(&world.elements[12..15]);
+        self.view.values[self.slots[1]..self.slots[1] + 3].copy_from_slice(&self.position);
+        world.invert();
+        self.view.values[16..32].copy_from_slice(&world.elements);
+    }
+
+    /// A class's horizontal angle describes a 4:3 viewport. Zoom has already
+    /// been applied by the camera. Keep vertical coverage when the window widens.
+    pub(crate) fn fit_first_person_lens(&mut self, nominal: f64, authored: f64) {
+        let scale = (4.0 / 3.0) / self.aspect() * (nominal * 0.5).tan() / (authored * 0.5).tan();
+        self.view.values[0] *= scale;
+        self.view.values[5] *= scale;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wider_window_keeps_the_projected_arm_at_the_same_height() {
+        for zoom in [1.0, 3.75] {
+            let authored = 63.0_f64.to_radians();
+            let nominal = 78.0_f64.to_radians();
+            let expected_vertical = (4.0 / 3.0) * zoom / (authored / 2.0).tan();
+            for width in [960, 1280, 1811] {
+                let mut camera = MapCamera::new([0.0; 3], [width, 720]).unwrap();
+                camera.view.values[0] = zoom / (nominal / 2.0).tan();
+                camera.view.values[5] = camera.view.values[0] * f64::from(width) / 720.;
+                camera.fit_first_person_lens(nominal, authored);
+                assert!((camera.view.values[5] - expected_vertical).abs() < 1e-12);
+                assert!((camera.aspect() - f64::from(width) / 720.).abs() < 1e-12);
+            }
+        }
+    }
+}

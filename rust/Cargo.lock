@@ -429,6 +429,7 @@ dependencies = [
  "bfe-pose",
  "bfe-presentation",
  "bfe-render",
+ "bfe-script",
  "bfe-server",
  "bfe-shell",
  "bfe-storage",
@@ -451,6 +452,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "png",
  "raw-window-handle",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
@@ -492,7 +494,9 @@ dependencies = [
  "base64 0.22.1",
  "basis-transcode",
  "bfe-family",
+ "bfe-online",
  "bfe-storage",
+ "bfe-transport",
  "content",
  "crc32fast",
  "ed25519-dalek",
@@ -546,6 +550,7 @@ dependencies = [
  "bfe-family",
  "bfe-storage",
  "bfe-transport",
+ "content",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "libc",
@@ -619,6 +624,7 @@ dependencies = [
  "bfe-family",
  "bfe-online",
  "bfe-presentation",
+ "bfe-script",
  "bfe-storage",
  "bfe-test-alloc",
  "bfe-test-gate",
@@ -1089,6 +1095,7 @@ version = "0.1.0"
 dependencies = [
  "bfe-family",
  "jsrt",
+ "libc",
  "serde",
  "serde_json",
  "sim",
@@ -2924,9 +2931,6 @@ dependencies = [
 [[package]]
 name = "jsrt"
 version = "0.1.0"
-dependencies = [
- "v8math",
-]
 
 [[package]]
 name = "keyboard-types"
@@ -5110,6 +5114,7 @@ name = "three"
 version = "0.1.0"
 dependencies = [
  "jsrt",
+ "v8math",
 ]
 
 [[package]]

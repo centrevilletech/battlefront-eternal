@@ -189,6 +189,44 @@ pub struct Vehicle<'a> {
     pub slots: [Option<Slot<'a>>; 2],
     /// Localized action text. The pilot's current key is supplied by the client.
     pub landing: Option<Caption<'a>>,
+    /// A ground hull's seat (hover, tread or walker): none for a Space craft.
+    #[serde(skip)]
+    pub ground: Option<GroundSeat<'a>>,
+}
+
+/// Who holds a seat, as the seating chart (`player1vehicleseating`) draws it.
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Occupant {
+    Empty,
+    /// The player himself.
+    Own,
+    /// Another player.
+    Player,
+    /// A bot.
+    Ai,
+}
+
+/// One seat of a ground hull in the seating chart.
+#[derive(Clone, Copy, Debug)]
+pub struct SeatRow<'a> {
+    /// The seat's position (`common.vehiclepositions.*`): what an empty seat reads.
+    pub position: Caption<'a>,
+    pub occupant: Occupant,
+    /// The occupant's name (an empty seat shows its position instead).
+    pub name: Caption<'a>,
+}
+
+/// What the 2005 game adds to a craft's instruments for a seat of a ground hull.
+#[derive(Clone, Copy, Debug)]
+pub struct GroundSeat<'a> {
+    /// Every seat of the hull, seat 0 (the driver's) first.
+    pub seats: &'a [SeatRow<'a>],
+    /// The battle tick the player took this seat: the seating chart shows from it.
+    pub seated_at: u32,
+    /// The battle tick he entered the hull: the seat-change hint shows from it.
+    pub boarded_at: u32,
+    /// The seat's primary weapon reticle picture; empty for the definition's own shape.
+    pub reticle: &'a str,
 }
 
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
@@ -328,6 +366,76 @@ impl Default for Aim<'_> {
     }
 }
 
+/// A Capture the Flag flag as the HUD shows it.
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(bound(deserialize = "'de: 'a"))]
+pub struct Flag<'a> {
+    /// The team it belongs to (0: a one-flag game's neutral flag).
+    pub team: u8,
+    /// Where it is on the small map.
+    pub map: Point,
+    /// Its carrier's team, while somebody carries it.
+    pub carrier_team: Option<u8>,
+    /// The player himself carries it.
+    pub carried_by_player: bool,
+    /// Lying where a carrier fell.
+    pub dropped: bool,
+    /// Its class's small-map picture (empty for none) and size.
+    pub icon: &'a str,
+    pub icon_scale: f32,
+}
+
+/// A small-map marker the mission script set, as the player's team sees it.
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(bound(deserialize = "'de: 'a"))]
+pub struct Marker<'a> {
+    pub map: Point,
+    /// Its picture in the HUD's art.
+    pub icon: &'a str,
+    /// Its size as the script set it (its scale times 0.3).
+    pub size: f32,
+    pub color: [f32; 4],
+}
+
+/// The game's flag marks for one team: how many flags are in each state the HUD shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlagCounts {
+    /// Flags that threaten the team: its own flag carried, or a neutral flag an enemy carries.
+    pub friend_carried: u32,
+    /// Flags that serve it: an enemy flag carried, or a neutral flag a friend carries.
+    pub enemy_carried: u32,
+    /// Its own flags lying where a carrier fell.
+    pub friend_dropped: u32,
+    /// Enemy and neutral flags lying where a carrier fell.
+    pub enemy_dropped: u32,
+    /// The player carries a flag.
+    pub player_carried: bool,
+}
+
+impl FlagCounts {
+    /// Count `flags` for the player of `team` as the game's HUD does.
+    pub fn of(flags: &[Flag<'_>], team: u8) -> Self {
+        // A team is a friend to itself, neutral to team 0 and an enemy to the others.
+        let relation = |other: u8| if other == team { 1 } else if other == 0 { 0 } else { -1 };
+        let mut counts = Self::default();
+        for f in flags {
+            let own = relation(f.team);
+            match f.carrier_team {
+                None if f.dropped => {
+                    if own >= 1 { counts.friend_dropped += 1 } else { counts.enemy_dropped += 1 }
+                }
+                None => {}
+                Some(carrier) => {
+                    counts.player_carried |= f.carried_by_player;
+                    let threat = own >= 1 || (own == 0 && relation(carrier) < 1);
+                    if threat { counts.friend_carried += 1 } else { counts.enemy_carried += 1 }
+                }
+            }
+        }
+        counts
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BattleView<'a> {
     pub tick: u32,
@@ -350,6 +458,47 @@ pub struct BattleView<'a> {
     pub scores: &'a [ScoreRow<'a>],
     /// What the player controls is outside the battlefield: his leaving countdown runs.
     pub leaving: bool,
+    /// Capture the Flag: the battle's flags (none in other modes).
+    pub flags: &'a [Flag<'a>],
+    /// The mission script's small-map markers the player's team sees.
+    pub markers: &'a [Marker<'a>],
+    /// The hero offered to the player, while the offer is open.
+    pub hero_offer: Option<HeroOffer<'a>>,
+    /// The names drawn over other players (Show Player Names, online).
+    pub names: &'a [NameTag<'a>],
+    /// The on-foot boarding tooltip when a vehicle or turret with a free seat is in reach.
+    pub enter_prompt: Option<Caption<'a>>,
+}
+
+/// A player's name over the player's soldier, as the 2005 game draws it online while the host's
+/// Show Player Names is on: centred above the point, in the team's colour, faded by distance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NameTag<'a> {
+    pub name: &'a str,
+    /// The point over the soldier, as a point of the whole window (0 to 1 across and down).
+    pub at: [f32; 2],
+    /// On the viewer's team.
+    pub friendly: bool,
+    /// 1 drawn whole, toward 0 faded out (see [`name_alpha`]).
+    pub alpha: f32,
+}
+
+/// The game's fade of a name by its distance from the camera: whole to `near` metres, then
+/// 335 - 4 x the whole metres in 255ths (gone from 84 m). The program's `near` is 20 m, 350 m
+/// over some craft (soldiers in seats have no name here).
+pub fn name_alpha(distance: f64, near: f64) -> f32 {
+    if distance <= near {
+        return 1.;
+    }
+    let level = 335 - 4 * (distance.min(1000.) as i32);
+    level.clamp(0, 255) as f32 / 255.
+}
+
+/// The game's hero offer to the player: the hero's name and the seconds left to take it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeroOffer<'a> {
+    pub hero: &'a str,
+    pub seconds: f32,
 }
 
 impl Audience {
@@ -381,5 +530,17 @@ mod tests {
         assert_eq!(energy.value.current, 9.);
         assert!(!Audience::Player(15).includes(14, 15));
         assert!(Audience::Team(15).includes(14, 15));
+    }
+
+    #[test]
+    fn flag_marks_count_threats_and_gains_for_the_players_team() {
+        let flag = |team, carrier_team, dropped| Flag { team, carrier_team, dropped, ..Flag::default() };
+        // Team 5's own flag carried off, the other team's flag lying out, a neutral flag a friend carries.
+        let flags = [flag(5, Some(9), false), flag(9, None, true), flag(0, Some(5), false)];
+        assert_eq!(FlagCounts::of(&flags, 5), FlagCounts { friend_carried: 1, enemy_carried: 1, enemy_dropped: 1, ..FlagCounts::default() });
+        // The same flags as team 9 sees them.
+        assert_eq!(FlagCounts::of(&flags, 9), FlagCounts { enemy_carried: 1, friend_dropped: 1, friend_carried: 1, ..FlagCounts::default() });
+        let mine = [Flag { carried_by_player: true, ..flag(9, Some(5), false) }, flag(0, None, false)];
+        assert_eq!(FlagCounts::of(&mine, 5), FlagCounts { enemy_carried: 1, player_carried: true, ..FlagCounts::default() });
     }
 }

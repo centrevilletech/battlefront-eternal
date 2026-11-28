@@ -12,7 +12,7 @@ use crate::{
 };
 use bfe_content_native::textures::Library;
 use bfe_desktop::host::{
-    ClosePrompt, HostMode, HostOptions, RelayPolicy,
+    AiDifficulty, ClosePrompt, HostMode, HostOptions, RelayPolicy,
 };
 use bfe_interface::{
     OptionsContext, OptionsController, Surface as InterfaceSurfaceState,
@@ -104,11 +104,38 @@ fn shell_textures_to_interface_surface(
     surf
 }
 
-/// Map the client hostDialog fields directly to the bundled server options.
-/// Its single selected map and side form one mission. Instant Action's playlist
-/// and the old native SET GAME OPTIONS fields do not participate in this form.
+/// Map the Host Server screen to the bundled server's options: its playlist is
+/// the server's rotation (both games in one list; Random Order shuffles it
+/// once); the opening battle names the map, side, game and mode; the settings
+/// pages give the rules the server honours (players, AI count, type and
+/// difficulty, team damage, teams).
 pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
+    use bfe_shell::screens::match_pages::value;
+    let s = &cfg.settings;
+    let mut playlist: Vec<String> = cfg.playlist.iter().map(bfe_shell::screens::host::rotation_entry).collect();
+    if value(s, "mapOrder") == 1 {
+        shuffle(&mut playlist);
+    }
+    let units = value(s, "aiUnits").max(0) as u32;
+    let hero = bfe_shell::screens::match_pages::hero_rule(s);
+    let bots = match (units, value(s, "aiType")) {
+        (0, _) => "off",
+        (_, 1) => "classic",
+        _ => "enhanced",
+    };
     HostOptions {
+        playlist,
+        bots: Some(bots.to_string()),
+        // At the game's own 16 nothing is written, so a host left at the game's settings sends the
+        // battle query it always sent.
+        ai_units_per_team: (units != 16).then_some(units),
+        ai_difficulty: Some(if value(s, "aiDifficulty") == 1 { AiDifficulty::Hard } else { AiDifficulty::Medium }),
+        friendly_fire: Some(value(s, "teamDamage") == 0),
+        team_assignment: Some(if value(s, "teams") == 0 {
+            bfe_desktop::host::TeamAssignment::AutoAssign
+        } else {
+            bfe_desktop::host::TeamAssignment::PlayerSelect
+        }),
         name: cfg.server_name.clone(),
         mode: if cfg.lan_only {
             HostMode::Lan
@@ -117,7 +144,7 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
         },
         map: cfg.map.clone(),
         side: cfg.side.clone(),
-        max_players: cfg.max_players,
+        max_players: value(s, "maxPlayers").max(2) as u32,
         relay: match cfg.relay_policy.as_str() {
             "always" => RelayPolicy::Always,
             "never" => RelayPolicy::Never,
@@ -126,7 +153,43 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
         // A 2004 host hosts conquest whatever mode the form carries, as it always did.
         family: cfg.family,
         game_mode: (cfg.family == bfe_family::GameFamily::Swbf2).then(|| cfg.mode.clone()),
+        // The Battlefront II mode pages: limits as the pages show them; a mode's AI units only once
+        // the host changed them there (until then the Global count, the page's own rule).
+        mode_rules: bfe_desktop::host::ModeRules {
+            conquest_ai_units: s.get("conAiUnits").map(|_| value(s, "conAiUnits").max(0) as u32),
+            conquest_timer: Some(value(s, "conTimer").max(0) as u32),
+            conquest_reinforcements: Some(value(s, "conReinforcements").max(1) as u32),
+            assault_ai_units: s.get("assAiUnits").map(|_| value(s, "assAiUnits").max(0) as u32),
+            assault_score: Some(value(s, "assScore").max(1) as u32),
+            hunt_timer: Some(value(s, "huntTimer").max(0) as u32),
+            hunt_score: Some(value(s, "huntScore").max(1) as u32),
+            heroes: Some(u32::from(hero.on)),
+            hero_unlock: Some(u32::from(!hero.by_points)),
+            hero_points: Some(hero.points),
+            hero_seconds: Some(hero.seconds),
+            hero_assign: Some(u32::from(hero.assign)),
+            hero_return: Some(hero.respawn.unwrap_or(0)),
+        },
+        // The game's start values (0, On) write nothing, so the server's config stays as it was.
+        min_players: Some(value(s, "minPlayers").max(0) as u32).filter(|n| *n > 0),
+        show_names: (value(s, "nameTags") == 1).then_some(false),
+        // In the server's environment only (`bfe_desktop::host::PASSWORD_ENV`).
+        password: bfe_desktop::host::HostPassword::new(cfg.password.reveal()),
         ..HostOptions::default()
+    }
+}
+
+// Random Order: the playlist once in a random order (a small generator seeded
+// from the clock is enough to deal a playlist).
+fn shuffle(list: &mut [String]) {
+    let mut state = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(1)
+        | 1;
+    for i in (1..list.len()).rev() {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        list.swap(i, (state >> 8) as usize % (i + 1));
     }
 }
 
@@ -147,6 +210,8 @@ pub enum ShellTransition {
     Exit,
     /// `EXPORT CONTENT` or `IMPORT CONTENT` on the main menu.
     ContentTransfer(bfe_shell::screens::TransferKind),
+    /// Find and prepare one game, then back to the menus (`StandaloneWindowApp::add_game`).
+    AddGame(bfe_family::GameFamily),
 }
 
 /// Asynchronous server browser refresh payload (`(refresh_token, Result<Vec<ServerEntry>, String>)`).
@@ -579,6 +644,21 @@ pub struct ShellHost {
     /// The screen the side movies last saw: a new one tries a side whose movies failed again.
     backdrop_screen: Option<ScreenId>,
     movie_clock: std::time::Instant,
+    /// Moves between menu screens (bfe_shell::transition), timed by wall time from `motion_epoch`.
+    pub motion: bfe_shell::transition::ScreenMotion,
+    pub motion_epoch: std::time::Instant,
+    /// The screen the last move left or arrived at, to tell the next move's direction.
+    pub motion_shown: Option<ScreenId>,
+    /// A forward move began: its whoosh goes out with this frame's sounds.
+    pub motion_whoosh: bool,
+    /// Milliseconds of this frame's shell step and of the last frame's presentation (the menu move trace).
+    pub frame_parts: [f32; 2],
+    /// How far the blur behind an open popup has come up (0 to 1).
+    pub modal_blur: f32,
+    /// The option pages' panel blur has run once (its first use costs a software renderer a frame).
+    blur_warmed: bool,
+    /// Last options panel rectangle so the backdrop blur fades out cleanly with the leaving panel.
+    last_options_panel_rect: Option<[f64; 4]>,
     movie_trace: (std::time::Instant, u64),
     movie_texture: bfe_shell::movie_gpu::MovieTexture,
     pub preview_texture: bfe_shell::movie_gpu::MovieTexture,
@@ -745,6 +825,14 @@ impl ShellHost {
             movies_suspended: false,
             backdrop_screen: None,
             movie_clock: std::time::Instant::now(),
+            motion: Default::default(),
+            motion_epoch: std::time::Instant::now(),
+            motion_shown: None,
+            motion_whoosh: false,
+            frame_parts: [0.; 2],
+            modal_blur: 0.,
+            blur_warmed: false,
+            last_options_panel_rect: None,
             movie_trace: (std::time::Instant::now(), 0),
             movie_texture,
             preview_texture,
@@ -1040,6 +1128,7 @@ impl ShellHost {
 
         // Start front-end shell audio mixer and queue initial transition cues.
         let mut shell_audio = ShellAudioMixer::new(&data, Some(&family_dir));
+        shell_audio.start_background_preload();
         shell_audio.set_volumes(
             app.settings.master_volume,
             app.settings.music_volume,
@@ -1144,6 +1233,7 @@ impl ShellHost {
         let front_end = self.options_ctrl.context.clone();
         let mut ctx = front_end.clone();
         ctx.in_battle = true;
+        ctx.battle_family = Some(family);
         ctx.viewpoint = Some(first_person);
         // The in-battle hub offers only the four pages (no online, Steam and Discord, or credits rows).
         ctx.has_online = false;
@@ -1551,7 +1641,9 @@ impl ShellHost {
                 let family_dir = self.content_dir.as_deref().map(|d| {
                     bfe_content::layout::family_dir(d, bfe_family::GameFamily::Swbf1)
                 });
-                ShellAudioMixer::new(&self.app.data, family_dir.as_deref())
+                let mut mixer = ShellAudioMixer::new(&self.app.data, family_dir.as_deref());
+                mixer.start_background_preload();
+                mixer
             });
             // A battle straight after a battle (restart, playlist, next online
             // battle) makes a fresh mixer here: it plays at the player's volumes too.
@@ -1573,36 +1665,12 @@ impl ShellHost {
         );
     }
 
-    /// Draws setup before content exists, then the planet loading timeline
-    /// while prepared content is loaded on the worker.
-    pub fn draw_startup_loader(&mut self, dt: f64, state: &StartupContentState) {
+    /// The frames before the menu show the setup page, its logo and loading disk, over the shell
+    /// (`slint_setup`): the shell draws nothing of its own then, so no half-loaded loading screen
+    /// comes between the first frame and the menu.
+    pub fn draw_startup_loader(&mut self, dt: f64, _state: &StartupContentState) {
         self.loading_time += dt.clamp(0.0, 0.1);
-        let (planet, text, timeline_time) = match state {
-            StartupContentState::Ready(_) => (
-                self.loading_planet.clone(),
-                self.loading_text.clone(),
-                self.loading_time,
-            ),
-            _ => return,
-        };
-
-        let at = self.loading_timeline.at(timeline_time);
-        let w = self.layout_size[0] as f64;
-        let h = self.layout_size[1] as f64;
-        self.loading_overlay = Some((planet.clone(), text.clone()));
-        draw_loading(
-            &mut self.batch,
-            &self.fonts,
-            &self.textures,
-            &at,
-            timeline_time,
-            &planet,
-            &text,
-            LookId::from_theme(Some(&self.app.settings.menu_theme)),
-            w,
-            h,
-        );
-        self.upload_and_draw_batch();
+        self.loading_overlay = None;
     }
 
     /// Renders a map-loading frame while transitioning into a battle. The
@@ -1612,6 +1680,12 @@ impl ShellHost {
     pub fn battle_loading_complete(&self) -> bool {
         if let Some(done) = self.map_load_done() { return done; }
         self.loading_time >= self.loading_timeline.duration()
+    }
+    /// Seconds of the loading screen's fixed length still to run (negative
+    /// once it is over), as of the last loading frame drawn.
+    pub fn battle_loading_left(&self) -> f64 {
+        if let Some(left) = self.map_load_left() { return left; }
+        self.loading_timeline.duration() - self.loading_time
     }
     pub fn draw_battle_loading(&mut self, _dt: f64) {
         if self.map_load.is_some() { return self.draw_map_load(); }
@@ -1680,14 +1754,9 @@ impl ShellHost {
         }
     }
 
-    /// Updates and renders the active shell screen (`Gate`, `Main`, `InstantAction`,
-    /// `bfe-interface` `Options`, `Profile`, `Multiplayer`, `HostDialog`, etc.).
-    pub fn step_and_draw(
-        &mut self,
-        dt: f64,
-        settings: &mut AppSettingsStore,
-        audio_router: &SharedAudioRouter,
-    ) -> Option<ShellTransition> {
+    /// Advances clocks, polls the server browser, and ensures Options state is ready
+    /// before Slint projects the frame's UI and motion state.
+    pub fn prepare_frame(&mut self, dt: f64, settings: &AppSettingsStore) {
         self.release_map_load();
         self.loading_overlay = None;
         if self.browser.poll() || (self.browser_page() && self.page.browser.source.is_none()) {
@@ -1697,6 +1766,34 @@ impl ShellHost {
             self.app.gate_elapsed += dt;
             self.app.pulse_elapsed += dt;
         }
+        if self.is_interface_options_active() {
+            self.sync_options_controller(settings);
+            if dt.is_finite() && dt > 0.0 {
+                self.options_ctrl.stack.update(dt);
+            }
+        }
+    }
+
+    /// Updates and renders the active shell screen (`Gate`, `Main`, `InstantAction`,
+    /// `bfe-interface` `Options`, `Profile`, `Multiplayer`, `HostDialog`, etc.).
+    pub fn step_and_draw(
+        &mut self,
+        dt: f64,
+        settings: &mut AppSettingsStore,
+        audio_router: &SharedAudioRouter,
+    ) -> Option<ShellTransition> {
+        self.prepare_frame(dt, settings);
+        self.draw_and_flush(settings, audio_router)
+    }
+
+    /// Renders the shell backdrop (movies, wide parting, dim, options blur) and flushes
+    /// audio/media/settings events. Call after `prepare_frame` and `SlintHost::sync_shell_frame`
+    /// so backdrop state and Slint UI always agree on the same frame.
+    pub fn draw_and_flush(
+        &mut self,
+        settings: &mut AppSettingsStore,
+        audio_router: &SharedAudioRouter,
+    ) -> Option<ShellTransition> {
         // Movie timestamps use wall time, independent of the simulation/UI dt clamp. Time the menu was not
         // stepped (a battle, a file dialog, a stalled frame) is not playback time: taken whole it made the
         // backdrop race through that many seconds of film on the way back, at several times its speed.
@@ -1750,38 +1847,83 @@ impl ShellHost {
             self.page.discord_asked = true;
         }
         self.ensure_theme_pattern();
-        if self.page_active() {
-            self.page.draw(
-                &mut self.batch,
-                &self.textures,
-                &self.app,
-                self.layout_size[0] as f64,
-                self.layout_size[1] as f64,
-            );
-        } else if self.is_interface_options_active() {
-            self.sync_options_controller(settings);
-            if dt.is_finite() && dt > 0.0 {
-                self.options_ctrl.stack.update(dt);
-            }
-            self.page.draw(
-                &mut self.batch,
-                &self.textures,
-                &self.app,
-                self.layout_size[0] as f64,
-                self.layout_size[1] as f64,
-            );
-            if super::slint_options::panel_rect(self).is_some() {
-                self.page.modal_start = Some(self.batch.count);
-            }
+        // While the option hub is idle, run the option pages' panel blur once on this frame's canvas
+        // (drawn over just below), so a page's first frame does not pay for its first use.
+        if !self.blur_warmed
+            && self.app.current_screen() == ScreenId::Options
+            && !self.motion.playing(self.motion_epoch.elapsed().as_secs_f64())
+        {
+            self.blur_warmed = true;
+            self.blur.apply(&self.core.gl, self.canvas.framebuffer, 10.);
+            self.core.state.reset();
+        }
+        // The backdrop's moves between screens run on the wall clock, as the screens' own do.
+        self.page.clock = self.motion_epoch.elapsed().as_secs_f64();
+        let motion_key = self.motion.key();
+        self.page.wide = motion_key.is_some_and(|key| {
+            key == "ia"
+                || key.starts_with("ia:")
+                || key == "mp"
+                || key == "host"
+                || key.starts_with("host:")
+                || key.starts_with("options:")
+        });
+        let options_dim = self.is_interface_options_active() && super::slint_options::dim_behind(self);
+        self.page.dimmed = Some(
+            options_dim
+                || motion_key.is_some_and(|key| {
+                    key == "profile"
+                        || key == "ia"
+                        || key.starts_with("ia:")
+                        || key == "mp"
+                        || key == "host"
+                        || key.starts_with("host:")
+                }),
+        );
+        let sub_depth = usize::from(motion_key.is_some_and(|key| {
+            key.starts_with("options:") || key.starts_with("ia:") || key.starts_with("host:")
+        }));
+        self.page.depth = Some(
+            self.app
+                .stack
+                .len()
+                .saturating_sub(1)
+                .saturating_add(sub_depth)
+                .min(4) as f64,
+        );
+        let active_opt_rect = self
+            .is_interface_options_active()
+            .then(|| super::slint_options::panel_rect(self))
+            .flatten();
+        if active_opt_rect.is_some() {
+            self.last_options_panel_rect = active_opt_rect;
+        }
+        let leaving_opt_panel = self
+            .motion
+            .leaving_panel()
+            .is_some_and(|panel| panel.starts_with("options:"))
+            || (self.motion.leaving_instance() == Some("options")
+                && self.last_options_panel_rect.is_some());
+        let (options_blur_rect, options_blur_factor) = if let Some(rect) = active_opt_rect {
+            (Some(rect), f64::from(self.motion.curves().body_in))
+        } else if leaving_opt_panel {
+            (
+                self.last_options_panel_rect,
+                f64::from(1.0 - self.motion.curves().body_out),
+            )
         } else {
-            // A shell popup over OPTIONS: the same backdrop as under any other popup.
-            self.page.draw(
-                &mut self.batch,
-                &self.textures,
-                &self.app,
-                self.layout_size[0] as f64,
-                self.layout_size[1] as f64,
-            );
+            self.last_options_panel_rect = None;
+            (None, 0.0)
+        };
+        self.page.draw(
+            &mut self.batch,
+            &self.textures,
+            &self.app,
+            self.layout_size[0] as f64,
+            self.layout_size[1] as f64,
+        );
+        if options_blur_rect.is_some() && options_blur_factor > 0.005 {
+            self.page.modal_start = Some(self.batch.count);
         }
 
         if self.app.current_screen() == ScreenId::Main
@@ -1795,12 +1937,8 @@ impl ShellHost {
             self.maybe_open_steam_offer(settings);
         }
         if let Some(modal) = self.page.modal_start {
-            if let Some(rect) = self
-                .is_interface_options_active()
-                .then(|| super::slint_options::panel_rect(self))
-                .flatten()
-            {
-                self.draw_options_backdrop(modal, rect);
+            if let Some(rect) = options_blur_rect.filter(|_| options_blur_factor > 0.005) {
+                self.draw_options_backdrop(modal, rect, 10. * options_blur_factor);
             } else {
                 self.draw_range(0, modal, true);
                 self.blur.apply(&self.core.gl, self.canvas.framebuffer, 4.);
@@ -1825,6 +1963,12 @@ impl ShellHost {
             eprintln!("[menu sound] {sounds:?}");
         }
         let mut media = self.app.drain_media_events();
+        // Every forward move between screens comes with the next whoosh, and only then (the earlier
+        // build's page menus): a screen's intro clip no longer brings one of its own.
+        media.retain(|event| !matches!(event, bfe_shell::media::MediaEvent::Whoosh));
+        if std::mem::take(&mut self.motion_whoosh) {
+            media.push(bfe_shell::media::MediaEvent::Whoosh);
+        }
         // PAGE_MEDIA starts music immediately; there is no blocking screen intro.
         if media.iter().any(|event| {
             matches!(event, bfe_shell::media::MediaEvent::PlayMovie { .. })
@@ -1842,7 +1986,7 @@ impl ShellHost {
                     // empty backdrop event. Keep that preview alive.
                     if !matches!(
                         self.app.current_screen(),
-                        ScreenId::InstantAction | ScreenId::InstantActionEra
+                        ScreenId::InstantAction
                             | ScreenId::Multiplayer | ScreenId::MultiplayerList(_)
                             | ScreenId::HostDialog | ScreenId::DirectConnect
                     ) {
@@ -1886,6 +2030,7 @@ impl ShellHost {
         if !sounds.is_empty() || !media.is_empty() {
             if let Ok(mut guard) = audio_router.shell.lock() {
                 if let Some(mixer) = guard.as_mut() {
+                    mixer.poll_preloads();
                     mixer.set_volumes(
                         self.app.settings.master_volume,
                         self.app.settings.music_volume,
@@ -1896,6 +2041,10 @@ impl ShellHost {
                     }
                     mixer.apply_media_events(&media, &self.app.data);
                 }
+            }
+        } else if let Ok(mut guard) = audio_router.shell.try_lock() {
+            if let Some(mixer) = guard.as_mut() {
+                mixer.poll_preloads();
             }
         }
 
@@ -1920,6 +2069,9 @@ impl ShellHost {
                 }
                 ShellAction::ContentTransfer(kind) => {
                     return Some(ShellTransition::ContentTransfer(kind));
+                }
+                ShellAction::AddGame(family) => {
+                    return Some(ShellTransition::AddGame(family));
                 }
             }
         }
@@ -2007,6 +2159,20 @@ impl ShellHost {
             self.app.host_key(key, shift);
             return self.flush_events(settings, audio_router);
         }
+        // The password prompt holds the keys: Escape closes it, Enter is its field's.
+        if self.app.password_prompt.is_some() {
+            if key == "Escape" {
+                self.app.password_cancel();
+            }
+            return self.flush_events(settings, audio_router);
+        }
+        if self.app.current_screen() == ScreenId::InstantAction
+            && self.app.popup.is_none()
+            && !self.app.profile.editing
+        {
+            self.app.ia_setup_key(key);
+            return self.flush_events(settings, audio_router);
+        }
         if self.browser_page() && self.page_browser_key(key) {
             return self.flush_events(settings, audio_router);
         }
@@ -2037,12 +2203,8 @@ impl ShellHost {
                 .is_some_and(|row| row.id == "refresh");
         self.app
             .handle_key(key, false, false, false, &mut self.browser);
-        // The key that lifts the title gate is also the main menu's first key, as in the client build:
-        // one Enter lands in SINGLEPLAYER.
-        if prev_screen == ScreenId::Gate && self.app.current_screen() != ScreenId::Gate {
-            self.app
-                .handle_key(key, false, false, false, &mut self.browser);
-        }
+        // The key that lifts the title gate is consumed: the main menu opens with PLAY NOW
+        // highlighted and acts on the next key only (one Enter never starts a battle).
         if !matches!(prev_screen, ScreenId::Options | ScreenId::OptionsPage(_))
             && matches!(
                 self.app.current_screen(),
@@ -2077,7 +2239,6 @@ impl ShellHost {
                 | ScreenId::Main
                 | ScreenId::Singleplayer
                 | ScreenId::Profile
-                | ScreenId::InstantActionEra
                 | ScreenId::InstantAction
                 | ScreenId::Multiplayer
                 | ScreenId::MultiplayerList(_)
@@ -2341,22 +2502,24 @@ impl ShellHost {
 
     /// CSS filters the options panel's background, not its text or the whole
     /// page. Restore the sharp background outside that panel after filtering.
-    fn draw_options_backdrop(&mut self, first: usize, rect: [f64; 4]) {
+    fn draw_options_backdrop(&mut self, first: usize, rect: [f64; 4], sigma: f64) {
         self.draw_range(0, first, true);
-        self.blur.apply(&self.core.gl, self.canvas.framebuffer, 10.);
-        let [w, h] = self.size;
-        let [x0, y0, x1, y1] = std::array::from_fn(|i| {
-            let axis = i % 2;
-            (rect[i] * self.size[axis] as f64 / self.layout_size[axis] as f64).round() as i32
-        });
-        for clip in [
-            [0, 0, x0, h],
-            [x1, 0, w - x1, h],
-            [x0, 0, x1 - x0, h - y1],
-            [x0, h - y0, x1 - x0, y0],
-        ] {
-            if clip[2] > 0 && clip[3] > 0 {
-                self.draw_range_clipped(0, first, false, Some(clip));
+        if sigma > 0.05 {
+            self.blur.apply(&self.core.gl, self.canvas.framebuffer, sigma);
+            let [w, h] = self.size;
+            let [x0, y0, x1, y1] = std::array::from_fn(|i| {
+                let axis = i % 2;
+                (rect[i] * self.size[axis] as f64 / self.layout_size[axis] as f64).round() as i32
+            });
+            for clip in [
+                [0, 0, x0, h],
+                [x1, 0, w - x1, h],
+                [x0, 0, x1 - x0, h - y1],
+                [x0, h - y0, x1 - x0, y0],
+            ] {
+                if clip[2] > 0 && clip[3] > 0 {
+                    self.draw_range_clipped(0, first, false, Some(clip));
+                }
             }
         }
         self.draw_range(first, self.batch.count, false);
@@ -2365,7 +2528,10 @@ impl ShellHost {
     /// Uploads changed quads from `self.batch` to `self.hud` and renders them into
     /// `self.canvas.framebuffer`.
     pub fn apply_modal_blur(&mut self) {
-        self.blur.apply(&self.core.gl, self.canvas.framebuffer, 4.);
+        let sigma = 4. * f64::from(self.modal_blur.clamp(0., 1.));
+        if sigma > 0.05 {
+            self.blur.apply(&self.core.gl, self.canvas.framebuffer, sigma);
+        }
         self.core.state.reset();
     }
     pub fn upload_and_draw_batch(&mut self) {
@@ -2807,20 +2973,86 @@ mod multiplayer_form_tests {
     fn host_launch_uses_the_browser_fields_and_one_mission() {
         let cfg = HostConfig {
             server_name: "Custom battle".into(),
-            max_players: 12,
             side: "imp".into(),
             relay_policy: "never".into(),
             ..HostConfig::default()
         };
         let options = host_options_from_shell(&cfg);
         assert_eq!(options.name, "Custom battle");
-        assert_eq!(options.max_players, 12);
+        assert_eq!(options.max_players, 8, "a host who never chose a player count gets the released page's 8");
         assert_eq!(options.relay, RelayPolicy::Never);
-        assert_eq!(
-            options.effective_rotation(),
-            vec!["swbf1/nab2:imp:conquest"]
-        );
-        assert_eq!(options.ai_units_per_team, None);
+        assert_eq!(options.effective_rotation(), vec!["swbf1/nab2:imp:conquest"]);
+        assert_eq!(options.ai_units_per_team, None, "the game's 16 is not written");
+    }
+
+    // The host page's password reaches the server's options (for its environment) and the host's
+    // own join; no value that holds a password prints it, in a log line (Debug, either form) or in
+    // the message a panic prints (what a crash report is made of here: no crash reporter collects
+    // more than that message and a backtrace of function names).
+    #[test]
+    fn a_password_is_never_printed_in_a_log_or_a_crash_message() {
+        use bfe_shell::screens::password::Secret;
+        const TYPED: &str = "open sesame";
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        app.profile.name = "AMBER".into();
+        app.host_config.password = Secret::new(TYPED);
+        let options = host_options_from_shell(&app.host_config);
+        assert_eq!(options.password.as_ref().map(|p| p.reveal()), Some(TYPED));
+        app.execute_host();
+        let Some(bfe_shell::screens::ShellAction::LaunchMultiplayer(own)) = app.take_action() else {
+            panic!("the host joins its own server");
+        };
+        assert_eq!(own.password.as_ref().map(Secret::reveal), Some(TYPED), "no prompt for the host's own server");
+        app.ask_password(own.clone(), "Locked".into(), None);
+        app.password_edited(TYPED);
+        let action = super::super::slint_mp::MpAction::HostPasswordEdited(Secret::new(TYPED));
+        let shown = [
+            format!("{own:?}{own:#?}"),
+            format!("{:?}{:#?}", app.password_prompt, app.password_prompt),
+            format!("{:?}{:#?}", app.host_config, app.host_config),
+            format!("{options:?}{options:#?}"),
+            format!("{action:?}"),
+            serde_json::to_string(&own).unwrap(),
+            serde_json::to_string(&app.host_config).unwrap(),
+        ];
+        for text in &shown {
+            assert!(!text.contains(TYPED), "printed: {}", text.len());
+        }
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panic!("crashed while joining {own:?} from {:?}", app.host_config)));
+        let message = crashed.err().and_then(|payload| payload.downcast::<String>().ok()).expect("a panic message");
+        assert!(message.contains("crashed while joining") && !message.contains(TYPED));
+    }
+
+    #[test]
+    fn a_playlist_of_both_games_becomes_the_servers_rotation_with_its_rules() {
+        use bfe_shell::{launch::PlaylistEntry, screens::match_pages::set};
+        let mut cfg = HostConfig {
+            playlist: vec![
+                PlaylistEntry::new("moss", Some("gcw")),
+                PlaylistEntry::with_family_and_mode(bfe_family::GameFamily::Swbf2, "dune7", Some("gcw"), "eli"),
+            ],
+            ..HostConfig::default()
+        };
+        for (id, value) in [("aiType", 1), ("teamDamage", 1), ("teams", 1), ("aiDifficulty", 1), ("maxPlayers", 12), ("aiUnits", 8)] {
+            set(&mut cfg.settings, id, value);
+        }
+        let options = host_options_from_shell(&cfg);
+        assert_eq!(options.effective_rotation(), vec!["swbf1/moss:all:conquest", "swbf2/dune7:gcw:eli"]);
+        assert_eq!(options.bots.as_deref(), Some("classic"));
+        assert_eq!((options.friendly_fire, options.max_players, options.ai_units_per_team), (Some(false), 12, Some(8)));
+        // The mode pages: limits as shown; a mode's AI units only once changed on its page.
+        assert_eq!((options.mode_rules.conquest_timer, options.mode_rules.conquest_reinforcements, options.mode_rules.hunt_timer), (Some(0), Some(100), Some(5)));
+        assert_eq!((options.mode_rules.conquest_ai_units, options.mode_rules.assault_ai_units), (None, None));
+        set(&mut cfg.settings, "assAiUnits", 4);
+        assert_eq!(host_options_from_shell(&cfg).mode_rules.assault_ai_units, Some(4));
+        assert_eq!(options.team_assignment, Some(bfe_desktop::host::TeamAssignment::PlayerSelect));
+        assert_eq!(options.ai_difficulty, Some(AiDifficulty::Hard));
+        set(&mut cfg.settings, "aiUnits", 0);
+        assert_eq!(host_options_from_shell(&cfg).bots.as_deref(), Some("off"), "no AI units: no bots at all");
+        set(&mut cfg.settings, "mapOrder", 1);
+        let mut shuffled = host_options_from_shell(&cfg).playlist;
+        shuffled.sort();
+        assert_eq!(shuffled, vec!["swbf1/moss:all:conquest", "swbf2/dune7:gcw:eli"], "Random Order keeps every battle");
     }
 
     /// Runs the released 2004 movie search in a child process whose environment and home
@@ -2912,6 +3144,7 @@ mod multiplayer_form_tests {
         );
         assert_eq!(without, vec![root.join("picked"), root.join("recorded")]);
     }
+
 }
 
 #[cfg(test)]

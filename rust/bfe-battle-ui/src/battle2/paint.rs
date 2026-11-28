@@ -363,6 +363,13 @@ impl<'a> Painter<'a> {
         self.solid([x + w - t, y, t, h], edge);
     }
 
+    /// The height of one line of a definition's `TextFont` on the plane, as [`Painter::set_line`]
+    /// sets it.
+    pub fn line_height(&mut self, font_name: &str) -> f64 {
+        let (_, font) = self.surface.batch_and_font(font_role(font_name));
+        font.height * TEXT_SCALE
+    }
+
     /// Draw a text element as the game does: its own font at the game's size, placed by its
     /// alignment inside its text box, with a drop shadow when the definition asks for one.
     pub fn game_text(

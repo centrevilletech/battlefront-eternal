@@ -15,6 +15,7 @@ pub mod numfmt;
 pub mod opcode;
 pub mod recorder;
 pub mod stdlib;
+pub mod tool;
 mod units;
 pub mod value;
 pub mod vm;
@@ -23,7 +24,8 @@ pub use archive::{ArchiveLimits, ArchiveScript, ScriptArchive};
 pub use chunk::{load_chunk, load_chunk_with_limits, ChunkLimits, Constant, Proto};
 pub use error::{ArchiveError, LoadError, ScriptError};
 pub use recorder::{
-    archive_host_functions, record_manifest, record_manifest_with_config, record_manifest_with_limits,
+    archive_host_functions, globals_to_json_bounded, record_globals, record_manifest,
+    record_manifest_with_config, record_manifest_with_limits,
     record_manifest_with_options, scan_archive, ArchiveScan, ImportProfile, Manifest,
     ProfileAnswer, RecordedCall, RecordedValue, RecorderLimits, RecorderOptions, UnresolvedQuery,
     MANIFEST_SCHEMA_VERSION,

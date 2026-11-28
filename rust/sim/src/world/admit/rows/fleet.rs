@@ -245,7 +245,7 @@ pub fn prefix(battle: &Battle, strings: &mut Strings) -> Result<Calls, AdmitErro
     prefix_with_collision(battle, &col, strings)
 }
 
-fn prefix_with_collision(battle: &Battle, col: &MapCollision, strings: &mut Strings) -> Result<Calls, AdmitError> {
+pub fn prefix_with_collision(battle: &Battle, col: &MapCollision, strings: &mut Strings) -> Result<Calls, AdmitError> {
     let Some(pack) = Pack::from_battle(battle)? else { return Ok(Vec::new()); };
     let mut calls = Vec::new();
     let map = map_rules(&battle.world)?;
@@ -495,7 +495,7 @@ pub fn retain_holders(cx: &mut Cx) -> Result<(), AdmitError> {
         let template = cx.content.vehicle_templates.iter().find(|template| template.name == model)
             .ok_or_else(|| error(format!("holder model {model} has no shared template")))?;
         let desc = bfe_pose::rig::content::hull_desc(class, template);
-        let rig = bfe_pose::rig::hull::HullRig::new(&desc);
+        let rig = bfe_pose::rig::hull::HullRig::try_new(&desc).map_err(error)?;
         holders.push(hull_holder(binding.hull, &rig));
     }
     // Existing turret construction facts stay behind the fleet's holders.

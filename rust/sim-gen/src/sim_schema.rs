@@ -2,38 +2,19 @@
 // Simulation store schema compiler (part 1): model definitions, type parser,
 // multi-pass model builder, row/record layout calculator, and Rust codegen.
 //
-// Direct port of the first half of the schema generator (see `docs/sim-store.md`
-// for the store architecture). Every pass, data structure, and formatting rule
-// mirrors the schema generator so that generated files under:
-//   - `rust/sim/src/gen/` and `rust/sim/src/gen_test/`
-//   - `rust/bfe-client/src/generated_input.rs`
-//   - `rust/bfe-render/src/hud_model/layout.rs` and `src/hud-layout.js`
-//   - `src/sim/gen/` and `tests/sim-gen/`
-// are byte-for-byte identical to the Node generator output.
+// The generated simulation store, test store, HUD layout and client input
+// records share the same field offsets. See docs/sim-store.md.
 //
-// Ordering and formatting invariants required for byte-identical output:
-//   1. Schema files in a directory are loaded in `Array.prototype.sort()`
-//      (UTF-16 code-unit) order over `<stem>.mjs` filenames (`listed()`).
-//   2. Declarations inside each schema file are visited in V8 object property
-//      order (`JsonValue::Object` backed by `Vec<(String, JsonValue)>`), and
-//      cross-file maps (`OrdList`) preserve insertion order just like JS `Map`.
-//   3. Kind codes (1..=N), command codes (1..=N), event codes (1..=N), and
-//      import codes (1..=N) are assigned after sorting their names in UTF-16
-//      code-unit order (`Array.prototype.sort()`), matching ASCII byte order
-//      for all identifier strings.
-//   4. Layout hashes (`LAYOUT_HASH`) use 32-bit FNV-1a over UTF-16 code units
-//      (`fnv()`) of the canonical layout summary lines, formatted as 8-digit
-//      lowercase hex (`0x{:08x}`).
-//   5. Every generated Rust and JS file ends with a single trailing `\n`.
+// Layout identity depends on schema filename order, declaration order,
+// UTF-16 name order for assigned codes, and the eight-digit FNV-1a hash of
+// the canonical layout summary.
 
 use crate::json::{quote_str, JsonValue};
 use crate::schema_eval::LoadedSchema;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
-// Describes one schema compilation target (`TARGETS`),
-// pairing a schema source directory with its Rust and JS output directories
-// and crate/runtime import paths.
+// Source and output directories for one schema compilation target.
 pub struct Target {
     pub name: &'static str,
     pub schema: &'static str,
@@ -120,7 +101,7 @@ pub fn snake_bare(s: &str) -> String {
     sn.strip_prefix("r#").unwrap_or(&sn).to_string()
 }
 
-// Converts `s` to `UPPER_SNAKE_CASE` for Rust and JS constant identifiers
+// Converts `s` to `UPPER_SNAKE_CASE` for generated constant identifiers
 // (`upper(s)`).
 pub fn upper(s: &str) -> String { snake_bare(s).to_uppercase() }
 
@@ -128,36 +109,7 @@ pub fn upper(s: &str) -> String { snake_bare(s).to_uppercase() }
 // (`kindConst(kind)`).
 pub fn kind_const(kind: &str) -> String { format!("KIND_{}", upper(kind)) }
 
-// Tests whether `name` matches `/^[A-Za-z_$][A-Za-z0-9_$]*$/` so JS codegen can
-// emit `.name` or unquoted object keys instead of `["name"]` (`JS_IDENT` in
-// the schema generator).
-fn is_js_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else { return false };
-    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') { return false; }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-}
-
-// Tests whether `name` matches `/^\d+$/` for numeric property keys in JS
-// (`jsKey` / `jsOptKey`).
 fn is_digits(name: &str) -> bool { !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()) }
-
-// Formats a property access suffix on a non-null JS receiver (`.foo` for valid
-// identifiers, `[0]` for digits, or `["..."]` otherwise). Mirrors `jsKey(name)`
-//.
-pub fn js_key(name: &str) -> String {
-    if is_js_ident(name) { format!(".{name}") } else if is_digits(name) { format!("[{name}]") } else { format!("[{}]", quote_str(name)) }
-}
-
-// Formats an optional-chaining property access suffix (`?.foo` or `?.[key]`).
-// Mirrors `jsOptKey(name)`.
-pub fn js_opt_key(name: &str) -> String {
-    if is_js_ident(name) { format!("?.{name}") } else { let k = js_key(name); format!("?.{}", k.strip_prefix('.').unwrap_or(&k)) }
-}
-
-// Formats a chain of optional JS property accesses (`a?.b?.c`) for reading
-// nested source paths on live JS objects (`jsPath(path)`).
-pub fn js_path(path: &[String]) -> String { path.iter().map(|s| js_key(s)).collect::<Vec<_>>().join("") }
 
 // FNV-1a over UTF-16 code units: mirrors `fnv(text)`.
 // Computes the 32-bit FNV-1a hash over the UTF-16 code units of `text`

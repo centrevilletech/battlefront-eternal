@@ -162,35 +162,39 @@ pub fn pack_quat(q: [f64; 4]) -> [u8; 6] {
         }
     }
     let sign = if q[index] < 0.0 { -1.0 } else { 1.0 };
-    let mut vals = [0u64; 3];
+    let mut vals = [0u32; 3];
     let mut k = 0;
     for (i, &x) in q.iter().enumerate() {
         if i != index {
             let c = js_max(
                 0.0,
                 js_min(32767.0, js_round((x * sign / QUAT_RANGE * 0.5 + 0.5) * 32767.0)),
-            ) as u64;
+            ) as u32;
             vals[k] = c;
             k += 1;
         }
     }
-    let packed = (index as u64) | (vals[0] << 2) | (vals[1] << 17) | (vals[2] << 32);
-    let bytes = packed.to_le_bytes();
-    [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]
+    quat_bytes(index as u32, vals)
+}
+
+// The omitted axis and two 15-bit components fill the low word exactly.
+fn quat_bytes(index: u32, components: [u32; 3]) -> [u8; 6] {
+    let [a, b, c] = components;
+    let low = (index | (a << 2) | (b << 17)).to_le_bytes();
+    let high = (c as u16).to_le_bytes();
+    [low[0], low[1], low[2], low[3], high[0], high[1]]
 }
 
 #[inline]
-pub fn unpack_quat(bytes: [u8; 6]) -> Result<[f64; 4], &'static str> {
-    let mut raw = [0u8; 8];
-    raw[..6].copy_from_slice(&bytes);
-    let packed = u64::from_le_bytes(raw);
-    if packed >> 47 != 0 {
+pub fn unpack_quat([a, b, c, d, e, f]: [u8; 6]) -> Result<[f64; 4], &'static str> {
+    let low = u32::from_le_bytes([a, b, c, d]);
+    let v2 = u32::from(u16::from_le_bytes([e, f]));
+    if v2 > 0x7fff {
         return Err(INVALID);
     }
-    let index = (packed & 3) as usize;
-    let v0 = ((packed >> 2) & 0x7fff) as u32;
-    let v1 = ((packed >> 17) & 0x7fff) as u32;
-    let v2 = ((packed >> 32) & 0x7fff) as u32;
+    let index = (low & 3) as usize;
+    let v0 = (low >> 2) & 0x7fff;
+    let v1 = low >> 17;
     let vals = [v0, v1, v2].map(|c| ((f64::from(c) / 32767.0) * 2.0 - 1.0) * QUAT_RANGE);
     let sum_sq = vals[0] * vals[0] + vals[1] * vals[1] + vals[2] * vals[2];
     if sum_sq > 1.002 {
@@ -2233,6 +2237,20 @@ mod tests {
     use super::*;
     use crate::space::flight::SpaceLockTargetKind;
     use crate::space::flight::SpaceVehiclePad;
+
+    #[test]
+    fn quaternion_components_fill_their_wire_bits() {
+        for index in 0..4 {
+            assert_eq!(quat_bytes(index, [0; 3]), [index as u8, 0, 0, 0, 0, 0]);
+        }
+        // Each field occupies disjoint bits. Exercise every code in each field.
+        for n in 0..=0x7fff {
+            assert_eq!(quat_bytes(0, [n, 0, 0]), [(n << 2) as u8, (n >> 6) as u8, (n >> 14) as u8, 0, 0, 0]);
+            assert_eq!(quat_bytes(0, [0, n, 0]), [0, 0, (n << 1) as u8, (n >> 7) as u8, 0, 0]);
+            assert_eq!(quat_bytes(0, [0, 0, n]), [0, 0, 0, 0, n as u8, (n >> 8) as u8]);
+        }
+        assert!(unpack_quat([0, 0, 0, 0, 0, 0x80]).is_err());
+    }
 
     #[test]
     fn pilot_record_roundtrips_and_rejects_malformed_inputs() {

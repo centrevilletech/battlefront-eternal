@@ -178,6 +178,12 @@ impl ShellHost {
         self.upload_and_draw_batch();
     }
 
+    pub(super) fn map_load_left(&self) -> Option<f64> {
+        self.map_load
+            .as_ref()
+            .map(|load| f64::from(load.data.duration.get()) / f64::from(TICKS_PER_SECOND) - self.loading_time)
+    }
+
     pub(super) fn map_load_done(&self) -> Option<bool> {
         self.map_load
             .as_ref()

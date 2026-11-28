@@ -38,7 +38,8 @@ ParticleLengthMinSpeed ParticleLengthMaxSpeed""".split()
 # A world's bloom (its Effect("HDR")) and the values the game gives a field
 # the world leaves out.
 HDR_FIELDS = {"DownSizeFactor": 0.25, "NumBloomPasses": 5, "MaxTotalWeight": 1.2, "GlowThreshold": 0.5, "GlowFactor": 1.0}
-CONFIG_NAMES.update({fnv1a(key): key for key in ["Effect", "Enable", *DUST_FIELDS, *HDR_FIELDS]})
+SHADOW_DEFAULT_INTENSITY = 0.5
+CONFIG_NAMES.update({fnv1a(key): key for key in ["Effect", "Enable", "Intensity", *DUST_FIELDS, *HDR_FIELDS]})
 PACK_VERSION = 10
 # Every bolt and beam draws its glow with this shared texture, which the game keeps beside its other
 # effect textures and no class names.
@@ -441,6 +442,41 @@ def hdr_bloom(tree):
     return None
 
 
+def world_bloom(definitions, world, map_id):
+    """The world's bloom block from the map's own level. The game makes its bloom from an effects config of the
+    level that declares Effect("hdr"), whatever the config is called: most are named after the map, but Hoth's
+    is hoth1, Kamino's kamino1 and Naboo's naboo2. The one named after the map is read first."""
+    named = definitions.get(fnv1a(map_id))
+    for data, b, e in ([named] if named else []) + [d for d in definitions.values() if d is not named and d[0] is world]:
+        hdr = hdr_bloom(read_config(data, b, e))
+        if hdr:
+            return hdr
+    return None
+
+
+def shadow_intensity(tree):
+    """The world's Shadow effect intensity (0..1) when enabled, or None when absent."""
+    for key, kind, entries in tree:
+        if key != "Effect" or [str(name).lower() for name in kind] != ["shadow"]:
+            continue
+        fields = {key: values[0] for key, values, _ in entries if values}
+        if "Enable" in fields and not fields["Enable"]:
+            return None
+        value = finite(fields.get("Intensity", SHADOW_DEFAULT_INTENSITY))
+        return max(0.0, min(1.0, value))
+    return None
+
+
+def world_shadow(definitions, world, map_id):
+    """The world's Shadow intensity from the map's own level effects configs."""
+    named = definitions.get(fnv1a(map_id))
+    for data, b, e in ([named] if named else []) + [d for d in definitions.values() if d is not named and d[0] is world]:
+        intensity = shadow_intensity(read_config(data, b, e))
+        if intensity is not None:
+            return intensity
+    return None
+
+
 def beam_image(path):
     # A radial alpha mask for the flare. The tapered beam samples its white center.
     size = 33
@@ -507,12 +543,14 @@ def write_pack(game, root, map_id, manifest):
     bound, classes, textures = bindings(catalog, sorted(seeds), definitions, links, rounds, flashes, skipped)
     textures |= glow_textures(rounds)
     world_effects = definitions.get(fnv1a(map_id))
-    dust = hdr = None
+    dust = hdr = shadow = None
     if world_effects:
         with resource(skipped, f"{map_id}/space dust"):
             dust = space_dust(read_config(*world_effects))
-        with resource(skipped, f"{map_id}/bloom"):
-            hdr = hdr_bloom(read_config(*world_effects))
+    with resource(skipped, f"{map_id}/bloom"):
+        hdr = world_bloom(definitions, world, map_id)
+    with resource(skipped, f"{map_id}/shadow"):
+        shadow = world_shadow(definitions, world, map_id)
     if dust:
         textures.add(dust["Texture"])
     mounts, missing_mounts = mounting_points(classes, rigs, skipped)
@@ -573,7 +611,7 @@ def write_pack(game, root, map_id, manifest):
         if beams:
             beam_image(stage / "beam.png")
         data = {"version": PACK_VERSION, "rounds": rounds, "flashes": flashes, "beams": beams, "effects": effects,
-                "spaceDust": dust, "hdr": hdr, "particleBudget": particle_budget(effects, bound, placed),
+                "spaceDust": dust, "hdr": hdr, "shadowIntensity": shadow, "bloomFromLevel": True, "particleBudget": particle_budget(effects, bound, placed),
                 "models": packed, "textures": paths, "bindings": bound,
                 "muzzleModel": f"effects/{muzzle_model}" if muzzle_model in packed else None,
                 "instances": placed, "mounts": mounts, "links": links, "extensions": extensions,
@@ -588,13 +626,17 @@ def write_pack(game, root, map_id, manifest):
     print(f"{map_id}: {len(effects)}/{len(wanted)} named effects, {len(placed)} placed emitters, "
           f"{len(packed)}/{len(models)} models, {len(paths)}/{len(textures)} textures, "
           f"{len(skipped)} invalid effect resources skipped", flush=True)
+    return out
 
 
 def pack_current(out):
     try:
         pack = json.loads((out / "effects.json").read_bytes())
-        # A pack from before the world's bloom was read is prepared again.
+        # A pack from before the world's bloom was read is prepared again, and one without a bloom from before
+        # every effects config of the level was searched for it.
         if pack.get("version") != PACK_VERSION or "hdr" not in pack:
+            return False
+        if pack["hdr"] is None and not pack.get("bloomFromLevel"):
             return False
         if any(not isinstance(pack.get(k), dict) for k in
                ("effects", "models", "textures", "bindings", "mounts", "links", "rounds", "beams")):
@@ -615,16 +657,24 @@ def pack_current(out):
 
 
 def add_step(steps, state, root, map_id, mission, action):
+    """One step writes the effect pack of every mission of the map (`mission`: a script name or a list of
+    them). Returns the pack descriptor's path, or a tuple of them for a list."""
     from prepare import step
 
     key = f"effects:{map_id}"
-    out = root / "maps" / identifier(map_id) / "effects" / identifier(mission)
-    if state.done(key) and not pack_current(out):
+    missions = [mission] if isinstance(mission, str) else list(mission)
+    outs = [root / "maps" / identifier(map_id) / "effects" / identifier(m) for m in missions]
+    if state.done(key) and not all(pack_current(out) for out in outs):
         state.data["done"].remove(key)
-    steps.append(step(key, "core", f"{map_id} effects", 1, True, action))
-    return (out / "effects.json").relative_to(root).as_posix()
+    steps.append(step(key, "core", f"{map_id} effects", len(outs), True, action))
+    records = tuple((out / "effects.json").relative_to(root).as_posix() for out in outs)
+    return records[0] if isinstance(mission, str) else records
 
 
 if __name__ == "__main__":
+    from ktx2 import encode_optional
     from zero_paths import GAME, PUBLIC
-    write_pack(GAME, PUBLIC, sys.argv[1], json.loads(Path(sys.argv[2]).read_bytes()))
+    pack = write_pack(GAME, PUBLIC, sys.argv[1], json.loads(Path(sys.argv[2]).read_bytes()))
+    # The compressed copies of the pack's textures, made once the pack is in place: never inside its
+    # temporary folder, whose files are gone when it is (optional, as for the map's own textures).
+    encode_optional([pack])

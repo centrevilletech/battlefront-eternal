@@ -293,7 +293,7 @@ fn hot_path_zero_alloc_and_deterministic_replay_digest() {
         let mut energy = move2::State::new(&tuning);
         let mut digest = Wide::new(0xCBF2_9CE4, 0x8422_2325);
 
-        bfe_test_alloc::start_all();
+        let (_, allocs) = bfe_test_alloc::measure_thread(|| {
 
         for tick in 0..1200u32 {
             let phase = tick % 90;
@@ -426,7 +426,8 @@ fn hot_path_zero_alloc_and_deterministic_replay_digest() {
             mix_word(&mut digest, Wide::from_u32(u32::from(ok_t || ok_p)));
         }
 
-        (digest, bfe_test_alloc::finish_all().allocations)
+        });
+        (digest, allocs)
     };
 
     let (d1, allocs1) = run_once();

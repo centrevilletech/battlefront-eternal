@@ -2,9 +2,9 @@
   "version": 1,
   "contract": {
     "manifestVersion": 1,
-    "protocol": 4,
+    "protocol": 5,
     "profile": "snapshot-delta-v1",
-    "simulation": "bfe-sim-30",
+    "simulation": "bfe-sim-31",
     "serverAdapterABI": 4,
     "ownCorrectionSchema": 11
   },

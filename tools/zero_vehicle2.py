@@ -141,6 +141,9 @@ def _primitive_surface(kind, size):
     return {"positions": positions, "indices": indices}
 
 
+SHAPE_KINDS = (0, 1, 2, 4)
+
+
 def _model(rig, meshes, shapes):
     bones = [dict(bone, matrix=matrix) for bone, matrix in zip(bind_bones(rig), rig["model"])] if rig else []
     joints = {b["name"].lower(): i for i, b in enumerate(bones)}
@@ -148,6 +151,10 @@ def _model(rig, meshes, shapes):
         mesh["joint"] = joints.get((mesh["node"] or "").lower())
     primitives = []
     for shape in shapes:
+        # Spheres (0, 1), cylinders (2) and boxes (4) are shapes. The game's files also hold kind 3,
+        # always of size 0 in the copies read: it has no volume and is left out.
+        if shape["kind"] not in SHAPE_KINDS:
+            continue
         anchor = _node(shape.get("parent"), joints, bones)
         local = shape["matrix"]
         primitives.append({"name": shape["name"], "parent": anchor["name"], "joint": anchor["joint"],
@@ -241,7 +248,8 @@ def _mounts(sections, geometry, models, weapons):
                         weapon(slot)["points"].append({"point": index, "aimer": aimer, "barrel": barrel})
 
     for seat in seats.values():
-        seat["weapons"] = list(seat["weapons"].values())
+        # A weapon section that names no weapon (a parent class's slot its children fill) holds none.
+        seat["weapons"] = [w for w in seat["weapons"].values() if w["class"]]
         for w in seat["weapons"]:
             groups = defaultdict(list)
             for ref in w["points"]:

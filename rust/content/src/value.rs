@@ -166,6 +166,18 @@ impl Object {
 }
 
 impl Value {
+    /// The values this one holds, when nothing else holds it (none for a
+    /// scalar or a shared array or object, which this only releases): a
+    /// caller can free a large document a part at a time.
+    pub fn into_children(self) -> Vec<Value> {
+        match self {
+            Value::Array(items) => Rc::try_unwrap(items).unwrap_or_default(),
+            Value::Object(object) => Rc::try_unwrap(object)
+                .map(|object| object.entries.into_iter().map(|(_, value)| value).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
     pub fn str(s: &str) -> Value {
         Value::String(Rc::from(s))
     }
@@ -271,5 +283,24 @@ mod tests {
         let keys: Vec<&str> = o.keys().collect();
         assert_eq!(keys, ["2", "10", "4294967294", "b", "a", "01", "4294967295", "-1"]);
         assert_eq!(o.get("b").and_then(Value::as_f64), Some(2.0));
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn a_document_hands_back_its_parts_only_when_nothing_else_holds_it() {
+        let doc = crate::json::parse(r#"{"a":[1,2,{"b":"c"}],"d":true}"#).unwrap();
+        let parts = doc.clone().into_children();
+        // `doc` still holds the object: the clone only released it.
+        assert!(parts.is_empty());
+        assert!(matches!(doc.get("d"), Some(Value::Bool(true))));
+        let parts = doc.into_children();
+        assert_eq!(parts.len(), 2);
+        let items = parts.into_iter().next().unwrap().into_children();
+        assert_eq!(items.len(), 3);
+        assert!(Value::Number(1.).into_children().is_empty());
     }
 }

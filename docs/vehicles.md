@@ -1065,6 +1065,59 @@ foot bottoms. Rhen Var Harbor has vehicles; Citadel does not.
 The Hailfire collision-mesh centre remains a separate parity finding;
 walkers' body pitch from their legs is in "Standing on the ground".
 
+## 2005 ground craft
+
+The hovers, walkers and ground flyers of a 2005 battle are hulls of the same simulation that runs a 2004
+battle's: the same hover springs, walker legs and clips, seats, weapons, damage, bot drivers and boarding. At the
+battle load the placed pads, the classes the two teams bring to them and each class's rig and collision are
+turned once into the record that simulation reads (`rust/content/src/vehicle_swbf2.rs`); the battle then
+constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
+
+- A pad names one class for each faction and role (`ClassRepATK`, `ClassCISDEF`, and so on). Team 1 takes
+  its faction's attacking class and team 2 its defending one; a pad that names only the other role serves
+  the team all the same. The pad's control zone names the command post whose owner it serves, its spawn time is
+  the respawn time and its decay time is the hull's wearing-away time. A pad whose post
+  has no owner field nothing until one captures it, as in 2004.
+- A class's settings, seats, weapons, aimers and barrels are read from its authored property list in order, by
+  the same rules the 2004 import follows (the earliest value of a setting wins, a seat's camera and aim keys are
+  replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
+  bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
+  come from its keys and its model's primitives; its clips come from its side's animation bank.
+- A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and
+  gunships of such a map belong to the space battlefield below, as do those of every space map.
+- A vehicle's drawn parts are not part of the record (the simulation reads none): the preparation writes each
+  flyer's, hover's and walker's model as a rig beside its side's units (`sides/<side>/craftrigs.*`, every part
+  in the space of the bone it hangs from), and the client draws a hull from its model's rig on the hull's own
+  bones, through the same path as a 2004 vehicle: the turrets turn and the legs step with their bones. An army
+  prepared before these rigs is prepared again by the next preparation. The client's scene gives its battle the
+  same pads and classes as the world's admission (the admitted mission names each team's faction), so it has
+  the vehicle templates its hulls are drawn from.
+
+What differs from a 2004 battle, put behind the family:
+
+- The goal bots steer the pilot of a ground hull toward its goal as they steer a soldier on foot; the released
+  seat policies still aim and fire its guns and board and leave.
+- A hull's navigation uses the planning graph's corridors for its size and not the soldier's floor and wall
+  probes, which would meet the craft's own body at its start. Where no corridor of its size reaches the goal,
+  the craft steers toward it within the barriers, a leg of 20 m at a time.
+- A class with no control sections keeps each seat under a vehicle position of its own: once a seat holds a weapon,
+  a position of another role (`common.vehiclepositions.gunner` after `.pilot`) begins the next seat, so the AT-TE
+  has a pilot, a gunner and a rear gunner and the AT-ST a pilot and a rocket seat. A position spelled
+  `common.vehicleposition.*` belongs to a weapon, and a rider named for two positions before any weapon is one seat.
+  No seat holds more than two weapons, the most a player's own mounted-control record carries.
+- A player takes a seat with the use key, goes to the next seat with the next-weapon key and fires the seat's
+  weapons on the two triggers, one weapon for each; a gun holds its fire while the seat's aim is outside its
+  aimer's limits. A walker, tread or hover turns with the look, and a ground flyer needs its take-off first.
+- A soldier is set down on the next point of his post's spawn path that no living hull covers, and a pad whose
+  turn has come waits while any soldier on foot stands where its hull would appear.
+- A soldier who is told to board walks straight to the seat's reach, on his own side of the hull: a pad often lies
+  off the planning graph, and a planned route to a point inside the hull's body does not exist.
+- A pad's `ExpireTimeEnemy` and `ExpireTimeField` are the times an empty hull may stand away from its pad before it
+  decays: past the enemy time while it stands on the ground of a command post an enemy holds, past the field time
+  anywhere else. It then loses its health over the pad's `DecayTime` and the pad starts its respawn time when it is gone.
+  A hull held by anyone, or within 8 m of its pad, never expires. This is read from the keys' names and the space
+  battlefield's rule for its craft, which is the same.
+
 ## 2005 space battlefields
 
 On a 2005 map with no terrain, the simulation admits capital ships, their
@@ -1098,11 +1151,7 @@ A pilot boards a reachable parked craft. Seat input identifies both the fighter
 life and the living occupant. The pilot controls flight, throttle, boost and
 takeoff or landing. Each occupied seat controls its selected mounted weapons,
 aim and lock. The flight profile reads chassis rates separately from turret
-rates. Fighter collision sweeps use the hull and wing extremities. Each of a
-craft's collision bodies meets only what the pack marks it for: shots its
-ordnance bodies, and while it flies its flyer bodies too; soldiers its soldier
-bodies; other craft its building bodies. Ordnance retains its launch
-attribution, generation and previous position.
+rates. Fighter collision sweeps use the hull and wing extremities. Hull contact damage uses the directional quadratic rule (`CollisionThreshold` and `CollisionScale` as three-component `[c0, c1, c2]` polynomials evaluated along `c0 + c1 * dot(up, normal) + c2 * dot(forward, normal)`): when normal impact speed into the surface exceeds `threshold`, hull damage is `scale * (impact_speed - threshold)^2` with no arbitrary speed-cliff instant kill. Each of a craft's collision bodies meets only what the pack marks it for: shots its ordnance bodies, and while it flies its flyer bodies too; soldiers its soldier bodies; other craft its building bodies. Ordnance retains its launch attribution, generation and previous position.
 
 Soldiers' shots and bots' sight end at a craft's bodies for shots, parked or
 flying; a bot aboard one sees past it, and past the craft its target is aboard.
@@ -1126,18 +1175,21 @@ at it), along a direction the gun's controller lets drift over the sphere. The
 weapon takes `AIBubbleSizeMultiplier` of the sphere (default 1), which grows
 by one for every `AIBubbleScaleDistDivider` metres (default 20) up to
 `AIBubbleScaleClamp` times (default 10); a craft with nobody human aboard
-takes three tenths of it. A ship object or a soldier is aimed at exactly. A
+takes three tenths of it. A ship object is aimed at exactly; a soldier is aimed
+at by torso center with that soldier's own aim-error sphere. A ship gun's
+effective pitch limits combine its down-positive seat `PitchLimits` with its
+up-positive `AimerPitchLimits`, and its fire points (defaulting to `hp_fire`
+when no `FirePointName` is authored) rotate around the aimer pivot with live
+yaw and pitch. Destruction of a ship turret by infantry shots emits the same
+building-destroyed event, death explosion and destroyed wreck look (locally and
+online) as destruction by space ordnance, and expired flak bursts play their
+`ExplosionExpire` effect in both local and online battles. A
 bot in a craft's turret seat (a gunship's or a bomber's gun) aims the same way
 with its seat's own drifting direction: the 2005 game builds those seats as the
 same turret objects and gives their bots the same controller. A bot at a
 remote turret chair aims the chair's gun so too, with that gun's own drifting
 direction (the chair has no aim of its own; its gun's turret step is the only
-one that turns it). A
-weapon's
-`BarrageMin`, `BarrageMax` and `BarrageDelay` pace a bot's trigger, in a craft,
-at a chair or in a gun of its own; a player's held trigger never pauses for
-them. An empty chair's gun runs on with its trigger up: its shot delay,
-cool-down and heat go on, and its kick falls.
+one that turns it). A ship gun's fire-control alignment check requires its live barrel direction to lie within 22.5 degrees of the aimed point and, past 20 m range, within a perpendicular miss cap of 50 m for flyer targets or 20 m for non-flyer targets. A weapon's `BarrageMin`, `BarrageMax` and `BarrageDelay` count rounds emitted (finishing any in-progress multi-salvo shot once the round count runs out before starting `BarrageDelay`), pacing a bot's trigger in a craft, at a chair or in a gun of its own; a player's held trigger never pauses for them. An empty chair's gun runs on with its trigger up: its shot delay, cool-down and heat go on, and its kick falls.
 
 A shot is `SalvoCount` salvos. The first goes `InitialSalvoDelay` after the shot
 begins, in each shot of a held trigger anew, and the others `SalvoDelay` apart:
@@ -1177,11 +1229,7 @@ minus 1 for a player and cools for 1.25 s; the chain guns fall 0.75 a second.
 A round strikes the first thing on its way: a craft, a soldier, a ship object or
 a surface without health.
 
-A beam whose ordnance sets `PassThrough` goes on behind the craft and soldiers
-it strikes, hurting each once, up to the first thing that is neither: terrain, a
-ship, a ship object, a door. The gunships' ball turret beams, the turret chairs'
-beam and the two long-range guns' beams set it, and no other ordnance in a space
-battle does. Any other beam ends at the first thing it strikes.
+A beam stays active across its `LifeSpan`, re-anchoring to its live turret or craft muzzle and aim direction each tick (retiring immediately if its emitter dies, lands or loses its operator) and dealing `MaxDamage * (dt / LifeSpan)` per tick along its ray. A beam whose ordnance sets `PassThrough` goes on behind the craft and soldiers it strikes, hurting each once per tick, up to the first thing that is neither: terrain, a ship, a ship object, a door. The gunships' ball turret beams, the turret chairs' beam and the two long-range guns' beams set it, and no other ordnance in a space battle does. Any other beam ends at the first thing it strikes.
 
 It deals its direct damage there, by the scale for what it struck.
 
@@ -1217,6 +1265,7 @@ The space event buffer reports overflow. Authoritative damage and admitted
 detonations are processed independently of presentation event capacity.
 
 On a prepared space map, an exterior portal belonging to the shield’s hangar sector defines the flyer opening. Its orientation, width and height place the window on the static shield triangles. Moving objects at the opening still collide with aircraft.
+A shield's class sets `VehicleCollision` to CLEAR (or NONE), which leaves vehicles no collision with the object, and `UseVCollForFlyers` 1, which gives flyers that vehicle collision too: the game's craft fly through the whole shield, wherever its geometry lies against the portal. Preparation writes the object's static triangles with the vehicle and flyer bits of their collision mask cleared, and a craft's hull sweep passes every static triangle whose mask leaves flyers out.
 
 ### Starfighter flight and the pilot's camera
 
@@ -1239,7 +1288,9 @@ drawn hull leans into a turn by BankAngle times the forward speed times the
 yaw rate over the larger of MaxSpeed and BoostSpeed, eased at BankFilter; the
 craft flies by the frame that does not lean. Nothing turns a craft back at the
 battlefield's edge: a craft with anyone aboard that stays outside the boundary
-(tested across the ground plane only) for 6.5 seconds is destroyed, and the
+(tested across the ground plane only; a map can ring each capital ship with
+its own boundary path, and inside any of them is inside, as for the ground
+maps' boundaries) for 6.5 seconds is destroyed, and the
 time starts again whenever it is back inside; an empty craft is left alone. Bot
 pilots turn back toward the middle themselves within 150 m of the edge, floor
 or ceiling. The floor and ceiling are the mission's fly heights
@@ -1269,12 +1320,15 @@ jump past 250 m snaps the camera. While a seat steers a guided rocket the view
 is the rocket's own chase camera, from the rocket class's camera keys, and it
 comes back to the craft at once when the rocket is gone. Fields of view are horizontal at 4:3;
 wider screens keep the vertical. Engine exhaust burns while a craft takes off,
-flies and lands; its scale ramps from ThrustEffectScaleStart of the way from
+flies and lands, at any speed, and rests only on the deck; its scale ramps from ThrustEffectScaleStart of the way from
 MinSpeed to MaxSpeed up to the larger of MaxSpeed and BoostSpeed, clamped only
 below. Contrails show only past MaxSpeed and a tenth of the way on to BoostSpeed
 (in practice while boosting), growing from ContrailEffectMinScale to
 ContrailEffectMaxScale at BoostSpeed; a contrail whose ContrailEffectMinSpeed is
-under 0.5 is never drawn (the class default is 1.1).
+under 0.5 is never drawn (the class default is 1.1). Exhausts, contrails and
+damage effects ride a craft where the display draws it that frame (between its
+two snapshots at the display's blend, the own craft at its predicted pose), so a
+short flame stays on its nozzle at any frame rate.
 
 A craft takes off and lands by the same rules as the 2004 game's craft: taking
 off it rises at TakeoffSpeed, an eighth of it on
@@ -1343,6 +1397,10 @@ tick's flight step consumes them. Nothing else of a craft is written.
   second bot may take a free gunner seat of a craft whose pilot seat is taken,
   and on a transport any free seat; marines prefer riding a transport to
   flying a fighter.
+- **Whose craft.** A hangar's vehicle spawn serves a team read in its
+  properties' order: `Team` sets it and `ControlZone` sets it to the team of
+  the command post it names (some maps' hangar spawns say team 0 and take
+  their team from their hangar's post alone).
 - **Leaving.** Half a second after boarding the pilot presses the action key;
   a transport pilot waits up to 30 s for crew first. Inside the landing region
   it hovers while it turns, crosses the hangar at a walking pace by short
@@ -1377,8 +1435,11 @@ tick's flight step consumes them. Nothing else of a craft is written.
   more room to turn, then heads back out to the start for another pass; a body
   in the way other than the object (a friendly frigate beside the line) is
   steered round and the dive goes on. At a craft a pilot leads with the weapon
-  that will fire and fires it when its nose, along which rounds leave, lies
-  within 2.6 degrees of that lead point or
+  that will fire, offset by one tenth of the target craft's sphere of miss
+  along the shooter's drifting direction (zero when a human rides the shooter's
+  craft, scaled by the weapon's `AIBubble*` keys and reduced to three tenths
+  against bot-crewed craft), and fires it when its nose, along which rounds
+  leave, lies within 2.6 degrees of that aim point or
   the target's angular size, and the line from the muzzle to the target meets
   no other body; at an object it fires when the path its rounds take from the
   muzzle (along the nose, falling by their gravity on the way) meets the

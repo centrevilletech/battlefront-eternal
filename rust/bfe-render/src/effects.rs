@@ -34,9 +34,7 @@
 // the key three would have sorted it by in its transparent list; each is an
 // item of the transparent pass's list (transparent.rs Source), drawn where
 // three would have drawn it among everything else that blends.
-#[cfg(not(target_arch = "wasm32"))]
 mod particle_warm;
-#[cfg(not(target_arch = "wasm32"))]
 pub use particle_warm::SharedParticleDraws;
 
 use crate::core::{bytes, Core, GlState, MultiDraw, Stats, Value, PASS_EFFECTS, PASS_VIEW, UNIT_MAP};
@@ -104,9 +102,7 @@ mod settings;
 struct FixedValue<L> {value:MaterialValue,location:Option<L>,cache:usize,data:Vec<f32>}
 
 struct Batch<C: HasContext> {
-    #[cfg(not(target_arch = "wasm32"))]
     corner: u32,
-    #[cfg(not(target_arch = "wasm32"))]
     locations: Vec<u32>,
     program: usize,
     texture: Option<C::Texture>,
@@ -300,8 +296,6 @@ pub const NO_CORNER: u32 = u32::MAX;
 const QUAD:[f32;8]=crate::effect_resources::Descriptor::corner().0;
 const QUAD_INDEX:[u16;6]=crate::effect_resources::Descriptor::corner().1;
 
-#[cfg(target_arch = "wasm32")] const UNPACK_FLIP_Y_WEBGL: u32 = 0x9240;
-#[cfg(target_arch = "wasm32")] const UNPACK_PREMULTIPLY_ALPHA_WEBGL: u32 = 0x9241;
 
 // A draw's culling and winding as three's setMaterial makes them: side 0
 // front (back faces culled), 1 back (three culls back faces with clockwise
@@ -410,7 +404,6 @@ impl<C: HasContext> EffectsPass<C> {
         let (quad, quad_index) = unsafe {
             let quad = core.hold_buffer(gl.create_buffer().unwrap());
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad));
-            crate::core::spare_view_slot();
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&QUAD), glow::STATIC_DRAW);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             // The element-array binding belongs to the bound vertex array: with
@@ -420,7 +413,6 @@ impl<C: HasContext> EffectsPass<C> {
             gl.bind_vertex_array(None);
             let index = core.hold_buffer(gl.create_buffer().unwrap());
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index));
-            crate::core::spare_view_slot();
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes(&QUAD_INDEX), glow::STATIC_DRAW);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
             (quad, index)
@@ -493,9 +485,7 @@ impl<C: HasContext> EffectsPass<C> {
         let mut b = [0u32; 7];
         b.copy_from_slice(&blend[..7]);
         self.batches.push(Batch {
-            #[cfg(not(target_arch = "wasm32"))]
             corner,
-            #[cfg(not(target_arch = "wasm32"))]
             locations: attributes.chunks_exact(2).map(|a| a[0]).collect(),
             program: program as usize, texture: if texture < 0 { None } else { core.textures.get(texture as usize).copied() }, blend: b,
             vao, vbo, retained:vec![], capacity: 0, fixed_instances:false,bounded:false,multiplier:1,constants:vec![],sizes, stride, owner: if owner < 0 { None } else { Some(owner as usize) }, slots,
@@ -567,7 +557,6 @@ impl<C: HasContext> EffectsPass<C> {
             gl.bind_vertex_array(Some(b.vao));
             let vbo = core.hold_buffer(gl.create_buffer().unwrap());
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            crate::core::spare_view_slot();
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&interleaved), glow::STATIC_DRAW);
             let mut offset = 0;
             for a in attributes.chunks(2) {
@@ -577,7 +566,6 @@ impl<C: HasContext> EffectsPass<C> {
             }
             let ebo = core.hold_buffer(gl.create_buffer().unwrap());
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
-            crate::core::spare_view_slot();
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes(index), glow::STATIC_DRAW);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
@@ -1146,12 +1134,10 @@ impl<C: HasContext> EffectsPass<C> {
                 let n = count - from;
                 if b.interleaved {
                     b.retained[from*b.stride..count*b.stride].copy_from_slice(&self.data[at..at+n*b.stride]);
-                    crate::core::spare_view_slot();
                     gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, (from * b.stride * 4) as i32, bytes(&self.data[at..at + n * b.stride]));
                 } else {
                     interleave(&mut self.staging, &self.data, at, n, span.source, &b.sizes, b.stride);
                     b.retained[from*b.stride..count*b.stride].copy_from_slice(&self.staging);
-                    crate::core::spare_view_slot();
                     gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, (from * b.stride * 4) as i32, bytes(&self.staging));
                 }
                 stats.gl_calls += 1;
@@ -1245,7 +1231,6 @@ impl<C: HasContext> EffectsPass<C> {
                 gl.buffer_data_size(glow::ARRAY_BUFFER, (m.vertex_capacity * m.stride * 4) as i32, glow::DYNAMIC_DRAW);
                 stats.gl_calls += 1;
             }
-            crate::core::spare_view_slot();
             gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes(&self.staging));
             // The indices through the first pass's vertex array, whose
             // element buffer they are.
@@ -1258,7 +1243,7 @@ impl<C: HasContext> EffectsPass<C> {
             if !m.fixed_index{
                 m.indices.clear();let last=vertices.saturating_sub(1) as u32;
                 for value in &self.data[index_at..index_at+indices]{let index=value.to_bits();let clamped=index.min(last);self.clipped=self.clipped.saturating_add(u64::from(index!=clamped));m.indices.push(clamped);}
-                crate::core::spare_view_slot();gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER,0,bytes(&m.indices));
+                gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER,0,bytes(&m.indices));
             }
             stats.gl_calls += 4;
             for pass in &m.passes {
@@ -1407,10 +1392,7 @@ impl<C: HasContext> EffectsPass<C> {
                 if written > 0 {
                     // Rows as they are: whatever three's last upload left
                     // these at would flip or premultiply them.
-                    #[cfg(target_arch = "wasm32")] gl.pixel_store_bool(UNPACK_FLIP_Y_WEBGL, false);
-                    #[cfg(target_arch = "wasm32")] gl.pixel_store_bool(UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
                     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-                    crate::core::spare_view_slot();
                     gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 3, written as i32, glow::RGBA, glow::FLOAT,
                         glow::PixelUnpackData::Slice(Some(bytes(&self.data[at..at + written * EMITTER_FLOATS]))));
                     stats.gl_calls += 4;

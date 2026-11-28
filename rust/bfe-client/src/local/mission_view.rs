@@ -117,6 +117,17 @@ pub(crate) struct Body {
     pub guarding: bool,
 }
 
+/// Where the game sets another player's name: over that player's unit (a soldier on foot or
+/// a droideka), 1.2 times the unit's own height in its posture above its feet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NamePoint {
+    pub life: LifeId,
+    pub team: u8,
+    /// The player's roster slot.
+    pub character: usize,
+    pub head: [f32; 3],
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Slot {
     pub id: u32,
@@ -293,6 +304,8 @@ pub struct Observation {
     pub(crate) class_room: [Vec<bool>; 2],
     pub(crate) timer: Option<(Label, u32)>,
     pub(crate) bodies: Vec<Body>,
+    /// Every other player's name point (an online battle's; none in Instant Action).
+    pub(crate) name_points: Vec<NamePoint>,
     pub(crate) roster: Vec<Option<Participant>>,
     pub(crate) local_character: Option<(usize, u8)>,
     /// What the local player controls is outside the battlefield (his leaving countdown runs).
@@ -304,9 +317,27 @@ pub struct Observation {
     pub(crate) objectives: Vec<Objective>,
     pub(crate) systems: Vec<System>,
     pub(crate) notices: Vec<NoticeAt>,
+    /// Capture the Flag: each flag, where it is and who carries it.
+    pub(crate) flags: Vec<bfe_sim::battle::ctf::FlagSight>,
+    /// The mission script's small-map markers where they are now.
+    pub(crate) markers: Vec<bfe_sim::battle::script::state::MarkerSight>,
+    /// The battle's open hero offers (heroes on): to whom, which hero, the seconds left.
+    pub(crate) hero_offers: Vec<bfe_sim::battle::rules::hero_award::HeroOfferSight>,
+    /// The vehicle hull or turret the local on-foot player can board right now.
+    pub(crate) enterable_mount: Option<bfe_sim::units::infantry::screen::EnterableMount>,
 }
 
 impl Observation {
+    /// The battle's flags as the HUD shows them (Capture the Flag; empty otherwise).
+    pub fn flags(&self) -> &[bfe_sim::battle::ctf::FlagSight] {
+        &self.flags
+    }
+
+    /// The mission script's small-map markers (empty when it set none).
+    pub fn markers(&self) -> &[bfe_sim::battle::script::state::MarkerSight] {
+        &self.markers
+    }
+
     /// Whether the admitted class of team 1 or 2 has room for a player now;
     /// None for a class the observation does not list.
     pub fn class_has_room(&self, team: usize, class: &str) -> Option<bool> {
@@ -336,6 +367,7 @@ impl Observation {
             map_hidden: false,
             posts_hidden: false,
             bodies: Vec::with_capacity(capacity),
+            name_points: Vec::with_capacity(16),
             roster: Vec::with_capacity(capacity),
             local_character: None,
             leaving: false,
@@ -346,6 +378,10 @@ impl Observation {
             objectives: Vec::with_capacity(bfe_sim::battle::script::state::MAX_OBJECTIVES),
             systems: Vec::new(),
             notices: Vec::with_capacity(32),
+            flags: Vec::with_capacity(4),
+            markers: Vec::with_capacity(8),
+            hero_offers: Vec::with_capacity(2),
+            enterable_mount: None,
         }
     }
 
@@ -374,6 +410,7 @@ impl Observation {
         out.posts_hidden = self.posts_hidden;
         out.slots = self.slots;
         out.bodies.clone_from(&self.bodies);
+        out.name_points.clone_from(&self.name_points);
         out.roster.clone_from(&self.roster);
         out.local_character = self.local_character;
         out.leaving = self.leaving;
@@ -383,6 +420,10 @@ impl Observation {
         out.objectives.clone_from(&self.objectives);
         out.systems.clone_from(&self.systems);
         out.notices.clone_from(&self.notices);
+        out.flags.clone_from(&self.flags);
+        out.markers.clone_from(&self.markers);
+        out.hero_offers.clone_from(&self.hero_offers);
+        out.enterable_mount = self.enterable_mount;
     }
 }
 
@@ -430,16 +471,18 @@ impl History {
         })
     }
 
-    pub fn sample(&mut self, world: &World, tick: u32) {
+    pub fn sample(&mut self, world: &mut World, tick: u32) {
         if self.sampled && self.current.tick == tick {
             return;
         }
+        let enterable_mount = world.screen_local_enterable_mount();
         let Some(view) = world.mission_view() else {
             return;
         };
         self.sampled = true;
         let out = &mut self.current;
         out.tick = tick;
+        out.enterable_mount = enterable_mount;
         out.score = view.score();
         out.show_points = [
             view.host.team_points_visible[1],
@@ -453,6 +496,9 @@ impl History {
                 .filter(|v| v.is_finite() && *v >= 0.)
                 .map(|v| v as i32)
         });
+        world.flag_sights(&mut out.flags);
+        world.marker_sights(&mut out.markers);
+        world.hero_offers(&mut out.hero_offers);
         out.map_hidden = view.host.minimap_disabled;
         out.posts_hidden = view.host.command_posts_hidden;
         out.choose_team = view.human_spawn.can_switch_teams;

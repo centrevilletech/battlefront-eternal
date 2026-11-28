@@ -765,6 +765,7 @@ mod tests {
             observed: vec![None; capacity],
             life_serial: 0,
             tick: 0,
+            flag_carriers: Vec::new(),
         }));
         ThrowFixture {
             world,

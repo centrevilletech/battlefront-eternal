@@ -86,6 +86,11 @@ pub struct Vehicle {
     blend_p: V,
     blend_q: Q,
     blend_fov: f64,
+    /// When true (2005 ground vehicles), hover/tread/speeder pilots use the
+    /// class's authored TrackCenter, TrackOffset, TiltValue and FOV via
+    /// `Vehicle::seat` instead of the 2004 hover/bike chase boom. Defaults to
+    /// `false` so 2004 framing stays bit-for-bit unchanged.
+    pub authored_pilot_chase: bool,
 }
 impl Vehicle {
     pub fn new() -> Self {
@@ -116,7 +121,7 @@ impl Vehicle {
             self.flight::<T, C>(input, cam, dt, world);
             return;
         }
-        let mode = if input.seat == 0 && !input.walking {
+        let mode = if input.seat == 0 && !input.walking && !self.authored_pilot_chase {
             0
         } else {
             1
@@ -160,7 +165,12 @@ impl Vehicle {
         } else {
             self.fov + (fov - self.fov) * (1.0 - T::exp(-25.0 * dt))
         };
-        cam.fov = 2.0 * T::atan(T::tan(self.fov / 2.0) / cam.aspect) * (180.0 / PI);
+        let fov_aspect = if self.authored_pilot_chase {
+            cam.aspect.min(4.0 / 3.0)
+        } else {
+            cam.aspect
+        };
+        cam.fov = 2.0 * T::atan(T::tan(self.fov / 2.0) / fov_aspect) * (180.0 / PI);
         if input.first {
             self.eye(input, cam)
         } else if mode == 0 {
@@ -307,6 +317,11 @@ impl Vehicle {
         fresh: bool,
         world: &mut C,
     ) {
+        let track_frame = if self.authored_pilot_chase && i.seat == 0 && !i.walking {
+            &i.hull
+        } else {
+            &i.frame
+        };
         let want = mul(
             look_basis(
                 scale(i.preview.unwrap_or(i.direction), -1.0),
@@ -314,14 +329,14 @@ impl Vehicle {
             ),
             axis::<T>(V::new(1.0, 0.0, 0.0), -i.view.tilt),
         );
-        let pivot = transformed(i.view.center, &i.frame);
+        let pivot = transformed(i.view.center, track_frame);
         let snap = fresh || cam.p.distance_to(&pivot) > 80.0;
         cam.q = if snap || i.human {
             want
         } else {
             slerp::<T>(cam.q, want, 1.0 - T::exp(-i.view.aim * dt))
         };
-        let origin = transformed(V::new(0.0, 1.5, 0.0), &i.frame);
+        let origin = transformed(V::new(0.0, 1.5, 0.0), track_frame);
         self.follow::<T, C>(i.view, cam, origin, pivot, snap, dt, world);
     }
     // Ports VehicleCamera.follow's obstruction and per-axis release.
@@ -452,7 +467,12 @@ impl Vehicle {
             self.look_at = pivot;
         }
         let across = if i.first { i.view.first } else { i.view.third };
-        let mut fov = 2.0 * T::atan(T::tan(across / 2.0) / cam.aspect) * (180.0 / PI);
+        let fov_aspect = if self.authored_pilot_chase {
+            cam.aspect.min(4.0 / 3.0)
+        } else {
+            cam.aspect
+        };
+        let mut fov = 2.0 * T::atan(T::tan(across / 2.0) / fov_aspect) * (180.0 / PI);
         if let Some(time) = self.blend_time {
             if time < i.blend_duration {
                 let time = time + dt;
@@ -569,5 +589,167 @@ impl Turret {
             }
         }
         self.fresh = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cameras::math::V8;
+    use crate::cameras::{Content, Phase};
+
+    struct OpenWorld;
+    impl Cast for OpenWorld {
+        fn cast(&mut self, _origin: V, _direction: V, _far: f64, _static_only: bool) -> Option<f64> {
+            None
+        }
+    }
+
+    fn base_camera() -> Camera {
+        Camera {
+            p: V::new(0.0, 0.0, 0.0),
+            q: Q::new(0.0, 0.0, 0.0, 1.0),
+            up: V::new(0.0, 1.0, 0.0),
+            fov: 60.0,
+            aspect: 16.0 / 9.0,
+            near: 0.3,
+            far: 20000.0,
+        }
+    }
+
+    fn pilot_input(bike: bool, view: Seat) -> Input {
+        let mut frame = M::default();
+        frame.compose(&V::new(0.0, 0.0, 0.0), &Q::new(0.0, 0.0, 0.0, 1.0), &V::new(1.0, 1.0, 1.0));
+        Input {
+            id: 1.0,
+            reset: true,
+            flying: false,
+            walking: false,
+            seat: 0,
+            eye_hull: true,
+            first: false,
+            frame,
+            hull: frame,
+            position: V::new(0.0, 0.0, 0.0),
+            drawn: Q::new(0.0, 0.0, 0.0, 1.0),
+            flight_frame: Q::new(0.0, 0.0, 0.0, 1.0),
+            eye_node: None,
+            direction: V::new(0.0, 0.0, 1.0),
+            preview: None,
+            velocity: V::new(0.0, 0.0, 0.0),
+            center: V::new(0.0, 1.2, 0.0),
+            size: V::new(4.0, 2.4, 6.0),
+            bounds: [-2.0, 0.0, -3.0, 2.0, 2.4, 3.0],
+            yaw: 0.0,
+            tilt: 0.0,
+            roll: 0.0,
+            spin: 0.0,
+            max_speed: 18.0,
+            human: true,
+            look_yaw: None,
+            look_pitch: 0.0,
+            boosting: false,
+            age: 1.0,
+            health: 1000.0,
+            blend_duration: 0.0,
+            bike,
+            view,
+        }
+    }
+
+    fn seat_spec(center: [f64; 3], offset: [f64; 3], tilt_deg: f64) -> Seat {
+        Seat {
+            eye: V::new(0.0, 2.0, 0.0),
+            center: V::new(center[0], center[1], center[2]),
+            offset: V::new(offset[0], offset[1], offset[2]),
+            tilt: tilt_deg * DEG,
+            first: 55.0 * DEG,
+            third: 48.0 * DEG,
+            rates: [30.0; 6],
+            aim: 30.0,
+        }
+    }
+
+    #[test]
+    fn default_pilot_chase_keeps_2004_hover_and_bike_framing_unchanged() {
+        let mut world = OpenWorld;
+        let hover_view = seat_spec([0.0, 2.0, -5.0], [0.0, 0.5, 5.0], 5.0);
+        let mut v_hover = Vehicle::new();
+        assert!(!v_hover.authored_pilot_chase);
+        let mut cam_hover = base_camera();
+        v_hover.frame::<V8, _>(&pilot_input(false, hover_view), &mut cam_hover, 1.0 / 60.0, &mut world);
+        // 2004 hover chase: 85 deg horizontal FOV at viewport aspect, back = max(8.0, 1.7 * 6.0) = 10.2, up = max(2.6, 1.1 * 2.4) = 2.64 + center.y 1.2.
+        assert!((v_hover.fov - 85.0 * DEG).abs() < 1e-12);
+        let expected_2004_vfov = 2.0 * ((85.0 * DEG * 0.5).tan() / (16.0 / 9.0)).atan() * (180.0 / PI);
+        assert!((cam_hover.fov - expected_2004_vfov).abs() < 1e-9);
+        assert!((cam_hover.p.y - (1.2 + 2.64)).abs() < 1e-12);
+        assert!((cam_hover.p.z - -10.2).abs() < 1e-12);
+
+        let bike_view = seat_spec([0.0, 2.5, -6.0], [0.0, 0.0, 0.0], 5.0);
+        let mut v_bike = Vehicle::new();
+        let mut cam_bike = base_camera();
+        v_bike.frame::<V8, _>(&pilot_input(true, bike_view), &mut cam_bike, 1.0 / 60.0, &mut world);
+        // 2004 bike chase: 82 deg horizontal FOV, back = max(7.0, 1.9 * 6.0) = 11.4, up = max(2.2, 1.6 * 2.4) = 3.84 + center.y 1.2.
+        assert!((v_bike.fov - 82.0 * DEG).abs() < 1e-12);
+        assert!((cam_bike.p.y - (1.2 + 3.84)).abs() < 1e-12);
+        assert!((cam_bike.p.z - -11.4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn authored_pilot_chase_uses_class_track_center_offset_and_tilt_for_hover_tread_and_speeder() {
+        let mut world = OpenWorld;
+        // Hover fighter tank: TrackCenter 0 2 -5, TrackOffset 0 0.5 5, TiltValue 5 deg.
+        let mut v = Vehicle::new();
+        v.authored_pilot_chase = true;
+        let mut cam = base_camera();
+        let hover = seat_spec([0.0, 2.0, -5.0], [0.0, 0.5, 5.0], 5.0);
+        v.frame::<V8, _>(&pilot_input(false, hover), &mut cam, 1.0 / 60.0, &mut world);
+        let t5 = 5.0 * DEG;
+        assert!((v.fov - 48.0 * DEG).abs() < 1e-12);
+        // 2005 widescreen Hor+: 48 deg horizontal at 4:3 keeps 36.93 deg vertical at 16:9.
+        let expected_hor_plus_vfov = 2.0 * ((48.0 * DEG * 0.5).tan() * 0.75).atan() * (180.0 / PI);
+        assert!((cam.fov - expected_hor_plus_vfov).abs() < 1e-9, "got vfov={}", cam.fov);
+        assert!((cam.p.x).abs() < 1e-9);
+        assert!((cam.p.y - (2.0 + 0.5 * t5.cos() + 5.0 * t5.sin())).abs() < 1e-9);
+        assert!((cam.p.z - (-5.0 + 0.5 * t5.sin() - 5.0 * t5.cos())).abs() < 1e-9);
+        // Forward view vector (-Z in camera space) points forward (+Z) and down by 5 deg.
+        let fwd = rotate(V::new(0.0, 0.0, -1.0), cam.q);
+        assert!((fwd.y - -t5.sin()).abs() < 1e-9);
+        assert!((fwd.z - t5.cos()).abs() < 1e-9);
+
+        // Downhill slope (12 deg nose-down hull): TrackCenter rides with the pitched hull so
+        // the camera lifts over the rear gun shield while keeping a level horizon.
+        let slope = 12.0 * DEG;
+        let mut sloped = pilot_input(false, hover);
+        let hull_q = axis::<V8>(V::new(1.0, 0.0, 0.0), slope);
+        sloped.hull.compose(&V::new(0.0, 0.0, 0.0), &hull_q, &V::new(1.0, 1.0, 1.0));
+        v.frame::<V8, _>(&sloped, &mut cam, 1.0 / 60.0, &mut world);
+        let piv_y = 2.0 * slope.cos() + 5.0 * slope.sin();
+        let piv_z = 2.0 * slope.sin() - 5.0 * slope.cos();
+        assert!((cam.p.y - (piv_y + 0.5 * t5.cos() + 5.0 * t5.sin())).abs() < 1e-9);
+        assert!((cam.p.z - (piv_z + 0.5 * t5.sin() - 5.0 * t5.cos())).abs() < 1e-9);
+        assert!(cam.p.y > 3.9, "sloped beach hover camera should lift cleanly above gun shield: y={}", cam.p.y);
+        let right = rotate(V::new(1.0, 0.0, 0.0), cam.q);
+        assert!(right.y.abs() < 1e-9, "camera horizon must stay level on slopes");
+
+        // Tread snail tank: TrackCenter 0 -12 1, TrackOffset 0 16.5 14, TiltValue 6 deg.
+        let snail = seat_spec([0.0, -12.0, 1.0], [0.0, 16.5, 14.0], 6.0);
+        v.frame::<V8, _>(&pilot_input(false, snail), &mut cam, 1.0 / 60.0, &mut world);
+        let t6 = 6.0 * DEG;
+        assert!((cam.p.y - (-12.0 + 16.5 * t6.cos() + 14.0 * t6.sin())).abs() < 1e-9);
+        assert!((cam.p.z - (1.0 + 16.5 * t6.sin() - 14.0 * t6.cos())).abs() < 1e-9);
+        assert!(cam.p.y > 5.5 && cam.p.y < 6.2, "snail tank camera should sit just above the tread: y={}", cam.p.y);
+
+        // Speeder bike: TrackCenter 0 2.5 -6, TrackOffset 0 0 0, TiltValue 5 deg.
+        let bike = seat_spec([0.0, 2.5, -6.0], [0.0, 0.0, 0.0], 5.0);
+        v.frame::<V8, _>(&pilot_input(true, bike), &mut cam, 1.0 / 60.0, &mut world);
+        assert!((cam.p.y - 2.5).abs() < 1e-9);
+        assert!((cam.p.z - -6.0).abs() < 1e-9);
+
+        // Phase::reset_cameras preserves the 2005 authored pilot chase setting.
+        let mut phase = Phase::new(Content::default());
+        phase.set_authored_pilot_chase(true);
+        phase.reset_cameras();
+        assert!(phase.vehicle.authored_pilot_chase);
     }
 }

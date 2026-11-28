@@ -1,5 +1,6 @@
 import { MapBackdropText, BackdropPlacement } from "map-backdrop.slint";
 import { Theme } from "../theme.slint";
+import { Motion } from "../motion.slint";
 import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
 import { PageText, TextRole, LoadingPlanetText, LoadingWordText } from "../components/typography.slint";
@@ -8,65 +9,57 @@ import { SelectField } from "../components/field.slint";
 import { BackdropMovies, PreviewFrame } from "../components/media.slint";
 import { PageScrim, PageDim, PagePattern } from "../components/scrim.slint";
 import { MenuRowItem } from "main.slint";
+import { MatchSetup, PickTick, SettingRow } from "../components/match-setup.slint";
 
 export global IaModel {
+    // The shared picker's game or ready-made list is open (Escape closes it first).
+    in-out property <bool> setup-games-open: false;
+    in-out property <bool> setup-ready-open: false;
     // Singleplayer screen state (sp())
     in-out property <[MenuRowItem]> sp-rows: [
-        { id: "campaign", label: "HISTORICAL CAMPAIGN", disabled: true },
-        { id: "conquest", label: "GALACTIC CONQUEST", disabled: true },
+        { id: "campaign", label: "HISTORICAL CAMPAIGN (PLANNED)", disabled: true },
+        { id: "conquest", label: "GALACTIC CONQUEST (PLANNED)", disabled: true },
         { id: "instant", label: "INSTANT ACTION", disabled: false },
     ];
     in-out property <int> sp-selected: 2;
     in-out property <bool> sp-back-focused: false;
 
-    // Instant Action screen state (ia())
-    in-out property <[string]> game-choices: ["BATTLEFRONT (2004)", "BATTLEFRONT II (2005), PLANNED"];
-    in-out property <[bool]> game-disabled: [false, true];
-    in-out property <int> game-index: 0;
-    in-out property <bool> game-open: false;
-    callback game-selected(int);
-    in property <bool> developer-openings;
-    in-out property <bool> choosing-opening;
-    callback opening-selected(int);
-    in-out property <[ListEntry]> maps: [
-        { cells: ["BESPIN: PLATFORMS"], badge: "", disabled: false },
-        { cells: ["BESPIN: CLOUD CITY"], badge: "", disabled: false },
-        { cells: ["ENDOR: BUNKER"], badge: "", disabled: false },
-        { cells: ["GEONOSIS: SPIRE"], badge: "", disabled: false },
-        { cells: ["HOTH: ECHO BASE"], badge: "", disabled: false },
-        { cells: ["KAMINO: TIPOCA CITY"], badge: "", disabled: false },
-        { cells: ["KASHYYYK: DOCKS"], badge: "", disabled: false },
-        { cells: ["KASHYYYK: ISLANDS"], badge: "", disabled: false },
-        { cells: ["NABOO: PLAINS"], badge: "", disabled: false },
-        { cells: ["NABOO: THEED"], badge: "", disabled: false },
-        { cells: ["RHEN VAR: CITADEL"], badge: "", disabled: false },
-        { cells: ["RHEN VAR: HARBOR"], badge: "", disabled: false },
-        { cells: ["TATOOINE: DUNE SEA"], badge: "", disabled: false },
-        { cells: ["TATOOINE: JABBA"], badge: "", disabled: false },
-        { cells: ["TATOOINE: MOS EISLEY"], badge: "", disabled: false },
-        { cells: ["YAVIN 4: ARENA"], badge: "", disabled: false },
-        { cells: ["YAVIN 4: TEMPLE"], badge: "", disabled: false },
-    ];
-    in-out property <int> map-index: 0;
-    in-out property <[ListEntry]> playlist: [];
-    in-out property <int> playlist-index: 0;
-    in-out property <int> playlist-count: 0;
-    in-out property <string> preview-caption: "BESPIN: PLATFORMS";
-    in-out property <image> preview-frame;
-    in-out property <bool> preview-visible: false;
-    in-out property <string> ia-order-label: "PLAY IN ORDER";
-    // Focus slots matching IaFocus in bfe-shell:
-    // 0=Available, 1=Add, 2=Remove, 3=Selected, 4=Back, 5=Order, 6=Launch
-    in-out property <int> ia-focus: 0;
-
-    // Instant Action Era picker state (iaEra())
-    in-out property <string> era-map-title: "BESPIN: PLATFORMS";
-    in-out property <[MenuRowItem]> era-rows: [
-        { id: "cw", label: "CLONE WARS", disabled: false },
-        { id: "gcw", label: "GALACTIC CIVIL WAR", disabled: false },
-    ];
-    in-out property <int> era-selected: 0;
-    in-out property <bool> era-back-focused: false;
+    // Instant Action screen state: the shared picker's (`MatchSetup`) values.
+    in property <[string]> setup-games;
+    in-out property <int> setup-game-index: 0;
+    in property <[ListEntry]> setup-maps;
+    in-out property <int> setup-map-index: 0;
+    in property <bool> setup-all-maps: false;
+    in property <[PickTick]> setup-modes;
+    in property <[PickTick]> setup-eras;
+    in property <[ListEntry]> setup-playlist;
+    in-out property <int> setup-playlist-index: 0;
+    in property <string> setup-playlist-note;
+    in property <[string]> setup-ready-options;
+    in-out property <int> setup-ready-index: 0;
+    in property <[string]> setup-pages;
+    in property <int> setup-page-index: -1;
+    in property <[SettingRow]> setup-settings;
+    in property <string> setup-desc-title;
+    in property <string> setup-desc-line;
+    in property <image> setup-picture;
+    in property <bool> setup-has-picture: false;
+    callback setup-game-selected(int);
+    callback setup-map-selected(int);
+    callback setup-select-all();
+    callback setup-mode-toggled(int);
+    callback setup-era-toggled(int);
+    callback setup-add();
+    callback setup-entry-selected(int);
+    callback setup-remove();
+    callback setup-remove-all();
+    callback setup-move(int);
+    callback setup-ready-selected(int);
+    callback setup-page-chosen(int);
+    callback setup-setting-stepped(int, int);
+    callback setup-setting-moved(int, float);
+    callback setup-back();
+    callback setup-launch();
 
     // Loading screen page overlay state (eternal & bf2 Saira planet name + tilted LOADING)
     in-out property <bool> loading-visible: false;
@@ -82,20 +75,7 @@ export global IaModel {
     callback sp-row-activated(int);
     callback sp-back();
 
-    callback ia-map-selected(int);
-    callback ia-map-activated(int);
-    callback ia-playlist-selected(int);
-    callback ia-playlist-activated(int);
-    callback ia-add();
-    callback ia-remove();
-    callback ia-order-toggled();
-    callback ia-launch();
-    callback ia-back();
-    callback ia-focused(int);
 
-    callback era-row-selected(int);
-    callback era-row-activated(int);
-    callback era-back();
 }
 
 export component SingleplayerScreen inherits Rectangle {
@@ -142,42 +122,8 @@ export component SingleplayerScreen inherits Rectangle {
     }
 }
 
-component OpeningMissions inherits FocusScope {
-    callback back();
-    callback launch(int);
-    private property <int> selected: 0;
-    private property <[string]> battles: ["MOS EISLEY - HERO ASSAULT", "SPACE MYGEETO - SPACE ASSAULT"];
-    init => { self.focus(); }
-    key-pressed(event) => {
-        if (event.text == Key.Escape) { root.back(); return accept; }
-        if (event.text == Key.UpArrow) { root.selected = 0; return accept; }
-        if (event.text == Key.DownArrow) { root.selected = 1; return accept; }
-        if (event.text == Key.Return || event.text == " ") { root.launch(root.selected); return accept; }
-        return reject;
-    }
-    panel := ScreenFrame {
-        width: parent.width;
-        height: parent.height;
-        title: "BATTLEFRONT II (2005)";
-        layout: ScreenLayout.rows;
-        body-content-height: 2 * Theme.button-height + Theme.bfe-gap + 8px;
-        left-label: "BACK";
-        left-activated => { root.back(); }
-        VerticalLayout {
-            width: min(480px, panel.body-width - 16px);
-            x: (panel.body-width - self.width) / 2;
-            y: 4px;
-            spacing: Theme.bfe-gap;
-            for mission[index] in root.battles: PageButton {
-                label: mission;
-                highlighted: root.selected == index;
-                selected => { root.selected = index; }
-                activated => { root.launch(index); }
-            }
-        }
-    }
-}
-
+// Instant Action: the battle picker and settings pages shared with Host a Server
+// (`MatchSetup`), without its Host page and connection panel; LAUNCH plays the playlist.
 export component InstantActionScreen inherits Rectangle {
     in property <bool> use-underlay: true;
     in property <image> movie-frame;
@@ -189,233 +135,65 @@ export component InstantActionScreen inherits Rectangle {
     }
     if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    PageDim { x: 0px; y: 0px; width: parent.width; height: parent.height; dimmed: true; }
+    if !root.use-underlay: PageDim { x: 0px; y: 0px; width: parent.width; height: parent.height; dimmed: true; }
     frame := ScreenFrame {
-        visible: !IaModel.choosing-opening;
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         title: "INSTANT ACTION";
         layout: ScreenLayout.wide;
         left-label: "BACK";
-        middle-label: IaModel.ia-order-label;
+        middle-label: "";
         right-label: "LAUNCH";
-        right-disabled: IaModel.playlist-count == 0;
+        right-disabled: IaModel.setup-playlist.length == 0;
         footer-focus-on-hover: false;
-        left-highlighted: IaModel.ia-focus == 4;
-        middle-highlighted: IaModel.ia-focus == 5;
-        right-highlighted: IaModel.ia-focus == 6;
-        left-selected => { IaModel.ia-focus = 4; IaModel.ia-focused(4); }
-        middle-selected => { IaModel.ia-focus = 5; IaModel.ia-focused(5); }
-        right-selected => { IaModel.ia-focus = 6; IaModel.ia-focused(6); }
-        left-activated => { IaModel.ia-back(); }
-        middle-activated => { IaModel.ia-order-toggled(); }
-        right-activated => { IaModel.ia-launch(); }
+        left-activated => { IaModel.setup-back(); }
+        right-activated => { IaModel.setup-launch(); }
 
-        // Left column: AVAILABLE MAPS: + game selector + map list
-        Rectangle {
-            property <length> col-gap: 2.2 * Theme.vw;
-            property <length> avail-w: max(360px, frame.body-width - 2 * self.col-gap);
-            property <length> side-col-w: self.avail-w * (1.0 / 3.25);
-            property <length> head-h: Theme.field-height;
-            property <length> list-y: self.head-h + 1.2 * Theme.vh;
-            property <length> list-h: max(80px, frame.body-height - self.list-y);
+        MatchSetup {
             x: 0px;
             y: 0px;
-            width: self.side-col-w;
+            width: frame.body-width;
             height: frame.body-height;
-            Rectangle {
-                x: 0px; y: 0px;
-                width: parent.width;
-                height: parent.head-h;
-                z: 50;
-                avail-label := PageText {
-                    x: 0px;
-                    y: (parent.height - self.preferred-height) / 2;
-                    role: TextRole.label;
-                    letter-spacing: 0.16 * Theme.label-font-size;
-                    text: "AVAILABLE MAPS:";
-                }
-                SelectField {
-                    // The label keeps its width and the dropdown shrinks toward its arrow, as the flex row does.
-                    width: max(4.5 * Theme.field-font-size, min(self.preferred-width, parent.width - avail-label.preferred-width - 1 * Theme.vw));
-                    x: parent.width - self.width;
-                    y: 0px;
-                    fit-widest: true;
-                    popup-width: max(self.width, 280px);
-                    choices: IaModel.game-choices;
-                    disabled-choices: IaModel.game-disabled;
-                    current-index <=> IaModel.game-index;
-                    open <=> IaModel.game-open;
-                    selection-changed(index) => {
-                        if (IaModel.developer-openings && index == 1) {
-                            IaModel.choosing-opening = true;
-                        } else {
-                            IaModel.game-selected(index);
-                        }
-                    }
-                }
-            }
-            PageList {
-                x: 0px;
-                y: parent.list-y;
-                width: parent.width;
-                height: parent.list-h;
-                entries: IaModel.maps;
-                columns: [1];
-                panel-surface: true;
-                row-spacing: 0px;
-                model-focus: true;
-                list-focused: IaModel.ia-focus == 0;
-                selected-index <=> IaModel.map-index;
-                list-entered => { IaModel.ia-focus = 0; IaModel.ia-focused(0); }
-                row-selected(index) => { IaModel.ia-map-selected(index); }
-                row-activated(index) => { IaModel.ia-map-activated(index); }
-            }
-        }
-
-        // Center column: PreviewFrame + ADD / REMOVE horizontal buttons
-        Rectangle {
-            property <length> col-gap: 2.2 * Theme.vw;
-            property <length> avail-w: max(360px, frame.body-width - 2 * self.col-gap);
-            property <length> side-col-w: self.avail-w * (1.0 / 3.25);
-            property <length> center-col-w: self.avail-w * (1.25 / 3.25);
-            x: self.side-col-w + self.col-gap;
-            y: 0px;
-            width: self.center-col-w;
-            height: frame.body-height;
-            property <length> hbuttons-gap: 1.2 * Theme.vw;
-            property <length> hbuttons-w: add-btn.width + remove-btn.width + self.hbuttons-gap;
-            // The earlier build's .bfe-hbuttons wraps: when the pair does not fit the column, REMOVE drops under ADD.
-            property <bool> wrapped: self.hbuttons-w > self.width;
-            property <length> stack-h: preview.height + 2.4 * Theme.vh + add-btn.height
-                + (self.wrapped ? add-btn.height + self.hbuttons-gap : 0px);
-            property <length> stack-y: max(0px, (self.height - self.stack-h) / 2);
-
-            preview := PreviewFrame {
-                x: 0px;
-                y: parent.stack-y;
-                width: parent.width;
-                movie-frame: IaModel.preview-frame;
-                image-visible: IaModel.preview-visible;
-                caption: IaModel.preview-caption;
-            }
-            add-btn := PageButton {
-                x: parent.wrapped ? (parent.width - self.width) / 2 : (parent.width - parent.hbuttons-w) / 2;
-                y: parent.stack-y + preview.height + 2.4 * Theme.vh;
-                variant: ButtonVariant.small;
-                label: "ADD";
-                focus-on-hover: false;
-                highlighted: IaModel.ia-focus == 1;
-                selected => { IaModel.ia-focus = 1; IaModel.ia-focused(1); }
-                activated => { IaModel.ia-add(); }
-            }
-            remove-btn := PageButton {
-                x: parent.wrapped ? (parent.width - self.width) / 2 : add-btn.x + add-btn.width + parent.hbuttons-gap;
-                y: parent.wrapped ? add-btn.y + add-btn.height + parent.hbuttons-gap : add-btn.y;
-                variant: ButtonVariant.small;
-                label: "REMOVE";
-                focus-on-hover: false;
-                highlighted: IaModel.ia-focus == 2;
-                selected => { IaModel.ia-focus = 2; IaModel.ia-focused(2); }
-                activated => { IaModel.ia-remove(); }
-            }
-        }
-
-        // Right column: SELECTED MAPS: + playlist
-        Rectangle {
-            property <length> col-gap: 2.2 * Theme.vw;
-            property <length> avail-w: max(360px, frame.body-width - 2 * self.col-gap);
-            property <length> side-col-w: self.avail-w * (1.0 / 3.25);
-            property <length> center-col-w: self.avail-w * (1.25 / 3.25);
-            property <length> head-h: Theme.field-height;
-            property <length> list-y: self.head-h + 1.2 * Theme.vh;
-            property <length> list-h: max(80px, frame.body-height - self.list-y);
-            x: self.side-col-w + self.center-col-w + 2 * self.col-gap;
-            y: 0px;
-            width: self.side-col-w;
-            height: frame.body-height;
-            PageText {
-                x: 0px;
-                y: (parent.head-h - self.preferred-height) / 2;
-                role: TextRole.label;
-                text: "SELECTED MAPS:";
-            }
-            PageList {
-                x: 0px;
-                y: parent.list-y;
-                width: parent.width;
-                height: parent.list-h;
-                entries: IaModel.playlist;
-                columns: [1];
-                panel-surface: true;
-                row-spacing: 0px;
-                model-focus: true;
-                list-focused: IaModel.ia-focus == 3;
-                selected-index <=> IaModel.playlist-index;
-                list-entered => { IaModel.ia-focus = 3; IaModel.ia-focused(3); }
-                row-selected(index) => { IaModel.ia-playlist-selected(index); }
-                row-activated(index) => { IaModel.ia-playlist-activated(index); }
-            }
-        }
-    }
-    if IaModel.choosing-opening: OpeningMissions {
-        width: parent.width;
-        height: parent.height;
-        back => { IaModel.choosing-opening = false; }
-        launch(index) => {
-            IaModel.choosing-opening = false;
-            IaModel.opening-selected(index);
-        }
-    }
-
-}
-
-export component InstantActionEraScreen inherits Rectangle {
-    in property <bool> use-underlay: true;
-    in property <image> movie-frame;
-    property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    property <length> rows-height: IaModel.era-rows.length * Theme.button-height + max(0, IaModel.era-rows.length - 1) * Theme.bfe-gap + 8px;
-    property <int> watch-era: IaModel.era-selected;
-    changed watch-era => { IaModel.era-back-focused = false; }
-    BackdropMovies {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        current-frame: root.movie-frame;
-        use-underlay: root.use-underlay;
-    }
-    if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    era-frame := ScreenFrame {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: IaModel.era-map-title;
-        layout: ScreenLayout.rows;
-        body-content-height: root.rows-height;
-        left-label: "BACK";
-        footer-focus-on-hover: false;
-        left-highlighted: IaModel.era-back-focused;
-        brand-visible: true;
-        left-selected => { IaModel.era-back-focused = true; }
-        left-activated => { IaModel.era-back(); }
-        m-era := VerticalLayout { visible: false; x: 0px; y: 0px; for item in IaModel.era-rows: PageButton { label: item.label; } }
-        VerticalLayout {
-            x: (era-frame.body-width - self.width) / 2;
-            y: 4px;
-            width: min(max(root.button-width, m-era.preferred-width), 86 * Theme.vw - 16px);
-            spacing: Theme.bfe-gap;
-            for item[index] in IaModel.era-rows: PageButton {
-                width: parent.width;
-                label: item.label;
-                disabled: item.disabled;
-                focus-on-hover: false;
-                highlighted: !IaModel.era-back-focused && index == IaModel.era-selected && !item.disabled;
-                selected => { IaModel.era-back-focused = false; IaModel.era-selected = index; IaModel.era-row-selected(index); }
-                activated => { IaModel.era-back-focused = false; IaModel.era-row-activated(index); }
-            }
+            picker-leaving: Motion.leaving-panel == "ia";
+            settings-leaving: Motion.leaving-panel != "" && Motion.leaving-panel != "ia";
+            games-open <=> IaModel.setup-games-open;
+            ready-open <=> IaModel.setup-ready-open;
+            games: IaModel.setup-games;
+            game-index <=> IaModel.setup-game-index;
+            maps: IaModel.setup-maps;
+            map-index <=> IaModel.setup-map-index;
+            all-maps: IaModel.setup-all-maps;
+            modes: IaModel.setup-modes;
+            eras: IaModel.setup-eras;
+            playlist: IaModel.setup-playlist;
+            playlist-index <=> IaModel.setup-playlist-index;
+            playlist-note: IaModel.setup-playlist-note;
+            ready-options: IaModel.setup-ready-options;
+            ready-index <=> IaModel.setup-ready-index;
+            pages: IaModel.setup-pages;
+            page-index: IaModel.setup-page-index;
+            settings: IaModel.setup-settings;
+            desc-title: IaModel.setup-desc-title;
+            desc-line: IaModel.setup-desc-line;
+            picture: IaModel.setup-picture;
+            has-picture: IaModel.setup-has-picture;
+            game-selected(index) => { IaModel.setup-game-selected(index); }
+            map-selected(index) => { IaModel.setup-map-selected(index); }
+            select-all => { IaModel.setup-select-all(); }
+            mode-toggled(index) => { IaModel.setup-mode-toggled(index); }
+            era-toggled(index) => { IaModel.setup-era-toggled(index); }
+            add-maps => { IaModel.setup-add(); }
+            entry-selected(index) => { IaModel.setup-entry-selected(index); }
+            remove => { IaModel.setup-remove(); }
+            remove-all => { IaModel.setup-remove-all(); }
+            move(delta) => { IaModel.setup-move(delta); }
+            ready-selected(index) => { IaModel.setup-ready-selected(index); }
+            page-chosen(index) => { IaModel.setup-page-chosen(index); }
+            setting-stepped(index, delta) => { IaModel.setup-setting-stepped(index, delta); }
+            setting-moved(index, fraction) => { IaModel.setup-setting-moved(index, fraction); }
         }
     }
 }
 
-// In eternal and bf2 looks, loading.js draws the planet name and the tilted
-// LOADING caption with 700/800 Saira over the GL loading underlay. BF1 uses
-// its bitmap font inside the GL loading screen instead.
 export component LoadingPageOverlay inherits Rectangle {
     in property <string> planet-label: IaModel.loading-planet;
     in property <string> loading-label: IaModel.loading-word;

@@ -174,6 +174,26 @@ pub struct BattleRequest {
     pub side: Option<String>,
     /// Active Instant Action mission queue carried across rounds, if any.
     pub playlist: Option<Playlist>,
+    /// The AI the player chose on Instant Action's Global page, for every
+    /// battle of the playlist; none keeps the Options screen's AI settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<BattleAi>,
+}
+
+/// The AI of an Instant Action battle, as its Global settings page sets it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleAi {
+    /// `"enhanced"`, `"classic"` or `"off"` (AI Units Per Team at No AI).
+    pub mode: String,
+    /// `"medium"` (Normal) or `"hard"` (Elite).
+    pub difficulty: String,
+    /// AI units on each team of a 2005 battle; none keeps the mission's own
+    /// (the game's starting 16 sends what a battle always sent).
+    pub units_per_team: Option<u32>,
+    /// The settings pages' values the player changed, by control id: a battle
+    /// takes its mode page's (`screens::ia_setup::mode_rules`).
+    #[serde(default)]
+    pub rules: std::collections::BTreeMap<String, i32>,
 }
 
 impl BattleRequest {
@@ -195,6 +215,7 @@ impl BattleRequest {
             mission: None,
             side: None,
             playlist: None,
+            ai: None,
         })
     }
 
@@ -246,6 +267,7 @@ impl BattleRequest {
             mission: None,
             side: None,
             playlist,
+            ai: None,
         })
     }
 

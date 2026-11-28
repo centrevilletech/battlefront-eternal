@@ -281,10 +281,8 @@ pub fn measurement_key(gap_count: f64, gap_at: f64, previous: f64) -> Measuremen
     }
 }
 
-/// Called only after the new measuredKey has been published. The host keeps
-/// custom slice, sort and species calls in its original continuation. Samples
-/// containing NaN also stay there: V8's native numeric sort can reorder tied
-/// NaN payloads, whereas the shared numeric sort preserves their input order.
+/// The 85th percentile of the sampled prefix. NaNs are refused. For all
+/// admitted samples the numeric order puts negative zero before positive zero.
 pub fn measure_gap(gaps: &[f64], gap_count: usize) -> Result<f64> {
     let mut sorted = gaps.get(..gap_count).ok_or(EXCHANGE)?.to_vec();
     if sorted.iter().any(|value| value.is_nan()) {
@@ -293,7 +291,7 @@ pub fn measure_gap(gaps: &[f64], gap_count: usize) -> Result<f64> {
     if gap_count == 0 {
         return Ok(0.0);
     }
-    jsrt::sort::typed_sort_f64(&mut sorted);
+    sorted.sort_unstable_by(f64::total_cmp);
     let at = js_min(gap_count as f64 - 1.0, (gap_count as f64 * 0.85).floor()) as usize;
     Ok(sorted[at])
 }
@@ -663,5 +661,49 @@ impl Session {
         r.finish()?;
         self.output = output;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+
+    #[test]
+    fn sampled_percentile_preserves_numeric_order_and_zero_signs() {
+        fn next(seed: &mut u32) -> [u8; 4] {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 17;
+            *seed ^= *seed << 5;
+            seed.to_le_bytes()
+        }
+        let mut seed = 73;
+        let mut samples = vec![f64::NEG_INFINITY, -0., 0., f64::INFINITY];
+        for _ in 0..125 {
+            let [a, b, c, d] = next(&mut seed);
+            let [e, f, g, h] = next(&mut seed);
+            let value = f64::from_le_bytes([a, b, c, d, e, f, g, h]);
+            if !value.is_nan() { samples.push(value); }
+        }
+
+        // Locate the rank using ordinary numeric comparisons and the zero sign.
+        for count in 1..=samples.len() {
+            let slice = &samples[..count];
+            let rank = (count as f64 * 0.85).floor() as usize;
+            let before = |a: f64, b: f64| a < b || (a == 0. && b == 0. && a.is_sign_negative() && b.is_sign_positive());
+            let wanted = slice.iter().find(|&&value| {
+                let less = slice.iter().filter(|&&n| before(n, value)).count();
+                let equal = slice.iter().filter(|&&n| n.to_be_bytes() == value.to_be_bytes()).count();
+                (less..less + equal).contains(&rank)
+            }).unwrap();
+            assert_eq!(measure_gap(&samples, count).unwrap().to_be_bytes(), wanted.to_be_bytes());
+        }
+        for (negative, wanted) in [(8, 0.0_f64), (9, -0.0)] {
+            let mut zeroes = [0.; 10];
+            zeroes[..negative].fill(-0.);
+            assert_eq!(measure_gap(&zeroes, 10).unwrap().to_be_bytes(), wanted.to_be_bytes());
+        }
+        assert_eq!(measure_gap(&[f64::NAN], 0).unwrap().to_be_bytes(), 0.0_f64.to_be_bytes());
+        assert_eq!(measure_gap(&[0., f64::NAN], 2), Err(EXCHANGE));
+        assert_eq!(measure_gap(&[0.], 2), Err(EXCHANGE));
     }
 }

@@ -92,16 +92,27 @@ fn retire_before_phase(w: &mut Root) -> u32 {
 #[cfg(test)]
 pub(crate) fn install_rules_for_test(w: &mut Root, mut rules: RuleSet) -> Option<()> { try_install(w, &mut rules) }
 
-#[cfg(test)]
-pub(crate) fn event_rules_mut_for_test(w: &mut Root) -> Option<&mut super::rules::events::EventDriven> {
+pub(crate) fn event_rules_mut(w: &mut Root) -> Option<&mut super::rules::events::EventDriven> {
     match &mut w.battle.tail.as_mut()?.owner.tail.rules {
         RuleSet::EventDriven(mode) => Some(mode),
         RuleSet::Conquest => None,
     }
 }
 
+#[cfg(test)]
+pub(crate) fn battlefield_mut_for_test(w: &mut Root) -> Option<&mut Battlefield> {
+    Some(&mut w.battle.tail.as_mut()?.owner.tail.battlefield)
+}
+
 pub(crate) fn select_rules(w: &mut Root, family: bfe_family::GameFamily, mode: &str,
     parameters: super::rules::ModeParameters, objects: Vec<super::rules::objects::NamedObject>) -> super::rules::objects::RuleResult<()> {
+    select_rules_with_ctf(w, family, mode, parameters, objects, None)
+}
+
+/// Select the rules with the flags and regions of a map that has flags.
+pub(crate) fn select_rules_with_ctf(w: &mut Root, family: bfe_family::GameFamily, mode: &str,
+    parameters: super::rules::ModeParameters, objects: Vec<super::rules::objects::NamedObject>,
+    ctf: Option<Box<super::ctf::Ctf>>) -> super::rules::objects::RuleResult<()> {
     if w.battle.tail.is_none() { return Err(super::rules::objects::RuleError::NotAvailable); }
     let objects = super::rules::objects::MissionObjects::admitted(w, objects);
     use super::rules::objects::RuleError;
@@ -112,6 +123,7 @@ pub(crate) fn select_rules(w: &mut Root, family: bfe_family::GameFamily, mode: &
         let mut staged = w.battle.prepared_mission.take().unwrap();
         if let RuleSet::EventDriven(mode) = staged.as_mut() {
             mode.admit_objects(objects, parameters.score_limit);
+            mode.admit_ctf(ctf);
         }
         if try_install(w, &mut staged).is_none() {
             w.battle.prepared_mission = Some(staged);
@@ -121,6 +133,7 @@ pub(crate) fn select_rules(w: &mut Root, family: bfe_family::GameFamily, mode: &
         return Ok(());
     }
     let mut rules = RuleSet::select(family, mode, parameters, w.battle.rule_factory.as_deref(), objects)?;
+    if let RuleSet::EventDriven(mode) = &mut rules { mode.admit_ctf(ctf); }
     if matches!(&rules, RuleSet::EventDriven(r) if r.mission().is_some()) { return Err(RuleError::InvalidValue); }
     try_install(w, &mut rules).ok_or(RuleError::LimitReached)
 }
@@ -145,6 +158,43 @@ pub(crate) fn event_rules_in(battle: &BattleOwner) -> Option<&super::rules::even
         RuleSet::EventDriven(mode) => Some(mode),
         RuleSet::Conquest => None,
     }
+}
+
+/// One team's row of [`Root::team_census`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TeamCensus {
+    pub roster: u32,
+    pub alive: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    /// Command posts the team holds.
+    pub posts: u32,
+    /// Of the living, heroes.
+    pub heroes: u32,
+}
+
+/// The human's soldier as [`Root::human_body`] reports it: where he stands, which way he looks, his team,
+/// whether he lives and the seat he holds (the vehicle's place in the store and the seat's index).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HumanBody {
+    pub position: [f64; 3],
+    pub aim_yaw: f64,
+    pub aim_pitch: f64,
+    pub team: u32,
+    pub alive: bool,
+    /// The vehicle's place in the store and the seat's index.
+    pub seat: Option<(u32, u32)>,
+}
+
+/// One living soldier of [`Root::living_soldiers`]: his character's slot, his body's slot and generation
+/// (a new life has a new body), his team, where he is and whether he is in a seat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LivingSoldier {
+    pub character: u32,
+    pub body: (u32, u32),
+    pub team: u32,
+    pub position: [f64; 3],
+    pub seated: bool,
 }
 
 impl Root {
@@ -184,6 +234,45 @@ impl Root {
         Some(h.finish())
     }
 
+    /// The battle's flags as a HUD shows them (none without flags).
+    pub fn flag_sights(&self, out: &mut Vec<super::ctf::FlagSight>) {
+        out.clear();
+        let Some(ctf) = self.event_rules().and_then(|rules| rules.ctf()) else { return };
+        let s = &self.sim.store;
+        out.extend(ctf.flags.iter().map(|f| super::ctf::FlagSight {
+            team: f.team as u8,
+            position: f.position,
+            carrier: f.carrier.and_then(|r| {
+                let slot = s.battle.characters.iter().position(|c| *c == r)?;
+                Some((slot, s.character.get(r)?.team as u8))
+            }),
+            dropped: f.dropped,
+            home_in: (f.dropped && f.dropped_left.is_finite()).then_some(f.dropped_left.max(0.0)),
+            map_icon: f.map_icon.clone(),
+            map_scale: f.map_scale,
+            geometry: if f.carrier.is_some() { f.carried_geometry.clone() } else { f.geometry.clone() },
+        }));
+    }
+
+    /// The mission script's small-map markers where they are now: on a flag (its
+    /// place or its carrier's) or a flag region (its centre). Markers on other
+    /// objects are not placed yet.
+    pub fn marker_sights(&self, out: &mut Vec<super::script::state::MarkerSight>) {
+        use super::script::state::{MarkerOn, MarkerSight};
+        out.clear();
+        let Some(view) = self.mission_view() else { return };
+        let ctf = view.rules.ctf();
+        for m in &view.host.map_markers {
+            let position = match &m.on {
+                MarkerOn::Entity(name) => ctf.and_then(|c| c.flag(name.as_bytes())).and_then(|i| ctf?.flags.get(i as usize)).map(|f| f.position),
+                MarkerOn::Region(r) => ctf.and_then(|c| c.regions.get(*r as usize)).map(|r| r.centre),
+            };
+            if let Some(position) = position {
+                out.push(MarkerSight { position, icon: m.icon.clone(), size: m.size, team: m.team, color: m.color.clone() });
+            }
+        }
+    }
+
     pub fn mission_state(&self) -> Option<(&super::script::ScriptRules, &[super::rules::awards::PersonalScore])> {
         self.event_rules()?.mission()
     }
@@ -192,6 +281,161 @@ impl Root {
         let rules = self.event_rules()?;
         Some(super::script::MissionView { host: rules.mission()?.0.host(), rules,
             battle: &self.sim.store.battle, human_spawn: &self.sim.store.human_spawn })
+    }
+
+    /// The battle's characters by team (index 0 to 3; a higher team counts as 3): how many the
+    /// roster holds, how many have a living body, and their kills and deaths. An observation for
+    /// tests and tools; nothing in a battle reads it.
+    pub fn team_census(&self) -> [TeamCensus; 4] {
+        let s = &self.sim.store;
+        let mut out = [TeamCensus::default(); 4];
+        for r in &s.spawning.characters {
+            let Some(c) = s.character.get(*r) else { continue };
+            let row = &mut out[(c.team.max(0.) as usize).min(3)];
+            row.roster += 1;
+            if c.unit.and_then(|unit| s.unit.get(unit)).is_some_and(|body| body.alive && !body.combat.dead) {
+                row.alive += 1;
+                let class = c.unit.and_then(|u| s.unit.get(u)).map(|b| self.sim.strings.units(b.class_name));
+                let hero_class = class.is_some_and(|n| String::from_utf16_lossy(n).contains("_hero_"));
+                row.heroes += u32::from(c.hero == Some(true) || hero_class);
+            }
+            row.kills = row.kills.saturating_add(c.kills.max(0.) as u32);
+            row.deaths = row.deaths.saturating_add(c.deaths.max(0.) as u32);
+        }
+        for r in &s.command_posts.posts {
+            if let Some(post) = s.post.get(*r) {
+                let row = &mut out[(post.team.max(0.) as usize).min(3)];
+                row.posts += 1;
+            }
+        }
+        out
+    }
+
+    /// Every living soldier's unit slot, life, team and feet: an observation
+    /// for tests and tools.
+    pub fn soldier_spots(&self) -> Vec<(u32, f64, f64, [f64; 3])> {
+        self.sim.store.unit.iter().filter(|(_, u)| u.alive && !u.removed && !u.combat.dead).filter_map(|(r, u)| match &u.soldier {
+            crate::gen::UnitBody::Soldier(body) => Some((r.slot, u.generation, u.team, body.position)),
+            _ => None,
+        }).collect()
+    }
+
+    /// The 2005 navigation's refused ground routes so far, counted by
+    /// [`crate::ai::nav::swbf2::RouteRefusal`] in its order; None without it.
+    pub fn route_refusals(&self) -> Option<[u32; 6]> {
+        self.ai.battle()?.state.navigation.nav.swbf2.as_ref().map(|s| s.refusals.0)
+    }
+
+    /// Every vehicle of the battle, in store order: its class name, whether it lives, and how many of its
+    /// seats are held. An observation for tests and tools; nothing in a battle reads it.
+    pub fn vehicle_census(&self, mut visit: impl FnMut(&[u16], bool, usize)) {
+        for (_, v) in self.sim.store.vehicle.iter() {
+            visit(self.sim.strings.units(v.name), v.alive, v.seats.iter().filter(|seat| seat.lease.is_some()).count());
+        }
+    }
+
+    /// Every vehicle of the battle, in store order: its place in the store, its class name, whether it
+    /// lives, its position and its health. An observation for tests and tools; nothing in a battle reads it.
+    pub fn vehicle_positions(&self, mut visit: impl FnMut(u32, &[u16], bool, [f64; 3], f64)) {
+        for (r, v) in self.sim.store.vehicle.iter() {
+            visit(r.slot, self.sim.strings.units(v.name), v.alive, v.position, v.health);
+        }
+    }
+
+    /// Every living vehicle with a seat held: its place in the store, its class name, its speed, the
+    /// stick inputs its pilot gave (forward, right) and whether it sleeps. An observation for tests and
+    /// tools; nothing in a battle reads it.
+    pub fn vehicle_drive(&self, mut visit: impl FnMut(u32, &[u16], f64, f64, f64, bool)) {
+        for (r, v) in self.sim.store.vehicle.iter() {
+            if !v.alive || !v.seats.iter().any(|seat| seat.lease.is_some()) { continue; }
+            let speed = (v.velocity[0].powi(2) + v.velocity[1].powi(2) + v.velocity[2].powi(2)).sqrt();
+            visit(r.slot, self.sim.strings.units(v.name), speed, v.forward_input, v.right_input, v.sleeping == Some(true));
+        }
+    }
+
+    /// Each character that sits in a vehicle's seat: the vehicle's place in the store, the character's
+    /// place, its kills so far and the vehicle's class name. An observation for tests and tools; nothing
+    /// in a battle reads it.
+    pub fn crew_kills(&self, mut visit: impl FnMut(u32, u32, f64, &[u16])) {
+        let s = &self.sim.store;
+        for (hull, v) in s.vehicle.iter() {
+            for seat in &v.seats {
+                let Some(lease) = seat.lease.and_then(|l| s.seat_lease.get(l)) else { continue };
+                let Some(character) = lease.unit.and_then(|u| s.unit.get(u)).and_then(|u| u.character) else { continue };
+                let Some(c) = s.character.get(character) else { continue };
+                visit(hull.slot, character.slot, c.kills, self.sim.strings.units(v.name));
+            }
+        }
+    }
+
+    /// Every command post of the battle: its name, its team, where it stands and whether it is active. An
+    /// observation for tests and tools; nothing in a battle reads it.
+    pub fn post_census(&self, mut visit: impl FnMut(&[u16], f64, [f64; 3], bool)) {
+        for (_, post) in self.sim.store.post.iter() {
+            visit(self.sim.strings.units(post.name), post.team, post.position, post.active);
+        }
+    }
+
+    /// The human's soldier: where he stands and looks, his team and the seat he holds. An observation for tests
+    /// and tools; nothing in a battle reads it.
+    pub fn human_body(&self) -> Option<HumanBody> {
+        let s = &self.sim.store;
+        for r in &s.spawning.characters {
+            let Some(c) = s.character.get(*r) else { continue };
+            if !c.human { continue; }
+            let Some(body) = c.unit.and_then(|u| s.unit.get(u)) else { continue };
+            let crate::gen::UnitBody::Soldier(soldier) = &body.soldier else { continue };
+            let seat = body.seat.and_then(|l| s.seat_lease.get(l)).and_then(|l| Some((l.vehicle?.slot, l.index as u32)));
+            return Some(HumanBody { position: soldier.position, aim_yaw: soldier.aim_yaw, aim_pitch: soldier.aim_pitch,
+                team: c.team.max(0.) as u32, alive: body.alive && !body.combat.dead, seat });
+        }
+        None
+    }
+
+    /// Each mounted weapon of a vehicle: its seat, its place in the seat, the rounds it has emitted, and the damage
+    /// and velocity of the ordnance it fires. An observation for tests and tools; nothing in a battle reads it.
+    pub fn vehicle_weapons(&self, slot: u32, mut visit: impl FnMut(usize, usize, u32, f64, f64)) {
+        crate::vehicles::module::f2::firing::live::weapon_census_in(self, slot, |seat, weapon, fired, def| {
+            let (damage, velocity) = def.and_then(|d| crate::ordnance::module::ordnance_damage_velocity_in(&self.ordnance, d)).unwrap_or((0.0, 0.0));
+            visit(seat, weapon, fired, damage, velocity);
+        });
+    }
+
+    /// A vehicle's heading (radians), its speed, whether it flies and its height above the floor under it. An
+    /// observation for tests and tools; nothing in a battle reads it.
+    pub fn vehicle_heading(&self, slot: u32) -> Option<(f64, f64, bool)> {
+        let (_, v) = self.sim.store.vehicle.iter().find(|(r, _)| r.slot == slot)?;
+        Some((v.yaw, (v.velocity[0].powi(2) + v.velocity[1].powi(2) + v.velocity[2].powi(2)).sqrt(), v.flying))
+    }
+
+    /// A vehicle's seats: for each, whether it is held, its aim and its limits, whether its lease is the local
+    /// human's and the trigger levels the lease holds. An observation for tests and tools; nothing in a battle
+    /// reads it.
+    pub fn vehicle_seats(&self, slot: u32, mut visit: impl FnMut(usize, bool, f64, f64, [f64; 2], Option<[f64; 2]>, Option<bool>, [bool; 2])) {
+        let s = &self.sim.store;
+        let Some((_, v)) = s.vehicle.iter().find(|(r, _)| r.slot == slot) else { return };
+        for (i, seat) in v.seats.iter().enumerate() {
+            let limits = v.seat_views.get(i).map(|view| (view.pitch_limits, view.yaw_limits));
+            let (pitch, yaw) = limits.unwrap_or(([0.0; 2], None));
+            let lease = seat.lease.and_then(|l| s.seat_lease.get(l));
+            visit(i, seat.lease.is_some(), seat.aim_yaw, seat.pitch, pitch, yaw, v.seat_leases.get(i).and_then(|l| l.human),
+                lease.map_or([false; 2], |l| [l.input.held.first().copied().unwrap_or(false), l.input.held.get(1).copied().unwrap_or(false)]));
+        }
+    }
+
+    /// Every living soldier of the battle's characters, in roster order. An observation for tests and
+    /// tools; nothing in a battle reads it.
+    pub fn living_soldiers(&self, out: &mut Vec<LivingSoldier>) {
+        out.clear();
+        let s = &self.sim.store;
+        for r in &s.spawning.characters {
+            let Some(c) = s.character.get(*r) else { continue };
+            let Some((unit, body)) = c.unit.and_then(|u| s.unit.get(u).map(|b| (u, b))) else { continue };
+            if !body.alive || body.combat.dead { continue; }
+            let crate::gen::UnitBody::Soldier(soldier) = &body.soldier else { continue };
+            out.push(LivingSoldier { character: r.slot, body: (unit.slot, unit.gen), team: c.team.max(0.) as u32,
+                position: soldier.position, seated: body.seat.is_some() });
+        }
     }
 
 }
@@ -336,6 +580,7 @@ pub fn f4_tail_init_in(w: &mut Root) -> Option<&[f64]> {
             classic: cfg.classic,
             rosters: cfg.rosters.into_iter().map(|r| r.classes).collect(),
             classes: cfg.classes,
+            offer: None,
         },
         choices,
         cfg.command_capacity as usize,
@@ -479,6 +724,7 @@ pub fn f4_tail_in(w: &mut Root) {
     let input = super::f4_live::tail_input(&mut w.battle);
     if w.battle.rule_events.as_ref().is_some_and(|q| q.mission_events()) {
         super::rules::hero_health::advance(w,input.dt);
+        super::rules::hero_award::advance(w);
     }
     let mut state = {
         w.battle.tail
@@ -589,7 +835,9 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     let team=w.sim.store.character.get(character)?.team;
     let mut state=w.battle.tail.take().expect("idle battle tail");
     let result=(|| {
-    if !state.human.human.prepared.rosters.get(team as usize).is_some_and(|r|r.contains(&class)) {return None;}
+    // The team's roster, or the hero while the battle offers it to this character.
+    if !state.human.human.prepared.rosters.get(team as usize).is_some_and(|r|r.contains(&class))
+        && super::rules::hero_award::offered_class(w,character).is_none_or(|(_,hero)|hero!=class) {return None;}
     let mut lifecycle=Native{local:None,character:None};let mut human=super::native_human::NoHuman;
     let mut actions=Actions{w,services:services.reborrow(),lifecycle:&mut lifecycle,human:&mut human,local:None,effects:state.effects};
     let mut world=super::owned_world::World{prepared:&mut state.owner.prepared,services:&mut actions,local:None,classic:state.owner.classic};

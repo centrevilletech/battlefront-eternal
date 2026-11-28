@@ -26,6 +26,8 @@ pub enum SessionAction {
     ClientStart { call_id: Option<Value>, args: Value },
     /// Client sent a chat message (`m.type === 'chat'` in `GameSession.message`).
     ClientChat { text: String, team: bool },
+    /// Client sent a 2005 versioned reliable record (`m.type === 'record'`).
+    ClientRecord { kind: u8, revision: u16, body: Value },
     /// Client acknowledged reliable entity-edge outcomes (`entity-edge-ack` in `GameSession.message`).
     EdgeAck(Value),
     /// Request a full snapshot baseline reset for this client (`resync` in `GameSession.message`).
@@ -208,6 +210,16 @@ impl GameSessionState {
                 Vec::new()
             }
             "edge-ack" | "entity-edge-ack" => vec![SessionAction::EdgeAck(msg)],
+            "record" => {
+                let Ok((kind, revision, body)) = bfe_sim::wire::revisions::read_record(&msg) else {
+                    return Vec::new();
+                };
+                vec![SessionAction::ClientRecord {
+                    kind,
+                    revision,
+                    body: body.clone(),
+                }]
+            }
             "chat" => {
                 let Some(text) = obj.get("text").and_then(Value::as_str) else {
                     return Vec::new();
@@ -294,5 +306,26 @@ mod chat_tests {
         assert!(session
             .on_events_message(br#"{"type":"chat","text":" \u0007 ","team":false}"#, 6000.0)
             .is_empty());
+    }
+
+    #[test]
+    fn events_lane_validates_client_records() {
+        let mut session = GameSessionState::new("peer".into(), 0.0);
+        let actions = session.on_events_message(
+            br#"{"type":"record","kind":31,"revision":1,"body":{}}"#,
+            100.0,
+        );
+        assert!(matches!(
+            &actions[..],
+            [SessionAction::ClientRecord { kind: 31, revision: 1, body }]
+                if body.as_object().is_some_and(|o| o.is_empty())
+        ));
+        for bad in [
+            &br#"{"type":"record","kind":31,"revision":0,"body":{}}"#[..],
+            &br#"{"type":"record","kind":31,"revision":1}"#[..],
+            &br#"{"type":"record","kind":300,"revision":1,"body":{}}"#[..],
+        ] {
+            assert!(session.on_events_message(bad, 200.0).is_empty(), "{bad:?}");
+        }
     }
 }

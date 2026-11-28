@@ -322,8 +322,13 @@ pub fn prepared_from(state: Option<&PrepareState>, game: Option<&Path>, platform
     let Some(state_game) = st.game.as_deref().filter(|s| !s.is_empty()) else {
         return false;
     };
+    let recorded = comparable_path(Path::new(state_game), platform);
     let expected = game_dir.join("GameData").join("Data").join("_LVL_PC");
-    comparable_path(Path::new(state_game), platform) == comparable_path(&expected, platform)
+    if recorded == comparable_path(&expected, platform) {
+        return true;
+    }
+    crate::discover::find_swbf1_lvl_pc(game_dir)
+        .is_some_and(|actual| recorded == comparable_path(&actual, platform))
 }
 
 /// Checks whether `state` was prepared for `family` from the given `game`
@@ -548,6 +553,10 @@ pub struct PrepareStep {
     /// Fractional sub-step progress (`0.0..=1.0`) reported while running.
     #[serde(default)]
     pub progress: Option<f64>,
+    /// Bytes of the game's files the step reads, as the tools' plan gives them (absent where the
+    /// plan does not say).
+    #[serde(default)]
+    pub size: Option<f64>,
 }
 
 fn pending_status() -> String {
@@ -777,7 +786,16 @@ pub fn apply_event(snapshot: &mut PrepareSnapshot, event: &Value, now_ms: u64) {
                 .get("cached")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let seconds = event.get("seconds").and_then(|v| v.as_f64());
+            let mut seconds = event.get("seconds").and_then(|v| v.as_f64());
+            // The 2005 tools report a finished step without its time: it is the time since it started.
+            if seconds.is_none() && status == "done" && !cached {
+                seconds = snapshot
+                    .steps
+                    .iter()
+                    .find(|s| s.id == step_id && s.status == "running")
+                    .and_then(|s| s.started_at)
+                    .map(|at| now_ms.saturating_sub(at) as f64 / 1000.);
+            }
             let progress = event.get("progress").and_then(|v| v.as_f64());
             let kind = event
                 .get("phase")
@@ -838,6 +856,7 @@ pub fn apply_event(snapshot: &mut PrepareSnapshot, event: &Value, now_ms: u64) {
                     } else {
                         progress
                     },
+                    size: None,
                 });
             }
 
@@ -1595,8 +1614,9 @@ impl PrepareSession {
                     if let Ok(val) =
                         serde_json::from_str::<Value>(trimmed.strip_prefix("@@").unwrap_or(trimmed))
                     {
-                        // Steps, errors and the end go in the log; the frequent busy ticks and the plan do not.
-                        if !matches!(val["event"].as_str(), Some("busy" | "plan")) {
+                        // The plan, steps, errors and the end go in the log (with the plan a log can be
+                        // replayed through the time-left estimate); the frequent busy ticks do not.
+                        if val["event"].as_str() != Some("busy") {
                             log_line(&log, trimmed);
                         }
                         apply_event(&mut guard, &val, now_ms);
@@ -1785,6 +1805,17 @@ mod tool_protocol_tests {
     }
 
     #[test]
+    fn a_step_finished_without_its_time_is_timed_from_its_start() {
+        let mut snap = create_snapshot();
+        apply_event(&mut snap, &json!({"event":"step","key":"side:zz","status":"start"}), 1_000);
+        apply_event(&mut snap, &json!({"event":"step","key":"side:zz","status":"done"}), 13_500);
+        assert_eq!(snap.steps[0].seconds, Some(12.5));
+        // A step reported cached never ran here: it gets no time.
+        apply_event(&mut snap, &json!({"event":"step","key":"map:zz","status":"done","cached":true}), 20_000);
+        assert_eq!(snap.steps[1].seconds, None);
+    }
+
+    #[test]
     fn finished_uses_the_tools_failure_list() {
         let mut snap = create_snapshot();
         apply_event(&mut snap, &json!({"event":"finished","failed":[]}), 10);
@@ -1950,9 +1981,9 @@ for event in [{'event':'plan','steps':[{'key':'map:nab2','phase':'maps','label':
         assert!(snap.complete);
         assert_eq!(snap.done, 1);
         drop(session);
-        // The steps are in the log, the plan is not.
+        // The plan and the steps are in the log.
         let text = fs::read_to_string(&log).unwrap();
-        assert!(text.contains(r#""key": "map:nab2", "status": "done""#) && !text.contains(r#""event": "plan""#), "{text}");
+        assert!(text.contains(r#""key": "map:nab2", "status": "done""#) && text.contains(r#""event": "plan""#), "{text}");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

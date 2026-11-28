@@ -190,9 +190,12 @@ pub(super) fn register_battle_callbacks(
 pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
     let bm = root.global::<BattleModel>();
     bm.get_pause_open()
+        // The pause menu just closed is still drawn while it leaves (motion.slint).
+        || root.global::<super::slint_ui::Motion>().get_leaving_drawing() == "pause"
         || bm.get_chat_open()
         || bm.get_chat_lines().row_count() > 0
         || bm.get_waiting_prompt_visible()
+        || !bm.get_battle_notice().is_empty()
         || (bm.get_spawn_visible() && bm.get_page_spawn_look())
         || (bm.get_scoreboard_visible() && bm.get_page_score_look())
 }
@@ -200,8 +203,10 @@ pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
 pub(super) fn battle_modal_open(root: &GameUi) -> bool {
     let bm = root.global::<BattleModel>();
     let options = root.global::<super::slint_ui::OptionsModel>();
+    let motion = root.global::<super::slint_ui::Motion>();
     bm.get_pause_open()
         && (bm.get_pause_subscreen() == "confirm"
+            || motion.get_popup_closing()
             || (options.get_battle_open() && options.get_modal_open()))
 }
 
@@ -252,6 +257,12 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     bm.set_pause_open(pause_open);
     bm.set_waiting_prompt_visible(waiting_prompt_visible);
     bm.set_waiting_prompt_opacity(waiting_prompt_opacity);
+    // The server's waiting line while the battle waits for more players.
+    let notice = match &battle.authority {
+        super::battle::BattleAuthority::Online { client, .. } => client.receiver.waiting_for_players.as_deref(),
+        _ => None,
+    };
+    bm.set_battle_notice(notice.unwrap_or("").into());
     if !pause_open && bm.get_theme_picker_open() {
         bm.set_theme_picker_open(false);
     }
@@ -399,6 +410,17 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         bm.set_countdown_visible(false);
         bm.set_countdown_text(SharedString::default());
     }
+    // The hero offered to the player: the game's question and its whole seconds left.
+    let (offer, seconds) = match &port.mission.hero_offer {
+        Some((line, left)) => (line.as_str(), (left.max(0.).ceil() as u32).to_string()),
+        None => ("", String::new()),
+    };
+    if bm.get_hero_offer_text().as_str() != offer {
+        bm.set_hero_offer_text(offer.into());
+    }
+    if bm.get_hero_offer_seconds().as_str() != seconds {
+        bm.set_hero_offer_seconds(seconds.into());
+    }
 
     bm.set_roster_x(layout.roster[0] as f32);
     bm.set_roster_y(layout.label[1] as f32);
@@ -416,7 +438,11 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
             for (wi, w_name) in entry.weapons.iter().take(6).enumerate() {
                 w_slots[wi] = w_name.to_uppercase().into();
             }
+            let icons = battle.deployment_icons(&entry.class_name);
+            let icon = |slot: usize| icons.get(slot).cloned().unwrap_or_default();
             BattleClassModel {
+                mission_weapons: battle.authority.family() == bfe_family::GameFamily::Swbf2,
+                i0: icon(0), i1: icon(1), i2: icon(2), i3: icon(3), i4: icon(4), i5: icon(5),
                 index: i as i32,
                 name: entry.display_name.to_uppercase().into(),
                 picked,

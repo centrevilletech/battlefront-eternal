@@ -99,4 +99,68 @@ impl Replicas {
             self.presented.shown[10] += u64::from(shown);
         }
     }
+
+    pub(super) fn present_swbf2_barrel_flashes(
+        &mut self,
+        receiver: &Receiver,
+        mut characters: Option<&mut crate::characters::Characters>,
+        arms_visible: bool,
+        bridge: &mut Bridge,
+    ) {
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        let combat = &mut *self.combat;
+        let Some(mission) = &mut combat.mission_effects else {
+            return;
+        };
+        let slots = &self.slots;
+        let guns = &self.guns;
+        let lights = &mut self.lights;
+        let shown = &mut self.presented.shown[10];
+        let tick = self.tick;
+        for (owner, weapon, flash) in mission.barrel_flashes_mut() {
+            // Own first-person view already drew its barrel flash and light.
+            if *owner == own && arms_visible {
+                continue;
+            }
+            // Units-backed actors (droidekas) posed by present_mission_rig_flashes.
+            if slots.iter().any(|s| {
+                s.active && s.identity == Some(*owner) && s.flash.1 >= 0. && s.flash_lit == s.flash.1
+            }) {
+                continue;
+            }
+            // 2005 third-person Characters: attach directly to posed weapon fire point.
+            if let Some(chars) = characters.as_deref_mut() {
+                let fallback = guns.muzzles.get(*weapon).copied().flatten();
+                if let Some(mut matrix) = chars.weapon_fire_matrix(*owner, *weapon, fallback) {
+                    let muzzle = flash.muzzle();
+                    let Some(opacity) = muzzle.opacity(tick - flash.tick()) else {
+                        continue;
+                    };
+                    let r = muzzle.radius;
+                    matrix.scale(&three::Vector3::new(r, r, r));
+                    if !flash.lit {
+                        flash.lit = true;
+                        if let Some((rgb, radius, duration)) = muzzle.light {
+                            let e = &matrix.elements;
+                            lights.flash([e[12], e[13], e[14]], rgb, radius, duration);
+                        }
+                    }
+                    if combat.particles.flash(bridge, &matrix.elements, &muzzle.color[..3], opacity) {
+                        *shown += 1;
+                    }
+                    continue;
+                }
+            }
+            // Vehicles, turrets, seated units, and event flashes: light once at barrel, draw billboard.
+            if !flash.lit {
+                flash.lit = true;
+                if let Some((rgb, radius, duration)) = flash.muzzle().light {
+                    lights.flash(flash.position(), rgb, radius, duration);
+                }
+            }
+            if flash.draw(tick, &mut combat.particles, bridge) {
+                *shown += 1;
+            }
+        }
+    }
 }

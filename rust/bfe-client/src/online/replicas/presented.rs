@@ -114,7 +114,7 @@ pub struct Presented {
     // The same two facts for each weapon definition, with its registry id,
     // in the definitions' own order, which the local player's predicted
     // arsenal names.
-    definitions: Vec<(usize, bool, usize)>,
+    pub(super) definitions: Vec<(usize, bool, usize)>,
     // The death blasts' effect groups, None where the library lacks one.
     blasts: [Option<usize>; BLASTS.len()],
     // Records whose unit was not drawn yet, oldest first.

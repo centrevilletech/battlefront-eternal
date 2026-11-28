@@ -6,6 +6,7 @@
 //! constructs or invokes anything in this module.
 
 pub mod adapter;
+pub mod conquest;
 mod events;
 mod host_api;
 pub mod rng;
@@ -34,8 +35,8 @@ pub use state::{
     ScriptDisplaySnapshot, ScriptInspector, ScriptNotification, ScriptPhase, ScriptRulesConfig,
     ScriptTelemetryHandle, ScriptTimer, SequencedNotification, TeamSetup, UnitClassSetup,
     MAX_DIAGNOSTICS, MAX_LISTENERS, MAX_NOTIFICATIONS, MAX_PENDING_EVENTS, MAX_TIMERS,
-    MAX_UNBOUND_NAMES, PROVISIONAL_ASSAULT_NUM_BOTS, PROVISIONAL_ASSAULT_SCORE_LIMIT,
-    PROVISIONAL_HUNT_SCORE_LIMIT, PROVISIONAL_UBER_SCORE_LIMIT,
+    MAX_UNBOUND_NAMES, DEFAULT_CTF_CAPTURE_LIMIT, PROVISIONAL_ASSAULT_NUM_BOTS,
+    PROVISIONAL_ASSAULT_SCORE_LIMIT, PROVISIONAL_HUNT_SCORE_LIMIT, PROVISIONAL_UBER_SCORE_LIMIT,
 };
 
 /// Default command budget per tick requested for scripted 2005 battles.
@@ -72,7 +73,7 @@ impl MissionView<'_> {
         MissionScore {
             script_tick: self.host.tick,
             teams: [teams[1], teams[2]],
-            target: self.rules.score_limit(),
+            target: self.host.score_target(self.rules.score_limit()),
             outcome: self.host.compact_outcome(),
             over: self.battle.over,
             game_over: self.battle.game_over,

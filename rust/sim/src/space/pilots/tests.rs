@@ -667,6 +667,51 @@ fn a_chair_bot_aims_its_gun_off_a_crafts_lead_by_its_sphere_of_miss_and_less_whe
     assert!((bot / human - crate::space::aim::BOT_TARGET_SHARE).abs() < 0.05, "bot {bot} rad against human {human} rad");
 }
 
+#[test]
+fn a_bot_pilot_aims_off_a_crafts_lead_by_its_sphere_of_miss_and_less_when_bots_ride_it() {
+    use crate::space::{aim::MissBubble, flight::SpacePilotId};
+    // How far, in radians, a bot pilot's filtered aim lies off an enemy craft
+    // held still 290 m ahead after a second, the target ridden by a human or a bot.
+    let off = |human: bool| {
+        let mut profile = fighter_profile();
+        profile.weapons = vec![SpaceWeaponSpec {
+            seat: 0, channel: 0, max_damage: 10.0, velocity: 640.0, life_span: 0.95, max_range: 500.0,
+            ai_targets_vehicle: true, ai_bubble: MissBubble { size: 0.5, divider: 60.0, clamp: 4.0 },
+            ..Default::default()
+        }];
+        (profile.bounds_min, profile.bounds_max) = ([-6.0, -2.0, -6.0], [6.0, 2.0, 6.0]);
+        let at = [0.0, 300.0, 290.0];
+        let craft = [(0, 1, [0.0; 3]), (0, 2, at)];
+        let (mut w, bots) = scene(vec![profile], &craft, &[(1, [4.0, 0.0, 0.0]), (2, [0.0, 900.0, 0.0])], &[], |_, _| Vec::new());
+        aloft(&mut w, &bots[0], 0, PilotPhase::Fight);
+        let slot = bots[0].reference().slot as usize;
+        let owner = w.space_launch_owner(&bots[1]).unwrap();
+        let target_gen = w.space().unwrap().fighters[1].generation;
+        w.space_mut().unwrap().fighters[1].pilot = Some(SpacePilotId { owner, team: 2, is_human: human, repair_capable: false });
+        w.space_mut().unwrap().pilots.bots[slot].target = PilotTarget::Craft { index: 1, generation: target_gen };
+        for _ in 0..60 {
+            {
+                let f = &mut w.space_mut().unwrap().fighters[0];
+                f.state = SpaceFlightState::Flying;
+                f.position = [0.0, 300.0, 0.0];
+                f.quaternion = [0.0, 0.0, 0.0, 1.0];
+                f.velocity = [0.0, 0.0, 47.0];
+                f.airspeed = 47.0;
+            }
+            fly(&mut w, 1, at);
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+            after_ai_in(&mut w, SPACE_FIXED_DT);
+        }
+        let d = w.space().unwrap().pilots.bots[slot].aim.direction;
+        let sight = unit([d.x, d.y, d.z]);
+        let exact = [0.0, 0.0, 1.0];
+        v8math::acos((sight[0] * exact[0] + sight[1] * exact[1] + sight[2] * exact[2]).clamp(-1.0, 1.0))
+    };
+    let (human, bot) = (off(true), off(false));
+    assert!(human > 0.001 && human < 0.03, "expected one-tenth flyer aim miss ({human} rad)");
+    assert!((bot / human - crate::space::aim::BOT_TARGET_SHARE).abs() < 0.05, "bot {bot} rad against human {human} rad");
+}
+
 /// A bot seated at a remote turret chair 40 m from its gun, which fires
 /// `weapon`; an enemy craft waits north behind a wall. Returns the bot's slot.
 fn chair_scene(weapon: SpaceWeaponSpec) -> (Box<World>, usize) {
@@ -697,6 +742,7 @@ fn chair_scene(weapon: SpaceWeaponSpec) -> (Box<World>, usize) {
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret,
             terminal,
         }
@@ -724,6 +770,7 @@ fn chair_scene(weapon: SpaceWeaponSpec) -> (Box<World>, usize) {
         overheated: false,
         shots_fired: 0,
         muzzle_offsets: Vec::new(),
+        muzzle_pivot: [0.0; 3],
         remote_operator: None,
         pending_remote_aim: None,
         pending_remote_fire: false,
@@ -1118,6 +1165,7 @@ fn gun(index: usize, at: [f64; 3]) -> crate::space::objects::SpaceBuildingAttach
         damage_category: SpaceDamageCategory::Building,
         death_explosion: None,
         last_life: None,
+        last_alive: true,
         turret: Some(SpaceTurretState {
             pilot_type: SpaceTurretPilotType::SelfPiloted,
             weapon: SpaceWeaponSpec { max_range: 935.0, velocity: 1180.0, life_span: 0.71, ..Default::default() },
@@ -1141,6 +1189,7 @@ fn gun(index: usize, at: [f64; 3]) -> crate::space::objects::SpaceBuildingAttach
             overheated: false,
             shots_fired: 0,
             muzzle_offsets: Vec::new(),
+            muzzle_pivot: [0.0; 3],
             remote_operator: None,
             pending_remote_aim: None,
             pending_remote_fire: false,
@@ -1793,7 +1842,9 @@ fn a_blocked_bot_routes_round_a_wall_and_doorway_to_board_its_craft_with_zero_al
             ([20.0, 0.0, 8.0], 4.0),
             ([20.0, 0.0, -4.0], 4.0),
         ],
-        &[(0, 1), (1, 2), (2, 3), (0, 3)],
+        // Round the wall via 0 -> 1 -> 2 -> 3 (an arc through the wall would
+        // carry the route, as the game's planner routes along every arc).
+        &[(0, 1), (1, 2), (2, 3)],
         &[door_body as usize],
     );
 
@@ -1801,6 +1852,7 @@ fn a_blocked_bot_routes_round_a_wall_and_doorway_to_board_its_craft_with_zero_al
     let mut door_wait_ticks = 0usize;
     let mut door_opened = false;
     let mut boarded = false;
+    assert!(!w.in_space_craft(unit_ref), "on foot, the bot's walk orders are planned");
     ALLOCATIONS.with(|n| n.set(0));
     COUNTING.with(|on| on.set(true));
     for tick in 1..=1000u32 {
@@ -1830,6 +1882,7 @@ fn a_blocked_bot_routes_round_a_wall_and_doorway_to_board_its_craft_with_zero_al
     assert_eq!(w.space().unwrap().pilots.census.boardings, 1);
     assert!(w.space().unwrap().pilots.census.blocked_seats >= 1);
     assert_eq!(allocs, 0, "routed pilot walk and boarding must allocate 0 times");
+    assert!(w.in_space_craft(unit_ref), "the boarded pilot holds its craft's seat: its walk orders go unplanned");
     assert_eq!(
         w.nav_walk_step(unit_ref, SPACE_FIXED_DT),
         NavWalkStatus::Failed,
@@ -2234,6 +2287,7 @@ fn a_free_bot_routes_up_a_ramp_to_a_barrier_ringed_chair_within_notify_radius_wi
             damage_category: SpaceDamageCategory::Building,
             death_explosion: None,
             last_life: None,
+            last_alive: true,
             turret,
             terminal,
         }
@@ -2274,6 +2328,7 @@ fn a_free_bot_routes_up_a_ramp_to_a_barrier_ringed_chair_within_notify_radius_wi
         overheated: false,
         shots_fired: 0,
         muzzle_offsets: Vec::new(),
+        muzzle_pivot: [0.0; 3],
         remote_operator: None,
         pending_remote_aim: None,
         pending_remote_fire: false,

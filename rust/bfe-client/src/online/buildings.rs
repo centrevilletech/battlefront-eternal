@@ -209,7 +209,7 @@ impl Buildings {
                     vec![],
                     false,
                 );
-                let mut rig = HullRig::new(&def);
+                let mut rig = HullRig::try_new(&def)?;
                 let inverses = rig
                     .bones
                     .iter()
@@ -267,7 +267,7 @@ impl Buildings {
                                 .unwrap_or_else(|| v.as_str().into_iter().collect())
                         })
                         .unwrap_or_default();
-                    names.into_iter().filter_map(|name| rig.named(Some(name))).map(|id| (id, rig.bone_index(id).unwrap())).collect()
+                    names.into_iter().filter_map(|name| rig.named(Some(name))).filter_map(|id| Some((id, rig.bone_index(id)?))).collect()
                 };
                 let (rotate, spin) = (listed("ActiveRotateNode"), listed("ActiveSpinNode"));
                 let moving_locals = if moving_instance.is_some() {
@@ -421,6 +421,12 @@ impl Buildings {
                 if let Some(system) = frame.system(building.id) {
                     building.state(usize::from(!system.alive));
                     building.health = system.health;
+                } else if let Ok(index) = frame.turrets.binary_search_by_key(&building.id, |t| t.building) {
+                    let turret = &frame.turrets[index];
+                    building.state(usize::from(!turret.alive));
+                    if let Some(health) = turret.health {
+                        building.health = f64::from(health);
+                    }
                 }
                 if let Some(matrix) = building.moving_instance.and_then(|i| frame.placement(i, alpha)) {
                     building.place_moving(Matrix4 { elements: matrix });

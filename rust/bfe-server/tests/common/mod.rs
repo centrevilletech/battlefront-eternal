@@ -177,8 +177,8 @@ pub fn invented_battle(dir: &Path) {
     invented_battle_rolling(dir, 37, true);
 }
 
-/// [`invented_battle`] with a roll clip of `frames` frames, and with or
-/// without the classes' movement properties.
+/// [`invented_battle`] with a roll clip of `frames` frames, and with the
+/// classes' movement properties or with an unreadable one in their place.
 pub fn invented_battle_rolling(dir: &Path, frames: usize, properties: bool) {
     let missions = r#"{"yard_duel":{"mode":"duel","era":"cw","layers":[],"sides":{"rep":[]}}}"#;
     invented_yard(dir, frames, properties, missions, &[("rep", &["blue_trooper", "gold_scout"])]);
@@ -191,7 +191,7 @@ pub fn invented_mission(dir: &Path, eras: &[&str]) {
     let belfry = include_bytes!("../../../../tests/fixtures/mission-scripts/belfry.luac");
     let mut missions = serde_json::Map::new();
     for era in eras {
-        missions.insert(format!("belfry_{era}"), mission_script(dir, era, belfry));
+        missions.insert(format!("belfry_{era}"), mission_script(dir, era, "eli", belfry));
     }
     let missions = serde_json::to_string(&missions).unwrap();
     invented_yard(dir, 37, true, &missions, &[("rep", &["rep_winder"]), ("cis", &["cis_winder"])]);
@@ -199,17 +199,25 @@ pub fn invented_mission(dir: &Path, eras: &[&str]) {
 
 /// [`invented_mission`]'s mission of `era` with another compiled script.
 pub fn replace_mission_script(dir: &Path, era: &str, body: &[u8]) {
-    let missions = serde_json::to_string(&json!({format!("belfry_{era}"): mission_script(dir, era, body)})).unwrap();
+    let missions = serde_json::to_string(&json!({format!("belfry_{era}"): mission_script(dir, era, "eli", body)})).unwrap();
+    invented_yard(dir, 37, true, &missions, &[("rep", &["rep_winder"]), ("cis", &["cis_winder"])]);
+}
+
+/// [`invented_mission`]'s mission in one era, recorded as a mission of `mode` (`con`, `hunt`,
+/// ...): the same script, as the game's own maps have a mission per mode.
+pub fn invented_mission_in_mode(dir: &Path, era: &str, mode: &str) {
+    let belfry = include_bytes!("../../../../tests/fixtures/mission-scripts/belfry.luac");
+    let missions = serde_json::to_string(&json!({format!("belfry_{era}"): mission_script(dir, era, mode, belfry)})).unwrap();
     invented_yard(dir, 37, true, &missions, &[("rep", &["rep_winder"]), ("cis", &["cis_winder"])]);
 }
 
 /// Writes one mission's script and its manifest, and gives the map's record
 /// of it. The mission's name is the name of the script it starts with.
-fn mission_script(dir: &Path, era: &str, body: &[u8]) -> serde_json::Value {
+fn mission_script(dir: &Path, era: &str, mode: &str, body: &[u8]) -> serde_json::Value {
     let name = format!("belfry_{era}");
     let sha = format!("{:x}", sha2::Sha256::digest(body));
     let file = format!("scripts/{sha}.luac");
-    let manifest = format!("maps/yard/scripts/{era}-eli.json");
+    let manifest = format!("maps/yard/scripts/{era}-{mode}.json");
     let scripts = json!([{"id": name, "name": name, "archive": "belfry.lvl", "file": file, "length": body.len(), "sha256": sha}]);
     let put = |path: &str, bytes: &[u8]| {
         let path = dir.join(path);
@@ -217,9 +225,9 @@ fn mission_script(dir: &Path, era: &str, body: &[u8]) -> serde_json::Value {
         fs::write(path, bytes).unwrap();
     };
     put(&file, body);
-    put(&manifest, &serde_json::to_vec(&json!({"version": 1, "family": "swbf2", "map": "yard", "era": era, "mode": "eli",
+    put(&manifest, &serde_json::to_vec(&json!({"version": 1, "family": "swbf2", "map": "yard", "era": era, "mode": mode,
         "entry": name, "chunks": [name], "scripts": scripts})).unwrap());
-    json!({"mode": "eli", "era": era, "layers": [], "sides": {"rep": [], "cis": []}, "scriptManifest": manifest, "scripts": scripts})
+    json!({"mode": mode, "era": era, "layers": [], "sides": {"rep": [], "cis": []}, "scriptManifest": manifest, "scripts": scripts})
 }
 
 fn invented_yard(dir: &Path, frames: usize, properties: bool, missions: &str, sides: &[(&str, &[&str])]) {
@@ -256,7 +264,7 @@ fn invented_yard(dir: &Path, frames: usize, properties: bool, missions: &str, si
         ["EnergyRestoreIdle","7.5"],["EnergyDrainSprint","20"],["EnergyMinSprint","10"],["EnergyCostJump","1.5"],
         ["EnergyCostRoll","10"],["JumpHeight","1.6"],["JumpForwardSpeedFactor","1.2"],["JumpStrafeSpeedFactor","0.8"],
         ["RollSpeedFactor","1.8"]"#;
-    let properties = if properties { movement } else { r#"["MaxHealth","300"]"# };
+    let properties = if properties { movement } else { r#"["MaxHealth","300"],["EnergyRestore","plenty"]"# };
     let unit = |class: &&str| format!(r#""{class}":{{"class":"{class}","base":"soldier","model":"post_rig","actor":"actors/post_rig.json","properties":[{properties}],"weapons":[]}}"#);
     let mut rig = Vec::new();
     for x in [-1f32, 0., 1.] {

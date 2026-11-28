@@ -288,27 +288,13 @@ pub const VALID_PHASES: &[&str] = &["menu", "preparing", "lobby", "loading", "ma
 /// Stock Star Wars Battlefront (2004) mission map ID to display title table
 /// used when no `shell.json` map catalog is loaded.
 pub fn map_display_name(map_id: &str) -> Option<&'static str> {
-    // Map stock 5-character mission codes (`bes1a`..`yav2r`) to human-readable planet/arena titles.
-    match map_id {
-        "bes1a" | "bes1r" => Some("Bespin: Platforms"),
-        "bes2a" | "bes2r" => Some("Bespin: Cloud City"),
-        "end1a" => Some("Endor: Bunker"),
-        "geo1r" => Some("Geonosis: Spire"),
-        "hot1i" => Some("Hoth: Echo Base"),
-        "kam1c" => Some("Kamino: Tipoca City"),
-        "kas1a" | "kas1c" => Some("Kashyyyk: Islands"),
-        "kas2a" | "kas2c" => Some("Kashyyyk: Docks"),
-        "nab1a" | "nab1c" => Some("Naboo: Plains"),
-        "nab2a" | "nab2c" => Some("Naboo: Theed"),
-        "rhn1i" | "rhn1r" => Some("Rhen Var: Harbor"),
-        "rhn2a" | "rhn2c" => Some("Rhen Var: Citadel"),
-        "tat1i" | "tat1r" => Some("Tatooine: Dune Sea"),
-        "tat2i" | "tat2r" => Some("Tatooine: Mos Eisley"),
-        "tat3a" | "tat3c" => Some("Tatooine: Jabba's Palace"),
-        "yav1c" | "yav1i" => Some("Yavin 4: Temple"),
-        "yav2i" | "yav2r" => Some("Yavin 4: Arena"),
-        _ => None,
-    }
+    // The stock 5-character mission codes (`bes1a`..`yav2r`): the map's id and its era letter.
+    const MISSIONS: &[&str] = &[
+        "bes1a", "bes1r", "bes2a", "bes2r", "end1a", "geo1r", "hot1i", "kam1c", "kas1a", "kas1c", "kas2a", "kas2c",
+        "nab1a", "nab1c", "nab2a", "nab2c", "rhn1i", "rhn1r", "rhn2a", "rhn2c", "tat1i", "tat1r", "tat2i", "tat2r",
+        "tat3a", "tat3c", "yav1c", "yav1i", "yav2i", "yav2r",
+    ];
+    MISSIONS.contains(&map_id).then(|| map_id.get(..4)).flatten().and_then(bfe_family::swbf1::map_title)
 }
 
 /// Returns the full faction display title for a faction code (`"all"`, `"imp"`, `"rep"`, `"cis"`).

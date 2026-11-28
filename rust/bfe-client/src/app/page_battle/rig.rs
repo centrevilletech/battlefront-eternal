@@ -1,4 +1,5 @@
 //! CameraRig's critically damped motion and drag inertia for the Page stage.
+use super::FIGURE_HEIGHT;
 use bfe_shell::page::SpawnLayout;
 use three::{CoordinateSystem, Matrix4, Quaternion, Vector3 as V};
 #[derive(Clone, Copy)]
@@ -174,17 +175,17 @@ impl Rig {
         let top = 1. - (l.figure[1] + (l.figure[3] - l.figure[1]) * 0.04) / l.height * 2.;
         let bottom = 1. - (l.figure[3] - (l.figure[3] - l.figure[1]) * 0.13) / l.height * 2.;
         let height = top - bottom;
-        self.distance = 1.9 / (height * 16f64.to_radians().tan());
+        self.distance = FIGURE_HEIGHT / (height * 16f64.to_radians().tan());
         self.shift = [0.; 2];
         for _ in 0..4 {
             self.pose(aspect, true);
             let feet = self.project(V::default());
-            let head = self.project(V::new(0., 1.9, 0.));
+            let head = self.project(V::new(0., FIGURE_HEIGHT, 0.));
             self.distance *= (head.y - feet.y) / height;
         }
         self.pose(aspect, true);
         let feet = self.project(V::default());
-        let head = self.project(V::new(0., 1.9, 0.));
+        let head = self.project(V::new(0., FIGURE_HEIGHT, 0.));
         self.shift = [x - feet.x, (top + bottom) * 0.5 - (head.y + feet.y) * 0.5];
         self.pose(aspect, true);
         // Stage.placeMap intersects the slot's centre ray with z=.55, then

@@ -3,9 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Default simulation identifier from the shared network contract
-/// (`src/net/layout.js` / `rust/bfe-transport/src/layout.rs`).
-pub const DEFAULT_SIMULATION: &str = "bfe-sim-30";
+/// Simulation identifier from the client and dedicated server network contract.
+pub use bfe_online::browser::CURRENT_SIMULATION as DEFAULT_SIMULATION;
 
 /// Embedded repository `tools/content-version.json` specifying expected
 /// `maps`, `sides`, and `common` content generations.
@@ -314,14 +313,15 @@ mod tests {
         assert_eq!(strict, relaxed);
         assert_eq!(strict.current, Some(true));
         let about = AboutInfo { prepared: Some(strict), wanted: Some(wanted), version: None };
-        assert_eq!(version_line(Some(&about), None), "DEVELOPMENT BUILD   SIMULATION 30   GAME DATA M16 S3 C2");
+        assert_eq!(version_line(Some(&about), Some("bfe-sim-8")), "DEVELOPMENT BUILD   SIMULATION 8   GAME DATA M16 S3 C2");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn formats_version_line_matching_js_exactly() {
         // Web build without desktop `about` metadata.
-        assert_eq!(version_line(None, None), "DEVELOPMENT BUILD   SIMULATION 30");
+        let revision = DEFAULT_SIMULATION.strip_prefix("bfe-sim-").unwrap();
+        assert_eq!(version_line(None, None), format!("DEVELOPMENT BUILD   SIMULATION {revision}"));
 
         // Preview build with current prepared content generations.
         let preview = AboutInfo {

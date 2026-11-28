@@ -109,11 +109,14 @@ fn fly(root: &str, plan: Plan) -> Flight {
     for tick in 1..=end {
         let mut held = 0u32;
         let mut actions = 0u32;
+        if tick == LAUNCH - 30 {
+            actions |= 1 << ClientAction::NextPrimary as u32;
+        }
         if (LAUNCH..LAUNCH + 4).contains(&tick) {
-            held |= 1 << ClientHeld::Secondary as u32;
+            held |= 1 << ClientHeld::Primary as u32;
         }
         if tick == LAUNCH {
-            actions |= 1 << ClientAction::FireSecondary as u32;
+            actions |= 1 << ClientAction::FirePrimary as u32;
         }
         if tick >= LAUNCH + 6 && tick < detonate {
             held |= 1 << ClientHeld::Primary as u32;

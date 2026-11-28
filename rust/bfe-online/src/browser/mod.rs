@@ -10,6 +10,8 @@ use std::cmp::Ordering;
 use bfe_family::owner::{Owner, Owners, Stated, Verdict};
 use bfe_family::GameFamily;
 use bfe_transport::layout::{network_contract, VERSION as TRANSPORT_LAYOUT_VERSION};
+/// The simulation revision shared by the browser and the desktop version display.
+pub use bfe_transport::layout::network_contract::SIMULATION as CURRENT_SIMULATION;
 use serde::{Deserialize, Serialize};
 
 // Auto-refresh interval (30s) when the server browser is open, matching
@@ -677,6 +679,10 @@ pub struct ServerEntry {
     // Lowest measured TCP connect latency in milliseconds (`None` if unreachable).
     #[serde(rename = "latencyMs", default)]
     pub latency_ms: Option<u32>,
+    /// The server asks joining players for a password (`password: true`; any
+    /// other value, or none, is an open server). Never the password itself.
+    #[serde(default, deserialize_with = "flag", skip_serializing_if = "std::ops::Not::not")]
+    pub password: bool,
 }
 
 impl ServerEntry {
@@ -1411,6 +1417,12 @@ impl ServerBrowserService for ServerBrowser {
 
 // renders absent description/location as empty text.
 // The dedicated server publishes JSON null for an empty operator setting.
+// A true flag only when the value is JSON `true`: any other value reads as false
+// and never refuses the entry.
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
+}
+
 fn null_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
@@ -1820,7 +1832,8 @@ mod tests {
         let two: ServerEntry = serde_json::from_str(r#"{"id":"s","battle":{"family":"swbf1","family":"swbf2","map":"kam1"}}"#).unwrap();
         let again: ServerEntry = serde_json::from_value(serde_json::to_value(&two).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(&two).unwrap()["battle"]["family"], "swbf2");
-        assert!(!again.family_reading().is_playable());
+        // Written back, it names the 2005 game alone, which the build plays.
+        assert!(again.family_reading().is_playable());
     }
 
     // The NEXT line looks a title up by the map the server plays and, when the
@@ -1838,6 +1851,8 @@ mod tests {
         };
         let structured = || serde_json::json!({"map": "swbf1/moon_a", "era": "cw", "mode": "conquest"});
         let slash = || serde_json::json!("swbf1/moon_a/XYZ");
+        // A stock map the catalog lacks: the 2004 game's own title.
+        assert_eq!(next(serde_json::json!("swbf1/kas2:rep:conquest"), &[]), "KASHYYYK: DOCKS");
         // No title anywhere: the released captions.
         assert_eq!(next(structured(), &[]), "SWBF1/MOON_A");
         assert_eq!(next(slash(), &[]), "MOON_A/XYZ");
@@ -1850,13 +1865,21 @@ mod tests {
         assert_eq!(next(slash(), &both), "Moon title");
         assert_eq!(next(structured(), &both[2..]), "Moon title");
         assert_eq!(next(slash(), &both[2..]), "Moon title");
-        // An id that names the 2005 game keeps the released caption too; only a bare
-        // id a `family` member gives to that game is looked up by its qualified id.
+        // A 2005 entry is looked up by its qualified id (a bare id a `family` member
+        // gives to that game too, never as the 2004 map); without that title the
+        // player reads the game's own title, else its id and the game's year, and
+        // the mode in the game's words. An id of another shape keeps the released
+        // caption.
         let later = [MapCatalogEntry::new("nab2", "Made-up nab2"), MapCatalogEntry::new("swbf2/nab2", "Later nab2")];
         assert_eq!(next(serde_json::json!(" swbf2/nab2:rep:eli"), &later), " SWBF2/NAB2");
         assert_eq!(next(serde_json::json!("SWBF2/nab2:rep:eli"), &later), "SWBF2/NAB2");
+        assert_eq!(next(serde_json::json!("swbf2/nab2:gcw:eli"), &later), "Later nab2, ASSAULT");
+        // `rep` is no 2005 era: not a well-formed entry, the released caption.
         assert_eq!(next(serde_json::json!("swbf2/nab2:rep:eli"), &later), "Later nab2");
+        assert_eq!(next(serde_json::json!("swbf2//:gcw:eli"), &later), "SWBF2//");
         assert_eq!(next(serde_json::json!({"family": "swbf2", "map": "nab2"}), &later), "Later nab2");
-        assert_eq!(next(serde_json::json!({"family": "swbf2", "map": "nab2"}), &later[..1]), "SWBF2/NAB2");
+        assert_eq!(next(serde_json::json!({"family": "swbf2", "map": "nab2", "mode": "con"}), &later[..1]), "NABOO, CONQUEST");
+        assert_eq!(next(serde_json::json!("swbf2/tat2:gcw:eli"), &later), "MOS EISLEY, ASSAULT");
+        assert_eq!(next(serde_json::json!("swbf2/zzz9:gcw:con"), &later), "ZZZ9 (2005), CONQUEST");
     }
 }

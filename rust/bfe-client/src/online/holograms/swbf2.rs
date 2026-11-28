@@ -29,6 +29,13 @@ use three::{Matrix4, Vector3};
 /// The side slots a post class fills with symbols.
 const SLOTS: usize = 8;
 
+/// The colours the 2005 game gives a team for each other team, by relation: neutral, friendly,
+/// enemy, locals. Each team fills its table from these when a battle starts, and an aligned
+/// hologram (every command post's) draws its beam, symbol and light in the colour the viewer's
+/// team has for the post's team. The hologram class's NeutralColor, FriendlyColor, EnemyColor and
+/// LocalsColor keys are the 2004 game's: the 2005 game reads none of them.
+const TEAM_COLORS: [[f64; 3]; 4] = [[192., 192., 192.], [1., 86., 213.], [223., 32., 32.], [223., 223., 32.]];
+
 /// The slot the game files a side name in (letter case aside): a name it
 /// does not know takes the slot of every other name.
 fn slot(side: &str) -> usize {
@@ -87,6 +94,17 @@ fn value<'a>(class: &'a Value, key: &'a str) -> Option<&'a str> {
 fn number(class: &Value, key: &str, default: f64) -> f64 {
     value(class, key).and_then(|v| v.trim().parse().ok()).filter(|v: &f64| v.is_finite()).unwrap_or(default)
 }
+/// An aligned hologram takes the team colours; one of another type (or none named) is drawn in
+/// its class's Color, white when the class names none, whoever holds the post.
+fn hologram_colors(holo: &Value) -> [[f64; 3]; 4] {
+    let aligned = value(holo, "HoloType").is_some_and(|t| t.trim().get(..5).is_some_and(|w| w.eq_ignore_ascii_case("align")));
+    if aligned {
+        TEAM_COLORS
+    } else {
+        [color(holo, "Color", [255., 255., 255.]); 4]
+    }
+}
+
 fn color(class: &Value, key: &str, default: [f64; 3]) -> [f64; 3] {
     let mut out = default;
     for (slot, word) in out.iter_mut().zip(value(class, key).unwrap_or("").split_whitespace()) {
@@ -177,12 +195,7 @@ fn describe(posts: &[serde_json::Value], classes: &Value, skeletons: Option<&Val
         look,
         size: number(holo, "HoloSize", 1.),
         light_radius: number(holo, "HoloLightRadius", 8.),
-        colors: [
-            color(holo, "NeutralColor", [255., 255., 255.]),
-            color(holo, "FriendlyColor", [30., 220., 30.]),
-            color(holo, "EnemyColor", [240., 30., 30.]),
-            color(holo, "LocalsColor", [240., 220., 30.]),
-        ],
+        colors: hologram_colors(holo),
         turn_on: number(post_class, "HoloTurnOnTime", 2.2),
         neutralize_time: number(post_class, "NeutralizeTime", 12.),
         capture_time: number(post_class, "CaptureTime", 10.),
@@ -364,7 +377,7 @@ mod tests {
                 "post_dark":{"name":"post_dark","base":"commandpost","properties":[["GeometryName","post_frame"]]},
                 "glow_lamp":{"name":"glow_lamp","base":"hologram","properties":[
                     ["NeutralColor","10 20 30"],["FriendlyColor","40 50 60"],["EnemyColor","70 80 90"],
-                    ["LocalsColor","100 110 120"],["HoloHeight","4.25"],["HoloSize","1.75"],
+                    ["LocalsColor","100 110 120"],["HoloType","aligned"],["HoloHeight","4.25"],["HoloSize","1.75"],
                     ["HoloLightRadius","6.5"],["HoloImageIntensity","0.25"],["HoloFlickerAlphaMin","0.1"],
                     ["HoloFlickerAlphaMax","0.9"],["HoloHeight","5.0"]]}}}"#,
         )
@@ -412,9 +425,20 @@ mod tests {
         assert_eq!(d.look["flickerAlpha"], serde_json::json!([0.1, 0.9]));
         assert_eq!(d.look["visibleDistance"], 200.0);
         assert_eq!((d.size, d.light_radius), (1.75, 6.5));
-        assert_eq!(d.colors, [[10., 20., 30.], [40., 50., 60.], [70., 80., 90.], [100., 110., 120.]]);
+        // An aligned hologram shows the game's team colours, not the class's 2004 keys.
+        assert_eq!(d.colors, [[192., 192., 192.], [1., 86., 213.], [223., 32., 32.], [223., 223., 32.]]);
         assert_eq!((d.turn_on, d.neutralize_time, d.capture_time), (1.5, 7., 9.));
         assert_eq!(d.symbols, vec![(3, "sign_a".into()), (4, "sign_b".into()), (7, "sign_c".into())]);
+    }
+
+    #[test]
+    fn a_hologram_that_is_not_aligned_takes_its_class_colour_for_every_owner() {
+        let built = bfe_content::json::parse(r#"{"properties":[["HoloType","build"],["Color","12 34 56"],["FriendlyColor","1 2 3"]]}"#).unwrap();
+        assert_eq!(hologram_colors(&built), [[12., 34., 56.]; 4]);
+        let plain = bfe_content::json::parse(r#"{"properties":[["EnemyColor","1 2 3"]]}"#).unwrap();
+        assert_eq!(hologram_colors(&plain), [[255., 255., 255.]; 4]);
+        let aligned = bfe_content::json::parse(r#"{"properties":[["HoloType","ALIGNED"],["Color","0 0 0"]]}"#).unwrap();
+        assert_eq!(hologram_colors(&aligned), TEAM_COLORS);
     }
 
     #[test]

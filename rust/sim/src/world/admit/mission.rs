@@ -86,8 +86,16 @@ pub struct MissionSelection {
 pub struct MissionPreferences {
     pub assault_target: Option<u32>,
     pub bots_per_team: Option<u32>,
+    /// The hero page's settings for a battle with heroes on (`None`: the game's Instant Action page as it opens).
+    pub heroes: Option<crate::battle::rules::hero_award::HeroSettings>,
     /// Start a local developer session with its selected body already deployed.
     pub direct_spawn: bool,
+    /// The battle's time limit in minutes (0: none), for a Conquest or Hunt battle.
+    pub time_limit_minutes: Option<u32>,
+    /// The points a side needs to win a Space Assault or Hunt battle.
+    pub score_limit: Option<u32>,
+    /// A Conquest battle's reinforcements as a percentage of the count its script sets.
+    pub reinforcement_percent: Option<u32>,
 }
 
 /// The journal retains the resolved request and its native construction rows.
@@ -163,6 +171,26 @@ fn error(message: impl Into<String>) -> AdmitError {
     }
 }
 
+/// The prepared bleed values of the mission's command posts, by name; a post prepared without them
+/// keeps the game's own defaults (10 for each army side, 0 for the rest).
+fn post_bleeds(world: &ContentValue) -> Vec<(std::rc::Rc<str>, [i32; 8])> {
+    const DEFAULT: [i32; 8] = [0, 10, 10, 10, 10, 0, 10, 10];
+    world.get("commandPosts").and_then(ContentValue::as_array).map_or(&[][..], |posts| &posts[..]).iter()
+        .filter_map(|post| {
+            let name = post.get("name").and_then(ContentValue::as_str)?;
+            let mut bleed = DEFAULT;
+            if let Some(values) = post.get("bleed").and_then(ContentValue::as_array) {
+                for (slot, value) in bleed.iter_mut().zip(values) {
+                    if let Some(n) = value.as_f64().filter(|n| n.is_finite() && n.fract() == 0.0 && n.abs() <= 1e6) {
+                        *slot = n as i32;
+                    }
+                }
+            }
+            Some((std::rc::Rc::from(name), bleed))
+        })
+        .collect()
+}
+
 fn basename(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name
@@ -192,7 +220,9 @@ impl MissionSelection {
                 (self.era.as_str(), options.side.as_str()),
                 ("cw", "rep" | "cis") | ("gcw", "all" | "imp")
             )
-            || !matches!(self.mode.as_str(), "eli" | "ass")
+            // Every mode of the 2005 game is its mission scripts: the prepared mission manifest
+            // of this era and mode, read next, decides whether the mission exists.
+            || !basename(&self.mode)
         {
             return Err(error("invalid scripted mission selection"));
         }
@@ -376,7 +406,7 @@ fn team_rows(
                 }
             }
         }
-        let slots = team.classes.iter().zip(quotas).map(|(class, count)| {
+        let slots: Vec<ContentValue> = team.classes.iter().zip(quotas).map(|(class, count)| {
             ContentValue::Array(Rc::new(vec![
                 ContentValue::str(&class.class_name),
                 ContentValue::Number(count.into()),
@@ -386,24 +416,113 @@ fn team_rows(
             Reinforcements::Finite(n) => f64::from(n),
             Reinforcements::Unlimited => -1.0,
         });
-        let row = Object::from_written(vec![
+        let mut row = Object::from_written(vec![
             ("name".into(), team.name.as_deref().map_or(ContentValue::Null, ContentValue::str)),
             ("classes".into(), ContentValue::Array(Rc::new(slots))),
             ("units".into(), ContentValue::Number(population.into())),
             ("reinforcements".into(), tickets.map_or(ContentValue::Null, ContentValue::Number)),
         ]);
+        // The hero the script names for the team (SetHeroClass), when its class is prepared: the shared
+        // hero rules field it.
+        if let Some(hero) = mission_hero(host, id, roster) {
+            row.set("hero".into(), ContentValue::str(hero));
+        }
         teams.set(id.to_string().into(), ContentValue::Object(Rc::new(row)));
     }
     Ok(ContentValue::Object(Rc::new(teams)))
 }
 
-/// Developer authority entry. The file provider is rooted at the selected family's directory.
+/// The team's hero from the script's SetHeroClass, when the battle prepared that class.
+fn mission_hero<'a>(host: &'a crate::battle::script::state::HostState, team: i32, roster: &bfe_content::battle::RosterReport) -> Option<&'a str> {
+    let (_, class) = host.post_rules.heroes.iter().find(|(t, _)| *t == team)?;
+    roster.classes.iter().any(|entry| entry.class.eq_ignore_ascii_case(class)).then_some(class.as_ref())
+}
+
+/// A human can earn the team's hero with the AI population turned off.
+/// The mission has already checked each named hero against its prepared classes.
+fn admit_player_heroes(spawning: &mut crate::gen::Spawning) {
+    for team in spawning.teams.iter_mut().skip(1).take(2) {
+        let Some(name) = team.hero_class else { continue };
+        if team.classes.len() < crate::battle::spawning::CLASS_CAPACITY && team.hero_count == 0. {
+            team.classes.push(crate::gen::SpawnClass { name, target: 0., hero: true });
+            team.hero_count = 1.;
+            spawning.heroes = true;
+        }
+    }
+}
+
+/// Display facts resolved from the mission's load scripts during admission.
+pub struct SceneSetup {
+    pub factions: [Option<String>; 2],
+    pub camera_shots: ContentValue,
+}
+
+fn camera_shots(shots: &[[f64; 7]]) -> ContentValue {
+    let numbers = |values: &[f64]| ContentValue::Array(Rc::new(values.iter().copied().map(ContentValue::Number).collect()));
+    let mut cameras = Vec::with_capacity(shots.len());
+    for &[w, x, y, z, px, py, pz] in shots {
+        let length = w.hypot(x).hypot(y).hypot(z);
+        if length == 0. { continue; }
+        cameras.push(ContentValue::Object(Rc::new(Object::from_written(vec![
+            ("position".into(), numbers(&[px, py, pz])),
+            ("quaternion".into(), numbers(&[x / length, y / length, z / length, w / length])),
+        ]))));
+    }
+    ContentValue::Array(Rc::new(cameras))
+}
+
+/// Team names used to attach a mission's vehicles to their pads.
+pub fn team_factions(files: &dyn Files, selection: &MissionSelection) -> Result<[Option<String>; 2], AdmitError> {
+    Ok(scene_setup(files, selection)?.factions)
+}
+
+/// A joined client loads its scene from the same fingerprinted mission scripts as the authority.
+pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<SceneSetup, AdmitError> {
+    let raw = files.read(&format!("maps/{}/map.json", selection.map)).ok_or_else(|| error("missing mission world"))?;
+    let map: Value = serde_json::from_slice(&raw).map_err(|e| error(e.to_string()))?;
+    if map["family"] != "swbf2" || map["name"] != selection.map {
+        return Err(error("mission entry is absent from the selected world"));
+    }
+    let (chain, order) = selection.read_chain(files, &map)?;
+    let mut fresh = World::new();
+    let mut rules = ScriptRules::with_goal_handles(
+        chain,
+        ScriptRulesConfig { network: true, seed: selection.seed, world_filename: selection.map.clone(), ..Default::default() },
+        fresh.goal_handles(),
+    )
+    .map_err(|e| error(e.to_string()))?;
+    rules.run_load().map_err(|e| error(e.to_string()))?;
+    let setup = &rules.host().setup;
+    if setup.loaded_scripts != order {
+        return Err(error("executed mission setup differs from prepared chain"));
+    }
+    Ok(SceneSetup {
+        factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
+        camera_shots: camera_shots(&setup.camera_shots),
+    })
+}
+
 pub fn admit_developer_mission(
     world: &mut World,
     files: &dyn Files,
     options: &Options,
     selection: &MissionSelection,
     preferences: MissionPreferences,
+) -> Result<(Admitted, MissionJournal, ScriptTelemetryHandle), AdmitError> {
+    admit_developer_mission_announcing(world, files, options, selection, preferences, &mut |_, _| {})
+}
+
+/// [`admit_developer_mission`], telling `announce` the mission's query and
+/// its description (the JSON its journal keeps) as soon as the mission script
+/// has composed them, before the world is built: a client reads the battle's
+/// scene from them while the rest of the admission runs.
+pub fn admit_developer_mission_announcing(
+    world: &mut World,
+    files: &dyn Files,
+    options: &Options,
+    selection: &MissionSelection,
+    preferences: MissionPreferences,
+    announce: &mut dyn FnMut(&str, &str),
 ) -> Result<(Admitted, MissionJournal, ScriptTelemetryHandle), AdmitError> {
     selection.validate(options)?;
     let mut rows = Rows::default();
@@ -414,6 +533,7 @@ pub fn admit_developer_mission(
         selection,
         preferences,
         false,
+        announce,
         |w, content, files, opt| sequence::run_into(w, &content, files, opt, &mut rows),
     )?;
     Ok((
@@ -437,6 +557,7 @@ pub(super) fn prepare<T>(
     selection: &MissionSelection,
     preferences: MissionPreferences,
     network: bool,
+    announce: &mut dyn FnMut(&str, &str),
     construct: impl FnOnce(
         &mut World,
         bfe_content::content::Content,
@@ -452,6 +573,10 @@ pub(super) fn prepare<T>(
         .assault_target
         .is_some_and(|v| v == 0 || v > crate::battle::script::adapter::MAX_EXACT_LUA_HANDLE)
         || preferences.bots_per_team.is_some_and(|v| v > 64)
+        || preferences.time_limit_minutes.is_some_and(|v| v > 600)
+        || preferences.score_limit.is_some_and(|v| v == 0 || v > 100_000)
+        || preferences.reinforcement_percent.is_some_and(|v| v == 0 || v > 1000)
+        || preferences.heroes.is_some_and(|h| !h.valid())
     {
         return Err(error("invalid mission preferences"));
     }
@@ -473,19 +598,29 @@ pub(super) fn prepare<T>(
         fresh.units.spawn_path.clone_from(&world.units.spawn_path);
     }
     fresh.battle.goal_handles = Some(world.goal_handles());
+    // A battle's own limits go to its mode's script functions; a battle without them is as before.
+    let mode = selection.mode.as_str();
+    let seconds = |minutes: u32| minutes.saturating_mul(60);
     let mut rules = ScriptRules::with_goal_handles(
         chain,
         ScriptRulesConfig {
             network,
             seed: selection.seed,
             assault_num_bots: preferences.bots_per_team,
-            assault_score_limit: preferences.assault_target,
+            assault_score_limit: preferences.assault_target.or(preferences.score_limit.filter(|_| mode == "ass")),
+            hunt_score_limit: preferences.score_limit.filter(|_| mode == "hunt"),
+            hunt_max_time_limit: preferences.time_limit_minutes.filter(|_| mode == "hunt").map(seconds),
             world_filename: selection.map.clone(),
             ..Default::default()
         },
         fresh.goal_handles(),
     )
     .map_err(|e| error(e.to_string()))?;
+    if matches!(mode, "con" | "conquest") {
+        let limits = &mut rules.host_mut().mode_limits;
+        limits.conquest_max_time_limit = preferences.time_limit_minutes.map(seconds);
+        limits.reinforcement_percent = preferences.reinforcement_percent.filter(|pct| *pct != 100);
+    }
     if let Err(e) = rules.run_load() {
         if rules.setup_failure().is_some() {
             let common = files.read("common/common.json").and_then(|bytes| bfe_content::json::parse_bytes(&bytes).ok());
@@ -497,12 +632,13 @@ pub(super) fn prepare<T>(
     if rules.host().setup.loaded_scripts != order {
         return Err(error("executed mission setup differs from prepared chain"));
     }
-    let own = if matches!(options.side.as_str(), "cis" | "imp") {
-        2
-    } else {
-        1
-    };
     let setup = &rules.host().setup;
+    // The player's team is the one the script names after his side (many missions put the
+    // Republic or the Alliance on team 2); a mission naming neither side keeps the usual order.
+    let named = setup.teams.iter()
+        .find(|(_, team)| team.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&options.side)))
+        .map(|(number, _)| *number);
+    let own = named.unwrap_or(if matches!(options.side.as_str(), "cis" | "imp") { 2 } else { 1 });
     let wave = if network {
         15.0
     } else {
@@ -534,11 +670,20 @@ pub(super) fn prepare<T>(
     let mut battle = Battle::load_for_family(
         &Loader::new(&tracked), selection.family, &selection.map, &query,
     ).map_err(error)?;
+    // The pads' craft for the two teams' factions and roles (a ground map only: space craft fly
+    // in the space battlefield).
+    let vehicle_teams = bfe_content::vehicle_swbf2::TeamSetup {
+        factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
+    };
+    bfe_content::vehicle_swbf2::attach(&mut battle, &vehicle_teams).map_err(error)?;
     let teams = team_rows(&rules, &battle)?;
     let mut opt = options.clone();
     opt.unit = Some(selected.to_owned());
     opt.side = selected.split('_').next().unwrap().to_owned();
-    opt.heroes = false;
+    // Heroes take the field when the player's battle has heroes on (as for the 2004 game) and the mission
+    // names a prepared hero for a team.
+    opt.heroes = options.heroes
+        && rules.host().setup.teams.keys().any(|&team| mission_hero(rules.host(), team, battle.roster_report().expect("checked by team_rows")).is_some());
 
     let composed = battle.world.get("mission").and_then(ContentValue::as_object)
         .ok_or_else(|| error("missing composed mission"))?;
@@ -560,7 +705,10 @@ pub(super) fn prepare<T>(
     mission.set("spawnDelay".into(), ContentValue::Array(Rc::new(delays)));
     let attacker = setup.attacking_team.map_or(ContentValue::Null, |team| ContentValue::Number(team.into()));
     mission.set("attacker".into(), attacker);
+    mission.set("liveAudio".into(), live_audio_value(setup, &rules.host().match_flags));
     let max_fly_height = mission.get("maxFlyHeight").and_then(ContentValue::as_f64).unwrap_or(200.0);
+    let mut display = mission.clone();
+    display.set("cameraShots".into(), camera_shots(&setup.camera_shots));
     let resolved = ContentValue::Object(Rc::new(mission));
     battle.policy = bfe_content::mission::spawn_policy(&battle.query, Some(&resolved));
     if battle.unit != battle.policy.class_name {
@@ -571,10 +719,13 @@ pub(super) fn prepare<T>(
         .as_object()
         .cloned()
         .ok_or_else(|| error("invalid composed mission world"))?;
-    let mission_json = bfe_content::js::json_stringify(Some(&resolved));
+    let mission_json = bfe_content::js::json_stringify(Some(&ContentValue::Object(Rc::new(display))));
+    announce(&query, &mission_json);
     world_data.set("mission".into(), resolved);
     battle.world = bfe_content::value::Value::Object(world_data.into());
     rules.menu_title = Some(selection.menu_title(&battle.common));
+    rules.host_mut().post_rules.bleeds = post_bleeds(&battle.world);
+    rules.host_mut().hero_settings = preferences.heroes;
     let content = bfe_content::content::Content::build(battle).map_err(error)?;
     let mut resources = MissionResources {
         selection: selection.clone(),
@@ -587,10 +738,17 @@ pub(super) fn prepare<T>(
         definitions: bfe_content::defs::Defs::build(&content).map_err(error)?,
         registry: bfe_content::registry::registry_content(&content),
     };
+    let score_limit = match selection.mode.as_str() {
+        "con" => None,
+        "hunt" => Some(rules.host().config.effective_hunt_score_limit()),
+        "ctf" | "1flag" => Some(crate::battle::script::DEFAULT_CTF_CAPTURE_LIMIT),
+        "xl" => Some(rules.host().config.effective_uber_score_limit()),
+        _ => Some(rules.host().config.effective_assault_score_limit(None)),
+    };
     let params = ModeParameters {
         command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT,
         timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT,
-        score_limit: Some(rules.host().config.effective_assault_score_limit(None)),
+        score_limit,
         time_limit: None,
     };
     let declared_regions = rules.host().setup.landing_regions.clone();
@@ -601,6 +759,9 @@ pub(super) fn prepare<T>(
         .prepare_script_rules(&selection.mode, params, rules)
         .map_err(|e| error(format!("{e:?}")))?;
     let result = construct(&mut fresh, content, &tracked, &opt)?;
+    if opt.heroes && !opt.bots.fielded {
+        admit_player_heroes(&mut fresh.sim.store.spawning);
+    }
     if fresh.space().is_some() {
         for name in &declared_regions { fresh.space_add_landing_region(name).ok_or_else(|| error(format!("unknown landing region {name}")))?; }
         if let Some(n) = declared_extents { fresh.space_set_world_extents(n); }
@@ -614,11 +775,155 @@ pub(super) fn prepare<T>(
     Ok((result, telemetry, resources))
 }
 
+fn live_audio_value(
+    setup: &crate::battle::script::LoadSetup,
+    flags: &crate::battle::script::MatchFlags,
+) -> ContentValue {
+    let mut out = Object::new();
+    let streams: Vec<ContentValue> = setup
+        .audio_streams
+        .iter()
+        .map(|s| ContentValue::Array(Rc::new(vec![ContentValue::str(&s.lvl_path), ContentValue::str(&s.stream_id)])))
+        .collect();
+    out.set("streams".into(), ContentValue::Array(Rc::new(streams)));
+
+    let mut appended = Vec::new();
+    for s in &setup.audio_streams {
+        for (_, app_id) in &s.appended {
+            appended.push(ContentValue::Array(Rc::new(vec![
+                ContentValue::str(&s.stream_id),
+                ContentValue::str(app_id),
+            ])));
+        }
+    }
+    out.set("appendedStreams".into(), ContentValue::Array(Rc::new(appended)));
+
+    let cfg = &setup.audio_config;
+    let mut music_by_team: std::collections::BTreeMap<i32, Vec<ContentValue>> = std::collections::BTreeMap::new();
+    for (team, threshold, sound, start_end, mode) in &cfg.ambient_music {
+        music_by_team.entry(*team).or_default().push(ContentValue::Array(Rc::new(vec![
+            ContentValue::Number(*threshold),
+            ContentValue::str(sound),
+            ContentValue::Number(f64::from(*start_end)),
+            ContentValue::Number(f64::from(*mode)),
+        ])));
+    }
+    let mut music_obj = Object::new();
+    for (team, rows) in music_by_team {
+        music_obj.set(team.to_string().into(), ContentValue::Array(Rc::new(rows)));
+    }
+    out.set("music".into(), ContentValue::Object(Rc::new(music_obj)));
+
+    let mut victory = Object::new();
+    for (team, sound) in &cfg.victory_music {
+        victory.set(team.to_string().into(), ContentValue::str(sound));
+    }
+    out.set("victory".into(), ContentValue::Object(Rc::new(victory)));
+
+    let mut defeat = Object::new();
+    for (team, sound) in &cfg.defeat_music {
+        defeat.set(team.to_string().into(), ContentValue::str(sound));
+    }
+    out.set("defeat".into(), ContentValue::Object(Rc::new(defeat)));
+
+    let mut effects = Object::new();
+    for (event, sound, _) in &cfg.sound_effects {
+        effects.set(event.as_str().into(), ContentValue::str(sound));
+    }
+    out.set("effects".into(), ContentValue::Object(Rc::new(effects)));
+
+    let bleeding: Vec<ContentValue> = cfg
+        .bleeding_vo
+        .iter()
+        .map(|(team, losing, sound, state)| {
+            ContentValue::Array(Rc::new(vec![
+                ContentValue::Number(f64::from(*team)),
+                ContentValue::Number(f64::from(*losing)),
+                ContentValue::str(sound),
+                ContentValue::Number(f64::from(*state)),
+            ]))
+        })
+        .collect();
+    out.set("bleeding".into(), ContentValue::Array(Rc::new(bleeding)));
+
+    // Matches `zero_sound::low_voice_rule`: [watched, threshold, voice, is_fraction, listener].
+    let low_reinf: Vec<ContentValue> = cfg
+        .low_reinforcements_vo
+        .iter()
+        .map(|(listener, watched, sound, threshold, state)| {
+            ContentValue::Array(Rc::new(vec![
+                ContentValue::Number(f64::from(*watched)),
+                ContentValue::Number(*threshold),
+                ContentValue::str(sound),
+                ContentValue::Bool(*state != 0),
+                ContentValue::Number(f64::from(*listener)),
+            ]))
+        })
+        .collect();
+    out.set("lowReinforcementsVo".into(), ContentValue::Array(Rc::new(low_reinf)));
+
+    let mut oob = Object::new();
+    for (team, sound) in &cfg.out_of_bounds_vo {
+        oob.set(team.to_string().into(), ContentValue::str(sound));
+    }
+    out.set("outOfBounds".into(), ContentValue::Object(Rc::new(oob)));
+
+    if let Some(factor) = cfg.doppler_factor {
+        out.set("dopplerFactor".into(), ContentValue::Number(factor));
+    }
+    let scaled: Vec<ContentValue> = cfg
+        .scaled_parameters
+        .iter()
+        .map(|(target, param, scale)| {
+            ContentValue::Array(Rc::new(vec![
+                ContentValue::str(target),
+                ContentValue::str(param),
+                ContentValue::Number(*scale),
+            ]))
+        })
+        .collect();
+    out.set("scaledParameters".into(), ContentValue::Array(Rc::new(scaled)));
+    out.set("enableHeroMusic".into(), ContentValue::Bool(flags.hero_music_enabled));
+    out.set("enableHeroVo".into(), ContentValue::Bool(flags.hero_vo_enabled));
+    ContentValue::Object(Rc::new(out))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
     use super::*;
     use bfe_content::files::MemFiles;
+
+    #[test]
+    fn a_mission_can_offer_its_hero_with_empty_bot_quotas() {
+        use crate::{gen::{SpawnClass, Spawning}, store::Strings};
+        let mut spawning = Spawning { teams: crate::battle::spawning::make_teams(4.), ..Default::default() };
+        let mut names = Strings::default();
+        let scout = names.intern_str("scout");
+        let envoy = names.intern_str("envoy");
+        spawning.teams[1].classes.push(SpawnClass { name: scout, target: 0., hero: false });
+        spawning.teams[1].hero_class = Some(envoy);
+        admit_player_heroes(&mut spawning);
+        admit_player_heroes(&mut spawning);
+        assert!(spawning.heroes);
+        let team = &spawning.teams[1];
+        assert_eq!(team.classes.len(), 2);
+        assert!(team.classes[1].hero);
+        assert_eq!(team.classes[1].name, envoy);
+        assert_eq!((team.unit_count, team.classes[0].target, team.classes[1].target), (0., 0., 0.));
+        assert!(spawning.teams[2].classes.is_empty());
+    }
+
+    #[test]
+    fn mission_cameras_keep_their_position_and_scalar_last_rotation() {
+        let shots = camera_shots(&[[0., 0., 3., 4., 12., -2., 9.], [0.; 7]]);
+        let shots = shots.as_array().unwrap();
+        assert_eq!(shots.len(), 1);
+        let values = |key| shots[0].get(key).unwrap().as_array().unwrap().iter()
+            .map(|n| n.as_f64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(values("position"), [12., -2., 9.]);
+        assert_eq!(values("quaternion"), [0., 0.6, 0.8, 0.]);
+    }
 
     #[test]
     #[ignore = "requires prepared 2005 missions"]
@@ -644,7 +949,7 @@ mod tests {
             let mut rows = Rows::default();
             let mut flight_limits = [None; 3];
             let (_, _, resources) = prepare(&mut world, &files, &options, &selection,
-                MissionPreferences { bots_per_team: Some(3), ..Default::default() }, false,
+                MissionPreferences { bots_per_team: Some(3), ..Default::default() }, false, &mut |_, _| {},
                 |w, content, files, opt| {
                     let battle = &content.battle;
                     let mission = battle.world.get("mission").unwrap();
@@ -679,6 +984,54 @@ mod tests {
                 if team == own { assert_eq!(query.get("unit"), expected[0]); }
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires prepared 2005 missions"]
+    fn the_mission_is_announced_once_before_its_world_is_built() {
+        use crate::world::admit::Bots;
+        use bfe_content::files::DirFiles;
+        let files = DirFiles::from_resolved_root(std::env::var_os("BFE_SWBF2_PREPARED").unwrap(), bfe_family::GameFamily::Swbf2);
+        let selection = MissionSelection {
+            family: GameFamily::Swbf2, map: "tat2".into(), era: "gcw".into(), mode: "eli".into(), seed: 59,
+        };
+        let options = Options {
+            family: selection.family, mode: selection.mode.clone(), practice_target: None,
+            map: "tat2".into(), side: "all".into(), seed: selection.seed, unit: None, heroes: false,
+            enhanced: false, name: None, bots: Bots::read("classic", "medium", "full"),
+        };
+        let heard = RefCell::new(Vec::new());
+        let mut rows = Rows::default();
+        let (_, _, resources) = prepare(&mut World::new(), &files, &options, &selection, MissionPreferences::default(), false,
+            &mut |query, mission| heard.borrow_mut().push((query.to_string(), mission.to_string())),
+            |w, content, files, opt| {
+                assert_eq!(heard.borrow().len(), 1, "the mission is announced before its world is built");
+                sequence::run_into(w, &content, files, opt, &mut rows)
+            }).unwrap();
+        assert_eq!(*heard.borrow(), vec![(resources.query.clone(), resources.mission_json.clone())]);
+        // The public admission passes the same announcement through.
+        let mut announced = Vec::new();
+        let (_, journal, _) = admit_developer_mission_announcing(&mut World::new(), &files, &options, &selection,
+            MissionPreferences::default(), &mut |query, mission| announced.push((query.to_string(), mission.to_string()))).unwrap();
+        assert_eq!(announced, vec![(journal.resources.query.clone(), journal.resources.mission_json.clone())]);
+    }
+
+    #[test]
+    fn every_2005_mode_name_is_admitted_for_its_manifest_to_decide() {
+        let options = |mode: &str| Options {
+            family: GameFamily::Swbf2, map: "valley".into(), mode: mode.into(), side: "rep".into(), seed: 3,
+            ..Default::default()
+        };
+        let selection = |mode: &str| MissionSelection {
+            family: GameFamily::Swbf2, map: "valley".into(), era: "cw".into(), mode: mode.into(), seed: 3,
+        };
+        for mode in ["eli", "ass", "tide", "2gate"] {
+            assert!(selection(mode).validate(&options(mode)).is_ok(), "{mode}");
+        }
+        for mode in ["", "Tide", "ti-de"] {
+            assert!(selection(mode).validate(&options(mode)).is_err(), "{mode:?}");
+        }
+        assert!(selection("tide").validate(&options("eli")).is_err());
     }
 
     #[test]
@@ -752,5 +1105,39 @@ mod tests {
         files.insert(path, serde_json::to_vec(&manifest).unwrap());
         files.insert(&body_path, vec![0u8; bytes.len()]);
         assert!(selection.read_chain(&files, &map).is_err());
+    }
+
+    #[test]
+    fn live_audio_value_preserves_streams_appends_and_vo_argument_order() {
+        let mut setup = crate::battle::script::LoadSetup::default();
+        setup.audio_streams.push(crate::battle::script::AudioStreamRecord {
+            handle: 1,
+            lvl_path: "sound\\alpha.lvl".into(),
+            stream_id: "vo_main".into(),
+            appended: vec![("sound\\beta.lvl".into(), "vo_extra".into())],
+        });
+        setup.audio_config.ambient_music.push((1, 1.0, "mus_start".into(), 0, 1));
+        setup.audio_config.low_reinforcements_vo.push((1, 2, "vo_low".into(), 0.25, 1));
+        setup.audio_config.doppler_factor = Some(0.5);
+        let mut flags = crate::battle::script::MatchFlags::default();
+        flags.hero_music_enabled = false;
+        let val = live_audio_value(&setup, &flags);
+        assert_eq!(
+            val.get("streams").and_then(|s| s.at(0)).and_then(|s| s.at(1)).and_then(ContentValue::as_str),
+            Some("vo_main")
+        );
+        assert_eq!(
+            val.get("appendedStreams").and_then(|a| a.at(0)).and_then(|a| a.at(1)).and_then(ContentValue::as_str),
+            Some("vo_extra")
+        );
+        let lr = val.get("lowReinforcementsVo").and_then(|a| a.at(0)).unwrap();
+        assert_eq!(lr.at(0).and_then(ContentValue::as_f64), Some(2.0));
+        assert_eq!(lr.at(1).and_then(ContentValue::as_f64), Some(0.25));
+        assert_eq!(lr.at(2).and_then(ContentValue::as_str), Some("vo_low"));
+        assert!(matches!(lr.at(3), Some(ContentValue::Bool(true))));
+        assert_eq!(lr.at(4).and_then(ContentValue::as_f64), Some(1.0));
+        assert_eq!(val.get("dopplerFactor").and_then(ContentValue::as_f64), Some(0.5));
+        assert!(matches!(val.get("enableHeroMusic"), Some(ContentValue::Bool(false))));
+        assert!(matches!(val.get("enableHeroVo"), Some(ContentValue::Bool(true))));
     }
 }

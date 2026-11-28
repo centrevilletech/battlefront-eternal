@@ -27,7 +27,7 @@ fn a_2005_battle_starts_only_after_one_verified_admission() {
 
     common::invented_battle_rolling(&folder, 25, false);
     let before = family_digests();
-    assert_eq!(start().err().as_deref(), Some("Session: the Battlefront II class blue_trooper has no movement numbers: missing ControlSpeed"));
+    assert_eq!(start().err().as_deref(), Some("Session: the Battlefront II class blue_trooper has no movement numbers: invalid infantry property EnergyRestore"));
     assert_eq!(family_digests() - before, 1, "the refused world's one digest");
 
     common::invented_battle_rolling(&folder, 25, true);

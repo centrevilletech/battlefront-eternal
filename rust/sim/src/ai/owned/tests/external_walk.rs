@@ -290,9 +290,9 @@ fn wall_and_corner_mesh() -> (MapCollision, Vec<u8>) {
         ([20.0, 0.0, -4.0], 4.0),
         ([60.0, 10.0, 0.0], 4.0),
     ];
-    // Include authored blocked shortcut (0, 3) through the wall to prove the
-    // survey rejects it and routes around via 0 -> 1 -> 2 -> 3.
-    let arcs = [(0, 1), (1, 2), (2, 3), (0, 3)];
+    // The graph routes around the wall via 0 -> 1 -> 2 -> 3. (An authored arc
+    // through the wall would carry the route as the game's planner does.)
+    let arcs = [(0, 1), (1, 2), (2, 3)];
     (mesh.into_collision(), swbf2_plan_json(&hubs, &arcs))
 }
 

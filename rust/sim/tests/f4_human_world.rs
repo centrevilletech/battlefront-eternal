@@ -62,7 +62,7 @@ fn setup(classic:bool)->(Store,Human,Bodies,Strings,[StrId;2],[StrId;2]) {
         s.character.get_mut(character).unwrap().spawn=Some(Spawn{post:PostRef::Null,..Spawn::default()});
         spawning::prepare_runtime(&mut s,2,2);
     }
-    let h=Human::new(Prepared{character:Some(character),classic,rosters:vec![vec![],vec![classes[0]],vec![classes[1]]],classes:classes.to_vec()},Choices::new(2,0,1),4,2,1);
+    let h=Human::new(Prepared{character:Some(character),classic,rosters:vec![vec![],vec![classes[0]],vec![classes[1]]],classes:classes.to_vec(),offer:None},Choices::new(2,0,1),4,2,1);
     (s,h,Bodies{local,character,spawns:0,point:[0.0;4]},strings,classes,names)
 }
 #[test]

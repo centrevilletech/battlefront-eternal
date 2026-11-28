@@ -29,6 +29,11 @@ use crate::{GameFamily, DEFAULT_MODE};
 /// The literal prefix of a 2005 entry and of a 2005 map id.
 pub const PREFIX: &str = "swbf2/";
 
+/// Missions whose battles cannot yet be played in this release.
+pub fn mission_on_hold(id: &str) -> bool {
+    include_str!("../../../tools/swbf2-held-missions.txt").lines().any(|line| line == id)
+}
+
 /// Longest map or mode field of a 2005 entry, in bytes.
 pub const MAX_FIELD: usize = 32;
 
@@ -159,9 +164,71 @@ impl Entry {
     }
 }
 
+/// The 2005 game's own title of each of its maps (`mapname.name.<map>` in its
+/// strings), for a player who has not prepared that game: a server's 2005
+/// battles are named by them in the browser, as the presence table names the
+/// 2004 maps. `map` is the bare id (`tat2`).
+pub fn map_title(map: &str) -> Option<&'static str> {
+    Some(match map {
+        "cor1" => "Coruscant",
+        "dag1" => "Dagobah",
+        "dea1" => "Death Star",
+        "end1" => "Endor",
+        "fel1" => "Felucia",
+        "geo1" => "Geonosis",
+        "hot1" => "Hoth",
+        "kam1" => "Kamino",
+        "kas2" => "Kashyyyk",
+        "mus1" => "Mustafar",
+        "myg1" => "Mygeeto",
+        "nab2" => "Naboo",
+        "pol1" => "Polis Massa",
+        "spa1" => "Space Yavin",
+        "spa3" => "Space Kashyyyk",
+        "spa6" => "Space Mygeeto",
+        "spa7" => "Space Felucia",
+        "spa8" => "Space Hoth",
+        "spa9" => "Space Tatooine",
+        "tan1" => "Tantive IV",
+        "tat2" => "Mos Eisley",
+        "tat3" => "Jabba's Palace",
+        "uta1" => "Utapau",
+        "yav1" => "Yavin 4",
+        _ => return None,
+    })
+}
+
+/// The 2005 game's own name of a mode (`modename.name.<mode>` in its
+/// strings; `eli` and `ass` are both its Assault), for a player who has not
+/// prepared that game.
+pub fn mode_name(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "con" => "Conquest",
+        "ctf" => "2-flag CTF",
+        "1flag" => "1-flag CTF",
+        "eli" | "ass" => "Assault",
+        "hunt" => "Hunt",
+        "xl" => "XL",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Every map of the 2005 game has its own title and every mode its name, in
+    // the game's words; an id the game does not have has none.
+    #[test]
+    fn the_2005_maps_and_modes_are_named_in_the_games_words() {
+        let maps = ["cor1", "dag1", "dea1", "end1", "fel1", "geo1", "hot1", "kam1", "kas2", "mus1", "myg1", "nab2",
+            "pol1", "spa1", "spa3", "spa6", "spa7", "spa8", "spa9", "tan1", "tat2", "tat3", "uta1", "yav1"];
+        assert!(maps.iter().all(|map| map_title(map).is_some()));
+        assert_eq!((map_title("tat2"), map_title("tat9")), (Some("Mos Eisley"), None));
+        assert_eq!(["con", "ctf", "1flag", "eli", "ass", "hunt", "xl"].map(mode_name),
+            ["Conquest", "2-flag CTF", "1-flag CTF", "Assault", "Assault", "Hunt", "XL"].map(Some));
+        assert_eq!(mode_name("duel"), None);
+    }
 
     #[test]
     fn both_forms_share_the_field_rules() {

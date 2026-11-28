@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::layouts;
 use crate::shaders;
-use crate::sim_schema_js;
+use crate::schema_outputs;
 
 // Supported target group names for `cargo xtask build [--check] [target...]`.
 const ARTIFACT_NAMES: &[&str] = &[
@@ -72,7 +72,7 @@ pub fn run_build(root: &Path, args: &[String]) -> Result<(), String> {
     let mut problems: Vec<String> = Vec::new();
     for name in selected {
         if name == "sim" {
-            if let Err(e) = sim_schema_js::run_sim_schema(root, check) {
+            if let Err(e) = schema_outputs::run_sim_schema(root, check) {
                 eprintln!("{e}");
                 problems.push("the store's generated code is stale: cargo xtask schema".to_string());
             }

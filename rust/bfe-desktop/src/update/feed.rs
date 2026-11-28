@@ -624,6 +624,9 @@ pub fn join_url(base: &str, rel: &str) -> Result<String, String> {
 /// timeout `timeout_ms`.
 pub fn open_url_reader(url: &str, timeout_ms: u64) -> Result<Box<dyn Read + Send>, String> {
     if let Some(file_path) = url.strip_prefix("file://") {
+        if !fs::metadata(file_path).is_ok_and(|m| m.is_file()) {
+            return Err(format!("Update request requires a regular file: {url}"));
+        }
         let f = fs::File::open(Path::new(file_path))
             .map_err(|e| format!("Update request failed ({url}): {e}"))?;
         return Ok(Box::new(f));
@@ -637,7 +640,7 @@ pub fn open_url_reader(url: &str, timeout_ms: u64) -> Result<Box<dyn Read + Send
         .max_redirects(5)
         .http_status_as_error(false)
         .build();
-    let agent: ureq::Agent = config.into();
+    let agent = bfe_online::http::agent(config);
     let response = agent
         .get(url)
         .header("User-Agent", "BattlefrontEternal-Updater/1")
@@ -665,7 +668,7 @@ pub fn fetch_buffer(url: &str, max_bytes: usize, timeout_ms: u64) -> Result<Vec<
         if n == 0 {
             break;
         }
-        if out.len() + n > max_bytes {
+        if n > max_bytes - out.len() {
             return Err(format!("Update response exceeded {max_bytes} bytes: {url}"));
         }
         out.extend_from_slice(&chunk[..n]);

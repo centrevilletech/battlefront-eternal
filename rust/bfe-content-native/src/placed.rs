@@ -609,7 +609,8 @@ fn push_rig_parts_swbf2(
 }
 fn validate_rig_bones_json(bones: &[Value], model: &str) -> Result<(), String> {
     let len = bones.len();
-    let mut parents = Vec::with_capacity(len);
+    bfe_content::derived::validate_bone_parents(len, |i| bones[i]["parent"].as_f64().unwrap_or(f64::NAN))
+        .map_err(|e| format!("{model}: {e}"))?;
     for (i, bone) in bones.iter().enumerate() {
         let p = bone["parent"]
             .as_f64()
@@ -619,7 +620,6 @@ fn validate_rig_bones_json(bones: &[Value], model: &str) -> Result<(), String> {
                 "prop rig '{model}' bone[{i}]: parent {p} out of range (-1..{len})"
             ));
         }
-        parents.push(p as i32);
         let local = bone["local"]
             .as_array()
             .filter(|m| m.len() == 16)
@@ -633,32 +633,6 @@ fn validate_rig_bones_json(bones: &[Value], model: &str) -> Result<(), String> {
                     "prop rig '{model}' bone[{i}].local[{j}]: non-finite value"
                 ));
             }
-        }
-    }
-    // Check acyclicity.
-    let mut state = vec![0u8; len]; // 0=unvisited, 1=visiting, 2=done
-    for start in 0..len {
-        let mut cur = start;
-        while state[cur] == 0 {
-            state[cur] = 1;
-            let p = parents[cur];
-            if p < 0 {
-                break;
-            }
-            let next = p as usize;
-            if state[next] == 1 {
-                return Err(format!("prop rig '{model}': skeleton parent cycle at bone[{next}]"));
-            }
-            cur = next;
-        }
-        let mut cur = start;
-        while state[cur] == 1 {
-            state[cur] = 2;
-            let p = parents[cur];
-            if p < 0 {
-                break;
-            }
-            cur = p as usize;
         }
     }
     Ok(())
@@ -720,7 +694,7 @@ fn push_cached_rig_parts(
             vec![],
             false,
         );
-        let mut skeleton = bfe_pose::rig::hull::HullRig::new(&hull_desc);
+        let mut skeleton = bfe_pose::rig::hull::HullRig::try_new(&hull_desc)?;
         // Skeleton captures inverse bind matrices before the placed root is
         // moved. After placement its bone rows multiply world by those same
         // inverses, matching Skeleton.update's Float32 boneMatrices boundary.

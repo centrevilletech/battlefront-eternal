@@ -98,7 +98,9 @@ fn mvs_files_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn looks_like_swbf2_install(folder: &Path) -> bool {
-    find_ignoring_case(folder, &["GameData", "BattlefrontII.exe"]).is_some_and(|p| p.is_file())
+    find_ignoring_case(folder, &["GameData", "BattlefrontII.exe"])
+        .or_else(|| find_ignoring_case(folder, &["BattlefrontII.exe"]))
+        .is_some_and(|p| p.is_file())
 }
 
 fn looks_like_swbf1_only_install(folder: &Path) -> bool {
@@ -106,6 +108,9 @@ fn looks_like_swbf1_only_install(folder: &Path) -> bool {
         return false;
     }
     let Some(common) = find_ignoring_case(folder, &["GameData", "Data", "_LVL_PC", "Common"])
+        .or_else(|| find_ignoring_case(folder, &["Data", "_LVL_PC", "Common"]))
+        .or_else(|| find_ignoring_case(folder, &["_LVL_PC", "Common"]))
+        .or_else(|| find_ignoring_case(folder, &["Common"]))
     else {
         return false;
     };
@@ -130,27 +135,35 @@ impl MovieLibrary {
         };
         match family {
             GameFamily::Swbf1 => {
-                // Exact released 2004 behavior: no BattlefrontII.exe veto and exact path sort order.
+                // Exact released 2004 behavior first: standard `GameData/Data/_LVL_PC/Movies/shell.mvs`
+                // across ancestors before falling back to mounted-disc / direct-data layouts.
+                let swbf1_layouts: [&[&str]; 4] = [
+                    &["GameData", "Data", "_LVL_PC", "Movies", "shell.mvs"],
+                    &["Data", "_LVL_PC", "Movies", "shell.mvs"],
+                    &["_LVL_PC", "Movies", "shell.mvs"],
+                    &["Movies", "shell.mvs"],
+                ];
                 'search_swbf1: for candidate in candidates {
-                    for folder in candidate.ancestors().take(4) {
-                        let Some(shell) = find_ignoring_case(
-                            folder,
-                            &["GameData", "Data", "_LVL_PC", "Movies", "shell.mvs"],
-                        ) else {
-                            continue;
-                        };
-                        match archive::read_index(&shell) {
-                            Ok(entries) => {
-                                library.game = Some(folder.to_path_buf());
-                                library.add(&shell, entries);
-                                break 'search_swbf1;
+                    for layout in swbf1_layouts {
+                        for folder in candidate.ancestors().take(4) {
+                            let Some(shell) = find_ignoring_case(folder, layout) else {
+                                continue;
+                            };
+                            match archive::read_index(&shell) {
+                                Ok(entries) => {
+                                    library.game = Some(folder.to_path_buf());
+                                    library.add(&shell, entries);
+                                    break 'search_swbf1;
+                                }
+                                Err(error) => eprintln!("Movies: {error}"),
                             }
-                            Err(error) => eprintln!("Movies: {error}"),
                         }
                     }
                 }
                 if let Some(game) = library.game.clone() {
-                    if let Some(addons) = find_ignoring_case(&game, &["GameData", "AddOn"]) {
+                    if let Some(addons) = find_ignoring_case(&game, &["GameData", "AddOn"])
+                        .or_else(|| find_ignoring_case(&game, &["AddOn"]))
+                    {
                         let mut dirs: Vec<_> = std::fs::read_dir(addons)
                             .into_iter()
                             .flatten()
@@ -187,33 +200,39 @@ impl MovieLibrary {
                 }
             }
             GameFamily::Swbf2 => {
+                let swbf2_layouts: [&[&str]; 4] = [
+                    &["GameData", "data", "_lvl_pc", "movies"],
+                    &["data", "_lvl_pc", "movies"],
+                    &["_lvl_pc", "movies"],
+                    &["movies"],
+                ];
                 'search_swbf2: for candidate in candidates {
-                    for folder in candidate.ancestors().take(4) {
-                        if looks_like_swbf1_only_install(folder) {
-                            continue;
-                        }
-                        let Some(movies) =
-                            find_ignoring_case(folder, &["GameData", "data", "_lvl_pc", "movies"])
-                        else {
-                            continue;
-                        };
-                        let files = mvs_files_in(&movies);
-                        if files.is_empty() {
-                            continue;
-                        }
-                        let mut added_any = false;
-                        for file in files {
-                            match archive::read_index(&file) {
-                                Ok(entries) => {
-                                    library.add(&file, entries);
-                                    added_any = true;
-                                }
-                                Err(error) => eprintln!("Movies: {error}"),
+                    for layout in swbf2_layouts {
+                        for folder in candidate.ancestors().take(4) {
+                            if looks_like_swbf1_only_install(folder) {
+                                continue;
                             }
-                        }
-                        if added_any {
-                            library.game = Some(folder.to_path_buf());
-                            break 'search_swbf2;
+                            let Some(movies) = find_ignoring_case(folder, layout) else {
+                                continue;
+                            };
+                            let files = mvs_files_in(&movies);
+                            if files.is_empty() {
+                                continue;
+                            }
+                            let mut added_any = false;
+                            for file in files {
+                                match archive::read_index(&file) {
+                                    Ok(entries) => {
+                                        library.add(&file, entries);
+                                        added_any = true;
+                                    }
+                                    Err(error) => eprintln!("Movies: {error}"),
+                                }
+                            }
+                            if added_any {
+                                library.game = Some(folder.to_path_buf());
+                                break 'search_swbf2;
+                            }
                         }
                     }
                 }

@@ -1,9 +1,12 @@
-# Battlefront II (2005) support: plan
+# Battlefront II (2005) support: design and work plan
 
-This is a plan. Nothing in it is implemented unless a line says so. It
-extends the "Two games from day one" section of
-[MULTIPLAYER.md](../MULTIPLAYER.md) into concrete work, and it names the code
-that has to change. Dates depend on testing and are not promised.
+Battlefront II (2005) is open to players as a testing preview: the README
+lists the maps and modes that play today and what is not there yet. This page
+is the design and work plan the support was built from. It extends the "Two
+games from day one" section of [MULTIPLAYER.md](../MULTIPLAYER.md) into
+concrete work and names the code that had to change. Much of what it
+describes as planned has since landed: where this page and the code
+disagree, the code is current. Dates depend on testing and are not promised.
 
 The Steam editions of *Star Wars: Battlefront* (2004) and *Star Wars:
 Battlefront II* (2005) are the reference for behaviour. As with the 2004
@@ -44,7 +47,7 @@ weapons, split screen, custom maps and mods. The design below leaves room for
 each; the Conquest, CTF and Hunt modes follow soon after the opening targets
 because they reuse the same script runtime.
 
-## Where the code stands today
+## Where the code stood when this plan was written
 
 Implemented:
 

@@ -177,7 +177,7 @@ impl PlayerIdentity {
     // format (`rust/bfe-client/src/online/info.rs::identity`) and
     // the desktop host's JSON PKCS#8 format (the desktop host).
     pub fn load_or_create(path: &Path) -> Result<Self, String> {
-        match fs::read(path) {
+        match bfe_content::files::read_file(path, 8192) {
             Ok(bytes) => Self::from_file_bytes(&bytes, path),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 Self::persist_new(path, Self::generate()?)
@@ -210,7 +210,7 @@ impl PlayerIdentity {
                 Ok(identity)
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let bytes = fs::read(path).map_err(|re| format!("{}: {re}", path.display()))?;
+                let bytes = bfe_content::files::read_file(path, 8192).map_err(|re| format!("{}: {re}", path.display()))?;
                 Self::from_file_bytes(&bytes, path)
             }
             Err(e) => Err(format!("{}: {e}", path.display())),
@@ -384,7 +384,7 @@ fn adopt_desktop_profile_at(user_data: &Path, identity: &Path, consent: &Path) -
     let mut adopted = Vec::new();
     if !identity.exists() {
         let legacy = user_data.join("network-identity.json");
-        if let Ok(bytes) = fs::read(&legacy) {
+        if let Ok(bytes) = bfe_content::files::read_file(&legacy, 8192) {
             if let Ok(found) = PlayerIdentity::from_file_bytes(&bytes, &legacy) {
                 if PlayerIdentity::persist_new(identity, found).is_ok() {
                     adopted.push("identity");
@@ -397,7 +397,7 @@ fn adopt_desktop_profile_at(user_data: &Path, identity: &Path, consent: &Path) -
         struct DesktopConsent {
             version: String,
         }
-        let accepted = fs::read(user_data.join("online-consent.json"))
+        let accepted = bfe_content::files::read_file(&user_data.join("online-consent.json"), 8192)
             .ok()
             .and_then(|raw| serde_json::from_slice::<DesktopConsent>(&raw).ok())
             .is_some_and(|record| record.version == ONLINE_NOTICE_VERSION);
@@ -411,7 +411,7 @@ fn adopt_desktop_profile_at(user_data: &Path, identity: &Path, consent: &Path) -
 // Fallible reader for the online notice consent file that reports path and
 // schema errors.
 pub fn try_read_online_consent(path: &Path) -> Result<bool, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let raw = bfe_content::files::read_text(path, 8192).map_err(|e| format!("{}: {e}", path.display()))?;
     let parsed = serde_json::from_str::<ConsentRecord>(&raw)
         .map_err(|e| format!("{}: version: {e}", path.display()))?;
     Ok(parsed.version == ONLINE_NOTICE_VERSION)

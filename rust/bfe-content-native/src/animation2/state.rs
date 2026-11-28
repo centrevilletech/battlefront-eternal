@@ -236,7 +236,7 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
             }
             forms
         }
-        Motion::Sprint => vec!["sprint".into()],
+        Motion::Sprint => vec!["sprint".into(), "stand_runforward".into()],
         Motion::Roll => Vec::new(),
         Motion::Jump => vec![format!("jump_{dir}"), "jump".into()],
         Motion::NeutralJump => vec!["jump".into()],
@@ -363,6 +363,19 @@ impl Row {
         self.base.is_some() || self.lower.is_some() || self.upper.is_some()
     }
 }
+/// Deployment lights the weapon even when the combat idle turns it off as a whole.
+fn stowed_blades(state: &Value) -> u8 {
+    let mut mask = 0;
+    for rule in array(state, "children").iter().filter(|rule| field(rule, "key") == "TurnOffLightsaber") {
+        for index in array(rule, "values").iter().filter_map(Value::as_f64) {
+            if (0.0..8.0).contains(&index) && index.fract() == 0.0 {
+                mask |= 1 << index as u32;
+            }
+        }
+    }
+    mask
+}
+
 struct Weapon {
     motions: Vec<Row>,
     combo: Vec<(Row, [Option<usize>; 3])>,
@@ -370,6 +383,8 @@ struct Weapon {
     throw_anim: Row,
     transitions: HashMap<(usize, usize), f64>,
     saber: bool,
+    has_alert: bool,
+    shot_delay: f64,
     offhand_weapon: bool,
     fire_anim: u8,
     instant_anim: bool,
@@ -385,6 +400,8 @@ struct TumbleRows {
     rest: [Row; 2],
 }
 pub struct Tables {
+    /// Individually stowed emitters of the starting weapon on the deployment screen.
+    pub preview_blades_off: u8,
     weapons: Vec<Weapon>,
     tumble: TumbleRows,
     run_speed: f64,
@@ -497,6 +514,7 @@ impl Tables {
             }
         }
         let empty = Value::Null;
+        let mut preview_blades_off = 0;
         let options = array(def, "weapons");
         // An ability with no stance leaves a saber wielder in the bound saber stance.
         let saber_weapon = options.iter().find(|w| {
@@ -533,16 +551,25 @@ impl Tables {
             let chain = stance_chain(stance, parent);
             let saber =
                 !array(w, "saberHilts").is_empty() || stance.to_ascii_lowercase().contains("sabr");
+            // Combo, saber, tool and melee stances have no alert rows of their own and must
+            // stay on their plain rows instead of inheriting a parent stance's alert pose.
+            let has_alert = !saber
+                && binding.is_none()
+                && !matches!(stance.to_ascii_lowercase().as_str(), "tool" | "melee");
+            let shot_delay = number(w, "ShotDelay")
+                .or_else(|| prop(w, "ShotDelay")?.parse().ok())
+                .filter(|v| *v > 0.)
+                .unwrap_or(0.);
             let mut motions = Vec::new();
             // All strings and CRC lookups end here. A display sample only indexes rows.
             let mut cache = HashMap::new();
-            // The alert half follows the plain half: only idle, walk and run
-            // have alert rows; every other entry repeats its plain row.
+            // The alert half follows the plain half: only stances with alert rows resolve
+            // alert idle, walk and run; every other entry repeats its plain row.
             for (alert, posture) in [(false, false), (false, true), (true, false), (true, true)] {
                 for m in MOTIONS {
                     for d in DIRECTIONS {
                         let plain = (usize::from(posture) * MOTIONS.len() + m as usize) * 4 + d as usize;
-                        if alert && !matches!(m, Motion::Idle | Motion::Walk | Motion::Run) {
+                        if alert && (!has_alert || !matches!(m, Motion::Idle | Motion::Walk | Motion::Run)) {
                             motions.push(motions[plain]);
                             continue;
                         }
@@ -666,6 +693,9 @@ impl Tables {
                         .first()
                         .and_then(Value::as_str)
                         .ok_or("unnamed combo state")?;
+                    if weapons.is_empty() && label.eq_ignore_ascii_case("idle") {
+                        preview_blades_off = stowed_blades(state);
+                    }
                     let full_body = array(state, "children").iter().any(|v| {
                         field(v, "key") == "AnimatedMove"
                             && array(v, "values").first().and_then(Value::as_f64) != Some(0.)
@@ -803,6 +833,8 @@ impl Tables {
                 throw_anim,
                 transitions,
                 saber,
+                has_alert,
+                shot_delay,
                 offhand_weapon,
                 fire_anim,
                 instant_anim,
@@ -862,6 +894,7 @@ impl Tables {
             .or_else(|| prop(def, "UseDirectionalJumps")?.parse().ok())
             .is_none_or(|v| v != 0.);
         Ok(Self {
+            preview_blades_off,
             weapons,
             tumble,
             run_speed: speed,
@@ -877,6 +910,12 @@ impl Tables {
     }
     pub(super) fn aims(&self, weapon: usize) -> bool {
         !self.weapons.get(weapon).unwrap_or(&self.weapons[0]).saber
+    }
+    pub fn has_alert(&self, weapon: usize) -> bool {
+        self.weapons.get(weapon).is_some_and(|w| w.has_alert)
+    }
+    pub fn shot_delay(&self, weapon: usize) -> f64 {
+        self.weapons.get(weapon).map_or(0., |w| w.shot_delay)
     }
     pub fn offhand_weapon(&self, weapon: usize) -> bool {
         self.weapons.get(weapon).is_some_and(|w| w.offhand_weapon)
@@ -952,6 +991,13 @@ impl Tables {
     }
     pub fn combo_states(&self, weapon: usize) -> usize {
         self.weapons.get(weapon).map_or(0, |w| w.combo.len())
+    }
+    /// Whether combo state `state` plays an active move (attack, deflect, recovery) rather than idle.
+    pub fn combo_active(&self, weapon: usize, state: usize) -> bool {
+        self.weapons
+            .get(weapon)
+            .and_then(|w| w.combo.get(state))
+            .is_some_and(|(row, _)| row.exists())
     }
     pub fn sample(&self, c: &Character, s: &State, gait_phase: f64) -> Sample {
         self.sample_after(c, s, gait_phase, false, None, None)
@@ -1360,6 +1406,18 @@ impl Tables {
 pub(super) mod blend_tests {
     use super::*;
     #[test]
+    fn deployment_lights_the_held_emitters_and_leaves_named_stowed_ones_dark() {
+        let rules = bfe_content::json::parse(r#"{"children":[
+            {"key":"TurnOffLightsaber"},
+            {"key":"TurnOffLightsaber","values":[1,4]},
+            {"key":"TurnOffLightsaber","values":[0]}
+        ]}"#).unwrap();
+        assert_eq!(stowed_blades(&rules), 0b10011);
+        let global = bfe_content::json::parse(r#"{"children":[{"key":"TurnOffLightsaber"}]}"#).unwrap();
+        assert_eq!(stowed_blades(&global), 0);
+    }
+
+    #[test]
     fn a_named_cut_overrides_positive_blend_out_only_for_its_target() {
         let block = bfe_content::json::parse(
             r#"{"children":[{"key":"BlendTimeTo","values":["settle",0]}]}"#,
@@ -1373,6 +1431,7 @@ pub(super) mod blend_tests {
             &mut transitions,
         );
         let tables = Tables {
+            preview_blades_off: 0,
             weapons: vec![Weapon {
                 motions: vec![],
                 combo: vec![],
@@ -1380,6 +1439,8 @@ pub(super) mod blend_tests {
                 throw_anim: Row::default(),
                 transitions,
                 saber: false,
+                has_alert: true,
+                shot_delay: 0.,
                 offhand_weapon: false,
                 fire_anim: 0,
                 instant_anim: false,
@@ -1625,6 +1686,7 @@ pub(super) mod blend_tests {
     #[test]
     fn blend_time_uses_minimum_of_outgoing_and_incoming_when_no_explicit_override() {
         let tables = Tables {
+            preview_blades_off: 0,
             weapons: vec![Weapon {
                 motions: vec![],
                 combo: vec![],
@@ -1632,6 +1694,8 @@ pub(super) mod blend_tests {
                 throw_anim: Row::default(),
                 transitions: HashMap::new(),
                 saber: false,
+                has_alert: true,
+                shot_delay: 0.,
                 offhand_weapon: false,
                 fire_anim: 0,
                 instant_anim: false,
@@ -1795,5 +1859,123 @@ pub(super) mod blend_tests {
         assert_eq!(fresh.overlay.map(|o| o.2), Some(0.5));
         let late = tables.sample(&character, &State { elapsed: 0.125, ..struck }, 0.);
         assert!(late.combo_action && late.overlay.is_none());
+    }
+
+    #[test]
+    fn stances_without_alert_rows_stay_plain_and_missing_sprint_uses_runforward() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let mesh = json::parse(
+            r#"{"bones":[
+                {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"torso","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let bone = zero_hash::crc_hex("DummyRoot");
+        let mut samples = Vec::new();
+        let mut clips = Vec::new();
+        for (name, dz) in [
+            ("alder_rifle_stand_idle", 0.0f32),
+            ("alder_rifle_standalert_idle", 0.0),
+            ("alder_rifle_stand_runforward", 0.4),
+            ("alder_pistol_stand_idle", 0.0),
+            ("alder_pistol_standalert_idle", 0.0),
+            ("alder_tool_stand_idle", 0.0),
+            ("alder_sabre_stand_idle", 0.0),
+            ("alder_sabre_stand_runforward", 0.5),
+        ] {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": if dz > 0.0 { 1 } else { 0 },
+                "offset": samples.len(),
+                "frames": 2,
+                "tracks": [bone]
+            }));
+            samples.extend([0f32, 0., 0., 1., 0., 1., 0.]);
+            samples.extend([0f32, 0., 0., 1., 0., 1., dz]);
+        }
+        let meta = json::parse(
+            &j!({"fps": 10, "banks": {"alder": {"clips": clips}, "alder_sabre": {"clips": []}}})
+                .to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            &j!({
+                "MaxSpeed": 6.0,
+                "weapons": [
+                    {
+                        "AnimationBank": "sabre",
+                        "comboBindings": [{
+                            "combo": "feedface",
+                            "bank": "alder_sabre",
+                            "mode": "melee",
+                            "stateAnimations": {"IDLE": []},
+                            "clipTiming": {}
+                        }]
+                    },
+                    {"AnimationBank": "tool", "ShotDelay": "0.5"},
+                    {"AnimationBank": "pistol", "ShotDelay": "0.5"},
+                    {"AnimationBank": "rifle", "properties": [["ShotDelay", "0.2"]]},
+                    {"OffhandWeapon": "1"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let machines = json::parse(
+            &j!({"feedface": {"states": [{"values": ["IDLE"], "children": []}], "animations": []}})
+                .to_string(),
+        )
+        .unwrap();
+        let character =
+            Character::bind("warden", &def, &["alder".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&character, &def, &bfe_content::Value::Null, &machines).unwrap();
+
+        assert!(!tables.has_alert(0));
+        assert!(!tables.has_alert(1));
+        assert!(tables.has_alert(2));
+        assert!(tables.has_alert(3));
+        assert!(!tables.has_alert(4));
+        assert_eq!(tables.shot_delay(0), 0.0);
+        assert_eq!(tables.shot_delay(1), 0.5);
+        assert_eq!(tables.shot_delay(2), 0.5);
+        assert_eq!(tables.shot_delay(3), 0.2);
+
+        // Saber, tool and inherited offhand power never fall through to rifle standalert.
+        for (weapon, expected) in [
+            (0, "alder_sabre_stand_idle"),
+            (1, "alder_tool_stand_idle"),
+            (2, "alder_pistol_standalert_idle"),
+            (3, "alder_rifle_standalert_idle"),
+            (4, "alder_sabre_stand_idle"),
+        ] {
+            let s = State {
+                weapon,
+                alert: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                tables.sample(&character, &s, 0.).motion.base,
+                character.named_clip(expected),
+                "weapon {weapon}"
+            );
+        }
+
+        // A rig without a sprint clip falls back to stand_runforward, never stand_idle.
+        let sprinting = State {
+            weapon: 0,
+            sprint: true,
+            velocity: [0., 0., 6.],
+            ..Default::default()
+        };
+        assert_eq!(
+            tables.sample(&character, &sprinting, 0.).motion.base,
+            character.named_clip("alder_sabre_stand_runforward")
+        );
     }
 }

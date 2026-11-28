@@ -1,6 +1,6 @@
 //! Page browser interactions dispatch to the shell's existing service and actions.
 use super::shell::ShellHost;
-use bfe_online::browser::{BrowserKey, ServerBrowserService, Source};
+use bfe_online::browser::{BrowserKey, ServerBrowserService, ServerEntry, Source};
 use bfe_shell::screens::{MultiplayerKind, ScreenId};
 impl ShellHost {
     pub(super) fn sync_page_browser(&mut self) {
@@ -52,18 +52,23 @@ impl ShellHost {
             2 => self.app.push_screen(ScreenId::DirectConnect),
             3 => {
                 if let Some(server) = self.browser.selected().cloned() {
-                    let kind = if self.browser.source() == Source::Lan {
-                        MultiplayerKind::Lan
-                    } else {
-                        MultiplayerKind::Online
-                    };
-                    self.app
-                        .join_browser_server(server, kind, &mut self.browser);
+                    self.join_or_add_game(server);
                 }
             }
             _ => return false,
         }
         true
+    }
+    /// JOIN on a server row: joins it, or, when every battle it plays needs a
+    /// game this player has not prepared, opens finding and preparing that game
+    /// (`ShellApp::join_browser_server`; the button reads ADD BATTLEFRONT II).
+    pub(super) fn join_or_add_game(&mut self, server: ServerEntry) {
+        let kind = if self.browser.source() == Source::Lan {
+            MultiplayerKind::Lan
+        } else {
+            MultiplayerKind::Online
+        };
+        self.app.join_browser_server(server, kind, &mut self.browser);
     }
     pub(super) fn page_browser_key(&mut self, key: &str) -> bool {
         if key == "Tab" {
@@ -92,3 +97,4 @@ impl ShellHost {
         false
     }
 }
+

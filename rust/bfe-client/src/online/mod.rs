@@ -67,6 +67,7 @@ pub mod hull_replay;
 mod events;
 
 pub mod first_person;
+pub mod first_person2;
 
 pub(crate) mod water;
 
@@ -92,3 +93,5 @@ pub mod buildings;
 pub mod animated_props;
 
 mod space_doors;
+#[cfg(test)]
+mod swbf2_guns_census;

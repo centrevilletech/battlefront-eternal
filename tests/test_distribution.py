@@ -448,10 +448,9 @@ class DistributionTest(unittest.TestCase):
             self.assertEqual(os.readlink(downloads / 'latest-macos'), 'preview-8')
             self.assertIn('darwin-arm64', channel()['platforms'])
 
-    def test_staging_refuses_a_binary_that_can_open_the_2005_game(self):
+    def test_staging_refuses_a_binary_with_the_test_only_gate(self):
         """build/native/stage.py stages no client or server that contains the
-        test-only open gate's marker (rust/bfe-test-gate) or the developer
-        switch's (rust/bfe-family/src/dev_online.rs)."""
+        test-only gate's marker (rust/bfe-test-gate)."""
         repo = Path(__file__).parents[1]
         spec = importlib.util.spec_from_file_location('stage', repo / 'build/native/stage.py')
         stage = importlib.util.module_from_spec(spec)
@@ -461,8 +460,7 @@ class DistributionTest(unittest.TestCase):
             clean = root / 'bfe-client'
             clean.write_bytes(b'\x7fELF a client without it')
             stage.refuse_open_gate([clean, None])
-            for source, what in (('rust/bfe-test-gate/src/lib.rs', 'the test-only open gate'),
-                                 ('rust/bfe-family/src/dev_online.rs', 'the developer switch for online play')):
+            for source, what in (('rust/bfe-test-gate/src/lib.rs', 'the test-only gate'),):
                 with self.subTest(source=source):
                     opened = root / 'bfeserver'
                     opened.write_bytes(b'\x7fELF ' + gate_marker(repo, source).encode() + b' and more')
@@ -473,14 +471,12 @@ class DistributionTest(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'runs the bash check')
     def test_release_gate_check_passes_only_a_complete_clean_read(self):
         """build/ci/check-release-gate.sh passes a binary only after reading it
-        whole without finding the test-only open gate's marker or the
-        developer switch's: a marked, missing or unreadable binary fails it,
-        and so does a control build that lacks its marker, an ordinary build
-        that contains the switch, and one that follows it. A stand-in cargo
-        answers the dependency tree and writes the control builds."""
+        whole without finding the test-only gate's marker: a marked, missing
+        or unreadable binary fails it, and so does a control build that lacks
+        its marker. A stand-in cargo answers the dependency tree and writes
+        the control build."""
         repo = Path(__file__).parents[1]
         marker = gate_marker(repo, 'rust/bfe-test-gate/src/lib.rs')
-        switch = gate_marker(repo, 'rust/bfe-family/src/dev_online.rs')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             tools = root / 'tools'
@@ -496,7 +492,6 @@ class DistributionTest(unittest.TestCase):
                              '    done\n'
                              '    text=$ORDINARY_TEXT says=$ORDINARY_SAYS\n'
                              '    [ "$example" = open ] && text=$CONTROL_TEXT\n'
-                             '    case "${RUSTFLAGS:-}" in *"--cfg bfe_dev_online"*) text=$SWITCH_TEXT says=$SWITCH_SAYS ;; esac\n'
                              '    mkdir -p "$dir/release/examples"\n'
                              '    printf "#!/usr/bin/env bash\\n# %s\\necho %q\\n" "$text" "$says" > "$dir/release/examples/$example"\n'
                              '    chmod +x "$dir/release/examples/$example" ;;\n'
@@ -506,16 +501,13 @@ class DistributionTest(unittest.TestCase):
             clean.write_bytes(b'\x7fELF a client without it')
             marked = root / 'bfeserver'
             marked.write_bytes(b'\x7fELF ' + marker.encode() + b' and more')
-            switched = root / 'switched'
-            switched.write_bytes(b'\x7fELF ' + switch.encode() + b' and more')
             unreadable = root / 'unreadable'
             unreadable.write_bytes(b'\x7fELF a server without it')
             unreadable.chmod(0)
 
             def check(*binaries, **texts):
                 env = dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}', TMPDIR=str(root),
-                           CONTROL_TEXT=marker, SWITCH_TEXT=switch, SWITCH_SAYS=f'Gate("{switch}") plays swbf1 swbf2',
-                           ORDINARY_TEXT='no marker in this build', ORDINARY_SAYS='Gate("built") plays swbf1')
+                           CONTROL_TEXT=marker, ORDINARY_TEXT='no marker in this build', ORDINARY_SAYS='Gate("built") plays swbf1 swbf2')
                 env.pop('RUSTFLAGS', None)
                 env.update(texts)
                 return subprocess.run(['bash', str(repo / 'build/ci/check-release-gate.sh'), *map(str, binaries)],
@@ -523,8 +515,8 @@ class DistributionTest(unittest.TestCase):
 
             passed = check(clean)
             self.assertEqual(passed.returncode, 0, passed.stderr)
-            self.assertIn(f'ok: {clean} has no open gate and no developer switch', passed.stdout)
-            for binary, what in ((marked, 'the test-only open gate'), (switched, 'the developer switch for online play')):
+            self.assertIn(f'ok: {clean} has no test-only gate', passed.stdout)
+            for binary, what in ((marked, 'the test-only gate'),):
                 refused = check(clean, binary)
                 self.assertEqual(refused.returncode, 1)
                 self.assertIn(f'{binary} contains {what}', refused.stderr)
@@ -536,11 +528,7 @@ class DistributionTest(unittest.TestCase):
                 self.assertEqual(unread.returncode, 1)
                 self.assertIn(f'{unreadable} could not be read in full', unread.stderr)
                 self.assertNotIn(f'ok: {unreadable}', unread.stdout)
-            for texts, why in (({'CONTROL_TEXT': 'no marker in this build'}, 'the marker was not found in a binary that uses the open gate'),
-                               ({'SWITCH_TEXT': 'no marker in this build'}, 'the marker was not found in a binary with the developer switch'),
-                               ({'SWITCH_SAYS': 'Gate("built") plays swbf1'}, 'the developer switch opens nothing'),
-                               ({'ORDINARY_TEXT': switch}, 'the developer switch is in an ordinary release binary'),
-                               ({'ORDINARY_SAYS': f'Gate("{switch}") plays swbf1 swbf2'}, 'follows the developer switch')):
+            for texts, why in (({'CONTROL_TEXT': 'no marker in this build'}, 'the marker was not found in a binary that uses the open gate'),):
                 with self.subTest(why=why):
                     broken = check(clean, **texts)
                     self.assertEqual(broken.returncode, 1)

@@ -70,6 +70,14 @@ pub struct Burn {
     pub fx_cooldown: f64,
 }
 
+/// Periodic damage over time left by a debuff aura (e.g. neuro poison).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Poison {
+    pub seconds: f64,
+    pub dps: f64,
+    pub attacker: LifeKey,
+}
+
 /// Everything powers have done to one life.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Received {
@@ -79,15 +87,29 @@ pub struct Received {
     pub regen: Timed,
     pub held: Option<Held>,
     pub burn: Option<Burn>,
+    pub poison: Option<Poison>,
 }
 
 impl Received {
     pub fn new(life: LifeKey) -> Self {
-        Self { life, offense: Timed::default(), defense: Timed::default(), regen: Timed::default(), held: None, burn: None }
+        Self {
+            life,
+            offense: Timed::default(),
+            defense: Timed::default(),
+            regen: Timed::default(),
+            held: None,
+            burn: None,
+            poison: None,
+        }
     }
 
     pub fn is_clear(&self) -> bool {
-        !self.offense.active() && !self.defense.active() && !self.regen.active() && self.held.is_none() && self.burn.is_none()
+        !self.offense.active()
+            && !self.defense.active()
+            && !self.regen.active()
+            && self.held.is_none()
+            && self.burn.is_none()
+            && self.poison.is_none()
     }
 }
 
@@ -252,6 +274,53 @@ impl EffectTable {
     pub fn burning(&self, life: LifeKey) -> Option<Burn> {
         self.get(life).and_then(|r| r.burn)
     }
+
+    /// Give a debuff aura's periodic poison damage. Replaces an active poison
+    /// only when the new one lasts longer (or deals higher damage per second).
+    pub fn give_poison(&mut self, life: LifeKey, attacker: LifeKey, poison: Buff) -> bool {
+        if !(poison.seconds > 0.0 && poison.value > 0.0) {
+            return false;
+        }
+        let Some(row) = self.row(life) else { return false };
+        match &mut row.poison {
+            Some(existing) => {
+                if poison.seconds > existing.seconds || poison.value > existing.dps {
+                    existing.seconds = jsrt::js_max(existing.seconds, poison.seconds);
+                    existing.dps = jsrt::js_max(existing.dps, poison.value);
+                    existing.attacker = attacker;
+                    true
+                } else {
+                    false
+                }
+            }
+            None => {
+                row.poison = Some(Poison { seconds: poison.seconds, dps: poison.value, attacker });
+                true
+            }
+        }
+    }
+
+    /// Step active poison debuffs, reporting each poisoned life.
+    pub fn tick_poisons(&mut self, dt: f64, mut on_poison: impl FnMut(LifeKey, Poison)) {
+        for slot in self.rows.iter_mut() {
+            let Some(row) = slot else { continue };
+            let Some(p) = &mut row.poison else { continue };
+            p.seconds -= dt;
+            let snapshot = *p;
+            if p.seconds <= 0.0 {
+                row.poison = None;
+            }
+            let life = row.life;
+            if row.is_clear() {
+                *slot = None;
+            }
+            on_poison(life, snapshot);
+        }
+    }
+
+    pub fn poisoned(&self, life: LifeKey) -> Option<Poison> {
+        self.get(life).and_then(|r| r.poison)
+    }
 }
 
 #[cfg(test)]
@@ -293,5 +362,24 @@ mod tests {
         assert!(table.get(victim).is_none());
         assert!((total_dmg - 30.0).abs() < 0.7);
         assert!(fx_pulses >= 3);
+    }
+
+    #[test]
+    fn poison_ticks_refreshes_and_expires_cleanly() {
+        let mut table = EffectTable::with_slots(4);
+        let victim = LifeKey { slot: 1, generation: 1, life: 1.0 };
+        let attacker = LifeKey { slot: 2, generation: 1, life: 1.0 };
+        assert!(table.give_poison(victim, attacker, Buff { seconds: 0.5, value: 30.0 }));
+        assert!(!table.give_poison(victim, attacker, Buff { seconds: 0.25, value: 20.0 }));
+        let mut total = 0.0;
+        for _ in 0..40 {
+            table.tick_poisons(1.0 / 60.0, |life, p| {
+                assert_eq!(life, victim);
+                total += p.dps * (1.0 / 60.0);
+            });
+        }
+        assert!(table.poisoned(victim).is_none());
+        assert!(table.get(victim).is_none());
+        assert!((total - 15.0).abs() < 0.6, "expected ~15 poison damage, got {total}");
     }
 }

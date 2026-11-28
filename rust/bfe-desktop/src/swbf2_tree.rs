@@ -69,6 +69,11 @@ pub const BOOKKEEPING: &[&str] = &[
     ".prepare.tmp",
 ];
 
+/// The menus' list of the game's missions at the top of the tree (docs/formats.md), which every
+/// preparation run writes again: no step's product, so no inventory lists it, and an export
+/// carries it like the rest of the tree.
+const MENU_MISSIONS: &str = "missions.json";
+
 /// Temporary files left by an interrupted marker publication.
 fn is_marker_leftover(name: &str) -> bool {
     name.starts_with(".bfe-family.json.") && name.ends_with(".tmp")
@@ -622,10 +627,31 @@ fn identify_install_with(ops: &Ops, install_dir: &Path) -> Checked<Swbf2Install>
         }
         Ok(found)
     };
-    let data = tools_child(ops, &base, "GameData")?;
+    let (data, direct_layout) = match tools_child(ops, &base, "GameData") {
+        Ok(gd) => (gd, false),
+        Err(Problem::Found(missing_gd)) => {
+            // Also accept a mounted disc or direct folder holding BattlefrontII.exe
+            // beside `data/_lvl_pc` or `_lvl_pc` without a `GameData/` wrapper.
+            match tools_child(ops, &base, "BattlefrontII.exe") {
+                Ok(_) => (base.clone(), true),
+                Err(Problem::Found(_)) => return Err(Problem::Found(missing_gd)),
+                Err(other) => return Err(other),
+            }
+        }
+        Err(other) => return Err(other),
+    };
     require(tools_child(ops, &data, "BattlefrontII.exe")?, Kind::File)?;
-    let at = tools_child(ops, &data, "data")?;
-    let lvl_pc = require(tools_child(ops, &at, "_lvl_pc")?, Kind::Dir)?;
+    let lvl_pc = match tools_child(ops, &data, "data") {
+        Ok(at) => require(tools_child(ops, &at, "_lvl_pc")?, Kind::Dir)?,
+        Err(Problem::Found(missing_data)) if direct_layout => {
+            match tools_child(ops, &data, "_lvl_pc") {
+                Ok(direct_lvl) => require(direct_lvl, Kind::Dir)?,
+                Err(Problem::Found(_)) => return Err(Problem::Found(missing_data)),
+                Err(other) => return Err(other),
+            }
+        }
+        Err(other) => return Err(other),
+    };
     require(tools_child(ops, &lvl_pc, "side")?, Kind::Dir)?;
     for name in ["common.lvl", "core.lvl", "mission.lvl", "ingame.lvl", "shell.lvl"] {
         require(tools_child(ops, &lvl_pc, name)?, Kind::File)?;
@@ -712,11 +738,25 @@ impl PayloadCheck {
     }
 }
 
+/// What the 2005 loading screen writes in `common/shell`.
+const LOADING_SCREEN: [&str; 2] = ["load2.json", "load"];
+
 /// Check the map and side layout and look for recognizable products of the released writer.
 /// Damaged or missing 2005 JSON can be regenerated from an otherwise owned tree.
 fn contradicts_2005_layout(ops: &Ops, dir: &Path, check: &mut PayloadCheck) -> Checked<bool> {
-    if check.read(exists(ops, &dir.join("common/shell")))? {
-        return Ok(true);
+    // The 2004 shell (its catalog, movies, ...) shares the folder name with the 2005 loading
+    // screen, which writes only its manifest and its pictures there.
+    let shell = dir.join("common/shell");
+    match check.read(ops.kind(&shell).map_err(io_failure("look up", &shell)))? {
+        None => {}
+        Some(Kind::Dir) => {
+            let entries = check.read(ops.list(&shell).map_err(io_failure("list", &shell)))?;
+            // A copy stopped part way may hold some of them, or none.
+            if entries.iter().any(|(name, _)| !name.to_str().is_some_and(|n| LOADING_SCREEN.contains(&n))) {
+                return Ok(true);
+            }
+        }
+        Some(_) => return Ok(true),
     }
     let foreign = |path: &Path, signature: &[&str]| -> Checked<bool> {
         let Some(value) = read_object(ops, path)? else {
@@ -1107,6 +1147,7 @@ fn classify(
         if !required_products_present(step, listed)
             || (*step == "*" && !shared_streams_present(ops, dir, listed)?)
             || (*step == "common" && generation >= 9 && !first_person_listed(ops, dir, listed)?)
+            || (*step == "common" && generation >= INTERFACE_GENERATION && !interface_listed(listed))
         {
             return Ok(Swbf2Record::Resumable);
         }
@@ -1221,7 +1262,9 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
             return Ok(false);
         };
         if relative.is_empty()
-            && (is_bookkeeping_name(name) || name.eq_ignore_ascii_case(SWBF2_PREPARE_STATE_FILE))
+            && (is_bookkeeping_name(name)
+                || name.eq_ignore_ascii_case(SWBF2_PREPARE_STATE_FILE)
+                || (name.eq_ignore_ascii_case(MENU_MISSIONS) && kind == Kind::File))
         {
             continue;
         }
@@ -1248,6 +1291,17 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
 
 /// Core records, geometry, scripts and stream pairs carry data. Other buffers, such
 /// as an unused animation bank, can legitimately be emitted empty.
+/// The generation from which the shared step also writes the loading screen and the battle
+/// interface: without them the menus offer no 2005 battle and a battle has no HUD.
+const INTERFACE_GENERATION: u32 = 12;
+
+/// The shared step's loading screen and battle interface, listed and not empty.
+fn interface_listed(files: &[Listed]) -> bool {
+    ["common/shell/load2.json", "common/hud/presentation.json"]
+        .iter()
+        .all(|path| files.iter().any(|f| f.path == *path && f.size > 0))
+}
+
 fn required_products_present(step: &str, files: &[Listed]) -> bool {
     if files.iter().any(|f| {
         f.path.starts_with("scripts/")

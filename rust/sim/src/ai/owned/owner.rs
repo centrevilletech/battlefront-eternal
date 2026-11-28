@@ -13,11 +13,83 @@ pub struct Owner {
     process:Process,
     battle:Option<Box<Battle>>,
     pub(super) ground_probe: Option<Box<super::walk::GroundProbe>>,
+    /// Named 2005 navigation calls a mission made while the battle was on
+    /// loan, applied in order when it comes back (`EnableBarriers` /
+    /// `DisableBarriers`, `BlockPlanningGraphArcs` / `UnblockPlanningGraphArcs`).
+    pending_barriers: Vec<(String, NavCall)>,
+}
+
+/// A mission's call on the bots' navigation by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NavCall {
+    /// Authored barriers on (`true`) or off.
+    Barriers(bool),
+    /// Planning-graph arcs blocked (`true`) or unblocked.
+    Arcs(bool),
+}
+
+fn apply_nav_call(nav: &mut crate::ai::nav::route::MapNavigation, name: &str, call: NavCall) -> bool {
+    match call {
+        NavCall::Barriers(enabled) => nav.set_barriers_enabled(name, enabled),
+        NavCall::Arcs(true) => nav.block_planning_arcs(name),
+        NavCall::Arcs(false) => nav.unblock_planning_arcs(name),
+    }
 }
 impl Owner {
     /// The boundary exchange of the admitted battle, for a host writing its banks by name.
     pub(crate) fn exchange_mut(&mut self)->Option<&mut super::exchange::Exchange> { self.battle.as_deref_mut().map(|b|&mut b.exchange) }
 }
+/// Apply named barrier changes in the order a mission made them, and forget them.
+fn apply_pending_barriers(pending: &mut Vec<(String, NavCall)>, nav: &mut crate::ai::nav::route::MapNavigation) {
+    for (name, call) in pending.drain(..) {
+        apply_nav_call(nav, &name, call);
+    }
+}
+
+#[cfg(test)]
+mod pending_barrier_tests {
+    use crate::ai::nav::{math::Vec3, route::MapNavigation, PlannerOptions};
+
+    // An invented gate a mission opens while the bots' battle is on loan and
+    // closes again: the changes wait, then apply in order, once.
+    #[test]
+    fn a_barrier_change_made_while_the_battle_is_away_applies_when_it_returns() {
+        let payload = br#"{"schema":2,"map":"invented_gate","barriers":[
+            {"sourceIndex":0,"enabled":true,"name":"Wicket","xfrm":[1,0,0, 0,1,0, 0,0,1, 10,0,0],"size":[1,4,10],"flags":31}],
+            "hints":[],"paths":[]}"#;
+        let mut nav = MapNavigation::new_swbf2(&bfe_content::json::parse_bytes(payload).unwrap(), None, None, PlannerOptions::default()).unwrap();
+        let blocked = |nav: &mut MapNavigation| nav.barriers.segment_blocked(Vec3::new(0., 0., 0.), Vec3::new(20., 0., 0.), 0.5, 1, None);
+        assert!(blocked(&mut nav));
+        use super::NavCall::Barriers;
+        let mut pending = vec![("wicket".to_string(), Barriers(false))];
+        super::apply_pending_barriers(&mut pending, &mut nav);
+        assert!(!blocked(&mut nav) && pending.is_empty());
+        let mut pending = vec![("WICKET".to_string(), Barriers(false)), ("wicket".to_string(), Barriers(true)), ("nowhere".to_string(), Barriers(false))];
+        super::apply_pending_barriers(&mut pending, &mut nav);
+        assert!(blocked(&mut nav) && pending.is_empty());
+    }
+
+    // An invented bridge arc a mission blocks while the bots' battle is on
+    // loan and opens again: the route between its hubs goes and comes back.
+    #[test]
+    fn an_arc_block_made_while_the_battle_is_away_applies_when_it_returns() {
+        let payload = br#"{"schema":2,"map":"invented_bridge","plan":{"branchCount":5,"hubs":[
+            {"name":"near","position":[0,0,0],"radius":4,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"name":"far","position":[30,0,0],"radius":4,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}],
+            "arcs":[{"name":"Bridge","start":0,"end":1,"filterFlags":1,"typeFlags":0}]}}"#;
+        let mut nav = MapNavigation::new_swbf2(&bfe_content::json::parse_bytes(payload).unwrap(), None, None, PlannerOptions::default()).unwrap();
+        let open = |nav: &MapNavigation| nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap().hub_route_distance(0, 1, 1, false).reachable;
+        assert!(open(&nav));
+        use super::NavCall::Arcs;
+        let mut pending = vec![("bridge".to_string(), Arcs(true))];
+        super::apply_pending_barriers(&mut pending, &mut nav);
+        assert!(!open(&nav) && pending.is_empty());
+        let mut pending = vec![("BRIDGE".to_string(), Arcs(false))];
+        super::apply_pending_barriers(&mut pending, &mut nav);
+        assert!(open(&nav) && pending.is_empty());
+    }
+}
+
 pub struct Battle {
     pub(super) scopes_for_map: &'static super::scopes::Entries,
     pub state:State,
@@ -61,7 +133,7 @@ impl Owner {
             }
         }
     }
-    pub const fn new() -> Self { Self { process: Process::new(), battle: None, ground_probe: None } }
+    pub const fn new() -> Self { Self { process: Process::new(), battle: None, ground_probe: None, pending_barriers: Vec::new() } }
 
     /// createClassicAI/createEnhancedAI starts after the previous battle's
     /// last callback. Process caches move across that boundary exactly once.
@@ -102,7 +174,7 @@ impl Owner {
             mission_no_jet_obstacle_test:input.no_jet_obstacle_test,ai_stay_in_turrets:controls.stay_in_turrets,
             vehicles:bind.vehicles,dense,navigation:bind.nav};
         let options=control::Options {bind,fallback_sensor_range:input.sensor_range,controls:Some(controls),
-            follow_near:input.follow_near,follow_far:input.follow_far,hard:input.hard,lod_disabled:input.lod_disabled};
+            follow_near:input.follow_near,follow_far:input.follow_far,hard:input.hard,lod_disabled:input.lod_disabled,swbf2};
         let mut core=control::Core::new(options,teams,difficulty,c.characters);
         core.prepare(c.posts,c.registry,capacity.repair_jobs as usize);
         let (shared,vehicles)=self.process.begin();
@@ -131,13 +203,66 @@ impl Owner {
     /// Only the battle scope leaves its owner during recursive physical work.
     /// Process caches stay in place for the next battle's cold admission.
     pub(crate) fn take_battle(&mut self)->Option<Box<Battle>> {self.battle.take()}
-    pub(crate) fn return_battle(&mut self,battle:Box<Battle>) {self.battle=Some(battle);}
+    pub(crate) fn return_battle(&mut self,mut battle:Box<Battle>) {
+        apply_pending_barriers(&mut self.pending_barriers, &mut battle.state.navigation.nav);
+        self.battle=Some(battle);
+    }
+    /// Enable or disable the battle's named 2005 planning barriers now, or,
+    /// while the battle is on loan, as soon as it comes back. False without a
+    /// battle or (when it is here) a barrier of that name.
+    pub(crate) fn set_barriers_enabled(&mut self, name: &str, enabled: bool) -> bool {
+        self.nav_call(name, NavCall::Barriers(enabled))
+    }
+    /// Make a named navigation call now, or, while the battle is on loan, as
+    /// soon as it comes back. False without a battle or (when it is here)
+    /// nothing of that name.
+    pub(crate) fn nav_call(&mut self, name: &str, call: NavCall) -> bool {
+        if let Some(battle) = self.battle.as_deref_mut() {
+            return apply_nav_call(&mut battle.state.navigation.nav, name, call);
+        }
+        if !self.battle_on_loan() {
+            return false;
+        }
+        self.pending_barriers.push((name.to_string(), call));
+        true
+    }
     pub(crate) fn battle_on_loan(&self) -> bool { self.battle.is_none() && self.process.active }
     pub fn battle(&self)->Option<&Battle> {self.battle.as_deref()}
     pub fn battle_mut(&mut self)->Option<&mut Battle> {self.battle.as_deref_mut()}
+    /// The current 2005 aim-error sphere radius for a live soldier (bot controller or human),
+    /// or 0 when no battle is active or the soldier carries no sphere.
+    pub(crate) fn soldier_aim_miss_radius(
+        &self,
+        unit_ref: crate::store::Ref<crate::gen::Unit>,
+        generation: f64,
+        controller: Option<crate::store::Ref<crate::gen::Controller>>,
+    ) -> f64 {
+        let Some(battle) = self.battle.as_deref() else { return 0.0; };
+        if let Some(ctl_ref) = controller {
+            return battle
+                .state
+                .controllers
+                .read_reference(ctl_ref)
+                .and_then(|row| row.perception.as_ref())
+                .map_or(0.0, |p| p.miss.radius);
+        }
+        if battle.state.navigation.nav.swbf2.is_none() {
+            return 0.0;
+        }
+        let Some(u_obj) = battle.state.entities.find(super::entities::Entity::Unit(unit_ref)) else {
+            return 0.0;
+        };
+        battle
+            .state
+            .human_miss
+            .get((u_obj as u32) as usize)
+            .filter(|(obj, g, _)| *obj == u_obj && g.to_bits() == generation.to_bits())
+            .map_or(0.0, |(_, _, miss)| miss.radius)
+    }
     /// Call only after the last active frame has returned. Dropping local
     /// agents first releases their shared weapon and vehicle references.
     pub fn finish(&mut self) {
+        self.pending_barriers.clear();
         let Some(battle)=self.battle.take() else{return};
         self.ground_probe = None;
         let Battle {combat,vehicles,..}=*battle;

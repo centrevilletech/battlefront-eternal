@@ -13,8 +13,9 @@ use crate::combat::powers::{EffectTable, Powers};
 /// the soldier's own, `ID_BASE` plus the unit slot.
 pub const SCHEMA: f64 = 517.;
 pub const ID_BASE: f64 = 100000.;
-/// Revision 2 adds the cast and choke parts and makes the melee pose optional.
-pub const REVISION: u16 = 2;
+/// Revision 3 adds the optional tumble pose for Force push/pull/blast knockdown
+/// and recovery phases.
+pub const REVISION: u16 = 3;
 /// Encoded melee pose: state, clock origin, loop, clip length, blade mask, reaction,
 /// swing turn.
 pub const MELEE_LEN: usize = 34;
@@ -22,8 +23,10 @@ pub const MELEE_LEN: usize = 34;
 pub const CAST_LEN: usize = 13;
 /// Encoded choke: the clip the holding power names.
 pub const CHOKE_LEN: usize = 4;
-/// Longest display: revision, part flags and all three parts.
-pub const MAX_LEN: usize = 3 + MELEE_LEN + CAST_LEN + CHOKE_LEN;
+/// Encoded tumble pose: phase, flags, clock origin, angle origin, spin rate, heading.
+pub const TUMBLE_LEN: usize = 22;
+/// Longest display: revision, part flags and all four parts.
+pub const MAX_LEN: usize = 3 + MELEE_LEN + CAST_LEN + CHOKE_LEN + TUMBLE_LEN;
 const NO_REACTION: u16 = u16::MAX;
 /// Longest clip or reaction a pose may name, in seconds.
 const MAX_CLIP: f64 = 600.;
@@ -31,8 +34,13 @@ const HAS_MELEE: u8 = 1;
 const HAS_CAST: u8 = 2;
 const CAST_HELD: u8 = 4;
 const CHOKED: u8 = 8;
+const HAS_TUMBLE: u8 = 16;
 /// Highest fire slot a cast pose names (fire, fire 2, throw).
 const MAX_FIRE_SLOT: u8 = 2;
+/// Highest tumble phase a display names (1 Thrown .. 6 RestDead).
+const MAX_TUMBLE_PHASE: u8 = 6;
+/// Upper bound on airborne tumble spin speed in rad/s (sim draws within [-10, 10]).
+const MAX_TUMBLE_SPIN: f32 = 20.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeleePose {
@@ -65,13 +73,33 @@ pub struct CastPose {
     pub holding: bool,
 }
 
-/// What a remote viewer draws of a hero's combat: any of its three parts may be absent.
+/// A tumbling soldier's phase and recovery state as a world field part:
+/// `origin` is the battle tick at which the phase clock read zero; in `Thrown`
+/// (phase 1) `angle` advances from `angle_origin` at `spin_rate` rad/s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TumblePose {
+    /// 1=Thrown, 2=Tumble, 3=Landed, 4=GetUp, 5=Recover, 6=RestDead.
+    pub phase: u8,
+    /// Bit 0: `front`, bit 1: `bounce`, bits 2..3: `fly_dir` (0..=3).
+    pub flags: u8,
+    /// Battle tick at which this tumble phase's clock read zero.
+    pub origin: f64,
+    /// Spin angle at `origin` in `[0, TAU)` (0 outside `Thrown`).
+    pub angle_origin: f32,
+    /// Airborne spin rate in rad/s (0 outside `Thrown`).
+    pub spin_rate: f32,
+    /// Body yaw offset from `aim_yaw` in `[-PI, PI]`.
+    pub heading: f32,
+}
+
+/// What a remote viewer draws of a hero's or tumbling soldier's combat: any part may be absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Display {
     pub melee: Option<MeleePose>,
     pub cast: Option<CastPose>,
     /// Held by a choke: the clip its power names (0: the default choking clip).
     pub choked: Option<u32>,
+    pub tumble: Option<TumblePose>,
 }
 
 fn f64_at(bytes: &[u8], at: usize) -> f64 {
@@ -155,9 +183,76 @@ impl CastPose {
     }
 }
 
+impl TumblePose {
+    pub fn front(&self) -> bool {
+        self.flags & 1 != 0
+    }
+
+    pub fn bounce(&self) -> bool {
+        self.flags & 2 != 0
+    }
+
+    pub fn fly_dir(&self) -> u8 {
+        (self.flags >> 2) & 3
+    }
+
+    /// `(elapsed_secs, angle_rad, heading_offset_rad)` at `tick`.
+    pub fn at(&self, tick: f64) -> (f64, f64, f64) {
+        let elapsed = ((tick - self.origin) / 60.).max(0.);
+        let angle = if self.phase == 1 {
+            let mut a = f64::from(self.angle_origin) + f64::from(self.spin_rate) * elapsed;
+            let tau = std::f64::consts::TAU;
+            if a.is_finite() {
+                a = a.rem_euclid(tau);
+            } else {
+                a = 0.;
+            }
+            a
+        } else {
+            0.
+        };
+        (elapsed, angle, f64::from(self.heading))
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>) {
+        out.push(self.phase);
+        out.push(self.flags);
+        out.extend_from_slice(&self.origin.to_le_bytes());
+        out.extend_from_slice(&self.angle_origin.to_le_bytes());
+        out.extend_from_slice(&self.spin_rate.to_le_bytes());
+        out.extend_from_slice(&self.heading.to_le_bytes());
+    }
+
+    fn decode_body(bytes: &[u8]) -> Option<Self> {
+        let phase = bytes[0];
+        let flags = bytes[1];
+        if !(1..=MAX_TUMBLE_PHASE).contains(&phase) || flags & !0x0f != 0 {
+            return None;
+        }
+        let origin = f64_at(bytes, 2);
+        let angle_origin = f32::from_le_bytes(bytes[10..14].try_into().unwrap());
+        let spin_rate = f32::from_le_bytes(bytes[14..18].try_into().unwrap());
+        let heading = f32::from_le_bytes(bytes[18..22].try_into().unwrap());
+        if !origin.is_finite()
+            || !angle_origin.is_finite()
+            || !(0. ..=std::f32::consts::TAU).contains(&angle_origin)
+            || !spin_rate.is_finite()
+            || spin_rate.abs() > MAX_TUMBLE_SPIN
+            || !heading.is_finite()
+            || heading.abs() > std::f32::consts::PI + 1e-4
+        {
+            return None;
+        }
+        Some(Self { phase, flags, origin, angle_origin, spin_rate, heading })
+    }
+}
+
 impl Display {
     pub fn is_empty(&self) -> bool {
-        self.melee.is_none() && self.cast.is_none() && self.choked.is_none()
+        self.melee.is_none()
+            && self.cast.is_none()
+            && self.choked.is_none()
+            && self.tumble.is_none()
     }
 
     pub fn encode_into(&self, out: &mut Vec<u8>) {
@@ -166,7 +261,8 @@ impl Display {
         let flags = u8::from(self.melee.is_some()) * HAS_MELEE
             | u8::from(self.cast.is_some()) * HAS_CAST
             | u8::from(self.cast.is_some_and(|c| c.holding)) * CAST_HELD
-            | u8::from(self.choked.is_some()) * CHOKED;
+            | u8::from(self.choked.is_some()) * CHOKED
+            | u8::from(self.tumble.is_some()) * HAS_TUMBLE;
         out.push(flags);
         if let Some(melee) = &self.melee {
             melee.encode_body(out);
@@ -179,6 +275,9 @@ impl Display {
         if let Some(anim) = self.choked {
             out.extend_from_slice(&anim.to_le_bytes());
         }
+        if let Some(tumble) = &self.tumble {
+            tumble.encode_body(out);
+        }
     }
 
     /// A received display, or `None` for bytes no producer writes.
@@ -187,13 +286,16 @@ impl Display {
             return None;
         }
         let flags = bytes[2];
-        if flags & !(HAS_MELEE | HAS_CAST | CAST_HELD | CHOKED) != 0 || (flags & CAST_HELD != 0 && flags & HAS_CAST == 0) {
+        if flags & !(HAS_MELEE | HAS_CAST | CAST_HELD | CHOKED | HAS_TUMBLE) != 0
+            || (flags & CAST_HELD != 0 && flags & HAS_CAST == 0)
+        {
             return None;
         }
         let len = 3
             + usize::from(flags & HAS_MELEE != 0) * MELEE_LEN
             + usize::from(flags & HAS_CAST != 0) * CAST_LEN
-            + usize::from(flags & CHOKED != 0) * CHOKE_LEN;
+            + usize::from(flags & CHOKED != 0) * CHOKE_LEN
+            + usize::from(flags & HAS_TUMBLE != 0) * TUMBLE_LEN;
         if bytes.len() != len {
             return None;
         }
@@ -214,6 +316,10 @@ impl Display {
         }
         if flags & CHOKED != 0 {
             out.choked = Some(u32_at(bytes, at));
+            at += CHOKE_LEN;
+        }
+        if flags & HAS_TUMBLE != 0 {
+            out.tumble = Some(TumblePose::decode_body(&bytes[at..at + TUMBLE_LEN])?);
         }
         Some(out)
     }
@@ -287,6 +393,17 @@ mod tests {
         CastPose { weapon: 0x1357_9bdf, fire_anim: 1, origin: 1210., holding: true }
     }
 
+    fn tumble() -> TumblePose {
+        TumblePose {
+            phase: 1,
+            flags: 0b0101,
+            origin: 1200.,
+            angle_origin: 0.,
+            spin_rate: 6.,
+            heading: -0.75,
+        }
+    }
+
     #[test]
     fn a_display_survives_the_wire_and_replays_the_battles_clocks() {
         let mut bytes = Vec::new();
@@ -295,7 +412,17 @@ mod tests {
             Display { melee: Some(swing()), cast: Some(cast()), ..Display::default() },
             Display { cast: Some(CastPose { holding: false, ..cast() }), ..Display::default() },
             Display { choked: Some(0x2468_ace0), ..Display::default() },
-            Display { melee: Some(MeleePose { reaction: None, ..swing() }), cast: Some(cast()), choked: Some(0) },
+            Display { tumble: Some(tumble()), ..Display::default() },
+            Display {
+                tumble: Some(TumblePose { phase: 6, flags: 0b0010, origin: 1250., angle_origin: 0., spin_rate: 0., heading: 1.25 }),
+                ..Display::default()
+            },
+            Display {
+                melee: Some(MeleePose { reaction: None, ..swing() }),
+                cast: Some(cast()),
+                choked: Some(0),
+                tumble: Some(tumble()),
+            },
             Display::default(),
         ] {
             display.encode_into(&mut bytes);
@@ -313,11 +440,24 @@ mod tests {
         assert_eq!(pose.reaction_at(1229.), None);
         assert!((cast().elapsed(1240.) - 0.5).abs() < 1e-12);
         assert_eq!(cast().elapsed(1200.), 0.);
+        let t = tumble();
+        assert!(t.front() && !t.bounce() && t.fly_dir() == 1);
+        let (elapsed, angle, heading) = t.at(1230.);
+        assert!((elapsed - 0.5).abs() < 1e-12);
+        assert!((angle - 3.0).abs() < 1e-6);
+        assert!((heading + 0.75).abs() < 1e-6);
+        let (_, rested_angle, _) = TumblePose { phase: 4, ..t }.at(1230.);
+        assert_eq!(rested_angle, 0.);
     }
 
     #[test]
     fn bytes_no_producer_writes_are_refused() {
-        let display = Display { melee: Some(MeleePose { state: 1, origin: 3., loop_mode: LoopMode::None, clip_len: 1., blades_off: 0, reaction: Some((2, 4., 0.5)), swing_turn: 0.25 }), cast: Some(cast()), choked: Some(9) };
+        let display = Display {
+            melee: Some(MeleePose { state: 1, origin: 3., loop_mode: LoopMode::None, clip_len: 1., blades_off: 0, reaction: Some((2, 4., 0.5)), swing_turn: 0.25 }),
+            cast: Some(cast()),
+            choked: Some(9),
+            tumble: Some(tumble()),
+        };
         let mut bytes = Vec::new();
         display.encode_into(&mut bytes);
         assert_eq!(bytes.len(), MAX_LEN);
@@ -328,10 +468,12 @@ mod tests {
         };
         let melee = 3;
         let cast_at = melee + MELEE_LEN;
+        let tumble_at = cast_at + CAST_LEN + CHOKE_LEN;
         assert!(refused(&|b| b.truncate(MAX_LEN - 1)));
         assert!(refused(&|b| b.push(0)));
         assert!(refused(&|b| b[0] = 1), "revision 1's layout");
-        assert!(refused(&|b| b[2] |= 0x10), "an unknown part");
+        assert!(refused(&|b| b[0] = 2), "revision 2's layout");
+        assert!(refused(&|b| b[2] |= 0x20), "an unknown part");
         assert!(refused(&|b| b[2] &= !CHOKED), "a part the flags do not name");
         assert!(refused(&|b| { b[2] &= !HAS_CAST; b.drain(cast_at..cast_at + CAST_LEN); }), "a held cast without its pose");
         assert!(refused(&|b| b[cast_at + 4] = 3), "a fire slot no weapon has");
@@ -344,6 +486,13 @@ mod tests {
         assert!(refused(&|b| b[melee + 26..melee + 30].copy_from_slice(&1e9f32.to_le_bytes())));
         assert!(refused(&|b| b[melee + 30..melee + 34].copy_from_slice(&f32::NAN.to_le_bytes())));
         assert!(refused(&|b| b[melee + 30..melee + 34].copy_from_slice(&4f32.to_le_bytes())));
+        assert!(refused(&|b| b[tumble_at] = 0), "phase 0 is not tumbling");
+        assert!(refused(&|b| b[tumble_at] = 7), "phase past RestDead");
+        assert!(refused(&|b| b[tumble_at + 1] = 0x10), "unknown tumble flag bits");
+        assert!(refused(&|b| b[tumble_at + 2..tumble_at + 10].copy_from_slice(&f64::NAN.to_le_bytes())));
+        assert!(refused(&|b| b[tumble_at + 10..tumble_at + 14].copy_from_slice(&(-0.1f32).to_le_bytes())));
+        assert!(refused(&|b| b[tumble_at + 14..tumble_at + 18].copy_from_slice(&25f32.to_le_bytes())));
+        assert!(refused(&|b| b[tumble_at + 18..tumble_at + 22].copy_from_slice(&4f32.to_le_bytes())));
         assert!(refused(&|b| b.truncate(2)));
     }
 }

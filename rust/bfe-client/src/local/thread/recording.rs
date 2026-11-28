@@ -68,7 +68,7 @@ pub(super) fn run<E: Engine>(
             }
         }
         drop(queue);
-        if world.ticks < recording.preroll {
+        if recording.in_preroll() {
             deadline = Instant::now();
         } else {
             deadline += duration;

@@ -71,6 +71,9 @@ pub struct Hulls {
     /// Reused by latchCrews and destroyedCrew; neither search allocates on a tick.
     pub pending_exits: Vec<Ref<SeatLease>>,
     pub pending_deaths: Vec<u32>,
+    /// When true (2005 battles), boarding or returning to seat 0 starts with
+    /// level pitch (0.0) instead of the 2004 -0.12 rad downward bias.
+    pub level_seat_pitch: bool,
 }
 
 /// Vehicles.vacate's options.
@@ -146,11 +149,17 @@ pub fn rest_yaw(v: &Vehicle, i: usize) -> f64 {
 
 /// Vehicle.restAim: a seat's aim as it is taken afresh.
 pub fn rest_aim(v: &mut Vehicle, i: usize) {
+    rest_aim_with(v, i, false);
+}
+
+/// Like `rest_aim`, optionally keeping seat 0 level (2005) instead of the
+/// 2004 -0.12 rad downward bias.
+pub fn rest_aim_with(v: &mut Vehicle, i: usize, level_pitch: bool) {
     let yaw = rest_yaw(v, i);
     let flying = v.flying;
     let seat = &mut v.seats[i];
     seat.aim_yaw = yaw;
-    seat.pitch = if flying { 0.0 } else { -0.12 };
+    seat.pitch = if flying || level_pitch { 0.0 } else { -0.12 };
     seat.look_yaw = None;
     seat.look_pitch = None;
     clamp_aim(v, i);
@@ -234,7 +243,7 @@ impl Hulls {
         let seat = &mut v.seats[index];
         seat.lease = Some(r);
         seat.aim_yaw = rest;
-        seat.pitch = if index == 0 && !flying && (!hover || network) { -0.12 } else { 0.0 };
+        seat.pitch = if index == 0 && !flying && !self.level_seat_pitch && (!hover || network) { -0.12 } else { 0.0 };
         seat.look_yaw = None;
         seat.look_pitch = None;
         lease_views(st, vref);
@@ -607,3 +616,25 @@ pub fn lease_unit(st: &Store, r: Ref<SeatLease>) -> Option<&Unit> {
 
 /// UNIT_SCALE, for frames composed as the JavaScript composes them.
 pub const ONE: Vector3 = UNIT_SCALE;
+
+#[cfg(test)]
+mod pitch_tests {
+    use super::*;
+    use crate::gen::{SeatView, VehicleSeat};
+
+    #[test]
+    fn rest_aim_keeps_2004_downward_bias_and_levels_2005_ground_seats() {
+        let mut v = Vehicle {
+            flying: false,
+            yaw: 0.75,
+            seats: vec![VehicleSeat::default()],
+            seat_views: vec![SeatView { pitch_limits: [-0.5, 0.5], yaw_limits: None, wrap_yaw: false }],
+            ..Vehicle::default()
+        };
+        rest_aim(&mut v, 0);
+        assert!((v.seats[0].pitch - -0.12).abs() < 1e-12);
+        rest_aim_with(&mut v, 0, true);
+        assert!((v.seats[0].pitch - 0.0).abs() < 1e-12);
+        assert!((v.seats[0].aim_yaw - 0.75).abs() < 1e-12);
+    }
+}

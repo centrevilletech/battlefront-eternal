@@ -125,3 +125,95 @@ mod tests {
         assert!(line.ends_with("over 50 ms=2 over 100 ms=1"), "{line}");
     }
 }
+
+/// When the process started: the first thing `app::run` does is read the clock.
+pub static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Seconds since the process started.
+pub fn since_start(now: Instant) -> f64 {
+    now.duration_since(*PROCESS_START.get_or_init(Instant::now)).as_secs_f64()
+}
+
+/// The frames from the first one to the menu: when the first was drawn, when the first screen
+/// with something to do was, when the menu was, and the longest wait between two frames (a
+/// freeze the player would see), one stderr line each.
+#[derive(Default)]
+pub struct StartupLog {
+    last: Option<Instant>,
+    frames: u32,
+    interactive: bool,
+    longest_ms: f32,
+    longest_at: f64,
+    done: bool,
+}
+
+impl StartupLog {
+    /// A startup frame drawn at `now`; `interactive` when it shows a screen the player can act on.
+    pub fn frame(&mut self, now: Instant, interactive: bool) {
+        if self.done {
+            return;
+        }
+        if self.last.is_none() {
+            eprintln!("startup: first frame {:.3} s after start", since_start(now));
+        }
+        if interactive && !self.interactive {
+            self.interactive = true;
+            eprintln!("startup: first screen to act on {:.3} s after start", since_start(now));
+        }
+        self.gap(now);
+    }
+
+    fn gap(&mut self, now: Instant) {
+        if let Some(last) = self.last {
+            let ms = now.duration_since(last).as_secs_f32() * 1000.;
+            if ms > self.longest_ms {
+                self.longest_ms = ms;
+                self.longest_at = since_start(now);
+                // Each new longest wait past a tenth of a second is named as it happens, so a run
+                // that never reaches the menu still says where the window stood still.
+                if ms > 100. && !self.done {
+                    eprintln!("startup: a wait of {ms:.0} ms between two frames, ending {:.1} s after start", self.longest_at);
+                }
+            }
+        }
+        self.last = Some(now);
+        self.frames += 1;
+    }
+
+    /// The menu's first frame, drawn at `now`: the summary line, once.
+    pub fn menu(&mut self, now: Instant) {
+        if self.done {
+            return;
+        }
+        self.gap(now);
+        self.done = true;
+        eprintln!(
+            "startup: menu {:.3} s after start, {} frames, longest wait between two frames {:.0} ms (ending {:.1} s after start)",
+            since_start(now),
+            self.frames,
+            self.longest_ms,
+            self.longest_at
+        );
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_longest_wait_is_the_largest_gap_up_to_the_menu() {
+        let mut log = StartupLog::default();
+        let t = Instant::now();
+        log.frame(t, false);
+        log.frame(t + Duration::from_millis(16), false);
+        log.frame(t + Duration::from_millis(266), true);
+        log.frame(t + Duration::from_millis(282), true);
+        log.menu(t + Duration::from_millis(382));
+        assert_eq!(log.frames, 5);
+        assert!((log.longest_ms - 250.).abs() < 1., "{}", log.longest_ms);
+        log.frame(t + Duration::from_millis(5000), true);
+        assert!((log.longest_ms - 250.).abs() < 1., "frames after the menu do not count");
+    }
+}

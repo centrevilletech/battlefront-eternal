@@ -3,7 +3,6 @@
 //! here is just the angles and their order, as it is in three when
 //! nothing registered a callback.
 
-use jsrt::v8math;
 
 use crate::mathutils::clamp;
 use crate::matrix::Matrix4;
@@ -58,18 +57,6 @@ impl core::str::FromStr for EulerOrder {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s).ok_or(())
     }
-}
-
-/// A proper-Euler order, for
-/// [`crate::mathutils::set_quaternion_from_proper_euler`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ProperEulerOrder {
-    XYX,
-    YZY,
-    ZXZ,
-    XZX,
-    YXY,
-    ZYZ,
 }
 
 /// `THREE.Euler`, r170.

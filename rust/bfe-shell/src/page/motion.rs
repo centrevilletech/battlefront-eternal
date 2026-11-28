@@ -1,5 +1,5 @@
 //! CSS cubic-bezier timing with x inversion, shared by native page motion.
-pub(super) fn ease(t: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+pub(crate) fn ease(t: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let t = t.clamp(0., 1.);
     let mut lo = 0.;
     let mut hi = 1.;

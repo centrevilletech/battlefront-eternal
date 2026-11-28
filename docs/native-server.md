@@ -26,7 +26,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `name` | `"Battlefront Eternal server"` | Public server title (up to 80 characters) |
 | `engine` | `""` | Accepted for compatibility with existing configs and ignored |
 | `data` | `""` | Path to prepared game content root (`BFE_DATA_DIR` overrides). 2004 (`swbf1`) prepared files live directly under `data` (`maps/`, `sides/`, `common/`, `audio/`); 2005 (`swbf2`) files live under `data/swbf2/.content/` |
-| `rotation` | `["swbf1/nab2:rep:conquest"]` | Map rotation entries (`swbf1/<map>:<side>:<mode>`). An entry starting with `swbf2/` names a Battlefront II (2005) battle (`swbf2/<map>:<era>:<mode>`); this build refuses it at startup, before reading the content folder |
+| `rotation` | `["swbf1/nab2:rep:conquest"]` | Map rotation entries (`swbf1/<map>:<side>:<mode>`). An entry starting with `swbf2/` names a Battlefront II (2005) battle (`swbf2/<map>:<era>:<mode>`), played from the 2005 data under `data/swbf2/.content/`; a playlist may mix entries of both games. The installer can prepare either game or both. You can also copy the app's prepared `swbf2/.content` folder there. A new server with only Battlefront II data starts with the first playable mission in its library |
 | `master` | `"https://online.battlefronteternal.com"` | Online directory master URL (`BFE_MASTER_URL` overrides) |
 | `onlineNoticeAccepted` | `false` | Enables master registration and global ban fetches (`BFE_ACCEPT_ONLINE=1` overrides) |
 | `relayPolicy` | `"auto"` | `"auto"`, `"never"`, or `"always"` (`BFE_RELAY_POLICY` overrides) |

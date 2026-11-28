@@ -13,20 +13,25 @@ const MAX_ENVELOPE = 1 << 20, MAX_TREE = 32 << 20, MAX_TREE_JSON = 256 << 20;
 export async function readBody(response, limit, onChunk) {
   const reader = response.body?.getReader();
   if (!reader) return Buffer.alloc(0);
-  const chunks = [];
-  let total = 0;
+  let buffer = Buffer.alloc(0), total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    total += value.byteLength;
-    if (total > limit) {
+    if (value.byteLength > limit - total) {
       await reader.cancel().catch(() => {});
       throw Error("Update server sent more than expected");
     }
-    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    const end = total + value.byteLength;
+    if (end > buffer.length) {
+      const next = Buffer.alloc(Math.min(limit, Math.max(4096, buffer.length * 2, end)));
+      buffer.copy(next, 0, 0, total);
+      buffer = next;
+    }
+    buffer.set(value, total);
+    total = end;
     onChunk?.(value.byteLength);
   }
-  return Buffer.concat(chunks, total);
+  return buffer.subarray(0, total);
 }
 
 // A signing key's id: the start of the SHA-256 of its SubjectPublicKeyInfo.
@@ -49,7 +54,8 @@ export function openEnvelope(envelope, keys) {
 
 // The channel's newest release, verified; null when the channel has none.
 export async function fetchRelease({ channel, keys, fetch, base = FEED, signal }) {
-  const response = await fetch(new URL(`updates/${encodeURIComponent(channel)}.json`, base).href, { signal, cache: "no-store" });
+  const deadline = AbortSignal.timeout(30000);
+  const response = await fetch(new URL(`updates/${encodeURIComponent(channel)}.json`, base).href, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline, cache: "no-store" });
   if (response.status === 404) return null;
   if (!response.ok) throw Error(`The update feed answered ${response.status}`);
   const release = openEnvelope(JSON.parse((await readBody(response, MAX_ENVELOPE)).toString("utf8")), keys);
@@ -62,7 +68,8 @@ export async function fetchRelease({ channel, keys, fetch, base = FEED, signal }
 export async function fetchTree({ release, platform, fetch, base = FEED, signal }) {
   const entry = release.platforms[platform];
   if (!entry) return null;
-  const response = await fetch(new URL(entry.manifest, base).href, { signal, cache: "no-store" });
+  const deadline = AbortSignal.timeout(30000);
+  const response = await fetch(new URL(entry.manifest, base).href, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline, cache: "no-store" });
   if (!response.ok) throw Error(`The update manifest answered ${response.status}`);
   const bytes = await readBody(response, MAX_TREE);
   if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw Error("The update manifest does not match the signed release");

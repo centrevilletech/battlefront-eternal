@@ -298,7 +298,7 @@ fn flat_terrain_world() -> (u32, bfe_sim::collision::State) {
     let terrain = build(Positions::F32(&floor), &indices);
     let map = MapCollision {
         tri_bounds: triangle_bounds(&positions, &indices),
-        grid: Some(TriangleGrid::new(&floor, &indices)),
+        grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
         positions: positions.into(),
         indices: indices.clone().into(),
         polygons: vec![0, 1].into(),

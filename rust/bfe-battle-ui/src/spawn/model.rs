@@ -381,6 +381,8 @@ pub struct SpawnModel {
     last_post: [Option<String>; 3],
     /// Per-team (`[unused, team1, team2]`) `Tab` cycle index into `eligible_posts`.
     post_cycle: [usize; 3],
+    /// A mission cycles from the post the player can currently see selected.
+    pub(super) cycle_from_pick: bool,
     /// Queued model events drained by `SpawnScreenController::sync_model_events`.
     events: Vec<SpawnEvent>,
 }
@@ -402,6 +404,7 @@ impl SpawnModel {
             opened_once: false,
             last_post: [None, None, None],
             post_cycle: [0, 0, 0],
+            cycle_from_pick: false,
             events: Vec::with_capacity(16),
         }
     }
@@ -639,7 +642,12 @@ impl SpawnModel {
             return false;
         }
         let t_slot = (self.team as usize).min(2);
-        let i = self.post_cycle[t_slot] % eligible.len();
+        let next = if self.cycle_from_pick {
+            eligible.iter().position(|p| Some(p.name.as_str()) == self.post.as_deref()).map_or(0, |i| i + 1)
+        } else {
+            self.post_cycle[t_slot]
+        };
+        let i = next % eligible.len();
         self.post_cycle[t_slot] = (i + 1) % eligible.len();
         let name = eligible[i].name.clone();
         self.set_post(Some(name), PostChangeReason::Cycle, true)

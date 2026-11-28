@@ -1,8 +1,9 @@
-//! A client sitting a 2005 battle out: its map-free connection, what the
-//! screen tells the player, and the move to the next battle the server runs,
+//! A client sitting a battle out, of either game: its map-free connection,
+//! what the screen tells the player, and the move to the next battle the server runs,
 //! which needs no action of the player's. The app draws it; this module
 //! decides it, so a test can drive the same steps.
 use super::{lobby::Reason, lobby_client::LobbyClient, rotation::Probe};
+use bfe_family::GameFamily;
 
 /// How long after the next battle was due the client waits for it, and how
 /// long it looks for the server's current battle after a refused join.
@@ -11,12 +12,12 @@ const NEXT_BATTLE_PATIENCE_MS: f64 = 60_000.;
 /// Why this client sits the battle out, as it decided before joining.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// This build does not play the 2005 game.
+    /// This build does not play the battle's game.
     Unavailable,
     /// The player has not prepared the battle's map.
     NoMap,
-    /// The player's prepared game data for the battle is not the server's:
-    /// the server's signed answer gave the join the sit-out role.
+    /// The player's prepared 2005 game data for the battle is not the
+    /// server's: the server's signed answer gave the join the sit-out role.
     OtherData,
 }
 
@@ -95,17 +96,54 @@ impl SitOut {
         Ok(None)
     }
 
-    /// What the screen says while the battle is sat out.
+    /// What the screen says while the battle is sat out: short enough to fit on
+    /// the loading screen's slanted line in every look.
     pub fn message(&self) -> String {
-        let why = match (self.why, self.client.lobby.notice.as_ref().map(|n| n.reason)) {
-            (Why::Unavailable, _) => "Battlefront II (2005) is not available in this build",
-            (Why::OtherData, _) | (Why::NoMap, Some(Reason::ContentMismatch)) => "this battle uses other Battlefront II game data than yours",
-            (Why::NoMap, _) => "you have not prepared this battle's Battlefront II game data",
-        };
-        let next = match &self.client.lobby.next {
-            Some(_) => "The next battle is announced: you join it when it starts.",
-            None => "You join the next battle when it starts.",
-        };
-        format!("SITTING OUT: {why}. {next}")
+        format_message(
+            self.client.game(),
+            self.why,
+            self.client.lobby.notice.as_ref().map(|n| n.reason),
+            self.client.lobby.next.is_some(),
+        )
+    }
+}
+
+fn format_message(
+    game: GameFamily,
+    why: Why,
+    notice_reason: Option<Reason>,
+    announced: bool,
+) -> String {
+    let data = match game { GameFamily::Swbf1 => game.title(), GameFamily::Swbf2 => "Battlefront II" };
+    let why = match (why, notice_reason) {
+        (Why::Unavailable, _) => format!("{data} unavailable"),
+        (Why::OtherData, _) | (Why::NoMap, Some(Reason::ContentMismatch)) => format!("other {data} data"),
+        (Why::NoMap, _) => format!("no {data} map"),
+    };
+    let next = if announced { "Next soon." } else { "Joining next." };
+    format!("SITTING OUT: {why}. {next}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every sit-out notice fits on the loading screen's slanted disk line (centered 252
+    // interface units from the right edge, turned 0.866 and tilted 14 deg) in all three looks.
+    #[test]
+    fn every_sit_out_notice_fits_the_loading_line() {
+        for game in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let name = match game { GameFamily::Swbf1 => "Battlefront (2004)", GameFamily::Swbf2 => "Battlefront II" };
+            for why in [Why::Unavailable, Why::NoMap, Why::OtherData] {
+                for reason in [None, Some(Reason::MissingContent), Some(Reason::ContentMismatch)] {
+                    for announced in [false, true] {
+                        let line = format_message(game, why, reason, announced);
+                        assert!(line.starts_with("SITTING OUT: "), "{line}");
+                        assert!(line.contains(name), "{line}");
+                        assert!(line.chars().count() <= 58, "too long ({}): {line}", line.chars().count());
+                    }
+                }
+            }
+        }
     }
 }

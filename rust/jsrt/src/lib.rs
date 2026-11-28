@@ -8,11 +8,9 @@ pub mod map;
 pub mod numfmt;
 pub mod rng;
 pub mod sort;
-pub mod text;
-pub mod v8math;
 
 pub use conv::*;
-pub use map::{JsMap, JsSet};
+pub use map::JsMap;
 pub use rng::{ClassicRandom, Mulberry32, RandomStreams};
 
 /// Whether a JavaScript number is falsy (`x || d` picks `d`): zero of
@@ -32,12 +30,6 @@ pub fn num_truthy(x: f64) -> bool {
 #[inline(always)]
 pub fn num_or(x: f64, d: f64) -> f64 {
     if num_falsy(x) { d } else { x }
-}
-
-/// Whether a JavaScript string is falsy: only the empty string.
-#[inline(always)]
-pub fn str_falsy(s: &str) -> bool {
-    s.is_empty()
 }
 
 /// SameValueZero, the equality `Map`, `Set`, `Array.includes` and

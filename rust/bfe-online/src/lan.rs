@@ -319,7 +319,8 @@ pub fn discover_lan(options: LanDiscoveryOptions) -> Result<Vec<ServerEntry>, St
     while Instant::now() < deadline {
         let mut received_any = false;
         for sock in [sock4.as_ref(), sock6.as_ref()].into_iter().flatten() {
-            while let Ok((n, remote)) = sock.recv_from(&mut buf) {
+            for _ in 0..64 {
+                let Ok((n, remote)) = sock.recv_from(&mut buf) else { break };
                 received_any = true;
                 if n > MAX_LAN_PACKET {
                     continue;

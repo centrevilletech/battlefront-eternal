@@ -270,6 +270,12 @@ fn missile_side_name(name: &str) -> bool {
 }
 
 impl HullRig {
+    pub fn try_new(desc: &HullDesc) -> Result<HullRig, String> {
+        bfe_content::derived::validate_bone_parents(desc.bones.len(), |i| f64::from(desc.bones[i].parent))?;
+        Ok(Self::new(desc))
+    }
+
+    /// Vehicle templates from battle admission already have checked skeletons.
     pub fn new(desc: &HullDesc) -> HullRig {
         let skeleton = Skeleton::new(&desc.bones, true);
         let mut tree = TransformTree::new();

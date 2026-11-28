@@ -8,8 +8,10 @@
 
 use bfe_wide::Wide;
 use crate::battle::rules::events::{
-    Event, EventQueue, EventRules, ObjectHandle, Outcome, Reinforcements, RuleActions,
+    Event, EventQueue, EventRules, FlagChange, ObjectHandle, Outcome, Reinforcements, RuleActions,
 };
+use crate::gen::Character;
+use crate::store::Ref;
 use crate::battle::spawning::TEAM_COUNT;
 use crate::battle::rules::{awards::{Credit, Destroyed, SystemTransition}, objects::key};
 
@@ -273,6 +275,21 @@ fn dispatch_single_event(
                 call_out,
             )
         }
+        PendingEvent::RegionEntered { region, character, team, human } => {
+            if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
+            let who = ctx.host_mut().ensure_character(character, team, human).map(|(id, _)| id);
+            let args = [ScriptValue::Number(region.saturating_add(1) as f32), who.map_or(ScriptValue::Nil, |id| ScriptValue::Number(id as f32))];
+            dispatch_family(ctx, query, &args, &mut current.next_listener_id, call_out)
+        }
+        PendingEvent::FlagChanged { flag, character, .. } => {
+            if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
+            let name = with_actions(|a| a.ctf().and_then(|c| c.flags.get(flag as usize)).map(|f| f.name.clone())).flatten();
+            let Some(name) = name else { return Ok(true) };
+            let name = ScriptValue::String(ctx.vm_mut().intern_bytes(name.as_bytes())?);
+            let who = character.and_then(|(r, team, human)| ctx.host_mut().ensure_character(r, team, human).map(|(id, _)| id));
+            let args = [name, who.map_or(ScriptValue::Nil, |id| ScriptValue::Number(id as f32))];
+            dispatch_family(ctx, query, &args, &mut current.next_listener_id, call_out)
+        }
         PendingEvent::NamedObject { object, family, team, credit, .. } => {
             if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
             let value = ensure_object_userdata(ctx, object.clone())?;
@@ -286,6 +303,24 @@ fn dispatch_single_event(
             let result = dispatch_family(ctx, query, &args, &mut current.next_listener_id, call_out);
             ctx.host_mut().syncing_damage = false;
             ctx.host_mut().active_object = None;
+            result
+        }
+        PendingEvent::Post { object, family } => {
+            if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
+            let post = ensure_object_userdata(ctx, object)?;
+            // Capture and neutralize name who holds the post (a table of characters: none known here);
+            // a destroyed post its killer (not known either); a post back, the post alone.
+            let holding = matches!(family, ListenerFamily::FinishCapture | ListenerFamily::FinishNeutralize);
+            let (context, kept) = if holding {
+                let table = ScriptValue::Table(ctx.vm_mut().create_table()?);
+                (table, Some(ctx.vm_mut().create_ref(table)?))
+            } else {
+                (ScriptValue::Nil, None)
+            };
+            let args = [post, context];
+            let count = if family == ListenerFamily::CommandPostRespawn { 1 } else { 2 };
+            let result = dispatch_family(ctx, query, &args[..count], &mut current.next_listener_id, call_out);
+            if let Some(kept) = kept { ctx.vm_mut().release_ref(kept); }
             result
         }
     }
@@ -308,6 +343,9 @@ impl ListenerQuery {
             PendingEvent::TeamPointsChanged { seq, .. } => (ListenerFamily::TeamPointsChange, None, 0, *seq),
             PendingEvent::TimerElapsed { timer_id, .. } => (ListenerFamily::TimerElapse, None, *timer_id, 0),
             PendingEvent::NamedObject { family, object, .. } => (*family, Some(key(object)), 0, 0),
+            PendingEvent::RegionEntered { region, .. } => (ListenerFamily::EnterRegion, None, region.saturating_add(1), 0),
+            PendingEvent::FlagChanged { family, .. } => (*family, None, 0, 0),
+            PendingEvent::Post { family, .. } => (*family, None, 0, 0),
         };
         let primary = |team| team == host.config.own_team || team == host.config.foe_team;
         let victory_event = match event {
@@ -628,14 +666,16 @@ impl ScriptRules {
     fn check_decision_deadlines(&mut self, actions: &mut dyn RuleActions) {
         if self.host.outcome.is_some() || actions.committed_outcome().is_some() { return; }
         let tick = self.host.tick;
-        if self.host.target_deadline.is_none() && actions.target_winner().is_some() {
+        let [a, b] = self.primary_scores(actions);
+        let target = self.decision_target(actions);
+        if self.host.target_deadline.is_none() && actions.target_winner().is_some()
+            && target.is_some_and(|target| a.1.max(b.1) >= target) {
             self.host.target_deadline = Some(tick.saturating_add(1_800));
         }
         let target_due = self.host.target_deadline.is_some_and(|due| tick >= due);
         let degraded_due = self.host.degraded_deadline.is_some_and(|due| tick >= due);
         if !target_due && !degraded_due { return; }
-        let [a, b] = self.primary_scores(actions);
-        if target_due && !actions.score_limit().is_some_and(|target| a.1.max(b.1) >= target) {
+        if target_due && !target.is_some_and(|target| a.1.max(b.1) >= target) {
             self.host.target_deadline = None;
             actions.rearm_score_target();
             if !degraded_due { return; }
@@ -647,6 +687,21 @@ impl ScriptRules {
                 Outcome::Loser(team) => BattleOutcome::Defeat(team as i32),
                 Outcome::Draw => BattleOutcome::Draw(Vec::new()),
             });
+        }
+    }
+
+    /// The points a team must reach before the battle is decided from the scores: the limit the
+    /// mission's script plays to when it names it for the HUD (`ScriptCB_ShowHuntScoreLimit`: 1 the
+    /// hunt limit, 2 the assault limit, 3 the uber limit, or `ScriptCB_GetCTFCaptureLimit` for flag
+    /// modes), else the battle's target.
+    fn decision_target(&self, actions: &dyn RuleActions) -> Option<u32> {
+        let config = &self.host.config;
+        match self.host.match_flags.hud_score_limit_mode {
+            Some(1) => Some(config.effective_hunt_score_limit()),
+            Some(2) => Some(config.effective_assault_score_limit(actions.score_limit())),
+            Some(3) => Some(config.effective_uber_score_limit()),
+            _ if self.host.ctf_capture_limit.is_some() => self.host.ctf_capture_limit,
+            _ => actions.score_limit(),
         }
     }
 
@@ -796,14 +851,33 @@ impl ScriptRules {
                         arm_gen: t.arm_gen,
                     }
                 }
-                Event::PostCaptured { .. }
-                | Event::PostNeutralized { .. }
-                | Event::PostLost { .. }
-                | Event::MobilePostOwner { .. }
+                Event::PostCaptured { post, .. } | Event::PostNeutralized { post, .. } | Event::PostLost { post, .. } => {
+                    let family = match ev {
+                        Event::PostCaptured { .. } => ListenerFamily::FinishCapture,
+                        Event::PostNeutralized { .. } => ListenerFamily::FinishNeutralize,
+                        _ => ListenerFamily::CommandPostKill,
+                    };
+                    // Only for a mission that listens: one that does not keeps its deliveries as they were.
+                    if self.host.listener_bucket(family).is_empty() { continue; }
+                    PendingEvent::Post { object: ObjectHandle::Post(crate::gen::SpawnPost::Post(*post)), family }
+                }
+                Event::MobilePostOwner { .. }
                 | Event::MobilePostLost { .. }
-                | Event::RegionEntered { .. }
-                | Event::RegionLeft { .. }
-                | Event::FlagChanged { .. } => continue,
+                => continue,
+                Event::RegionEntered { region, character } => {
+                    let team = actions.character_team(*character).map_or(0, |t| t as i32);
+                    PendingEvent::RegionEntered { region: *region, character: *character, team,
+                        human: actions.character_is_human(*character).ok() }
+                }
+                Event::FlagChanged { flag, change } => {
+                    let who = |r: Ref<Character>| Some((r, actions.character_team(r).map_or(0, |t| t as i32), actions.character_is_human(r).ok()));
+                    let (family, character) = match change {
+                        FlagChange::PickedUp(r) => (ListenerFamily::FlagPickUp, who(*r)),
+                        FlagChange::Dropped(r) => (ListenerFamily::FlagDrop, who(*r)),
+                        FlagChange::Reset => (ListenerFamily::FlagReset, None),
+                    };
+                    PendingEvent::FlagChanged { flag: *flag, family, character }
+                }
             };
 
             if !self.host.queue_delivery(pending) {

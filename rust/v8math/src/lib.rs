@@ -19,7 +19,7 @@ pub use trig::{cos, sin, sin_cos, tan};
 
 /// The NaN V8's fdlibm returns where it returns
 /// `std::numeric_limits<double>::signaling_NaN()`.
-pub(crate) const SIGNALING_NAN: f64 = f64::from_bits(0x7FF4_0000_0000_0000);
+pub(crate) const SIGNALING_NAN: f64 = from_words(0x7ff4_0000, 0);
 
 /// The high 32 bits of `x`.
 #[inline(always)]
@@ -36,19 +36,21 @@ pub(crate) fn lo(x: f64) -> u32 {
 /// `x` with its high 32 bits replaced by `v`.
 #[inline(always)]
 pub(crate) fn with_hi(x: f64, v: u32) -> f64 {
-    f64::from_bits((x.to_bits() & 0x0000_0000_FFFF_FFFF) | ((v as u64) << 32))
+    from_words(v, lo(x))
 }
 
 /// `x` with its low 32 bits replaced by `v`.
 #[inline(always)]
 pub(crate) fn with_lo(x: f64, v: u32) -> f64 {
-    f64::from_bits((x.to_bits() & 0xFFFF_FFFF_0000_0000) | (v as u64))
+    from_words(hi(x), v)
 }
 
 /// The double whose high and low 32 bits are `hi` and `lo`.
 #[inline(always)]
-pub(crate) fn from_words(hi: u32, lo: u32) -> f64 {
-    f64::from_bits(((hi as u64) << 32) | (lo as u64))
+pub(crate) const fn from_words(hi: u32, lo: u32) -> f64 {
+    let [a, b, c, d] = hi.to_be_bytes();
+    let [e, f, g, h] = lo.to_be_bytes();
+    f64::from_be_bytes([a, b, c, d, e, f, g, h])
 }
 
 /// `x * 2^n`, correctly rounded, as the C library's `scalbn` (fdlibm's,
@@ -60,21 +62,20 @@ pub(crate) fn scalbn(x: f64, n: i32) -> f64 {
     const HUGE: f64 = 1.0e+300;
     const TINY: f64 = 1.0e-300;
     let mut x = x;
-    let mut ix = x.to_bits();
-    let mut k = ((ix >> 52) & 0x7FF) as i64;
+    let mut high = hi(x);
+    let mut k = ((high >> 20) & 0x7ff) as i32;
     if k == 0 {
         // 0 or subnormal x
-        if ix & 0x000F_FFFF_FFFF_FFFF == 0 {
+        if x == 0.0 {
             return x;
         }
         x *= TWO54;
-        ix = x.to_bits();
-        k = ((ix >> 52) & 0x7FF) as i64 - 54;
+        high = hi(x);
+        k = ((high >> 20) & 0x7ff) as i32 - 54;
     }
     if k == 0x7FF {
         return x + x; // NaN or Inf
     }
-    let n = n as i64;
     if n < -50000 {
         return TINY * TINY.copysign(x); // underflow
     }
@@ -84,13 +85,13 @@ pub(crate) fn scalbn(x: f64, n: i32) -> f64 {
     k += n;
     if k > 0 {
         // normal result
-        return f64::from_bits((ix & 0x800F_FFFF_FFFF_FFFF) | ((k as u64) << 52));
+        return with_hi(x, (high & 0x800f_ffff) | ((k as u32) << 20));
     }
     if k <= -54 {
         return TINY * TINY.copysign(x); // underflow
     }
     k += 54; // subnormal result
-    f64::from_bits((ix & 0x800F_FFFF_FFFF_FFFF) | ((k as u64) << 52)) * TWOM54
+    with_hi(x, (high & 0x800f_ffff) | ((k as u32) << 20)) * TWOM54
 }
 
 /// ECMAScript ToUint32, what `x >>> 0` computes: NaN and the infinities give
@@ -308,6 +309,22 @@ mod tests {
     }
 
     /// Results of Node 24.22 (V8 13.6), as bit patterns.
+    #[test]
+    fn scaling_keeps_the_fraction_and_handles_extreme_exponents() {
+        for exponent in 1..0x7ff {
+            for sign in [0, 1 << 31] {
+                let high = sign | (exponent << 20) | 0x02468;
+                let x = from_words(high, 0x1357_9bdf);
+                assert_eq!(scalbn(x, 0).to_be_bytes(), x.to_be_bytes());
+                if exponent > 1 {
+                    assert_eq!(scalbn(x, -1).to_be_bytes(), from_words(high - (1 << 20), lo(x)).to_be_bytes());
+                }
+                assert_eq!(scalbn(x, i32::MIN).to_be_bytes(), 0.0_f64.copysign(x).to_be_bytes());
+                assert_eq!(scalbn(x, i32::MAX), f64::INFINITY.copysign(x));
+            }
+        }
+    }
+
     #[test]
     fn matches_node_24() {
         let cases: &[(&str, &[u64], u64)] = &[

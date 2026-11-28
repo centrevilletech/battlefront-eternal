@@ -49,14 +49,32 @@ struct Flash {
     muzzle: rounds::Muzzle,
 }
 
+#[derive(Clone, Copy)]
+enum FlashSource {
+    Weapon(usize),
+    Round(usize),
+}
+
+#[derive(Clone, Copy)]
+struct PendingLaunch {
+    slot: usize,
+    id: u32,
+    generation: u32,
+    owner: (u32, u32),
+    weapon: usize,
+    end: f64,
+    source: FlashSource,
+}
+
 pub struct MissionEffects {
     groups: Groups,
     events: events::EventBindings,
     weapon_flash: Vec<(Flash, Vec<usize>)>,
     round_flash: Vec<Flash>,
     launches: Vec<Option<(u32, u32)>>,
+    pending_launches: Vec<PendingLaunch>,
     owners: Vec<((u32, u32), f64, usize)>,
-    barrel_flashes: Vec<((u32, u32), rounds::MeshFlash)>,
+    barrel_flashes: Vec<((u32, u32), usize, rounds::MeshFlash)>,
     waiting: Vec<(Burst, Option<f64>)>,
     stopping: Vec<(Option<u64>, u32, f64)>,
     group_count: usize,
@@ -116,7 +134,7 @@ fn flash(groups: &Groups, owner: &str) -> Vec<usize> {
     }
     result
 }
-fn hit_groups(def: &Value, names: &[(String, usize)]) -> [Option<usize>; 6] {
+pub(in crate::online) fn hit_groups(def: &Value, names: &[(String, usize)]) -> [Option<usize>; 6] {
     let field = |key| {
         def.get(key)
             .and_then(Value::as_str)
@@ -130,7 +148,9 @@ fn hit_groups(def: &Value, names: &[(String, usize)]) -> [Option<usize>; 6] {
         solid,
         field("ImpactEffectSoft").or(solid),
         field("ImpactEffectRigid").or(solid),
-        field("ImpactEffectWater").or(any),
+        field("ImpactEffectWater")
+            .or(any)
+            .or_else(|| group(names, "watersplash_ord")),
         None,
     ]
 }
@@ -269,6 +289,7 @@ impl MissionEffects {
             weapon_flash,
             round_flash,
             launches: vec![None; combat.bolts.len()],
+            pending_launches: Vec::with_capacity(net_limits::RECORDS),
             owners: Vec::with_capacity(net_limits::RECORDS),
             barrel_flashes: Vec::with_capacity(net_limits::RECORDS),
             waiting: Vec::with_capacity(net_limits::RECORDS),
@@ -319,17 +340,87 @@ impl MissionEffects {
         self.weapon_flash.get(id).map(|(flash, _)| flash.muzzle)
     }
 
-    pub(in crate::online) fn draw_barrel_flashes(
-        &self,
+    pub(in crate::online) fn barrel_flashes_mut(
+        &mut self,
+    ) -> &mut [((u32, u32), usize, rounds::MeshFlash)] {
+        &mut self.barrel_flashes
+    }
+
+    fn flash_of(&self, source: FlashSource) -> &Flash {
+        match source {
+            FlashSource::Weapon(w) => &self.weapon_flash[w].0,
+            FlashSource::Round(r) => &self.round_flash[r],
+        }
+    }
+
+    fn emit_launch(
+        &mut self,
+        launch: PendingLaunch,
+        id: u32,
+        at: [f64; 3],
+        direction: [f64; 3],
+        flight: f64,
+        effects: &mut Spawner,
+    ) {
+        let (muzzle, group_count) = {
+            let flash = self.flash_of(launch.source);
+            (flash.muzzle, flash.groups.len())
+        };
+        if let Some(mesh) = rounds::MeshFlash::at_point(at, direction, flight, muzzle) {
+            if self.barrel_flashes.len() < self.barrel_flashes.capacity() {
+                self.barrel_flashes.push((launch.owner, launch.weapon, mesh));
+            } else {
+                self.refused = self.refused.saturating_add(1);
+            }
+        }
+        for gi in 0..group_count {
+            let g = self.flash_of(launch.source).groups[gi];
+            if self.stopping.len() == self.stopping.capacity() {
+                self.refused = self.refused.saturating_add(1);
+                continue;
+            }
+            if let Some(handle) = effects.start(g, at, [0.; 3], Some(direction), id) {
+                self.stopping.push((None, handle, launch.end));
+                self.bursts = self.bursts.saturating_add(1);
+            } else {
+                self.refused = self.refused.saturating_add(1);
+            }
+        }
+    }
+
+    /// Emit muzzle flash meshes and `MuzzleFlashEffect` bursts once bolts have been
+    /// aimed against the frame's posed 1P/3P weapon barrels, before `effects.frame()`.
+    pub(in crate::online::combat) fn flush_launches(
+        &mut self,
         tick: f64,
-        particles: &mut crate::online::particles::Particles,
-        bridge: &mut crate::render_bridge::Bridge,
-        posed: impl Fn((u32, u32)) -> bool,
-    ) -> u64 {
-        self.barrel_flashes
-            .iter()
-            .filter(|(owner, flash)| !posed(*owner) && flash.draw(tick, particles, bridge))
-            .count() as u64
+        bolts: &[Bolt],
+        effects: &mut Spawner,
+        mut muzzle: impl FnMut((u32, u32), usize) -> Option<[f64; 3]>,
+    ) {
+        let mut i = 0;
+        while i < self.pending_launches.len() {
+            let launch = self.pending_launches[i];
+            i += 1;
+            let Some(b) = bolts
+                .get(launch.slot)
+                .filter(|b| b.active && b.id == launch.id && b.generation == launch.generation)
+            else {
+                continue;
+            };
+            if launch.end <= tick {
+                continue;
+            }
+            let at = if b.aimed {
+                std::array::from_fn(|j| b.position[j] + b.offset[j])
+            } else if let Some(m) = muzzle(launch.owner, b.definition) {
+                let d2: f64 = (0..3).map(|j| (m[j] - b.position[j]).powi(2)).sum();
+                if d2 <= 400. { m } else { b.position }
+            } else {
+                b.position
+            };
+            self.emit_launch(launch, b.id, at, b.direction, b.flight, effects);
+        }
+        self.pending_launches.clear();
     }
 
     /// Resolve once for a contact, deflection or force-power source. Repeated fields retain their order.
@@ -396,6 +487,10 @@ impl MissionEffects {
         self.mounts.retire(owner, generation);
     }
 
+    /// The exhaustEffects setting: Enhanced craft exhaust or the craft's own alone.
+    pub(crate) fn set_enhanced_exhaust(&mut self, enhanced: bool) {
+        self.mounts.enhanced = enhanced;
+    }
     pub(super) fn frame(
         &mut self,
         receiver: &Receiver,
@@ -410,6 +505,7 @@ impl MissionEffects {
             .is_some_and(|e| e != receiver.epoch)
         {
             self.launches.fill(None);
+            self.pending_launches.clear();
             self.waiting.clear();
             for (_, handle, _) in self.stopping.drain(..) {
                 effects.stop(handle);
@@ -428,7 +524,7 @@ impl MissionEffects {
         self.blast_lights.read(receiver);
         // A salvo can publish several pellets, or retransmit its launch after the muzzle has gone.
         self.owners.retain(|(_, stamp, _)| *stamp >= tick - 60.);
-        self.barrel_flashes.retain(|(_, flash)| tick < flash.ends());
+        self.barrel_flashes.retain(|(_, _, flash)| tick < flash.ends());
         for (i, b) in bolts.iter().enumerate() {
             if !b.active || b.flight > tick || self.launches[i] == Some((b.id, b.generation)) {
                 continue;
@@ -444,38 +540,42 @@ impl MissionEffects {
                 continue;
             }
             self.owners.push(key);
-            let held = [kind::SOLDIER, kind::DROIDEKA, kind::TURRET]
+            let held_weapon = [kind::SOLDIER, kind::DROIDEKA, kind::TURRET]
                 .into_iter()
                 .find_map(|k| receiver.record(k, owner.0 as f64, owner.1 as f64))
-                .and_then(|row| self.weapon_flash.get(row[r::WEAPON] as usize))
-                .filter(|(_, ids)| ids.contains(&b.definition))
-                .map(|(flash, _)| flash);
-            let Some(flash) = held.or_else(|| self.round_flash.get(b.definition)) else {
+                .map(|row| row[r::WEAPON] as usize)
+                .filter(|&w| {
+                    self.weapon_flash
+                        .get(w)
+                        .is_some_and(|(_, ids)| ids.contains(&b.definition))
+                });
+            let (weapon, source) = if let Some(w) = held_weapon {
+                (w, FlashSource::Weapon(w))
+            } else if b.definition < self.round_flash.len() {
+                (0, FlashSource::Round(b.definition))
+            } else {
                 continue;
             };
-            let end = b.flight + flash.muzzle.ticks;
+            let end = b.flight + self.flash_of(source).muzzle.ticks;
             if end <= tick {
                 continue;
             }
-            if let Some(mesh) = rounds::MeshFlash::at_barrel(b, flash.muzzle) {
-                if self.barrel_flashes.len() < self.barrel_flashes.capacity() {
-                    self.barrel_flashes.push((owner, mesh));
-                } else {
-                    self.refused = self.refused.saturating_add(1);
-                }
-            }
-            for &g in &flash.groups {
-                if self.stopping.len() == self.stopping.capacity() {
-                    self.refused = self.refused.saturating_add(1);
-                    continue;
-                }
+            let launch = PendingLaunch {
+                slot: i,
+                id: b.id,
+                generation: b.generation,
+                owner,
+                weapon,
+                end,
+                source,
+            };
+            if b.aimed {
                 let at = std::array::from_fn(|j| b.position[j] + b.offset[j]);
-                if let Some(handle) = effects.start(g, at, [0.; 3], Some(b.direction), b.id) {
-                    self.stopping.push((None, handle, end));
-                    self.bursts = self.bursts.saturating_add(1);
-                } else {
-                    self.refused = self.refused.saturating_add(1);
-                }
+                self.emit_launch(launch, b.id, at, b.direction, b.flight, effects);
+            } else if self.pending_launches.len() < self.pending_launches.capacity() {
+                self.pending_launches.push(launch);
+            } else {
+                self.refused = self.refused.saturating_add(1);
             }
         }
         self.stopping.retain(|&(_, handle, release)| {
@@ -553,6 +653,9 @@ mod tests {
             .unwrap();
         let hits = hit_groups(&v, &[("mote".into(), 2), ("pebble".into(), 9)]);
         assert_eq!(hits, [Some(2), Some(2), Some(2), Some(9), Some(2), None]);
+        let dry = bfe_content::json::parse(r#"{"ImpactEffectTerrain":"Dust"}"#).unwrap();
+        let hits = hit_groups(&dry, &[("dust".into(), 4), ("watersplash_ord".into(), 7)]);
+        assert_eq!(hits, [Some(4), Some(4), Some(4), Some(4), Some(7), None]);
     }
     #[test]
     fn weapon_fire_effect_reads_muzzle_flash_effect_only() {

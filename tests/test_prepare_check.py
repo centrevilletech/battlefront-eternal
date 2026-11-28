@@ -130,16 +130,81 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(found["GameData/Data/_LVL_PC/Movies/shell.mvs"]["code"], "damaged")
         self.assertIn("isn't a Star Wars Battlefront archive", found["GameData/Data/_LVL_PC/Movies/shell.mvs"]["message"])
 
+    def test_an_archive_cut_short_is_found_before_preparing(self):
+        whole = ucfb(b"made-up army records " * 40)
+        write(self.game / "SIDE" / "geo.lvl", whole[: len(whole) // 2])
+        found = {entry["path"]: entry for entry in self.check()["problems"]}
+        self.assertEqual(found["GameData/Data/_LVL_PC/SIDE/geo.lvl"]["code"], "cut")
+        self.assertIn("shorter than the game says it should be", found["GameData/Data/_LVL_PC/SIDE/geo.lvl"]["message"])
+        self.assertFalse(self.check()["ok"])
+        self.assertEqual(prepare_check.cut_archives(self.game), ["GameData/Data/_LVL_PC/SIDE/geo.lvl"])
+        write(self.game / "SIDE" / "geo.lvl", whole)
+        self.assertNotIn("GameData/Data/_LVL_PC/SIDE/geo.lvl", {entry["path"] for entry in self.check()["problems"]})
+        self.assertEqual(prepare_check.cut_archives(self.game), [])
+
     @unittest.skipIf(os.path.normcase("A") == os.path.normcase("a") or Path(__file__.upper()).exists(),
                      "the file system matches names without regard to case")
-    def test_a_folder_spelled_otherwise_is_the_one_problem_on_linux(self):
+    def test_altered_letter_case_passes_check_on_linux(self):
         (self.game / "SIDE").rename(self.game / "Side")
-        found = self.check()["problems"]
-        self.assertEqual([(entry["code"], entry["path"]) for entry in found], [("misnamed", "GameData/Data/_LVL_PC/SIDE")],
-                         "the armies below it aren't reported again")
-        self.assertIn("is spelled Side in this copy, where it must be SIDE", found[0]["message"])
+        (self.game / "Side" / "geo.lvl").rename(self.game / "Side" / "GEO.LVL")
+        (self.game / "core.lvl").rename(self.game / "CORE.LVL")
+        (self.game / "GEO").rename(self.game / "geo")
+        (self.game / "geo" / "geo1.lvl").rename(self.game / "geo" / "GEO1.LVL")
+        (self.game / "Sound").rename(self.game / "sound")
+        (self.install.data / "Battlefront.exe").rename(self.install.data / "battlefront.exe")
         self.game.rename(self.game.parent / "_lvl_pc")
-        self.assertEqual(self.problems(), [("misnamed", "GameData/Data/_LVL_PC")], "a missing folder stops the check")
+        report = self.check()
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(report["problems"], [])
+        self.assertEqual(report["maps"], ["geo1"])
+        # A damaged file under altered letter case is still caught.
+        write(self.game.parent / "_lvl_pc" / "Side" / "GEO.LVL", b"bad")
+        found = {entry["code"] for entry in self.check()["problems"]}
+        self.assertEqual(found, {"damaged"})
+
+    @unittest.skipIf(os.path.normcase("A") == os.path.normcase("a") or Path(__file__.upper()).exists(),
+                     "the file system matches names without regard to case")
+    def test_the_command_resolves_lowercase_gamedata_tree_on_linux(self):
+        (self.game / "SIDE").rename(self.game / "side")
+        (self.game / "Common").rename(self.game / "common")
+        (self.game / "Shell").rename(self.game / "shell")
+        self.game.rename(self.game.parent / "_lvl_pc")
+        (self.install.data / "Data").rename(self.install.data / "data")
+        self.install.data.rename(self.install.root / "gamedata")
+        out = Path(self.temp.name) / "out-lower"
+        env = {**os.environ, "BFE_GAME_DIR": str(self.install.root), "BFE_CONTENT_DIR": str(out), "PYTHONDONTWRITEBYTECODE": "1"}
+        result = subprocess.run([sys.executable, "-u", str(HERE.parent / "tools" / "prepare.py"), "--check", "--jobs", "2"],
+                                env=env, capture_output=True, text=True, timeout=120)
+        events = [json.loads(line[2:]) for line in result.stdout.splitlines() if line.startswith("@@")]
+        self.assertEqual([event["event"] for event in events], ["check"], result.stdout + result.stderr)
+        # Only the synthetic exe foliage table fails, never letter case.
+        self.assertEqual([entry["code"] for entry in events[0]["problems"]], ["program"])
+        self.assertEqual(events[0]["maps"], ["geo1"])
+
+    def test_mounted_disc_direct_data_folder_without_gamedata_passes(self):
+        disc = Path(self.temp.name) / "MountedDisc"
+        lvl = disc / "Data" / "_LVL_PC"
+        write(disc / "Battlefront.exe", b"MZ" + bytes(62))
+        write(lvl / "mission.lvl", scripts(geo1r=battle("GEO\\geo1.lvl", "sound\\geo.lvl;geo1cw", "SIDE\\rep.lvl", "SIDE\\geo.lvl")))
+        write(lvl / "core.lvl", core(planets__geonosis__mapname1="GEONOSIS: SPIRE"))
+        write(lvl / "Shell" / "ENG" / "shell.lvl", missionlist(("GEO1", "planets.geonosis.mapname1", "rc")))
+        for name in ("Common/ENG/common.lvl", "Load/load.lvl", "Sound/shell.lvl", "Sound/common.bnk", "Movies/shell.mvs",
+                     "Sound/geo.lvl", "SIDE/rep.lvl", "SIDE/geo.lvl", "GEO/geo1.lvl"):
+            write(lvl / name, ARCHIVE)
+        report = prepare_check.check(lvl)
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(report["game"], str(disc))
+        self.assertEqual(report["maps"], ["geo1"])
+        # Subprocess via BFE_GAME_DIR pointing at the disc root resolves Data/_LVL_PC directly.
+        out = Path(self.temp.name) / "out-disc"
+        env = {**os.environ, "BFE_GAME_DIR": str(disc), "BFE_CONTENT_DIR": str(out), "PYTHONDONTWRITEBYTECODE": "1"}
+        result = subprocess.run([sys.executable, "-u", str(HERE.parent / "tools" / "prepare.py"), "--check", "--jobs", "2"],
+                                env=env, capture_output=True, text=True, timeout=120)
+        events = [json.loads(line[2:]) for line in result.stdout.splitlines() if line.startswith("@@")]
+        self.assertEqual([event["event"] for event in events], ["check"], result.stdout + result.stderr)
+        self.assertEqual([entry["code"] for entry in events[0]["problems"]], ["program"])
+        self.assertEqual(events[0]["game"], str(disc))
+        self.assertEqual(events[0]["maps"], ["geo1"])
 
     def test_the_program_the_foliage_is_placed_from(self):
         with mock.patch("zero_foliage.placement_table", side_effect=ValueError("Unsupported")):

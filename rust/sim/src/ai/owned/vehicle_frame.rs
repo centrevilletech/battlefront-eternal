@@ -58,6 +58,7 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> crate::ai::vehicles::random::Draws
  fn next_a(&mut self)->u32 {crate::ai::vehicles::random::Draws::next_a(self.random)}
 }
 impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_,'_,C,M,H> {
+ fn uses_swbf2(&self) -> bool {self.rows.state.navigation.nav.swbf2.is_some()}
  fn object_buffer(&self)->List<Obj> {self.rows.state.buffers.units.take()}
  fn now(&self) -> f64 {self.time}
  fn settings(&self) -> &Settings {self.settings}
@@ -72,7 +73,7 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_,'_,C,M,H> {
  fn hulls(&self) -> List<Obj> {self.rows.state.mounts.hulls(row_store!(self.rows),row_seats!(self.rows),&self.rows.state.entities)}
  fn turrets(&self) -> List<Obj> {let mut out=self.rows.state.buffers.units.take();for turret in &row_seats!(self.rows).crews.turrets {if let Some(obj)=self.rows.state.entities.find(Entity::Turret(turret.turret)) {out.push_reserved(obj);}}out}
  fn tow_weapon(&self,control:Obj)->Option<(usize,f64)> {self.rows.tow_weapon(control)}
- fn reinforcements(&self, team: f64) -> Option<f64> {row_store!(self.rows).battle.reinforcements.at(team)}
+ fn reinforcements(&self, team: f64) -> Option<f64> {super::world::counted(row_store!(self.rows),team)}
  fn human_units(&mut self) -> List<Obj> {let mut out=self.rows.state.buffers.units.take();for index in 0..self.rows.state.roster.handles().len() {
         let Some(reference)=self.rows.state.roster.reference(row_context!(self.rows),self.rows.characters,index) else{continue};
         let character=row_store_mut!(self.rows).character.get(reference).unwrap();if !character.human {continue;}

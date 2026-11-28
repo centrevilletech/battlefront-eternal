@@ -94,7 +94,13 @@ class FamilyProfileTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
                 report = prepare_check.check(game, family="swbf2")
                 self.assertTrue(report["ok"], report["problems"])
-                self.assertEqual(report["counts"], {"maps": 2, "sides": 0, "sublevels": 0})
+                self.assertEqual(report["counts"], {"maps": 2, "missions": 2, "sides": 0, "sublevels": 0})
+                # Every mission of the game's list is checked, not only the opening battles.
+                listed = [{"map": "loom", "era": "cw", "mode": "spin", "script": "loomc_spin", "online": True}]
+                with mock.patch("zero_mission2.listed_missions", return_value=listed):
+                    problems = prepare_check.check(game, family="swbf2")["problems"]
+                self.assertTrue(any(p["code"] == "missing" and "loom.lvl" in p["path"] for p in problems), problems)
+                self.assertTrue(any("loomc_spin" in p["message"] for p in problems), problems)
                 (data / "BattlefrontII.exe").unlink()
                 report = prepare_check.check(game, family="swbf2")
                 self.assertEqual([p["code"] for p in report["problems"]], ["program"])
@@ -126,7 +132,8 @@ class FamilyProfileTests(unittest.TestCase):
                 with (mock.patch("zero_paths.PUBLIC", Path(tmp) / "output"),
                       mock.patch("prepare.emit") as emit):
                     self.assertEqual(prepare_opening(None), 1)
-                    self.assertIn("timed out after 0.1 seconds for tat2g_eli", emit.call_args.kwargs["message"])
+                    # The preparation reads the game's own mission list first, through the same tool.
+                    self.assertIn("timed out after 0.1 seconds for missionlist", emit.call_args.kwargs["message"])
 
     def test_zero_paths_respects_bfe_family_subprocess(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,6 +201,118 @@ class FamilyProfileTests(unittest.TestCase):
         for bad in (None, True, 0, 5, "2"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "expected 1 through 4"):
                 zero_family.preparation_manifest({**new, "schema": bad})
+
+
+    def test_a_program_that_records_behind_an_argument_is_run_with_it(self):
+        # The client is the recorder when no other is named: BFE_SCRIPT_TOOL is the client and
+        # BFE_SCRIPT_TOOL_ARG the argument that makes it one.
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "program"
+            program.write_text("#!/usr/bin/env python3\nimport json, sys\n"
+                               "if sys.argv[1:3] != ['--acts-as-recorder', 'manifest']: raise SystemExit(5)\n"
+                               "print(json.dumps({'schema': 1, 'script': sys.argv[-1], 'calls': []}))\n")
+            program.chmod(0o755)
+            archive = Path(tmp) / "mission.lvl"
+            archive.write_bytes(b"")
+            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(program)}):
+                os.environ.pop("BFE_SCRIPT_TOOL_ARG", None)
+                with self.assertRaisesRegex(RuntimeError, "rc=5"):
+                    zero_family.read_mission_manifest(archive, "made_up")
+                os.environ["BFE_SCRIPT_TOOL_ARG"] = "--acts-as-recorder"
+                self.assertEqual(zero_family.read_mission_manifest(archive, "made_up")["script"], "made_up")
+
+    def test_swbf2_check_records_every_mission_manifest_and_reports_one_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "SWBF2" / "GameData"
+            game = data / "data" / "_lvl_pc"
+            write(data / "BattlefrontII.exe", b"MZ" + bytes(62))
+            write(game / "core.lvl", locl_archive(english={"common.yes": "YES"}))
+            for rel in (
+                "common.lvl", "shell.lvl", "ingame.lvl", "inshell.lvl",
+                "tat/tat2.lvl", "spa/spa6.lvl", "side/rep.lvl",
+                "load/common.lvl", "sound/shell.lvl",
+                "sound/common.bnk", "sound/global.lvl", "movies/shell.mvs",
+            ):
+                write(game / rel, ucfb())
+            scripts = [chunk(b"scr_", chunk(b"NAME", name + b"\0") + chunk(b"BODY", b"\x1bLua\x50test"))
+                       for name in (b"tat2g_eli", b"spa6c_ass")]
+            write(game / "mission.lvl", ucfb(*scripts))
+            recorder = Path(tmp) / "recorder"
+            recorder.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "name = sys.argv[-1]\n"
+                "if name == 'spa6c_ass': raise SystemExit(7)\n"
+                "print(json.dumps({'schema': 1, 'script': name, 'calls': ["
+                "{'name': 'ReadDataFile', 'args': ['SIDE/rep.lvl']}]}))\n"
+            )
+            recorder.chmod(0o755)
+            recorded = []
+            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+                problems = prepare_check.stock_problems(game, family="swbf2", recorded_assets=recorded)
+            self.assertEqual([item["map"] for item in recorded], ["tat2"])
+            self.assertEqual(len(problems), 1, problems)
+            self.assertEqual(problems[0]["code"], "recorder")
+            self.assertIn("spa6c_ass", problems[0]["message"])
+            self.assertIn("rc=7", problems[0]["message"])
+
+    def test_swbf2_check_accepts_altered_letter_case_on_linux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "SWBF2_UPPER"
+            data = root / "GAMEDATA"
+            game = data / "DATA" / "_LVL_PC"
+            write(data / "BATTLEFRONTII.EXE", b"MZ" + bytes(62))
+            write(game / "CORE.LVL", locl_archive(english={"common.yes": "YES"}))
+            for rel in (
+                "COMMON.LVL", "SHELL.LVL", "INGAME.LVL", "INSHELL.LVL",
+                "TAT/TAT2.LVL", "SPA/SPA6.LVL", "SIDE/REP.LVL",
+                "LOAD/COMMON.LVL", "SOUND/SHELL.LVL",
+                "SOUND/COMMON.BNK", "SOUND/GLOBAL.LVL", "MOVIES/SHELL.MVS",
+            ):
+                write(game / rel, ucfb())
+            scripts = [chunk(b"scr_", chunk(b"NAME", name + b"\0") + chunk(b"BODY", b"\x1bLua\x50test"))
+                       for name in (b"tat2g_eli", b"spa6c_ass")]
+            write(game / "MISSION.LVL", ucfb(*scripts))
+            recorder = Path(tmp) / "recorder"
+            recorder.write_text("#!/usr/bin/env python3\nimport json, sys\n"
+                                "print(json.dumps({'schema': 1, 'script': sys.argv[-1], 'calls': "
+                                "[{'name': 'ReadDataFile', 'args': ['side/rep.lvl']}]}))\n")
+            recorder.chmod(0o755)
+            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+                report = prepare_check.check(game, family="swbf2")
+            self.assertTrue(report["ok"], report["problems"])
+            self.assertEqual(report["problems"], [])
+
+    def test_swbf2_mounted_disc_direct_data_folder_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            disc = Path(tmp) / "MountedSWBF2"
+            game = disc / "data" / "_lvl_pc"
+            write(disc / "BattlefrontII.exe", b"MZ" + bytes(62))
+            write(game / "core.lvl", locl_archive(english={"common.yes": "YES"}))
+            for rel in (
+                "common.lvl", "shell.lvl", "ingame.lvl", "inshell.lvl",
+                "tat/tat2.lvl", "spa/spa6.lvl", "side/rep.lvl",
+                "load/common.lvl", "sound/shell.lvl",
+                "sound/common.bnk", "sound/global.lvl", "movies/shell.mvs",
+            ):
+                write(game / rel, ucfb())
+            scripts = [chunk(b"scr_", chunk(b"NAME", name + b"\0") + chunk(b"BODY", b"\x1bLua\x50test"))
+                       for name in (b"tat2g_eli", b"spa6c_ass")]
+            write(game / "mission.lvl", ucfb(*scripts))
+            recorder = Path(tmp) / "recorder"
+            recorder.write_text("#!/usr/bin/env python3\nimport json, sys\n"
+                                "print(json.dumps({'schema': 1, 'script': sys.argv[-1], 'calls': "
+                                "[{'name': 'ReadDataFile', 'args': ['side/rep.lvl']}]}))\n")
+            recorder.chmod(0o755)
+            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+                report = prepare_check.check(game, family="swbf2")
+            self.assertTrue(report["ok"], report["problems"])
+            self.assertEqual(report["game"], str(disc))
+            env = {**os.environ, "BFE_FAMILY": "swbf2", "BFE_GAME_DIR": str(disc),
+                   "BFE_CONTENT_DIR": str(Path(tmp) / "out"), "PYTHONDONTWRITEBYTECODE": "1"}
+            code = "import sys; sys.path.insert(0, 'tools'); import zero_paths; print(zero_paths.GAME)"
+            run = subprocess.run([sys.executable, "-c", code], cwd=HERE.parent, env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(Path(run.stdout.strip()), game.resolve())
 
 
 if __name__ == "__main__":

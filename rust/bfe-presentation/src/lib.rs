@@ -114,6 +114,13 @@ pub struct Definition {
 pub struct Content {
     pub definitions: Vec<Definition>,
     pub groups: Vec<Vec<usize>>,
+    /// Model particles keep their effect's own orientation, turned only by their
+    /// start rotation and spin about their up axis (the 2005 game's packs, whose
+    /// authors ask for a random turn with those values where they want one).
+    /// Unset, each takes a random orientation at birth, as the released 2004
+    /// presentation does.
+    #[serde(default)]
+    pub held_model_turn: bool,
 }
 
 // A seed is part of an effect's birth event. No host callback or platform RNG
@@ -765,7 +772,16 @@ impl Presentation {
         let spin = rng.range(sp.rotation_velocity) * DEG;
         let mut turn = Quaternion::default();
         if def.geometry.r#type == "geometry" {
-            turn.random(&mut || rng.next());
+            if self.content.held_model_turn {
+                turn = effect.quaternion;
+                if em.nozzle {
+                    let mut nozzle = em.turn;
+                    nozzle.multiply(&turn);
+                    turn = nozzle;
+                }
+            } else {
+                turn.random(&mut || rng.next());
+            }
         }
         self.serial += 1;
         let mut p = Particle {

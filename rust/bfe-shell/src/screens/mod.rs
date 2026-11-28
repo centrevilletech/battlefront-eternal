@@ -13,6 +13,11 @@ use bfe_online::browser::ServerEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod host;
+pub mod ia_setup;
+pub mod match_pages;
+pub mod password;
+pub mod picker;
 mod multiplayer;
 pub use self::multiplayer::*;
 
@@ -30,8 +35,6 @@ pub enum ScreenId {
     /// `INSTANT ACTION` dual-list playlist builder (`AVAILABLE MAPS`,
     /// `SELECTED MAPS`, `ADD`/`REMOVE`, `PLAY IN ORDER`/`RANDOM ORDER`, `LAUNCH`).
     InstantAction,
-    /// Era picker popup pushed when adding a map that supports both `cw` and `gcw`.
-    InstantActionEra,
     /// `OPTIONS` top menu (`GAME OPTIONS`, `VIDEO OPTIONS`, `AUDIO OPTIONS`,
     /// `CONTROL OPTIONS`, `ONLINE OPTIONS`, `CREDITS`).
     Options,
@@ -61,7 +64,7 @@ impl ScreenId {
             Self::Gate => "start",
             Self::Main => "main",
             Self::Singleplayer => "sp",
-            Self::InstantAction | Self::InstantActionEra => "ia",
+            Self::InstantAction => "ia",
             Self::Options | Self::OptionsPage(_) => "options",
             Self::Profile => "profile",
             Self::Multiplayer
@@ -129,26 +132,6 @@ impl MenuRow {
     }
 }
 
-/// Focus target inside the `INSTANT ACTION` screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum IaFocus {
-    /// Left `AVAILABLE MAPS` listbox (`id: "available"`).
-    #[default]
-    Available,
-    /// Right `SELECTED MAPS` playlist listbox (`id: "selected"`).
-    Selected,
-    /// Center `ADD` horizontal button (`id: "add"`).
-    Add,
-    /// Center `REMOVE` horizontal button (`id: "remove"`).
-    Remove,
-    /// Bottom-left `BACK` button (`id: "back"`).
-    Back,
-    /// Bottom-center `PLAY IN ORDER` / `RANDOM ORDER` toggle button (`id: "order"`).
-    Order,
-    /// Bottom-right `LAUNCH` button (`id: "launch"`).
-    Launch,
-}
-
 /// Modal popup kind (`Ok` notice, `ConfirmExit` `YES`/`NO`, or `HostClosePrompt` 3-button dialog).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PopupState {
@@ -193,6 +176,10 @@ pub enum ShellAction {
     /// `EXPORT CONTENT` or `IMPORT CONTENT` on the main menu: the client asks for the file,
     /// runs the transfer and shows its progress (`transferContent`).
     ContentTransfer(TransferKind),
+    /// Find and prepare one game from the menus (the server browser's ADD for a
+    /// server whose every battle needs a game not prepared): the first run for
+    /// that game, then back to the menus with the content loaded again.
+    AddGame(bfe_family::GameFamily),
 }
 
 /// Which way a content transfer goes.
@@ -273,22 +260,16 @@ pub struct ShellApp {
     pub row_cursor: BTreeMap<&'static str, usize>,
     /// Cached rows for the active base screen, updated when state changes.
     pub cached_rows: Vec<MenuRow>,
-    /// Selected game family in Instant Action's `AVAILABLE MAPS` game picker
-    /// (`GameFamily::Swbf1` = `BATTLEFRONT (2004)`, `GameFamily::Swbf2` planned and disabled).
-    pub ia_family: GameFamily,
-    /// Instant Action available map cursor (`0..data.maps.len()`).
-    pub ia_available_selected: usize,
-    /// Instant Action selected playlist cursor (`0..ia_entries.len()`).
-    pub ia_selected_cursor: usize,
-    /// Instant Action active focus control.
-    pub ia_focus: IaFocus,
     /// Instant Action playlist entries (`[{ family, map, era, mode }]`, capped at `MAX_PLAYLIST`).
     pub ia_entries: Vec<PlaylistEntry>,
     /// Instant Action `RANDOM ORDER` toggle (`false` = `PLAY IN ORDER`, `true` = `RANDOM ORDER`).
     pub ia_random: bool,
-    /// Map family, map id, display name, era choices (`["cw", "gcw"]`) and
-    /// cursor for the `InstantActionEra` popup.
-    pub ia_era_choices: Option<(GameFamily, String, String, Vec<String>, usize)>,
+    /// Instant Action's picker, settings page and Global values (`ia_setup`).
+    pub ia_setup: ia_setup::IaSetup,
+    /// The password prompt of a join, when one is open (`password`).
+    pub password_prompt: Option<password::PasswordPrompt>,
+    /// How many times a password was asked for: each ask starts with an empty field.
+    pub password_asks: u32,
     /// Current options sub-page cursor.
     pub options_page_cursor: usize,
     /// Visible server entries synchronized from [`ServerBrowserService`].
@@ -337,7 +318,11 @@ impl ShellApp {
     pub fn new(data: ShellData, about: Option<&AboutInfo>) -> Self {
         let mut media = ShellMedia::new(&data);
         let media_events = media.begin_enter(&data, "start", false);
-        let version_text = version_line(about, None);
+        let mut version_text = version_line(about, None);
+        // A player with only the 2005 game prepared: say which game's data is missing.
+        if data.prepared_games() == [false, true] {
+            version_text = version_text.replace("GAME DATA NOT PREPARED", "BATTLEFRONT (2004) NOT PREPARED");
+        }
         let mut app = Self {
             data,
             media,
@@ -347,13 +332,11 @@ impl ShellApp {
             stack: vec![ScreenId::Gate],
             row_cursor: BTreeMap::new(),
             cached_rows: Vec::new(),
-            ia_family: GameFamily::Swbf1,
-            ia_available_selected: 0,
-            ia_selected_cursor: 0,
-            ia_focus: IaFocus::Available,
             ia_entries: Vec::new(),
             ia_random: false,
-            ia_era_choices: None,
+            ia_setup: ia_setup::IaSetup::default(),
+            password_prompt: None,
+            password_asks: 0,
             options_page_cursor: 0,
             mp_servers: Vec::new(),
             mp_status: None,
@@ -410,37 +393,30 @@ impl ShellApp {
             .unwrap_or(raw)
     }
 
-    /// Returns the Instant Action `AVAILABLE MAPS` game picker entries:
-    /// `BATTLEFRONT (2004)` (`Swbf1`, enabled) and `BATTLEFRONT II (2005), PLANNED`
-    /// (`Swbf2`, disabled).
-    ///
-    /// Mirrors `gamePicker()`.
-    pub fn ia_game_picker_options(&self) -> &'static [(GameFamily, &'static str, bool)] {
-        &GAME_PICKER_OPTIONS
+    /// The game the main menu's ADD A GAME finds and prepares: the other one,
+    /// when the player has prepared exactly one of the two.
+    pub fn game_to_add(&self) -> Option<GameFamily> {
+        match self.data.prepared_games() {
+            [true, false] => Some(GameFamily::Swbf2),
+            [false, true] => Some(GameFamily::Swbf1),
+            _ => None,
+        }
     }
 
-    /// Returns the label of the currently selected game family in Instant Action
-    /// (`"BATTLEFRONT (2004)"`).
-    pub fn ia_selected_game_label(&self) -> &'static str {
-        GAME_PICKER_OPTIONS
+    /// The games Instant Action's `AVAILABLE MAPS` picker offers, with their
+    /// labels: each game the player has prepared a map of, in game order. A
+    /// game the player has not prepared is not offered. With no map at all it offers
+    /// the 2004 game, as it always did.
+    pub fn ia_game_picker_options(&self) -> Vec<(GameFamily, &'static str)> {
+        let offered: Vec<_> = GAME_PICKER_OPTIONS
             .iter()
-            .find(|(fam, _, _)| *fam == self.ia_family)
-            .map(|(_, label, _)| *label)
-            .unwrap_or("BATTLEFRONT (2004)")
-    }
-
-    /// Attempts to select a game family in Instant Action's `AVAILABLE MAPS`
-    /// game picker. Returns `false` for disabled (`PLANNED`) families such as
-    /// `GameFamily::Swbf2`.
-    pub fn ia_select_family(&mut self, family: GameFamily) -> bool {
-        if let Some((_, _, true)) = GAME_PICKER_OPTIONS
-            .iter()
-            .find(|(fam, _, _)| *fam == family)
-        {
-            self.ia_family = family;
-            true
+            .filter(|(family, _)| self.data.maps.iter().any(|m| m.family == *family && m.extracted != Some(false)))
+            .copied()
+            .collect();
+        if offered.is_empty() {
+            GAME_PICKER_OPTIONS[..1].to_vec()
         } else {
-            false
+            offered
         }
     }
 
@@ -494,6 +470,12 @@ impl ShellApp {
         self.pending_action.take()
     }
 
+    /// Asks the client to find and prepare `family` ([`ShellAction::AddGame`]).
+    pub fn add_game(&mut self, family: bfe_family::GameFamily) {
+        self.sound_queue.push("shell_menu_accept");
+        self.pending_action = Some(ShellAction::AddGame(family));
+    }
+
     /// Returns the screen title for `screen` as a borrowed `&str` without
     /// heap allocation.
     pub fn screen_title_str(&self, screen: ScreenId) -> &str {
@@ -502,11 +484,6 @@ impl ShellApp {
             ScreenId::Main => self.say("ifs.main.title", "MAIN MENU"),
             ScreenId::Singleplayer => self.say("ifs.main.sp", "SINGLEPLAYER"),
             ScreenId::InstantAction => "INSTANT ACTION",
-            ScreenId::InstantActionEra => self
-                .ia_era_choices
-                .as_ref()
-                .map(|(_, _, name, _, _)| name.as_str())
-                .unwrap_or("SELECT ERA"),
             ScreenId::Options => "OPTIONS",
             ScreenId::OptionsPage(p) => p.title(),
             ScreenId::Profile => "PROFILE MANAGEMENT",
@@ -524,26 +501,39 @@ impl ShellApp {
     }
 
     /// Returns the rows for any row-based screen (`Main`, `Singleplayer`,
-    /// `Options`, `Profile`, `Multiplayer`, `MultiplayerList`, `InstantActionEra`, `HostDialog`).
+    /// `Options`, `Profile`, `Multiplayer`, `MultiplayerList`, `HostDialog`).
     ///
     /// Mirrors the `rowScreen` definitions.
     pub fn rows_for(&self, screen: ScreenId) -> Vec<MenuRow> {
         match screen {
-            // `main()`: 7 top-level rows.
-            ScreenId::Main => vec![
-                MenuRow::enabled("sp", "SINGLEPLAYER"),
-                MenuRow::enabled("mp", "MULTIPLAYER"),
-                MenuRow::enabled("options", "OPTIONS"),
-                MenuRow::enabled("profile", "PROFILE MANAGEMENT"),
-                MenuRow::enabled("export-content", "EXPORT CONTENT"),
-                MenuRow::enabled("import-content", "IMPORT CONTENT"),
-                MenuRow::enabled("quit", "EXIT TO WINDOWS"),
-            ],
+            // `main()`: PLAY NOW, then the 7 released top-level rows, with ADD A GAME
+            // before EXIT when the player has prepared one game of the two.
+            ScreenId::Main => {
+                let mut rows = vec![
+                    if self.play_now_entry().is_some() {
+                        MenuRow::enabled("play", "PLAY NOW")
+                    } else {
+                        MenuRow::disabled("play", "PLAY NOW")
+                    },
+                    MenuRow::enabled("sp", "SINGLEPLAYER"),
+                    MenuRow::enabled("mp", "MULTIPLAYER"),
+                    MenuRow::enabled("options", "OPTIONS"),
+                    MenuRow::enabled("profile", "PROFILE MANAGEMENT"),
+                    MenuRow::enabled("export-content", "EXPORT CONTENT"),
+                    MenuRow::enabled("import-content", "IMPORT CONTENT"),
+                ];
+                if self.game_to_add().is_some() {
+                    rows.push(MenuRow::enabled("add-game", "ADD A GAME"));
+                }
+                rows.push(MenuRow::enabled("quit", "EXIT TO WINDOWS"));
+                rows
+            }
             // `singleplayer()`: `HISTORICAL CAMPAIGN`
             // and `GALACTIC CONQUEST` are disabled; `INSTANT ACTION` is enabled.
             ScreenId::Singleplayer => vec![
-                MenuRow::disabled("campaign", "HISTORICAL CAMPAIGN"),
-                MenuRow::disabled("conquest", "GALACTIC CONQUEST"),
+                // Greyed with the reason in the row: this version does not have them yet.
+                MenuRow::disabled("campaign", "HISTORICAL CAMPAIGN (PLANNED)"),
+                MenuRow::disabled("conquest", "GALACTIC CONQUEST (PLANNED)"),
                 MenuRow::enabled("instant", "INSTANT ACTION"),
             ],
             // `optionsMenu`: sub-page links and `CREDITS`.
@@ -601,23 +591,6 @@ impl ShellApp {
                     rows.push(MenuRow::enabled("direct", "DIRECT CONNECTION"));
                 }
                 rows
-            }
-            ScreenId::InstantActionEra => {
-                // Era picker rows (`"cw"` -> `"CLONE WARS"`, `"gcw"` -> `"GALACTIC CIVIL WAR"`).
-                if let Some((_, _, _, eras, _)) = &self.ia_era_choices {
-                    eras.iter()
-                        .map(|era| {
-                            let label = if era == "cw" {
-                                "CLONE WARS"
-                            } else {
-                                "GALACTIC CIVIL WAR"
-                            };
-                            MenuRow::enabled(era.clone(), label)
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                }
             }
             _ => Vec::new(),
         }
@@ -714,7 +687,6 @@ impl ShellApp {
             ScreenId::Main => "main",
             ScreenId::Singleplayer => "sp",
             ScreenId::InstantAction => "ia",
-            ScreenId::InstantActionEra => "ia-era",
             ScreenId::Options => "options",
             ScreenId::OptionsPage(OptionsPageId::Game) => "options-game",
             ScreenId::OptionsPage(OptionsPageId::Video) => "options-video",
@@ -781,26 +753,9 @@ impl ShellApp {
                 .unwrap_or(0);
             self.row_cursor.insert(key, first_enabled);
         }
-        // Entering `INSTANT ACTION` ensures `ia_available_selected` points at an
-        // extracted map and triggers `media.preview(map.id)` (`onEnter`).
+        // Entering `INSTANT ACTION` keeps its picker on a game the player has prepared.
         if screen == ScreenId::InstantAction {
-            if let Some(first_idx) = self
-                .data
-                .maps
-                .iter()
-                .position(|m| m.extracted != Some(false))
-            {
-                if self.ia_available_selected >= self.data.maps.len() {
-                    self.ia_available_selected = first_idx;
-                }
-            }
-            let map_id = self
-                .data
-                .maps
-                .get(self.ia_available_selected)
-                .map(|m| m.id.clone());
-            let ev = self.media.preview(&self.data, map_id.as_deref());
-            self.media_events.push(ev);
+            self.ia_setup_settle();
         }
         // Transition background movie and music when entering a screen with a
         // different `media_id` (or when first arriving on `Main` from `Gate`).
@@ -888,41 +843,9 @@ impl ShellApp {
             return;
         }
         let screen = self.current_screen();
-        // In `INSTANT ACTION`, Up/Down scrolls whichever listbox (`Available`
-        // or `Selected`) is focused, or returns focus to `Available`.
+        // In `INSTANT ACTION`, Up/Down walks the picker's maps.
         if screen == ScreenId::InstantAction {
-            match self.ia_focus {
-                IaFocus::Available => {
-                    if !self.data.maps.is_empty() {
-                        let len = self.data.maps.len() as isize;
-                        let next = (self.ia_available_selected as isize + delta).clamp(0, len - 1)
-                            as usize;
-                        // Updating the `AVAILABLE MAPS` selection plays
-                        // `"shell_select_change"` and updates the lower-right map preview.
-                        if next != self.ia_available_selected {
-                            self.ia_available_selected = next;
-                            self.sound_queue.push("shell_select_change");
-                            let map_id = self.data.maps.get(next).map(|m| m.id.clone());
-                            let ev = self.media.preview(&self.data, map_id.as_deref());
-                            self.media_events.push(ev);
-                        }
-                    }
-                }
-                IaFocus::Selected => {
-                    if !self.ia_entries.is_empty() {
-                        let len = self.ia_entries.len() as isize;
-                        let next =
-                            (self.ia_selected_cursor as isize + delta).clamp(0, len - 1) as usize;
-                        if next != self.ia_selected_cursor {
-                            self.ia_selected_cursor = next;
-                            self.sound_queue.push("shell_select_change");
-                        }
-                    }
-                }
-                _ => {
-                    self.ia_focus = IaFocus::Available;
-                }
-            }
+            self.ia_setup_key(if delta < 0 { "ArrowUp" } else { "ArrowDown" });
             return;
         }
 
@@ -949,7 +872,7 @@ impl ShellApp {
     }
 
     /// Moves focus horizontally (`delta = -1` or `1`) on screens with multiple
-    /// columns or buttons (`InstantAction`, `ConfirmExit` popup, `HostClosePrompt`,
+    /// columns or buttons (`ConfirmExit` popup, `HostClosePrompt`,
     /// `OptionsPage` sliders, `HostDialog` options).
     pub fn move_horizontal(&mut self, delta: isize) {
         // Left/Right on `EXIT TO WINDOWS?` toggles focus between `YES` and `NO`.
@@ -969,28 +892,6 @@ impl ShellApp {
         // Left/Right on an options sub-page steps the selected slider or toggle.
         if let ScreenId::OptionsPage(page) = screen {
             self.adjust_option(page, delta);
-            return;
-        }
-        // Left/Right in `INSTANT ACTION` cycles focus across the two listboxes,
-        // `ADD`/`REMOVE`, and the three bottom buttons.
-        if screen == ScreenId::InstantAction {
-            let order = [
-                IaFocus::Available,
-                IaFocus::Add,
-                IaFocus::Remove,
-                IaFocus::Selected,
-                IaFocus::Back,
-                IaFocus::Order,
-                IaFocus::Launch,
-            ];
-            let pos = order
-                .iter()
-                .position(|&f| f == self.ia_focus)
-                .unwrap_or(0) as isize;
-            let len = order.len() as isize;
-            let next = (((pos + delta) % len) + len) % len;
-            self.ia_focus = order[next as usize];
-            self.sound_queue.push("shell_select_change");
         }
     }
 
@@ -1081,32 +982,207 @@ mod tests {
         crate::data::read_shell_data(Some(&shell), None, None)
     }
 
-    // Verifies that Instant Action's `AVAILABLE MAPS` game picker defaults to
-    // `BATTLEFRONT (2004)` (`Swbf1`) and lists `BATTLEFRONT II (2005), PLANNED`
-    // (`Swbf2`) as disabled (`gamePicker()`).
+    /// A prepared 2005 map with invented id and labels: `cw` in two modes,
+    /// `gcw` in one.
+    fn swbf2_test_map(id: &str, name: &str) -> crate::data::ShellMap {
+        use crate::data::{MapEraInfo, MapMode};
+        let mode = |code: &str, label: &str| MapMode { code: code.into(), label: label.into() };
+        let era = |label: &str, modes| MapEraInfo { extracted: Some(true), label: Some(label.into()), modes, ..MapEraInfo::default() };
+        crate::data::ShellMap {
+            family: GameFamily::Swbf2,
+            id: id.into(),
+            name: name.into(),
+            title_resolved: true,
+            name_key: None,
+            extracted: Some(true),
+            eras: [("cw".to_string(), era("OLD WAR", vec![mode("con", "TAKE AND HOLD"), mode("ctf", "TWO BANNERS")])),
+                ("gcw".to_string(), era("NEW WAR", vec![mode("eli", "CHAMPIONS")]))].into_iter().collect(),
+            fly: None,
+            load: None,
+        }
+    }
+
+    // Instant Action's game picker offers exactly the games the player has
+    // prepared a map of: the 2004 game alone, both, or the 2005 game alone,
+    // and a game the player lacks can never be chosen. The picker lists the
+    // chosen game's maps; choosing a game moves it to its first map.
     #[test]
-    fn game_picker_lists_swbf1_selected_and_swbf2_planned_disabled() {
+    fn the_game_picker_offers_only_the_games_the_player_has_prepared() {
+        use ia_setup::IaControl;
         let mut app = ShellApp::new(test_shell_data(), None);
-        assert_eq!(app.ia_family, GameFamily::Swbf1);
-        assert_eq!(app.ia_selected_game_label(), "BATTLEFRONT (2004)");
-        assert_eq!(
-            app.ia_game_picker_options(),
-            &[
-                (GameFamily::Swbf1, "BATTLEFRONT (2004)", true),
-                (GameFamily::Swbf2, "BATTLEFRONT II (2005), PLANNED", false),
-            ]
-        );
-        // Selecting Swbf2 is rejected because it is planned/disabled.
-        assert!(!app.ia_select_family(GameFamily::Swbf2));
-        assert_eq!(app.ia_family, GameFamily::Swbf1);
+        app.ia_setup_settle();
+        assert_eq!(app.ia_game_picker_options(), vec![(GameFamily::Swbf1, "BATTLEFRONT (2004)")]);
+        app.ia_control(IaControl::Game(1));
+        let ids = |app: &ShellApp| app.ia_maps().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!((app.ia_setup.picker.family, ids(&app)), (GameFamily::Swbf1, vec!["geo1".to_string(), "bes2".to_string()]));
+
+        app.data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        assert_eq!(app.ia_game_picker_options(),
+            vec![(GameFamily::Swbf1, "BATTLEFRONT (2004)"), (GameFamily::Swbf2, "BATTLEFRONT II (2005)")]);
+        app.ia_control(IaControl::Map(1));
+        app.ia_control(IaControl::Game(1));
+        assert_eq!((app.ia_setup.picker.family, app.ia_setup.picker.map, ids(&app)), (GameFamily::Swbf2, 0, vec!["zq1a".to_string()]));
+
+        // Only the 2005 game prepared: Instant Action opens on it.
+        app.data.maps.retain(|m| m.family == GameFamily::Swbf2);
+        app.ia_setup.picker.family = GameFamily::Swbf1;
+        app.ia_setup_settle();
+        assert_eq!(app.ia_game_picker_options(), vec![(GameFamily::Swbf2, "BATTLEFRONT II (2005)")]);
+        assert_eq!(app.ia_setup.picker.family, GameFamily::Swbf2);
+    }
+
+    // A greyed menu row says why it is greyed: the two single-player modes this
+    // version does not have yet read PLANNED, as LEADERBOARD does.
+    #[test]
+    fn the_single_player_modes_not_built_yet_say_they_are_planned() {
+        let app = ShellApp::new(test_shell_data(), None);
+        let rows = app.rows_for(ScreenId::Singleplayer);
+        let greyed: Vec<&str> = rows.iter().filter(|r| r.disabled).map(|r| r.label.as_str()).collect();
+        assert_eq!(greyed, ["HISTORICAL CAMPAIGN (PLANNED)", "GALACTIC CONQUEST (PLANNED)"]);
+        assert!(rows.iter().any(|r| r.id == "instant" && !r.disabled));
+    }
+
+    // ADD A GAME sits before EXIT while the player has one game of the two and
+    // opens finding and preparing the other; with both (or none) it is not there.
+    #[test]
+    fn add_a_game_offers_the_other_game_while_one_is_prepared() {
+        let mut browser = ServerBrowser::default();
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.handle_key("Enter", false, false, false, &mut browser);
+        let ids = |app: &ShellApp| app.rows_for(ScreenId::Main).into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&app).iter().rev().take(2).map(String::as_str).collect::<Vec<_>>(), ["quit", "add-game"]);
+        let at = ids(&app).iter().position(|id| id == "add-game").unwrap();
+        app.set_selected_row_index(ScreenId::Main, at);
+        app.accept(&mut browser);
+        assert_eq!(app.take_action(), Some(ShellAction::AddGame(GameFamily::Swbf2)));
+        app.data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        assert!(app.game_to_add().is_none() && !ids(&app).contains(&"add-game".to_string()));
+        app.data.maps.retain(|m| m.family == GameFamily::Swbf2);
+        assert_eq!(app.game_to_add(), Some(GameFamily::Swbf1));
+    }
+
+    // PLAY NOW starts a first battle of a game the player has: Naboo: Theed with
+    // the 2004 game, else its first prepared map, else the 2005 game's first
+    // prepared mission in its own era and mode; with nothing prepared it is
+    // greyed and starts nothing.
+    #[test]
+    fn play_now_starts_a_first_battle_of_a_game_the_player_has() {
+        let mut browser = ServerBrowser::default();
+        let mut data = test_shell_data();
+        data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        let mut app = ShellApp::new(data, None);
+        assert_eq!(app.play_now_entry(), Some(PlaylistEntry::new("geo1", Some("cw"))), "no Naboo: the first 2004 map");
+        let mut nab2 = app.data.maps[0].clone();
+        nab2.id = "nab2".into();
+        app.data.maps.push(nab2);
+        assert_eq!(app.play_now_entry(), Some(PlaylistEntry::new("nab2", Some("cw"))));
+        app.data.maps.retain(|m| m.family == GameFamily::Swbf2);
+        assert_eq!(app.play_now_entry(), Some(PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "zq1a", Some("cw"), "con")));
+
+        // The key that lifts the title is consumed: the menu opens on PLAY NOW, the
+        // first row, and the next press launches.
+        app.handle_key("Enter", false, false, false, &mut browser);
+        assert!(app.take_action().is_none(), "one Enter on the title never starts a battle");
+        assert_eq!((app.current_screen(), app.rows_for(ScreenId::Main)[0].label.as_str()), (ScreenId::Main, "PLAY NOW"));
+        app.accept(&mut browser);
+        match app.take_action() {
+            Some(ShellAction::LaunchBattle(req)) => assert_eq!((req.family, req.map.as_str(), req.mode.as_str()), (GameFamily::Swbf2, "zq1a", "con")),
+            other => panic!("expected a launch, got {other:?}"),
+        }
+        app.data.maps.clear();
+        assert!(app.play_now_entry().is_none() && app.rows_for(ScreenId::Main)[0].disabled);
+    }
+
+    // Instant Action is the shared picker without the Host page: ADD MAPS adds
+    // the highlighted map's ticked battles of either game, an unticked mode is
+    // left out, and LAUNCH plays the playlist with the Global page's AI (No AI
+    // turns it off; the game's 16 keeps each mission's own count).
+    #[test]
+    fn instant_action_adds_ticked_battles_of_both_games_and_launches_with_its_ai() {
+        use ia_setup::IaControl;
+        let mut data = test_shell_data();
+        data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        let mut app = ShellApp::new(data, None);
+        app.ia_entries.clear();
+        app.ia_setup_settle();
+        assert!(!ShellApp::ia_pages().contains(&match_pages::Page::Host));
+        assert_eq!(app.ia_setup.picker.family, GameFamily::Swbf1);
+        app.ia_control(IaControl::AddMaps);
+        assert_eq!(app.ia_entries.len(), 1, "geo1 in its one era");
+        app.ia_control(IaControl::Game(1));
+        assert_eq!(app.ia_setup.picker.family, GameFamily::Swbf2);
+        let ctf = app.ia_setup.picker.modes(&app.ia_maps()).iter().position(|m| m.code == "ctf").unwrap();
+        app.ia_control(IaControl::Mode(ctf));
+        app.ia_control(IaControl::AddMaps);
+        let added: Vec<(&str, &str)> = app.ia_entries[1..].iter().map(|e| (e.era.as_deref().unwrap_or(""), e.mode.as_str())).collect();
+        assert_eq!(added.len(), 2, "{added:?}");
+        assert!(added.contains(&("cw", "con")) && added.contains(&("gcw", "eli")) && !added.iter().any(|(_, m)| *m == "ctf"));
+        app.ia_control(IaControl::AddMaps);
+        assert_eq!(app.ia_entries.len(), 3, "a battle already in the playlist is not added twice");
+
+        app.ia_control(IaControl::Setting("aiDifficulty".into(), 1));
+        app.ia_control(IaControl::Setting("aiUnits".into(), 8));
+        app.ia_control(IaControl::Launch);
+        match app.take_action() {
+            Some(ShellAction::LaunchBattle(req)) => {
+                assert_eq!(req.playlist.map(|p| p.entries.len()), Some(3));
+                let ai = req.ai.expect("the Global page's AI");
+                assert_eq!((ai.mode.as_str(), ai.difficulty.as_str(), ai.units_per_team), ("enhanced", "hard", Some(8)));
+            }
+            other => panic!("expected a launch, got {other:?}"),
+        }
+        app.ia_control(IaControl::Setting("aiUnits".into(), 0));
+        assert_eq!(app.ia_battle_ai().mode, "off");
+        app.ia_control(IaControl::Setting("aiUnits".into(), 16));
+        assert_eq!(app.ia_battle_ai().units_per_team, None, "the game's own count");
+        app.ia_control(IaControl::Setting("mapOrder".into(), 1));
+        assert!(app.ia_random && app.ia_setting("mapOrder") == 1);
+        app.ia_control(IaControl::RemoveAll);
+        app.ia_control(IaControl::Launch);
+        assert!(app.take_action().is_none() && app.ia_setup.error.is_some());
+        // A battle takes its mode page's changed values only.
+        use ia_setup::{mode_rules, ModeRules};
+        assert_eq!(mode_rules(&app.ia_battle_ai().rules, "con"), ModeRules::default(), "nothing changed on the Conquest page");
+        app.ia_control(IaControl::Setting("conTimer".into(), 20));
+        app.ia_control(IaControl::Setting("conReinforcements".into(), 200));
+        app.ia_control(IaControl::Setting("huntScore".into(), 80));
+        let rules = app.ia_battle_ai().rules;
+        assert_eq!(mode_rules(&rules, "con"), ModeRules { time_limit_minutes: Some(20), reinforcement_percent: Some(200), ..ModeRules::default() });
+        assert_eq!(mode_rules(&rules, "hunt").score_limit, Some(80));
+        assert_eq!(mode_rules(&rules, "eli"), ModeRules::default());
+        // A battle that cannot load is named in words, never the loader's text.
+        assert_eq!(app.cannot_play_message(GameFamily::Swbf2, "zq1a"), "FIELD OF ASH cannot be played yet in this version. Choose another battle.");
+        assert!(app.cannot_play_message(GameFamily::Swbf2, "dea1").starts_with("DEATH STAR cannot"));
+    }
+
+    // JOIN on a server every battle of which needs a game this player has not
+    // prepared opens finding and preparing that game (the button reads ADD
+    // BATTLEFRONT II); with the game prepared, or a playlist that also has
+    // battles of the player's game, JOIN joins.
+    #[test]
+    fn join_on_a_server_only_of_a_game_not_prepared_adds_that_game() {
+        let mut browser = ServerBrowser::default();
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.profile.name = "PLAYER".to_string();
+        let server = |text: &str| serde_json::from_str::<ServerEntry>(text).unwrap();
+        let only_2005 = server(r#"{"id":"b","rotation":["swbf2/tat2:gcw:eli"],"battle":{"family":"swbf2","map":"swbf2/tat2"}}"#);
+        let mixed = server(r#"{"id":"c","rotation":["geo1:cw","swbf2/tat2:gcw:eli"],"battle":{"family":"swbf2","map":"swbf2/tat2"}}"#);
+        app.join_browser_server(only_2005.clone(), MultiplayerKind::Online, &mut browser);
+        assert_eq!(app.take_action(), Some(ShellAction::AddGame(GameFamily::Swbf2)));
+        app.join_browser_server(mixed, MultiplayerKind::Online, &mut browser);
+        assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))), "joins, sits the 2005 battles out");
+        app.data.maps.push(swbf2_test_map("tat2", "FIELD OF ASH"));
+        app.join_browser_server(only_2005, MultiplayerKind::Online, &mut browser);
+        assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
     }
 
     // Verifies the end-to-end singleplayer flow: unlocking `Gate`, opening
     // `Singleplayer` -> `InstantAction`, adding a single-era map (`geo1:cw`)
-    // and a dual-era map (`bes2:gcw` via `InstantActionEra`), and launching.
+    // and a two-era map (`bes2`, both eras ticked), and launching with Enter.
     #[test]
     fn gate_unlocks_to_main_menu_and_navigates_to_instant_action_and_launches()
     -> Result<(), Box<dyn std::error::Error>> {
+        use ia_setup::IaControl;
         let mut browser = ServerBrowser::default();
         let mut app = ShellApp::new(test_shell_data(), None);
         assert_eq!(app.current_screen(), ScreenId::Gate);
@@ -1117,7 +1193,8 @@ mod tests {
         assert!(app.handle_key("Enter", false, false, false, &mut browser));
         assert_eq!(app.current_screen(), ScreenId::Main);
 
-        // Enter on SINGLEPLAYER (row 0) opens Singleplayer, where row 2 (INSTANT ACTION) is the first enabled row.
+        // Enter on SINGLEPLAYER (row 1, after PLAY NOW) opens Singleplayer, where row 2 (INSTANT ACTION) is the first enabled row.
+        app.move_vertical(1);
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::Singleplayer);
         assert_eq!(app.selected_row_index(ScreenId::Singleplayer), 2);
@@ -1125,32 +1202,23 @@ mod tests {
         // Enter on INSTANT ACTION opens InstantAction.
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::InstantAction);
+        app.ia_entries.clear();
 
-        // Map 0 (geo1) has only 1 era ("cw"), so Enter adds geo1:cw directly.
-        app.accept(&mut browser);
-        assert_eq!(
-            app.ia_entries,
-            vec![PlaylistEntry::new("geo1", Some("cw"))]
-        );
-
-        // Move down to Map 1 (bes2, which has both "cw" and "gcw") and press Enter -> pushes InstantActionEra picker.
+        // geo1 plays one era: ADD MAPS adds geo1:cw; Down walks to bes2, whose two eras are both added.
+        app.ia_control(IaControl::AddMaps);
+        assert_eq!(app.ia_entries, vec![PlaylistEntry::new("geo1", Some("cw"))]);
         app.move_vertical(1);
-        app.accept(&mut browser);
-        assert_eq!(app.current_screen(), ScreenId::InstantActionEra);
-        // Select row 1 ("gcw" = GALACTIC CIVIL WAR) and accept.
-        app.move_vertical(1);
-        app.accept(&mut browser);
-        assert_eq!(app.current_screen(), ScreenId::InstantAction);
+        app.ia_control(IaControl::AddMaps);
         assert_eq!(
             app.ia_entries,
             vec![
                 PlaylistEntry::new("geo1", Some("cw")),
+                PlaylistEntry::new("bes2", Some("cw")),
                 PlaylistEntry::new("bes2", Some("gcw")),
             ]
         );
 
-        // Focus Launch and press Enter -> emits ShellAction::LaunchBattle.
-        app.ia_focus = IaFocus::Launch;
+        // Enter launches the playlist -> emits ShellAction::LaunchBattle.
         app.accept(&mut browser);
         let action = app.take_action();
         match action {
@@ -1159,7 +1227,7 @@ mod tests {
                 assert_eq!(req.map, "geo1");
                 assert_eq!(req.era.as_deref(), Some("cw"));
                 assert_eq!(req.mode, "conquest");
-                assert_eq!(req.playlist.ok_or("missing playlist")?.entries.len(), 2);
+                assert_eq!(req.playlist.ok_or("missing playlist")?.entries.len(), 3);
             }
             other => return Err(format!("expected LaunchBattle, got {other:?}").into()),
         }
@@ -1179,8 +1247,8 @@ mod tests {
         let mut app = ShellApp::new(test_shell_data(), None);
         app.unlock_gate();
 
-        // Navigate to MULTIPLAYER (row 1).
-        app.move_vertical(1);
+        // Navigate to MULTIPLAYER (row 2, after PLAY NOW and SINGLEPLAYER).
+        app.move_vertical(2);
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::Multiplayer);
 
@@ -1254,15 +1322,15 @@ mod tests {
         app.profile.name = "JOSH".to_string();
         app.unlock_gate();
 
-        // Navigate to MULTIPLAYER (row 1) -> HOST (row 0).
-        app.move_vertical(1);
+        // Navigate to MULTIPLAYER (row 2) -> HOST (row 0).
+        app.move_vertical(2);
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::Multiplayer);
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::HostDialog);
 
-        // The form's map choice is what launches.
-        app.host_config.map = "bes2".to_string();
+        // The playlist's first battle is what launches.
+        app.host_config.playlist = vec![PlaylistEntry::new("bes2", Some("cw"))];
         app.accept(&mut browser);
         match app.take_action() {
             Some(ShellAction::LaunchMultiplayer(mp)) => {

@@ -847,7 +847,7 @@ impl CraftRig {
             .iter()
             .position(|b| matches!(b.name.to_ascii_lowercase().as_str(), "dummyroot" | "dummy_root"))
             .unwrap_or(0);
-        let mut rig = HullRig::new(&desc);
+        let mut rig = HullRig::try_new(&desc)?;
         let node = rig.tree.node_mut(rig.root);
         node.matrix_auto_update = false;
         node.matrix = Matrix4::default();
@@ -959,7 +959,8 @@ fn projection_from_hfov(hfov: f64, aspect: f64, near: f64, far: f64) -> [f64; 16
 }
 
 impl Fleet {
-    pub fn load(
+    /// The Space battle's craft, one class a loading step at a time.
+    pub async fn load(
         content: &BattleContent,
         bridge: &mut Bridge,
         textures: &[u32],
@@ -990,6 +991,9 @@ impl Fleet {
             let Some(name) = class.model.as_deref() else {
                 continue;
             };
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             let Some(model) = Model::new(content, bridge, textures, name, cascades)? else {
                 continue;
             };

@@ -14,10 +14,15 @@ import tempfile
 from zero_sound_health import old_manifest_directory, original_part
 
 MACHINERY = {".prepare.lock", ".locks", ".prepare-swbf2.json", ".prepare-swbf2.tmp", ".prepare.json",
-             ".prepare.tmp", ".bfe-family.json", ".bfe-import.json"}
+             ".prepare.tmp", ".bfe-family.json", ".bfe-import.json", "missions.json"}
 BODY = re.compile(r"scripts/([0-9a-f]{64})\.luac")
 HUD_IMAGE = re.compile(r"maps/[^/]+/hud/([0-9a-f]{64})\.png")
 RECORDS = {"map": "map.json", "side": "units.json", "common": "common.json"}
+# The loading screen and the battle interface the shared step writes beside the shared animations: without
+# them the menus offer no 2005 battle and a battle has no HUD.
+INTERFACE_RECORDS = ("common/shell/load2.json", "common/hud/presentation.json")
+# What the 2005 loading screen writes in common/shell: anything else there is the 2004 shell.
+LOADING_SCREEN = {"load2.json", "load"}
 
 
 class PayloadReadError(OSError):
@@ -104,7 +109,11 @@ def destination_origin(root, *, initializing=False, client_handover=None):
             if not parent.is_dir():
                 continue
             if folder == "common":
-                if "shell" in {p.name for p in parent.iterdir()}:
+                # The 2004 shell (its catalog, movies, ...) shares the folder name with the 2005 loading
+                # screen, which writes only its manifest and its pictures there.
+                shell = parent / "shell"
+                if "shell" in {p.name for p in parent.iterdir()} and (
+                        not shell.is_dir() or {p.name for p in shell.iterdir()} - LOADING_SCREEN):
                     refuse("the folder contains the 2004 shell")
                 rows = [parent]
             else:
@@ -165,7 +174,7 @@ class Receipt:
                          mapImportVersion=MAP_IMPORT_VERSION, muzzleVersion=SIDE_EXPORT_VERSION,
                          commonVersion=COMMON_VERSION, swbf2Version=saved.get("swbf2Version"),
                          missionInputs=saved.get("missionInputs"), outputs=saved.get("outputs"),
-                         previousOutputs=saved.get("previousOutputs"),
+                         previousOutputs=saved.get("previousOutputs"), sharedFiles=saved.get("sharedFiles"),
                          addOns=[], skippedAddOns=[], failed=[], skipped=[], failures=[])
 
     def done(self, key):
@@ -193,6 +202,14 @@ def workspace(root):
     locks = root / ".locks"
     locks.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(prefix="products-", dir=locks)
+
+
+def new_workspace(root):
+    """The working folder of one step's run, kept until the step's products are installed; one a stopped run
+    left behind is removed by clear_workspaces at the next start."""
+    locks = root / ".locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="products-", dir=locks))
 
 
 def clear_workspaces(root):
@@ -339,11 +356,16 @@ def private_record(key):
     return f"{'maps' if kind == 'map' else 'sides'}/{name}/{RECORDS[kind]}"
 
 
+def records_of(record):
+    """The descriptor paths a step publishes last: none, one, or one per mission."""
+    return () if not record else (record,) if isinstance(record, str) else tuple(record)
+
+
 def core_present(key, rows, record=None):
     sizes = dict((row[0], row[1]) for row in rows)
-    required = [record or private_record(key)]
+    required = list(records_of(record)) or [private_record(key)]
     if key == "common":
-        required.extend(("firstperson/manifest.json", "firstperson/anims.bin"))
+        required.extend(("firstperson/manifest.json", "firstperson/anims.bin", *INTERFACE_RECORDS))
     if key.startswith("map:"):
         required.extend(f"maps/{key[4:]}/{rel}" for rel in ("geom.bin", "hud/catalog.json"))
     return all(sizes.get(path, 0) > 0 for path in required)
@@ -406,6 +428,57 @@ def first_person_complete(root, rows):
         return False
 
 
+SOUND_INDEX = "audio/index.json"
+
+
+def merge_sound_index(root, work):
+    """Add the sound index entries one step wrote (missions and maps to their sound sub-levels) to the
+    installed index, which keeps the other steps' entries. Returns the installed index's row."""
+    target = root / SOUND_INDEX
+    check_existing(target, directory=False)
+    try:
+        index = json.loads(target.read_bytes())
+    except (FileNotFoundError, ValueError, UnicodeError):
+        index = {}
+    added = json.loads((work / SOUND_INDEX).read_bytes())
+    if not isinstance(index, dict):
+        index = {}
+    if not isinstance(added, dict):
+        raise ValueError("The sound index a step wrote is not a record.")
+    for field, entries in added.items():
+        if isinstance(entries, dict) and isinstance(index.get(field), dict):
+            index[field].update(entries)
+        else:
+            index[field] = entries
+    data = json.dumps(index, indent=1, sort_keys=True).encode("utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name("index.json.part")
+    temp.write_bytes(data)
+    temp.replace(target)
+    return [SOUND_INDEX, len(data)]
+
+
+def publish_shared(root, work, rows):
+    """Install the shared files one step wrote (its sound banks and streams, its script bodies) and merge its
+    sound index into the installed one, last. Returns the rows installed, the index's as installed."""
+    for rel, *rest in rows:
+        relative_name(rel)
+        if len(rest) == 2 and rel != f"scripts/{rest[1]}.luac":
+            raise ValueError(f"Script body does not match its SHA-256 name: {rel}")
+    installed = []
+    for row in sorted(rows, key=lambda row: row[0] == SOUND_INDEX):
+        rel = row[0]
+        if rel == SOUND_INDEX:
+            installed.append(merge_sound_index(root, work))
+            continue
+        target = root / rel
+        check_existing(target, directory=False)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).replace(target)
+        installed.append(row)
+    return installed
+
+
 def publish(root, work, key, rows, previous, recorded, *, record=None):
     """Install only files actually emitted in an empty work folder on the same volume."""
     by_name = {row[0]: row for row in rows}
@@ -432,7 +505,8 @@ def publish(root, work, key, rows, previous, recorded, *, record=None):
         if len(row) == 3 and not rel.startswith("firstperson/") and rel != f"scripts/{row[2]}.luac":
             raise ValueError(f"Script body does not match its SHA-256 name: {rel}")
     # Install the resources an effect pack references before exposing its descriptor.
-    ordered = sorted(rows, key=lambda row: row[0] == record) if record else rows
+    last = records_of(record)
+    ordered = sorted(rows, key=lambda row: row[0] in last) if last else rows
     for rel, *_ in ordered:
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)

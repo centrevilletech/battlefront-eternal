@@ -1,6 +1,6 @@
 //! A cursor holds the current certified leg. A new order or geometry revision
 //! replaces it without retaining a path into the previous graph.
-use super::super::math::Vec3;
+use super::super::math::{h2, Vec3};
 use super::walk::{Trip, Waypoints};
 
 #[derive(Clone, Debug)]
@@ -21,13 +21,21 @@ pub struct Swbf2Cursor {
     pub(super) idle: f64,
     pub(super) correcting: bool,
     pub(super) in_passage: bool,
+    /// The leg under way walks a graph arc the survey found no walk on.
+    pub(super) authored: bool,
     /// A leg of this cursor has been given to the executor.
     pub(super) placed: bool,
     pub recovery_attempts: u8,
 }
 
 impl Swbf2Cursor {
-    pub(super) fn new(trip: Option<Trip>, destination: Vec3, entry: Vec3, revision: u64) -> Self {
+    pub(super) fn new(
+        trip: Option<Trip>,
+        from: Vec3,
+        destination: Vec3,
+        entry: Vec3,
+        revision: u64,
+    ) -> Self {
         let mut cursor = Self {
             revision,
             here: 0,
@@ -46,6 +54,7 @@ impl Swbf2Cursor {
             recovery_attempts: 0,
             correcting: false,
             in_passage: false,
+            authored: false,
             placed: false,
         };
         if let Some(t) = trip.filter(|t| !t.direct) {
@@ -53,10 +62,17 @@ impl Swbf2Cursor {
             cursor.goal = t.end.node;
             cursor.exit_bend = t.end.bend;
             cursor.at_goal = false;
-            // A mover already on the entrance can enter its corridor
-            // immediately. Steering to its own feet can displace it sideways.
-            if t.start.length > 1e-8 {
+            // A mover already on the entrance (or directly over/under a
+            // geometric start on another storey) can enter its corridor
+            // immediately. Steering to its own feet can stall or displace it.
+            let over_geometric = t.geometric
+                && t.start.bend.points().is_empty()
+                && h2(from.x, from.z, entry.x, entry.z) < 0.25;
+            if t.start.length > 1e-8 && !over_geometric {
                 cursor.leg(t.start.bend, entry, 0);
+                // A start attached by geometry alone is walked as the game
+                // walks it: the leg is not pre-tested.
+                cursor.authored = t.geometric && t.start.bend.points().is_empty();
             }
         } else {
             cursor.leg(Waypoints::NONE, destination, 0);
@@ -76,5 +92,6 @@ impl Swbf2Cursor {
         self.after_jump = 0;
         self.correcting = false;
         self.in_passage = false;
+        self.authored = false;
     }
 }

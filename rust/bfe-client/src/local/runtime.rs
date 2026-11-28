@@ -82,6 +82,10 @@ pub trait Engine {
     fn friendly_fire(&mut self, _on: bool) -> Result<(), String> {
         Ok(())
     }
+    /// The player declines the hero offered to the battle's character at `place`; whether an offer was open.
+    fn decline_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
+        Ok(false)
+    }
     fn door_frame(&self, _out: &mut Vec<bfe_sim::space::SpaceDoorSnapshot>) -> Result<(), String> { Ok(()) }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
     fn acknowledge(
@@ -146,7 +150,7 @@ pub struct Runtime<E: Engine> {
     pub own: Own,
     outcomes: Ids,
     facts: [f64; WireWorldFacts::WORDS],
-    pub ticks: u64,
+    pub ticks: u32,
     pub refused: u64,
     client: u32,
     now_ms: f64,
@@ -350,6 +354,11 @@ impl<E: Engine> Runtime<E> {
         self.engine.human_command(HsCommandKind::Suicide, 0, "", "")
     }
 
+    /// The Decline key: the hero offered to the player passes on at once (an offer already ended is no fault).
+    pub fn decline_hero_offer(&mut self, place: usize) -> Result<(), String> {
+        self.engine.decline_hero_offer(place).map(|_| ())
+    }
+
     // Native admission publishes tick zero to establish the controlled
     // generation before desktop input is sampled. Later publications preserve
     // every tick's event order until the display phase clears its journal.
@@ -449,7 +458,7 @@ impl<E: Engine> Runtime<E> {
             self.refused = self.refused.saturating_add(1);
             return Err(error.into());
         }
-        self.ticks += 1;
+        self.ticks = self.ticks.saturating_add(1);
         self.publish()
     }
 
@@ -506,7 +515,7 @@ impl<E: Engine> Runtime<E> {
             self.refused = self.refused.saturating_add(1);
             return Err(error.into());
         }
-        self.ticks += 1;
+        self.ticks = self.ticks.saturating_add(1);
         self.publish_into_slot(slot)?;
         Ok(self.tick())
     }

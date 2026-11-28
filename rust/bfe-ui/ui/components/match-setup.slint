@@ -1,0 +1,576 @@
+// The battle picker and its settings pages, shared by the Host Server screen and
+// Instant Action: SESSION and the SETTINGS pages down the left; MAP, MODE and
+// ERA, and PLAYLIST across; a description box under them. Laid out as the 2005
+// game's own Instant Action and CREATE screens, drawn only with theme tokens and
+// shared components. The model (`bfe_shell::screens::picker` and `match_pages`)
+// owns every value; this component only shows them and reports what was used.
+import { Theme, ControlState, MenuSound } from "../theme.slint";
+import { Interaction } from "interaction.slint";
+import { PageText, TextRole } from "typography.slint";
+import { PageButton, ButtonVariant } from "button.slint";
+import { SelectField } from "field.slint";
+import { PageList, ListEntry } from "list.slint";
+import { OptionRow, OptionKind } from "option-row.slint";
+import { Surface } from "surface.slint";
+import { Motion, MotionClock } from "../motion.slint";
+
+// A mode or an era of the highlighted map: ticked or not, and whether this build plays it.
+export struct PickTick { label: string, ticked: bool, playable: bool }
+// One control of a settings page as shown: its value in words, a slider's place,
+// whether this build honours it (otherwise greyed "not yet") and its help line.
+export struct SettingRow { label: string, value: string, slider: bool, fraction: float, wired: bool, help: string }
+
+// A tick box and its label. A battle this build cannot play yet is greyed with
+// "NOT YET"; it still answers the pointer so its help can be read.
+component TickRow inherits Interaction {
+    in property <string> label;
+    in property <bool> ticked;
+    in property <bool> playable: true;
+    accept-sound: MenuSound.select;
+    focus-on-hover: false;
+    height: Theme.list-row-height;
+    property <length> box: 1.15 * Theme.list-font-size;
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: root.active ? Theme.bfe-list-hover : transparent;
+    }
+    Rectangle {
+        x: 0.45 * Theme.list-font-size;
+        y: (parent.height - root.box) / 2;
+        width: root.box;
+        height: root.box;
+        border-width: 2px;
+        border-color: root.playable ? Theme.bfe-accent : Theme.bfe-text-faint;
+        background: transparent;
+        if root.ticked && root.playable: Rectangle {
+            x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+            background: Theme.bfe-accent-fill;
+        }
+    }
+    // A battle not playable yet: its name on top, "NOT YET" under it, so neither is cut short.
+    Text {
+        x: 0.45 * Theme.list-font-size + root.box + 0.55 * Theme.list-font-size;
+        y: root.playable ? 0px : 0.06 * root.height;
+        width: root.width - self.x - 0.4 * Theme.list-font-size;
+        height: root.playable ? root.height : 0.52 * root.height;
+        text: root.label.to-uppercase();
+        font-family: Theme.font-family;
+        font-size: Theme.list-font-size;
+        font-weight: 700;
+        letter-spacing: 0.08 * self.font-size;
+        color: root.playable ? Theme.bfe-text : Theme.bfe-text-faint;
+        vertical-alignment: root.playable ? center : bottom;
+        overflow: elide;
+    }
+    if !root.playable: Text {
+        x: 0.45 * Theme.list-font-size + root.box + 0.55 * Theme.list-font-size;
+        y: 0.58 * root.height;
+        height: 0.36 * root.height;
+        text: "NOT YET";
+        font-family: Theme.font-family;
+        font-size: 0.72 * Theme.list-font-size;
+        font-weight: 700;
+        letter-spacing: 0.1 * self.font-size;
+        color: Theme.bfe-note;
+        vertical-alignment: top;
+    }
+}
+
+// A panel's heading strip (MAP, MODE, ERA, PLAYLIST), with an optional note at its end.
+export component PanelHead inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    height: Theme.field-height;
+    Surface {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        fill: Theme.bfe-panel-bg;
+        bottom-cut: false;
+    }
+    PageText {
+        x: 0.8 * Theme.list-font-size;
+        y: 0px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: left;
+        text: root.label;
+    }
+    if root.note != "": PageText {
+        x: parent.width * 0.35;
+        y: 0px;
+        width: parent.width * 0.65 - 0.8 * Theme.list-font-size;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        role: TextRole.note;
+        color: Theme.bfe-text;
+        overflow: elide;
+        text: root.note;
+    }
+}
+
+// A square button with an arrow drawn on it (moves a playlist row up or down).
+component ArrowButton inherits Interaction {
+    in property <bool> up: true;
+    accept-sound: MenuSound.select;
+    focus-on-hover: false;
+    opacity: root.visual-state == ControlState.disabled ? Theme.disabled-opacity : 1;
+    Surface {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        fill: root.active ? Theme.button-active-bg : Theme.button-bg;
+        bottom-cut: false;
+    }
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 0.36 * parent.height;
+        height: 0.26 * parent.height;
+        viewbox-width: 10;
+        viewbox-height: 7;
+        commands: root.up ? "M 0 7 L 5 0 L 10 7 Z" : "M 0 0 L 10 0 L 5 7 Z";
+        // As a button's label: ink on the lit fill, outlined on the chrome of the bf2 look.
+        fill: root.active ? Theme.bfe-accent-ink : Theme.bfe-text;
+        stroke: Theme.bf2 ? #111 : transparent;
+        stroke-width: Theme.bf2 ? 1px : 0px;
+    }
+}
+
+// One settings control: a slider or a choice; greyed with "NOT YET" when this build does not honour it.
+component SettingLine inherits Rectangle {
+    in property <SettingRow> item;
+    callback stepped(int);
+    callback moved(float);
+    callback hovered();
+    height: Theme.option-height;
+    // A dragged slider writes its own position, which ends the binding below: put the model's
+    // position back whenever the row's value changes (another page's control, or the stepped value).
+    changed item => { line.fraction = root.item.fraction; }
+    line := OptionRow {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        label: root.item.label;
+        value-text: root.item.value;
+        kind: root.item.slider ? OptionKind.slider : OptionKind.choice;
+        fraction: root.item.fraction;
+        disabled: !root.item.wired;
+        focus-on-hover: false;
+        pointer-entered => { root.hovered(); }
+        selected => { root.hovered(); }
+        stepped(delta) => { root.stepped(delta); }
+        value-changed(fraction) => { root.moved(fraction); }
+    }
+    // Over the greyed row, so the words stay readable.
+    if !root.item.wired: Text {
+        x: (root.width - 2 * Theme.option-padding - Theme.row-gap) / 2.1 + Theme.option-padding - self.preferred-width;
+        y: 0px;
+        height: root.height;
+        text: "NOT YET";
+        font-family: Theme.font-family;
+        font-size: 0.8 * Theme.option-font-size;
+        font-weight: 700;
+        letter-spacing: 0.1 * self.font-size;
+        color: Theme.bfe-note;
+        vertical-alignment: center;
+    }
+    // A greyed row still shows its help under the pointer.
+    if !root.item.wired: TouchArea {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        changed has-hover => { if (self.has-hover) { root.hovered(); } }
+    }
+}
+
+export component MatchSetup inherits Rectangle {
+    // The games whose maps the MAP list can show, and the one it shows.
+    in property <[string]> games;
+    in-out property <int> game-index: 0;
+    in property <[ListEntry]> maps;
+    in-out property <int> map-index: 0;
+    // SELECT ALL highlights every map.
+    in property <bool> all-maps: false;
+    in property <[PickTick]> modes;
+    in property <[PickTick]> eras;
+    in property <[ListEntry]> playlist;
+    in-out property <int> playlist-index: 0;
+    in property <string> playlist-note;
+    in property <[string]> ready-options;
+    in-out property <int> ready-index: 0;
+    // The left column: SESSION, then each settings page; -1 = the session.
+    in property <[string]> pages;
+    in property <int> page-index: -1;
+    in property <[SettingRow]> settings;
+    // The description box (the highlighted map's name and line, or a mode's help).
+    in property <string> desc-title;
+    in property <string> desc-line;
+    // The highlighted map's picture (from the player's prepared game), when it has one.
+    in property <image> picture;
+    in property <bool> has-picture: false;
+    // Without a picture: the name of the map's game in the frame, never an empty box.
+    in property <string> picture-mark;
+    in property <bool> maps-focused: false;
+    in property <bool> playlist-focused: false;
+    in property <bool> disabled: false;
+    // The picker is the panel leaving (a settings page opened): its three columns stay drawn
+    // and fade out with the move, as the option hub gives way to a page.
+    in property <bool> picker-leaving: false;
+    // A settings page is the panel leaving (returning to the picker): keep it drawn while it fades out.
+    in property <bool> settings-leaving: false;
+    // Whether the game list or the ready-made list is open: Escape then closes it (the screen's
+    // key handler clears these) instead of leaving the screen.
+    in-out property <bool> games-open: false;
+    in-out property <bool> ready-open: false;
+    out property <bool> list-open: root.games-open || root.ready-open;
+
+    callback game-selected(int);
+    callback map-selected(int);
+    callback select-all();
+    callback mode-toggled(int);
+    callback era-toggled(int);
+    callback add-maps();
+    callback entry-selected(int);
+    callback remove();
+    callback remove-all();
+    callback move(int);
+    callback ready-selected(int);
+    callback page-chosen(int);
+    callback setting-stepped(int, int);
+    callback setting-moved(int, float);
+
+    property <int> hover-setting: -1;
+    property <int> last-page: -1;
+    property <int> picker-panel-move: -1;
+    property <string> kept-page-label: "";
+    settings-clock := MotionClock {}
+    changed page-index => {
+        if (root.page-index < 0 && root.last-page >= 0) {
+            root.picker-panel-move = Motion.move;
+        }
+        if (root.page-index >= 0) {
+            if (root.page-index < root.pages.length) {
+                root.kept-page-label = root.pages[root.page-index];
+            }
+            settings-clock.renew();
+        }
+        root.last-page = root.page-index;
+        self.hover-setting = -1;
+    }
+
+    property <length> gap: 1.2 * Theme.vw;
+    property <length> left-w: max(150px, min(230px, 0.13 * root.width));
+    property <length> area-x: root.left-w + root.gap;
+    property <length> area-w: root.width - root.area-x;
+    property <length> desc-h: max(110px, 15 * Theme.vh);
+    property <length> btn-h: Theme.button-small-height;
+    property <length> panels-h: root.height - root.desc-h - root.btn-h - 2 * root.gap;
+    property <length> map-w: (root.area-w - 2 * root.gap) * 0.27;
+    property <length> mode-w: (root.area-w - 2 * root.gap) * 0.255;
+    property <length> list-w: root.area-w - 2 * root.gap - root.map-w - root.mode-w;
+    property <length> field-gap: 0.8 * Theme.vh;
+
+    // SESSION and SETTINGS down the left.
+    PageButton {
+        x: 0px; y: 0px; width: root.left-w;
+        variant: ButtonVariant.small;
+        label: "SESSION";
+        focus-on-hover: false;
+        highlighted: root.page-index < 0;
+        activated => { root.page-chosen(-1); }
+    }
+    PageText {
+        x: 0.4 * Theme.list-font-size;
+        y: root.btn-h + 1.6 * Theme.vh;
+        role: TextRole.note;
+        horizontal-alignment: left;
+        text: "SETTINGS:";
+    }
+    for page[i] in root.pages: PageButton {
+        x: 0px;
+        y: 2 * root.btn-h + 2.6 * Theme.vh + i * (root.btn-h + 1.0 * Theme.vh);
+        width: root.left-w;
+        variant: ButtonVariant.small;
+        label: page;
+        focus-on-hover: false;
+        highlighted: root.page-index == i;
+        activated => { root.page-chosen(i); }
+    }
+
+    // The three battle picker columns share one transition layer (exit to settings, return from settings).
+    if root.page-index < 0 || root.picker-leaving: picker-box := Rectangle {
+        property <bool> leaving: root.page-index >= 0 && root.picker-leaving;
+        property <bool> returning: root.page-index < 0 && root.picker-panel-move >= 0 && Motion.entering(root.picker-panel-move);
+        x: root.area-x; y: 0px; width: root.area-w; height: root.panels-h + root.gap + root.btn-h;
+        opacity: self.leaving ? max(0, 1 - Motion.body-out) : self.returning ? Motion.body-in : 1;
+        transform-scale-x: self.leaving ? 1 - 0.03 * Motion.body-out : self.returning ? 0.97 + 0.03 * Motion.body-in : 1;
+        transform-scale-y: self.transform-scale-x;
+
+        Rectangle {
+            x: 0px;
+            y: picker-box.returning ? (1 - Motion.body-in) * 2 * Theme.vh : 0px;
+            width: parent.width;
+            height: parent.height;
+
+    // MAP: the game's maps, a map with nothing playable marked "not yet".
+    Rectangle {
+        x: 0px; y: 0px; width: root.map-w; height: parent.height;
+        PanelHead { x: 0px; y: 0px; width: parent.width; label: "MAP"; }
+        // A click sets the list's own index (and so drops its binding): the model's map, moved by
+        // the keyboard too, is put back on the list whenever it changes.
+        property <int> shown-map: root.all-maps ? -1 : root.map-index;
+        changed shown-map => { map-list.selected-index = self.shown-map; }
+        map-list := PageList {
+            x: 0px;
+            y: Theme.field-height + root.field-gap + Theme.field-height + root.field-gap;
+            width: parent.width;
+            height: root.panels-h - self.y;
+            entries: root.maps;
+            columns: [2.0, 1];
+            panel-surface: true;
+            model-focus: true;
+            disabled: root.disabled || picker-box.leaving;
+            list-focused: root.maps-focused;
+            selected-index: root.all-maps ? -1 : root.map-index;
+            row-selected(index) => { root.map-selected(index); }
+            row-activated(index) => { root.map-selected(index); root.add-maps(); }
+        }
+        PageButton {
+            x: (parent.width - self.width) / 2;
+            y: root.panels-h + root.gap;
+            variant: ButtonVariant.small;
+            label: "SELECT ALL";
+            focus-on-hover: false;
+            highlighted: root.all-maps;
+            disabled: root.disabled || picker-box.leaving;
+            activated => { root.select-all(); }
+        }
+        // Last, so its open list draws above the map list.
+        SelectField {
+            x: 0px;
+            y: Theme.field-height + root.field-gap;
+            width: parent.width;
+            height: Theme.field-height;
+            popup-width: self.width;
+            choices: root.games;
+            current-index <=> root.game-index;
+            open <=> root.games-open;
+            disabled: root.disabled || picker-box.leaving;
+            selection-changed(index) => { root.game-selected(index); }
+        }
+    }
+
+    // MODE and ERA of the highlighted map(s): tick what to add.
+    Rectangle {
+        x: root.map-w + root.gap; y: 0px; width: root.mode-w; height: parent.height;
+        property <length> mode-h: (root.panels-h - 2 * Theme.field-height - 2 * root.field-gap) * 0.6;
+        PanelHead { x: 0px; y: 0px; width: parent.width; label: "MODE"; }
+        Rectangle {
+            x: 0px; y: Theme.field-height + root.field-gap; width: parent.width; height: parent.mode-h;
+            background: Theme.bfe-panel-bg;
+            border-width: Theme.bfe-panel-border.width;
+            border-color: Theme.bfe-panel-border.color;
+            clip: true;
+            for mode[i] in root.modes: TickRow {
+                x: 4px; y: 4px + i * Theme.list-row-height; width: parent.width - 8px;
+                label: mode.label;
+                ticked: mode.ticked;
+                playable: mode.playable;
+                disabled: root.disabled || picker-box.leaving;
+                activated => { root.mode-toggled(i); }
+            }
+        }
+        PanelHead {
+            x: 0px; y: Theme.field-height + root.field-gap + parent.mode-h + root.field-gap;
+            width: parent.width;
+            label: "ERA";
+        }
+        Rectangle {
+            x: 0px;
+            y: 2 * Theme.field-height + 3 * root.field-gap + parent.mode-h;
+            width: parent.width;
+            height: root.panels-h - self.y;
+            background: Theme.bfe-panel-bg;
+            border-width: Theme.bfe-panel-border.width;
+            border-color: Theme.bfe-panel-border.color;
+            clip: true;
+            for era[i] in root.eras: TickRow {
+                x: 4px; y: 4px + i * Theme.list-row-height; width: parent.width - 8px;
+                label: era.label;
+                ticked: era.ticked;
+                playable: era.playable;
+                disabled: root.disabled || picker-box.leaving;
+                activated => { root.era-toggled(i); }
+            }
+        }
+        PageButton {
+            x: (parent.width - self.width) / 2;
+            y: root.panels-h + root.gap;
+            variant: ButtonVariant.small;
+            label: "ADD MAPS";
+            focus-on-hover: false;
+            disabled: root.disabled || picker-box.leaving;
+            activated => { root.add-maps(); }
+        }
+    }
+
+    // PLAYLIST: the battles in the order they are played, either game's.
+    Rectangle {
+        x: root.map-w + root.mode-w + 2 * root.gap; y: 0px; width: root.list-w; height: parent.height;
+        PanelHead { x: 0px; y: 0px; width: parent.width; label: "PLAYLIST"; note: root.playlist-note; }
+        // As the map list: the model's entry stays the list's after a click.
+        property <int> shown-entry: root.playlist-index;
+        changed shown-entry => { playlist-list.selected-index = self.shown-entry; }
+        playlist-list := PageList {
+            x: 0px;
+            y: Theme.field-height + root.field-gap;
+            width: parent.width;
+            height: root.panels-h - self.y - Theme.field-height - root.field-gap;
+            entries: root.playlist;
+            columns: [0.5, 2.6, 1.3, 0.5];
+            panel-surface: true;
+            model-focus: true;
+            disabled: root.disabled || picker-box.leaving;
+            list-focused: root.playlist-focused;
+            selected-index: root.playlist-index;
+            row-selected(index) => { root.entry-selected(index); }
+        }
+        property <length> b-gap: 0.5 * Theme.vw;
+        property <length> b-w: (self.width - 2 * root.btn-h - 3 * self.b-gap) / 2;
+        PageButton {
+            x: 0px; y: root.panels-h + root.gap; width: parent.b-w * 0.82;
+            variant: ButtonVariant.small; label: "REMOVE"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
+            activated => { root.remove(); }
+        }
+        PageButton {
+            x: parent.b-w * 0.82 + parent.b-gap; y: root.panels-h + root.gap; width: parent.b-w * 1.18;
+            variant: ButtonVariant.small; label: "REMOVE ALL"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
+            activated => { root.remove-all(); }
+        }
+        ArrowButton {
+            x: parent.width - 2 * root.btn-h - parent.b-gap; y: root.panels-h + root.gap;
+            width: root.btn-h; height: root.btn-h;
+            up: true; disabled: root.disabled || picker-box.leaving;
+            activated => { root.move(-1); }
+        }
+        ArrowButton {
+            x: parent.width - root.btn-h; y: root.panels-h + root.gap;
+            width: root.btn-h; height: root.btn-h;
+            up: false; disabled: root.disabled || picker-box.leaving;
+            activated => { root.move(1); }
+        }
+        SelectField {
+            x: 0px;
+            y: root.panels-h - Theme.field-height;
+            width: parent.width;
+            height: Theme.field-height;
+            popup-width: self.width;
+            // Over the playlist: below it the description box would cover its last choices.
+            open-up: true;
+            choices: root.ready-options;
+            current-index <=> root.ready-index;
+            open <=> root.ready-open;
+            disabled: root.disabled || picker-box.leaving;
+            selection-changed(index) => { root.ready-selected(index); }
+        }
+    }
+        }
+    }
+
+    // A settings page in place of the panels: fades/lifts in on open or page switch, and fades/shrinks out on return.
+    if root.page-index >= 0 || (root.settings-leaving && root.kept-page-label != ""): settings-box := Rectangle {
+        property <bool> leaving: root.page-index < 0 && root.settings-leaving;
+        property <bool> entering: !self.leaving && settings-clock.entering;
+        property <length> col-w: min(root.area-w, 62 * Theme.option-font-size);
+        x: root.area-x + (root.area-w - self.col-w) / 2;
+        y: 0px;
+        width: self.col-w;
+        height: root.panels-h + root.gap + root.btn-h;
+        opacity: self.leaving ? max(0, 1 - Motion.body-out) : self.entering ? Motion.body-in : 1;
+        transform-scale-x: self.leaving ? 1 - 0.03 * Motion.body-out : self.entering ? 0.97 + 0.03 * Motion.body-in : 1;
+        transform-scale-y: self.transform-scale-x;
+        Rectangle {
+            x: 0px;
+            y: settings-box.entering ? (1 - Motion.body-in) * 2 * Theme.vh : 0px;
+            width: parent.width;
+            height: parent.height;
+            PanelHead {
+                x: 0px; y: 0px; width: parent.width;
+                label: settings-box.leaving ? root.kept-page-label : root.pages[root.page-index];
+            }
+            for row[i] in root.settings: SettingLine {
+                x: 0px;
+                y: Theme.field-height + root.field-gap + i * (Theme.option-height + 0.4 * Theme.vh);
+                width: parent.width;
+                item: row;
+                hovered => { if (!settings-box.leaving) { root.hover-setting = i; } }
+                stepped(delta) => { if (!settings-box.leaving) { root.hover-setting = i; root.setting-stepped(i, delta); } }
+                moved(fraction) => { if (!settings-box.leaving) { root.hover-setting = i; root.setting-moved(i, fraction); } }
+            }
+        }
+    }
+
+    // The description box: the highlighted map's name and line, a mode's help, or a setting's.
+    property <bool> setting-help: root.page-index >= 0 && root.hover-setting >= 0 && root.hover-setting < root.settings.length;
+    desc := Surface {
+        x: root.area-x;
+        y: root.height - root.desc-h;
+        width: root.area-w;
+        height: root.desc-h;
+        fill: Theme.bfe-panel-bg;
+        bottom-cut: false;
+        property <bool> pictured: (root.has-picture || root.picture-mark != "") && root.page-index < 0;
+        property <length> pic-h: self.height - 1.2 * Theme.vh;
+        property <length> text-x: self.pictured ? 0.6 * Theme.vh + self.pic-h * 4 / 3 + 1.0 * Theme.list-font-size : 1.0 * Theme.list-font-size;
+        if desc.pictured: Rectangle {
+            x: 0.6 * Theme.vh;
+            y: 0.6 * Theme.vh;
+            width: desc.pic-h * 4 / 3;
+            height: desc.pic-h;
+            clip: true;
+            border-width: Theme.bfe-panel-border.width;
+            border-color: Theme.bfe-panel-border.color;
+            if root.has-picture: Image {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                source: root.picture;
+                image-fit: cover;
+            }
+            if !root.has-picture: Text {
+                x: 0.08 * parent.width;
+                width: 0.84 * parent.width;
+                y: 0px;
+                height: parent.height;
+                text: root.picture-mark;
+                font-family: Theme.font-family;
+                font-size: min(15px, max(10px, 1.5 * Theme.vh));
+                font-weight: 800;
+                letter-spacing: 0.12 * self.font-size;
+                color: Theme.bfe-text-dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        PageText {
+            x: desc.text-x;
+            y: 0.8 * Theme.vh;
+            width: parent.width - self.x - 1.0 * Theme.list-font-size;
+            horizontal-alignment: left;
+            overflow: elide;
+            text: root.setting-help ? root.settings[root.hover-setting].label.to-uppercase()
+                : root.page-index >= 0 ? root.pages[root.page-index] : root.desc-title.to-uppercase();
+        }
+        PageText {
+            x: desc.text-x;
+            y: 0.8 * Theme.vh + 1.5 * Theme.label-font-size;
+            width: parent.width - self.x - 1.0 * Theme.list-font-size;
+            height: parent.height - self.y - 0.6 * Theme.vh;
+            horizontal-alignment: left;
+            vertical-alignment: top;
+            role: TextRole.note;
+            color: Theme.bfe-text;
+            letter-spacing: 0.02 * self.font-size;
+            wrap: word-wrap;
+            overflow: elide;
+            text: root.setting-help
+                ? (root.settings[root.hover-setting].wired ? root.settings[root.hover-setting].help
+                    : root.settings[root.hover-setting].help + " Not yet in this version: the battle plays with the game's own value.")
+                : root.page-index >= 0 ? "Point at a setting to read what it does. Greyed settings are not in this version yet."
+                : root.desc-line;
+        }
+    }
+}

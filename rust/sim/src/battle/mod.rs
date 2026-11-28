@@ -10,6 +10,7 @@
 //! trap state machine has its own [`traps::World`] for hulls and effects.
 
 pub mod battlefield;
+pub mod ctf;
 pub mod leaving_swbf2;
 pub(crate) mod f4;
 pub(crate) mod f4_live;

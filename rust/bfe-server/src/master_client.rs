@@ -1,17 +1,16 @@
 //! Master directory HTTP and WebSocket signaling client.
 
 use std::io::Read;
-use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use bfe_online::signal_socket::SignalSocket;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, WebSocket};
+use tungstenite::Message;
 use ureq::config::{Config, IpFamily};
 use ureq::Agent;
 
@@ -87,7 +86,8 @@ pub struct MasterClient {
     agent_any: Agent,
     agent_v4: Agent,
     agent_v6: Agent,
-    ws_tx: Mutex<Option<Sender<String>>>,
+    pub signal_drops: Arc<AtomicU32>,
+    ws_tx: Mutex<Option<SyncSender<String>>>,
     ws_stop: Arc<AtomicBool>,
     ws_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -118,6 +118,7 @@ impl MasterClient {
             agent_any: build_agent(IpFamily::Any),
             agent_v4: build_agent(IpFamily::Ipv4Only),
             agent_v6: build_agent(IpFamily::Ipv6Only),
+            signal_drops: Default::default(),
             ws_tx: Mutex::new(None),
             ws_stop: Arc::new(AtomicBool::new(false)),
             ws_thread: Mutex::new(None),
@@ -265,7 +266,7 @@ impl MasterClient {
     /// WebSocket (`async connect()`).
     /// Opens the persistent signaling WebSocket to the master server using a single-use ticket
     /// from `POST /api/servers/ws-ticket`, porting `MasterClient.connect()`.
-    pub fn connect(&self, events_tx: Sender<MasterEvent>) -> Result<(), String> {
+    pub fn connect(&self, events_tx: SyncSender<MasterEvent>) -> Result<(), String> {
         let ticket_resp = self
             .request("/v1/signal-ticket", "POST", Some(&serde_json::json!({})), 0)
             .map_err(|e| e.message)?;
@@ -276,14 +277,13 @@ impl MasterClient {
             .ok_or_else(|| "missing signal ticket".to_string())?;
 
         let ws_url = build_signal_ws_url(&self.base_url, ticket)?;
-        let (mut socket, _) =
-            tungstenite::connect(&ws_url).map_err(|e| format!("signal connect failed: {e}"))?;
-        set_ws_read_timeout(&mut socket, Some(Duration::from_millis(50)));
+        let socket = SignalSocket::open(&ws_url)?;
+        let drops = Arc::clone(&self.signal_drops);
 
         self.close_ws();
         self.ws_stop.store(false, Ordering::SeqCst);
         let stop = Arc::clone(&self.ws_stop);
-        let (out_tx, out_rx): (Sender<String>, Receiver<String>) = mpsc::channel();
+        let (out_tx, out_rx): (SyncSender<String>, Receiver<String>) = mpsc::sync_channel(64);
         if let Ok(mut guard) = self.ws_tx.lock() {
             *guard = Some(out_tx);
         }
@@ -291,7 +291,14 @@ impl MasterClient {
         let handle = thread::Builder::new()
             .name("bfe-master-ws".to_string())
             .spawn(move || {
-                ws_loop(socket, out_rx, events_tx, stop);
+                ws_loop(socket, out_rx, &events_tx, &stop, &drops);
+                // A full event queue drains before the reconnect notice, or shutdown cancels it.
+                while !stop.load(Ordering::Acquire) {
+                    match events_tx.try_send(MasterEvent::Disconnected) {
+                        Err(TrySendError::Full(_)) => thread::sleep(Duration::from_millis(20)),
+                        _ => break,
+                    }
+                }
             })
             .map_err(|e| e.to_string())?;
         if let Ok(mut guard) = self.ws_thread.lock() {
@@ -321,7 +328,9 @@ impl MasterClient {
         .to_string();
         if let Ok(guard) = self.ws_tx.lock() {
             if let Some(tx) = guard.as_ref() {
-                return tx.send(wire).is_ok();
+                if wire.len() <= 32768 && tx.try_send(wire).is_ok() { return true; }
+                self.signal_drops.fetch_add(1, Ordering::Relaxed);
+                return false;
             }
         }
         false
@@ -410,7 +419,7 @@ fn build_agent(family: IpFamily) -> Agent {
         .timeout_global(Some(REQUEST_TIMEOUT))
         .ip_family(family)
         .build();
-    Agent::new_with_config(config)
+    bfe_online::http::agent(config)
 }
 
 /// Extracts `(scheme, host)` from `url` to enforce the HTTPS requirement (`new URL(url)`).
@@ -500,27 +509,14 @@ pub fn parse_turn_uri(
     })
 }
 
-/// Sets a short read timeout on the underlying TCP stream so `ws_loop` can interleave outbound
-/// signaling writes with inbound reads without blocking indefinitely.
-fn set_ws_read_timeout(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, timeout: Option<Duration>) {
-    match socket.get_mut() {
-        MaybeTlsStream::Plain(stream) => {
-            let _ = stream.set_read_timeout(timeout);
-        }
-        MaybeTlsStream::Rustls(stream) => {
-            let _ = stream.get_mut().set_read_timeout(timeout);
-        }
-        _ => {}
-    }
-}
-
 /// Background WebSocket read/write loop (`this.ws.on("message", ...)` and `this.ws.on("close", ...)`
 ///), enforcing `maxPayload: 32768` and closing the socket on invalid JSON.
 fn ws_loop(
-    mut socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    mut socket: SignalSocket,
     out_rx: Receiver<String>,
-    events_tx: Sender<MasterEvent>,
-    stop: Arc<AtomicBool>,
+    events_tx: &SyncSender<MasterEvent>,
+    stop: &AtomicBool,
+    drops: &AtomicU32,
 ) {
     // The master pings every 30 s: a socket silent for 75 s is dead (a NAT rebinding leaves
     // the master holding the old one), so reconnect instead of waiting for offers that never come.
@@ -528,10 +524,9 @@ fn ws_loop(
     let mut heard = Instant::now();
     let closed = |why: &str| eprintln!("Online signalling: closed ({why}); reconnecting");
     while !stop.load(Ordering::Relaxed) {
-        while let Ok(wire) = out_rx.try_recv() {
+        for wire in out_rx.try_iter().take(64) {
             if let Err(error) = socket.send(Message::Text(wire.into())) {
                 closed(&format!("send: {error}"));
-                let _ = events_tx.send(MasterEvent::Disconnected);
                 return;
             }
         }
@@ -544,18 +539,20 @@ fn ws_loop(
                 // Reject WebSocket frames exceeding `maxPayload: 32768`.
                 if text.len() > 32768 {
                     closed("oversized frame");
-                    let _ = socket.close(None);
-                    let _ = events_tx.send(MasterEvent::Disconnected);
+                    socket.close();
                     return;
                 }
                 match serde_json::from_str::<SignalEnvelope>(text.as_str()) {
                     Ok(sig) => {
-                        let _ = events_tx.send(MasterEvent::Signal(sig));
+                        if events_tx.try_send(MasterEvent::Signal(sig)).is_err() {
+                            drops.fetch_add(1, Ordering::Relaxed);
+                            closed("signalling queue full");
+                            return;
+                        }
                     }
                     Err(_) => {
                         closed("unreadable frame");
-                        let _ = socket.close(None);
-                        let _ = events_tx.send(MasterEvent::Disconnected);
+                        socket.close();
                         return;
                     }
                 }
@@ -563,44 +560,43 @@ fn ws_loop(
             Ok(Message::Binary(bin)) => {
                 if bin.len() > 32768 {
                     closed("oversized frame");
-                    let _ = socket.close(None);
-                    let _ = events_tx.send(MasterEvent::Disconnected);
+                    socket.close();
                     return;
                 }
                 match serde_json::from_slice::<SignalEnvelope>(&bin) {
                     Ok(sig) => {
-                        let _ = events_tx.send(MasterEvent::Signal(sig));
+                        if events_tx.try_send(MasterEvent::Signal(sig)).is_err() {
+                            drops.fetch_add(1, Ordering::Relaxed);
+                            closed("signalling queue full");
+                            return;
+                        }
                     }
                     Err(_) => {
                         closed("unreadable frame");
-                        let _ = socket.close(None);
-                        let _ = events_tx.send(MasterEvent::Disconnected);
+                        socket.close();
                         return;
                     }
                 }
             }
             Ok(Message::Close(frame)) => {
                 closed(&format!("by the master: {frame:?}"));
-                let _ = events_tx.send(MasterEvent::Disconnected);
                 return;
             }
             Ok(_) => {}
-            Err(tungstenite::Error::Io(ref err))
+            Err(ref err)
                 if err.kind() == std::io::ErrorKind::WouldBlock
                     || err.kind() == std::io::ErrorKind::TimedOut =>
             {
                 if heard.elapsed() >= SILENT {
                     closed("nothing heard for 75 s");
-                    let _ = events_tx.send(MasterEvent::Disconnected);
                     return;
                 }
             }
             Err(error) => {
                 closed(&format!("read: {error}"));
-                let _ = events_tx.send(MasterEvent::Disconnected);
                 return;
             }
         }
     }
-    let _ = socket.close(None);
+    socket.close();
 }

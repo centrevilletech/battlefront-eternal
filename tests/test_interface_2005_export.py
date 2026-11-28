@@ -228,6 +228,19 @@ def fake_install(tmp):
     return lvl_pc
 
 
+class LanguageTableTests(unittest.TestCase):
+    def test_a_key_listed_twice_keeps_its_first_wording(self):
+        from zero_load2 import _locale_table
+        def record(key, text):
+            raw = text.encode("utf-16-le") + b"\0\0"
+            return struct.pack("<IH", fnv1a(key), 6 + len(raw)) + raw
+        body = (record("weave.offer", "You can weave as %s\r\nPress 'Accept' (default [F1])")
+                + record("loom.left", "Left") + record("weave.offer", "Weave as %s? {btna}"))
+        table = _locale_table(body, 0, len(body))
+        self.assertEqual(table, {fnv1a("weave.offer"): "You can weave as %s\r\nPress 'Accept' (default [F1])",
+                                 fnv1a("loom.left"): "Left"})
+
+
 class LoadingScreenTests(unittest.TestCase):
     def test_world_can_inherit_both_art_and_duration(self):
         with tempfile.TemporaryDirectory() as tmp:

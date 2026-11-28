@@ -3,7 +3,7 @@
 //! which has one reverb "space" per sub-level (Theed's is all but dry); the
 //! original mode skips it.
 use crate::{Collision, Point, length, sub, scale};
-use crate::engine::{Engine, Shape, CAPACITY, AMBIENCE, EXPLOSIONS, FOLEY, VOICE, WEAPONS};
+use crate::engine::{Curve, Engine, Shape, CAPACITY, AMBIENCE, EXPLOSIONS, FOLEY, VOICE, WEAPONS};
 
 #[derive(Clone, Copy)]
 pub struct Room {
@@ -129,5 +129,41 @@ impl Acoustics {
         if occluded > 0.0 { cutoff = cutoff * (1.0 - occluded) + cutoff.min(2800.0) * occluded; }
         let window = match category { AMBIENCE => self.ambience_gain, FOLEY => self.foley_gain, _ => 1.0 };
         Shape { cutoff, gain: (1.0 - (1.0 - 0.6) * occluded) * window, send: 1.0, lfe: if category == EXPLOSIONS { 1.0 } else { 0.0 }, spread: 0.0 }
+    }
+
+    /// 2005 Enhanced acoustic shaping: scales air absorption against each
+    /// sound's authored distance curve (preventing long-range space combat
+    /// muddiness), applies musical wall occlusion with an open-space guard,
+    /// and softens loudness ducking so beds and foley stay full and clear.
+    pub fn shape_swbf2(&self, category: usize, mode3d: bool, distance: f64, curve: Curve, occluded: f64) -> Shape {
+        let d = if mode3d { distance } else { 0.0 };
+        let near = curve.min.max(20.0);
+        let span = (curve.max - near).max(40.0);
+        let mut cutoff = if d > near {
+            let frac = ((d - near) / span).clamp(0.0, 1.0);
+            (20000.0 / (1.0 + 1.65 * frac)).clamp(7500.0, 20000.0)
+        } else {
+            20000.0
+        };
+        let occ = if !mode3d || (self.enclosure < 0.05 && d > 30.0) {
+            0.0
+        } else {
+            occluded.clamp(0.0, 1.0)
+        };
+        if occ > 0.0 {
+            cutoff = cutoff * (1.0 - occ) + cutoff.min(4500.0) * occ;
+        }
+        let window = match category {
+            AMBIENCE => self.ambience_gain.sqrt(),
+            FOLEY => self.foley_gain.sqrt(),
+            _ => 1.0,
+        };
+        Shape {
+            cutoff,
+            gain: (1.0 - 0.22 * occ) * window,
+            send: 1.0,
+            lfe: if category == EXPLOSIONS { 1.0 } else { 0.0 },
+            spread: 0.0,
+        }
     }
 }

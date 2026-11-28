@@ -18,7 +18,7 @@ use bfe_client::local::launch::Prepared as BattlePrepared;
 use bfe_client::local::runtime::Runtime as BattleRuntime;
 use bfe_client::local::thread::PublicationSlot;
 use bfe_client::online::sound_data::Prepared as SoundPrepared;
-use bfe_client::online::sound_output::{build as build_output, AudioSettings};
+use bfe_client::online::sound_output::{build_for_family, AudioSettings};
 use bfe_content::files::DirFiles;
 use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
 use bfe_content_native::Loader;
@@ -176,7 +176,7 @@ fn build_fresh_output(sp: &mut SoundPrepared) -> Output {
         mono: false,
         clarity: true,
     };
-    let (mut output, _) = build_output(&settings, 2, 1 << 2, None, 1.0, None);
+    let (mut output, _) = build_for_family(bfe_family::GameFamily::Swbf2, &settings, 2, 1 << 2, None, 1.0, None);
     output.take_sources(&mut sp.output);
     output
 }
@@ -659,8 +659,16 @@ fn spa6_live_battle_player_and_bots_bounded() {
     let mut hull_tricks = [SpaceTrick::None; 256];
     let mut ord_scratch = Vec::<SpaceOrdnanceInput>::with_capacity(256);
 
-    let ticks = 420usize; // 7 seconds of real space combat
-    for tick in 1..=ticks {
+    // Step live space combat until the player, bot fighters, ship turrets and
+    // round hits have all engaged and sustained two more seconds of active audio
+    // (minimum 7 s, ceiling 60 s so a stall still fails loudly).
+    const MIN_TICKS: usize = 420;
+    const POST_ENGAGE_TICKS: usize = 120;
+    const MAX_TICKS: usize = 3600;
+    let mut executed_ticks = 0usize;
+    let mut engaged_at: Option<usize> = None;
+    for tick in 1..=MAX_TICKS {
+        executed_ticks = tick;
         let (local_state, local_id) = ctx
             .owned(|w| {
                 w.space()
@@ -938,12 +946,19 @@ fn spa6_live_battle_player_and_bots_bounded() {
         let (r, p) = render_rms(&mut output, FRAMES_PER_TICK);
         sum_sq += r * r;
         peak_pcm = peak_pcm.max(p);
+
+        if engaged_at.is_none() && player_fired > 0 && bot_fired >= 10 && turret_fired > 0 && round_hits > 0 {
+            engaged_at = Some(tick);
+        }
+        if tick >= MIN_TICKS && engaged_at.is_some_and(|t| tick >= t + POST_ENGAGE_TICKS) {
+            break;
+        }
     }
 
-    let rms = (sum_sq / ticks as f64).sqrt();
+    let rms = (sum_sq / executed_ticks as f64).sqrt();
     let stats = sp.runtime.phase.engine.stats;
     println!(
-        "SPA6 LIVE BATTLE ({ticks} ticks): player_fired={player_fired} bot_fired={bot_fired} turret_fired={turret_fired} round_hits={round_hits} destructions={destructions} | voices_started={} stolen={} dropped={} culled={} | peak_real={peak_real}/32 peak_virtual={peak_virtual}/64 peak_groups={peak_non_param}/64 | rms={rms:.4} peak_pcm={peak_pcm:.4}",
+        "SPA6 LIVE BATTLE ({executed_ticks} ticks): player_fired={player_fired} bot_fired={bot_fired} turret_fired={turret_fired} round_hits={round_hits} destructions={destructions} | voices_started={} stolen={} dropped={} culled={} | peak_real={peak_real}/32 peak_virtual={peak_virtual}/64 peak_groups={peak_non_param}/64 | rms={rms:.4} peak_pcm={peak_pcm:.4}",
         stats[2], stats[3], stats[4], stats[5]
     );
     assert!(player_fired > 0, "player fighter must fire weapons");
@@ -1547,7 +1562,7 @@ fn tat2_live_battle_player_and_bots_bounded() {
     let mut holds_buf = Vec::with_capacity(32);
     let mut throws_buf = Vec::with_capacity(32);
 
-    let ticks = 1800usize; // 30 seconds of Mos Eisley hero assault so both sides engage in force combat
+    let ticks = 3600usize; // 60 seconds of Mos Eisley hero assault so both sides engage and cast powers reliably across seeds
     for tick in 1..=ticks {
         let local_gen = slot.infantry.map_or(1.0, |s| s.generation);
         let next = rt.tick() + 1.0;

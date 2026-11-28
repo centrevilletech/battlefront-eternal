@@ -26,9 +26,29 @@ enum Message {
     Online(Result<OnlineAdmission, String>),
 }
 type Opening = Pin<Box<dyn Future<Output = Result<BattleController, String>>>>;
-/// Display steps run until this much of a frame is used (the loading screen
-/// draws in the rest of a 60 Hz frame on a slow PC).
-const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(10);
+/// The least a frame gives display steps: the earlier build's whole budget, so
+/// no client loads slower than it did.
+const STEP_BUDGET: f64 = 0.010;
+/// Two 60 Hz frames: the longest a visible loading picture may stand still.
+const LONGEST_STILL: f64 = 2. / 60.;
+/// A frame the window waited this long for was stepped unseen (the window
+/// loop's hidden-window timer): no one waits for its picture.
+const UNSEEN: f64 = 0.090;
+/// What the step under way when the frame's time runs out may still take.
+const OVERRUN: f64 = 0.003;
+/// While display steps are under way, drawing the loading screen takes at most
+/// one part in this many of two 60 Hz frames: on a machine where a frame costs
+/// more than an eighth of that (a software renderer, a starved CPU) a frame's
+/// steps run longer between its pictures, so the time goes to the load. Every
+/// frame drawn there is load work not done: such a machine must not enter a
+/// battle later. The window never waits for that: between steps (waiting on
+/// another thread or the GPU) frames come at the display's pace.
+const DRAW_SHARE: f64 = 8.;
+/// The longest one frame's steps run for the load's sake.
+const SLOWEST: f64 = 0.5;
+/// Refreshes kept for the hand-over (it waits for two drawn frames) when the
+/// loading-step frames spend the time to spare (`loading_work::ledger`).
+const HAND_OVER: f64 = 3.;
 type WorldSlot = Rc<RefCell<Option<Result<InstantAdmission, String>>>>;
 
 /// What loading hands the app: a battle once the loading screen's timeline
@@ -37,6 +57,58 @@ type WorldSlot = Rc<RefCell<Option<Result<InstantAdmission, String>>>>;
 pub enum Handover {
     Battle(Box<BattleController>),
     SitOut(Box<crate::online::sitout::SitOut>, bfe_shell::screens::MultiplayerLaunch),
+}
+
+/// What the window knows about this loading frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// The display's refresh interval in seconds.
+    pub interval: f64,
+    /// The loading screen's fixed length is over: every frame drawn now
+    /// delays the battle.
+    pub due: bool,
+    /// What drawing and presenting the previous loading frame took (s).
+    pub drawn: f64,
+    /// Seconds of the loading screen's fixed length still to run.
+    pub left: f64,
+}
+
+/// How long this frame's display steps may run, or `None` for as long as they
+/// take. `drawn`: what drawing and presenting a frame is kept free for;
+/// `typical`: what it typically takes, which sets how far apart frames come
+/// (the window passes the median of the last eight for both: one slow frame,
+/// say the GPU busy with the particle warm-up, must not slow the load);
+/// `waited`: the window's time since the last display steps (drawing, and
+/// waiting for a display that may not be showing it); `overrun`: how far steps ran past
+/// recent deadlines. A visible frame fills its refresh, less the drawing, and
+/// never gets less than the earlier fixed budget: the work goes as fast as it
+/// did or faster, and a step that runs past the deadline costs one more
+/// refresh, so the picture stands still for at most two.
+pub fn frame_budget(pace: Pace, drawn: f64, typical: f64, waited: f64, overrun: f64) -> Option<f64> {
+    if pace.due {
+        return None;
+    }
+    if waited >= UNSEEN {
+        return Some(UNSEEN);
+    }
+    Some((frame_period(pace.interval, typical) - drawn.max(0.) - overrun.max(OVERRUN)).max(STEP_BUDGET))
+}
+
+fn refresh(interval: f64) -> f64 {
+    if interval.is_finite() && interval > 0. { interval } else { 1. / 60. }
+}
+
+/// How long a loading frame with display steps lasts: one refresh, or, where
+/// drawing would take more than its share of two 60 Hz frames (`DRAW_SHARE`),
+/// the whole refreshes that keep it to that share, but the picture still moves
+/// at least twice a second (`SLOWEST`).
+pub fn frame_period(interval: f64, drawn: f64) -> f64 {
+    let interval = refresh(interval);
+    if DRAW_SHARE * drawn.max(0.) <= LONGEST_STILL {
+        return interval;
+    }
+    let share = (DRAW_SHARE * drawn.max(0.) / interval - 1e-9).ceil() * interval;
+    interval.max(share.min((SLOWEST / interval).floor().max(1.) * interval))
 }
 
 #[derive(Default)]
@@ -50,11 +122,113 @@ pub struct Work {
     /// A 2005 battle this client sits out: no display to prepare.
     sitting: Option<(Box<crate::online::sitout::SitOut>, bfe_shell::screens::MultiplayerLaunch)>,
     handover: u8,
-    display_ms: f64,
     /// When loading began, to say how long before the screen's end it was ready.
     began: Option<std::time::Instant>,
     /// The online battle's map once known, for the loading screen to show.
     pub map: Option<(bfe_family::GameFamily, String)>,
+    pacing: Pacing,
+}
+
+/// How the window spreads display steps over loading frames.
+#[derive(Default)]
+struct Pacing {
+    /// When the previous frame's display steps ended, to tell an unseen frame.
+    steps_ended: Option<std::time::Instant>,
+    /// Drawing and presenting the last loading frames (seconds).
+    drawn: [f64; 8],
+    /// How far display steps ran past the last deadlines (seconds).
+    overrun: [f64; 8],
+    /// The window's own time between two frames' display steps: what a frame
+    /// costs the load (seconds).
+    costs: [f64; 8],
+    frames: u32,
+    display_ms: f64,
+}
+
+type Steps<T> = Option<Pin<Box<dyn Future<Output = Result<T, String>>>>>;
+
+/// The upper middle of eight values.
+fn median(mut values: [f64; 8]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+impl Pacing {
+    /// A frame of a load under way begins: what the last one's drawing took.
+    fn frame(&mut self, pace: Pace) {
+        self.frames = self.frames.wrapping_add(1);
+        let slot = (self.frames % 8) as usize;
+        self.drawn[slot] = pace.drawn;
+        self.overrun[slot] = 0.;
+    }
+    #[cfg(test)]
+    fn drawing(&self) -> f64 {
+        self.drawn.iter().fold(0., |a: f64, b| a.max(*b))
+    }
+    /// The median of the last frames' drawing (the upper middle of eight).
+    fn typical(&self) -> f64 {
+        median(self.drawn)
+    }
+    /// Polls `opening` for as long as this frame's budget allows. Its result
+    /// once it completes; the finished future is dropped first (polled again
+    /// after a failure it would panic).
+    fn steps<T>(&mut self, opening: &mut Steps<T>, pace: Pace) -> Option<Result<T, String>> {
+        let frame_started = std::time::Instant::now();
+        // The window's own time since the last display steps: drawing, and
+        // waiting for the display (long only when the window is unseen).
+        let waited = self.steps_ended.take().map_or(0., |ended| frame_started.saturating_duration_since(ended).as_secs_f64());
+        let future = opening.as_mut()?;
+        let slot = (self.frames % 8) as usize;
+        if waited > 0. && waited < UNSEEN {
+            self.costs[slot] = waited;
+        }
+        // What is left of the fixed length, what a frame costs the load
+        // (drawing, presenting, waiting for the display; measured) and the
+        // hand-over's own frames: the ledger spends frames beyond the earlier
+        // build's only out of what that leaves over the work still to do.
+        crate::loading_work::ledger::window(pace.left, median(self.costs), HAND_OVER * refresh(pace.interval));
+        // Typical, not worst, drawing and overrun: one slow frame or one long
+        // step must not cut the next frames' work (a client must not load slower).
+        let overrun = median(self.overrun);
+        let deadline = frame_budget(pace, self.typical(), self.typical(), waited, overrun)
+            .map(|s| frame_started + std::time::Duration::from_secs_f64(s));
+        let _frame = crate::loading_work::deadline(deadline);
+        loop {
+            let started = std::time::Instant::now();
+            crate::loading_work::take_idle();
+            crate::loading_work::ledger::poll_starts();
+            let polled = crate::loading_work::poll(future.as_mut());
+            let from = crate::loading_work::resumed_at();
+            let to = crate::loading_work::suspended_at();
+            let ms = started.elapsed().as_secs_f64() * 1000.;
+            self.display_ms += ms;
+            if ms > 33. {
+                eprintln!("battle loading: display step {ms:.0} ms from {from} to {to}");
+            }
+            let Poll::Ready(result) = polled else {
+                let now = std::time::Instant::now();
+                let ended = if crate::loading_work::take_idle() {
+                    crate::loading_work::ledger::waited();
+                    true
+                } else if deadline.is_some_and(|at| now >= at) {
+                    crate::loading_work::ledger::frame_ended();
+                    true
+                } else {
+                    false
+                };
+                if ended {
+                    if let Some(at) = deadline {
+                        self.overrun[slot] = now.saturating_duration_since(at).as_secs_f64();
+                    }
+                    self.steps_ended = Some(now);
+                    return None;
+                }
+                continue;
+            };
+            *opening = None;
+            return Some(result);
+        }
+    }
 }
 impl Work {
     pub fn advance(
@@ -65,11 +239,13 @@ impl Work {
         settings: &AppSettingsStore,
         audio: Arc<SharedAudioRouter>,
         server_target: &Option<String>,
+        pace: Pace,
         mut load: impl FnMut() -> glow::Context + 'static,
     ) -> Result<(), String> {
         if !self.started {
             let started = std::time::Instant::now();
             self.began = Some(started);
+            crate::loading_work::ledger::begin();
             super::page_battle::PageBattle::prefetch();
             let (tx, rx) = mpsc::sync_channel(4);
             let content_root = root.to_path_buf();
@@ -168,7 +344,7 @@ impl Work {
                     let admitted = match admitted?.sit_out() {
                         Ok((sitting, launch)) => {
                             self.sitting = Some((Box::new(sitting), launch));
-                            eprintln!("battle loading: sitting this Battlefront II battle out");
+                            eprintln!("battle loading: sitting this battle out");
                             continue;
                         }
                         Err(admitted) => admitted,
@@ -182,36 +358,21 @@ impl Work {
             }
         }
         // As many display steps as fit in this frame's budget, then the frame.
-        let frame_started = std::time::Instant::now();
-        while let Some(opening) = &mut self.opening {
-            let started = std::time::Instant::now();
-            crate::loading_work::take_idle();
-            let polled = crate::loading_work::poll(opening.as_mut());
-            let from = crate::loading_work::resumed_at();
-            let to = crate::loading_work::suspended_at();
-            let ms = started.elapsed().as_secs_f64() * 1000.;
-            self.display_ms += ms;
-            if ms > 33. {
-                eprintln!("battle loading: display step {ms:.0} ms from {from} to {to}");
-            }
-            let Poll::Ready(result) = polled else {
-                if crate::loading_work::take_idle() || frame_started.elapsed() >= STEP_BUDGET {
-                    break;
-                }
-                continue;
-            };
-            {
-                // The shell shows the reason in a dialog; the log keeps it too.
-                // The finished future is dropped first: polled again after a failure it would panic.
-                self.opening = None;
-                let result = result.inspect_err(|err| eprintln!("battle loading: display admission failed: {err}"));
-                self.ready = Some(Box::new(result?));
-                eprintln!(
-                    "battle loading: display admission complete ({:.0} ms of display steps); ready {:.2} s after loading began",
-                    self.display_ms,
-                    self.began.map_or(0., |began| began.elapsed().as_secs_f64())
-                );
-            }
+        if self.opening.is_some() {
+            self.pacing.frame(pace);
+        }
+        if let Some(result) = self.pacing.steps(&mut self.opening, pace) {
+            // The shell shows the reason in a dialog; the log keeps it too.
+            // The finished future is dropped first: polled again after a failure it would panic.
+            let result = result.inspect_err(|err| eprintln!("battle loading: display admission failed: {err}"));
+            self.ready = Some(Box::new(result?));
+            eprintln!(
+                "battle loading: display admission complete ({:.0} ms of display steps); ready {:.2} s after loading began",
+                self.pacing.display_ms,
+                self.began.map_or(0., |began| began.elapsed().as_secs_f64())
+            );
+            let (mine, earlier, spared) = crate::loading_work::ledger::counts();
+            eprintln!("battle loading: frames of display work {mine}, the earlier build's {earlier}, {spared} out of the time to spare");
         }
         Ok(())
     }
@@ -244,6 +405,214 @@ impl Work {
 mod tests {
     use super::*;
     use bfe_shell::loading::{LoadingTimeline, LEAD};
+
+    const MS: f64 = 0.001;
+    fn close_to(a: Option<f64>, b: f64) -> bool {
+        a.is_some_and(|a| (a - b).abs() < 1e-9)
+    }
+    fn visible(hz: f64) -> Pace {
+        Pace { interval: 1. / hz, due: false, drawn: MS, left: 100. }
+    }
+
+    #[test]
+    fn a_visible_frame_fills_its_refresh_and_never_less_than_the_earlier_budget() {
+        let close = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-9);
+        // 60 Hz: one refresh, less 1 ms of drawing and the 3 ms the last step may run over.
+        assert!(close(frame_budget(visible(60.), MS, MS, 0., 0.), 1. / 60. - 4. * MS));
+        // 144 Hz: the earlier 10 ms (two refreshes a frame); 30 and 20 Hz: one refresh.
+        assert!(close(frame_budget(visible(144.), MS, MS, 0., 0.), STEP_BUDGET));
+        assert!(close(frame_budget(visible(30.), MS, MS, 0., 0.), 1. / 30. - 4. * MS));
+        assert!(close(frame_budget(visible(20.), MS, MS, 0., 0.), 1. / 20. - 4. * MS));
+        // A step that ran 8 ms past its deadline lately takes its place.
+        assert!(close(frame_budget(visible(30.), MS, MS, 0., 8. * MS), 1. / 30. - 9. * MS));
+        assert!(close(frame_budget(visible(60.), MS, MS, 0., 8. * MS), STEP_BUDGET));
+        // Slow drawing (a software renderer): frames come eight drawings apart,
+        // rounded up to whole refreshes (240 ms is 15 refreshes at 60 Hz).
+        assert!(close(frame_budget(visible(60.), 30. * MS, 30. * MS, 0., 0.), 15. / 60. - 33. * MS));
+        assert!((frame_period(1. / 60., 30. * MS) - 15. / 60.).abs() < 1e-9);
+        assert!((frame_period(1. / 60., 4. * MS) - 1. / 60.).abs() < 1e-9);
+        assert!((frame_period(1. / 60., 7. * MS) - 4. / 60.).abs() < 1e-9);
+        // However slow, the picture moves twice a second.
+        assert!((frame_period(1. / 60., 400. * MS) - 0.5).abs() < 1e-9);
+        // An unseen frame (the hidden-window timer) and a display with no rate known.
+        assert!(close(frame_budget(visible(60.), MS, MS, 0.1, 0.), UNSEEN));
+        assert!(close(frame_budget(Pace { interval: 0., due: false, drawn: MS, left: 100. }, MS, MS, 0., 0.), 1. / 60. - 4. * MS));
+        // Past the fixed length every frame delays the battle: no limit.
+        assert_eq!(frame_budget(Pace { interval: 1. / 60., due: true, drawn: MS, left: -0.1 }, MS, MS, 0., 0.), None);
+    }
+
+    #[test]
+    fn display_steps_never_get_less_of_a_frame_than_the_earlier_fixed_budget() {
+        // The earlier build ran 10 ms of steps, then drew; the display showed the
+        // picture at the next refresh. Its share of the window's time is the floor.
+        for hz in [20., 24., 30., 48., 50., 60., 75., 90., 100., 120., 144., 165., 240.] {
+            let interval = 1. / hz;
+            for drawn in [0.2, 1., 2., 4., 6., 8., 12., 16., 25.] {
+                let drawn = drawn * MS;
+                let period = |work: f64| ((work + drawn + OVERRUN) / interval - 1e-9).ceil().max(1.) * interval;
+                let earlier = STEP_BUDGET / period(STEP_BUDGET);
+                let budget = frame_budget(visible(hz), drawn, drawn, 0., 0.).unwrap();
+                let share = budget / period(budget);
+                assert!(share >= earlier - 1e-9, "{hz} Hz, drawing {drawn}: {share} < {earlier}");
+                // A frame whose steps run one refresh past the deadline still
+                // shows within two refreshes (or the earlier budget's period).
+                if DRAW_SHARE * drawn <= LONGEST_STILL {
+                    assert!(period(budget) <= period(STEP_BUDGET).max(interval) + 1e-9, "{hz} Hz, drawing {drawn}");
+                    assert!(period(budget) + interval <= (2. * interval).max(period(STEP_BUDGET) + interval) + 1e-9);
+                }
+                // Drawing beyond its share of two 60 Hz frames spaces the frames out to that share.
+                assert!(DRAW_SHARE * drawn <= LONGEST_STILL || drawn <= period(budget) / DRAW_SHARE + 1e-9, "{hz} Hz, drawing {drawn}");
+            }
+        }
+    }
+
+    /// Display steps of `items` pieces of 1 ms each, a checkpoint after each,
+    /// in a loop that knows its items.
+    fn stepped(items: u32) -> Steps<u32> {
+        one_earlier_step(items, 1, true)
+    }
+
+    #[test]
+    fn the_window_stops_its_steps_at_the_frame_budget_and_runs_them_out_when_due() {
+        let mut pacing = Pacing::default();
+        let mut opening = stepped(120);
+        let mut frames = 0;
+        let result = loop {
+            frames += 1;
+            let began = std::time::Instant::now();
+            pacing.frame(visible(60.));
+            let result = pacing.steps(&mut opening, visible(60.));
+            if let Some(result) = result {
+                break result;
+            }
+            // One frame's steps end at its budget plus the step under way.
+            assert!(began.elapsed().as_secs_f64() < 1. / 60. + 25. * MS, "frame {frames}");
+        };
+        assert_eq!(result, Ok(120));
+        assert!(opening.is_none());
+        // 120 ms of steps at about 13 ms a frame: more than eight frames, fewer than twenty.
+        assert!((9..20).contains(&frames), "{frames} frames");
+        // Once the loading screen's length is over, the rest runs in one frame.
+        let mut opening = stepped(60);
+        assert_eq!(Pacing::default().steps(&mut opening, Pace { interval: 1. / 60., due: true, drawn: MS, left: -0.1 }), Some(Ok(60)));
+    }
+
+    #[test]
+    fn slow_drawing_gives_a_frames_steps_longer_and_one_slow_frame_changes_nothing() {
+        let mut pacing = Pacing::default();
+        let slow = Pace { interval: 1. / 60., due: false, drawn: 40. * MS, left: 100. };
+        for _ in 0..5 {
+            pacing.frame(slow);
+        }
+        // A software renderer's 40 ms pictures: eight drawings (20 refreshes)
+        // of steps between them, less the drawing kept free.
+        assert!(close_to(frame_budget(slow, pacing.typical(), pacing.typical(), 0., 0.), 20. / 60. - 43. * MS));
+        // Quick drawing: one refresh, as before.
+        let mut pacing = Pacing::default();
+        pacing.frame(visible(60.));
+        // One slow frame among quick ones (the GPU busy for a moment) does not
+        // cut or stretch the next frames' work.
+        pacing.frame(slow);
+        for _ in 0..3 {
+            pacing.frame(visible(60.));
+        }
+        assert!(pacing.drawing() > 0.039);
+        assert!(close_to(frame_budget(visible(60.), pacing.typical(), pacing.typical(), 0., 0.), 1. / 60. - 4. * MS));
+    }
+
+    /// One step of the earlier build (no yield point of its own inside) of
+    /// `items` pieces of `ms` each, a loading-step checkpoint between them;
+    /// `known`: the loop counts its items, the shape of the lamp rebuild at a
+    /// battle's end.
+    fn one_earlier_step(items: u32, ms: u32, known: bool) -> Steps<u32> {
+        Some(Box::pin(async move {
+            let mut count = known.then(|| crate::loading_work::ledger::Known::new(items, 0));
+            for _ in 0..items {
+                if let Some(count) = &mut count {
+                    count.item((0, 0.));
+                }
+                crate::loading_work::checkpoint().await;
+                std::thread::sleep(std::time::Duration::from_millis(ms.into()));
+            }
+            Ok(items)
+        }))
+    }
+
+    fn frames_to_finish(opening: &mut Steps<u32>, pace: Pace) -> u32 {
+        let mut pacing = Pacing::default();
+        let mut frames = 0;
+        loop {
+            frames += 1;
+            pacing.frame(pace);
+            if pacing.steps(opening, pace).is_some() {
+                return frames;
+            }
+            assert!(frames < 1000);
+        }
+    }
+
+    #[test]
+    fn with_time_to_spare_a_long_step_is_split_and_without_it_runs_as_the_earlier_build_ran_it() {
+        // Plenty of the fixed length left over the items left: the 60 ms step
+        // is drawn through.
+        crate::loading_work::ledger::begin();
+        let mut opening = one_earlier_step(12, 5, true);
+        assert!(frames_to_finish(&mut opening, visible(60.)) >= 3);
+        let (mine, earlier, spared) = crate::loading_work::ledger::counts();
+        assert!(mine >= 2 && earlier == 0 && spared == mine, "{mine} {earlier} {spared}");
+        // The fixed length nearly over: the earlier build drew no frame inside
+        // this step, so neither does the window: one frame, as before.
+        crate::loading_work::ledger::begin();
+        let mut opening = one_earlier_step(12, 5, true);
+        let tight = Pace { left: 0.04, ..visible(60.) };
+        assert_eq!(frames_to_finish(&mut opening, tight), 1);
+        assert_eq!(crate::loading_work::ledger::counts(), (0, 0, 0));
+    }
+
+    #[test]
+    fn where_the_work_still_to_come_is_unknown_the_window_draws_no_more_than_the_earlier_build() {
+        // However much of the fixed length is left, a step whose work left is
+        // not known runs as the earlier build ran it.
+        crate::loading_work::ledger::begin();
+        let mut opening = one_earlier_step(12, 5, false);
+        assert_eq!(frames_to_finish(&mut opening, visible(60.)), 1);
+        assert_eq!(crate::loading_work::ledger::counts(), (0, 0, 0));
+    }
+
+    #[test]
+    fn at_the_earlier_builds_own_yield_points_the_window_draws_no_more_often_than_it_did() {
+        // Work in a loop of the earlier build (`Budget::tick` after each 4 ms
+        // item): it ended a frame after every three items (10 ms). The window
+        // ends frames there at most as often, whatever the time left.
+        crate::loading_work::ledger::begin();
+        let mut opening: Steps<u32> = Some(Box::pin(async {
+            let mut budget = crate::loading_work::Budget::new();
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                budget.tick().await;
+            }
+            Ok(30)
+        }));
+        let tight = Pace { left: 0.04, ..visible(60.) };
+        frames_to_finish(&mut opening, tight);
+        let (mine, earlier, spared) = crate::loading_work::ledger::counts();
+        assert!(earlier >= 8 && mine <= earlier && spared == 0, "{mine} frames against {earlier}");
+    }
+
+    #[test]
+    fn waiting_on_another_thread_ends_the_frame_at_once() {
+        let mut pacing = Pacing::default();
+        let mut opening: Steps<u32> = Some(Box::pin(async {
+            crate::loading_work::idle().await;
+            Ok(1)
+        }));
+        let began = std::time::Instant::now();
+        assert_eq!(pacing.steps(&mut opening, visible(60.)), None);
+        assert!(began.elapsed().as_secs_f64() < 5. * MS);
+        assert_eq!(pacing.steps(&mut opening, visible(60.)), Some(Ok(1)));
+        // Nothing to step: no frame is counted.
+        assert_eq!(pacing.steps(&mut opening, visible(60.)), None);
+    }
 
     #[test]
     fn ready_planet_load_hands_over_on_the_released_tick_even_after_retarget() {

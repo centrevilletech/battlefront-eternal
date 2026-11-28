@@ -424,6 +424,9 @@ impl GateDriver {
         if let Some(row) = self.battles.last_mut() {
             row["playerSpawns"] = battle.player_spawns.into();
             row["steadyRenderFrames"] = battle.steady_frames_measured.into();
+            if let Some(sequence) = battle.confirmed_online_input() {
+                row["serverConfirmedInput"] = sequence.into();
+            }
         }
     }
 
@@ -627,8 +630,16 @@ impl GateDriver {
             .last()
             .cloned()
             .unwrap_or(serde_json::Value::Null);
-        // An interrupted run must not leave a success receipt. Require the
-        // completed run and actual world ticks before claiming a pass.
+        // A remote battle runs the world on its server. Verify that the server
+        // applied the player's commands, or check local ticks in Instant Action.
+        let authority_confirmed = if self.online {
+            self.battles.iter().all(|battle| {
+                battle["serverConfirmedInput"].as_f64().is_some_and(|sequence| sequence > 0.)
+            })
+        } else {
+            self.world_tick_stats.len() == 1
+                && self.world_tick_stats.iter().all(|(_, stats)| stats.count > 0 && !stats.context_poisoned)
+        };
         let expected_battles = self.ia_battles_completed.max(1);
         let choreography_complete = self.phase == GatePhase::Finished
             && self.ia_battles_completed == expected_battles
@@ -637,11 +648,7 @@ impl GateDriver {
             && self.battles.iter().all(|battle| {
                 battle["playerSpawns"].as_u64().is_some_and(|count| count > 0)
             })
-            && self.world_tick_stats.len() == 1
-            && self
-                .world_tick_stats
-                .iter()
-                .all(|(_, stats)| stats.count > 0 && !stats.context_poisoned);
+            && authority_confirmed;
         let passed = choreography_complete
             && self.gl_errors == 0
             && self.world_renderer_blocks == 0
@@ -815,6 +822,21 @@ mod tests {
         std::fs::remove_dir_all(dir).expect("remove receipt");
     }
 
+
+    #[test]
+    fn an_online_battle_requires_commands_confirmed_by_its_server() {
+        let dir = std::env::temp_dir().join(format!("bfe-gate-online-{}", std::process::id()));
+        let mut gate = GateDriver::new("online", Some(dir.clone()));
+        gate.phase = GatePhase::Finished;
+        gate.ia_battles_completed = 1;
+        gate.steady_frames_measured = 1;
+        gate.target_combat_seconds = gate.battle_duration_s;
+        gate.battles.push(serde_json::json!({"playerSpawns": 1}));
+        assert_eq!(gate.write_summary_report().unwrap()["status"], "FAIL");
+        gate.battles[0]["serverConfirmedInput"] = 20.into();
+        assert_eq!(gate.write_summary_report().unwrap()["status"], "PASS");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn single_map_soak_requires_combat_across_completed_rounds() {

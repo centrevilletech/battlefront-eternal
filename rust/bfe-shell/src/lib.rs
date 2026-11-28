@@ -19,4 +19,5 @@ pub mod profile;
 pub mod page;
 pub mod render;
 pub mod screens;
+pub mod transition;
 pub mod version;

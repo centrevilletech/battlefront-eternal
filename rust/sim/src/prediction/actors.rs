@@ -216,7 +216,7 @@ impl Session {
     ) -> Result<bool, &'static str> {
         let can_fire = if self.kind == Some(0) {
             let UnitBody::Soldier(s) = &mut self.unit.soldier else {
-                unreachable!()
+                return Err(INVALID);
             };
             let m = &mut self.mover;
             m.world = world;
@@ -263,7 +263,7 @@ impl Session {
                 self.parts.as_mut().ok_or(INVALID)?,
             );
             let UnitBody::Droideka(d) = &mut self.unit.soldier else {
-                unreachable!()
+                return Err(INVALID);
             };
             let stick = v8math::max(
                 or_zero(self.unit.input.forward).abs(),

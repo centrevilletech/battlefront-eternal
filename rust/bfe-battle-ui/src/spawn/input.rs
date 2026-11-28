@@ -145,7 +145,7 @@ impl SpawnInput {
     /// Resets per-open state while preserving `self.held` (`SpawnInput.reset`).
     ///
     /// Warps the cursor back to `(512, height / 2)` as the 2004 PC game does on open,
-    /// and clears `cursor_moved` so pressing `Enter` without moving the mouse is a no-op.
+    /// and clears `cursor_moved`: `Enter` without moving the mouse deploys (the SPAWN button's key).
     pub fn reset(&mut self, height: f64) {
         self.cursor = [512.0, height * 0.5];
         self.cursor_moved = false;
@@ -303,9 +303,17 @@ impl SpawnInput {
         }
         let mut action = SpawnInputAction::None;
 
-        // Enter acts as a left-click at the cursor, provided the cursor has moved off center.
-        if self.enter_pressed && self.cursor_moved {
-            self.clicked = Some(self.cursor);
+        // Enter deploys, as the SPAWN button's key badge says, unless the pointer (moved since the
+        // screen opened) is on another of the screen's controls: then it presses that control, as a
+        // click does. (Before, Enter only clicked at the pointer, so with the pointer still at the
+        // centre where the screen puts it, or over nothing, it did nothing.)
+        let mut enter_deploys = false;
+        if self.enter_pressed {
+            if self.cursor_moved && hit(model, self.cursor[0], self.cursor[1]).is_some() {
+                self.clicked = Some(self.cursor);
+            } else {
+                enter_deploys = true;
+            }
         }
 
         // Dispatch any queued hotspot click to the model.
@@ -333,7 +341,7 @@ impl SpawnInput {
             }
         }
 
-        if self.pressed.contains(SpawnKeyMask::SPACE) || self.held.contains(SpawnKeyMask::SPACE) {
+        if enter_deploys || self.pressed.contains(SpawnKeyMask::SPACE) || self.held.contains(SpawnKeyMask::SPACE) {
             action = SpawnInputAction::Spawn;
         }
 

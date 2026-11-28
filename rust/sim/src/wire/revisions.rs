@@ -68,6 +68,12 @@ pub const SIT_OUT: Kind = 26;
 pub const BOARD: Kind = 27;
 /// The 2005 battle's dictionaries in its entity registry.
 pub const REGISTRY: Kind = 28;
+/// A Capture the Flag flag: where it is, who carries it and how it looks.
+pub const FLAG: Kind = 29;
+/// A hero offered to a human: whom, which hero, until when.
+pub const HERO_OFFER: Kind = 30;
+/// A human declines the hero currently offered to them. The client writes it.
+pub const HERO_DECLINE: Kind = 31;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,9 +82,9 @@ pub enum Writer { Server, Client }
 /// The writer of a known kind; `None` for a kind this build does not know.
 pub fn writer(kind: Kind) -> Option<Writer> {
     match kind {
-        INPUT | PILOT => Some(Writer::Client),
+        INPUT | PILOT | HERO_DECLINE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
-        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY => Some(Writer::Server),
+        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER => Some(Writer::Server),
         _ => None,
     }
 }
@@ -125,6 +131,9 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: SIT_OUT, revision: 1, required: true },
     Entry { kind: BOARD, revision: 1, required: false },
     Entry { kind: REGISTRY, revision: 1, required: true },
+    Entry { kind: FLAG, revision: super::mission::REVISION, required: false },
+    Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
+    Entry { kind: HERO_DECLINE, revision: 1, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -145,6 +154,9 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: SIT_OUT, revision: 1, required: true },
     Entry { kind: BOARD, revision: 1, required: false },
     Entry { kind: REGISTRY, revision: 1, required: true },
+    Entry { kind: FLAG, revision: super::mission::REVISION, required: false },
+    Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
+    Entry { kind: HERO_DECLINE, revision: 1, required: false },
 ];
 
 /// This build's entry for a kind its server writes.
@@ -170,6 +182,9 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: SIT_OUT, min: 1, max: 1 },
     Support { kind: BOARD, min: 1, max: 1 },
     Support { kind: REGISTRY, min: 1, max: 1 },
+    Support { kind: FLAG, min: super::mission::REVISION, max: super::mission::REVISION },
+    Support { kind: HERO_OFFER, min: super::mission::REVISION, max: super::mission::REVISION },
+    Support { kind: HERO_DECLINE, min: 1, max: 1 },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
@@ -671,6 +686,16 @@ impl bfe_presentation::network::RecordChecks for Checks {
             (MATCH_STATE, super::mission::REVISION) => {
                 let state = super::mission::read_state(body)?;
                 if state.id() != id { return Err(RECORD); }
+                Ok(())
+            }
+            (FLAG, super::mission::REVISION) => {
+                let flag = super::mission::read_flag(body)?;
+                if flag.id() != id { return Err(RECORD); }
+                Ok(())
+            }
+            (HERO_OFFER, super::mission::REVISION) => {
+                let offer = super::mission::read_hero_offer(body)?;
+                if u32::from(offer.slot) != id { return Err(RECORD); }
                 Ok(())
             }
             // A kind this build implements has a reader for each revision it implements.

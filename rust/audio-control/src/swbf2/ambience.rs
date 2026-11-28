@@ -218,9 +218,17 @@ impl Phase {
                 }
             }
             let measured = self.acoustics.room;
+            let open_space = self.acoustics.walls == 0.0 && self.acoustics.roof == 0.0;
             if let Some(swbf2) = self.swbf2_mut() {
                 if next_space.is_some() {
                     swbf2.ambience.rendered_room = blend_interior_room(measured, preset);
+                } else if open_space {
+                    swbf2.ambience.rendered_room = Room {
+                        room: 0.0,
+                        reflections: 0.0,
+                        reverb: 0.0,
+                        ..measured
+                    };
                 } else {
                     swbf2.ambience.rendered_room = measured;
                 }
@@ -232,9 +240,112 @@ impl Phase {
         }
     }
 
+    fn swbf2_region_gain(&self, i: usize) -> (usize, f64) {
+        use crate::layout::region as r;
+        let row = &self.director.regions[i];
+        let sound_id = crate::phase::index(row[r::SOUND]);
+        let Some(s) = self.engine.sounds.get(sound_id) else {
+            return (NONE, 0.0);
+        };
+        if s.kind != 4 || s.stream >= self.streams.definitions.len() {
+            return (NONE, 0.0);
+        }
+        let mut curve = s.curve;
+        curve.min = row[r::MIN_DISTANCE];
+        curve.max = row[r::MAX_DISTANCE];
+        curve.mute = curve.max;
+        let pos = [row[r::X], row[r::Y], row[r::Z]];
+        let d = crate::length(crate::sub(pos, self.engine.listener.ear));
+        (s.stream, curve.gain(d) * s.gain)
+    }
+
+    /// Distance-ranked ambient `soundstream` region management (zero allocation):
+    /// stops out-of-range or outranked beds with a 0.5 s fade so open space frees
+    /// stream slots and rooms swap cleanly as the listener moves.
+    fn swbf2_ambient_regions(&mut self) {
+        use crate::layout::region as r;
+        const HYSTERESIS: f64 = 0.02;
+        let n = self.director.regions.len();
+        for i in 0..n {
+            let voice = self.director.region_voices[i];
+            if !self.streams.playing(voice) {
+                continue;
+            }
+            let (stream, gain) = self.swbf2_region_gain(i);
+            let keep = if stream == NONE || gain <= 0.0 {
+                false
+            } else {
+                let slots = self.streams.definitions[stream].slots;
+                let mut stronger = 0usize;
+                for j in 0..n {
+                    if j == i {
+                        continue;
+                    }
+                    let (st_j, g_j) = self.swbf2_region_gain(j);
+                    if st_j != stream || g_j <= 0.0 {
+                        continue;
+                    }
+                    let j_live = self.streams.playing(self.director.region_voices[j]);
+                    let beats = if j_live {
+                        g_j > gain || (g_j == gain && j < i)
+                    } else {
+                        g_j > gain + HYSTERESIS
+                    };
+                    if beats {
+                        stronger += 1;
+                    }
+                }
+                stronger < slots
+            };
+            if !keep {
+                self.director.region_voices[i] = SILENT;
+                self.streams.stop(&mut self.engine, voice, 0.5);
+            }
+        }
+        for i in 0..n {
+            if self.streams.playing(self.director.region_voices[i]) {
+                continue;
+            }
+            let (stream, gain) = self.swbf2_region_gain(i);
+            if stream == NONE || gain <= 0.0 {
+                continue;
+            }
+            let slots = self.streams.definitions[stream].slots;
+            let mut stronger = 0usize;
+            for j in 0..n {
+                if j == i {
+                    continue;
+                }
+                let (st_j, g_j) = self.swbf2_region_gain(j);
+                if st_j != stream || g_j <= 0.0 {
+                    continue;
+                }
+                if g_j > gain || (g_j == gain && j < i) {
+                    stronger += 1;
+                }
+            }
+            if stronger < slots && self.streams.free(stream) {
+                let row = self.director.regions[i];
+                let sound_id = crate::phase::index(row[r::SOUND]);
+                let mut options = Options::new(sound_id, AMBIENCE);
+                options.ask.position = Some([row[r::X], row[r::Y], row[r::Z]]);
+                options.ask.looping = Some(true);
+                options.fade = 0.5;
+                if let Some(s) = self.engine.sounds.get(sound_id) {
+                    let mut curve = s.curve;
+                    curve.min = row[r::MIN_DISTANCE];
+                    curve.max = row[r::MAX_DISTANCE];
+                    curve.mute = curve.max;
+                    options.ask.curve = Some(curve);
+                }
+                self.director.region_voices[i] = self.streams.play(&mut self.engine, options);
+            }
+        }
+    }
+
     /// Updates world ambient streams and script-gated `soundtrigger` regions.
     pub(crate) fn swbf2_ambience(&mut self, dt: f64) {
-        self.ambience();
+        self.swbf2_ambient_regions();
         let ear = self.engine.listener.ear;
         let n = self.swbf2().map_or(0, |s| s.ambience.triggers.len());
         for i in 0..n {

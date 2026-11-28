@@ -284,12 +284,18 @@ def summarize(entries):
 
 def lvl_pc_dir(install=None):
     """The 2005 install's _lvl_pc folder: `install` (or BFE_SWBF2_DIR) is
-    the folder holding GameData, matched without regard to case like the
-    2004 tools match theirs. None when there is no such folder."""
+    the folder holding GameData (or a mounted disc / direct-data folder with
+    data/_lvl_pc, _lvl_pc, or the archives directly), matched without regard
+    to case. None when there is no such folder."""
     base = Path(install or os.environ.get("BFE_SWBF2_DIR") or "")
     if not str(base):
         return None
-    return _child(base, "GameData", "data", "_lvl_pc")
+    for parts in (("GameData", "data", "_lvl_pc"), ("data", "_lvl_pc"), ("_lvl_pc",)):
+        found = _child(base, *parts)
+        if found is not None and found.is_dir():
+            return found
+    ingame = _child(base, "ingame.lvl")
+    return base if ingame is not None and ingame.is_file() else None
 
 
 def archive_path(lvl_pc, *parts):

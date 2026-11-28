@@ -53,6 +53,8 @@ def verify_server_archive(archive_path: Path) -> None:
     required = (
         'bfeserver',
         'tools/prepare.py',
+        'tools/prepare_server.py',
+        'tools/swbf2-held-missions.txt',
         'tools/content-version.json',
         'toolchain/python/bin/python3',
         'legal/LICENSE',

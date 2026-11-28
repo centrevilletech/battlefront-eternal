@@ -38,6 +38,9 @@ pub const CRAFT_SPHERE_KIND: f64 = 2.0;
 /// The share of the sphere a target with nobody human aboard takes.
 pub const BOT_TARGET_SHARE: f64 = 0.3;
 
+/// The share of the sphere applied when a flyer aims at another flyer.
+pub const FLYER_SHOOTER_SHARE: f64 = 0.1;
+
 /// The opposing skill a sphere shrinks by when the battle has no bot
 /// settings: the released medium enemy skill.
 pub const RELEASED_MEDIUM_SKILL: f64 = 14.0;
@@ -110,7 +113,25 @@ pub fn distance_factor(distance: f64, bubble: MissBubble) -> f64 {
 /// that is not flying keeps the offset above it, at most `ceiling` up.
 #[allow(clippy::too_many_arguments)]
 pub fn miss_point(from: [f64; 3], lead: [f64; 3], dir: Vector3, radius: f64, human_aboard: bool, flying: bool, ceiling: f64, bubble: MissBubble) -> [f64; 3] {
-    if !(radius > 0.0) {
+    miss_point_scaled(from, lead, dir, radius, human_aboard, flying, ceiling, bubble, 1.0)
+}
+
+/// Like `miss_point`, scaling the final offset by `shooter_scale` (for
+/// example `FLYER_SHOOTER_SHARE` when a flyer aims at another flyer, or `0.0`
+/// when a human rides the shooter's craft).
+#[allow(clippy::too_many_arguments)]
+pub fn miss_point_scaled(
+    from: [f64; 3],
+    lead: [f64; 3],
+    dir: Vector3,
+    radius: f64,
+    human_aboard: bool,
+    flying: bool,
+    ceiling: f64,
+    bubble: MissBubble,
+    shooter_scale: f64,
+) -> [f64; 3] {
+    if !(radius > 0.0) || !(shooter_scale > 0.0) {
         return lead;
     }
     let mut offset = [dir.x * radius * bubble.size, dir.y * radius * bubble.size, dir.z * radius * bubble.size];
@@ -120,6 +141,7 @@ pub fn miss_point(from: [f64; 3], lead: [f64; 3], dir: Vector3, radius: f64, hum
     if !human_aboard {
         offset = offset.map(|v| v * BOT_TARGET_SHARE);
     }
+    offset = offset.map(|v| v * shooter_scale);
     let distance = v8math::hypot3(lead[0] - from[0], lead[1] - from[1], lead[2] - from[2]);
     let k = distance_factor(distance, bubble);
     [lead[0] + offset[0] * k, lead[1] + offset[1] * k, lead[2] + offset[2] * k]
@@ -177,5 +199,17 @@ mod tests {
         assert_eq!(miss_point([0.0; 3], lead, down, 6.0, true, false, 2.5, BUBBLE)[1], 0.0);
         let up = Vector3::new(0.0, 1.0, 0.0);
         assert_eq!(miss_point([0.0; 3], lead, up, 6.0, true, false, 2.5, BUBBLE)[1], 2.5 * 3.0);
+    }
+
+    #[test]
+    fn flyer_shooter_takes_one_tenth_share_and_human_crewed_shooter_takes_zero() {
+        let up = Vector3::new(0.0, 1.0, 0.0);
+        let from = [0.0, 0.0, 0.0];
+        let lead = [0.0, 0.0, 100.0];
+        let full = miss_point(from, lead, up, 6.0, true, true, 2.5, BUBBLE)[1];
+        let flyer = miss_point_scaled(from, lead, up, 6.0, true, true, 2.5, BUBBLE, FLYER_SHOOTER_SHARE)[1];
+        assert!((flyer - full * FLYER_SHOOTER_SHARE).abs() < 1e-9, "flyer={flyer} full={full}");
+        let zero = miss_point_scaled(from, lead, up, 6.0, true, true, 2.5, BUBBLE, 0.0);
+        assert_eq!(zero, lead);
     }
 }

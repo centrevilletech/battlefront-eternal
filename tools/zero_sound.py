@@ -63,7 +63,7 @@ except ImportError:  # the plain loops decode the same, slower
     np = None
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, atomic_write, shared_lock, write_text_lf  # noqa: E402
+from zero_paths import GAME, atomic_write, replace_durably, resolve, shared_lock, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC as _PUBLIC  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 
@@ -208,7 +208,7 @@ def archive_contents(data):
                         continue
                     head, items = read_info(data, *parts["Info"])
                     into["banks"].append({"head": head, "items": _layout(head, items, parts.get("Data")), "data": parts.get("Data")})
-            elif tag in (struct.unpack("<I", t)[0] for t in (b"snd_", b"mus_", b"ffx_")):
+            elif tag in (struct.unpack("<I", t)[0] for t in (b"snd_", b"mus_", b"ffx_", b"tsr_")):
                 into["configs"].append((struct.pack("<I", tag).decode(), b, e))
             elif tag == LVL:
                 name, inner = struct.unpack_from("<II", data, b)
@@ -229,7 +229,7 @@ def sublevel_contents(data, span):
                 if "Info" in parts:
                     head, items = read_info(data, *parts["Info"])
                     out["banks"].append({"head": head, "items": _layout(head, items, parts.get("Data")), "data": parts.get("Data")})
-        elif struct.pack("<I", tag) in (b"snd_", b"mus_", b"ffx_"):
+        elif struct.pack("<I", tag) in (b"snd_", b"mus_", b"ffx_", b"tsr_"):
             out["configs"].append((struct.pack("<I", tag).decode(), b, e))
     return out
 
@@ -260,7 +260,7 @@ def _entries(data, start, end, kind, names=CONFIG, value_of=_config_value):
             # head cannon FireSound among them), which used to wipe their
             # Name and SampleList.
             parent = entries[-1]
-            parent[2] = parent[2] + _entries(data, b, e, parent[0] if kind in ("snd_", "mus_", "ffx_") else kind, names, value_of)
+            parent[2] = parent[2] + _entries(data, b, e, parent[0] if kind in ("snd_", "mus_", "ffx_", "tsr_") else kind, names, value_of)
     return entries
 
 
@@ -419,7 +419,7 @@ def decode_segment(stream, segment, substreams):
 
 def sound_archive(name):
     import zero_family
-    return GAME / zero_family.profile().sound_dir / name
+    return resolve(GAME, zero_family.profile().sound_dir, name)
 
 
 def sound_file(path, root=None):
@@ -435,7 +435,9 @@ def write_bank(path, pcm):
 
 
 def write_manifest(path, record):
-    atomic_write(path, json.dumps(record).encode(), "manifest")
+    # Flushed: the start-up sound step rewrites every prepared manifest in place, and an unflushed one can be left
+    # by a power cut as a right-sized file of zeros that no size check sees.
+    atomic_write(path, json.dumps(record).encode(), "manifest", sync=True)
 
 
 def low_voice_rule(args):
@@ -693,7 +695,7 @@ def write_streams(stream_calls, out_dir, root=None):
             start, end = stream["data"]
             temporary = out_dir / f"{name}.bin.{os.getpid()}.part"
             temporary.write_bytes(data[start:end])
-            temporary.replace(out_dir / f"{name}.bin")
+            replace_durably(temporary, out_dir / f"{name}.bin")
             index = {
                 "name": name,
                 "format": head.get("Format"),
@@ -704,7 +706,7 @@ def write_streams(stream_calls, out_dir, root=None):
             }
             temporary = out_dir / f"{name}.json.{os.getpid()}.part"
             write_text_lf(temporary, json.dumps(index))
-            temporary.replace(out_dir / f"{name}.json")
+            replace_durably(temporary, out_dir / f"{name}.json")
             written[name] = len(index["segments"])
     return written
 
@@ -731,11 +733,11 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
 
     # core.lvl's buses, interface sounds, and reverb presets come first; the
     # sub-level's objects follow.
-    core_data = (GAME / "core.lvl").read_bytes()
+    core_data = resolve(GAME, "core.lvl").read_bytes()
     core_configs = []
     for start, end in iter_archives(core_data):
         for tag, b, e in chunks(core_data, start, end):
-            if tag in (b"snd_", b"mus_", b"ffx_"):
+            if tag in (b"snd_", b"mus_", b"ffx_", b"tsr_"):
                 core_configs.append((tag.decode(), b, e))
     core_banks = archive_contents_flat(core_data)
     objects = config_reader(core_data, core_configs) + config_reader(data, level["configs"])
@@ -832,7 +834,7 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         index.setdefault("maps", {})[map_name] = sub
         temporary = index_path.with_suffix(".json.part")
         write_text_lf(temporary, json.dumps(index, indent=1, sort_keys=True))
-        temporary.replace(index_path)
+        replace_durably(temporary, index_path)
     kinds = {}
     for o in objects:
         kinds[o["type"]] = kinds.get(o["type"], 0) + 1

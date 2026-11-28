@@ -1,7 +1,11 @@
 //! Join the fixed-tick mission publication, replicated character table and admission metadata.
 use crate::{
     local::mission_view::{self as mission, Observation},
-    online::{hud::Hud, receiver::Receiver},
+    online::{
+        hud::{Holder, Hud, SeatWeapon, MAX_SEATS},
+        mission::Loadout,
+        receiver::Receiver,
+    },
 };
 use bfe_battle_ui::{battle2::*, spawn::view::MapProjection};
 use smallvec::SmallVec;
@@ -62,6 +66,27 @@ fn subject(row: &mission::Body) -> Subject {
         id: row.life.slot,
         generation: row.life.generation,
     }
+}
+
+/// The distance to which the game draws a name whole (metres; the program's 20).
+const NAME_NEAR: f64 = 20.;
+
+/// Where a point of the battle is on the window (0 to 1 across and down) and how far it is from
+/// the camera; none behind the camera or off the picture, where the game draws no name.
+fn name_point(camera: &crate::scene::View, [x, y, z]: [f32; 3]) -> Option<([f32; 2], f64)> {
+    use three::{Matrix4, Vector3};
+    let mut m = Matrix4::default();
+    m.elements.copy_from_slice(&camera.values[16..32]);
+    let mut p = Vector3::new(f64::from(x), f64::from(y), f64::from(z));
+    p.apply_matrix4(&m);
+    if p.z >= 0. {
+        return None;
+    }
+    let distance = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
+    m.elements.copy_from_slice(&camera.values[..16]);
+    p.apply_matrix4(&m);
+    let inside = |v: f64| (-1.0..=1.0).contains(&v);
+    (inside(p.x) && inside(p.y) && inside(p.z)).then(|| ([((1. + p.x) * 0.5) as f32, ((1. - p.y) * 0.5) as f32], distance))
 }
 
 pub(in crate::app::battle) fn phase(
@@ -139,6 +164,7 @@ pub(super) fn observed<R>(
     slot_icons: [&str; 2],
     cockpit: Option<&super::flight::Cockpit<'_>>,
     camera: Option<&crate::scene::View>,
+    seated: super::ground::Seated,
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
     let own = &hud.own_summary;
@@ -237,6 +263,40 @@ pub(super) fn observed<R>(
                 }),
         )
         .collect();
+    // Capture the Flag: each flag where it lies or rides, its class's small-map picture
+    // left out while the small map is off.
+    let flags: SmallVec<[_; 4]> = observed
+        .flags()
+        .iter()
+        .map(|g| {
+            let at = [g.position[0] as f32, g.position[2] as f32];
+            Flag {
+                team: g.team,
+                map: point(projection, at, at),
+                carrier_team: g.carrier.map(|(_, team)| team),
+                carried_by_player: g.carrier.is_some_and(|(slot, _)| local.is_some_and(|(own, _)| own == slot)),
+                dropped: g.dropped,
+                icon: if observed.map_hidden { "" } else { g.map_icon.as_deref().unwrap_or("") },
+                icon_scale: g.map_scale.unwrap_or(1.) as f32,
+            }
+        })
+        .collect();
+    // The mission script's markers this team sees (team 0: every team).
+    let markers: SmallVec<[_; 8]> = observed
+        .markers()
+        .iter()
+        .filter(|m| !observed.map_hidden && (m.team == 0 || m.team == i32::from(team)))
+        .map(|m| {
+            let at = [m.position[0] as f32, m.position[2] as f32];
+            Marker { map: point(projection, at, at), icon: &m.icon, size: m.size as f32, color: named_color(&m.color) }
+        })
+        .collect();
+    // The hero offered to the player, while it is open.
+    // Not one he declined (his Decline key).
+    let hero_offer = local
+        .and_then(|(place, _)| observed.hero_offers.iter().find(|o| o.place == place))
+        .filter(|o| receiver.declined_offer.as_ref().is_none_or(|(place, class)| *place != o.place || *class != o.class))
+        .map(|o| HeroOffer { hero: o.hero.as_str(), seconds: o.seconds as f32 });
     let objectives: SmallVec<[_; 16]> = observed
         .objectives
         .iter()
@@ -341,6 +401,12 @@ pub(super) fn observed<R>(
             })
         })
         .collect();
+    // A seat of a ground hull: its instruments come from the HUD's decoded state (the hull
+    // pipeline's records), unless the Space flight frame already holds the player's seat.
+    let ground = (phase == Phase::Playing && !cockpit.is_some_and(|c| c.seated()))
+        .then(|| hud.ground_seat(receiver))
+        .flatten();
+    let in_hull = ground.is_some();
     let target = (phase == Phase::Playing && body.is_some())
         .then_some(observed.locked)
         .flatten()
@@ -377,7 +443,8 @@ pub(super) fn observed<R>(
             }
         })
         .or_else(|| {
-            if phase != Phase::Playing || body.is_none() {
+            // On foot, or in a ground hull's seat (the 2005 game names what its reticle is on).
+            if phase != Phase::Playing || (body.is_none() && !in_hull) {
                 return None;
             }
             let h = hud.hover_target?;
@@ -415,6 +482,75 @@ pub(super) fn observed<R>(
         hit: observed.hit_marker.map(|(tick, critical)| HitMarker { tick, critical }),
         scope: hud.active_scope(),
     };
+    // Show Player Names, the 2005 game's rule (online only, while the host has it on): every other
+    // player's soldier on the viewer's team, and the one on the other team the viewer's reticle is
+    // on, by name over the soldier, faded by its distance from the camera; none in Instant Action.
+    let aimed = target.as_ref().map(|t| (t.subject.id, t.subject.generation));
+    let tags: SmallVec<[NameTag<'_>; 16]> = match camera.filter(|_| receiver.welcomed && receiver.show_names && phase == Phase::Playing) {
+        None => SmallVec::new(),
+        Some(camera) => observed
+            .name_points
+            .iter()
+            .filter(|b| b.character as u32 != player)
+            .filter(|b| b.team == team || aimed == Some((b.life.slot, b.life.generation)))
+            .filter_map(|b| {
+                let who = observed.roster.get(b.character).copied().flatten().filter(|p| p.human)?;
+                let label = name(who);
+                let (at, distance) = name_point(camera, b.head)?;
+                let alpha = name_alpha(distance, NAME_NEAR);
+                (!label.is_empty() && alpha > 0.).then_some(NameTag { name: label, at, friendly: b.team == team, alpha })
+            })
+            .collect(),
+    };
+    let mut seat_rows: SmallVec<[SeatRow<'_>; MAX_SEATS]> = SmallVec::new();
+    let mut loadouts: [Option<Loadout>; 2] = [None; 2];
+    if let Some(g) = &ground {
+        for i in 0..g.seats {
+            let position = g.positions.get(i).map_or("", String::as_str);
+            let (occupant, label) = match g.holders[i] {
+                None => (Occupant::Empty, ""),
+                Some(Holder::Own) => (Occupant::Own, names.profile.as_str()),
+                Some(Holder::Unit(slot)) => match slot.and_then(|s| observed.roster.get(s).copied().flatten()) {
+                    Some(actor) => (if actor.human { Occupant::Player } else { Occupant::Ai }, name(actor)),
+                    None => (Occupant::Ai, ""),
+                },
+            };
+            seat_rows.push(SeatRow { position: Caption::Key(position), occupant, name: Caption::Literal(label) });
+        }
+        loadouts = g.weapons.map(|w| w.and_then(|w| hud.seat_loadout(w.definition)));
+    }
+    let vehicle = ground.as_ref().map(|g| {
+        let at = [g.position[0] as f32, g.position[2] as f32];
+        let landed = g.flight_state == Some(bfe_sim::gen::FlightState::Landed as u8);
+        let landing = (g.seat == 0 && (landed || g.flight_can_land))
+            .then_some(Caption::Key("ifs.controls.General.Land_Takeoff"));
+        Vehicle {
+            subject: Subject { id: g.hull.0, generation: g.hull.1 },
+            seat: if g.seat == 0 { Seat::Pilot } else { Seat::Gunner },
+            map_pose: Some(MapPose { map: point(projection, at, at), yaw: Sample::steady(g.yaw as f32) }),
+            hull: gauge(g.health as f32, g.health as f32, 1.),
+            speed: Gauge::default(),
+            boost: g.boost.map(|v| gauge(v as f32, v as f32, 1.)),
+            slots: std::array::from_fn(|channel| {
+                let loadout = loadouts[channel].as_ref()?;
+                Some(seat_slot(loadout, g.weapons[channel]?, seated.seated_at))
+            }),
+            landing,
+            ground: Some(GroundSeat {
+                seats: &seat_rows,
+                seated_at: seated.seated_at,
+                boarded_at: seated.boarded_at,
+                reticle: loadouts[0].as_ref().map_or("", |l| l.reticle.as_str()),
+            }),
+        }
+    });
+    let enter_prompt = (phase == Phase::Playing && body.is_some() && vehicle.is_none())
+        .then(|| observed.enterable_mount.or_else(|| hud.enterable_mount()))
+        .flatten()
+        .map(|mount| match mount {
+            bfe_sim::units::infantry::screen::EnterableMount::Vehicle => Caption::Key(ENTER_VEHICLE),
+            bfe_sim::units::infantry::screen::EnterableMount::Turret => Caption::Key(ENTER_TURRET),
+        });
     let view = BattleView {
         tick: observed.tick,
         phase,
@@ -424,8 +560,9 @@ pub(super) fn observed<R>(
         map_name: Caption::Key(map_name),
         map_image: if observed.map_hidden { "" } else { map_image },
         teams,
-        body,
-        vehicle: None,
+        // The seated soldier's own instruments give way to the hull's.
+        body: if vehicle.is_some() { None } else { body },
+        vehicle,
         aim,
         target,
         contacts: &contacts,
@@ -435,9 +572,60 @@ pub(super) fn observed<R>(
         events: &events,
         scores: &scores,
         leaving: observed.leaving,
+        flags: &flags,
+        markers: &markers,
+        hero_offer,
+        names: &tags,
+        enter_prompt,
     };
     let mounted = cockpit.filter(|_| phase == Phase::Playing);
     consume(&mounted.map_or(view, |c| c.view(view)))
+}
+
+/// A weapon of the player's hull seat as the screens draw it: its 2005 name, picture and
+/// count from its definition's loadout, heat and refire from this frame's prediction. Its name
+/// shows from when he took the seat.
+fn seat_slot<'a>(loadout: &'a Loadout, weapon: SeatWeapon, changed: u32) -> Slot<'a> {
+    let unlimited = loadout.rounds <= 0. || weapon.bottomless || weapon.reserve.is_infinite();
+    let count = |share: f64| (!unlimited && share.is_finite()).then(|| (share * loadout.rounds.max(1.) + 0.5).floor() as u32);
+    let share = |value: f64| {
+        let value = value.clamp(0., 1.) as f32;
+        gauge(value, value, 1.)
+    };
+    let refire = if weapon.heats && weapon.overheated {
+        Some(share(weapon.heat))
+    } else if weapon.reload_left > 0. && weapon.reload_time > 0. {
+        Some(share(weapon.reload_left / weapon.reload_time))
+    } else if loadout.display_refire && weapon.shot_delay > 0. && weapon.wait > 0. {
+        Some(share(weapon.wait / weapon.shot_delay))
+    } else {
+        None
+    };
+    Slot {
+        kind: if loadout.power { SlotKind::Power } else { SlotKind::Weapon },
+        name: Caption::Literal(loadout.name.as_str()),
+        icon: loadout.icon.as_str(),
+        changed_at: Some(changed),
+        rounds: count(weapon.clip),
+        reserve: if unlimited { None } else { count(weapon.reserve) },
+        charge: weapon.charging.then(|| share(weapon.charge)),
+        ready_at: None,
+        clip: (!weapon.bottomless && loadout.rounds > 0. && weapon.clip.is_finite()).then(|| share(weapon.clip)),
+        heat: weapon.heats.then(|| share(weapon.heat)),
+        overheated: weapon.overheated,
+        refire,
+    }
+}
+
+/// A script's colour name as a colour: the plain colour it names, white for any other.
+fn named_color(name: &str) -> [f32; 4] {
+    match name.to_ascii_uppercase().as_str() {
+        "YELLOW" => [1., 1., 0., 1.],
+        "RED" => [1., 0., 0., 1.],
+        "GREEN" => [0., 1., 0., 1.],
+        "BLUE" => [0., 0., 1., 1.],
+        _ => [1., 1., 1., 1.],
+    }
 }
 
 #[cfg(test)]
@@ -504,5 +692,62 @@ mod tests {
             "hud_thermaldetonator"
         );
         assert!(art.has_mesh_art(&catalog, "hud_thermaldetonator"));
+    }
+
+    #[test]
+    fn seat_slot_respects_infinite_reserve_clip_ring_and_display_refire() {
+        let loadout = |rounds: f64, display_refire: bool| Loadout {
+            name: crate::local::mission_view::label("Particle Cannon"),
+            base: crate::local::mission_view::label("cannon"),
+            icon: crate::local::mission_view::label("dial_icon"),
+            icon_fallback: Default::default(),
+            reticle: Default::default(),
+            power: false,
+            rounds,
+            display_refire,
+            gauges: bfe_sim::units::infantry::screen::GaugeNumbers {
+                heat_per_shot: f64::NAN,
+                heat_threshold: f64::NAN,
+                reload_time: f64::NAN,
+                shot_delay: f64::NAN,
+            },
+        };
+        let base_weapon = SeatWeapon {
+            definition: 10,
+            clip: 1.0,
+            reserve: f64::INFINITY,
+            bottomless: false,
+            heats: false,
+            heat: 0.0,
+            overheated: false,
+            wait: 1.5,
+            shot_delay: 3.0,
+            reload_left: 0.0,
+            reload_time: 0.0,
+            charging: false,
+            charge: 0.0,
+        };
+        // Infinite reserve shows infinity disc (rounds = None), keeps clip ring, and obeys DisplayRefire.
+        let chin_loadout = loadout(2.0, true);
+        let chin = seat_slot(&chin_loadout, base_weapon, 100);
+        assert_eq!(chin.rounds, None);
+        assert!(chin.clip.is_some());
+        assert!((chin.refire.unwrap().value.current - 0.5).abs() < 1e-6);
+        // DisplayRefire=0 suppresses refire ring on rapid heat cannons unless overheated.
+        let laser_loadout = loadout(0.0, false);
+        let laser = seat_slot(
+            &laser_loadout,
+            SeatWeapon { heats: true, heat: 0.4, bottomless: true, ..base_weapon },
+            100,
+        );
+        assert_eq!(laser.rounds, None);
+        assert!(laser.heat.is_some());
+        assert!(laser.refire.is_none());
+        let hot = seat_slot(
+            &laser_loadout,
+            SeatWeapon { heats: true, heat: 0.9, overheated: true, bottomless: true, ..base_weapon },
+            100,
+        );
+        assert!(hot.overheated && hot.refire.is_some());
     }
 }

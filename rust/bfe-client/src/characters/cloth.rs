@@ -5,24 +5,22 @@
 //! against the air and wind along the vertex normals, then the fixed vertices go to their
 //! joints, the authored vertex pairs (cross, bend, stretch) are restored to their rest lengths
 //! once, and the free vertices are pushed out of the body's collision shapes. The battle
-//! simulation never sees any of it. Steps are a fixed 1/144 s (the game steps once per drawn
-//! frame: this is the game at 144 frames a second), at most ten per drawn frame, and a drawn
-//! frame blends the last two steps, so the cloth moves the same at any frame rate.
+//! simulation never sees any of it. As in the game's single-player loop, a drawn frame runs one
+//! update over its whole elapsed time (at most `MAX_UPDATE`), so the cloth moves as the game's
+//! does at the same frame rate.
 use three::Matrix4;
 
 pub(super) type V3 = [f32; 3];
 
-/// One simulation step, in seconds. The game updates its cloth once per drawn frame, so this is
-/// the game drawn at 144 frames a second, at any frame rate here.
-pub(super) const STEP: f32 = 1. / 144.;
-/// Steps one drawn frame may run (about 70 ms); a longer hitch drops the rest of its time.
-pub(super) const MAX_STEPS: u32 = 10;
-/// A fixed point moving faster than this in its piece frame since it was last placed, on a drawn frame whose
-/// pose crosses one of the body's clip changes (a clip begun at its first frame, a new tumble phase), marks a
-/// pose that jumped (the thrown somersault moves a shoulder about 6 m/s). The game has no rule for it: its
-/// cloth is thrown by the jump. Here the piece restarts from its rest shape carried by the new pose, as
-/// after a teleport. Inside a clip the authored motion goes into the cloth however fast it is.
-pub(super) const SNAP_SPEED: f32 = 15.;
+/// The longest time one update covers, in seconds: the game's cap on its step; a longer frame drops the rest.
+pub(super) const MAX_UPDATE: f32 = 0.039;
+/// Passes a restart may run to settle the rest shape carried by the pose (`Piece::settle`); how far off its rest
+/// length a pair with a free end may be when it stops early; the share of the pairs' summed squared error
+/// `WINDOW` passes must leave, at most, to be worth more.
+const SETTLE_PASSES: usize = 32;
+const SETTLED: f32 = 0.01;
+const STALLED: f32 = 0.98;
+const WINDOW: usize = 4;
 /// The game clamps the frame's speed before it drags the cloth (no class property sets it).
 const MAX_FRAME_SPEED: f32 = 10.;
 const GRAVITY: V3 = [0., -9.8, 0.];
@@ -158,15 +156,11 @@ pub(super) struct Piece {
 /// The time and the body motion one piece of one character has seen.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Clock {
-    pub accumulator: f32,
-    pending: f32,
     origin: V3,
     velocity: V3,
     acceleration: V3,
     seeded: bool,
     random: u32,
-    /// Steps the last drawn frame ran (for the trace).
-    pub last_steps: u32,
 }
 impl Clock {
     pub fn new(seed: u32) -> Self {
@@ -220,9 +214,9 @@ impl Piece {
             scratch[at + k] = Affine::from(&m);
         }
     }
-    /// One drawn frame of the piece (`scratch` from `prepare`): a restart when asked (`cut`) or when the
-    /// pose jumped across a clip change (`crossing`, `SNAP_SPEED`), else on from where it was; back from
-    /// out of view the body's motion is measured afresh. Returns the steps run and whether it restarted.
+    /// One drawn frame of the piece (`scratch` from `prepare`): a restart when asked (`cut`), else on from where it
+    /// was over its elapsed time capped at `MAX_UPDATE`; back from out of view the body's motion is measured afresh.
+    /// Returns the updates run (0 or 1).
     #[allow(clippy::too_many_arguments)]
     pub fn frame_step(
         &self,
@@ -232,21 +226,14 @@ impl Piece {
         origin: V3,
         elapsed: f32,
         cut: bool,
-        crossing: bool,
         seed: u32,
-    ) -> (u32, bool) {
-        let snapped = crossing
-            && !cut
-            && clock.seeded
-            && elapsed <= GAP
-            && self.snapped(p.pos, scratch, clock.pending + elapsed);
-        let restart = cut || snapped;
-        if restart {
+    ) -> u32 {
+        if cut {
             self.reset(p, clock, scratch, seed);
         } else if elapsed > GAP {
             clock.reseed();
         }
-        (self.advance(p, clock, scratch, origin, if restart { 0. } else { elapsed }), restart)
+        self.advance(p, clock, scratch, origin, if cut { 0. } else { elapsed })
     }
     /// Where this frame's pose puts the fixed points, in the piece frame (`scratch` from `prepare`).
     #[cfg(test)]
@@ -267,19 +254,7 @@ impl Piece {
             None => self.rest[i],
         }
     }
-    /// Whether a fixed point would move faster than `SNAP_SPEED` from where the last step put it to this
-    /// frame's pose, `since` seconds later.
-    fn snapped(&self, pos: &[V3], scratch: &[Affine], since: f32) -> bool {
-        if since <= 0. {
-            return false;
-        }
-        let reach = SNAP_SPEED * since;
-        self.pins.iter().take(self.fixed).zip(pos).any(|(&(joint, local), x)| {
-            let d = sub(scratch[1 + joint].point(local), *x);
-            dot(d, d) > reach * reach
-        })
-    }
-    /// Restart from the rest shape in this frame's pose (`scratch` from `prepare`).
+    /// Restart from the rest shape in this frame's pose (`scratch` from `prepare`), settled on its pairs.
     pub fn reset(&self, p: &mut Particles, clock: &mut Clock, scratch: &[Affine], seed: u32) {
         if self.start.len() == self.rest.len() {
             for (x, start) in p.pos.iter_mut().zip(&self.start) {
@@ -291,42 +266,47 @@ impl Piece {
             p.pos.copy_from_slice(&self.rest);
             self.pin(p.pos, scratch);
         }
+        self.settle(p.pos, scratch);
         p.old.copy_from_slice(p.pos);
         self.normals(p.pos, p.normal);
         *clock = Clock::new(seed);
     }
-    /// Advance by a drawn frame's `elapsed` seconds; `origin` is the piece frame's place in the
-    /// world. Returns the steps run.
-    pub fn advance(
-        &self,
-        p: &mut Particles,
-        clock: &mut Clock,
-        scratch: &[Affine],
-        origin: V3,
-        elapsed: f32,
-    ) -> u32 {
+    /// Settles a restarted shape: the pairs and shapes of a step, with the fixed points held, until every pair with
+    /// a free end is within `SETTLED` of its rest length, the pairs' summed squared error has not fallen by more
+    /// than `STALLED` over the last `WINDOW` passes, or `SETTLE_PASSES` have run. Each point of the carried rest shape follows its nearest fixed points'
+    /// joints, so neighbours that follow joints the pose turned apart are torn apart; a few passes close that. What
+    /// stays long is where fixed points on two joints moved farther apart than the free points between them can span
+    /// (the robes' points pinned to the pelvis and to a thigh in a stride): no shape reaches every rest length there.
+    /// Returns the passes run.
+    fn settle(&self, pos: &mut [V3], scratch: &[Affine]) -> usize {
+        let mut recent = [f32::INFINITY; WINDOW];
+        for pass in 0..SETTLE_PASSES {
+            let (mut worst, mut total) = (0f32, 0f32);
+            for l in self.links.iter().filter(|l| usize::from(l.a.max(l.b)) >= self.fixed) {
+                let d = sub(pos[usize::from(l.b)], pos[usize::from(l.a)]);
+                let off = dot(d, d).sqrt() - l.rest;
+                worst = worst.max(off.abs() / l.rest.max(1e-4));
+                total += off * off;
+            }
+            let before = std::mem::replace(&mut recent[pass % WINDOW], total);
+            if worst <= SETTLED || total > before * STALLED {
+                return pass;
+            }
+            self.constrain(pos, scratch);
+        }
+        SETTLE_PASSES
+    }
+    /// Advance by `elapsed` seconds in one update (at most `MAX_UPDATE`); `origin` is the piece frame's place in the
+    /// world. Returns the updates run (0 or 1).
+    pub fn advance(&self, p: &mut Particles, clock: &mut Clock, scratch: &[Affine], origin: V3, elapsed: f32) -> u32 {
         Self::seed(clock, origin);
-        let elapsed = if elapsed.is_finite() {
-            elapsed.clamp(0., STEP * MAX_STEPS as f32)
-        } else {
-            0.
-        };
-        clock.accumulator += elapsed;
-        clock.pending += elapsed;
-        if clock.accumulator < STEP {
-            clock.last_steps = 0;
+        let dt = if elapsed.is_finite() { elapsed.min(MAX_UPDATE) } else { 0. };
+        if dt <= 0. {
             return 0;
         }
-        self.follow_body(clock, origin, 1. / clock.pending);
-        let mut steps = 0;
-        while clock.accumulator >= STEP && steps < MAX_STEPS {
-            self.step(p, clock, scratch, STEP);
-            clock.accumulator -= STEP;
-            steps += 1;
-        }
-        clock.accumulator = clock.accumulator.min(STEP * 0.999);
-        clock.last_steps = steps;
-        steps
+        self.follow_body(clock, origin, 1. / dt);
+        self.step(p, clock, scratch, dt);
+        1
     }
     /// A fresh clock measures the body's motion from here.
     fn seed(clock: &mut Clock, origin: V3) {
@@ -335,7 +315,6 @@ impl Piece {
             clock.origin = origin;
             clock.velocity = [0.; 3];
             clock.acceleration = [0.; 3];
-            clock.pending = 0.;
         }
     }
     /// The body's motion since the last update (`rate`: one over its duration), clamped as the game clamps it.
@@ -344,17 +323,6 @@ impl Piece {
         clock.acceleration = clamp_length(scale(sub(velocity, clock.velocity), rate), self.params.max_acceleration);
         clock.velocity = velocity;
         clock.origin = origin;
-        clock.pending = 0.;
-    }
-    /// The game's own stepping, for the probes: one update over a drawn frame's whole time (at most 0.039 s).
-    #[cfg(test)]
-    pub fn advance_once(&self, p: &mut Particles, clock: &mut Clock, scratch: &[Affine], origin: V3, elapsed: f32) {
-        Self::seed(clock, origin);
-        let dt = elapsed.min(0.039);
-        if dt > 0. {
-            self.follow_body(clock, origin, 1. / dt);
-            self.step(p, clock, scratch, dt);
-        }
     }
     pub fn step(&self, p: &mut Particles, clock: &mut Clock, scratch: &[Affine], dt: f32) {
         let to_piece = &scratch[0];
@@ -374,16 +342,20 @@ impl Piece {
             p.old[i] = x;
         }
         self.pin(p.pos, scratch);
+        self.constrain(p.pos, scratch);
+        self.normals(p.pos, p.normal);
+    }
+    /// One pass: the pairs back to their rest lengths, then the free points out of the shapes.
+    fn constrain(&self, pos: &mut [V3], scratch: &[Affine]) {
         for &link in &self.links {
-            project(p.pos, self.fixed, link);
+            project(pos, self.fixed, link);
         }
         let at = 1 + self.joints.len();
         for (shape, m) in self.shapes.iter().zip(&scratch[at..]) {
-            for x in &mut p.pos[self.fixed..] {
+            for x in &mut pos[self.fixed..] {
                 *x = collide(shape.kind, shape.size, m, *x);
             }
         }
-        self.normals(p.pos, p.normal);
     }
     fn pin(&self, pos: &mut [V3], scratch: &[Affine]) {
         for (x, &(joint, local)) in pos.iter_mut().zip(&self.pins) {
@@ -406,17 +378,14 @@ impl Piece {
             }
         }
     }
-    /// Interleaved position, normal and UV for drawing in the piece frame: free vertices blend
-    /// the last two steps, fixed ones sit on this frame's joints. Returns the largest distance
-    /// from the frame's origin.
-    pub fn draw(&self, p: &Particles, clock: &Clock, scratch: &[Affine], out: &mut [f32]) -> f32 {
-        let t = (clock.accumulator / STEP).clamp(0., 1.);
+    /// Interleaved position, normal and UV for drawing in the piece frame: free vertices where the frame's update
+    /// put them, fixed ones on this frame's joints. Returns the largest distance from the frame's origin.
+    pub fn draw(&self, p: &Particles, scratch: &[Affine], out: &mut [f32]) -> f32 {
         let mut reach = 0f32;
         for (i, row) in out.chunks_exact_mut(8).take(self.rest.len()).enumerate() {
             let x = match self.pins.get(i) {
                 Some(&(joint, local)) => scratch[1 + joint].point(local),
-                None if i < self.fixed => p.pos[i],
-                None => add(p.old[i], scale(sub(p.pos[i], p.old[i]), t)),
+                None => p.pos[i],
             };
             reach = reach.max(dot(x, x));
             let n = p.normal[i];
@@ -614,6 +583,7 @@ impl Pool {
         models: impl Iterator<Item = &'a [Piece]> + Clone,
         bridge: &mut crate::render_bridge::Bridge,
         key: &str,
+        instances: usize,
     ) -> Result<Self, String> {
         let stride = models.clone().map(|m| m.iter().map(|p| p.rest.len()).sum::<usize>()).max().unwrap_or(0);
         let pieces = models.clone().map(<[Piece]>::len).max().unwrap_or(0);
@@ -634,17 +604,17 @@ impl Pool {
             count: indices,
             material: 0,
         }];
-        let geometries = (0..INSTANCES * pieces)
+        let geometries = (0..instances * pieces)
             .map(|_| geometry.register(&mut bridge.r, key))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            instances: vec![Instance::default(); INSTANCES],
-            clocks: vec![Clock::default(); INSTANCES * pieces],
-            frames: vec![Matrix4::default(); INSTANCES * pieces],
-            reach: vec![0.; INSTANCES * pieces],
-            pos: vec![[0.; 3]; INSTANCES * stride],
-            old: vec![[0.; 3]; INSTANCES * stride],
-            normal: vec![[0.; 3]; INSTANCES * stride],
+            instances: vec![Instance::default(); instances],
+            clocks: vec![Clock::default(); instances * pieces],
+            frames: vec![Matrix4::default(); instances * pieces],
+            reach: vec![0.; instances * pieces],
+            pos: vec![[0.; 3]; instances * stride],
+            old: vec![[0.; 3]; instances * stride],
+            normal: vec![[0.; 3]; instances * stride],
             stride,
             pieces,
             scratch: vec![Affine::default(); scratch],
@@ -698,8 +668,7 @@ impl Pool {
         self.instances.fill(Instance::default());
     }
     /// Move one character's cloth to the drawn time `shown` (ticks) for the pose `bones` and
-    /// write its vertices. `cut` restarts it from the rest shape (a respawn or a teleport);
-    /// `crossing` lets a pose that jumped restart it (the pose crosses one of the body's clip changes).
+    /// write its vertices. `cut` restarts it from the rest shape (a respawn or a teleport).
     /// Returns its place, or None when every place is taken by a character drawn this frame.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
@@ -711,7 +680,6 @@ impl Pool {
         bones: &[Matrix4],
         shown: f64,
         cut: bool,
-        crossing: bool,
         bridge: &mut crate::render_bridge::Bridge,
     ) -> Option<usize> {
         if pieces.is_empty() || pieces.len() > self.pieces {
@@ -763,10 +731,10 @@ impl Pool {
             let e = &frame.elements;
             let origin = [e[12] as f32, e[13] as f32, e[14] as f32];
             let seed = id.0.wrapping_mul(31).wrapping_add(c as u32) | 1;
-            let (steps, reset) = piece.frame_step(&mut p, clock, scratch, origin, elapsed, reset, crossing, seed);
+            let steps = piece.frame_step(&mut p, clock, scratch, origin, elapsed, reset, seed);
             self.steps += steps as usize;
             let out = &mut self.vertices[..n * 8];
-            self.reach[place] = piece.draw(&p, clock, scratch, out);
+            self.reach[place] = piece.draw(&p, scratch, out);
             if let Some(t) = self.trace.as_ref().filter(|t| t.every_frame) {
                 let m = piece.measure(&p, scratch, out);
                 // The free points' mean height above the fixed ones, in the world (negative: hanging).
@@ -780,7 +748,7 @@ impl Pool {
                 let up = e[5] / (e[4] * e[4] + e[5] * e[5] + e[6] * e[6]).sqrt().max(1e-9);
                 eprintln!(
                     "cloth: frame shown={shown:.3} slot={slot} piece={c} steps={} edge={:.3} edge_m={:.3} edge_ab={}-{} off_cm={:.2} off_max_cm={:.2} move_cm={:.3} pins={:.3},{:.3},{:.3} origin={:.3},{:.3},{:.3} hang_cm={:.1} up={up:.3} reset={reset} frames={}",
-                    clock.last_steps, m.ratio, m.excess, m.edge.0, m.edge.1, m.off * 100., m.off_max * 100., m.motion * 100., m.pins[0], m.pins[1], m.pins[2],
+                    steps, m.ratio, m.excess, m.edge.0, m.edge.1, m.off * 100., m.off_max * 100., m.motion * 100., m.pins[0], m.pins[1], m.pins[2],
                     origin[0], origin[1], origin[2], hang * 100., t.frames
                 );
                 if m.off_max > 0.3 {
@@ -872,6 +840,8 @@ mod tests {
             start: Vec::new(),
         }
     }
+    /// One drawn frame at 60 frames a second.
+    const FRAME: f32 = 1. / 60.;
     fn still() -> Params {
         Params {
             wind_speed: 0.,
@@ -901,8 +871,14 @@ mod tests {
             piece.reset(&mut p, &mut run.clock, &run.scratch, 7);
             run
         }
+        /// One drawn frame `elapsed` seconds after the last, as the pool runs it: the updates run (0 or 1).
         fn frame(&mut self, piece: &Piece, bones: &[Matrix4], elapsed: f32) -> u32 {
-            self.frame_restarts(piece, bones, elapsed, true).0
+            let frame = piece.frame(bones);
+            piece.prepare(&frame, bones, &mut self.scratch);
+            let e = &frame.elements;
+            let origin = [e[12] as f32, e[13] as f32, e[14] as f32];
+            let mut p = Particles { pos: &mut self.pos, old: &mut self.old, normal: &mut self.normal };
+            piece.frame_step(&mut p, &mut self.clock, &self.scratch, origin, elapsed, false, 7)
         }
         /// The steps alone, without the pool's restart and reseed rules.
         fn advance_only(&mut self, piece: &Piece, bones: &[Matrix4], elapsed: f32) -> u32 {
@@ -911,16 +887,6 @@ mod tests {
             let e = &frame.elements;
             let mut p = Particles { pos: &mut self.pos, old: &mut self.old, normal: &mut self.normal };
             piece.advance(&mut p, &mut self.clock, &self.scratch, [e[12] as f32, e[13] as f32, e[14] as f32], elapsed)
-        }
-        /// One drawn frame as the pool runs it (`crossing`: the pose crosses a clip change): steps, and
-        /// whether the piece restarted.
-        fn frame_restarts(&mut self, piece: &Piece, bones: &[Matrix4], elapsed: f32, crossing: bool) -> (u32, bool) {
-            let frame = piece.frame(bones);
-            piece.prepare(&frame, bones, &mut self.scratch);
-            let e = &frame.elements;
-            let origin = [e[12] as f32, e[13] as f32, e[14] as f32];
-            let mut p = Particles { pos: &mut self.pos, old: &mut self.old, normal: &mut self.normal };
-            piece.frame_step(&mut p, &mut self.clock, &self.scratch, origin, elapsed, false, crossing, 7)
         }
     }
     fn near(a: &[f32], b: &[f32]) -> bool {
@@ -942,7 +908,7 @@ mod tests {
         let mut run = Run::new(&piece);
         let bones = bones_at(0.);
         for _ in 0..600 {
-            run.frame(&piece, &bones, STEP);
+            run.frame(&piece, &bones, FRAME);
         }
         for x in &run.pos[2..] {
             assert!(x[1] < 0.9, "a free vertex still at the pins' height: {x:?}");
@@ -956,14 +922,14 @@ mod tests {
         let mut run = Run::new(&piece);
         let mut bones = bones_at(0.);
         bones[1].set_position(0.5, 0.25, -1.);
-        run.frame(&piece, &bones, STEP);
+        run.frame(&piece, &bones, FRAME);
         assert!(near(&run.pos[0], &[0.3, 1.25, -1.]), "{:?}", run.pos[0]);
-        // Drawn between steps, a fixed vertex is where this frame's joint puts it.
+        // A fixed vertex is drawn where this frame's joint puts it.
         bones[1].set_position(0.5, 0.5, -1.);
-        run.frame(&piece, &bones, STEP * 0.5);
+        run.frame(&piece, &bones, FRAME);
         let mut out = vec![0.; 8 * piece.rest.len()];
         let p = Particles { pos: &mut run.pos, old: &mut run.old, normal: &mut run.normal };
-        piece.draw(&p, &run.clock, &run.scratch, &mut out);
+        piece.draw(&p, &run.scratch, &mut out);
         assert!(near(&out[8..11], &[0.7, 1.5, -1.]), "{:?}", &out[8..11]);
     }
     #[test]
@@ -1031,7 +997,7 @@ mod tests {
         let mut run = Run::new(&piece);
         let bones = bones_at(0.);
         for _ in 0..300 {
-            run.frame(&piece, &bones, STEP);
+            run.frame(&piece, &bones, FRAME);
         }
         for x in &run.pos[2..] {
             let d = sub(*x, [0., 0.55, -0.1]);
@@ -1039,33 +1005,74 @@ mod tests {
         }
     }
     #[test]
-    fn the_same_motion_at_60_144_and_uncapped_frames_and_after_a_hitch() {
+    fn a_drawn_frame_runs_one_update_over_its_time_as_the_game_does() {
+        // In offline play each drawn frame runs one update over the frame's whole elapsed time, capped at MAX_UPDATE
+        // (0.039 s): the same walk at 30, 60 and 144 frames a second runs one update a frame and stays finite; a
+        // half-second hitch runs one update of at most 0.039 s that leaves every vertex near; no new time, none.
         let piece = strip(Vec::new(), still());
-        let mut ends = Vec::new();
-        for frames in [60usize, 144, 397] {
+        for frames in [30usize, 60, 144] {
             let mut run = Run::new(&piece);
-            let mut steps = 0;
+            let mut updates = 0;
             for f in 0..frames * 3 {
-                // The body walks along X at 3 m/s and stops after two seconds.
                 let t = (f + 1) as f64 / frames as f64;
-                steps += run.frame(&piece, &bones_at(3. * t.min(2.)), 1. / frames as f32);
+                updates += run.frame(&piece, &bones_at(3. * t.min(2.)), 1. / frames as f32);
             }
-            let expected = (3. / STEP).round() as u32;
-            assert!(steps.abs_diff(expected) <= 1, "{frames} frames a second ran {steps} steps, not {expected}");
-            ends.push(run.pos.clone());
+            assert_eq!(updates as usize, frames * 3, "{frames} frames a second");
+            assert!(run.pos.iter().flatten().all(|v| v.is_finite()));
         }
-        for end in &ends[1..] {
-            for (a, b) in end.iter().zip(&ends[0]) {
-                assert!(dot(sub(*a, *b), sub(*a, *b)).sqrt() < 0.02, "{a:?} against {b:?}");
-            }
-        }
-        // A half-second hitch runs at most MAX_STEPS steps and leaves every vertex finite and near.
         let mut run = Run::new(&piece);
-        run.frame(&piece, &bones_at(0.), STEP);
-        assert_eq!(run.frame(&piece, &bones_at(4.), 0.5), MAX_STEPS);
-        for x in &run.pos {
-            assert!(x.iter().all(|v| v.is_finite()) && dot(*x, *x) < 4., "{x:?}");
+        run.frame(&piece, &bones_at(0.), FRAME);
+        let before = run.pos.clone();
+        assert_eq!(run.frame(&piece, &bones_at(4.), 0.5), 1);
+        // The free points moved for 0.039 s at most (the body's 4 m jump does not drag them: the cloth lives in the
+        // piece frame and the frame's speed is clamped).
+        for (x, b) in run.pos.iter().zip(&before) {
+            assert!(x.iter().all(|v| v.is_finite()) && dot(sub(*x, *b), sub(*x, *b)).sqrt() < 0.05, "{x:?} from {b:?}");
         }
+        assert_eq!(run.frame(&piece, &bones_at(4.), 0.), 0, "a frame with no time runs no update");
+    }
+    #[test]
+    fn a_restart_settles_the_carried_rest_shape_to_its_rest_lengths() {
+        // The strip's two fixed points hang from two joints, each column carried by its own joint. The second joint
+        // turns a quarter about its fixed point, so the carried shape swings that column up level with the fixed
+        // points while the other hangs: the cross row is torn. The fixed points stay 0.4 m apart, so the strip can
+        // hang whole.
+        let mut piece = strip(Vec::new(), still());
+        piece.joints = vec![1, 2];
+        piece.pins = vec![(0, piece.rest[0]), (1, piece.rest[1])];
+        piece.start = (0..piece.rest.len()).map(|i| [(i % 2, piece.rest[i], 1.), (0, [0.; 3], 0.), (0, [0.; 3], 0.)]).collect();
+        let pivot = piece.rest[1];
+        let mut turned = Matrix4::default();
+        turned.make_rotation_z(std::f64::consts::FRAC_PI_2);
+        let mut to = Matrix4::default();
+        to.set_position(f64::from(pivot[0]), f64::from(pivot[1]), 0.);
+        let mut back = Matrix4::default();
+        back.set_position(-f64::from(pivot[0]), -f64::from(pivot[1]), 0.);
+        to.multiply(&turned).multiply(&back);
+        let bones = vec![Matrix4::default(), Matrix4::default(), to];
+        let mut scratch = vec![Affine::default(); piece.scratch_len()];
+        piece.prepare(&piece.frame(&bones), &bones, &mut scratch);
+        let n = piece.rest.len();
+        let free_pairs = |pos: &[V3]| {
+            piece
+                .links
+                .iter()
+                .filter(|l| usize::from(l.a.max(l.b)) >= piece.fixed)
+                .map(|l| dot(sub(pos[usize::from(l.b)], pos[usize::from(l.a)]), sub(pos[usize::from(l.b)], pos[usize::from(l.a)])).sqrt() / l.rest)
+                .fold(0f32, f32::max)
+        };
+        let mut carried = Vec::new();
+        piece.carried(&scratch, &mut carried);
+        assert!(free_pairs(&carried) > 1.5, "the carried shape is torn: {:.2}", free_pairs(&carried));
+        let (mut pos, mut old, mut normal) = (vec![[0.; 3]; n], vec![[0.; 3]; n], vec![[0.; 3]; n]);
+        let mut clock = Clock::default();
+        piece.reset(&mut Particles { pos: &mut pos, old: &mut old, normal: &mut normal }, &mut clock, &scratch, 7);
+        println!("carried shape: longest pair {:.2} of rest; after the restart {:.3}", free_pairs(&carried), free_pairs(&pos));
+        assert!(free_pairs(&pos) < 1.02, "every pair with a free end at its rest length: {:.3}", free_pairs(&pos));
+        for i in 0..piece.fixed {
+            assert!(near(&pos[i], &carried[i]), "the fixed points stay on their joints: {:?} {:?}", pos[i], carried[i]);
+        }
+        assert_eq!(pos, old, "the restart starts still");
     }
     #[test]
     fn a_snap_without_a_restart_moves_the_cloth_with_the_body() {
@@ -1094,64 +1101,11 @@ mod tests {
         }
     }
     #[test]
-    fn a_pose_that_jumps_restarts_the_cloth_only_at_a_clip_change() {
-        // The fixed points' joint jumps 1 m up within one 60 Hz frame (60 m/s; no body moves so) and stays.
-        // As in every stock piece, the start table carries the rest shape on the pose (here all on that joint).
-        let mut piece = strip(Vec::new(), still());
-        piece.start = piece.rest.iter().map(|&r| [(0, r, 1.), (0, r, 0.), (0, r, 0.)]).collect();
-        let mut up = bones_at(0.);
-        up[1].set_position(0., 1., 0.);
-        // How far the highest free point stands above the lowest fixed one (below zero: hanging).
-        let above = |pos: &[V3]| {
-            let free = pos[piece.fixed..].iter().map(|x| x[1]).fold(f32::MIN, f32::max);
-            free - pos[..piece.fixed].iter().map(|x| x[1]).fold(f32::MAX, f32::min)
-        };
-        let mut runs = Vec::new();
-        for (guarded, crossing) in [(false, false), (true, true), (true, false)] {
-            let mut run = Run::new(&piece);
-            for _ in 0..60 {
-                run.frame(&piece, &bones_at(0.), 1. / 60.);
-            }
-            let mut highest = f32::MIN;
-            let mut restarts = 0;
-            for f in 0..30 {
-                if guarded {
-                    // The jump's frame is the one whose pose crosses the clip change, when there is one.
-                    restarts += usize::from(run.frame_restarts(&piece, &up, 1. / 60., crossing && f == 0).1);
-                } else {
-                    // The steps alone, as before the rule: the jump goes into the cloth.
-                    run.advance_only(&piece, &up, 1. / 60.);
-                }
-                highest = highest.max(above(&run.pos));
-            }
-            let how = match (guarded, crossing) {
-                (false, _) => "steps alone",
-                (true, true) => "restart rule, at a clip change",
-                (true, false) => "restart rule, inside a clip",
-            };
-            println!("1 m pose jump, {how}: free points up to {highest:.3} m above the fixed ones, {restarts} restarts");
-            runs.push((highest, restarts));
-        }
-        assert!(runs[0].0 > 0., "without the rule the jump throws the strip above its fixed points ({:.3})", runs[0].0);
-        assert_eq!(runs[1].1, 1, "the jump at a clip change restarts the piece once");
-        assert!(runs[1].0 < 0., "after the restart the strip hangs below its fixed points ({:.3})", runs[1].0);
-        assert_eq!(runs[2].1, 0, "a jump inside a clip never restarts the piece");
-        assert_eq!(runs[2].0, runs[0].0, "inside a clip the jump goes into the cloth as the steps alone take it");
-        // A swing a body makes (0.5 m out and back in 0.3 s, at most 5.2 m/s) never restarts.
-        let mut run = Run::new(&piece);
-        for f in 0..60 {
-            let t = (f + 1) as f64 / 60.;
-            let mut bones = bones_at(0.);
-            bones[1].set_position(if t < 0.3 { 0.5 * (std::f64::consts::PI * t / 0.3).sin() } else { 0. }, 0., 0.);
-            assert!(!run.frame_restarts(&piece, &bones, 1. / 60., true).1, "a 5 m/s swing restarted the piece at {t:.3} s");
-        }
-    }
-    #[test]
     fn the_body_moving_forward_trails_the_cloth_behind() {
         let piece = strip(Vec::new(), still());
         let mut run = Run::new(&piece);
         for f in 0..120 {
-            run.frame(&piece, &bones_at(f64::from(f) * 0.1), STEP);
+            run.frame(&piece, &bones_at(f64::from(f) * 0.1), FRAME);
         }
         // Drag against the air pushes the free vertices back (toward -X in the piece frame).
         let mean = run.pos[2..].iter().map(|x| x[0]).sum::<f32>() / 4.;
@@ -1162,7 +1116,7 @@ mod tests {
         let piece = strip(Vec::new(), still());
         let moved = |reseed: bool| {
             let mut run = Run::new(&piece);
-            run.frame(&piece, &bones_at(0.), STEP);
+            run.frame(&piece, &bones_at(0.), FRAME);
             if reseed {
                 run.clock.reseed();
                 run.frame(&piece, &bones_at(5.), 0.5);
@@ -1174,8 +1128,8 @@ mod tests {
         assert!(moved(false) > 0.02, "the body's jump drags the cloth when nothing reseeds it");
         assert!(moved(true) < 0.005, "{}", moved(true));
     }
-    /// `cargo test --release ... cost_of_a_large_piece -- --ignored --nocapture`: what one step and one
-    /// drawn frame of an invented 23 x 10 grid with ten spheres cost on this machine.
+    /// `cargo test --release ... cost_of_a_large_piece -- --ignored --nocapture`: what one update and one draw
+    /// of an invented 23 x 10 grid with ten spheres cost on this machine.
     /// A grid piece of `n` points about 23 wide (pairs to the next and second-next point across, down
     /// and diagonally), points 0 to `fixed` on joint 0 and `spheres` spheres on joint 1.
     fn grid(n: usize, fixed: usize, spheres: usize) -> Piece {
@@ -1220,16 +1174,16 @@ mod tests {
             start: Vec::new(),
         }
     }
-    /// Microseconds one step and one draw of `piece` take, the body walking.
+    /// Microseconds one update and one draw of `piece` take, the body walking.
     fn cost(piece: &Piece) -> f64 {
         let mut run = Run::new(piece);
         let mut out = vec![0.; piece.rest.len() * 8];
         let frames = 20_000;
         let started = std::time::Instant::now();
         for f in 0..frames {
-            run.frame(piece, &bones_at(f64::from(f) * 0.05), STEP);
+            run.frame(piece, &bones_at(f64::from(f) * 0.05), FRAME);
             let p = Particles { pos: &mut run.pos, old: &mut run.old, normal: &mut run.normal };
-            piece.draw(&p, &run.clock, &run.scratch, &mut out);
+            piece.draw(&p, &run.scratch, &mut out);
         }
         assert!(run.pos.iter().flatten().all(|v| v.is_finite()));
         started.elapsed().as_secs_f64() * 1e6 / f64::from(frames)
@@ -1239,7 +1193,7 @@ mod tests {
     fn cost_of_a_large_piece() {
         let piece = grid(230, 23, 10);
         let us = cost(&piece);
-        println!("cloth cost: {} vertices, {} pairs, {} triangles, 10 spheres: {us:.2} us per step and drawn frame", piece.rest.len(), piece.links.len(), piece.triangles.len());
+        println!("cloth cost: {} vertices, {} pairs, {} triangles, 10 spheres: {us:.2} us an update and draw (one a drawn frame)", piece.rest.len(), piece.links.len(), piece.triangles.len());
     }
     #[test]
     #[ignore = "timing"]
@@ -1249,8 +1203,8 @@ mod tests {
         for n in [25usize, 50, 75, 100, 125, 150, 175, 200, 225, 250] {
             let piece = grid(n, n / 3, n / 50);
             let us = cost(&piece);
-            // Steps a drawn frame: 2.4 at 60 frames a second, 1 at 144.
-            println!("cloth cost {n} points: {} pairs, {us:.2} us a step; a drawn frame {:.1} us at 60, {us:.1} us at 144", piece.links.len(), us * 144. / 60.);
+            // One update a drawn frame at any frame rate.
+            println!("cloth cost {n} points: {} pairs, {us:.2} us an update (one a drawn frame)", piece.links.len());
             all += us;
         }
         println!("cloth cost all ten sizes: {all:.1} us a step");
@@ -1266,21 +1220,27 @@ mod tests {
     }
     #[test]
     fn a_strip_keeps_its_length_when_its_joint_swings_fast() {
-        // The pins' joint swings 0.5 m sideways and back within the piece frame in 0.3 s (a head
-        // whipping against the body), drawn at 60 frames a second.
+        // The pins' joint swings 0.5 m sideways and back within the piece frame in 0.3 s (a head whipping against
+        // the body). Drawn at 144 frames a second one pass a frame keeps every pair within 1.2 times its rest
+        // length; at 60 the game's own single pass a frame lets it stretch further (printed, held under 2).
         let piece = strip(Vec::new(), still());
-        let mut run = Run::new(&piece);
-        let mut worst = 0f32;
-        for f in 0..120 {
-            let t = f as f64 / 60.;
-            let swing = if t < 0.3 { 0.5 * (std::f64::consts::PI * t / 0.3).sin() } else { 0. };
-            let mut bones = bones_at(0.);
-            bones[1].set_position(swing, 0., 0.);
-            run.frame(&piece, &bones, 1. / 60.);
-            worst = worst.max(longest(&piece, &run.pos));
+        for frames in [144u32, 60] {
+            let mut run = Run::new(&piece);
+            let mut worst = 0f32;
+            for f in 0..frames * 2 {
+                let t = f64::from(f) / f64::from(frames);
+                let swing = if t < 0.3 { 0.5 * (std::f64::consts::PI * t / 0.3).sin() } else { 0. };
+                let mut bones = bones_at(0.);
+                bones[1].set_position(swing, 0., 0.);
+                run.frame(&piece, &bones, 1. / frames as f32);
+                worst = worst.max(longest(&piece, &run.pos));
+            }
+            println!("longest pair while swinging at {frames} frames a second: {worst:.3}");
+            if frames == 144 {
+                assert!(worst < 1.2, "a pair stretched to {worst:.3} times its rest length");
+            }
+            assert!(worst.is_finite() && worst < 2., "{frames} frames a second: {worst:.3}");
         }
-        println!("longest pair while swinging: {worst:.3}");
-        assert!(worst < 1.2, "a pair stretched to {worst:.3} times its rest length");
     }
     #[test]
     fn the_gust_is_uniform_in_the_unit_interval() {

@@ -38,8 +38,10 @@ def languages(data):
     return list(dict.fromkeys(name for name, _, _ in tables(data)))
 
 
-def localization(data, language="english"):
-    """key hash -> text for one language."""
+def localization(data, language="english", *, first=False):
+    """key hash -> text for one language. A 2005 table lists some keys twice, the computer wording first and a
+    game pad's wording after it; with `first` the earlier one is kept, as the 2005 computer game shows it (the 2004
+    tools keep the later one, as they always have)."""
     table = {}
     for name, at, stop in tables(data):
         if name != language:
@@ -48,7 +50,11 @@ def localization(data, language="english"):
             key, size = struct.unpack_from("<IH", data, at)
             if size < 6:
                 break
-            table[key] = data[at + 6:at + size].decode("utf-16-le", "replace").rstrip("\0")
+            text = data[at + 6:at + size].decode("utf-16-le", "replace").rstrip("\0")
+            if first:
+                table.setdefault(key, text)
+            else:
+                table[key] = text
             at += size
     return table
 

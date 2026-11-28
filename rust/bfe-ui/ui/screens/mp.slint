@@ -7,6 +7,7 @@
 // `Theme` tokens (`rust/bfe-ui/ui/theme.slint`).
 import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Surface } from "../components/surface.slint";
+import { Motion, MotionClock, MotionRole } from "../motion.slint";
 import { Interaction } from "../components/interaction.slint";
 import { PageText, PageTitle, PageBrand, TextRole } from "../components/typography.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
@@ -15,6 +16,11 @@ import { InputField, SelectField } from "../components/field.slint";
 import { PageToggle } from "../components/option-row.slint";
 import { OfferDialog } from "../components/dialog.slint";
 import { BackdropMovies } from "../components/media.slint";
+import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
+import { PageList, ListEntry } from "../components/list.slint";
+import { PageDim } from "../components/scrim.slint";
+import { MatchSetup, PanelHead, PickTick, SettingRow } from "../components/match-setup.slint";
+
 import {
     BrowserRowItem,
     FactItem,
@@ -28,6 +34,10 @@ import {
 } from "../components/mp-browser.slint";
 
 export { BrowserRowItem, FactItem } from "../components/mp-browser.slint";
+// One line of the Host Server screen's CONNECTION panel.
+export struct HostLine { label: string, text: string, warn: bool }
+export { PickTick, SettingRow } from "../components/match-setup.slint";
+
 
 // Shared multiplayer screen state and callbacks owned by the `screens-mp` lane.
 // Read and written from Rust via `ui.global::<MpModel>()`.
@@ -37,6 +47,11 @@ export global MpModel {
     in property <bool> modal-open: false;
     in property <[string]> source-options: ["INTERNET", "LAN"];
     in-out property <int> source-index: 0;
+    // Which of the browser's lists is open (Escape closes an open list before it leaves the screen).
+    in-out property <bool> source-open: false;
+    in-out property <bool> map-open: false;
+    in-out property <bool> era-open: false;
+    in-out property <bool> ping-open: false;
     in-out property <string> search-value: "";
     in property <[string]> map-options: ["ALL MAPS"];
     in-out property <int> map-index: 0;
@@ -58,6 +73,8 @@ export global MpModel {
     in property <bool> has-selected-server: false;
     in property <image> preview-image;
     in property <bool> has-preview-image: false;
+    // Without a picture: the mark of the battle's game (one the player has not prepared).
+    in property <string> preview-mark: "";
     in property <string> preview-caption: "";
     in property <string> info-name: "";
     in property <string> info-description: "";
@@ -69,25 +86,42 @@ export global MpModel {
     in property <string> info-sponsor-display-link: "";
     in property <string> info-sponsor-url: "";
     in property <bool> join-enabled: false;
+    // JOIN, or ADD BATTLEFRONT II for a server every battle of which needs a game not prepared.
+    in property <string> join-label: "JOIN";
     in property <int> footer-focus: 0;
 
-    // Host dialog state
+    // Host Server screen state
     in property <bool> host-active: false;
     in-out property <string> host-name: "My Battlefront server";
-    in property <[string]> host-visibility-options: [
-        "LAN only",
-        "Public online",
-    ];
-    in-out property <int> host-visibility-index: 0;
-    in property <[string]> host-map-options: ["Naboo: Theed"];
-    in-out property <int> host-map-index: 0;
-    in property <[string]> host-side-options: ["Republic", "CIS", "Alliance", "Empire"];
-    in-out property <int> host-side-index: 0;
-    in-out property <string> host-players: "8";
+    // The session's password as typed (shown as dots; held in memory only).
+    in-out property <string> host-password: "";
+    in property <[string]> host-network-options: ["INTERNET", "LAN"];
+    in-out property <int> host-network-index: 0;
+    in property <[string]> host-relay-options: ["RELAY WHEN NEEDED", "ALWAYS THROUGH THE RELAY", "DIRECT ONLY, NO RELAY"];
+    in-out property <int> host-relay-index: 0;
     in property <int> max-team-size: 32;
-    in property <[string]> host-connection-options: ["Automatic", "Relay only", "Direct only"];
-    in-out property <int> host-connection-index: 0;
-    in property <string> host-status-text: "Hosting uses this computer and your imported game. It keeps running when minimized.";
+    in property <[HostLine]> host-lines;
+    in property <[string]> host-game-options: ["BATTLEFRONT (2004)", "BATTLEFRONT II (2005)"];
+    in-out property <int> host-game-index: 0;
+    in property <[ListEntry]> host-maps;
+    in-out property <int> host-map-index: 0;
+    in property <bool> host-all-maps: false;
+    in property <[PickTick]> host-modes;
+    in property <[PickTick]> host-eras;
+    in property <[ListEntry]> host-playlist;
+    in-out property <int> host-playlist-index: 0;
+    in property <string> host-playlist-summary: "";
+    in property <[string]> host-ready-options: ["TAKE A READY-MADE LIST"];
+    in-out property <int> host-ready-index: 0;
+    in property <[string]> host-pages;
+    in property <int> host-page-index: -1;
+    in property <[SettingRow]> host-settings;
+    in property <string> host-desc-title: "";
+    in property <string> host-desc-line: "";
+    in property <image> host-picture;
+    in property <bool> host-has-picture: false;
+    in property <string> host-picture-mark: "";
+    in property <string> host-status-text: "";
     in property <bool> host-status-error: false;
     in property <bool> host-busy: false;
     in property <int> host-focus: 0;
@@ -99,6 +133,18 @@ export global MpModel {
     in property <string> direct-status-text: "";
     in property <bool> direct-status-error: false;
     in property <int> direct-focus: 0;
+
+    // Password prompt of a join (`bfe_shell::screens::password`)
+    in property <bool> password-active: false;
+    in property <string> password-server: "";
+    in property <string> password-note: "";
+    // Counts the asks: a new one (a refused password asked again) empties the field.
+    in property <int> password-ask: 0;
+    in-out property <string> password-draft: "";
+    in-out property <bool> password-focused: false;
+    callback password-edited(string);
+    callback password-submit();
+    callback password-cancel();
 
     // Online privacy notice state
     in property <bool> notice-active: false;
@@ -112,13 +158,17 @@ export global MpModel {
     // Focus tracking for Rust keyboard pass-through
     in-out property <bool> search-focused: false;
     in-out property <bool> host-name-focused: false;
-    in-out property <bool> host-players-focused: false;
+    in-out property <bool> host-password-focused: false;
+    // The shared picker's game or ready-made list is open (Escape closes it first).
+    in-out property <bool> host-games-open: false;
+    in-out property <bool> host-ready-open: false;
     in-out property <bool> direct-addr-focused: false;
     in-out property <bool> direct-port-focused: false;
     out property <bool> any-input-focused:
         (root.browser-active && root.search-focused)
-        || (root.host-active && (root.host-name-focused || root.host-players-focused))
-        || (root.direct-active && (root.direct-addr-focused || root.direct-port-focused));
+        || (root.host-active && (root.host-name-focused || root.host-password-focused))
+        || (root.direct-active && (root.direct-addr-focused || root.direct-port-focused))
+        || (root.password-active && root.password-focused);
 
     // Callbacks to Rust
     callback tab-create();
@@ -141,11 +191,23 @@ export global MpModel {
     callback open-sponsor-url(string);
 
     callback host-name-edited(string);
-    callback host-visibility-selected(int);
+    callback host-password-edited(string);
+    callback host-network-selected(int);
+    callback host-relay-selected(int);
+    callback host-game-selected(int);
     callback host-map-selected(int);
-    callback host-side-selected(int);
-    callback host-players-edited(string);
-    callback host-connection-selected(int);
+    callback host-select-all();
+    callback host-mode-toggled(int);
+    callback host-era-toggled(int);
+    callback host-add();
+    callback host-playlist-selected(int);
+    callback host-remove();
+    callback host-remove-all();
+    callback host-move(int);
+    callback host-ready-selected(int);
+    callback host-page-chosen(int);
+    callback host-setting-stepped(int, int);
+    callback host-setting-moved(int, float);
     callback host-submit();
     callback host-close();
 
@@ -161,6 +223,20 @@ export global MpModel {
 // Full-screen Multiplayer Server Browser (`ScreenId::Multiplayer` and `ScreenId::MultiplayerList(_)`).
 export component MultiplayerScreen inherits Rectangle {
     visible: MpModel.browser-active;
+
+    clock := MotionClock {}
+    init => {
+        if (Motion.foot-made != Motion.move) {
+            Motion.foot-left-before = Motion.foot-left;
+            Motion.foot-middle-before = Motion.foot-middle;
+            Motion.foot-right-before = Motion.foot-right;
+            Motion.foot-made-before = Motion.foot-made;
+        }
+        Motion.foot-left = "BACK";
+        Motion.foot-middle = "";
+        Motion.foot-right = MpModel.join-label;
+        Motion.foot-made = Motion.move;
+    }
 
     property <bool> search-has-focus: search-input.focused;
     changed search-has-focus => {
@@ -210,51 +286,12 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> footer-h: Theme.button-small-height;
     property <length> footer-top: root.height - Theme.footer-bottom - root.footer-h;
     property <length> body-bottom: root.height - root.pad-bottom;
-
-    // Top mode tabs: JOIN (active), CREATE, LEADERBOARD PLANNED (disabled)
-    tabs := TabStrip {
-        x: root.pad-side;
-        y: heading.y + heading.height + root.head-gap;
-        width: root.inner-w;
-
-        PageTab {
-            label: "JOIN";
-            selected-tab: true;
-            disabled: MpModel.modal-open;
-        }
-
-        PageTab {
-            label: "CREATE";
-            selected-tab: false;
-            disabled: MpModel.modal-open;
-            activated => { MpModel.tab-create(); }
-        }
-
-        PageTab {
-            label: "LEADERBOARD";
-            badge: "PLANNED";
-            selected-tab: false;
-            disabled: true;
-        }
-    }
-
-    // Filter bar (`.bfe-browser-bar`, `Surface { chamfer: 0px; }`)
     property <length> bar-y: tabs.y + tabs.height + root.v-gap;
     property <length> bar-pad-x: 0.9 * Theme.vw;
     property <length> bar-pad-y: 0.9 * Theme.vh;
     property <length> ctrl-h: Theme.field-height;
     property <length> bar-h: root.ctrl-h + 2 * root.bar-pad-y;
     property <length> filters-y: root.bar-y + root.bar-pad-y;
-
-    Surface {
-        x: root.pad-side;
-        y: root.bar-y;
-        width: root.inner-w;
-        height: root.bar-h;
-        chamfer: 0px;
-    }
-
-    // Controls inside the filter bar (`SEARCH SERVERS`, `HIDE FULL`, `HIDE EMPTY`)
     property <length> source-x: root.pad-side + root.bar-pad-x;
     property <length> source-w: 115px;
     property <length> filter-gap: 0.8 * Theme.vw;
@@ -273,6 +310,66 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> ping-x: root.era-x + root.era-w + root.filter-gap;
     property <length> full-x: root.ping-x + root.ping-w + root.filter-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
+    property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
+    property <length> info-h: min(300px, max(160px, 26 * Theme.vh));
+    property <length> info-y: root.body-bottom - root.info-h;
+    property <length> status-h: 16px;
+    property <length> status-y: root.info-y - root.v-gap - root.status-h;
+    property <length> table-h: max(120px, root.status-y - root.v-gap - root.table-y);
+    property <length> row-h: min(40px, max(28px, 3.7 * Theme.vh));
+    property <length> row-pitch: root.row-h + 2px;
+
+    property <bool> body-moves: clock.entering || clock.leaving;
+    property <float> body-p: clock.leaving ? Motion.body-out : Motion.body-in;
+
+    // Only the browser body scales/lifts on enter/leave; PageBrand, PageTitle, and footer stay unscaled.
+    body := Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        opacity: !root.body-moves ? 1 : clock.leaving ? 1 - root.body-p : root.body-p;
+        transform-scale-x: !root.body-moves ? 1 : clock.leaving ? 1 - 0.03 * root.body-p : 0.97 + 0.03 * root.body-p;
+        transform-scale-y: self.transform-scale-x;
+
+        Rectangle {
+            x: 0px;
+            y: !root.body-moves || clock.leaving ? 0px : (1 - root.body-p) * 2 * Theme.vh;
+            width: parent.width;
+            height: parent.height;
+
+    // Top mode tabs: JOIN (active), CREATE, LEADERBOARD PLANNED (disabled)
+    tabs := TabStrip {
+        x: root.pad-side;
+        y: heading.y + heading.height + root.head-gap;
+        width: root.inner-w;
+
+        PageTab {
+            label: "JOIN";
+            selected-tab: true;
+            disabled: MpModel.modal-open || clock.leaving;
+        }
+
+        PageTab {
+            label: "CREATE";
+            selected-tab: false;
+            disabled: MpModel.modal-open || clock.leaving;
+            activated => { MpModel.tab-create(); }
+        }
+
+        PageTab {
+            label: "LEADERBOARD";
+            badge: "PLANNED";
+            selected-tab: false;
+            disabled: true;
+        }
+    }
+
+    // Filter bar (`.bfe-browser-bar`, `Surface { chamfer: 0px; }`)
+    Surface {
+        x: root.pad-side;
+        y: root.bar-y;
+        width: root.inner-w;
+        height: root.bar-h;
+        chamfer: 0px;
+    }
 
     search-input := InputField {
         x: root.search-x;
@@ -282,7 +379,7 @@ export component MultiplayerScreen inherits Rectangle {
         font-size: Theme.field-font-size;
         text <=> MpModel.search-value;
         placeholder: "SEARCH SERVERS";
-        disabled: MpModel.modal-open;
+        disabled: MpModel.modal-open || clock.leaving;
         edited(val) => { MpModel.search-edited(val); }
         accepted(val) => { MpModel.search-submitted(val); }
     }
@@ -293,7 +390,7 @@ export component MultiplayerScreen inherits Rectangle {
         y: root.filters-y;
         width: 22px;
         height: root.ctrl-h;
-        disabled: MpModel.modal-open;
+        disabled: MpModel.modal-open || clock.leaving;
         activated => {
             MpModel.search-value = "";
             MpModel.search-edited("");
@@ -317,7 +414,7 @@ export component MultiplayerScreen inherits Rectangle {
         height: root.ctrl-h;
         label: "HIDE FULL";
         checked <=> MpModel.hide-full;
-        disabled: MpModel.modal-open;
+        disabled: MpModel.modal-open || clock.leaving;
         toggled(val) => { MpModel.toggle-hide-full(); }
     }
 
@@ -328,20 +425,9 @@ export component MultiplayerScreen inherits Rectangle {
         height: root.ctrl-h;
         label: "HIDE EMPTY";
         checked <=> MpModel.hide-empty;
-        disabled: MpModel.modal-open;
+        disabled: MpModel.modal-open || clock.leaving;
         toggled(val) => { MpModel.toggle-hide-empty(); }
     }
-
-    // Layout geometry for server table, status line, and GAME INFO inspector
-    // (`.bfe-browser-info { height: clamp(160px, 26vh, 300px); }`)
-    property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
-    property <length> info-h: min(300px, max(160px, 26 * Theme.vh));
-    property <length> info-y: root.body-bottom - root.info-h;
-    property <length> status-h: 16px;
-    property <length> status-y: root.info-y - root.v-gap - root.status-h;
-    property <length> table-h: max(120px, root.status-y - root.v-gap - root.table-y);
-    property <length> row-h: min(40px, max(28px, 3.7 * Theme.vh));
-    property <length> row-pitch: root.row-h + 2px;
 
     // 5. Server table (`.bfe-browser-table`)
     Surface {
@@ -448,6 +534,7 @@ export component MultiplayerScreen inherits Rectangle {
                     x: 0px;
                     y: 2px + idx * root.row-pitch;
                     width: parent.width;
+                    row-index: idx;
                     item: row;
                     selected-row: idx == MpModel.selected-row-index;
                     browser-focused: MpModel.footer-focus == 0 && !MpModel.modal-open;
@@ -646,11 +733,31 @@ export component MultiplayerScreen inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if MpModel.has-selected-server: HorizontalLayout {
+            if MpModel.has-selected-server: info-body := Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                property <string> server-key: MpModel.info-name + "|" + MpModel.preview-caption;
+                property <bool> swap-kick: false;
+                property <float> swap-p: self.swap-kick ? 0.0 : 1.0;
+                animate swap-p {
+                    duration: self.swap-kick ? 0ms : 340ms;
+                    easing: cubic-bezier(0.2, 0.8, 0.2, 1.0);
+                }
+                Timer {
+                    interval: 16ms;
+                    running: info-body.swap-kick;
+                    triggered => { info-body.swap-kick = false; }
+                }
+                changed server-key => {
+                    if (MpModel.has-selected-server && (!root.body-moves || root.body-p > 0.99) && !clock.leaving) {
+                        self.swap-kick = true;
+                    }
+                }
+                opacity: 0.4 + 0.6 * self.swap-p;
+                HorizontalLayout {
                 x: 1.2 * Theme.vw;
-                y: 1.4 * Theme.vh;
+                y: 1.4 * Theme.vh + (1 - info-body.swap-p) * 1.0 * Theme.vh;
                 width: parent.width - 2 * self.x;
-                height: parent.height - 2 * self.y;
+                height: parent.height - 2.8 * Theme.vh;
                 spacing: 1.6 * Theme.vw;
 
                 // 3:2 Map Preview Frame + caption below (`.bfe-browser-info .bfe-preview`)
@@ -659,6 +766,7 @@ export component MultiplayerScreen inherits Rectangle {
                     has-image: MpModel.has-preview-image;
                     preview-image: MpModel.preview-image;
                     caption: MpModel.preview-caption;
+                    mark: MpModel.preview-mark;
                 }
 
                 // Details column (`.bfe-browser-details`)
@@ -732,10 +840,69 @@ export component MultiplayerScreen inherits Rectangle {
                     open-url(url) => { MpModel.open-sponsor-url(url); }
                 }
             }
+            }
         }
     }
 
-    // 8. Footer row (`grid-row: 3`, `.bfe-footer`: `BACK` left, `REFRESH` + `DIRECT CONNECT` center, `JOIN` right)
+    // 8. Filter dropdowns placed last inside body so their open menus paint on top of the server table.
+    SelectField {
+        x: root.source-x;
+        y: root.filters-y;
+        width: root.source-w;
+        height: root.ctrl-h;
+        font-size: Theme.field-font-size;
+        choices: MpModel.source-options;
+        current-index <=> MpModel.source-index;
+        open <=> MpModel.source-open;
+        // The list reads INTERNET in full (the field is narrower than its list's rows).
+        popup-width: max(self.width, 10 * Theme.list-font-size);
+        accent-style: true;
+        disabled: MpModel.modal-open || clock.leaving;
+        selection-changed(idx) => { MpModel.source-selected(idx); }
+    }
+
+    SelectField {
+        x: root.map-x;
+        y: root.filters-y;
+        width: root.map-w;
+        height: root.ctrl-h;
+        font-size: Theme.field-font-size;
+        choices: MpModel.map-options;
+        current-index <=> MpModel.map-index;
+        open <=> MpModel.map-open;
+        disabled: MpModel.modal-open || clock.leaving;
+        selection-changed(idx) => { MpModel.map-selected(idx); }
+    }
+
+    SelectField {
+        x: root.era-x;
+        y: root.filters-y;
+        width: root.era-w;
+        height: root.ctrl-h;
+        font-size: Theme.field-font-size;
+        choices: MpModel.era-options;
+        current-index <=> MpModel.era-index;
+        open <=> MpModel.era-open;
+        disabled: MpModel.modal-open || clock.leaving;
+        selection-changed(idx) => { MpModel.era-selected(idx); }
+    }
+
+    SelectField {
+        x: root.ping-x;
+        y: root.filters-y;
+        width: root.ping-w;
+        height: root.ctrl-h;
+        font-size: Theme.field-font-size;
+        choices: MpModel.ping-options;
+        current-index <=> MpModel.ping-index;
+        open <=> MpModel.ping-open;
+        disabled: MpModel.modal-open || clock.leaving;
+        selection-changed(idx) => { MpModel.ping-selected(idx); }
+    }
+        }
+    }
+
+    // 9. Footer row (`grid-row: 3`, `.bfe-footer`: `BACK` left, `REFRESH` + `DIRECT CONNECT` center, `JOIN` right)
     Rectangle {
         x: root.pad-side;
         y: root.footer-top;
@@ -748,9 +915,11 @@ export component MultiplayerScreen inherits Rectangle {
             y: 0px;
             label: "BACK";
             variant: ButtonVariant.small;
+            motion-role: MotionRole.foot;
+            motion-steady: Motion.steady(clock.made, 0, "BACK");
             accept-sound: MenuSound.back;
             highlighted: MpModel.footer-focus == 1;
-            disabled: MpModel.modal-open;
+            disabled: MpModel.modal-open || clock.leaving;
             activated => { MpModel.back(); }
         }
 
@@ -764,16 +933,18 @@ export component MultiplayerScreen inherits Rectangle {
             PageButton {
                 label: "REFRESH";
                 variant: ButtonVariant.small;
+                motion-role: MotionRole.foot;
                 highlighted: MpModel.footer-focus == 2;
-                disabled: MpModel.modal-open;
+                disabled: MpModel.modal-open || clock.leaving;
                 activated => { MpModel.refresh(); }
             }
 
             PageButton {
                 label: "DIRECT CONNECT";
                 variant: ButtonVariant.small;
+                motion-role: MotionRole.foot;
                 highlighted: MpModel.footer-focus == 3;
-                disabled: MpModel.modal-open;
+                disabled: MpModel.modal-open || clock.leaving;
                 activated => { MpModel.direct-connect(); }
             }
         }
@@ -782,70 +953,23 @@ export component MultiplayerScreen inherits Rectangle {
         PageButton {
             x: parent.width - self.width;
             y: 0px;
-            label: "JOIN";
+            label: MpModel.join-label;
             variant: ButtonVariant.small;
+            motion-role: MotionRole.foot;
+            motion-steady: Motion.steady(clock.made, 2, MpModel.join-label);
             highlighted: MpModel.footer-focus == 4;
-            disabled: !MpModel.join-enabled || MpModel.modal-open;
+            disabled: !MpModel.join-enabled || MpModel.modal-open || clock.leaving;
             activated => { MpModel.join-selected(); }
         }
     }
-
-    // 9. Filter dropdowns placed last in tree order so their open menus paint on top of the server table.
-    SelectField {
-        x: root.source-x;
-        y: root.filters-y;
-        width: root.source-w;
-        height: root.ctrl-h;
-        font-size: Theme.field-font-size;
-        choices: MpModel.source-options;
-        current-index <=> MpModel.source-index;
-        accent-style: true;
-        disabled: MpModel.modal-open;
-        selection-changed(idx) => { MpModel.source-selected(idx); }
-    }
-
-    SelectField {
-        x: root.map-x;
-        y: root.filters-y;
-        width: root.map-w;
-        height: root.ctrl-h;
-        font-size: Theme.field-font-size;
-        choices: MpModel.map-options;
-        current-index <=> MpModel.map-index;
-        disabled: MpModel.modal-open;
-        selection-changed(idx) => { MpModel.map-selected(idx); }
-    }
-
-    SelectField {
-        x: root.era-x;
-        y: root.filters-y;
-        width: root.era-w;
-        height: root.ctrl-h;
-        font-size: Theme.field-font-size;
-        choices: MpModel.era-options;
-        current-index <=> MpModel.era-index;
-        disabled: MpModel.modal-open;
-        selection-changed(idx) => { MpModel.era-selected(idx); }
-    }
-
-    SelectField {
-        x: root.ping-x;
-        y: root.filters-y;
-        width: root.ping-w;
-        height: root.ctrl-h;
-        font-size: Theme.field-font-size;
-        choices: MpModel.ping-options;
-        current-index <=> MpModel.ping-index;
-        disabled: MpModel.modal-open;
-        selection-changed(idx) => { MpModel.ping-selected(idx); }
-    }
 }
 
-// Host Dialog (`ScreenId::HostDialog`).
-// Modal overlay over the server browser when the user selects `CREATE`.
-export component HostDialogModal inherits Rectangle {
-    visible: MpModel.host-active;
-
+// Host Server screen (`ScreenId::HostDialog`): a page of its own, opened by CREATE.
+// Laid out as the 2005 game's CREATE screen: who can join (Internet or LAN), the
+// session name and the password across the top; the shared battle picker with its
+// settings pages (`MatchSetup`) under them; how players reach this server at the right.
+export component HostScreen inherits Rectangle {
+    in property <bool> use-underlay: true;
     property <bool> is-active: MpModel.host-active;
     changed is-active => {
         if self.is-active {
@@ -856,257 +980,212 @@ export component HostDialogModal inherits Rectangle {
     changed name-has-focus => {
         MpModel.host-name-focused = self.name-has-focus;
     }
-    property <bool> players-has-focus: players-input.focused;
-    changed players-has-focus => {
-        MpModel.host-players-focused = self.players-has-focus;
+    property <bool> password-has-focus: password-input.focused;
+    changed password-has-focus => {
+        MpModel.host-password-focused = self.password-has-focus;
     }
 
-    background: Theme.dialog-backdrop;
-
-    // Swallow background pointer events
-    TouchArea {
+    BackdropMovies {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
+        use-underlay: root.use-underlay;
+    }
+    if !root.use-underlay: PageDim { x: 0px; y: 0px; width: parent.width; height: parent.height; dimmed: true; }
+
+    frame := ScreenFrame {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        title: "HOST A SERVER";
+        layout: ScreenLayout.wide;
+        left-label: "BACK";
+        middle-label: "";
+        right-label: "START SERVER";
+        right-disabled: MpModel.host-busy;
+        footer-focus-on-hover: false;
+        left-highlighted: MpModel.host-focus == 12;
+        right-highlighted: MpModel.host-focus == 13;
+        left-activated => { MpModel.host-close(); }
+        right-activated => { MpModel.host-submit(); }
+
+        property <length> gap: 1.2 * Theme.vw;
+        property <length> top-h: Theme.field-height + 2.6 * Theme.vh;
+        property <length> conn-w: self.body-width * 0.16;
+        property <length> setup-w: self.body-width - self.conn-w - 1.6 * Theme.vw;
+        property <length> left-w: max(150px, min(230px, 0.13 * self.setup-w));
+
+        setup := MatchSetup {
+            x: 0px;
+            y: frame.top-h;
+            width: frame.setup-w;
+            height: frame.body-height - frame.top-h;
+            disabled: MpModel.host-busy;
+            picker-leaving: Motion.leaving-panel == "host";
+            settings-leaving: Motion.leaving-panel != "" && Motion.leaving-panel != "host";
+            games-open <=> MpModel.host-games-open;
+            ready-open <=> MpModel.host-ready-open;
+            games: MpModel.host-game-options;
+            game-index <=> MpModel.host-game-index;
+            maps: MpModel.host-maps;
+            map-index <=> MpModel.host-map-index;
+            all-maps: MpModel.host-all-maps;
+            modes: MpModel.host-modes;
+            eras: MpModel.host-eras;
+            playlist: MpModel.host-playlist;
+            playlist-index <=> MpModel.host-playlist-index;
+            playlist-note: MpModel.host-playlist-summary;
+            ready-options: MpModel.host-ready-options;
+            ready-index <=> MpModel.host-ready-index;
+            pages: MpModel.host-pages;
+            page-index: MpModel.host-page-index;
+            settings: MpModel.host-settings;
+            desc-title: MpModel.host-desc-title;
+            desc-line: MpModel.host-desc-line;
+            picture: MpModel.host-picture;
+            has-picture: MpModel.host-has-picture;
+            picture-mark: MpModel.host-picture-mark;
+            maps-focused: MpModel.host-focus == 4;
+            playlist-focused: MpModel.host-focus == 6;
+            game-selected(index) => { MpModel.host-game-selected(index); }
+            map-selected(index) => { MpModel.host-map-selected(index); }
+            select-all => { MpModel.host-select-all(); }
+            mode-toggled(index) => { MpModel.host-mode-toggled(index); }
+            era-toggled(index) => { MpModel.host-era-toggled(index); }
+            add-maps => { MpModel.host-add(); }
+            entry-selected(index) => { MpModel.host-playlist-selected(index); }
+            remove => { MpModel.host-remove(); }
+            remove-all => { MpModel.host-remove-all(); }
+            move(delta) => { MpModel.host-move(delta); }
+            ready-selected(index) => { MpModel.host-ready-selected(index); }
+            page-chosen(index) => { MpModel.host-page-chosen(index); }
+            setting-stepped(index, delta) => { MpModel.host-setting-stepped(index, delta); }
+            setting-moved(index, fraction) => { MpModel.host-setting-moved(index, fraction); }
+        }
+
+        // How players reach this server: checked before START, then the running server's own facts.
+        Rectangle {
+            x: frame.body-width - frame.conn-w;
+            y: frame.top-h;
+            width: frame.conn-w;
+            height: frame.body-height - frame.top-h;
+            clip: true;
+            PanelHead { x: 0px; y: 0px; width: parent.width; label: "CONNECTION"; }
+            VerticalLayout {
+                x: 0px;
+                y: 2 * Theme.field-height + 2.2 * Theme.vh;
+                width: parent.width;
+                height: parent.height - self.y;
+                spacing: 0.9 * Theme.vh;
+                alignment: start;
+                for line in MpModel.host-lines: HorizontalLayout {
+                    spacing: 0.7 * Theme.vw;
+                    Rectangle {
+                        width: 3px;
+                        background: line.warn ? Theme.bfe-note : Theme.bfe-accent-center-rule;
+                    }
+                    VerticalLayout {
+                        spacing: 0.3 * Theme.vh;
+                        PageText {
+                            role: TextRole.note;
+                            horizontal-alignment: left;
+                            color: line.warn ? Theme.bfe-note : Theme.bfe-text-faint;
+                            text: line.label;
+                        }
+                        PageText {
+                            role: TextRole.note;
+                            letter-spacing: 0.02 * self.font-size;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                            vertical-alignment: top;
+                            color: Theme.bfe-text;
+                            text: line.text;
+                        }
+                    }
+                }
+            }
+            // How players reach the server (ours, beside the game's settings); last, so its list draws on top.
+            SelectField {
+                x: 0px;
+                y: Theme.field-height + 0.8 * Theme.vh;
+                width: parent.width;
+                height: Theme.field-height;
+                popup-width: self.width;
+                choices: MpModel.host-relay-options;
+                current-index <=> MpModel.host-relay-index;
+                disabled: MpModel.host-busy;
+                selection-changed(idx) => { MpModel.host-relay-selected(idx); }
+            }
+        }
+
+        // Top row: who can join, the session's name and its password.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: frame.body-width;
+            height: frame.top-h;
+            property <length> name-x: frame.left-w + frame.gap;
+            name-label := PageText {
+                x: parent.name-x;
+                y: 0px;
+                height: Theme.field-height;
+                vertical-alignment: center;
+                text: "SESSION NAME:";
+            }
+            name-input := InputField {
+                x: name-label.x + name-label.preferred-width + 0.8 * Theme.vw;
+                y: 0px;
+                width: (frame.setup-w - self.x) * 0.55;
+                height: Theme.field-height;
+                text <=> MpModel.host-name;
+                disabled: MpModel.host-busy;
+                edited(val) => { MpModel.host-name-edited(val); }
+                accepted(val) => { MpModel.host-submit(); }
+            }
+            pass-label := PageText {
+                x: name-input.x + name-input.width + frame.gap;
+                y: 0px;
+                height: Theme.field-height;
+                vertical-alignment: center;
+                text: "PASSWORD:";
+            }
+            password-input := InputField {
+                x: pass-label.x + pass-label.preferred-width + 0.8 * Theme.vw;
+                y: 0px;
+                width: frame.setup-w - self.x;
+                height: Theme.field-height;
+                secret: true;
+                placeholder: "None: anyone may join";
+                text <=> MpModel.host-password;
+                disabled: MpModel.host-busy;
+                edited(val) => { MpModel.host-password-edited(val); }
+                accepted(val) => { MpModel.host-submit(); }
+            }
+            // Last, so its open list draws above the rest.
+            SelectField {
+                x: 0px;
+                y: 0px;
+                width: frame.left-w;
+                height: Theme.field-height;
+                popup-width: self.width;
+                choices: MpModel.host-network-options;
+                current-index <=> MpModel.host-network-index;
+                disabled: MpModel.host-busy;
+                selection-changed(idx) => { MpModel.host-network-selected(idx); }
+            }
+        }
     }
 
-    property <length> card-w: min(747px, root.width * 0.92);
-    property <length> card-h: min(624px, root.height * 0.94);
-    property <length> card-x: (root.width - root.card-w) / 2;
-    property <length> card-y: (root.height - root.card-h) / 2;
-    property <float> sx: (root.card-w / 1px) / 747.0;
-    property <float> sy: (root.card-h / 1px) / 624.0;
-    property <length> inner-x: 32px * root.sx;
-
-    Surface {
-        x: root.card-x;
-        y: root.card-y;
-        width: root.card-w;
-        height: root.card-h;
-        fill: Theme.bfe-dialog-bg;
-        chamfer: 0px;
-
-        // Title: HOST A BATTLE
-        Text {
-            x: root.inner-x;
-            y: 42px * root.sy;
-            text: "HOST A BATTLE";
-            font-family: Theme.font-family;
-            font-size: 24px * root.sy;
-            font-weight: 800;
-            letter-spacing: 0.06 * self.font-size;
-            color: Theme.bfe-text;
-        }
-
-        // Field 0: Server name
-        Text {
-            x: root.inner-x;
-            y: 110px * root.sy;
-            height: 44px * root.sy;
-            text: "Server name";
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: Theme.bfe-text;
-            vertical-alignment: center;
-        }
-
-        name-input := InputField {
-            x: 143px * root.sx;
-            y: 110px * root.sy;
-            width: 240px * root.sx;
-            height: 44px * root.sy;
-            text <=> MpModel.host-name;
-            disabled: MpModel.host-busy;
-            edited(val) => { MpModel.host-name-edited(val); }
-            accepted(val) => { MpModel.host-submit(); }
-        }
-
-        // Field 1: Visibility (label only; SelectField is placed at end of Surface for z-order)
-        Text {
-            x: root.inner-x;
-            y: 166px * root.sy;
-            height: 44px * root.sy;
-            text: "Visibility";
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: Theme.bfe-text;
-            vertical-alignment: center;
-        }
-
-        // Field 2: Map
-        Text {
-            x: root.inner-x;
-            y: 223px * root.sy;
-            height: 44px * root.sy;
-            text: "Map";
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: Theme.bfe-text;
-            vertical-alignment: center;
-        }
-
-        // Field 3: Side
-        Text {
-            x: root.inner-x;
-            y: 280px * root.sy;
-            height: 44px * root.sy;
-            text: "Side";
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: Theme.bfe-text;
-            vertical-alignment: center;
-        }
-
-        // Field 4: Human players (total)
-        Text {
-            x: root.inner-x;
-            y: 337px * root.sy;
-            height: 44px * root.sy;
-            text: "Human players (total)";
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: Theme.bfe-text;
-            vertical-alignment: center;
-        }
-
-        players-input := InputField {
-            x: 215px * root.sx;
-            y: 337px * root.sy;
-            width: 80px * root.sx;
-            height: 44px * root.sy;
-            text <=> MpModel.host-players;
-            disabled: MpModel.host-busy;
-            edited(val) => { MpModel.host-players-edited(val); }
-            accepted(val) => { MpModel.host-submit(); }
-        }
-
-        // Population note (`MAX_TEAM_SIZE` from `bfe_sim::battle::roster::MAX_TEAM_SIZE`)
-        Text {
-            x: root.inner-x;
-            y: 394px * root.sy;
-            width: root.card-w - 2 * root.inner-x;
-            text: "Up to " + MpModel.max-team-size + " per team, including bots. Human players replace bots.";
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: Theme.bfe-text;
-        }
-
-        // Field 5: Connection
-        Text {
-            x: root.inner-x;
-            y: 440px * root.sy;
-            height: 44px * root.sy;
-            text: "Connection";
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: Theme.bfe-text;
-            vertical-alignment: center;
-        }
-
-        // Status / error message
-        Text {
-            x: root.inner-x;
-            y: 498px * root.sy;
-            width: root.card-w - 2 * root.inner-x;
-            text: MpModel.host-status-text;
-            font-family: Theme.font-family;
-            font-size: 17px * root.sy;
-            font-weight: 400;
-            color: MpModel.host-status-error ? Theme.bfe-note : Theme.bfe-text;
-            overflow: elide;
-        }
-
-        // Action buttons (`HOST AND JOIN`, `CLOSE`)
-        HorizontalLayout {
-            x: root.inner-x;
-            y: 550px * root.sy;
-            height: 44px * root.sy;
-            spacing: 12px * root.sx;
-            alignment: start;
-
-            PageButton {
-                height: 44px * root.sy;
-                label: "HOST AND JOIN";
-                variant: ButtonVariant.accept;
-                highlighted: MpModel.host-focus == 6;
-                disabled: MpModel.host-busy;
-                activated => { MpModel.host-submit(); }
-            }
-
-            PageButton {
-                height: 44px * root.sy;
-                label: "CLOSE";
-                variant: ButtonVariant.dialog;
-                accept-sound: MenuSound.back;
-                highlighted: MpModel.host-focus == 7;
-                disabled: MpModel.host-busy;
-                activated => { MpModel.host-close(); }
-            }
-        }
-
-        // SelectFields placed last inside the card (reverse row order) so open dropdowns layer above lower rows
-        SelectField {
-            x: 132px * root.sx;
-            y: 440px * root.sy;
-            fit-widest: true;
-            height: 44px * root.sy;
-            font-size: Theme.dialog-input-font-size;
-            uppercase: false;
-            choices: MpModel.host-connection-options;
-            current-index <=> MpModel.host-connection-index;
-            disabled: MpModel.host-busy;
-            selection-changed(idx) => { MpModel.host-connection-selected(idx); }
-        }
-
-        SelectField {
-            x: 80px * root.sx;
-            y: 280px * root.sy;
-            fit-widest: true;
-            height: 44px * root.sy;
-            font-size: Theme.dialog-input-font-size;
-            uppercase: false;
-            choices: MpModel.host-side-options;
-            current-index <=> MpModel.host-side-index;
-            disabled: MpModel.host-busy;
-            selection-changed(idx) => { MpModel.host-side-selected(idx); }
-        }
-
-        SelectField {
-            x: 80px * root.sx;
-            y: 223px * root.sy;
-            fit-widest: true;
-            height: 44px * root.sy;
-            font-size: Theme.dialog-input-font-size;
-            uppercase: false;
-            choices: MpModel.host-map-options;
-            current-index <=> MpModel.host-map-index;
-            disabled: MpModel.host-busy;
-            selection-changed(idx) => { MpModel.host-map-selected(idx); }
-        }
-
-        SelectField {
-            x: 112px * root.sx;
-            y: 166px * root.sy;
-            fit-widest: true;
-            height: 44px * root.sy;
-            font-size: Theme.dialog-input-font-size;
-            uppercase: false;
-            choices: MpModel.host-visibility-options;
-            current-index <=> MpModel.host-visibility-index;
-            disabled: MpModel.host-busy;
-            selection-changed(idx) => { MpModel.host-visibility-selected(idx); }
-        }
+    // Errors and the start's progress, above the footer.
+    if MpModel.host-status-text != "": PageText {
+        x: (root.width - self.width) / 2;
+        y: root.height - 6 * Theme.vh - max(34px, min(46px, 4.6 * Theme.vh)) - 3.2 * Theme.vh;
+        role: TextRole.note;
+        color: MpModel.host-status-error ? Theme.bfe-note : Theme.bfe-text;
+        text: MpModel.host-status-text;
     }
 }
 
 // Direct Connection Dialog (`ScreenId::DirectConnect`).
 export component DirectConnectModal inherits Rectangle {
-    visible: MpModel.direct-active;
+    in property <bool> closing: false;
+    visible: MpModel.direct-active || root.closing;
 
     property <bool> is-active: MpModel.direct-active;
     changed is-active => {
@@ -1123,9 +1202,9 @@ export component DirectConnectModal inherits Rectangle {
         MpModel.direct-port-focused = self.port-has-focus;
     }
 
-    background: Theme.dialog-backdrop;
+    background: Theme.dialog-backdrop.transparentize(root.closing ? Motion.popup-out : 1 - Motion.popup-fade);
 
-    TouchArea {
+    if !root.closing: TouchArea {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
     }
 
@@ -1134,6 +1213,8 @@ export component DirectConnectModal inherits Rectangle {
     property <float> sx: (root.card-w / 1px) / 688.0;
 
     Surface {
+        opacity: root.closing ? 1 - Motion.popup-out : min(1, Motion.popup-in);
+        transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (root.width - root.card-w) / 2;
         y: (root.height - root.card-h) / 2;
         width: root.card-w;
@@ -1238,18 +1319,141 @@ export component DirectConnectModal inherits Rectangle {
     }
 }
 
+// The password a server asks for before a join (`bfe_shell::screens::password`): typed
+// hidden, JOIN or CANCEL, remembered on this computer only when ticked.
+export component PasswordModal inherits Rectangle {
+    in property <bool> closing: false;
+    visible: MpModel.password-active || root.closing;
+
+    property <bool> is-active: MpModel.password-active;
+    changed is-active => {
+        if self.is-active {
+            input.focus-and-select();
+        }
+    }
+    property <bool> has-focus: input.focused;
+    changed has-focus => {
+        MpModel.password-focused = self.has-focus;
+    }
+    property <int> ask: MpModel.password-ask;
+    changed ask => {
+        MpModel.password-draft = "";
+    }
+    // A prompt that opens as another page closes (the loading page, when the server's reply says
+    // it is locked) can miss the focus it asked for: the field takes it again, so typing goes there.
+    Timer {
+        interval: 120ms;
+        running: root.is-active && !input.focused;
+        triggered => { input.focus-at-end(); }
+    }
+
+    background: Theme.dialog-backdrop.transparentize(root.closing ? Motion.popup-out : 1 - Motion.popup-fade);
+
+    if !root.closing: TouchArea {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+    }
+
+    property <length> card-w: min(688px, root.width * 0.92);
+    property <length> card-h: 296px;
+    property <float> sx: (root.card-w / 1px) / 688.0;
+
+    Surface {
+        opacity: root.closing ? 1 - Motion.popup-out : min(1, Motion.popup-in);
+        transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
+        x: (root.width - root.card-w) / 2;
+        y: (root.height - root.card-h) / 2;
+        width: root.card-w;
+        height: root.card-h;
+        fill: Theme.bfe-dialog-bg;
+        chamfer: 0px;
+
+        Text {
+            x: 32px * root.sx;
+            y: 36px;
+            text: "PASSWORD";
+            font-family: Theme.font-family;
+            font-size: 27px;
+            font-weight: 800;
+            letter-spacing: 0.06 * self.font-size;
+            color: Theme.bfe-text;
+        }
+
+        Text {
+            x: 32px * root.sx;
+            y: 82px;
+            width: root.card-w - 64px * root.sx;
+            text: MpModel.password-server == "" ? "This server asks for a password." : MpModel.password-server + " asks for a password.";
+            font-family: Theme.font-family;
+            font-size: 18px;
+            color: Theme.bfe-text;
+            overflow: elide;
+        }
+
+        input := InputField {
+            x: 32px * root.sx;
+            y: 122px;
+            width: root.card-w - 64px * root.sx;
+            height: 44px;
+            secret: true;
+            placeholder: "Password";
+            text <=> MpModel.password-draft;
+            edited(val) => { MpModel.password-edited(val); }
+            accepted(val) => { MpModel.password-submit(); }
+        }
+
+        if MpModel.password-note != "": Text {
+            x: 32px * root.sx;
+            y: 178px;
+            width: root.card-w - 64px * root.sx;
+            height: 22px;
+            text: MpModel.password-note;
+            font-family: Theme.font-family;
+            font-size: 15px;
+            color: Theme.bfe-note;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            x: 33px * root.sx;
+            y: 220px;
+            height: 43px;
+            spacing: 9px * root.sx;
+            alignment: start;
+
+            PageButton {
+                height: 43px;
+                label: "JOIN";
+                variant: ButtonVariant.accept;
+                activated => { MpModel.password-submit(); }
+            }
+
+            PageButton {
+                height: 43px;
+                label: "CANCEL";
+                variant: ButtonVariant.dialog;
+                accept-sound: MenuSound.back;
+                activated => { MpModel.password-cancel(); }
+            }
+        }
+    }
+}
+
 // Online Privacy Notice (`PopupState::OnlineNotice`).
 // Uses `bfe-ui`'s `OfferDialog` (`600px` max-width, `253x48` buttons) with the
 // exact strings from `ShellApp::online_notice()`.
 export component OnlineNoticeModal inherits Rectangle {
-    visible: MpModel.notice-active;
-    background: Theme.dialog-backdrop;
+    in property <bool> closing: false;
+    visible: MpModel.notice-active || root.closing;
+    background: Theme.dialog-backdrop.transparentize(root.closing ? Motion.popup-out : 1 - Motion.popup-fade);
 
-    TouchArea {
+    if !root.closing: TouchArea {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
     }
 
     OfferDialog {
+        opacity: root.closing ? 1 - Motion.popup-out : min(1, Motion.popup-in);
+        transform-scale: root.closing ? 1 - 0.06 * Motion.popup-out : 0.94 + 0.06 * Motion.popup-in;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width-limit: 600px;

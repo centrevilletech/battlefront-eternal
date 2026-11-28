@@ -80,6 +80,9 @@ export component SelectField inherits Interaction {
     in property <length> font-size: root.uppercase || root.accent-style ? Theme.field-font-size : Theme.page-theme-select-font-size;
     in-out property <bool> open: false;
     in property <length> popup-width: self.width;
+    // The list opens above the box: for a box at the foot of a column, whose list would
+    // otherwise run under what lies below it.
+    in property <bool> open-up: false;
     // A client <select> is as wide as its widest option; a column header uses it so the box does not jump per choice.
     in property <bool> fit-widest: false;
     callback selection-changed(int);
@@ -146,7 +149,7 @@ export component SelectField inherits Interaction {
         MoveTo { x: 0; y: 0; } LineTo { x: 4; y: 4; } LineTo { x: 8; y: 0; }
     }
     if root.open: Rectangle {
-        x: 0px; y: root.height;
+        x: 0px; y: root.open-up ? -self.height : root.height;
         width: root.popup-width;
         height: min(320px, root.choices.length * Theme.list-row-height + 8px);
         z: 100;

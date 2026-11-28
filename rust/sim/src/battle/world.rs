@@ -59,6 +59,9 @@ impl<T: BattleWorld + ?Sized> PostsWorld for T {
 /// and class choices remain in the caller's store.
 pub trait SpawningWorld: PostsWorld {
     fn unlimited_reinforcements(&mut self) -> bool { false }
+    /// Whether a soldier is set down clear of the hulls standing on the map: a spawn point a living hull covers
+    /// is passed over for the next point of its path. The 2005 game's missions keep clear; a 2004 battle does not.
+    fn avoids_hulls(&mut self) -> bool { false }
     /// Clock reads only active/team/ally count. Native owners avoid building
     /// complete spawn paths merely to count locals; capture hosts can retain
     /// their full source observation sequence through the default reader.

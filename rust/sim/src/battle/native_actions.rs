@@ -76,6 +76,20 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
             OrdnanceOwner::OwnerSnapshot(r)=>Attacker::OwnerSnapshot(r),_=>Attacker::Null,
         }; character(s,self.local,owner)
     }
+    fn flying(&mut self, s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) {
+        out.clear();
+        let Some(space) = self.w.space() else { return };
+        for f in space.fighters.iter().filter(|f| f.alive) {
+            let Some(character) = f.pilot.and_then(|p| s.owner_snapshot.get(p.owner)).and_then(|o| o.character) else { continue };
+            let Some(profile) = space.profiles.get(f.profile_index) else { continue };
+            let (at, radius) = f.sphere(profile);
+            out.push((character, at, radius));
+        }
+    }
+    fn flag_carriers(&mut self, s: &Store, carriers: &[Ref<Character>]) {
+        let Some(infantry) = self.w.units.infantry.as_deref_mut() else { return };
+        infantry.set_flag_carriers(carriers.iter().filter_map(|&c| s.character.get(c)?.unit).map(|u| u.slot));
+    }
     fn piloted(&mut self,s:&Store,r:Ref<Unit>)->Option<[f64;3]> {
         s.recon_droid.get(crate::recon::module::piloted_in(&self.w.units,s,r)?).map(|d|d.position)
     }
@@ -172,7 +186,12 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
         self.w.space_add_landing_region(name).map(|_| ()).ok_or(RuleError::NotAvailable)
     }
     fn passage_barrier(&mut self, name: &str, enabled: bool) -> bool {
-        self.w.space_set_passage_barrier(name, enabled)
+        // A Space door's passage barrier follows its door; any other named
+        // barrier is the navigation's own (a team's spawn block, a closed gate).
+        self.w.space_set_passage_barrier(name, enabled) || self.w.nav_set_barriers_enabled(name, enabled)
+    }
+    fn planning_arcs(&mut self, name: &str, blocked: bool) -> bool {
+        self.w.nav_block_planning_arcs(name, blocked)
     }
     fn text(&self, id: StrId) -> RuleResult<&[u16]> {
         self.w.sim.strings.list.get(id.0 as usize).map(Vec::as_slice).ok_or(RuleError::NotAvailable)
@@ -246,7 +265,7 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
                 }),
                 _ => Err(RuleError::NotAvailable),
             },
-            ObjectHandle::Post(SpawnPost::MobilePost(_)) => Err(RuleError::NotAvailable),
+            ObjectHandle::Post(SpawnPost::MobilePost(_)) | ObjectHandle::Flag(_) => Err(RuleError::NotAvailable),
         }
     }
 }
@@ -279,6 +298,7 @@ pub(super) fn current(w:&Root, s: &Store, object: &ObjectHandle) -> RuleResult<O
             ObjectHandle::Door(i) if w.space().is_some_and(|s| s.doors.iter().any(|d| d.instance == *i as usize)) => Ok(object.clone()),
             ObjectHandle::Post(SpawnPost::Post(r)) if s.post.contains(*r) => Ok(object.clone()),
             ObjectHandle::Post(SpawnPost::MobilePost(r)) if s.mobile_post.contains(*r) => Ok(object.clone()),
+            ObjectHandle::Flag(_) => Ok(object.clone()),
             _ => Err(stale),
         }
     }
@@ -301,13 +321,17 @@ pub(super) fn object_state(w:&Root, s: &Store, object: &ObjectHandle) -> RuleRes
                 };
                 let team = crate::units::f3_props::building_of_in(&w.units, h)
                     .map(|i| crate::units::f3_props::rule_team(&w.units, i));
-                (alive, team, Some((health, max)))
+                // A command post's building answers for its post, which owns it: the script asks the post's
+                // name and the post's owner is its team.
+                let post = s.command_posts.posts.iter().filter_map(|r| s.post.get(*r)).find(|p| p.building.is_some_and(|b|
+                    crate::units::f3_props::building_owner(&w.units, s, b).is_some_and(|o| o.kind == h.kind && o.slot == h.slot)));
+                (alive, post.map(|p| p.team).or(team), Some((health, max)))
             }
             ObjectHandle::Vehicle { vehicle, .. } => {
                 let v = s.vehicle.get(*vehicle).unwrap();
                 (v.alive, v.team, Some((v.health, v.max_health)))
             }
-            ObjectHandle::Door(_) => (true, None, None),
+            ObjectHandle::Door(_) | ObjectHandle::Flag(_) => (true, None, None),
             ObjectHandle::Post(SpawnPost::Post(r)) => {
                 let p = s.post.get(*r).unwrap();
                 (p.active, Some(p.team), None)

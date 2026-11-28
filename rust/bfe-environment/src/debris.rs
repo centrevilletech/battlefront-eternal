@@ -91,34 +91,6 @@ impl Phase {
     pub fn settle(&mut self,id:usize,floor:f64,host:&mut impl Host){if let Some(mut p)=self.pieces.get(id).copied().flatten(){self.rest(id,&mut p,floor,host);self.publish(id,&p);self.pieces[id]=Some(p);}}
     pub fn clear(&mut self,host:&mut impl Host){for i in 0..self.order.len(){let id=self.order[i];if let Some(p)=self.pieces[id].take(){self.event(id,&p,event::CLEAR,host);}}self.order.clear();}
 }
-#[cfg(target_arch="wasm32")]
-mod exports {
-    use super::*;use std::ptr::addr_of_mut;
-    static mut STATE:Option<Phase>=None;
-    fn state()->&'static mut Phase{unsafe{(*addr_of_mut!(STATE)).as_mut().expect("debris_new first")}}
-    #[link(wasm_import_module="env")]extern "C"{
-        fn host_debris_cast(slot:u32,ox:f64,oy:f64,oz:f64,dx:f64,dy:f64,dz:f64,far:f64)->u32;
-        fn host_debris_hit(i:u32)->f64;
-        fn host_debris_low(slot:u32,x:f64,y:f64,z:f64,w:f64)->f64;
-        fn host_debris_event(slot:u32,kind:u32);
-    }
-    struct Browser;
-    impl Host for Browser{
-        fn cast(&mut self,id:usize,s:Vector3,r:Vector3,far:f64)->Option<Hit>{unsafe{if host_debris_cast(id as u32,s.x,s.y,s.z,r.x,r.y,r.z,far)==0{None}else{Some(Hit{point:Vector3::new(host_debris_hit(0),host_debris_hit(1),host_debris_hit(2)),normal:Vector3::new(host_debris_hit(3),host_debris_hit(4),host_debris_hit(5))})}}}
-        fn low(&mut self,id:usize,q:Quaternion)->f64{unsafe{host_debris_low(id as u32,q.x,q.y,q.z,q.w)}}
-        fn event(&mut self,id:usize,k:f64,_:&[f64]){unsafe{host_debris_event(id as u32,k as u32)}}
-    }
-    #[no_mangle]pub extern "C" fn debris_new(){unsafe{*addr_of_mut!(STATE)=Some(Phase::new())}}
-    #[no_mangle]pub extern "C" fn debris_input()->*mut f64{state().input.as_mut_ptr()}
-    #[no_mangle]pub extern "C" fn debris_output()->*const f64{state().output.as_ptr()}
-    #[no_mangle]pub extern "C" fn debris_free()->u32{state().free() as u32}
-    #[no_mangle]pub extern "C" fn debris_launch(id:u32){state().launch(id as usize,&mut Browser)}
-    #[no_mangle]pub extern "C" fn debris_update(dt:f64){state().update(dt,&mut Browser)}
-    #[no_mangle]pub extern "C" fn debris_scratch()->*const f64{state().scratch.as_ptr()}
-    #[no_mangle]pub extern "C" fn debris_contact(slot:u32){state().contact(slot as usize,&mut Browser)}
-    #[no_mangle]pub extern "C" fn debris_settle(slot:u32,floor:f64){state().settle(slot as usize,floor,&mut Browser)}
-    #[no_mangle]pub extern "C" fn debris_clear(){state().clear(&mut Browser)}
-}
 
 #[cfg(test)]
 mod tests {

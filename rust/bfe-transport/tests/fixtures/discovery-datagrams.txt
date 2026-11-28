@@ -1,0 +1,8 @@
+B
+BFE
+BFE-LAN/0
+BFE-LAN/1
+{"protocol":"BFE-LAN/1"}
+{"type":"discover"}
+GET /info HTTP/1.1
+[]

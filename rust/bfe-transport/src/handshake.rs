@@ -292,7 +292,7 @@ impl ServerHandshakes {
         // Enforce per-prefixhalf-open limits so a single subnet cannot monopolize
         // the pending table, and evict the oldest entry if the global cap is full.
         let prefix_key = if prefix.is_empty() { source } else { prefix };
-        if self.prefix_count(prefix_key) >= self.max_pending_per_prefix {
+        if self.max_pending == 0 || self.prefix_count(prefix_key) >= self.max_pending_per_prefix {
             return None;
         }
         while self.pending.len() >= self.max_pending {
@@ -309,13 +309,15 @@ impl ServerHandshakes {
         }
         // Allocate a non-zero local session ID that does not collide with any pending
         // handshake or already-established session on the server endpoint.
-        let mut server_session = u32::from_le_bytes(crypto::random().ok()?);
-        while server_session == 0
-            || self.pending.iter().any(|p| p.server_session == server_session)
-            || session_taken(server_session)
-        {
-            server_session = u32::from_le_bytes(crypto::random().ok()?);
+        let mut server_session = None;
+        for _ in 0..16 {
+            let id = u32::from_le_bytes(crypto::random().ok()?);
+            if id != 0 && !session_taken(id) && !self.pending.iter().any(|p| p.server_session == id) {
+                server_session = Some(id);
+                break;
+            }
         }
+        let server_session = server_session?;
         if !server_hello.is_object() {
             return None;
         }

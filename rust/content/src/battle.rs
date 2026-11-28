@@ -1166,7 +1166,7 @@ fn apply_scalar_aliases(
 /// same radius and health/armor scale aliases as `tools/zero_weapons.py`
 /// (`DamageRadius` -> `DamageRadiusOuter`, `HealthScale` -> `PersonScale` /
 /// `AnimalScale` / `DroidScale`, `ArmorScale` -> `VehicleScale` / `BuildingScale`).
-fn coerce_swbf2_explosion(val: &Value) -> Value {
+pub(crate) fn coerce_swbf2_explosion(val: &Value) -> Value {
     let Some(obj) = val.as_object() else {
         return val.clone();
     };
@@ -1786,7 +1786,17 @@ pub fn swbf2_class_names(units: &Object, packages: &[String], mut missing: impl 
         };
         if let Some(name) = actual {
             if !classes.iter().any(|s| s == name) { classes.push(name.to_string()); }
-        } else {
+            continue;
+        }
+        // A package of another name brings the units the preparation found in it.
+        let mut found = false;
+        for (name, unit) in units.entries() {
+            if unit.get("package").and_then(Value::as_str).is_some_and(|p| p.eq_ignore_ascii_case(pkg)) {
+                found = true;
+                if !classes.iter().any(|s| s == name) { classes.push(name.to_string()); }
+            }
+        }
+        if !found {
             missing(pkg);
         }
     }
@@ -1829,6 +1839,67 @@ fn swbf2_unit_definition(raw: &Value, starting_infantry: bool) -> Value {
     swbf2_unit_definition_with_classes(raw, starting_infantry, None)
 }
 
+/// Reconstruct authored 2005 soldier weapon channels from raw unit `properties`.
+///
+/// Soldier definitions default an omitted `WeaponChannel` to `0` (primary trigger)
+/// and clamp any channel greater than `1` to `0`. This lets already-prepared side
+/// packs recover the authored primary-trigger slots (such as marine rocket launchers,
+/// sidearm pistols, and pilot/engineer fusion cutters) without re-extracting.
+fn soldier_authored_channels(pairs: &[(String, String)]) -> Vec<(String, f64)> {
+    let mut numbered: std::collections::BTreeMap<u32, (Option<String>, Option<i32>)> =
+        std::collections::BTreeMap::new();
+    let mut sections: Vec<Vec<(String, Option<i32>)>> = Vec::new();
+    let mut in_section = false;
+    for (k, v) in pairs {
+        if k.eq_ignore_ascii_case("WeaponSection") {
+            sections.push(Vec::new());
+            in_section = true;
+        } else if let Some(rest) = k
+            .strip_prefix("WeaponName")
+            .or_else(|| k.strip_prefix("weaponname"))
+        {
+            let name = v.trim().to_ascii_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            if in_section && rest.is_empty() {
+                if let Some(sec) = sections.last_mut() {
+                    sec.push((name, None));
+                }
+            } else {
+                let idx = rest.parse::<u32>().unwrap_or(0);
+                numbered.entry(idx).or_default().0 = Some(name);
+            }
+        } else if let Some(rest) = k
+            .strip_prefix("WeaponChannel")
+            .or_else(|| k.strip_prefix("weaponchannel"))
+        {
+            let ch = v.trim().parse::<f64>().ok().map(|n| n as i32);
+            if in_section && rest.is_empty() {
+                if let Some(last) = sections.last_mut().and_then(|s| s.last_mut()) {
+                    last.1 = ch;
+                }
+            } else {
+                let idx = rest.parse::<u32>().unwrap_or(0);
+                numbered.entry(idx).or_default().1 = ch;
+            }
+        }
+    }
+    let clamp = |ch: Option<i32>| if ch == Some(1) { 1.0 } else { 0.0 };
+    let mut out = Vec::new();
+    for (_, (name, ch)) in numbered {
+        if let Some(name) = name {
+            out.push((name, clamp(ch)));
+        }
+    }
+    for sec in sections {
+        for (name, ch) in sec {
+            out.push((name, clamp(ch)));
+        }
+    }
+    out
+}
+
 fn swbf2_unit_definition_with_classes(
     raw: &Value,
     starting_infantry: bool,
@@ -1861,13 +1932,43 @@ fn swbf2_unit_definition_with_classes(
         }
     }
     if let Some(weapons) = raw.get("weapons").and_then(Value::as_array) {
-        let allow_guided_droid = matches!(
-            raw.get("base").and_then(Value::as_str),
-            Some("soldier" | "walkerdroid")
-        );
+        let base = raw.get("base").and_then(Value::as_str);
+        let allow_guided_droid = matches!(base, Some("soldier" | "walkerdroid"));
+        let authored_channels = if base == Some("soldier") {
+            soldier_authored_channels(&pairs)
+        } else {
+            Vec::new()
+        };
+        let mut used = vec![false; authored_channels.len()];
         let coerced: Vec<Value> = weapons
             .iter()
-            .map(|w| coerce_odf_object_numbers_with_classes(w, side_classes, allow_guided_droid))
+            .map(|w| {
+                let mut weapon = coerce_odf_object_numbers_with_classes(
+                    w,
+                    side_classes,
+                    allow_guided_droid,
+                );
+                if !authored_channels.is_empty() {
+                    let wname = weapon
+                        .get("class")
+                        .or_else(|| weapon.get("weapon"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if let Some((idx, (_, ch))) = authored_channels
+                        .iter()
+                        .enumerate()
+                        .find(|(i, (n, _))| !used[*i] && *n == wname)
+                    {
+                        used[idx] = true;
+                        if let Some(mut obj) = weapon.as_object().cloned() {
+                            obj.set(Rc::from("channel"), Value::Number(*ch));
+                            weapon = Value::Object(Rc::new(obj));
+                        }
+                    }
+                }
+                weapon
+            })
             .filter(|weapon| !starting_infantry || starting_infantry_weapon(weapon))
             .collect();
         out.set(Rc::from("weapons"), Value::Array(Rc::new(coerced)));
@@ -2304,6 +2405,18 @@ fn synthesize_swbf2_mission(
 #[cfg(test)]
 mod swbf2_tests {
     use super::*;
+
+    #[test]
+    fn a_requested_package_of_another_name_brings_the_units_prepared_from_it() {
+        let units = crate::json::parse(r#"{"moss_scout":{"package":"moss_pack"},"moss_guard":{"package":"moss_pack"},
+            "reed_runner":{},"stray":{"package":"other_pack"}}"#).unwrap();
+        let units = units.as_object().unwrap();
+        let mut missing = Vec::new();
+        let names = swbf2_class_names(units, &["Moss_Pack".into(), "reed_runner".into(), "nothing_here".into()],
+            |pkg| missing.push(pkg.to_string()));
+        assert_eq!(names, ["moss_scout", "moss_guard", "reed_runner"]);
+        assert_eq!(missing, ["nothing_here"]);
+    }
 
     #[test]
     fn practice_infantry_starts_with_normal_trigger_channels() {
@@ -3168,5 +3281,121 @@ mod swbf2_tests {
         let craft_ord = craft_gun.get("ordnance").expect("craft weapon must keep its ordnance record");
         assert_eq!(craft_ord.get("GuidedMissile").and_then(Value::as_f64), Some(1.0));
         assert_eq!(craft_ord.get("BoostSpeed").and_then(Value::as_f64), Some(190.0));
+    }
+
+    #[test]
+    fn swbf2_soldier_channels_default_to_primary_from_properties_while_walkerdroid_keeps_sections() {
+        let raw_soldier = crate::json::parse(
+            r#"{
+                "class": "inv_heavy_marine",
+                "base": "soldier",
+                "properties": [
+                    ["WeaponSection", "1"],
+                    ["WeaponName", "inv_carbine"],
+                    ["WeaponAmmo", "4"],
+                    ["WeaponSection", "2"],
+                    ["WeaponName", "inv_launcher"],
+                    ["WeaponAmmo", "3"],
+                    ["WeaponSection", "3"],
+                    ["WeaponName", "inv_satchel"],
+                    ["WeaponAmmo", "2"],
+                    ["WeaponChannel", "1"],
+                    ["WeaponSection", "4"],
+                    ["WeaponName", "inv_award_carbine"],
+                    ["WeaponAmmo", "5"],
+                    ["WeaponChannel", "3"]
+                ],
+                "weapons": [
+                    {"class": "inv_carbine", "base": "cannon", "channel": 0, "MedalsTypeToUnlock": "-1"},
+                    {"class": "inv_launcher", "base": "launcher", "channel": 1, "MedalsTypeToUnlock": "-1"},
+                    {"class": "inv_satchel", "base": "grenade", "channel": 1, "MedalsTypeToUnlock": "-1"},
+                    {"class": "inv_award_carbine", "base": "cannon", "channel": 3, "MedalsTypeToUnlock": "5"}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let all_weapons = swbf2_unit_definition(&raw_soldier, false);
+        let all_pairs: Vec<(&str, f64)> = all_weapons
+            .get("weapons")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                (
+                    w.get("class").and_then(Value::as_str).unwrap(),
+                    w.get("channel").and_then(Value::as_f64).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            all_pairs,
+            vec![
+                ("inv_carbine", 0.0),
+                ("inv_launcher", 0.0),
+                ("inv_satchel", 1.0),
+                ("inv_award_carbine", 0.0),
+            ]
+        );
+
+        let starting = swbf2_unit_definition(&raw_soldier, true);
+        let start_pairs: Vec<(&str, f64)> = starting
+            .get("weapons")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                (
+                    w.get("class").and_then(Value::as_str).unwrap(),
+                    w.get("channel").and_then(Value::as_f64).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            start_pairs,
+            vec![
+                ("inv_carbine", 0.0),
+                ("inv_launcher", 0.0),
+                ("inv_satchel", 1.0),
+            ]
+        );
+
+        let raw_walker = crate::json::parse(
+            r#"{
+                "class": "inv_roller_droid",
+                "base": "walkerdroid",
+                "properties": [
+                    ["WeaponSection", "1"],
+                    ["WeaponName", "inv_twin_blaster"],
+                    ["WeaponSection", "2"],
+                    ["WeaponName", "inv_shield"]
+                ],
+                "weapons": [
+                    {"class": "inv_twin_blaster", "base": "cannon", "channel": 0},
+                    {"class": "inv_shield", "base": "shield", "channel": 1}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let walker = swbf2_unit_definition(&raw_walker, true);
+        let walker_pairs: Vec<(&str, f64)> = walker
+            .get("weapons")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                (
+                    w.get("class").and_then(Value::as_str).unwrap(),
+                    w.get("channel").and_then(Value::as_f64).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            walker_pairs,
+            vec![("inv_twin_blaster", 0.0), ("inv_shield", 1.0)]
+        );
     }
 }

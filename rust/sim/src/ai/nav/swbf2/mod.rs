@@ -52,6 +52,8 @@ pub(crate) struct WalkLeg {
     pub check_body: bool,
     pub local: bool,
     pub final_leg: bool,
+    /// Walks a graph arc the survey found no walk on: the game's walk, untested.
+    pub authored: bool,
 }
 
 /// 2005 navigation state attached to `Nav` only for `GameFamily::Swbf2` maps.
@@ -78,6 +80,41 @@ pub struct Swbf2Nav {
     pub(crate) jump_pending: Vec<bool>,
     pub(crate) held: Vec<bool>,
     pub(crate) orders: Vec<Option<(usize, usize)>>,
+    /// Dedicated pre-sized corner search for live 2005 leg barrier detours.
+    pub(crate) barrier_search: super::search::BarrierSearch,
+    /// Ground routes that found no way, by why: an observation for tests and
+    /// tools; nothing in the battle reads it.
+    pub refusals: RouteRefusals,
+    /// Why the last route plan found none, for `refusals`.
+    pub(crate) last_refusal: Option<RouteRefusal>,
+}
+
+/// Why a 2005 ground route found no way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteRefusal {
+    /// No floor at or near the target.
+    NoTargetFloor,
+    /// The start's and the target's floors share no connected group.
+    FloorsApart,
+    /// The start stands inside a planning barrier.
+    StartInBarrier,
+    /// The tick's search allowance was spent.
+    Allowance,
+    /// The order waits for a check of an earlier one.
+    Waiting,
+    /// The search ran and found none.
+    NoRoute,
+}
+
+/// Counts of [`RouteRefusal`], in its order. Each saturates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RouteRefusals(pub [u32; 6]);
+
+impl RouteRefusals {
+    pub(crate) fn count(&mut self, why: RouteRefusal) {
+        let slot = &mut self.0[why as usize];
+        *slot = slot.saturating_add(1);
+    }
 }
 
 impl Swbf2Nav {
@@ -104,6 +141,9 @@ impl Swbf2Nav {
             jump_pending: Vec::new(),
             held: Vec::new(),
             orders: Vec::new(),
+            barrier_search: super::search::BarrierSearch::new(Some(128.0), Some(128.0)),
+            refusals: RouteRefusals::default(),
+            last_refusal: None,
         }
     }
 

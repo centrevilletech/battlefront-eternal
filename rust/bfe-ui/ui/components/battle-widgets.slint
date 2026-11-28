@@ -42,12 +42,14 @@ export struct BattleClassModel {
     index: int,
     name: string,
     picked: bool,
+    mission-weapons: bool,
     w0: string,
     w1: string,
     w2: string,
     w3: string,
     w4: string,
     w5: string,
+    i0: image, i1: image, i2: image, i3: image, i4: image, i5: image,
     // The roster is folded and this is not the picked class: its weapons on one line.
     compact: bool,
     // The class may be taken now (a 2005 mission closes a class at its limit).
@@ -585,7 +587,7 @@ export component BattleClassCard inherits Rectangle {
     in property <float> enter: 1.0;
     callback clicked();
 
-    // :hover slides a window 4px right (the picked one sits 10px over already).
+    // :hover slides a window 4px right (the picked one stays in line, marked by its colours).
     // :hover slides it 4px over .18s.
     property <length> hover-shift: touch.has-hover && !root.model.picked ? 4px : 0px;
     animate hover-shift { duration: 180ms; easing: ease; }
@@ -685,12 +687,12 @@ export component BattleClassCard inherits Rectangle {
         }
 
         for slot in [
-            { text: root.model.w0, col: 0, row: 0 },
-            { text: root.model.w1, col: 1, row: 0 },
-            { text: root.model.w2, col: 0, row: 1 },
-            { text: root.model.w3, col: 1, row: 1 },
-            { text: root.model.w4, col: 0, row: 2 },
-            { text: root.model.w5, col: 1, row: 2 },
+            { text: root.model.w0, icon: root.model.i0, col: 0, row: 0 },
+            { text: root.model.w1, icon: root.model.i1, col: 1, row: 0 },
+            { text: root.model.w2, icon: root.model.i2, col: 0, row: 1 },
+            { text: root.model.w3, icon: root.model.i3, col: 1, row: 1 },
+            { text: root.model.w4, icon: root.model.i4, col: 0, row: 2 },
+            { text: root.model.w5, icon: root.model.i5, col: 1, row: 2 },
         ] : Rectangle {
             x: root.border + Theme.vw + slot.col * (root.col-w + root.wep-size);
             y: root.body-y + slot.row * root.row-pitch;
@@ -700,7 +702,17 @@ export component BattleClassCard inherits Rectangle {
             visible: slot.text != "" && !root.model.compact && !root.model.closed;
 
             // li::before: a .45em square turned 45 degrees, .5em before the name.
-            if root.model.picked : BattleDiamond {
+            property <bool> has-icon: slot.icon.width > 0;
+            property <bool> show-diamond: root.model.picked && !has-icon && !root.model.mission-weapons;
+            if root.model.picked && has-icon : Image {
+                x: 0px;
+                y: 0px;
+                source: slot.icon;
+                width: 1.75 * root.wep-size;
+                height: parent.height;
+                image-fit: contain;
+            }
+            if show-diamond : BattleDiamond {
                 x: 0.225 * root.wep-size - self.width * 0.5;
                 y: (parent.height - self.height) * 0.5;
                 width: 0.45 * root.wep-size * 1.414;
@@ -708,17 +720,26 @@ export component BattleClassCard inherits Rectangle {
                 ink: Theme.bfe-accent;
             }
 
+            measure := Text {
+                visible: false;
+                text: slot.text;
+                font-family: Theme.font-family;
+                font-size: root.wep-size;
+                font-weight: 700;
+                letter-spacing: 0.08 * root.wep-size;
+            }
             Text {
-                property <length> mark: root.model.picked ? 0.95 * root.wep-size : 0px;
+                property <length> mark: parent.show-diamond ? 0.95 * root.wep-size
+                    : root.model.picked && parent.has-icon ? 2 * root.wep-size : 0px;
                 x: self.mark;
                 y: 0px;
                 width: parent.width - self.mark;
                 height: 100%;
                 text: slot.text;
                 font-family: Theme.font-family;
-                font-size: root.wep-size;
+                font-size: root.model.mission-weapons && root.model.picked ? root.wep-size * min(1, self.width / max(1px, measure.preferred-width)) : root.wep-size;
                 font-weight: 700;
-                letter-spacing: 0.08 * root.wep-size;
+                letter-spacing: 0.08 * self.font-size;
                 color: root.model.picked ? Theme.bfe-text : Theme.bfe-text-faint;
                 vertical-alignment: center;
                 overflow: elide;

@@ -145,7 +145,7 @@ fn bank_words(w: &mut World, bank: u32) -> Option<&[f64]> {
         bank::F2_HULLS => fleet::f2::hulls_bank_in(w),
         bank::F2_PADS => fleet::f2::pads_bank_in(w),
         bank::F2_LIVES => fleet::f2::lives_bank_in(w),
-        bank::F2_POSES => fleet::f2::poses_bank_in(w),
+        bank::F2_POSES => None, // Reserved empty pose bank.
         bank::F2_SEATS => fleet::f2::seats_bank_in(w),
         bank::F2_FIRING => fleet::f2::firing_bank_in(w),
         _ => None,

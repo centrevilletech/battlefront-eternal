@@ -136,6 +136,46 @@ fn resolve_swbf2_layer_key(world: &Value, wanted: &str) -> Option<String> {
 /// (`units.json`, `weapons.json`, `weapons.bin`, `combos.json`, `classes.json`,
 /// `ai.json`, `anim_banks.{json,bin}`, referenced actor `.json`/`.bin`), and
 /// prepared mission scripts via `scripts::paths`.
+/// The parts of `common.json` that only draw or name things: the text a copy
+/// reads (in English where its game has English, else in its own language),
+/// the language it read, the fonts and the pictures.
+const SWBF2_COMMON_PRESENTATION: [&str; 4] = ["strings", "language", "fonts", "textures"];
+
+/// A prepared 2005 file as the fingerprint reads it: without what only draws
+/// or names things, so that copies whose text differs (another language, the
+/// same game sold elsewhere) prepare the same fingerprint. Measured on one
+/// copy prepared with its English text and again with its French text: the
+/// fingerprinted files differ in exactly `common.json`'s text and language and
+/// the sides' `displayName`s. Nothing the simulation or the wire needs is in
+/// them: an online 2005 client runs no world (it predicts its own soldier from
+/// his class's movement numbers and reads every record by registry id and
+/// key), and a joined player is shown names from his own copy.
+fn swbf2_without_presentation(path: &str, value: &Value) -> Value {
+    if path == "/common/common.json" {
+        return without_keys(value, &SWBF2_COMMON_PRESENTATION, false);
+    }
+    if path.starts_with("/sides/") && (path.ends_with("/units.json") || path.ends_with("/weapons.json")) {
+        return without_keys(value, &["displayName"], true);
+    }
+    value.clone()
+}
+
+/// `value` without the object keys `keys`: at its top level, or at every
+/// level when `deep`.
+fn without_keys(value: &Value, keys: &[&str], deep: bool) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(Rc::new(bfe_content::value::Object::from_written(
+            object
+                .entries()
+                .filter(|(key, _)| !keys.contains(key))
+                .map(|(key, v)| (Rc::from(key), if deep { without_keys(v, keys, true) } else { v.clone() }))
+                .collect(),
+        ))),
+        Value::Array(items) if deep => Value::Array(Rc::new(items.iter().map(|v| without_keys(v, keys, true)).collect())),
+        other => other.clone(),
+    }
+}
+
 pub fn manifest_for_family(
     files: &dyn Files,
     family: GameFamily,
@@ -368,7 +408,7 @@ pub fn manifest_for_family(
             } else if let Some(hash) = mesh_hashes.get(&path) {
                 hash.clone()
             } else if path.ends_with(".json") {
-                let value = parsed(&bytes)?;
+                let value = swbf2_without_presentation(&path, &parsed(&bytes)?);
                 let selection = if path.ends_with("/anim_banks.json") && !path.starts_with("/maps/") {
                     Some(order::banks(&value, path.starts_with("/common/")))
                 } else if path == props_path {
@@ -545,6 +585,86 @@ mod family_tests {
         let missing_rows = manifest_for_family(&without_ai, GameFamily::Swbf2, q).unwrap();
         assert!(missing_rows.contains(&("/sides/blue/ai.json".into(), Some("missing".into()))));
         assert_ne!(hash_for_family(&without_ai, GameFamily::Swbf2, q).unwrap(), base_hash);
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    use bfe_content::files::MemFiles;
+
+    const SCRIPT: &[u8] = include_bytes!("../../../tests/fixtures/mission-scripts/bobbin.luac");
+    const QUERY: &str = "?map=arena&mission=arena_c_ass";
+
+    /// An invented 2005 battle whose shared file and sides carry text, a
+    /// language, fonts, pictures and names, as a prepared copy's do.
+    fn arena() -> MemFiles {
+        let sha = digest(SCRIPT);
+        let script = format!("scripts/{sha}.luac");
+        let mut files = MemFiles::default();
+        files.insert("maps/arena/map.json", format!(
+            r#"{{"family":"swbf2","missions":{{"arena_c_ass":{{"sides":{{"blue":["pilot"]}},"scriptManifest":"maps/arena/scripts/cw-ass.json",
+                "scripts":[{{"name":"arena_c_ass","file":"{script}","length":{},"sha256":"{sha}"}}]}}}}}}"#, SCRIPT.len()).into_bytes());
+        files.insert("maps/arena/scripts/cw-ass.json", br#"{"version":1,"family":"swbf2"}"#.to_vec());
+        files.insert(&script, SCRIPT.to_vec());
+        files.insert("common/common.json", br#"{"family":"swbf2","language":"english","strings":{"0a1b2c3d":"Republic"},
+            "fonts":{"small":{"height":12}},"textures":["hud/arrow"],"animBanks":{"human_0":{"clipCount":4}}}"#.to_vec());
+        files.insert("sides/blue/units.json", br#"{"units":{"pilot":{"displayName":"Harbour Pilot","health":300,
+            "weapons":[{"item":{"class":"blaster"},"displayName":"Signal Lamp"}]}}}"#.to_vec());
+        files.insert("sides/blue/weapons.json", br#"{"weapons":{"blaster":{"displayName":"Signal Lamp","damage":20}}}"#.to_vec());
+        files
+    }
+
+    fn fingerprint(files: &MemFiles) -> String {
+        hash_for_family(files, GameFamily::Swbf2, QUERY).unwrap()
+    }
+
+    fn with(path: &str, text: &str) -> MemFiles {
+        let mut files = arena();
+        files.insert(path, text.as_bytes().to_vec());
+        files
+    }
+
+    // A copy that reads its text in another language (a copy sold in French) prepares the same fingerprint.
+    #[test]
+    fn a_2005_fingerprint_leaves_out_the_text_a_copy_reads_and_its_language() {
+        let french = with("common/common.json", r#"{"family":"swbf2","language":"french","strings":{"0a1b2c3d":"Grue bleue","ffff0000":"Le quai est vide"},
+            "fonts":{"small":{"height":12}},"textures":["hud/arrow"],"animBanks":{"human_0":{"clipCount":4}}}"#);
+        assert_eq!(fingerprint(&french), fingerprint(&arena()));
+    }
+
+    // Other fonts and another picture list (a copy whose letters or art differ) prepare the same fingerprint.
+    #[test]
+    fn a_2005_fingerprint_leaves_out_the_fonts_and_pictures() {
+        let other = with("common/common.json", r#"{"family":"swbf2","language":"english","strings":{"0a1b2c3d":"Republic"},
+            "fonts":{"small":{"height":14},"large":{"height":30}},"textures":["hud/arrow","hud/star"],"animBanks":{"human_0":{"clipCount":4}}}"#);
+        assert_eq!(fingerprint(&other), fingerprint(&arena()));
+    }
+
+    // A unit's and a weapon's name, in the sides' units and weapons, are names only.
+    #[test]
+    fn a_2005_fingerprint_leaves_out_the_names_of_units_and_weapons() {
+        let units = with("sides/blue/units.json", r#"{"units":{"pilot":{"displayName":"Pilote du port","health":300,
+            "weapons":[{"item":{"class":"blaster"},"displayName":"Lampe bleue"}]}}}"#);
+        assert_eq!(fingerprint(&units), fingerprint(&arena()));
+        let weapons = with("sides/blue/weapons.json", r#"{"weapons":{"blaster":{"displayName":"Lampe bleue","damage":20}}}"#);
+        assert_eq!(fingerprint(&weapons), fingerprint(&arena()));
+    }
+
+    // Beside them, what the simulation reads still counts: the shared animation banks, a unit's health, a weapon's
+    // damage, and a unit's weapon itself.
+    #[test]
+    fn a_2005_fingerprint_keeps_what_the_simulation_reads_beside_the_names() {
+        let base = fingerprint(&arena());
+        for (path, text) in [
+            ("common/common.json", r#"{"family":"swbf2","language":"english","strings":{"0a1b2c3d":"Republic"},"fonts":{"small":{"height":12}},
+                "textures":["hud/arrow"],"animBanks":{"human_0":{"clipCount":5}}}"#),
+            ("sides/blue/units.json", r#"{"units":{"pilot":{"displayName":"Harbour Pilot","health":310,"weapons":[{"item":{"class":"blaster"},"displayName":"Signal Lamp"}]}}}"#),
+            ("sides/blue/units.json", r#"{"units":{"pilot":{"displayName":"Harbour Pilot","health":300,"weapons":[{"item":{"class":"rifle"},"displayName":"Signal Lamp"}]}}}"#),
+            ("sides/blue/weapons.json", r#"{"weapons":{"blaster":{"displayName":"Signal Lamp","damage":25}}}"#),
+        ] {
+            assert_ne!(fingerprint(&with(path, text)), base, "{path}: {text}");
+        }
     }
 }
 

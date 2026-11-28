@@ -36,7 +36,7 @@ fn arena(obstacles: bool) -> (usize, collision::State) {
     let t = build(Positions::F32(&floor), &indices);
     let map = MapCollision {
         tri_bounds: triangle_bounds(&props, &faces),
-        grid: Some(TriangleGrid::new(&floor, &indices)),
+        grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
         positions: props.into(),
         polygons: (0..faces.len() as u32 / 3).collect::<Vec<_>>().into(),
         indices: faces.into(),

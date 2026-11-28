@@ -60,6 +60,7 @@ pub struct BattleContent {
     pub family: crate::GameFamily,
     pub content: Content,
     pub static_inspection: bool,
+    pub mission_camera_shots: Option<Authored>,
     pub(crate) prop_attributes: Vec<u8>,
     pub map: Value,
     pub world: Vec<Mesh>,
@@ -121,6 +122,10 @@ pub struct Loader {
     /// reading saw (a join's offered fingerprint): its files are read as that
     /// reading saw them, found or not, and every other file from the folder.
     pub pinned: Option<std::sync::Arc<bfe_content::files::Pinned>>,
+    /// For a 2005 battle, the two teams' factions as its mission names them:
+    /// the map's craft are put on its pads for them, as the authority's
+    /// admission puts them (none: no craft, as for a battle without a mission).
+    pub vehicle_teams: Option<bfe_content::vehicle_swbf2::TeamSetup>,
 }
 impl Loader {
     /// Opens the family's own folder beneath a shared content root.
@@ -159,6 +164,7 @@ impl Loader {
             max_texture_size: 16384,
             texture_capabilities: 0,
             pinned: None,
+            vehicle_teams: None,
         }
     }
     /// The prepared folder this loader reads, opened for `family`.
@@ -441,7 +447,7 @@ impl Loader {
         let sky_file = textures.path(&format!("{map_path}/sky/flyers.json"))?;
         if sky_file.exists() {
             let sky = bfe_content::json::parse(
-                &std::fs::read_to_string(sky_file).map_err(|e| e.to_string())?,
+                &bfe_content::files::read_text(&sky_file, 32 * 1024 * 1024).map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?;
             let sky_textures = table(&format!("{map_path}/sky"), sky.get("textures"));
@@ -539,54 +545,7 @@ impl Loader {
                     })
             })
             .collect();
-        for (class, clips) in &content.walker_clips {
-            let Some((side_name, class_name)) = class.split_once('/') else {
-                continue;
-            };
-            let Some(side) = content.battle.sides.iter().find(|s| s.name == side_name) else {
-                continue;
-            };
-            let Some(def) = side.units.get(class_name) else {
-                continue;
-            };
-            let model = def.get("model").and_then(Authored::as_str).unwrap_or("");
-            if let Some((_, actor)) = content
-                .actors
-                .iter()
-                .find(|(name, _)| name == &format!("{side_name}/{model}"))
-            {
-                // Its guns turn as the world's do: each aimer's parent bone
-                // (the blaster) by the class's aimer.
-                let guns = bfe_content::derived::droideka_guns(actor, def.get("weapons"));
-                let blasters = guns
-                    .iter()
-                    .filter_map(|gun| usize::try_from(actor.bones.get(gun.bone)?.parent as i64).ok())
-                    .collect();
-                // Where each gun's rounds leave, in its blaster's frame: the
-                // barrel tips found on its mesh, else its aimer's own place.
-                let tips = guns
-                    .iter()
-                    .map(|gun| match &gun.tips {
-                        Some(tips) => tips.iter().map(|t| [t.x, t.y, t.z]).collect(),
-                        None => actor.bones.get(gun.bone).map(|b| vec![[b.local[12], b.local[13], b.local[14]]]).unwrap_or_default(),
-                    })
-                    .collect();
-                let a = bfe_pose::rig::droideka_guns::aimer_of(def);
-                units.push((
-                    class.clone(),
-                    crate::units::walker(
-                        actor,
-                        clips,
-                        def.get("BallRadius")
-                            .and_then(Authored::as_f64)
-                            .unwrap_or(bfe_pose::rig::droideka::BALL_CENTER),
-                        blasters,
-                        [a.yaw_rate, a.pitch_rate, a.yaw[0], a.yaw[1], a.pitch[0], a.pitch[1]],
-                        tips,
-                    ),
-                ));
-            }
-        }
+        add_walkers(&content, &mut units);
         let mut libraries = vec![
             content.battle.props.as_ref().and_then(|v| v.get("effects")),
             content.battle.effects.get("effects"),
@@ -658,6 +617,7 @@ impl Loader {
             prop_attributes,
             family: self.family,
             static_inspection,
+            mission_camera_shots: None,
             content,
             map: metadata,
             world,
@@ -703,14 +663,26 @@ impl Loader {
         };
         let mut battle =
             Battle::load_for_family(&BattleLoader::new(&source), GameFamily::Swbf2, map, query)?;
+        if let Some(teams) = &self.vehicle_teams {
+            bfe_content::vehicle_swbf2::attach(&mut battle, teams)?;
+        }
+        let mission_camera_shots = mission.as_ref().and_then(|m| m.get("cameraShots")).cloned();
         if let Some(mission) = mission {
             battle.policy = bfe_content::mission::spawn_policy(&battle.query, Some(&mission));
             if battle.policy.class_name != battle.unit {
                 return Err("mission scene class differs from the authority".into());
             }
+            // The pads' vehicles for the teams' factions, as the world's admission
+            // gives them to its battle (the admitted mission names each team), so
+            // the scene has the vehicle templates its hulls are drawn from.
+            let factions = [1, 2].map(|team| {
+                mission.get("teams").and_then(|t| t.get(&team.to_string())).and_then(|t| t.get("name"))
+                    .and_then(bfe_content::Value::as_str).map(str::to_string)
+            });
             let mut world = battle.world.as_object().cloned().ok_or("invalid mission world")?;
             world.set("mission".into(), mission);
             battle.world = bfe_content::Value::Object(world.into());
+            bfe_content::vehicle_swbf2::attach(&mut battle, &bfe_content::vehicle_swbf2::TeamSetup { factions })?;
         }
         let content = Content::build(battle)?;
         let admission = &content
@@ -746,6 +718,9 @@ impl Loader {
             }
         });
         let mut metadata = authored_json(&content.battle.world);
+        if let Some(water) = metadata.get_mut("water") {
+            crate::water::whole_numbers(water);
+        }
         if let Some(path) = pack.get("spaceDust").and_then(|d| d.get("Texture")).and_then(Authored::as_str).and_then(|name| effect_textures.get(name)) {
             match textures.load(path) {
                 Ok(image) => metadata["spaceDustImage"] = image.into(),
@@ -802,6 +777,16 @@ impl Loader {
                 if !rigs.has(&name) {
                     rigs.set(&name, std::rc::Rc::new(parts.into_iter().cloned().collect()));
                 }
+            }
+        }
+        // The vehicles the battle's pads field (its hull templates) are drawn
+        // whole on their own rigs by the hull pipeline: each one's parts, in
+        // order, under one name.
+        let hull_models = content.battle.vehicle_def.as_ref().and_then(|d| d.get("models")).and_then(bfe_content::Value::as_object);
+        for rig in &craft_rigs {
+            let name = bfe_content::content::CraftRig::hull_name(&rig.model);
+            if hull_models.is_some_and(|m| m.get(&rig.model).is_some()) && !rigs.has(&name) {
+                rigs.set(&name, std::rc::Rc::new(rig.parts.clone()));
             }
         }
         append_pack_swbf2(&mut models, &rigs, "", &resolve, &mut textures)?;
@@ -882,6 +867,8 @@ impl Loader {
             }
         }
 
+        add_walkers(&content, &mut units);
+
         let effects = vec![("battle".into(), library)];
 
         let (buildings_bvh, terrain_bvh) = build_collision_bvhs(&content.collision)?;
@@ -893,6 +880,7 @@ impl Loader {
             prop_attributes,
             family: GameFamily::Swbf2,
             static_inspection: false,
+            mission_camera_shots,
             content,
             map: metadata,
             world,
@@ -916,6 +904,58 @@ impl Loader {
     }
 }
 type SkinOverrides = Vec<(String, Vec<Option<usize>>)>;
+
+/// Both games pose a walker with its own mode clips and aim its blasters at the target.
+fn add_walkers(content: &Content, units: &mut Vec<(String, bfe_presentation::unit_content::Input)>) {
+    for (class, clips) in &content.walker_clips {
+        let Some((side_name, class_name)) = class.split_once('/') else {
+            continue;
+        };
+        let Some(side) = content.battle.sides.iter().find(|s| s.name == side_name) else {
+            continue;
+        };
+        let Some(def) = side.units.get(class_name) else {
+            continue;
+        };
+        let model = def.get("model").and_then(Authored::as_str).unwrap_or("");
+        if let Some((_, actor)) = content
+            .actors
+            .iter()
+            .find(|(name, _)| name == &format!("{side_name}/{model}"))
+        {
+            // Its guns turn as the world's do: each aimer's parent bone
+            // (the blaster) by the class's aimer.
+            let guns = bfe_content::derived::droideka_guns(actor, def.get("weapons"));
+            let blasters = guns
+                .iter()
+                .filter_map(|gun| usize::try_from(actor.bones.get(gun.bone)?.parent as i32).ok())
+                .collect();
+            // Where each gun's rounds leave, in its blaster's frame: the
+            // barrel tips found on its mesh, else its aimer's own place.
+            let tips = guns
+                .iter()
+                .map(|gun| match &gun.tips {
+                    Some(tips) => tips.iter().map(|t| [t.x, t.y, t.z]).collect(),
+                    None => actor.bones.get(gun.bone).map(|b| vec![[b.local[12], b.local[13], b.local[14]]]).unwrap_or_default(),
+                })
+                .collect();
+            let a = bfe_pose::rig::droideka_guns::aimer_of(def);
+            units.push((
+                class.clone(),
+                crate::units::walker(
+                    actor,
+                    clips,
+                    def.get("BallRadius")
+                        .and_then(Authored::as_f64)
+                        .unwrap_or(bfe_pose::rig::droideka::BALL_CENTER),
+                    blasters,
+                    [a.yaw_rate, a.pitch_rate, a.yaw[0], a.yaw[1], a.pitch[0], a.pitch[1]],
+                    tips,
+                ),
+            ));
+        }
+    }
+}
 
 fn load_actors_and_skins(
     content: &Content,

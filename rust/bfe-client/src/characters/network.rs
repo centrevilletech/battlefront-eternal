@@ -5,7 +5,7 @@ use bfe_content_native::animation2::{
     Class,
 };
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
-use bfe_sim::wire::melee::{self, CastPose, Display, MeleePose};
+use bfe_sim::wire::melee::{self, CastPose, Display, MeleePose, TumblePose};
 use bfe_sim::{gen::Soldier, movement::soldier::swbf2::RollDirection};
 use serde::Deserialize;
 use three::Matrix4;
@@ -105,8 +105,12 @@ pub(super) struct Clocks {
     vertical_speed: f64,
     jump_count: Option<u32>,
     impact: Option<(u32, Option<[f64; 3]>)>,
-    /// Tick of the last shot or weapon selection that keeps the soldier alert.
+    /// Directional melee hit bearing from a published 2005 `"contact"` record.
+    contact_impact: Option<(u32, Direction)>,
+    /// Tick of the last weapon selection or respawn that keeps the soldier alert.
     alert_from: Option<u32>,
+    /// Tick of the last shot, which holds alert through the weapon's shot delay plus 2.5 s.
+    shot_from: Option<u32>,
     weapon: Option<usize>,
     choked: Option<(u32, u32)>,
     /// The battle's last melee pose for this life (swing, guard, guard reaction).
@@ -115,6 +119,8 @@ pub(super) struct Clocks {
     pub cast: Option<CastPose>,
     /// The clip of the choke that holds this life, as the battle last published it.
     pub choke: Option<u32>,
+    /// The tumble/recovery phase of this life, as the battle last published it.
+    pub tumble: Option<TumblePose>,
 }
 pub(super) struct Event {
     pub owner: (u32, u32),
@@ -200,9 +206,23 @@ impl Clocks {
             self.impact = Some((tick, bearing));
         }
     }
+    pub fn contact_impact(&mut self, tick: u32, direction: Direction) {
+        if self.contact_impact.is_none_or(|(old, _)| old <= tick) {
+            self.contact_impact = Some((tick, direction));
+        }
+    }
+    pub fn recent_contact_direction(&self, tick: u32) -> Option<Direction> {
+        let (at, dir) = self.contact_impact?;
+        (at <= tick && tick.saturating_sub(at) <= 12).then_some(dir)
+    }
     fn refresh_alert(&mut self, tick: u32) {
         if self.alert_from.is_none_or(|from| from < tick) {
             self.alert_from = Some(tick);
+        }
+    }
+    fn refresh_shot_alert(&mut self, tick: u32) {
+        if self.shot_from.is_none_or(|from| from < tick) {
+            self.shot_from = Some(tick);
         }
     }
     pub fn event(&mut self, action: Action, tick: u32) {
@@ -210,7 +230,7 @@ impl Clocks {
             action,
             Action::Fire | Action::FireSecondary | Action::FireSecondary2
         ) {
-            self.refresh_alert(tick);
+            self.refresh_shot_alert(tick);
         }
         if self.action.is_none_or(|(_, t)| t <= tick) {
             self.action = Some((action, tick));
@@ -293,6 +313,8 @@ impl Clocks {
             if self.death.take().is_some() {
                 self.action = None;
                 self.impact = None;
+                self.contact_impact = None;
+                self.shot_from = None;
                 self.refresh_alert(tick);
             } else if row[r::HEALTH] < self.health {
                 self.event(Action::Hit, tick);
@@ -301,6 +323,9 @@ impl Clocks {
             }
         }
         if self.weapon.is_some_and(|previous| previous != weapon) {
+            if self.shot_from.is_some_and(|from| from < tick) {
+                self.shot_from = None;
+            }
             self.refresh_alert(tick);
         }
         self.weapon = Some(weapon);
@@ -315,6 +340,9 @@ impl Clocks {
             .or(self.action)
             .unwrap_or((Action::None, tick));
         self.seat = seat(row);
+        let shot_alert_ticks = ALERT_TICKS.saturating_add(
+            (class.tables.shot_delay(weapon).max(0.) * 60.).round() as u32,
+        );
         let mut s = State {
             tick,
             discontinuity,
@@ -345,7 +373,10 @@ impl Clocks {
             roll: matches!(phase, 5 | 6).then(|| Direction::from_velocity(velocity, yaw)),
             alert: self
                 .alert_from
-                .is_some_and(|from| tick < from.saturating_add(ALERT_TICKS)),
+                .is_some_and(|from| tick < from.saturating_add(ALERT_TICKS))
+                || self
+                    .shot_from
+                    .is_some_and(|from| tick < from.saturating_add(shot_alert_ticks)),
             ..Default::default()
         };
         if let Some(landed) = self.landed {
@@ -418,6 +449,42 @@ pub(super) fn published_combo(s: &mut State, pose: &MeleePose) {
         s.contact_clip = Some(clip);
         s.anim_time = time;
     }
+}
+
+/// A published 2005 melee hit contact's target life, tick, and incoming bearing.
+pub(super) fn contact_impact(field: &Field) -> Option<((u32, u32), u32, Direction)> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ContactMessage<'a> {
+        kind: &'a str,
+        #[serde(default)]
+        action: &'a str,
+        #[serde(default)]
+        target_id: u32,
+        #[serde(default)]
+        target_generation: u32,
+        #[serde(default)]
+        name: &'a str,
+    }
+    if field.row[r::KIND] != f64::from(k::COMBAT) || field.row[r::SCHEMA] != 8. {
+        return None;
+    }
+    let msg: ContactMessage = serde_json::from_slice(field.bytes.get(..field.length)?).ok()?;
+    if msg.kind != "contact" || !matches!(msg.action, "hit" | "throwHit") || msg.target_id == 0 {
+        return None;
+    }
+    let direction = match msg.name {
+        "left" => Direction::Left,
+        "right" => Direction::Right,
+        "back" => Direction::Backward,
+        "forward" => Direction::Forward,
+        _ => return None,
+    };
+    Some((
+        (msg.target_id, msg.target_generation),
+        field.row[r::TICK] as u32,
+        direction,
+    ))
 }
 
 /// The damage/death payload contains the target point and, optionally, the
@@ -566,7 +633,7 @@ mod tests {
         use bfe_sim::wire::melee::{ID_BASE, SCHEMA};
         let swing = MeleePose { state: 5, origin: 82., loop_mode: LoopMode::None, clip_len: 0.75, blades_off: 0b100, reaction: None, swing_turn: -0.5 };
         let cast = CastPose { weapon: 0x0c0f_fee0, fire_anim: 1, origin: 70., holding: true };
-        let display = Display { melee: Some(swing), cast: Some(cast), choked: None };
+        let display = Display { melee: Some(swing), cast: Some(cast), choked: None, tumble: None };
         let mut bytes = Vec::new();
         display.encode_into(&mut bytes);
         let mut field = Field::default();
@@ -840,6 +907,77 @@ mod tests {
     }
 
     #[test]
+    fn shot_delay_extends_alert_after_the_last_round_and_weapon_change_resets_it() {
+        use bfe_content::{actor::build_actor, json, zero_hash};
+        use bfe_content_native::animation2::{state::Tables, Archive, Character};
+        let mesh = json::parse(
+            r#"{"bones":[{"name":"pivot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#,
+        )
+        .unwrap();
+        let bone = zero_hash::crc_hex("pivot");
+        let clip = serde_json::json!({
+            "crc": zero_hash::crc_hex("umber_rifle_stand_idle"),
+            "flags": 0,
+            "offset": 0,
+            "frames": 2,
+            "tracks": [bone]
+        });
+        let samples: Vec<f32> = vec![0., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0.];
+        let meta =
+            json::parse(&serde_json::json!({"fps": 10, "banks": {"umber": {"clips": [clip]}}}).to_string())
+                .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            r#"{"weapons":[{"AnimationBank":"pistol","ShotDelay":0.5},{"AnimationBank":"rifle","ShotDelay":0.2}]}"#,
+        )
+        .unwrap();
+        let animation = Character::bind(
+            "figure",
+            &def,
+            &["umber".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(
+            &animation,
+            &def,
+            &bfe_content::Value::Null,
+            &bfe_content::Value::Null,
+        )
+        .unwrap();
+        let class = Class {
+            name: String::new(),
+            side: String::new(),
+            model: String::new(),
+            animation,
+            tables,
+        };
+        let mut clocks = Clocks::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 1.;
+        assert!(!clocks.state(&row, 10, 0, &class).alert);
+        // Pistol (ShotDelay 0.5 s = 30 ticks): two-round burst at ticks 20 and 26 stays alert
+        // through 26 + 150 + 30 - 1 = 205, then relaxes at 206.
+        clocks.event(Action::Fire, 20);
+        assert!(clocks.state(&row, 20, 0, &class).alert);
+        clocks.event(Action::Fire, 26);
+        assert!(clocks.state(&row, 205, 0, &class).alert);
+        assert!(!clocks.state(&row, 206, 0, &class).alert);
+        // Switching to rifle clears the pistol's shot delay and gives 150 ticks from the switch.
+        clocks.event(Action::Fire, 250);
+        assert!(clocks.state(&row, 260, 1, &class).alert);
+        assert!(clocks.state(&row, 409, 1, &class).alert);
+        assert!(!clocks.state(&row, 410, 1, &class).alert);
+        // Rifle (ShotDelay 0.2 s = 12 ticks): shot at 500 stays alert through 661, relaxes at 662.
+        clocks.event(Action::Fire, 500);
+        assert!(clocks.state(&row, 661, 1, &class).alert);
+        assert!(!clocks.state(&row, 662, 1, &class).alert);
+    }
+
+    #[test]
     fn offhand_action_and_shot_events_preserve_weapon_and_channel() {
         let make = |body: &str, tick: f64| {
             let mut field = Field::default();
@@ -936,5 +1074,100 @@ mod tests {
         row[r::VELOCITY + 2] = -8.;
         let s = clocks.state(&row, 10, 0, &class);
         assert_eq!(s.air, Air::Thrown);
+    }
+
+    #[test]
+    fn online_tumble_phases_and_contact_impacts_work_without_local_side_channels() {
+        let mut bytes = Vec::new();
+        for (phase, flags, spin, heading, sample_tick) in [
+            (1u8, 0b0101u8, 6.0f32, 0.0f32, 130.0f64),
+            (2, 0b0001, 0.0, 0.5, 160.0),
+            (3, 0b0010, 0.0, -0.4, 190.0),
+            (4, 0b0001, 0.0, 0.2, 220.0),
+            (5, 0b1001, 0.0, 0.0, 250.0),
+            (6, 0b0000, 0.0, 1.1, 280.0),
+        ] {
+            let display = Display {
+                tumble: Some(TumblePose {
+                    phase,
+                    flags,
+                    origin: 100.0,
+                    angle_origin: 0.0,
+                    spin_rate: spin,
+                    heading,
+                }),
+                ..Display::default()
+            };
+            display.encode_into(&mut bytes);
+            let mut field = Field::default();
+            field.row[r::KIND] = f64::from(k::SUMMARY);
+            field.row[r::SCHEMA] = melee::SCHEMA;
+            field.row[r::ID] = melee::ID_BASE + 7.0;
+            field.row[r::GENERATION] = 3.0;
+            field.bytes[..bytes.len()].copy_from_slice(&bytes);
+            field.length = bytes.len();
+            let (life, decoded) = hero_display(&field).expect("valid COMBAT_DISPLAY rev 3");
+            assert_eq!(life, (7, 3));
+            let pose = decoded.tumble.expect("tumble part preserved");
+            assert_eq!(pose.phase, phase);
+            let (elapsed, angle, h) = pose.at(sample_tick);
+            assert!((elapsed - (sample_tick - 100.0) / 60.0).abs() < 1e-12);
+            assert!((h - f64::from(heading)).abs() < 1e-6);
+            if phase == 1 {
+                assert!((angle - 3.0).abs() < 1e-5, "airborne spin angle");
+            } else {
+                assert_eq!(angle, 0.0, "non-thrown phases keep zero spin angle");
+            }
+        }
+
+        let make_contact = |body: &str, tick: f64| {
+            let mut field = Field::default();
+            field.row[r::KIND] = f64::from(k::COMBAT);
+            field.row[r::SCHEMA] = 8.;
+            field.row[r::TICK] = tick;
+            let raw = body.as_bytes();
+            field.bytes[..raw.len()].copy_from_slice(raw);
+            field.length = raw.len();
+            field
+        };
+        assert_eq!(
+            contact_impact(&make_contact(
+                r#"{"kind":"contact","action":"hit","weaponId":11,"ownerId":4,"ownerGeneration":1,"targetId":7,"targetGeneration":3,"position":[1,2,3],"name":"left"}"#,
+                50.,
+            )),
+            Some(((7, 3), 50, Direction::Left))
+        );
+        assert_eq!(
+            contact_impact(&make_contact(
+                r#"{"kind":"contact","action":"throwHit","weaponId":11,"ownerId":4,"ownerGeneration":1,"targetId":7,"targetGeneration":3,"position":[1,2,3],"name":"back"}"#,
+                52.,
+            )),
+            Some(((7, 3), 52, Direction::Backward))
+        );
+        // Deflections and blocks do not set a hit-flinch bearing.
+        assert_eq!(
+            contact_impact(&make_contact(
+                r#"{"kind":"contact","action":"deflected","weaponId":11,"targetId":7,"targetGeneration":3,"position":[1,2,3]}"#,
+                53.,
+            )),
+            None
+        );
+
+        let class = generated_class();
+        let mut clocks = Clocks::default();
+        clocks.contact_impact(50, Direction::Right);
+        assert_eq!(clocks.recent_contact_direction(55), Some(Direction::Right));
+        assert_eq!(clocks.recent_contact_direction(70), None, "stale contact expires");
+        // Death followed by respawn clears prior melee contact direction.
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 100.;
+        let _ = clocks.state(&row, 51, 0, &class);
+        row[r::DEAD] = 1.;
+        row[r::HEALTH] = 0.;
+        let _ = clocks.state(&row, 52, 0, &class);
+        row[r::DEAD] = 0.;
+        row[r::HEALTH] = 100.;
+        let _ = clocks.state(&row, 53, 0, &class);
+        assert_eq!(clocks.recent_contact_direction(54), None);
     }
 }

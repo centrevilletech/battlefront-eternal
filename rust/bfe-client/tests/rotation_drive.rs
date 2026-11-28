@@ -6,7 +6,9 @@
 //! gate; the client sits them out because its gate is closed, though it has
 //! the map, because it lacks the map, or because its copy of the map is not
 //! the server's: then it offers its own digest, the server signs the sit-out
-//! role, and the join's connection goes to the map-free session.
+//! role, and the join's connection goes to the map-free session. And the
+//! mirror: a player with only the 2005 game sits the 2004 battles out by the
+//! same rule and plays the 2005 one between them.
 #[path = "../../bfe-server/tests/common/mod.rs"]
 mod common;
 
@@ -39,14 +41,15 @@ fn until<T>(seconds: u64, what: &str, mut step: impl FnMut() -> Option<T>) -> T 
     }
 }
 
-/// Joins what the server runs and sits it out: the map-free connection, its
-/// notice and score table. A client whose copy of the map is another than the
-/// server's offers it; the server's signed answer gives the sit-out role, and
-/// the connection, with what it held while that answer was checked (as the
-/// battle client holds it), goes to the map-free session.
-fn sit_out(address: &str, root: &Path, key: &Path, gate: Gate, why: Why, token: &str) -> SitOut {
-    let (server, selection, mut endpoint) = info::prepare(address, root, key, "Pilot", None, gate).unwrap();
-    assert_eq!(selection.family, GameFamily::Swbf2);
+/// Joins what the server runs, a battle of `family`, and sits it out: the
+/// map-free connection, its notice and (when `board`) its score table. A
+/// client whose copy of the map is another than the server's offers it; the
+/// server's signed answer gives the sit-out role, and the connection, with
+/// what it held while that answer was checked (as the battle client holds
+/// it), goes to the map-free session.
+fn sit_out_of(address: &str, root: &Path, key: &Path, gate: Gate, why: Why, token: &str, family: GameFamily, board: bool) -> SitOut {
+    let (server, selection, mut endpoint) = info::prepare(address, root, key, "Pilot", None, None, gate).unwrap();
+    assert_eq!(selection.family, family);
     assert!(server.query.contains(token), "{}", server.query);
     let expected = selection.join.clone().unwrap();
     let client = if why == Why::OtherData {
@@ -60,15 +63,20 @@ fn sit_out(address: &str, root: &Path, key: &Path, gate: Gate, why: Why, token: 
         assert_eq!(joined.role, match2005::Role::SitOut, "another digest is given the sit-out role");
         LobbyClient::resume(endpoint, expected, held)
     } else {
-        assert!(selection.sits_out(), "a join that does not play the 2005 battle sits it out");
+        assert!(selection.sits_out(), "a join that does not play the battle sits it out");
         LobbyClient::connect(endpoint, expected)
     };
     let mut sitting = SitOut::new(client, address.to_string(), server.query.clone(), why);
     until(10, "the sit-out notice and score table", || {
         assert_eq!(sitting.step(), Ok(None));
-        (sitting.client.joined().is_some() && sitting.client.lobby.notice.is_some() && sitting.client.lobby.board.is_some()).then_some(())
+        (sitting.client.joined().is_some() && sitting.client.lobby.notice.is_some() && (!board || sitting.client.lobby.board.is_some())).then_some(())
     });
     sitting
+}
+
+/// [`sit_out_of`] a 2005 battle, with its score table.
+fn sit_out(address: &str, root: &Path, key: &Path, gate: Gate, why: Why, token: &str) -> SitOut {
+    sit_out_of(address, root, key, gate, why, token, GameFamily::Swbf2, true)
 }
 
 /// A content root with the 2004 content of `real` (each of its entries
@@ -133,11 +141,7 @@ fn drive(name: &str, gate: Gate, copy: Copy2005) {
         let query = bfe_server::config::query_for_rotation(entry, &config.ai).unwrap();
         bfe_server::local_server::with_match_param(&bfe_server::config::with_friendly_fire(&query, config.friendly_fire), token)
     };
-    let why = match (gate.plays(GameFamily::Swbf2), copy) {
-        (false, _) => Why::Unavailable,
-        (true, Copy2005::Other) => Why::OtherData,
-        (true, _) => Why::NoMap,
-    };
+    let why = if copy == Copy2005::Other { Why::OtherData } else { Why::NoMap };
 
     // 1. A 2005 battle, sat out.
     let first = LocalDedicatedServer::start_with_match_token(&config("swbf2/yard:cw:duel"), &identity, |_| false, |_, _, _, _, _, _| {},
@@ -146,11 +150,8 @@ fn drive(name: &str, gate: Gate, copy: Copy2005) {
     let address = format!("127.0.0.1:{port}");
     let mut sitting = sit_out(&address, &client_root, &key, gate, why, &first_token);
     assert!(sitting.message().starts_with("SITTING OUT: "), "{}", sitting.message());
-    if !gate.plays(GameFamily::Swbf2) {
-        assert!(sitting.message().contains("not available in this build"), "{}", sitting.message());
-    }
     if copy == Copy2005::Other {
-        assert!(sitting.message().contains("other Battlefront II game data than yours"), "{}", sitting.message());
+        assert!(sitting.message().contains("other Battlefront II data"), "{}", sitting.message());
     }
     println!("{name}: {}", sitting.message());
 
@@ -170,7 +171,7 @@ fn drive(name: &str, gate: Gate, copy: Copy2005) {
     drop(sitting);
 
     // 3. The 2004 battle, played: the released hello, the welcome and state.
-    let (server, selection, mut endpoint) = info::prepare(&address, &client_root, &key, "Pilot", None, gate).unwrap();
+    let (server, selection, mut endpoint) = info::prepare(&address, &client_root, &key, "Pilot", None, None, gate).unwrap();
     assert_eq!((selection.family, selection.join.is_none()), (GameFamily::Swbf1, true));
     assert!(server.query.contains(&second_token));
     // The battle's announcements go through the battle receiver.
@@ -236,13 +237,6 @@ fn a_client_with_other_2005_data_sits_out_on_its_signed_role_and_follows_the_rot
     drive("other", bfe_test_gate::OPEN, Copy2005::Other);
 }
 
-/// With the gate closed, a player who has the 2005 map still sits the 2005
-/// battles out, and returns for the 2004 battle with no action of theirs.
-#[test]
-fn with_the_gate_closed_a_player_sits_out_2005_battles_and_returns_for_2004() {
-    drive("closed", Gate::BUILT, Copy2005::Same);
-}
-
 /// A sit-out join whose match ended between discovery and the handshake: the
 /// server refuses the old match's token, and the session looks for the
 /// server's current battle and follows it, with no action of the player's.
@@ -250,7 +244,8 @@ fn with_the_gate_closed_a_player_sits_out_2005_battles_and_returns_for_2004() {
 fn a_sit_out_join_for_a_match_that_ended_follows_the_current_one() {
     let dir = scratch("stale");
     let (root, _) = content_root(&dir.join("server"), None, true);
-    let (client_root, _) = content_root(&dir.join("client"), None, true);
+    // The player has not prepared the 2005 game: he sits its battles out.
+    let (client_root, _) = content_root(&dir.join("client"), None, false);
     let key = dir.join("player.key");
     let identity = ServerIdentity::load(&dir).unwrap();
     let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:duel".into()], game_port: Some(0),
@@ -258,7 +253,7 @@ fn a_sit_out_join_for_a_match_that_ended_follows_the_current_one() {
     let (old_token, new_token) = ("d".repeat(32), "e".repeat(32));
     let first = LocalDedicatedServer::start_with_match_token(&config, &identity, |_| false, |_, _, _, _, _, _| {}, Some(&old_token), None).unwrap();
     let address = format!("127.0.0.1:{}", first.port);
-    // Discovery names the old match, which this closed build sits out ...
+    // Discovery names the old match, which this player sits out ...
     let server = info::Server::read(&address).unwrap();
     let mut selection = server.selection().unwrap();
     let hello = info::join_hello(&client_root, &server, &mut selection, "Pilot", Gate::BUILT).unwrap();
@@ -268,7 +263,7 @@ fn a_sit_out_join_for_a_match_that_ended_follows_the_current_one() {
         Some(first.hand_over())).unwrap();
     let endpoint = bfe_transport::endpoint::Endpoint::connect(&address, info::identity(&key).unwrap(), server.identity().unwrap(), &hello).unwrap();
     let client = LobbyClient::connect(Box::new(endpoint), selection.join.clone().unwrap());
-    let mut sitting = SitOut::new(client, address.clone(), server.query.clone(), Why::Unavailable);
+    let mut sitting = SitOut::new(client, address.clone(), server.query.clone(), Why::NoMap);
     let next = until(30, "the server's current battle", || sitting.step().unwrap());
     assert_eq!(next, Next::Current);
     assert!(sitting.client.changed() && sitting.client.joined().is_none());
@@ -276,9 +271,188 @@ fn a_sit_out_join_for_a_match_that_ended_follows_the_current_one() {
     println!("stale: refused with {:?}; followed the current battle", sitting.client.refusal());
     drop(sitting);
     // The current battle, joined afresh: sat out under the new token.
-    let sitting = sit_out(&address, &client_root, &key, Gate::BUILT, Why::Unavailable, &new_token);
+    let sitting = sit_out(&address, &client_root, &key, Gate::BUILT, Why::NoMap, &new_token);
     assert!(sitting.client.lobby.board.as_ref().is_some_and(|board| board.match_token == new_token));
     drop(sitting);
     drop(second);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The mirror of the drive: a player who prepared only the 2005 game, on a
+/// rotation of a 2004 battle, a 2005 battle and a 2004 battle. The 2004
+/// battles are sat out by the rule that sits a 2004-only player out of a 2005
+/// battle (the map is not prepared), and the 2005 battle between them is
+/// played: its digest offered, the battle role signed and the battle's welcome
+/// read. Every move is the client's own.
+#[test]
+fn a_player_with_only_the_2005_game_sits_out_2004_battles_and_plays_the_2005_one() {
+    let dir = scratch("only2005");
+    let real = std::env::var_os("BFE_CONTENT_DIR").map(PathBuf::from).filter(|p| cfg!(unix) && p.join("maps").join("geo1").is_dir());
+    let (root, map_2004) = content_root(&dir.join("server"), real.as_deref(), true);
+    // The player's content: the 2005 battle alone, no 2004 map.
+    let client_root = dir.join("client").join("content");
+    common::invented_battle(&GameFamily::Swbf2.content_dir(&client_root));
+    let entry_2004 = format!("swbf1/{map_2004}:rep:conquest");
+    let entry_2005 = "swbf2/yard:cw:duel";
+    let key = dir.join("player.key");
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = |entry: &str| ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec![entry.into()], game_port: Some(0),
+        discovery: false, gate: bfe_test_gate::OPEN, ..Default::default() };
+    let (first_token, second_token, third_token) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+    let next_query = |entry: &str, token: &str| {
+        let config = config(entry);
+        let query = bfe_server::config::query_for_rotation(entry, &config.ai).unwrap();
+        bfe_server::local_server::with_match_param(&bfe_server::config::with_friendly_fire(&query, config.friendly_fire), token)
+    };
+    let gate = bfe_test_gate::OPEN;
+
+    // 1. A 2004 battle, sat out: a real one sends its score table.
+    let first = LocalDedicatedServer::start_with_match_token(&config(&entry_2004), &identity, |_| false, |_, _, _, _, _, _| {},
+        Some(&first_token), None).unwrap();
+    assert_eq!(first.ready.load(std::sync::atomic::Ordering::SeqCst), real.is_some(), "a real 2004 battle admits its world");
+    let port = first.port;
+    let address = format!("127.0.0.1:{port}");
+    let mut sitting = sit_out_of(&address, &client_root, &key, gate, Why::NoMap, &first_token, GameFamily::Swbf1, real.is_some());
+    assert_eq!(sitting.client.lobby.notice.as_ref().map(|notice| notice.mode.as_str()), Some("conquest"));
+    assert!(sitting.message().contains("no Battlefront (2004) map"), "{}", sitting.message());
+    println!("only2005: {}", sitting.message());
+
+    // 2. The server announces the 2005 battle and runs it on the same port: the
+    //    session follows it once the server names it.
+    first.match_rotate(&next_query(entry_2005, &second_token), 200);
+    until(10, "the announcement", || { sitting.step().unwrap(); sitting.client.lobby.next.is_some().then_some(()) });
+    let second = LocalDedicatedServer::start_with_match_token(&config(entry_2005), &identity, |_| false, |_, _, _, _, _, _| {},
+        Some(&second_token), Some(first.hand_over())).unwrap();
+    second.udp.lock().unwrap().pending_match = None;
+    assert_eq!(second.port, port);
+    let next = until(30, "the next battle", || sitting.step().unwrap());
+    assert!(matches!(&next, Next::Announced(query) if query.contains(&second_token)), "{next:?}");
+    drop(sitting);
+
+    // 3. The 2005 battle, played: the digest offered, the battle role signed,
+    //    and the battle's welcome read.
+    let (server, selection, mut endpoint) = info::prepare(&address, &client_root, &key, "Pilot", None, None, gate).unwrap();
+    assert!(selection.family == GameFamily::Swbf2 && !selection.sits_out() && server.query.contains(&second_token), "{}", server.query);
+    let expected = selection.join.clone().unwrap();
+    let mut held = match2005::Held::default();
+    until(10, "the signed answer", || {
+        endpoint.pump(&mut |lane, text, bytes, now| if text || lane == Lane::State { assert!(held.hold(text, bytes, now)); }).unwrap();
+        endpoint.ready().then_some(())
+    });
+    assert_eq!(match2005::accept(&endpoint.server_hello, &expected).unwrap().role, match2005::Role::Battle);
+    let mut receiver = Receiver::new(serde_json::json!({}));
+    let mut welcomed = false;
+    let take = |receiver: &mut Receiver, welcomed: &mut bool, text: bool, bytes: &[u8], now: f64| {
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(bytes) else { return };
+        match event["type"].as_str() {
+            Some("welcome") if text => *welcomed = true,
+            Some("match") if text => receiver.message(true, bytes, now),
+            _ => {}
+        }
+    };
+    for (text, bytes, now) in held.drain() { take(&mut receiver, &mut welcomed, text, &bytes, now); }
+    until(30, "the 2005 battle's welcome", || {
+        endpoint.pump(&mut |_, text, bytes, now| take(&mut receiver, &mut welcomed, text, bytes, now)).unwrap();
+        welcomed.then_some(())
+    });
+
+    // 4. The server announces the next 2004 battle: the battle's receiver takes
+    //    it, the readiness probe finds the server running it, and the join sits
+    //    it out again.
+    second.match_rotate(&next_query(&entry_2004, &third_token), 200);
+    until(10, "the 2004 announcement", || {
+        endpoint.pump(&mut |_, text, bytes, now| if text { take(&mut receiver, &mut welcomed, text, bytes, now); }).unwrap();
+        (receiver.next_match.is_some() || receiver.error().is_some()).then_some(())
+    });
+    assert!(receiver.error().is_none(), "an announced 2004 battle is not refused: {:?}", receiver.error());
+    let announced = receiver.next_match.as_ref().unwrap().query.clone();
+    let third = LocalDedicatedServer::start_with_match_token(&config(&entry_2004), &identity, |_| false, |_, _, _, _, _, _| {},
+        Some(&third_token), Some(second.hand_over())).unwrap();
+    third.udp.lock().unwrap().pending_match = None;
+    let probe = Probe::start(address.clone(), announced);
+    until(30, "the 2004 battle's readiness", || probe.ready().then_some(()));
+    drop(endpoint);
+    let sitting = sit_out_of(&address, &client_root, &key, gate, Why::NoMap, &third_token, GameFamily::Swbf1, real.is_some());
+    assert!(sitting.client.lobby.notice.as_ref().is_some_and(|notice| notice.match_token == third_token));
+    assert!(!client_root.join("maps").exists(), "a 2004 battle sat out reads no 2004 content");
+    drop(sitting);
+    drop(third);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A 2004 battle admits a join that sits it out without naming its match:
+/// when the server moves on to another 2004 battle between discovery and the
+/// handshake, the new battle admits the join and its notice names another
+/// match; the session follows the server's current battle and sits that one
+/// out, with no action of the player's.
+#[test]
+fn a_2004_sit_out_join_admitted_by_the_next_battle_follows_it() {
+    let dir = scratch("stale2004");
+    let (root, map_2004) = content_root(&dir.join("server"), None, false);
+    let client_root = dir.join("client").join("content");
+    common::invented_battle(&GameFamily::Swbf2.content_dir(&client_root));
+    let key = dir.join("player.key");
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec![format!("swbf1/{map_2004}:rep:conquest")],
+        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, ..Default::default() };
+    let (old_token, new_token) = ("d".repeat(32), "e".repeat(32));
+    let first = LocalDedicatedServer::start_with_match_token(&config, &identity, |_| false, |_, _, _, _, _, _| {}, Some(&old_token), None).unwrap();
+    let address = format!("127.0.0.1:{}", first.port);
+    // Discovery names the old battle, which this player, without its map, sits out ...
+    let server = info::Server::read(&address).unwrap();
+    let mut selection = server.selection().unwrap();
+    let hello = info::join_hello(&client_root, &server, &mut selection, "Pilot", bfe_test_gate::OPEN).unwrap();
+    assert!(selection.family == GameFamily::Swbf1 && selection.sits_out() && server.query.contains(&old_token), "{}", server.query);
+    // ... but the next 2004 battle runs on the same port before the handshake.
+    let second = LocalDedicatedServer::start_with_match_token(&config, &identity, |_| false, |_, _, _, _, _, _| {}, Some(&new_token),
+        Some(first.hand_over())).unwrap();
+    let endpoint = bfe_transport::endpoint::Endpoint::connect(&address, info::identity(&key).unwrap(), server.identity().unwrap(), &hello).unwrap();
+    let client = LobbyClient::connect(Box::new(endpoint), selection.join.clone().unwrap());
+    let mut sitting = SitOut::new(client, address.clone(), server.query.clone(), Why::NoMap);
+    let next = until(30, "the server's current battle", || sitting.step().unwrap());
+    assert_eq!(next, Next::Current);
+    assert!(sitting.client.changed());
+    drop(sitting);
+    let sitting = sit_out_of(&address, &client_root, &key, bfe_test_gate::OPEN, Why::NoMap, &new_token, GameFamily::Swbf1, false);
+    assert!(sitting.client.lobby.notice.as_ref().is_some_and(|notice| notice.match_token == new_token));
+    drop(sitting);
+    drop(second);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The order a 2005 join relies on to read its signed answer before anything
+/// of the match (the battle client, `online::client`, checks it before
+/// each pump once the handshake has it): the server's hello is in after a pump
+/// in which nothing of the match arrived, and the match's messages come in a
+/// later pump, however many arrive at once after a long frame.
+#[test]
+fn a_2005_join_has_the_signed_answer_before_any_message_of_the_match() {
+    let dir = scratch("answer");
+    let (root, _) = content_root(&dir.join("server"), None, true);
+    let (client_root, _) = content_root(&dir.join("client"), None, true);
+    let key = dir.join("player.key");
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:duel".into()], game_port: Some(0),
+        discovery: false, gate: bfe_test_gate::OPEN, ..Default::default() };
+    let server = LocalDedicatedServer::start_with_match_token(&config, &identity, |_| false, |_, _, _, _, _, _| {}, Some(&"f".repeat(32)), None).unwrap();
+    let address = format!("127.0.0.1:{}", server.port);
+    let (_, selection, mut endpoint) = info::prepare(&address, &client_root, &key, "Pilot", None, None, bfe_test_gate::OPEN).unwrap();
+    assert!(!selection.sits_out(), "a client with the map plays it");
+    let mut before = 0usize;
+    until(10, "the server's signed hello", || {
+        endpoint.pump(&mut |_, _, _, _| before += 1).unwrap();
+        (!endpoint.server_hello.is_empty()).then_some(())
+    });
+    assert_eq!(before, 0, "nothing of the match comes in or before the pump that brings the answer");
+    let joined = match2005::accept(&endpoint.server_hello, selection.join.as_ref().unwrap()).unwrap();
+    assert_eq!(joined.role, match2005::Role::Battle);
+    // A long frame: what the match sent meanwhile comes in the next pump, after the answer was read.
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut after = 0usize;
+    endpoint.pump(&mut |_, _, _, _| after += 1).unwrap();
+    assert!(after > 0 && endpoint.ready(), "{after}");
+    println!("answer: {after} messages in the first pump after a 1.5 s frame (the hold's bound is {})", match2005::Held::MESSAGES);
+    drop(endpoint);
+    drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }

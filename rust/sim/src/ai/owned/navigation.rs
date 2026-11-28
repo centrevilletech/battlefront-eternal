@@ -993,6 +993,12 @@ impl Navigation {
         let control = binding.control;
         if binding.retiring || control == NO_CONTROL { return None; }
         let mut unit = project(w, &self.classes, &self.actors, actor, env)?;
+        // The game never routes a flyer over the ground graph, and a soldier
+        // holding a Space craft seat moves with its craft: its walk orders
+        // are dropped unplanned.
+        let in_craft = matches!(command, Some((Command::Goto(..), _)))
+            && binding.target.kind == u32::from(crate::gen::KIND_UNIT)
+            && w.in_space_craft(Ref::new(binding.target.slot, binding.target.generation));
         let mut world = World { w, classes: &self.classes, actors: &self.actors, random, env, jet: true };
         let slot = self.ground_helpers.get_mut(key.0.slot as usize)?;
         if !slot.as_ref().is_some_and(|(life, _)| *life == key.0.gen) {
@@ -1010,6 +1016,7 @@ impl Navigation {
         match command {
                 Command::Attach|Command::FlightPath(..)=>unreachable!(),
                 Command::Update(dt) => self.nav.swbf2_control_update(control, dt, &mut unit, &mut world),
+                Command::Goto(..) if in_craft => self.nav.swbf2_ground_abandon(h),
                 Command::Goto(p, m) => self.nav.ground_approach(h, &mut unit, &mut world, p, m, combat),
                 Command::Tick(dt) => self.nav.swbf2_ground_tick(h, &mut unit, &mut world, dt),
                 Command::Stop => self.nav.swbf2_ground_stop(h, &mut unit, &mut world),
@@ -1696,6 +1703,9 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
                 .or_else(|| super::walk::support(self.w, point, 8., 8.))
         }
     }
+    fn column_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
+    }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::support(self.w, p, 0.32, 1.25)
     }
@@ -1809,6 +1819,9 @@ impl Swbf2GotoWorld for World<'_> {
     }
     fn approach_floor(&mut self, point: Vec3) -> Option<Vec3> {
         self.foot(point).or_else(|| super::walk::support(self.w, point, 8., 8.))
+    }
+    fn column_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
     }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> { super::walk::support(self.w, p, 0.32, 1.25) }
     fn as_goto_world_mut(&mut self) -> &mut dyn GotoWorld {

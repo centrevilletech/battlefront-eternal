@@ -1,43 +1,30 @@
 //! Slint synchronization and callback dispatch for the Instant Action flow
-//! (`Singleplayer`, `InstantAction`, `InstantActionEra`) and the loading
+//! (`Singleplayer`, `InstantAction`) and the loading
 //! screen's Saira page overlay (`LoadingPageOverlay`).
 
 use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
     slint_models::sync_rows,
-    slint_ui::{GameUi, IaModel, ListEntry, MenuRowItem, Theme},
+    slint_mp::{moved_value, playlist_cells, setting_row, stepped_value, sync_cells},
+    slint_pictures::{AsyncPictureCache, PictureLookup},
+    slint_ui::{GameUi, IaModel, ListEntry, MenuRowItem, PickTick, SettingRow, Theme},
 };
 use crate::audio::SharedAudioRouter;
-use bfe_shell::screens::{IaFocus, ScreenId};
-use slint::{ComponentHandle, Model, SharedString, VecModel};
+use bfe_shell::screens::{host, ia_setup::IaControl, match_pages, picker, ScreenId, ShellApp};
+use slint::{ComponentHandle, SharedString, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) enum IaAction {
     SpRowSelected(usize),
     SpRowActivated(usize),
     Back,
-    IaFocused(i32),
-    GamePicked(usize),
-    OpeningPicked(usize),
-    IaMapSelected(usize),
-    IaMapActivated(usize),
-    IaPlaylistSelected(usize),
-    IaPlaylistActivated(usize),
-    IaAdd,
-    IaRemove,
-    IaOrderToggled,
-    IaLaunch,
-    EraRowSelected(usize),
-    EraRowActivated(usize),
-}
-
-/// What a list row shows, kept beside its model so an unchanged row is never rewritten.
-#[derive(Clone, PartialEq)]
-struct EntryKey {
-    name: String,
-    badge: &'static str,
-    disabled: bool,
+    /// An action of the Instant Action screen's shared picker.
+    Setup(IaControl),
+    /// A settings row stepped by its arrows (row, -1 or 1).
+    SetupStepped(i32, i32),
+    /// A settings slider moved to a fraction of its range (row, fraction).
+    SetupMoved(i32, f32),
 }
 
 /// The list models behind the Instant Action screens. Each lives as long as the screens and is set
@@ -45,13 +32,18 @@ struct EntryKey {
 /// held press and click timing from frame to frame.
 struct IaModels {
     sp_rows: Rc<VecModel<MenuRowItem>>,
-    era_rows: Rc<VecModel<MenuRowItem>>,
-    game_choices: Rc<VecModel<SharedString>>,
-    game_disabled: Rc<VecModel<bool>>,
+    games: Rc<VecModel<SharedString>>,
     maps: Rc<VecModel<ListEntry>>,
-    maps_shown: RefCell<Vec<EntryKey>>,
+    maps_shown: RefCell<Vec<Vec<String>>>,
+    modes: Rc<VecModel<PickTick>>,
+    eras: Rc<VecModel<PickTick>>,
     playlist: Rc<VecModel<ListEntry>>,
-    playlist_shown: RefCell<Vec<EntryKey>>,
+    playlist_shown: RefCell<Vec<Vec<String>>>,
+    ready: Rc<VecModel<SharedString>>,
+    pages: Rc<VecModel<SharedString>>,
+    settings: Rc<VecModel<SettingRow>>,
+    /// The map picture last applied (`(path, ready)`), so each file decodes off-thread once.
+    picture: RefCell<Option<(String, bool)>>,
 }
 
 /// The Slint callbacks' queue of actions, and the list models `sync_ia` keeps up to date.
@@ -65,20 +57,27 @@ pub(super) fn register_ia(root: &GameUi) -> IaActionQueue {
     let ia = root.global::<IaModel>();
     let models = IaModels {
         sp_rows: Rc::new(VecModel::default()),
-        era_rows: Rc::new(VecModel::default()),
-        game_choices: Rc::new(VecModel::default()),
-        game_disabled: Rc::new(VecModel::default()),
+        games: Rc::new(VecModel::default()),
         maps: Rc::new(VecModel::default()),
         maps_shown: RefCell::new(Vec::new()),
+        modes: Rc::new(VecModel::default()),
+        eras: Rc::new(VecModel::default()),
         playlist: Rc::new(VecModel::default()),
         playlist_shown: RefCell::new(Vec::new()),
+        ready: Rc::new(VecModel::default()),
+        pages: Rc::new(VecModel::default()),
+        settings: Rc::new(VecModel::default()),
+        picture: RefCell::new(None),
     };
     ia.set_sp_rows(models.sp_rows.clone().into());
-    ia.set_era_rows(models.era_rows.clone().into());
-    ia.set_game_choices(models.game_choices.clone().into());
-    ia.set_game_disabled(models.game_disabled.clone().into());
-    ia.set_maps(models.maps.clone().into());
-    ia.set_playlist(models.playlist.clone().into());
+    ia.set_setup_games(models.games.clone().into());
+    ia.set_setup_maps(models.maps.clone().into());
+    ia.set_setup_modes(models.modes.clone().into());
+    ia.set_setup_eras(models.eras.clone().into());
+    ia.set_setup_playlist(models.playlist.clone().into());
+    ia.set_setup_ready_options(models.ready.clone().into());
+    ia.set_setup_pages(models.pages.clone().into());
+    ia.set_setup_settings(models.settings.clone().into());
 
     {
         let q = queue.clone();
@@ -100,149 +99,56 @@ pub(super) fn register_ia(root: &GameUi) -> IaActionQueue {
         let q = queue.clone();
         ia.on_sp_back(move || q.borrow_mut().push(IaAction::Back));
     }
+    // The shared picker: each callback is one `IaControl`.
+    let index = |idx: i32| idx.max(0) as usize;
+    let push = |control: fn(usize) -> IaControl| {
+        let q = queue.clone();
+        move |idx: i32| q.borrow_mut().push(IaAction::Setup(control(index(idx))))
+    };
+    ia.on_setup_game_selected(push(IaControl::Game));
+    ia.on_setup_map_selected(push(IaControl::Map));
+    ia.on_setup_mode_toggled(push(IaControl::Mode));
+    ia.on_setup_era_toggled(push(IaControl::Era));
+    ia.on_setup_entry_selected(push(IaControl::Entry));
     {
         let q = queue.clone();
-        ia.on_game_selected(move |idx| {
-            if idx >= 0 {
-                q.borrow_mut().push(IaAction::GamePicked(idx as usize));
-            }
-        });
-    }
-    ia.set_developer_openings(super::instant::enabled());
-    {
-        let q = queue.clone();
-        ia.on_opening_selected(move |idx| {
-            if let Ok(index) = usize::try_from(idx) {
-                q.borrow_mut().push(IaAction::OpeningPicked(index));
-            }
-        });
-    }
-    {
-        let q = queue.clone();
-        ia.on_ia_focused(move |slot| q.borrow_mut().push(IaAction::IaFocused(slot)));
-    }
-    {
-        let q = queue.clone();
-        ia.on_ia_map_selected(move |idx| {
-            if idx >= 0 {
-                q.borrow_mut().push(IaAction::IaMapSelected(idx as usize));
+        // Entry 0 is the list's own heading ("TAKE A READY-MADE LIST").
+        ia.on_setup_ready_selected(move |idx| {
+            if idx > 0 {
+                q.borrow_mut().push(IaAction::Setup(IaControl::Ready(idx as usize - 1)));
             }
         });
     }
     {
         let q = queue.clone();
-        ia.on_ia_map_activated(move |idx| {
-            if idx >= 0 {
-                q.borrow_mut().push(IaAction::IaMapActivated(idx as usize));
-            }
+        ia.on_setup_page_chosen(move |idx| {
+            q.borrow_mut().push(IaAction::Setup(IaControl::Page((idx >= 0).then_some(idx as usize))))
         });
     }
+    let plain = |control: IaControl| {
+        let q = queue.clone();
+        move || q.borrow_mut().push(IaAction::Setup(control.clone()))
+    };
+    ia.on_setup_select_all(plain(IaControl::SelectAll));
+    ia.on_setup_add(plain(IaControl::AddMaps));
+    ia.on_setup_remove(plain(IaControl::Remove));
+    ia.on_setup_remove_all(plain(IaControl::RemoveAll));
+    ia.on_setup_back(plain(IaControl::Back));
+    ia.on_setup_launch(plain(IaControl::Launch));
     {
         let q = queue.clone();
-        ia.on_ia_playlist_selected(move |idx| {
-            if idx >= 0 {
-                q.borrow_mut()
-                    .push(IaAction::IaPlaylistSelected(idx as usize));
-            }
-        });
+        ia.on_setup_move(move |delta| q.borrow_mut().push(IaAction::Setup(IaControl::Move(delta as isize))));
     }
     {
         let q = queue.clone();
-        ia.on_ia_playlist_activated(move |idx| {
-            if idx >= 0 {
-                q.borrow_mut()
-                    .push(IaAction::IaPlaylistActivated(idx as usize));
-            }
-        });
+        ia.on_setup_setting_stepped(move |row, delta| q.borrow_mut().push(IaAction::SetupStepped(row, delta)));
     }
     {
         let q = queue.clone();
-        ia.on_ia_add(move || q.borrow_mut().push(IaAction::IaAdd));
-    }
-    {
-        let q = queue.clone();
-        ia.on_ia_remove(move || q.borrow_mut().push(IaAction::IaRemove));
-    }
-    {
-        let q = queue.clone();
-        ia.on_ia_order_toggled(move || q.borrow_mut().push(IaAction::IaOrderToggled));
-    }
-    {
-        let q = queue.clone();
-        ia.on_ia_launch(move || q.borrow_mut().push(IaAction::IaLaunch));
-    }
-    {
-        let q = queue.clone();
-        ia.on_ia_back(move || q.borrow_mut().push(IaAction::Back));
-    }
-    {
-        let q = queue.clone();
-        ia.on_era_row_selected(move |idx| {
-            if idx >= 0 {
-                q.borrow_mut().push(IaAction::EraRowSelected(idx as usize));
-            }
-        });
-    }
-    {
-        let q = queue.clone();
-        ia.on_era_row_activated(move |idx| {
-            if idx >= 0 {
-                q.borrow_mut().push(IaAction::EraRowActivated(idx as usize));
-            }
-        });
-    }
-    {
-        let q = queue.clone();
-        ia.on_era_back(move || q.borrow_mut().push(IaAction::Back));
+        ia.on_setup_setting_moved(move |row, fraction| q.borrow_mut().push(IaAction::SetupMoved(row, fraction)));
     }
 
     IaActionQueue { actions: queue, models }
-}
-
-fn focus_to_slot(focus: IaFocus) -> i32 {
-    match focus {
-        IaFocus::Available => 0,
-        IaFocus::Add => 1,
-        IaFocus::Remove => 2,
-        IaFocus::Selected => 3,
-        IaFocus::Back => 4,
-        IaFocus::Order => 5,
-        IaFocus::Launch => 6,
-    }
-}
-
-fn slot_to_focus(slot: i32) -> IaFocus {
-    match slot {
-        1 => IaFocus::Add,
-        2 => IaFocus::Remove,
-        3 => IaFocus::Selected,
-        4 => IaFocus::Back,
-        5 => IaFocus::Order,
-        6 => IaFocus::Launch,
-        _ => IaFocus::Available,
-    }
-}
-
-/// Brings `model` to `next` row by row, like `sync_rows`, comparing the `EntryKey`s of what is shown
-/// (a row's cell model is new each time it is built, so the rows themselves cannot be compared).
-fn sync_entries(model: &VecModel<ListEntry>, shown: &RefCell<Vec<EntryKey>>, next: Vec<EntryKey>) {
-    let mut shown = shown.borrow_mut();
-    let entry = |key: &EntryKey| ListEntry {
-        cells: slint::ModelRc::new(VecModel::from(vec![SharedString::from(key.name.as_str())])),
-        badge: key.badge.into(),
-        disabled: key.disabled,
-    };
-    for (row, key) in next.iter().enumerate() {
-        match shown.get(row) {
-            Some(old) if old == key => {}
-            Some(_) => model.set_row_data(row, entry(key)),
-            None => model.push(entry(key)),
-        }
-    }
-    for row in (next.len()..shown.len()).rev() {
-        model.remove(row);
-    }
-    *shown = next;
 }
 
 fn menu_items(rows: &[bfe_shell::screens::MenuRow]) -> Vec<MenuRowItem> {
@@ -255,14 +161,23 @@ fn menu_items(rows: &[bfe_shell::screens::MenuRow]) -> Vec<MenuRowItem> {
         .collect()
 }
 
-pub(super) fn sync_ia(root: &GameUi, queue: &IaActionQueue, shell: &mut ShellHost, shell_visible: bool) {
+pub(super) fn sync_ia(
+    root: &GameUi,
+    queue: &IaActionQueue,
+    shell: &mut ShellHost,
+    pictures: &mut AsyncPictureCache,
+    shell_visible: bool,
+) {
     let models = &queue.models;
     let menu_theme = match shell.app.settings.menu_theme.as_str() {
         "bf1" => "bf1",
         "bf2" => "bf2",
         _ => "eternal",
     };
-    root.global::<Theme>().set_menu_theme(menu_theme.into());
+    let theme = root.global::<Theme>();
+    if theme.get_menu_theme().as_str() != menu_theme {
+        theme.set_menu_theme(menu_theme.into());
+    }
 
     let ia = root.global::<IaModel>();
     let backdrop = shell.map_load_text();
@@ -291,9 +206,6 @@ pub(super) fn sync_ia(root: &GameUi, queue: &IaActionQueue, shell: &mut ShellHos
         ia.set_loading_visible(false);
     }
 
-    if ia.get_choosing_opening() && (!shell_visible || shell.app.current_screen() != ScreenId::InstantAction) {
-        ia.set_choosing_opening(false);
-    }
     if !shell_visible {
         return;
     }
@@ -315,126 +227,7 @@ pub(super) fn sync_ia(root: &GameUi, queue: &IaActionQueue, shell: &mut ShellHos
                 ia.set_sp_selected(sp_sel);
             }
         }
-        ScreenId::InstantAction => {
-            let game_opts = shell.app.ia_game_picker_options();
-            let available = |family| family == bfe_family::GameFamily::Swbf2 && super::instant::enabled();
-            let choices: Vec<SharedString> = game_opts.iter().map(|(family, label, _)| {
-                if available(*family) { "BATTLEFRONT II (2005)".into() } else { (*label).into() }
-            }).collect();
-            let disabled: Vec<bool> = game_opts.iter().map(|(family, _, enabled)| !*enabled && !available(*family)).collect();
-            sync_rows(&models.game_choices, &choices);
-            sync_rows(&models.game_disabled, &disabled);
-            let game_idx = game_opts
-                .iter()
-                .position(|(family, _, _)| *family == shell.app.ia_family)
-                .unwrap_or(0) as i32;
-            if ia.get_game_index() != game_idx {
-                ia.set_game_index(game_idx);
-            }
-
-            let maps: Vec<EntryKey> = shell
-                .app
-                .data
-                .maps
-                .iter()
-                .map(|m| EntryKey {
-                    name: m.name.clone(),
-                    badge: "",
-                    disabled: m.extracted == Some(false),
-                })
-                .collect();
-            sync_entries(&models.maps, &models.maps_shown, maps);
-            let avail_idx = shell.app.ia_available_selected as i32;
-            if ia.get_map_index() != avail_idx {
-                ia.set_map_index(avail_idx);
-            }
-
-            let playlist: Vec<EntryKey> = shell
-                .app
-                .ia_entries
-                .iter()
-                .map(|entry| {
-                    let name = shell
-                        .app
-                        .data
-                        .maps
-                        .iter()
-                        .find(|m| m.family == entry.family && m.id == entry.map)
-                        .map(|m| m.name.as_str())
-                        .unwrap_or(entry.map.as_str());
-                    let badge = playlist_badge(entry.era.as_deref());
-                    EntryKey { name: name.to_string(), badge, disabled: false }
-                })
-                .collect();
-            sync_entries(&models.playlist, &models.playlist_shown, playlist);
-            let p_count = shell.app.ia_entries.len() as i32;
-            if ia.get_playlist_count() != p_count {
-                ia.set_playlist_count(p_count);
-            }
-            let sel_idx = if shell.app.ia_entries.is_empty() {
-                -1
-            } else {
-                shell.app.ia_selected_cursor as i32
-            };
-            if ia.get_playlist_index() != sel_idx {
-                ia.set_playlist_index(sel_idx);
-            }
-
-            let caption = shell
-                .app
-                .data
-                .maps
-                .get(shell.app.ia_available_selected)
-                .map(|m| m.name.as_str())
-                .unwrap_or("");
-            if ia.get_preview_caption().as_str() != caption {
-                ia.set_preview_caption(caption.into());
-            }
-
-            let [pw, ph] = shell.preview_texture.size;
-            if shell.preview_movies.has_frame() && pw > 0 && ph > 0 {
-                let image = unsafe {
-                    slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                        shell.preview_texture.texture.0,
-                        (pw as u32, ph as u32).into(),
-                    )
-                    .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
-                    .build()
-                };
-                ia.set_preview_frame(image);
-                ia.set_preview_visible(true);
-            } else {
-                ia.set_preview_visible(false);
-            }
-
-            let order_label = if shell.app.ia_random {
-                "RANDOM ORDER"
-            } else {
-                "PLAY IN ORDER"
-            };
-            if ia.get_ia_order_label().as_str() != order_label {
-                ia.set_ia_order_label(order_label.into());
-            }
-
-            let slot = focus_to_slot(shell.app.ia_focus);
-            if ia.get_ia_focus() != slot {
-                ia.set_ia_focus(slot);
-            }
-        }
-        ScreenId::InstantActionEra => {
-            let title = shell.app.screen_title(ScreenId::InstantActionEra);
-            if ia.get_era_map_title().as_str() != title {
-                ia.set_era_map_title(title.into());
-            }
-            sync_rows(
-                &models.era_rows,
-                &menu_items(&shell.app.rows_for(ScreenId::InstantActionEra)),
-            );
-            let era_sel = shell.app.selected_row_index(ScreenId::InstantActionEra) as i32;
-            if ia.get_era_selected() != era_sel {
-                ia.set_era_selected(era_sel);
-            }
-        }
+        ScreenId::InstantAction => sync_setup(&ia, models, &shell.app, pictures),
         _ => {}
     }
 }
@@ -461,104 +254,22 @@ pub(super) fn drain_ia(
                 shell.handle_key("Enter", settings, audio_router)
             }
             IaAction::Back => shell.handle_key("Escape", settings, audio_router),
-            IaAction::IaFocused(slot) => {
-                let next_focus = slot_to_focus(slot);
-                if shell.app.ia_focus != next_focus {
-                    shell.app.ia_focus = next_focus;
-                    shell.app.sound_queue.push("shell_select_change");
+            IaAction::Setup(control) => {
+                shell.app.ia_control(control);
+                shell.flush_events(settings, audio_router)
+            }
+            IaAction::SetupStepped(row, delta) => {
+                if let Some(control) = shown_control(&shell.app, row) {
+                    let value = stepped_value(control, &shown_values(&shell.app), delta);
+                    shell.app.ia_control(IaControl::Setting(control.id.to_string(), value));
                 }
                 shell.flush_events(settings, audio_router)
             }
-            IaAction::GamePicked(idx) => {
-                let options = shell.app.ia_game_picker_options();
-                if let Some((family, _, _)) = options.get(idx).copied() {
-                    shell.app.ia_select_family(family);
+            IaAction::SetupMoved(row, fraction) => {
+                if let Some((control, value)) = shown_control(&shell.app, row).and_then(|c| moved_value(c, fraction).map(|v| (c, v))) {
+                    shell.app.ia_control(IaControl::Setting(control.id.to_string(), value));
                 }
                 shell.flush_events(settings, audio_router)
-            }
-            IaAction::OpeningPicked(idx) => {
-                let missions = ["swbf2/tat2:gcw:eli", "swbf2/spa6:cw:ass"];
-                if let Some(mission) = missions.get(idx).filter(|_| super::instant::enabled()) {
-                    if let Ok(request) = super::script::script_request(mission) {
-                        return Some(ShellTransition::StartInstantAction(request));
-                    }
-                }
-                None
-            }
-            IaAction::IaMapSelected(idx) => {
-                shell.app.ia_focus = IaFocus::Available;
-                if idx < shell.app.data.maps.len() && shell.app.ia_available_selected != idx {
-                    shell.app.ia_available_selected = idx;
-                    shell.app.sound_queue.push("shell_select_change");
-                    let map_id = shell.app.data.maps.get(idx).map(|m| m.id.clone());
-                    let ev = shell.app.media.preview(&shell.app.data, map_id.as_deref());
-                    shell.app.media_events.push(ev);
-                }
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::IaMapActivated(idx) => {
-                shell.app.ia_focus = IaFocus::Available;
-                if idx < shell.app.data.maps.len() && shell.app.ia_available_selected != idx {
-                    shell.app.ia_available_selected = idx;
-                    let map_id = shell.app.data.maps.get(idx).map(|m| m.id.clone());
-                    let ev = shell.app.media.preview(&shell.app.data, map_id.as_deref());
-                    shell.app.media_events.push(ev);
-                }
-                shell.app.ia_add();
-                if shell.app.current_screen() == ScreenId::InstantActionEra {
-                    shell.app.row_cursor.insert("ia-era", 0);
-                }
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::IaPlaylistSelected(idx) => {
-                shell.app.ia_focus = IaFocus::Selected;
-                if idx < shell.app.ia_entries.len() && shell.app.ia_selected_cursor != idx {
-                    shell.app.ia_selected_cursor = idx;
-                    shell.app.sound_queue.push("shell_select_change");
-                }
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::IaPlaylistActivated(idx) => {
-                shell.app.ia_focus = IaFocus::Selected;
-                if idx < shell.app.ia_entries.len() {
-                    shell.app.ia_selected_cursor = idx;
-                }
-                shell.app.ia_remove();
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::IaAdd => {
-                shell.app.ia_focus = IaFocus::Add;
-                shell.app.ia_add();
-                if shell.app.current_screen() == ScreenId::InstantActionEra {
-                    shell.app.row_cursor.insert("ia-era", 0);
-                }
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::IaRemove => {
-                shell.app.ia_focus = IaFocus::Remove;
-                shell.app.ia_remove();
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::IaOrderToggled => {
-                shell.app.ia_focus = IaFocus::Order;
-                shell.app.ia_toggle_order();
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::IaLaunch => {
-                shell.app.ia_focus = IaFocus::Launch;
-                shell.handle_key("Enter", settings, audio_router)
-            }
-            IaAction::EraRowSelected(idx) => {
-                shell
-                    .app
-                    .set_selected_row_index(ScreenId::InstantActionEra, idx);
-                shell.flush_events(settings, audio_router)
-            }
-            IaAction::EraRowActivated(idx) => {
-                shell
-                    .app
-                    .set_selected_row_index(ScreenId::InstantActionEra, idx);
-                shell.handle_key("Enter", settings, audio_router)
             }
         };
         if next.is_some() {
@@ -568,27 +279,108 @@ pub(super) fn drain_ia(
     transition
 }
 
-/// The faction badge of an Instant Action playlist row, from the entry's era.
-/// A stored `rep` or `cis` names the Clone Wars factions as `cw` does.
-pub(super) fn playlist_badge(era: Option<&str>) -> &'static str {
-    if matches!(era, Some("cw" | "rep" | "cis")) {
-        "REP|CIS"
+/// The Instant Action screen as the shared picker shows it: the games the player
+/// has prepared, every map of the chosen one with every mode and era it offers,
+/// the playlist of both games, and the settings page chosen (no Host page).
+fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut AsyncPictureCache) {
+    let setup = &app.ia_setup;
+    let picker = &setup.picker;
+    let games = app.ia_game_picker_options();
+    let labels: Vec<SharedString> = games.iter().map(|(_, label)| SharedString::from(*label)).collect();
+    sync_rows(&models.games, &labels);
+    ia.set_setup_game_index(games.iter().position(|(family, _)| *family == picker.family).unwrap_or(0) as i32);
+
+    let maps = app.ia_maps();
+    let rows: Vec<Vec<String>> = maps
+        .iter()
+        .map(|m| if m.any_playable() { vec![m.name.clone()] } else { vec![m.name.clone(), "NOT YET".to_string()] })
+        .collect();
+    sync_cells(&models.maps, &models.maps_shown, rows);
+    ia.set_setup_map_index(picker.map.min(maps.len().saturating_sub(1)) as i32);
+    ia.set_setup_all_maps(picker.all);
+    let modes: Vec<PickTick> = picker
+        .modes(&maps)
+        .iter()
+        .map(|m| PickTick { label: m.label.clone().into(), ticked: picker.mode_ticked(&maps, &m.code), playable: !m.playable.is_empty() })
+        .collect();
+    sync_rows(&models.modes, &modes);
+    let eras: Vec<PickTick> = picker
+        .eras(&maps)
+        .into_iter()
+        .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: label.into(), playable })
+        .collect();
+    sync_rows(&models.eras, &eras);
+    let (title, line) = if maps.is_empty() {
+        (host::game_name(picker.family).to_string(), host::catalog_note(picker.family).to_string())
     } else {
-        "IMP|REB"
+        picker::description(picker, &maps)
+    };
+    ia.set_setup_desc_title(title.into());
+    ia.set_setup_desc_line(line.into());
+    let picture = picker::picture(picker, &maps);
+    let mut shown = models.picture.borrow_mut();
+    match picture {
+        None => {
+            if shown.is_some() {
+                ia.set_setup_has_picture(false);
+                ia.set_setup_picture(Default::default());
+                *shown = None;
+            }
+        }
+        Some(path) => {
+            let already_ready = shown
+                .as_ref()
+                .is_some_and(|(cur, ready)| *ready && *cur == path);
+            if !already_ready {
+                match pictures.get_file(&path) {
+                    PictureLookup::Ready(image) => {
+                        ia.set_setup_has_picture(image.is_some());
+                        ia.set_setup_picture(image.unwrap_or_default());
+                        *shown = Some((path, true));
+                    }
+                    PictureLookup::Pending => {
+                        if shown.as_ref().map(|(cur, _)| cur.as_str()) != Some(path.as_str()) {
+                            ia.set_setup_has_picture(false);
+                            ia.set_setup_picture(Default::default());
+                            *shown = Some((path, false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    drop(shown);
+
+    sync_cells(&models.playlist, &models.playlist_shown, playlist_cells(&app.data, &app.ia_entries));
+    ia.set_setup_playlist_index(picker.entry as i32);
+    let note = setup.error.clone().unwrap_or_else(|| host::playlist_summary(&app.ia_entries));
+    ia.set_setup_playlist_note(note.into());
+    let mut ready: Vec<SharedString> = vec!["TAKE A READY-MADE LIST".into()];
+    ready.extend(host::ReadyMade::ALL.iter().map(|r| SharedString::from(r.label())));
+    sync_rows(&models.ready, &ready);
+    ia.set_setup_ready_index(0);
+
+    let pages = ShellApp::ia_pages();
+    let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(p.label())).collect();
+    sync_rows(&models.pages, &labels);
+    ia.set_setup_page_index(setup.page.and_then(|page| pages.iter().position(|p| *p == page)).map_or(-1, |i| i as i32));
+    if let Some(page) = setup.page {
+        let values = shown_values(app);
+        let settings: Vec<SettingRow> = match_pages::controls(page)
+            .map(|c| setting_row(c, &values))
+            .collect();
+        sync_rows(&models.settings, &settings);
     }
 }
 
-#[cfg(test)]
-mod badge_tests {
-    use super::playlist_badge;
+/// The settings values as the page shows them (Map Playlist follows the playlist's order).
+fn shown_values(app: &ShellApp) -> match_pages::Values {
+    let mut values = app.ia_setup.settings.clone();
+    values.insert("mapOrder".to_string(), app.ia_setting("mapOrder"));
+    values
+}
 
-    #[test]
-    fn a_playlist_row_shows_the_factions_of_its_era() {
-        for era in ["cw", "rep", "cis"] {
-            assert_eq!(playlist_badge(Some(era)), "REP|CIS", "{era}");
-        }
-        for era in [Some("gcw"), Some("all"), Some("imp"), Some("ewk"), Some("REP"), None] {
-            assert_eq!(playlist_badge(era), "IMP|REB", "{era:?}");
-        }
-    }
+/// The control on row `row` of the settings page shown.
+fn shown_control(app: &ShellApp, row: i32) -> Option<&'static match_pages::Control> {
+    app.ia_setup.page.and_then(|page| match_pages::controls(page).nth(row.max(0) as usize))
 }

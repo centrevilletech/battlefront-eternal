@@ -6,6 +6,8 @@ import { Interaction } from "interaction.slint";
 export component PageSlider inherits Interaction {
     in-out property <float> value: 0.5;
     in property <float> step: 0.05;
+    // Leaf fade supplied by OptionRow so sliders never allocate nested offscreen layers.
+    in property <float> fade: 1;
     callback value-changed(float);
     // The slider (.bfe-slider) uses the pointer cursor; the host maps no resize cursors.
     cursor: pointer;
@@ -13,7 +15,7 @@ export component PageSlider inherits Interaction {
     preferred-width: 220px;
     preferred-height: 32px;
     height: self.preferred-height;
-    opacity: root.visual-state == ControlState.disabled ? Theme.option-disabled-opacity : 1;
+    property <float> slider-alpha: (root.visual-state == ControlState.disabled ? Theme.option-disabled-opacity : 1) * root.fade;
     public function set-fraction(fraction: float) {
         if (!root.disabled) {
             root.value = min(1, max(0, fraction));
@@ -29,12 +31,16 @@ export component PageSlider inherits Interaction {
         height: Theme.slider-height;
         background: Theme.bfe-track;
         border-radius: Theme.bfe-track-radius;
-        Rectangle {
-            x: 0px; y: 0px; height: parent.height;
-            width: parent.width * root.value;
-            background: Theme.bfe-accent-fill;
-            border-radius: Theme.bfe-track-radius;
-        }
+        opacity: root.slider-alpha;
+    }
+    Rectangle {
+        x: 0px;
+        y: (parent.height - Theme.slider-height) / 2;
+        height: Theme.slider-height;
+        width: parent.width * root.value;
+        background: Theme.bfe-accent-fill;
+        border-radius: Theme.bfe-track-radius;
+        opacity: root.slider-alpha;
     }
     Rectangle {
         x: root.width * root.value - self.width / 2;
@@ -48,5 +54,6 @@ export component PageSlider inherits Interaction {
         drop-shadow-offset-y: 1px;
         drop-shadow-blur: 4px;
         drop-shadow-color: rgba(0,0,0,0.6);
+        opacity: root.slider-alpha;
     }
 }

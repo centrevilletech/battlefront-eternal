@@ -26,6 +26,9 @@ pub enum SaberEvent {
     Extinguish { owner: usize, weapon_class_hash: u32 },
     /// Declarative blade toggle; triggers ignite/extinguish only on state change.
     SetBladeActive { owner: usize, weapon_class_hash: u32, active: bool },
+    /// Declarative per-blade lit bitmask (bits 0..4); plays `TurnOnSound` when any bit
+    /// rises, `TurnOffSound` when any bit falls, and runs `OnSound` while non-zero.
+    SetBladeMask { owner: usize, weapon_class_hash: u32, lit_mask: u8 },
     /// Suspends or resumes the in-hand blade hum while the saber is in flight
     /// without playing TurnOffSound or TurnOnSound.
     SetThrown { owner: usize, thrown: bool },
@@ -45,6 +48,7 @@ pub enum SaberEvent {
 #[derive(Clone, Copy)]
 struct SaberOwner {
     active: bool,
+    lit_mask: u8,
     thrown: bool,
     weapon_class: usize,
     hum_voice: u64,
@@ -56,6 +60,7 @@ impl Default for SaberOwner {
     fn default() -> Self {
         Self {
             active: false,
+            lit_mask: 0,
             thrown: false,
             weapon_class: NONE,
             hum_voice: SILENT,
@@ -194,6 +199,13 @@ impl Phase {
                     } else if !active && was {
                         let cls = self.swbf2_class_by_hash(weapon_class_hash).unwrap_or(NONE);
                         self.saber_extinguish(owner, cls);
+                    }
+                }
+                SaberEvent::SetBladeMask { owner, weapon_class_hash, lit_mask } => {
+                    let cls = self.swbf2_class_by_hash(weapon_class_hash).unwrap_or(NONE);
+                    if self.saber_set_mask(owner, cls, lit_mask & 0x0f) {
+                        hum_attempted[hum_attempted_len] = owner;
+                        hum_attempted_len += 1;
                     }
                 }
                 SaberEvent::SetThrown { owner, thrown } => {
@@ -424,6 +436,7 @@ impl Phase {
         if let Some(swbf2) = self.swbf2_mut() {
             swbf2.sabers.owners[owner] = SaberOwner {
                 active: true,
+                lit_mask: 0x0f,
                 thrown: false,
                 weapon_class,
                 hum_voice,
@@ -431,6 +444,82 @@ impl Phase {
                 generation,
             };
         }
+    }
+
+    fn saber_set_mask(&mut self, owner: usize, weapon_class: usize, lit_mask: u8) -> bool {
+        let Some(prev) = self.swbf2().and_then(|s| s.sabers.owners.get(owner).copied()) else {
+            return false;
+        };
+        let cls = if weapon_class != NONE { weapon_class } else { prev.weapon_class };
+        let same_weapon = prev.active && (cls == NONE || prev.weapon_class == cls);
+        let prev_mask = if same_weapon { prev.lit_mask } else { 0 };
+        if same_weapon && prev_mask == lit_mask {
+            return false;
+        }
+        let turned_on = (lit_mask & !prev_mask) != 0;
+        let turned_off = (!lit_mask & prev_mask) != 0;
+        let (turn_on, turn_off, on_hum) = self
+            .swbf2()
+            .and_then(|s| s.classes.get(cls))
+            .map_or((NONE, NONE, NONE), |c| (c.saber_turn_on, c.saber_turn_off, c.saber_on_hum));
+        if lit_mask == 0 {
+            if let Some(swbf2) = self.swbf2_mut() {
+                swbf2.sabers.owners[owner] = SaberOwner::default();
+                swbf2.sabers.cancel_owner_swings(owner);
+            }
+            if prev.hum_voice != SILENT {
+                self.stop(prev.hum_voice, 0.08);
+            }
+            if turned_off {
+                self.play_sound_at(turn_off, SABER_CATEGORY, owner, None, Some(false));
+            }
+            return false;
+        }
+        if cls == NONE {
+            return false;
+        }
+        if turned_on {
+            self.play_sound_at(turn_on, SABER_CATEGORY, owner, None, Some(false));
+        }
+        if turned_off {
+            self.play_sound_at(turn_off, SABER_CATEGORY, owner, None, Some(false));
+        }
+        let mut hum_attempted = false;
+        let (hum_voice, hum_retry) = if same_weapon && prev.hum_voice != SILENT && self.playing(prev.hum_voice) {
+            (prev.hum_voice, prev.hum_retry)
+        } else {
+            if prev.hum_voice != SILENT {
+                self.stop(prev.hum_voice, 0.04);
+            }
+            let mut retry = LoopRetry::default();
+            let voice = if !prev.thrown && on_hum != NONE {
+                let had_room = self.swbf2_loop_has_room(on_hum, false);
+                let v = self.play_sound_at(on_hum, SABER_CATEGORY, owner, None, Some(true));
+                let live = self.playing(v);
+                retry.record(live, had_room);
+                hum_attempted = true;
+                if live { v } else { SILENT }
+            } else {
+                SILENT
+            };
+            (voice, retry)
+        };
+        let generation = self
+            .emitters
+            .get(owner)
+            .map_or(-1.0, |r| r[e::GENERATION]);
+        if let Some(swbf2) = self.swbf2_mut() {
+            swbf2.sabers.owners[owner] = SaberOwner {
+                active: true,
+                lit_mask,
+                thrown: prev.thrown,
+                weapon_class: cls,
+                hum_voice,
+                hum_retry,
+                generation,
+            };
+        }
+        hum_attempted
     }
 
     fn saber_extinguish(&mut self, owner: usize, weapon_class: usize) {

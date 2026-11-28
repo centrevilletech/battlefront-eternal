@@ -18,7 +18,7 @@ use crate::{
         soldier::{
             swbf2::{
                 classes::{self, control_speed, pairs},
-                Actions, Roll, State, Step, Tumble, TumblePhase, Tuning, TurnScales,
+                Actions, MovementOverride, Roll, State, Step, Tumble, TumblePhase, Tuning, TurnScales,
             },
         },
         MovementOwner, ProfileError,
@@ -257,19 +257,21 @@ pub(crate) struct Infantry {
     /// The serial of the newest observed life. It saturates at `u32::MAX` (billions of respawns).
     life_serial: u32,
     pub(crate) tick: u32,
+    /// The soldiers carrying a flag, by unit slot, as the flag game last stepped.
+    flag_carriers: Vec<u32>,
 }
 
 /// Resolved 2005 per-posture `ControlSpeed` turn multipliers from a class record.
 pub fn turn_scales(record: &Value) -> Result<TurnScales, String> {
-    let row = |mode| control_speed(record, mode).map(|c| c.turn).map_err(str::to_string);
+    let row = |mode| control_speed(record, mode).turn;
     let scales = TurnScales {
-        stand: row("stand")?,
-        crouch: row("crouch")?,
-        sprint: row("sprint")?,
-        jump: row("jump")?,
-        jet: row("jet")?,
-        roll: row("roll")?,
-        tumble: row("tumble")?,
+        stand: row("stand"),
+        crouch: row("crouch"),
+        sprint: row("sprint"),
+        jump: row("jump"),
+        jet: row("jet"),
+        roll: row("roll"),
+        tumble: row("tumble"),
     };
     if ![
         scales.stand,
@@ -959,6 +961,7 @@ fn melee(
     let blades = bfe_pose::character::array(weapon, "saberHilts")
         .iter()
         .flat_map(|h| bfe_pose::character::array(h, "blades"));
+    let blade_count = blades.clone().count();
     for (i, blade) in blades.enumerate() {
         let edge = spec.edges.get_mut(i).ok_or("too many blade sockets")?;
         for (field, key, out) in [
@@ -973,6 +976,17 @@ fn melee(
                 .or_else(|| pairs(weapon).find(|(k, _)| k.eq_ignore_ascii_case(key)))
             {
                 *out = v.parse().map_err(|_| format!("invalid blade {field}"))?;
+            }
+        }
+    }
+    // Edges that draw no blade follow the blades and the body-joint fire
+    // points, as the blade pose orders them, with the numbers they give.
+    let attached = pairs(weapon).filter(|(k, _)| k.eq_ignore_ascii_case("AttachedFirePoint")).count();
+    for (i, bladeless) in bfe_pose::character::array(weapon, "bladelessEdges").iter().enumerate() {
+        let edge = spec.edges.get_mut(blade_count + attached + i).ok_or("too many blade sockets")?;
+        for (field, out) in [("length", &mut edge.default_length), ("width", &mut edge.default_width)] {
+            if let Some(value) = bladeless.get(field) {
+                *out = value.as_f64().ok_or_else(|| format!("invalid blade {field}"))?;
             }
         }
     }
@@ -1156,6 +1170,7 @@ pub(crate) fn admit(
         observed: vec![None; capacity + 1],
         life_serial: 0,
         tick: 0,
+        flag_carriers: Vec::new(),
     }));
     let m = world
         .input
@@ -1331,6 +1346,14 @@ impl World {
 }
 
 impl Infantry {
+    /// The flag game's carriers by unit slot. A carrier may not jet: he neither
+    /// takes off with his jet pack nor keeps a jet he had going, and a hero
+    /// carrier has no Force double jump.
+    pub(crate) fn set_flag_carriers(&mut self, slots: impl IntoIterator<Item = u32>) {
+        self.flag_carriers.clear();
+        self.flag_carriers.extend(slots);
+    }
+
     /// Visit every living, unseated melee soldier's pose at the completed tick `tick`:
     /// its combo state, the tick its clip clock read zero, the state's loop and clip,
     /// its blade mask and its guard reaction (the same fields the local player's own
@@ -1413,9 +1436,11 @@ impl Infantry {
         })
     }
 
-    /// Every living, unseated soldier's combat display: its melee pose, the pose of a
-    /// power it casts or holds and the choke that holds it. A soldier with none of
-    /// the three still has its (empty) display, so a part that ends is seen to end.
+    /// Every unseated soldier's combat display: its melee pose, the pose of a
+    /// power it casts or holds, the choke that holds it and any tumble/recovery
+    /// phase (including `RestDead` for a body that died while tumbling). A living
+    /// soldier with none of the four still visits its empty display, so a part
+    /// that ends is seen to end.
     pub(crate) fn hero_displays(
         &self,
         store: &crate::gen::Store,
@@ -1425,10 +1450,46 @@ impl Infantry {
         mut visit: impl FnMut(u32, f64, crate::wire::melee::Display),
     ) {
         use crate::combat::powers::LifeKey;
-        use crate::wire::melee::{CastPose, Display};
+        use crate::wire::melee::{CastPose, Display, TumblePose};
+        let encode_tumble = |tumble: crate::movement::soldier::swbf2::Tumble, phase: u8| {
+            let flags = u8::from(tumble.front)
+                | (u8::from(tumble.bounce) << 1)
+                | ((tumble.fly_dir & 3) << 2);
+            let origin = tick - (tumble.elapsed * 60.).round();
+            let (angle_origin, spin_rate) = if phase == 1 {
+                (0., tumble.spin_rate as f32)
+            } else {
+                (0., 0.)
+            };
+            TumblePose {
+                phase,
+                flags,
+                origin,
+                angle_origin,
+                spin_rate,
+                heading: tumble.heading_offset as f32,
+            }
+        };
         for slot in 0..self.lives.len() {
-            let Some(generation) = self.unseated_life(store, slot) else { continue };
             let Some((r, u)) = store.unit.at(slot as u32) else { continue };
+            let Some(life) = self.lives.get(slot).and_then(Option::as_ref) else { continue };
+            if u.removed || u.seat.is_some() || life.slab != r.gen || life.generation != u.generation {
+                continue;
+            }
+            let alive_unit = u.alive && !u.dead;
+            if !alive_unit {
+                if let Some(tumble) = life.movement.tumble {
+                    visit(
+                        slot as u32,
+                        life.generation,
+                        Display {
+                            tumble: Some(encode_tumble(tumble, 6)),
+                            ..Display::default()
+                        },
+                    );
+                }
+                continue;
+            }
             let key = LifeKey::of(r, u);
             let cast = powers.and_then(|p| p.cast_pose(key)).map(|(weapon, fire_anim, elapsed, holding)| CastPose {
                 weapon,
@@ -1437,8 +1498,27 @@ impl Infantry {
                 holding,
             });
             let choked = effects.held(key).map(|h| h.anim);
-            visit(slot as u32, generation, Display { melee: self.melee_pose(slot, tick), cast, choked });
+            let tumble = life
+                .movement
+                .tumble
+                .map(|t| encode_tumble(t, t.phase as u8));
+            visit(
+                slot as u32,
+                life.generation,
+                Display { melee: self.melee_pose(slot, tick), cast, choked, tumble },
+            );
         }
+    }
+
+    /// The primary melee weapon class hash of the soldier in `slot` for `generation`, if any.
+    pub(crate) fn saber_weapon_hash(&self, slot: u32, generation: u32) -> Option<u32> {
+        let index = slot as usize;
+        let life = self.lives.get(index)?.as_ref()?;
+        if life.generation as u32 != generation {
+            return None;
+        }
+        let hero = self.heroes.get(index)?.as_ref()?;
+        self.weapons.get(hero.class)?.as_ref().map(|w| w.weapon)
     }
 
     pub(super) fn offhand_edge(
@@ -1664,6 +1744,7 @@ impl Infantry {
         life.lock_pressed |= controls.lock_pressed;
         life.energy_before = life.movement.energy;
         let thrust = std::mem::replace(&mut life.power_thrust, 1.0);
+        let carrying = self.flag_carriers.contains(&id);
         let mut input = input.clone();
         if tumbling {
             input.forward = 0.;
@@ -1700,7 +1781,7 @@ impl Infantry {
             actions,
             tuning: &class.tuning,
             state,
-            override_: None,
+            override_: carrying.then(|| MovementOverride { end_jet: true, ..MovementOverride::default() }),
         };
         let mut combo_frame = None;
         let mut saber = None;
@@ -1771,7 +1852,7 @@ impl Infantry {
             };
             let start = combo_state.eval_time;
             let (out, allowed) = movement.with_soldier_scene(collision, id, |mover, scene| {
-                combo::step_soldier_combo_and_move(
+                combo::step_soldier_combo_and_move_carrying(
                     machine,
                     combo_state,
                     &cmd,
@@ -1782,6 +1863,7 @@ impl Infantry {
                     actions,
                     scene,
                     dt,
+                    carrying,
                 )
             })?;
             super::soldier::store_body(body, movement.mover(id), dt);
@@ -2023,6 +2105,7 @@ mod presentation_tests {
             observed: Vec::new(),
             life_serial: 0,
             tick: 100,
+            flag_carriers: Vec::new(),
         };
         let seated = {
             let mut other = crate::gen::Store::default();
@@ -2224,8 +2307,8 @@ mod input_tests {
         assert!(classes::jetpack(&properties(r#"{"properties":[["JetJump","NaN"]]}"#)).is_err());
     }
 
-    #[test]
-    fn fresh_swbf2_jetpack_life_starts_with_full_fuel_tank() {
+    /// A jet trooper class on a flat floor, invented numbers.
+    fn jetpack_rig() -> (Infantry, MovementOwner, crate::collision::State, usize, Soldier, StrId) {
         use bfe_content::{
             bvh::{build, Positions},
             collision::{triangle_bounds, MapCollision, TriangleGrid},
@@ -2237,7 +2320,7 @@ mod input_tests {
         let terrain = build(Positions::F32(&floor), &indices);
         let map = MapCollision {
             tri_bounds: triangle_bounds(&positions, &indices),
-            grid: Some(TriangleGrid::new(&floor, &indices)),
+            grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
             positions: positions.into(),
             indices: indices.clone().into(),
             polygons: vec![0, 1].into(),
@@ -2249,7 +2332,7 @@ mod input_tests {
         };
         let mut owner = crate::collision::CollisionOwner::new();
         let world = owner.native_install(&map, &buildings, Some(&terrain)).unwrap().world;
-        let mut collision = owner.state;
+        let collision = owner.state;
         let mut movement = MovementOwner::new();
         movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
         let row = ControlSpeed { forward: 1., strafe: 1., turn: 1. };
@@ -2295,7 +2378,7 @@ mod input_tests {
             getup_back_seconds: crate::movement::soldier::swbf2::DEFAULT_GETUP_BACK_SECONDS,
         };
         let class_name = StrId(1);
-        let mut infantry = Infantry {
+        let infantry = Infantry {
             power_kits: vec![None],
             classes: vec![Class { name: class_name, registry_id: None, tuning, acceleration: None, offhand_guns: Vec::new() }],
             lives: vec![None; 2],
@@ -2312,8 +2395,9 @@ mod input_tests {
             observed: vec![None; 2],
             life_serial: 0,
             tick: 0,
+            flag_carriers: Vec::new(),
         };
-        let mut body = Soldier {
+        let body = Soldier {
             mover: -1.,
             max_speed: 8.,
             max_strafe: 6.,
@@ -2328,6 +2412,12 @@ mod input_tests {
             fuel: 0.5,
             ..Soldier::default()
         };
+        (infantry, movement, collision, world as usize, body, class_name)
+    }
+
+    #[test]
+    fn fresh_swbf2_jetpack_life_starts_with_full_fuel_tank() {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
         let ok = infantry
             .advance(
                 &mut movement,
@@ -2344,13 +2434,35 @@ mod input_tests {
                 &mut body,
                 &MoveInput::default(),
                 1. / 60.,
-                world as usize,
+                world,
                 -1,
             )
             .unwrap();
         assert!(ok);
         assert_eq!(body.fuel, 1.0);
         assert_eq!(movement.mover(body.mover as u32).fuel, 1.0);
+    }
+
+    #[test]
+    fn a_flag_carrier_jumps_but_never_takes_off_on_his_jet_pack() {
+        let flight = |carrying: bool| {
+            let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
+            if carrying { infantry.set_flag_carriers([0]); }
+            let (mut top, mut jetted) = (0f64, false);
+            for _ in 0..90 {
+                let input = MoveInput { jump: true, ..MoveInput::default() };
+                infantry.advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls::default(),
+                    None, None, &mut body, &input, 1. / 60., world, -1).unwrap();
+                top = top.max(body.position[1]);
+                jetted |= body.air == Some(crate::gen::Air::Jet);
+            }
+            (top, jetted)
+        };
+        let (free, free_jetted) = flight(false);
+        let (carried, carrier_jetted) = flight(true);
+        assert!(free_jetted && !carrier_jetted);
+        assert!(carried > 0.5, "a carrier still jumps: {carried}");
+        assert!(free > carried, "the jet lifts higher than a jump: {free} {carried}");
     }
 
     #[test]
@@ -2469,6 +2581,7 @@ mod input_tests {
             observed: Vec::new(),
             life_serial: 0,
             tick: 10,
+            flag_carriers: Vec::new(),
         };
         // Windup is firing, not reloading.
         hero.launch_due = Some(25);
@@ -2525,6 +2638,7 @@ mod input_tests {
             observed: Vec::new(),
             life_serial: 0,
             tick: 0,
+            flag_carriers: Vec::new(),
         };
         // Bot rising edge from initial None -> true fires once, sustained hold does not re-edge,
         // releasing and re-holding produces a fresh edge.
@@ -2645,6 +2759,7 @@ mod input_tests {
             observed: vec![None; slot + 1],
             life_serial: 0,
             tick: 1,
+            flag_carriers: Vec::new(),
         }));
 
         let rate = max_turn / 2048.0;
@@ -2838,6 +2953,7 @@ mod input_tests {
             observed: vec![None; slot + 1],
             life_serial: 0,
             tick: 1,
+            flag_carriers: Vec::new(),
         }));
 
         let rate = max_turn / 2048.0;
@@ -2897,7 +3013,7 @@ mod input_tests {
         let terrain = build(Positions::F32(&floor), &t_indices);
         let map = MapCollision {
             tri_bounds: triangle_bounds(&positions, &b_indices),
-            grid: Some(TriangleGrid::new(&floor, &t_indices)),
+            grid: Some(TriangleGrid::new(&floor, &t_indices).expect("fixture terrain")),
             positions: positions.into(),
             indices: b_indices.into(),
             polygons: vec![0, 1].into(),
@@ -3021,6 +3137,7 @@ mod input_tests {
             observed: vec![None; 2],
             life_serial: 0,
             tick: 0,
+            flag_carriers: Vec::new(),
         };
 
         let mut body = Soldier {
@@ -3361,7 +3478,7 @@ mod input_tests {
         let terrain = build(Positions::F32(&floor), &indices);
         let map = MapCollision {
             tri_bounds: triangle_bounds(&building, &indices),
-            grid: Some(TriangleGrid::new(&floor, &indices)),
+            grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
             positions: building.into(),
             indices: indices.clone().into(),
             polygons: vec![0, 1].into(),

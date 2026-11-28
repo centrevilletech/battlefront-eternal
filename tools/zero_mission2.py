@@ -5,20 +5,114 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import tempfile
+import threading
 
 import zero_outputs2 as products
 
-from zero_family import read_mission_manifest
-from zero_paths import GAME
+from zero_family import SWBF2, profile, read_mission_manifest, read_script_globals
+from zero_paths import GAME, resolve
 
 
 PREPARED_VERSION = json.loads(Path(__file__).with_name("content-version.json").read_bytes())["swbf2"]
+# The generation from which maps' prepared files need no update for the
+# skinned ground-hull rigs change.
+MAPS_CURRENT_VERSION = 13
+# The generation from which an army's step writes its ground vehicles' rigs
+# with multi-bone hard skins intact (sides/<side>/craftrigs.*): an army
+# prepared before it is prepared again.
+HULL_RIGS_VERSION = 14
+
+
+def still_done(done, version):
+    """The finished steps a preparation of an older generation keeps: every map
+    unless it is already at MAPS_CURRENT_VERSION (and again for generations
+    past HULL_RIGS_VERSION), and every army when it predates HULL_RIGS_VERSION."""
+    redo = []
+    if version < MAPS_CURRENT_VERSION or version >= HULL_RIGS_VERSION:
+        redo.append("map:")
+    if version < HULL_RIGS_VERSION:
+        redo.append("side:")
+    return [key for key in done if not key.startswith(tuple(redo))]
+# The two battles proven first; they are prepared before the rest of the game's list.
 OPENING_MISSIONS = {"tat2": "tat2g_eli", "spa6": "spa6c_ass"}
+# The shell's mission list script and the globals it declares: Instant Action's and multiplayer's lists, and
+# the tables that turn a list entry's mode and era keys into the mission script's name.
+MISSION_LIST = ("missionlist", "shell.lvl")
+LIST_GLOBALS = ("sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents", "gMapModes", "gMapEras")
 
 
-def opening_manifest(map_id):
-    return read_mission_manifest(GAME / "mission.lvl", OPENING_MISSIONS[map_id])
+def opening_manifest(map_id, script=None):
+    return read_mission_manifest(resolve(GAME, "mission.lvl"), script or OPENING_MISSIONS[map_id])
+
+
+def list_missions(tables):
+    """The missions a mission list offers, in its order: dicts with map, era (cw, gcw), mode (the script's
+    suffix), script, and whether the multiplayer list offers it too. `tables` holds LIST_GLOBALS."""
+    eras = profile(SWBF2).mission_eras
+    modes = [(m["key"], m["subst"], m) for m in tables.get("gMapModes") or []
+             if isinstance(m, dict) and isinstance(m.get("key"), str) and isinstance(m.get("subst"), str)]
+    letters = [(e["subst"], e) for e in tables.get("gMapEras") or []
+               if isinstance(e, dict) and isinstance(e.get("subst"), str) and e["subst"] in eras]
+    text = lambda table, key: table[key] if isinstance(table.get(key), str) else None
+    online = {entry["mapluafile"]: entry for entry in tables.get("mp_missionselect_listbox_contents") or []
+              if isinstance(entry, dict) and isinstance(entry.get("mapluafile"), str)}
+    found = []
+    for entry in tables.get("sp_missionselect_listbox_contents") or []:
+        pattern = entry.get("mapluafile") if isinstance(entry, dict) else None
+        if not isinstance(pattern, str) or pattern.count("%s") != 2:
+            continue
+        map_id = pattern.split("%", 1)[0].lower()
+        for letter, era in letters:
+            if not entry.get(f"era_{letter}"):
+                continue
+            for key, subst, mode in modes:
+                if entry.get(f"{key}_{letter}"):
+                    found.append({"map": map_id, "era": eras[letter], "mode": subst,
+                                  "script": (pattern % (letter, subst)).lower(),
+                                  "online": bool(online.get(pattern, {}).get(f"{key}_{letter}")),
+                                  "modeName": text(mode, "showstr"), "modeDescription": text(mode, "descstr"),
+                                  "eraName": text(era, "showstr")})
+    return found
+
+
+def listed_missions(game=None):
+    """Every mission the game's own Instant Action list offers whose script mission.lvl holds: list_missions
+    rows, read by running the shell's mission list with the recording host."""
+    from zero_scripts2 import script_index
+    game = GAME if game is None else Path(game)
+    script, archive = MISSION_LIST
+    tables = read_script_globals(resolve(game, archive), script, LIST_GLOBALS)
+    present = script_index(resolve(game, "mission.lvl").read_bytes())
+    return [row for row in list_missions(tables) if row["script"] in present]
+
+
+def write_menu_missions(root, listed, prepared):
+    """List the missions from the owned game in their original order, including unfinished maps."""
+    held = set(Path(__file__).with_name("swbf2-held-missions.txt").read_text().splitlines())
+    rows = []
+    for row in listed:
+        mission_id = f"swbf2/{row['map']}:{row['era']}:{row['mode']}"
+        ready = bool(prepared(row["map"]))
+        rows.append({"id": mission_id, **{k: row[k] for k in ("map", "era", "mode", "script", "online")},
+                     "prepared": ready, "plays": ready and mission_id not in held})
+    data = json.dumps({"version": 2, "missions": rows}, indent=1).encode("utf-8")
+    path = Path(root) / "missions.json"
+    if not path.is_file() or path.read_bytes() != data:
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
+            temp.write(data)
+        Path(temp.name).replace(path)
+
+
+def prepared_missions(listed=None):
+    """Mission scripts to prepare, by map: the opening battles' maps first, then the list's order."""
+    by_map = {map_id: [script] for map_id, script in OPENING_MISSIONS.items()}
+    for row in listed_missions() if listed is None else listed:
+        scripts = by_map.setdefault(row["map"], [])
+        if row["script"] not in scripts:
+            scripts.append(row["script"])
+    return by_map
 
 
 def layer_name_parts(mission_archive):
@@ -65,6 +159,34 @@ def mission_assets(manifest, map_id):
     return {"layers": layers, "sides": sides, "sky": sky, "sound": sounds}
 
 
+def merged_assets(manifests, map_id):
+    """mission_assets of several missions of one map: layers and sound banks in first-seen order, each side's
+    units united, the sky the earliest mission names. One mission's are its own, unchanged."""
+    if len(manifests) <= 1:
+        return mission_assets(manifests[0] if manifests else None, map_id)
+    merged = {"layers": [], "sides": {}, "sky": None, "sound": []}
+    for manifest in manifests:
+        assets = mission_assets(manifest, map_id)
+        for key in ("layers", "sound"):
+            merged[key].extend(name for name in assets[key] if name not in merged[key])
+        for side, names in assets["sides"].items():
+            units = merged["sides"].setdefault(side, [])
+            units.extend(name for name in names if name not in units)
+        merged["sky"] = merged["sky"] or assets["sky"]
+    return merged
+
+
+def interface_current(root):
+    """The shared interface includes the current language tables and each army's equipment pictures."""
+    from zero_battle_ui2 import EQUIPMENT_ART, LANGUAGE_TABLES
+    try:
+        catalog = json.loads((root / "common/hud/presentation.json").read_bytes())
+    except (OSError, ValueError):
+        return False
+    return (isinstance(catalog, dict) and catalog.get("languageTables") == LANGUAGE_TABLES
+            and catalog.get("equipmentArt") == EQUIPMENT_ART)
+
+
 def map_products_current(directory):
     from zero_class_art2 import catalog_current
     from zero_vehicle2 import pack_current
@@ -77,8 +199,100 @@ def map_products_current(directory):
         return False
 
 
+def write_interface(lvl_pc, out):
+    """The loading screen (`common/shell`) and the battle interface (`common/hud`) under a family root."""
+    from prepare import Ran
+    from zero_hud2 import write_hud_files
+    from zero_load2 import write_loading_screen
+    try:
+        write_loading_screen(lvl_pc, out)
+        write_hud_files(lvl_pc, out)
+    except (OSError, ValueError) as error:
+        return Ran(False, [f"The loading screen or the battle interface: {error}"])
+    return Ran(True, [])
+
+
+# What the shared step reads besides the armies: the interface archives and every loading backdrop.
+SHARED_ARCHIVES = ("core.lvl", "common.lvl", "ingame.lvl")
+
+
+def step_sizes(game, manifests_by_map):
+    """Bytes of the game's files each step reads, by step key, for the client's estimate of the time left: a
+    map and its effects read the map's world archives, an army its side archive, the shared step the
+    interface archives and the loading backdrops, a sound step its share of the sound archive that holds its
+    bank (the archive's size over the banks the missions read from it). An absent file counts 0."""
+    from zero_paths import child
+
+    def size(*parts):
+        found = child(game, *parts)
+        try:
+            return found.stat().st_size if found and found.is_file() else 0
+        except OSError:
+            return 0
+
+    sizes, bank_archives = {}, {}
+    for map_id, manifests in manifests_by_map.items():
+        worlds = set()
+        for manifest in manifests:
+            for path, names in data_files(manifest):
+                archive = PurePosixPath(path)
+                if archive.stem == map_id and archive.parent.name == map_id[:3]:
+                    worlds.add(archive)
+                elif archive.parent.name == "side":
+                    sizes[f"side:{products.component(archive.stem)}"] = size(*archive.parts)
+                elif archive.parent.name == "sound":
+                    for name in names:
+                        bank_archives[products.component(name)] = archive
+        world_bytes = sum(size(*archive.parts) for archive in worlds)
+        sizes[f"map:{map_id}"] = sizes[f"effects:{map_id}"] = world_bytes
+    loads = child(game, "load")
+    backdrops = sorted(loads.glob("*.lvl")) if loads and loads.is_dir() else []
+    sizes["common"] = sum(size(name) for name in SHARED_ARCHIVES) + sum(size("load", path.name) for path in backdrops)
+    sharing = {}
+    for archive in bank_archives.values():
+        sharing[archive] = sharing.get(archive, 0) + 1
+    for bank, archive in bank_archives.items():
+        sizes[f"audio:{bank}"] = size(*archive.parts) // sharing[archive]
+    return sizes
+
+
+def first_failure(results):
+    """Run steps in order and stop at one that fails: its result, or the last one's."""
+    result = None
+    for result in results:
+        if not result:
+            return result
+    return result
+
+
+class Staged:
+    """A step's result and the working folder its products wait in until they are installed."""
+
+    def __init__(self, result, work):
+        self.result, self.work = result, work
+
+    def __bool__(self):
+        return bool(self.result)
+
+
+def rows_by_path(rows):
+    """A receipt's list of files by path; anything that is not a row left out."""
+    if not isinstance(rows, list):
+        return {}
+    return {row[0]: row for row in rows if isinstance(row, list) and row and isinstance(row[0], str)}
+
+
+def read_record(path):
+    """A JSON object from a prepared file, or an empty one when it is missing or damaged."""
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
 def prepare_opening(args, *, initializing=False):
-    """Prepare both missions together so an army shared by them has both rosters."""
+    """Prepare every listed mission together so an army shared by several has every roster."""
     from prepare import Ran, audio_jobs, emit, ffmpeg_ok, has_modules, run_steps, run_tool, step, why
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
@@ -109,7 +323,7 @@ def prepare_opening(args, *, initializing=False):
     if rebuilding_old or state.data.get("family") != "swbf2" or type(version) is not int or not 0 < version <= PREPARED_VERSION:
         state.data["done"] = []
     elif version != PREPARED_VERSION:
-        state.data["done"] = [key for key in state.data["done"] if not key.startswith("map:")]
+        state.data["done"] = still_done(state.data["done"], version)
     prior = state.data.get("outputs")
     if not isinstance(prior, dict):
         prior = {}
@@ -118,7 +332,12 @@ def prepare_opening(args, *, initializing=False):
         prior = {**previous, **prior}
     outputs = {}
     errors = []
-    shared_current = True
+    try:
+        listed = listed_missions()
+    except (ValueError, OSError, RuntimeError) as error:
+        state.save(complete=False, failed=["missions"], failures=[{"id": "missions", "error": str(error)}])
+        emit("error", message=str(error))
+        return 1
     with tempfile.TemporaryDirectory() as directory:
         sides = {}
         sounds = {}
@@ -126,35 +345,46 @@ def prepare_opening(args, *, initializing=False):
         steps = []
         chains = {}
         effect_records = {}
+        manifests_by_map = {}
+        missions_of = {}
         index = None
         try:
-            for map_id in OPENING_MISSIONS:
-                manifest = opening_manifest(map_id)
+            for map_id, scripts in prepared_missions(listed).items():
+                manifests = [opening_manifest(map_id, script) for script in scripts]
+                manifests_by_map[map_id] = manifests
                 key = f"map:{map_id}"
                 if index is None:
-                    index = script_index((GAME / "mission.lvl").read_bytes())
-                chain = script_chain(map_id, manifest, index)
-                chains[key] = (chain, manifest["script"])
-                if shared_current and state.done(key):
-                    if not chain.complete(PUBLIC, manifest["script"]):
-                        shared_current = False
-                    elif not map_products_current(PUBLIC / "maps" / map_id):
-                        state.data["done"].remove(key)
-                path = Path(directory) / f"{map_id}.json"
-                encoded = json.dumps(manifest, sort_keys=True).encode("utf-8")
-                path.write_bytes(encoded)
+                    index = script_index(resolve(GAME, "mission.lvl").read_bytes())
+                chains[key] = [(script_chain(map_id, manifest, index), manifest["script"]) for manifest in manifests]
+                if state.done(key) and (not all(chain.complete(PUBLIC, mission) for chain, mission in chains[key])
+                                        or not map_products_current(PUBLIC / "maps" / map_id)):
+                    state.data["done"].remove(key)
+                paths, encoded = [], []
+                for manifest in manifests:
+                    path = Path(directory) / f"{map_id}.json"
+                    if len(manifests) > 1:
+                        path = path.with_name(f"{map_id}-{products.component(manifest['script'].lower())}.json")
+                    encoded.append(json.dumps(manifest, sort_keys=True).encode("utf-8"))
+                    path.write_bytes(encoded[-1])
+                    paths.append(path)
+                missions = [manifest["script"] for manifest in manifests]
                 effect_records[f"effects:{map_id}"] = add_effect_step(
-                    steps, state, PUBLIC, map_id, manifest["script"],
-                    lambda m=map_id, p=path: run_core("zero_fx2.py", m, str(p)),
+                    steps, state, PUBLIC, map_id, missions[0] if len(missions) == 1 else missions,
+                    lambda m=map_id, ps=tuple(paths): first_failure(run_core("zero_fx2.py", m, str(p)) for p in ps),
                 )
-                inputs[map_id] = hashlib.sha256(encoded).hexdigest()
-                assets = mission_assets(manifest, map_id)
-                for bank in assets["sound"]:
-                    sounds.setdefault(products.component(bank), []).append(key)
-                for side, names in assets["sides"].items():
-                    sides.setdefault(products.component(side), []).extend(names)
+                inputs[map_id] = hashlib.sha256(b"\n".join(encoded)).hexdigest()
+                missions_of[key] = []
+                for manifest in manifests:
+                    assets = mission_assets(manifest, map_id)
+                    missions_of[key].append((manifest["script"], {products.component(b) for b in assets["sound"]}))
+                    for bank in assets["sound"]:
+                        if key not in sounds.setdefault(products.component(bank), []):
+                            sounds[products.component(bank)].append(key)
+                    for side, names in assets["sides"].items():
+                        sides.setdefault(products.component(side), []).extend(names)
+                flags = [v for p in paths for v in ("--manifest", p)]
                 steps.append(step(key, "core", map_id, 8, True,
-                                  lambda m=map_id, p=path: run_core("extract.py", m, "--only", "map", "--manifest", p)))
+                                  lambda m=map_id, f=tuple(flags): run_core("extract.py", m, "--only", "map", *f)))
         except (ValueError, OSError, RuntimeError) as error:
             key = f"map:{map_id}"
             state.save(complete=False, failed=[key], failures=[{"id": key, "error": str(error)}])
@@ -165,6 +395,7 @@ def prepare_opening(args, *, initializing=False):
             steps.append(step(f"side:{side}", "core", side, 3, True,
                               lambda s=side, flags=args_for_side: run_core("extract.py", "--only", "side", "--side", s, *flags)))
         def common_and_first_person():
+            work = here.work
             result = run_core("extract.py", "--only", "common")
             if not result:
                 return result
@@ -178,9 +409,11 @@ def prepare_opening(args, *, initializing=False):
                                   env=dict(os.environ, BFE_CONTENT_DIR=scratch))
                 if result:
                     (Path(scratch) / "firstperson").replace(work / "firstperson")
-                return result
+            # The loading screen the menus need to offer a battle, and the battle's HUD.
+            return write_interface(GAME, work) if result else result
 
-        steps.append(step("common", "core", "Shared animations and text", 3, True, common_and_first_person))
+        steps.append(step("common", "core", "Shared animations, loading screens and HUD", 3, True,
+                          common_and_first_person))
         available = has_modules("numpy", "scipy", "soundfile", "soxr") and ffmpeg_ok()
         for bank in sounds:
             key = f"audio:{bank}"
@@ -192,32 +425,67 @@ def prepare_opening(args, *, initializing=False):
                 return run_tool("enhance_audio.py", b, "--jobs", audio_jobs(args.jobs), "--stream-session", directory)
             steps.append(step(key, "extra", f"Enhancing sound: {bank}", 6, available, enhance,
                               after=("map:",), cores=audio_jobs(args.jobs)))
+        sizes = step_sizes(GAME, manifests_by_map)
         emit("plan", total=sum(s[3] for s in steps), steps=[
-            dict(key=k, phase=p, label=l, weight=w, available=a) for k,p,l,w,a,*_ in steps])
+            dict(key=k, phase=p, label=l, weight=w, available=a, size=sizes.get(k, 0)) for k,p,l,w,a,*_ in steps])
         keys = {s[0] for s in steps}
         for key in actual.keys() - keys - {"*"}:
             actual.setdefault("*", []).extend(actual[key])
         if state.data.get("missionInputs") != inputs:
             state.data["done"] = []
-            shared_current = False
-        shared = actual.get("*", [])
-        shared_current = (shared_current and products.matches(prior.get("*"), shared)
-                          and products.shared_present(PUBLIC, shared, sounds))
+        # The shared files (sound banks and streams, script bodies) each finished step installed, as the
+        # receipt lists them, and every shared file this preparation is known to have written before.
+        actual_shared = {row[0]: row for row in actual.get("*", [])}
+        recorded_shared = rows_by_path(prior.get("*"))
+        known_shared = {**rows_by_path(previous.get("*") if isinstance(previous, dict) else None), **recorded_shared}
+        shared_files = state.data.get("sharedFiles")
+        if not isinstance(shared_files, dict):
+            # A receipt from before each step listed its shared files: they stand for every map while
+            # the whole shared inventory still holds.
+            whole = (products.matches(prior.get("*"), actual.get("*", []))
+                     and products.shared_present(PUBLIC, actual.get("*", []), sounds))
+            shared_files = {key: sorted(set(actual_shared) - {products.SOUND_INDEX}) for key in chains} if whole else {}
+        installed_index = read_record(PUBLIC / products.SOUND_INDEX)
+        sound_of = installed_index.get("missions") if isinstance(installed_index.get("missions"), dict) else {}
+
+        def banks_of(key):
+            return [bank for bank, users in sounds.items() if key in users]
+
+        def shared_kept(key):
+            """The shared files a finished step installed are all there as its receipt lists them, and the
+            installed sound index sends each of its missions to its sound."""
+            files = shared_files.get(key)
+            if files is None:
+                return key not in chains
+            if not isinstance(files, list) or not all(isinstance(rel, str) for rel in files):
+                return False
+            if not all(rel in actual_shared and products.matches([recorded_shared.get(rel)], [actual_shared[rel]])
+                       for rel in files):
+                return False
+            if not products.shared_present(PUBLIC, actual.get("*", []), banks_of(key)):
+                return False
+            return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
+
         plan = [s[0] for s in steps if s[1] != "extra" or not (args.core_only or args.no_enhanced_sound)]
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
+        shared_out, kept_files = {}, {}
         for item in steps:
             key, phase, label, weight, ready = item[:5]
             rows = actual.get(key, [])
             if phase == "core":
                 cached = (products.matches(prior.get(key), rows)
                           and products.core_present(key, rows, effect_records.get(key))
-                          and (key != "common" or products.first_person_complete(PUBLIC, rows))
-                          and (key not in chains or shared_current))
+                          and (key != "common" or (products.first_person_complete(PUBLIC, rows)
+                                                   and interface_current(PUBLIC)))
+                          and shared_kept(key))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
                 outputs[key] = rows
+                if key in shared_files:
+                    kept_files[key] = shared_files[key]
+                    shared_out.update((rel, actual_shared[rel]) for rel in shared_files[key])
                 emit("step", key=key, status="done", cached=True, phase=phase, label=label, weight=weight)
             elif key not in plan:
                 emit("step", key=key, status="off", phase=phase, label=label, weight=weight)
@@ -226,13 +494,19 @@ def prepare_opening(args, *, initializing=False):
                 emit("step", key=key, status="unavailable", phase=phase, label=label, weight=weight)
             else:
                 pending.append(item)
+        if kept_files and products.SOUND_INDEX in actual_shared:
+            shared_out[products.SOUND_INDEX] = actual_shared[products.SOUND_INDEX]
 
+        def record_shared():
+            outputs["*"] = sorted(shared_out.values())
+            state.data["sharedFiles"] = dict(sorted(kept_files.items()))
+
+        record_shared()
         state.data["done"] = [s[0] for s in steps if s[0] in outputs]
-        if shared_current:
-            outputs["*"] = sorted(shared)
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, plan=plan, outputs=outputs)
         if pending:
-            state.data["previousOutputs"] = {k: v for k, v in prior.items() if k not in outputs}
+            state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
+                                             "*": sorted(known_shared.values())}
 
         def finish(item, result, started):
             key, phase, label, weight = item[:4]
@@ -244,55 +518,98 @@ def prepare_opening(args, *, initializing=False):
                 errors.append({"id": key, "label": label, "error": why(result)})
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight)
 
+        def install(key, work):
+            """Check what a step wrote in its working folder and install it: its own products, then the
+            shared files it wrote. The step counts as done once the receipt lists both."""
+            written = products.inventory(work, verify_links=False)
+            others = sorted(set(written) - {key, "*"})
+            if others:
+                return Ran(False, [f"{key} wrote the products of other steps ({', '.join(others)})."])
+            shared_rows = written.get("*", [])
+            if key in chains:
+                map_dir = work / "maps" / key[4:]
+                if (map_dir / "map.json").is_file() and (
+                        not (map_dir / "geom.bin").is_file() or not map_products_current(map_dir)
+                        or not all(chain.complete(work, mission) for chain, mission in chains[key])):
+                    return Ran(False, [f"Missing geometry, vehicle pack, navigation or script chain for {key}."])
+                if not products.shared_present(work, shared_rows, banks_of(key)):
+                    return Ran(False, ["The extraction produced an incomplete sound index, bank or stream."])
+            record = effect_records.get(key)
+            if record and not all(effects_current((work / r).parent) for r in products.records_of(record)):
+                return Ran(False, [f"Incomplete effect pack for {key}."])
+            own = products.publish(PUBLIC, work, key, written.get(key, []), actual.get(key, []), prior.get(key),
+                                   record=record)
+            installed = products.publish_shared(PUBLIC, work, shared_rows)
+            outputs[key] = own
+            shared_out.update((row[0], row) for row in installed)
+            kept_files[key] = sorted(row[0] for row in installed if row[0] != products.SOUND_INDEX)
+            record_shared()
+            return Ran(True, [])
+
+        def step_ended(item, staged, started):
+            work = getattr(staged, "work", None)
+            result = getattr(staged, "result", staged)
+            try:
+                if result:
+                    result = install(item[0], work)
+            except (OSError, ValueError) as error:
+                result = Ran(False, [str(error)])
+            finally:
+                if work:
+                    shutil.rmtree(work, ignore_errors=True)
+            finish(item, result, started)
+
         core = [s for s in pending if s[1] == "core"]
         if pending:
             state.save(complete=False)
         if core:
-            with products.workspace(PUBLIC) as name:
-                work = Path(name)
-                def run_core(tool, *arguments):
-                    return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
-                completed = {}
-                run_steps(core, args.jobs, lambda item, result, started: completed.update({item[0]: result}), workers=2)
-                written = products.inventory(work, verify_links=False)
-                maps = [s for s in core if s[0].startswith("map:")]
-                for item in maps:
-                    key = item[0]
-                    map_dir = work / "maps" / key[4:]
-                    if completed[key] and (map_dir / "map.json").is_file():
-                        chain, mission = chains[key]
-                        if (not (map_dir / "geom.bin").is_file() or not map_products_current(map_dir)
-                                or not chain.complete(work, mission)):
-                            completed[key] = Ran(False, [f"Missing geometry, vehicle pack, navigation or script chain for {key}."])
-                if not shared_current and all(completed[s[0]] for s in maps):
+            # Each step writes in a working folder of its own and is installed as it ends, so a stopped
+            # preparation keeps every step that finished and loses only those still running.
+            here = threading.local()
+
+            def run_core(tool, *arguments):
+                return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(here.work)))
+
+            def in_workspace(item):
+                def run():
+                    here.work = products.new_workspace(PUBLIC)
                     try:
-                        if not products.shared_present(work, written.get("*", []), sounds):
-                            raise ValueError("The extraction produced an incomplete sound index, bank or stream.")
-                        outputs["*"] = products.publish(PUBLIC, work, "*", written.get("*", []), shared, prior.get("*"))
-                    except (OSError, ValueError) as error:
-                        for item in maps:
-                            completed[item[0]] = Ran(False, [str(error)])
-                for item in core:
-                    key = item[0]
-                    result = completed[key]
-                    record = effect_records.get(key)
-                    if result and record and not effects_current((work / record).parent):
-                        result = Ran(False, [f"Incomplete effect pack for {key}."])
-                    if result:
-                        try:
-                            outputs[key] = products.publish(PUBLIC, work, key, written.get(key, []),
-                                                           actual.get(key, []), prior.get(key), record=record)
-                        except (OSError, ValueError) as error:
-                            result = Ran(False, [str(error)])
-                    finish(item, result, None)
+                        return Staged(item[5](), here.work)
+                    except Exception as error:  # noqa: BLE001 - the step fails, the others go on
+                        return Staged(Ran(False, [str(error)]), here.work)
+                return (*item[:5], run, *item[6:])
+
+            run_steps([in_workspace(s) for s in core], args.jobs, step_ended, workers=2)
+        if all(state.done(s[0]) for s in steps if s[1] == "core"):
+            # Every step's shared files are in: list them all, and remove those this preparation wrote
+            # before that no step needs now.
+            try:
+                needed = {rel for files in kept_files.values() for rel in files} | {products.SOUND_INDEX}
+                kept = []
+                for row in products.inventory(PUBLIC).get("*", []) if core else actual.get("*", []):
+                    rel = row[0]
+                    if rel in needed or rel.split("/", 1)[0] not in ("audio", "scripts"):
+                        kept.append(row)
+                    elif any(products.matches([rows.get(rel)], [row]) for rows in (known_shared, shared_out)):
+                        (PUBLIC / rel).unlink()
+                    else:
+                        raise ValueError(f"Existing file was not produced by this preparation: {rel}")
+                shared_out.clear()
+                shared_out.update((row[0], row) for row in kept)
+                record_shared()
+            except (OSError, ValueError) as error:
+                errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error)})
         run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
     failed = [e["id"] for e in errors]
     missing = sum(not state.done(f"audio:{bank}") for bank in sounds)
     state.data["done"].sort()
     if not errors and not skipped:
         state.data.pop("previousOutputs", None)
+    # The game's own mission list as prepared, for the menus: every listed mission and whether its map is ready.
     state.save(complete=not (errors or skipped or args.core_only), failed=failed, failures=errors, skipped=skipped,
-               extras={"enhancedSound": missing == 0, "soundSteps": missing}, addOnFailures=[])
+               extras={"enhancedSound": missing == 0, "soundSteps": missing}, addOnFailures=[],
+               missions=[{**row, "prepared": state.done(f"map:{row['map']}")} for row in listed])
+    write_menu_missions(PUBLIC, listed, lambda map_id: state.done(f"map:{map_id}"))
     if not args.core_only:
         from prepare import maintain_sound
         maintain_sound(args, locked=True)

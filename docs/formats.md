@@ -119,6 +119,22 @@ threshold, jump and roll costs, and an optional sprint-jump cost. The
 equipped roll animation supplies its frame count separately from the class
 movement rows.
 
+A class can leave any of these out, and some of the game's own soldier
+classes (its Jawas, Gamorrean guards and Ewoks) have `soldier` itself as
+`BASE` and carry only the 2004 game's keys (`MaxSpeed`, `MaxStrafeSpeed`,
+`MaxTurnSpeed`, `Acceleraton`). The 2005 game's soldier class then keeps the
+numbers it starts from: `ControlSpeed` (forward, strafe, turn) stand 1 1 1,
+crouch 0.7 0.6 1, sprint 1.5 0.5 0.2, jump 0.03 0.03 0.5, jet 0.3 0.3 1,
+roll 0.02 0.02 0.6, tumble 0 0 0.1; `SprintAccelerateTime` 0.5; `EnergyBar`
+100, `EnergyMinSprint` 20 (never above the capacity), `EnergyRestore` 10,
+`EnergyRestoreIdle` 15, `EnergyDrainSprint` 20, `EnergyCostJump` 10,
+`EnergyCostRoll` 10, `EnergyCostJumpSprint` 30 (no stock class names one, so a jump
+out of a sprint costs the larger of `EnergyCostJump` and 30); a jump take-off speed of 8 m/s (the `JumpHeight` 16/9
+m gives it); `JumpForwardSpeedFactor` 1.3, `JumpStrafeSpeedFactor` 1,
+`RollSpeedFactor` 1.7. Rows are read in order: a `ControlSpeed` row replaces
+the numbers it gives for its mode, so a row with one or two numbers keeps
+the rest, and a word that is not a number ends the row there.
+
 The `jump` row's first two numbers steer a soldier in the air (jumping or
 falling). The stick accelerates him along his facing by `Acceleration` x
 the row's forward number x the forward stick, and sideways by `Acceleration`
@@ -1249,14 +1265,26 @@ listed at zero bytes. Sound indexes and banks must contain the sample and
 stream spans their records describe. Core repairs read the player's archives
 into a new working directory. An incomplete receipt can retain a step's
 prior size expectations in `previousOutputs` until replacement succeeds.
-A difference in shared files requires all
-map steps. A generation 8 receipt created before inventories existed
+`sharedFiles` names, for each finished step, the shared files (`*` rows) it
+installed, the sound index aside: a finished map is kept when each of those
+files matches its `*` row and the installed sound index still sends each of
+its missions to its sound bank; a difference makes that map run again, not
+the others. A receipt from before `sharedFiles` keeps its maps while the
+whole `*` list matches. A generation 8 receipt created before inventories existed
 rebuilds the core files and keeps completed Enhanced Sound banks. Older
 map, side or common stamps invalidate their respective steps. A different
 installation or mission-input digest starts a new plan.
 
-Core extractors write to an empty working directory on the destination
-filesystem. Only their freshly produced files are renamed into place.
+Each core step (a map, its effects, a side, the shared step) writes to an
+empty working directory of its own on the destination filesystem and is
+installed the moment it ends: its own files, then the shared files it wrote,
+its sound index entries merged into the installed index, then the receipt
+lists the step as done. A preparation stopped part-way therefore keeps every
+step that finished and loses only those still running; a step stopped while
+it was installed is not listed and runs again. Once every core step is done
+the `*` list is written again from the tree, and a shared file this
+preparation wrote before that no step names now is removed. Only freshly
+produced files are renamed into place.
 The producer reports an unexpected file in an extractor's directory that
 it cannot reproduce and preserves that file for inspection. It can retire
 a previously recorded, content-addressed script body when the installation
@@ -1416,7 +1444,7 @@ how the class refers to them.
 | --- | --- |
 | `models[id].meshes` | Each native collision mesh retains its source `node`, corresponding `joint` when present, model-space `positions`, original index `polygons` and triangulated `indices`. Use the source positions directly in the bind pose. For a moving joint, apply its current model-space transform times its inverse bind transform. |
 | `models[id].primitives` | Each primitive retains its `name`, parent name `parent` and joint index `joint`, parent-relative `local`, model-space bind `matrix`, native `kind` and three authored `size` values. Kinds 0 and 1 are spheres (radius), 2 is a Y-axis cylinder (radius and full height), and 4 is a box (half-extents). Local `positions` and triangle `indices` provide a tessellation. Transform them once by the primitive matrix. |
-| `mask`, `collidesWith` | Each mesh and primitive retains the native mask byte or null for an absent field. The bits are soldier 1, vehicle 2, building 4, terrain 8, ordnance 16 and flyer 32. A missing or zero mask admits all six categories. Unrecognized bits remain in the raw byte. |
+| `mask`, `collidesWith` | Each mesh and primitive retains the native mask byte or null for an absent field. The bits are soldier 1, vehicle 2, building 4, terrain 8, ordnance 16 and flyer 32. A missing or zero mask admits all six categories. Unrecognized bits remain in the raw byte. A placed object whose class has `VehicleCollision` CLEAR or NONE has the vehicle bit cleared on its static triangles (a zero mask first read as all six), and with `UseVCollForFlyers` 1 the flyer bit too. |
 | `models[id].unresolvedParents` | Names of primitive parents missing from the model skeleton. Their model-space matrices are null. |
 | `classes[id].collisionSelections` | Ordered ODF collision selections, including `Only` and `TargetableCollision`. Each gives the property, requested name and matching primitive or mesh indices on the collision model. The reserved name `CollisionMesh` selects its meshes. Targeting is distinct from physical contact. |
 | `classes[id].points` | Ordered authored references with `property,value,model,name,joint,parent,matrix`. Named points bind case-insensitively to the model's skeleton. Vector offsets also give `offset`. Effects on debris can name a node in the chunk's own model. A missing named joint has a null matrix and is listed in `unresolvedPoints`. |
@@ -1535,7 +1563,7 @@ names to PNG paths. Where enabled, preparation also encodes KTX2.
   model and its present hierarchy members throughout the clip. Constant
   local forward travel with linear yaw is bounded at straight endpoints
   and radial extrema of circular arcs. Ambient sound reach is excluded. `renderBounds` also covers the full sky at its reference placement.
-- `missions[script]` has ordered `layers`, `sides` (archive stem to requested package names), `sky` (package or null), and `sound` (bank sublevel names). `layers[name]` has `hash`, `worlds`, `instanceCount`, `instances`, `placedObjects`, `meshes`, `geom`, `index`, `collision`, `collisionTriangles`, `commandPosts`, `spawns`, `paths`, `regions`, `lights` and `worldAnimations`. The stored package FNV is the identity: `layerIndex[hexHash]` gives the key in
+- `missions[script]` holds every mission of the map in the game's own Instant Action list (one map step prepares them all, uniting their layers and each side's units). Each has ordered `layers`, `sides` (archive stem to requested package names), `sky` (package or null), and `sound` (bank sublevel names). `layers[name]` has `hash`, `worlds`, `instanceCount`, `instances`, `placedObjects`, `meshes`, `geom`, `index`, `collision`, `collisionTriangles`, `commandPosts`, `spawns`, `paths`, `regions`, `lights` and `worldAnimations`. The stored package FNV is the identity: `layerIndex[hexHash]` gives the key in
   `layers`. A layer carries `name` when a recorded archive request or an embedded world name or
   its underscore-delimited prefix matches that hash. Other candidates combine the map
   stem with a suffix from a map-qualified mission string, or qualify a local world
@@ -1544,6 +1572,17 @@ names to PNG paths. Where enabled, preparation also encodes KTX2.
   retained under its eight-digit hash with `name: null`. Its `layerErrors` entry has
   `{hash,candidates,message}`. A missing requested package or hash collision fails extraction.
   Buffer paths are relative to the map or null. Compose the base with each selected layer in order.
+- A command post record (`commandPosts`) carries `bleed`: its bleed value for each side a team's name selects, in
+  the order neutral, alliance, empire, republic, cis, locals (any other name), heroes, villains. A post class starts
+  each army side and heroes and villains at 10 and the rest at 0; `ValueBleed_<Side>` (Neutral, Alliance, Empire,
+  Republic, Cis, Locals) sets one side and `ValueBleed` every side, the class's keys first, then the placed post's.
+- A unit a mission loads through a side package of another name records that package as `package` in
+  `sides/<side>/units.json`; the roster fields the package's units for the request.
+- `missions.json` at the root of the 2005 tree lists, for the menus, every mission of the game's own list in its
+  order: `id` (`swbf2/<map>:<era>:<mode>`), `map`, `era`, `mode`, `script`, `online` (the multiplayer list offers
+  it), `prepared` and `plays` (the prepared mission is available in this release). Every preparation run rewrites it.
+  The client and dedicated server can also use earlier prepared catalogs. They check the installed mission against
+  the current release's list in `tools/swbf2-held-missions.txt`.
 - The base and every entry in `layers` each have `barriers` and `hints` arrays, including
   empty arrays. Each array follows archive order across that package's worlds. A record's
   zero-based `sourceIndex` is its ordinal in that array, before any runtime filtering or
@@ -1675,6 +1714,15 @@ with ties in image order. Draw the blade with the image's own RGBA.
 `trailColor` carries the separate authored trail colour when present.
 Multiple blades can share a hilt. Extra hands and hilts have their own
 entries. Damage-only edges stay in the ordered weapon properties.
+
+A melee weapon's fire points that draw no blade (a `LightSaberLength` or
+`LightSaberWidth` after the fire point and no `LightSaberTexture`: a
+creature's claws, an axe) are still damage edges in the game.
+`bladelessEdges` lists them in property order, each with its `model`, the
+`attachment` it hangs from (the same record as a hilt's), its `socket`, the
+socket's `transform` in the model and the authored `length` and `width`.
+`OffhandFirePointName <socket> <bone>` hangs the current model from that
+bone. A length of 0 is allowed: every attack then gives its own.
 
 Common, side and map directories have `anim_banks.json` and a
 little-endian float32 `anim_banks.bin`. The index contains `fps`, `data`
@@ -1883,7 +1931,7 @@ The same configuration can declare the world's bloom, `Effect("HDR")`, with
 `GlowFactor`. The pack keeps them in `hdr`; a field the world leaves out takes the
 game's own value (0.25, 5, 1.2, 0.5 and 1.0). The block's `Enable` is not kept,
 since the game's Light Bloom option (the player's `bloomSwbf2` setting) decides. `hdr` is null for a world without
-one, and a pack without the key is prepared again.
+one, which then blooms with the game's own values, and a pack without the key is prepared again.
 
 A 2005 command post class pairs a symbol model with each side name in
 `HoloImageGeometry` ("<model> <side>"). The game files side names into eight

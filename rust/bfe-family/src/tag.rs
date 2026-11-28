@@ -129,7 +129,7 @@ mod tests {
             let tag = read(&format!(r#"{{"family":{other},"map":"kept"}}"#)).unwrap();
             assert_eq!(tag.family(), None, "{other}");
         }
-        assert!(!FamilyTag::read("swbf2").is_available());
+        assert!(FamilyTag::read("swbf2").is_available());
         assert!(FamilyTag::read("swbf1").is_available());
         assert!(!FamilyTag::read("mods").is_available());
         // Absent stays absent when written back; a written value keeps its text.

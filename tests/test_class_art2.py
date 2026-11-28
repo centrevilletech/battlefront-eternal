@@ -99,7 +99,7 @@ class ClassArtwork(unittest.TestCase):
         import prepare
         from test_addon_import import ucfb, write
         from test_extract_swbf2 import _make_entc, _make_inst, _make_modl_swbf2, _make_tex
-        from test_scripts2 import archive, first_person_files, write_effect_pack
+        from test_scripts2 import archive, first_person_files, interface_files, write_effect_pack
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -142,8 +142,10 @@ class ClassArtwork(unittest.TestCase):
 
             with (mock.patch.dict(os.environ, BFE_GAME_DIR=str(install), BFE_FAMILY="swbf2", BFE_PREPARE_LOCK=""),
                   mock.patch.object(prepare, "run_tool", side_effect=tool_or_effects),
+                  mock.patch("zero_mission2.write_interface", side_effect=interface_files),
                   mock.patch.object(prepare, "GAME", game), mock.patch("zero_mission2.GAME", game),
                   mock.patch("zero_mission2.OPENING_MISSIONS", {"loom": manifest["script"]}),
+                  mock.patch("zero_mission2.listed_missions", return_value=[]),
                   mock.patch("zero_mission2.opening_manifest", return_value=manifest),
                   mock.patch.object(sys, "argv", ["prepare.py", "--jobs", "1", "--no-enhanced-sound"])):
                 for parent in (library, library / "games"):

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::path::Path;
 
 /// Compile-time embedded `tools/content-version.json` from the repository checkout.
 ///
@@ -48,7 +48,7 @@ pub fn parse_content_version(raw: &str, source_label: &str) -> Result<ContentVer
 /// in packaged builds). Never falls back to literal numbers.
 pub fn read_content_version(tools_dir: &Path) -> Result<ContentVersion, String> {
     let path = tools_dir.join("content-version.json");
-    let raw = fs::read_to_string(&path).map_err(|err| {
+    let raw = crate::files::read_text(&path, 64 * 1024).map_err(|err| {
         format!(
             "Missing or unreadable content version file at {}: {}",
             path.display(),
@@ -128,7 +128,7 @@ pub struct PrepareState {
 /// Mirrors `readPrepareState` in the desktop host.
 pub fn read_prepare_state(content_dir: Option<&Path>) -> Option<PrepareState> {
     let dir = content_dir?;
-    let raw = fs::read_to_string(dir.join(".prepare.json")).ok()?;
+    let raw = crate::files::read_text(&dir.join(".prepare.json"), 4 * 1024 * 1024).ok()?;
     serde_json::from_str(&raw).ok()
 }
 

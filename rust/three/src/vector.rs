@@ -7,7 +7,6 @@
 
 use jsrt::conv::{js_max, js_min, js_round};
 use jsrt::num_falsy;
-use jsrt::v8math;
 
 use crate::euler::Euler;
 use crate::geom::{Cylindrical, Spherical};

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -264,10 +264,11 @@ pub struct HostOptions {
     /// When empty, `start()` constructs `["swbf1/<map>:<side>:conquest"]` exactly like the desktop host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playlist: Vec<String>,
-    /// Optional session password from the host dialog (stored only in memory/UI, never written as an
-    /// unknown key to `bfeserver`'s `config.json`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
+    /// Optional session password from the host page: the server then admits only players who
+    /// give it. It reaches `bfeserver` in its environment ([`PASSWORD_ENV`]) only: never written
+    /// to `config.json` or any other file, never serialized, never printed.
+    #[serde(skip)]
+    pub password: Option<HostPassword>,
     /// Optional bot count per team (`0..=32` from `SET GAME OPTIONS`). When `Some(0)`, writes `"ai": "off"`
     /// to `config.json`; otherwise `"enhanced"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,18 +303,104 @@ pub struct HostOptions {
     /// write it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<String>,
+    /// The bots the server fields: `"enhanced"`, `"classic"` or `"off"` (`ai` in `config.json`).
+    /// Unset keeps the released rule: Enhanced bots unless `ai_units_per_team` is `Some(0)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots: Option<String>,
+    /// The server's description in the browser (`description` in `config.json`, up to 280 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The Battlefront II mode pages' values (`modeRules` in `config.json`): each battle of a mode
+    /// gets its own; a 2004 battle none.
+    #[serde(default)]
+    pub mode_rules: ModeRules,
+    /// The host page's Min Players to Start (`minPlayers` in `config.json`): a battle waits
+    /// until that many players are in. Unset or 0: it starts at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_players: Option<u32>,
+    /// The host page's Show Player Names (`showNames` in `config.json`); unset: on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_names: Option<bool>,
+}
+
+/// The Conquest, Space Assault and Hunt pages' values a host passes to its
+/// server; unset values keep the battle's own. Timers are minutes (0: off),
+/// reinforcements a percentage of the battle's own count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeRules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conquest_ai_units: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conquest_timer: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conquest_reinforcements: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assault_ai_units: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assault_score: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunt_timer: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunt_score: Option<u32>,
+    /// The Hero page (Battlefront II battles): 1 on / 0 off, unlock 0 points / 1 timer, points,
+    /// timer seconds, assign 0 best / 1 worst / 2 random, return seconds (0: never).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heroes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero_unlock: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero_points: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero_assign: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero_return: Option<u32>,
+}
+
+impl ModeRules {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The environment variable that hands a hosted server its password. The
+/// server reads it when it serves and never writes it back to its config.
+pub const PASSWORD_ENV: &str = "BFE_SERVER_PASSWORD";
+
+/// A hosted server's password (1 to 64 characters): its `Debug` prints nothing
+/// of it and it has no serializer, so no log, panic message or file shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HostPassword(String);
+
+impl HostPassword {
+    pub fn new(text: &str) -> Option<Self> {
+        (1..=64).contains(&text.chars().count()).then(|| Self(text.to_string()))
+    }
+
+    /// The password itself, for the server's environment only.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for HostPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostPassword(..)")
+    }
 }
 
 // The derived serializer's output for the fields above, in their order; the
 // family and the mode only for a 2005 host, so 2004 options are written as the
-// released build wrote them.
+// released build wrote them. The password is never written.
 impl Serialize for HostOptions {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let later = !self.family.is_default();
         let optional = [
             !self.playlist.is_empty(),
-            self.password.is_some(),
+            false,
             self.ai_units_per_team.is_some(),
             self.ai_difficulty.is_some(),
             self.reinforcements_pct.is_some(),
@@ -324,6 +411,11 @@ impl Serialize for HostOptions {
             self.auto_spawn.is_some(),
             later,
             later && self.game_mode.is_some(),
+            self.bots.is_some(),
+            self.description.is_some(),
+            !self.mode_rules.is_empty(),
+            self.min_players.is_some_and(|n| n > 0),
+            self.show_names.is_some(),
         ];
         let mut out = serializer.serialize_struct("HostOptions", 6 + optional.iter().filter(|written| **written).count())?;
         out.serialize_field("name", &self.name)?;
@@ -342,7 +434,7 @@ impl Serialize for HostOptions {
             };
         }
         optional!(optional[0], "playlist", &self.playlist);
-        optional!(optional[1], "password", &self.password);
+        out.skip_field("password")?;
         optional!(optional[2], "aiUnitsPerTeam", &self.ai_units_per_team);
         optional!(optional[3], "aiDifficulty", &self.ai_difficulty);
         optional!(optional[4], "reinforcementsPct", &self.reinforcements_pct);
@@ -353,6 +445,11 @@ impl Serialize for HostOptions {
         optional!(optional[9], "autoSpawn", &self.auto_spawn);
         optional!(optional[10], "family", &self.family);
         optional!(optional[11], "gameMode", &self.game_mode);
+        optional!(optional[12], "bots", &self.bots);
+        optional!(optional[13], "description", &self.description);
+        optional!(optional[14], "modeRules", &self.mode_rules);
+        optional!(optional[15], "minPlayers", &self.min_players);
+        optional!(optional[16], "showNames", &self.show_names);
         out.end()
     }
 }
@@ -381,6 +478,11 @@ impl Default for HostOptions {
             auto_spawn: None,
             family: GameFamily::Swbf1,
             game_mode: None,
+            bots: None,
+            description: None,
+            mode_rules: ModeRules::default(),
+            min_players: None,
+            show_names: None,
         }
     }
 }
@@ -399,6 +501,10 @@ impl HostOptions {
         if self.max_players < 2 || self.max_players > MAX_MATCH_PLAYERS {
             return Err("Invalid host settings".to_string());
         }
+        // A battle that waits for more players than may join would never start.
+        if self.min_players.is_some_and(|n| n > self.max_players) {
+            return Err("Min Players to Start is more than Max Players.".to_string());
+        }
         // A 2005 map follows the shared 2005 field rules (its side names its era).
         if self.family == GameFamily::Swbf2 && self.swbf2_entry().is_none() {
             return Err("Invalid host settings".to_string());
@@ -408,6 +514,12 @@ impl HostOptions {
             return Err("Invalid host settings".to_string());
         }
         if !matches!(self.side.as_str(), "rep" | "cis" | "all" | "imp") {
+            return Err("Invalid host settings".to_string());
+        }
+        if self.bots.as_deref().is_some_and(|bots| !matches!(bots, "enhanced" | "classic" | "off")) {
+            return Err("Invalid host settings".to_string());
+        }
+        if self.description.as_deref().is_some_and(|text| text.chars().count() > 280) {
             return Err("Invalid host settings".to_string());
         }
         // Validate any explicit playlist rotation entries (`swbf1/<map>:<side>:<mode>`).
@@ -489,8 +601,35 @@ impl HostOptions {
         // Map optional `SET GAME OPTIONS` fields to real `ServerConfig` keys in `bfe-server/src/config.rs`.
         // Bots on with the Enhanced AI unless the host asked for none. Always written: a
         // config.json without "ai" reads as an older server's Classic.
-        let ai_mode = if self.ai_units_per_team == Some(0) { "off" } else { "enhanced" };
+        let ai_mode = match self.bots.as_deref() {
+            Some(bots) => bots,
+            None if self.ai_units_per_team == Some(0) => "off",
+            None => "enhanced",
+        };
         obj.insert("ai".to_string(), Value::String(ai_mode.to_string()));
+        if let Some(friendly_fire) = self.friendly_fire {
+            obj.insert("friendlyFire".to_string(), Value::Bool(friendly_fire));
+        }
+        // The bots' difficulty and a Battlefront II battle's AI units per team, when set
+        // (the server leaves its battle query unchanged without them).
+        match self.ai_difficulty {
+            Some(AiDifficulty::Easy) => {
+                obj.insert("aiDifficulty".to_string(), Value::String("easy".into()));
+            }
+            Some(AiDifficulty::Hard) => {
+                obj.insert("aiDifficulty".to_string(), Value::String("hard".into()));
+            }
+            _ => {}
+        }
+        if let Some(units) = self.ai_units_per_team.filter(|n| (1..=64).contains(n)) {
+            obj.insert("aiUnitsPerTeam".to_string(), json!(units));
+        }
+        if !self.mode_rules.is_empty() {
+            obj.insert("modeRules".to_string(), json!(self.mode_rules));
+        }
+        if let Some(description) = self.description.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+            obj.insert("description".to_string(), Value::String(description.to_string()));
+        }
         if let Some(assignment) = self.team_assignment {
             obj.insert(
                 "autoAssignTeams".to_string(),
@@ -499,6 +638,12 @@ impl HostOptions {
         }
         if let Some(auto_spawn) = self.auto_spawn {
             obj.insert("autoSpawn".to_string(), Value::Bool(auto_spawn));
+        }
+        if let Some(players) = self.min_players.filter(|n| (1..=64).contains(n)) {
+            obj.insert("minPlayers".to_string(), json!(players));
+        }
+        if self.show_names == Some(false) {
+            obj.insert("showNames".to_string(), Value::Bool(false));
         }
 
         Value::Object(obj)
@@ -565,6 +710,17 @@ pub struct HostedPlayer {
     pub extra: Map<String, Value>,
 }
 
+impl HostedPlayer {
+    /// How this player's packets arrive: whether through the relay, and over IPv6
+    /// (`path.kind` and `path.family` of the server's peer status).
+    pub fn path(&self) -> Option<(bool, bool)> {
+        let path = self.extra.get("path")?;
+        let relayed = path.get("kind")?.as_str()? == "relay";
+        let ipv6 = path.get("family").and_then(Value::as_str) == Some("IPv6");
+        Some((relayed, ipv6))
+    }
+}
+
 /// Live status snapshot returned by [`HostController::status`], combining `/admin`
 /// (`{"action": "status"}`) and `/info` on the game port.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -625,6 +781,38 @@ pub struct HostStatus {
     /// Transport metrics snapshot reported by `/admin` (`transport`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<Value>,
+    /// How players reach the server, while it is listed online (`/admin` `network`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<HostNetwork>,
+}
+
+/// What a listed server knows about how players reach it (`/admin` `network`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostNetwork {
+    /// `"auto"`, `"always"` or `"never"`.
+    #[serde(default)]
+    pub relay_policy: String,
+    /// Whether the directory accepted the latest registration or heartbeat.
+    #[serde(default)]
+    pub listed: bool,
+    /// The public IPv4 address and port the relay service's address check saw, if it answered.
+    #[serde(default)]
+    pub ipv4: Option<HostAddress>,
+    /// The same for IPv6.
+    #[serde(default)]
+    pub ipv6: Option<HostAddress>,
+}
+
+/// A public address of the server as seen from outside.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostAddress {
+    pub address: String,
+    pub port: u16,
+    /// The address is this computer's own (no router in front of it).
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Join descriptor returned by [`HostController::start`], [`HostController::join_info`], and
@@ -767,6 +955,9 @@ pub struct StartOutsideOptions {
     pub args: Vec<String>,
     /// Environment variables passed via `--setenv=KEY=VALUE`.
     pub env: BTreeMap<String, String>,
+    /// The server's password: handed to `systemd-run` in its own environment and named
+    /// by `--setenv=` without a value, so it is on no command line.
+    pub password: Option<HostPassword>,
     /// Path to the hosting log file (`<state_root>/hosting.log`).
     pub log: PathBuf,
     /// Program used to launch transient user units (defaults to `"systemd-run"`).
@@ -796,6 +987,10 @@ pub fn start_outside(options: &StartOutsideOptions) -> Option<String> {
     // Forward each server environment variable via `--setenv=KEY=VALUE`.
     for (key, value) in &options.env {
         cmd.arg(format!("--setenv={key}={value}"));
+    }
+    // The password by name only: systemd-run passes on its own environment's value.
+    if let Some(password) = &options.password {
+        cmd.arg(format!("--setenv={PASSWORD_ENV}")).env(PASSWORD_ENV, password.reveal());
     }
 
     // Append the `bfeserver` executable and its `--serve` arguments.
@@ -937,38 +1132,41 @@ struct ControllerInner {
 /// Verifies that prepared `common/common.json` and `maps/<map>/map.json` files
 /// exist for the selected map and every playlist entry through `family_dir`.
 fn check_host_content_present(content_root: &Path, options: &HostOptions) -> Result<(), String> {
-    let (map_family, map_id) = GameFamily::split_id(&options.map);
-    let family_content = family_dir(content_root, map_family);
-    if !family_content.join("common").join("common.json").is_file()
-        || !family_content
-            .join("maps")
-            .join(map_id)
-            .join("map.json")
-            .is_file()
-    {
+    // The primary map is of the options' own game (a 2005 map's bare id names no game).
+    let (named_family, map_id) = GameFamily::split_id(&options.map);
+    let map_family = if named_family.is_default() { options.family } else { named_family };
+    let primary = match map_family {
+        GameFamily::Swbf1 => None,
+        GameFamily::Swbf2 => options.swbf2_entry(),
+    };
+    if !map_prepared(content_root, map_family, map_id, primary.as_ref()) {
         return Err("Import the selected map from your game before hosting.".to_string());
     }
     for entry in &options.playlist {
-        if let Some(raw_map_id) = map_id_from_rotation_entry(entry) {
-            let (entry_family, entry_map) = GameFamily::split_id(raw_map_id);
-            let entry_root = family_dir(content_root, entry_family);
-            if !entry_root
-                .join("common")
-                .join("common.json")
-                .is_file()
-                || !entry_root
-                    .join("maps")
-                    .join(entry_map)
-                    .join("map.json")
-                    .is_file()
-            {
-                return Err(
-                    "Import the selected map from your game before hosting.".to_string()
-                );
-            }
+        let prepared = if swbf2::is_entry(entry) {
+            // An entry that does not read as a 2005 battle is left to `validate`.
+            swbf2::Entry::parse_complete(entry)
+                .is_none_or(|parsed| map_prepared(content_root, GameFamily::Swbf2, &parsed.map, Some(&parsed)))
+        } else {
+            map_id_from_rotation_entry(entry).is_none_or(|map| map_prepared(content_root, GameFamily::Swbf1, map, None))
+        };
+        if !prepared {
+            return Err("Import the selected map from your game before hosting.".to_string());
         }
     }
     Ok(())
+}
+
+// A map is prepared when its game's common files and the map's own file are there, and for a
+// 2005 battle also that battle's mission (`maps/<map>/scripts/<era>-<mode>.json`).
+fn map_prepared(content_root: &Path, family: GameFamily, map: &str, mission: Option<&swbf2::Entry>) -> bool {
+    let root = family_dir(content_root, family);
+    let mission_ready = mission.is_none_or(|entry| {
+        entry.era.as_deref().is_some_and(|era| {
+            root.join("maps").join(map).join("scripts").join(format!("{era}-{}.json", entry.mode)).is_file()
+        })
+    });
+    root.join("common").join("common.json").is_file() && root.join("maps").join(map).join("map.json").is_file() && mission_ready
 }
 
 impl HostController {
@@ -1024,7 +1222,7 @@ impl HostController {
     /// loopback HTTP request fails, or the server responds with a non-2xx HTTP status.
     pub fn admin(&self, value: &Value) -> Result<Value, String> {
         // Read the 64-hex operator token generated by `bfeserver` in `<state_root>/operator-token`.
-        let token = fs::read_to_string(self.token_path())
+        let token = bfe_content::files::read_text(&self.token_path(), 8192)
             .map_err(|_| "Cannot manage the hosted server".to_string())?;
         let token = token.trim();
         if token.is_empty() {
@@ -1099,6 +1297,10 @@ impl HostController {
             .cloned()
             .unwrap_or_default();
         let transport = admin_val.get("transport").cloned();
+        let network = admin_val
+            .get("network")
+            .filter(|value| value.is_object())
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
 
         // Compute elapsed uptime in seconds from `startedAt` as a baseline before `/info` is queried.
         let now_ms = SystemTime::now()
@@ -1178,6 +1380,7 @@ impl HostController {
             players,
             bans,
             transport,
+            network,
         }
     }
 
@@ -1373,6 +1576,7 @@ impl HostController {
                 executable: executable_abs.clone(),
                 args: args.clone(),
                 env: server_env.clone(),
+                password: options.password.clone(),
                 log: log_path.clone(),
                 systemd_run_program: self.config.systemd_run_program.clone(),
             });
@@ -1398,6 +1602,9 @@ impl HostController {
 
             for (k, v) in &server_env {
                 cmd.env(k, v);
+            }
+            if let Some(password) = &options.password {
+                cmd.env(PASSWORD_ENV, password.reveal());
             }
 
             // Place the child in its own process group on Unix (`detached: true` in Node)
@@ -1560,7 +1767,7 @@ impl HostController {
 
     /// Reads `<state_root>/attach.json` if present.
     pub fn read_attach_record(&self) -> Option<AttachRecord> {
-        let raw = fs::read_to_string(self.attach_path()).ok()?;
+        let raw = bfe_content::files::read_text(&self.attach_path(), 1024 * 1024).ok()?;
         serde_json::from_str(&raw).ok()
     }
 
@@ -1692,8 +1899,7 @@ fn loopback_http_request(
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let mut stream = TcpStream::connect_timeout(&addr, timeout)
         .map_err(|e| format!("connect {addr}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
+    stream.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
 
     // Format the HTTP/1.1 request line, headers, and `Content-Length` when a body is present.
     let body_bytes = body.unwrap_or(&[]);
@@ -1720,9 +1926,8 @@ fn loopback_http_request(
     let _ = stream.flush();
 
     // Read the complete response until EOF (`Connection: close`) and split headers from body at `\r\n\r\n`.
-    let mut raw = Vec::with_capacity(4096);
-    stream
-        .read_to_end(&mut raw)
+    let deadline = std::time::Instant::now().checked_add(timeout).ok_or("invalid HTTP timeout")?;
+    let raw = bfe_transport::tcp::read_reply(&mut stream, deadline, 1024 * 1024)
         .map_err(|e| format!("read response: {e}"))?;
 
     let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
@@ -1884,6 +2089,24 @@ mod tests {
         assert_eq!(off["ai"], "off");
     }
 
+    // Min Players to Start and Show Player Names reach the server's config only when the host
+    // changed them; a host asking for more players than may join is refused.
+    #[test]
+    fn min_players_and_show_names_reach_the_servers_config() {
+        let mut opts = HostOptions { max_players: 8, ..HostOptions::default() };
+        let start = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert!(start.get("minPlayers").is_none() && start.get("showNames").is_none());
+        assert!(!serde_json::to_string(&opts).unwrap().contains("minPlayers"));
+        (opts.min_players, opts.show_names) = (Some(4), Some(false));
+        assert!(opts.validate().is_ok());
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!((set["minPlayers"].clone(), set["showNames"].clone()), (json!(4), json!(false)));
+        let back: HostOptions = serde_json::from_str(&serde_json::to_string(&opts).unwrap()).unwrap();
+        assert_eq!((back.min_players, back.show_names), (Some(4), Some(false)));
+        opts.min_players = Some(9);
+        assert_eq!(opts.validate().unwrap_err(), "Min Players to Start is more than Max Players.");
+    }
+
     /// Verifies that `HostController::start` returns the exact error strings from the desktop host
     /// when online consent, prepared map data, or the `bfeserver` binary is missing.
     #[test]
@@ -1946,10 +2169,11 @@ mod tests {
         let dir = temp_test_dir("family");
         let cfg = HostControllerConfig::new(dir.join("state"), dir.join("content"));
         let controller = HostController::new(cfg).unwrap();
-        let unavailable = "Battlefront II (2005) is not available in this build";
-        assert_eq!(controller.start(&later).unwrap_err(), unavailable);
+        // The build plays both games: what stops a host is game data not prepared.
+        let unprepared = "Import the selected map from your game before hosting.";
+        assert_eq!(controller.start(&later).unwrap_err(), unprepared);
         let mixed = HostOptions { playlist: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/kam9:gcw:hunt".into()], ..HostOptions::default() };
-        assert_eq!(controller.start(&mixed).unwrap_err(), unavailable);
+        assert_eq!(controller.start(&mixed).unwrap_err(), unprepared);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1995,7 +2219,8 @@ mod tests {
             max_players: o.max_players,
             relay: o.relay,
             playlist: o.playlist,
-            password: o.password,
+            // Never written by this build: the released key stays out.
+            password: None,
             ai_units_per_team: o.ai_units_per_team,
             ai_difficulty: o.ai_difficulty,
             reinforcements_pct: o.reinforcements_pct,
@@ -2014,7 +2239,7 @@ mod tests {
     fn a_2004_host_writes_the_released_options() {
         let full = HostOptions {
             playlist: vec!["swbf1/nab2:rep:conquest".into()],
-            password: Some("pw".into()),
+            password: HostPassword::new("pw"),
             ai_units_per_team: Some(4),
             ai_difficulty: Some(AiDifficulty::Hard),
             reinforcements_pct: Some(150),
@@ -2037,7 +2262,8 @@ mod tests {
         let later = HostOptions { family: GameFamily::Swbf2, game_mode: Some("hunt".into()), ..full };
         let written = serde_json::to_string(&later).unwrap();
         assert_eq!(written, format!(r#"{},"family":"swbf2","gameMode":"hunt"}}"#, released(&later).trim_end_matches('}')));
-        assert_eq!(serde_json::from_str::<HostOptions>(&written).unwrap(), later);
+        // Everything comes back but the password, which is never written.
+        assert_eq!(serde_json::from_str::<HostOptions>(&written).unwrap(), HostOptions { password: None, ..later });
     }
 
     /// Verifies `ClosePrompt` and `CloseChoice` against the `before-quit` dialog in the desktop host.
@@ -2080,6 +2306,7 @@ mod tests {
             executable: PathBuf::from("/opt/example/bfeserver"),
             args: vec!["--serve".to_string()],
             env: env_map,
+            password: HostPassword::new("open sesame"),
             log: log_path.clone(),
             systemd_run_program: fake_systemd.to_string_lossy().into_owned(),
         })
@@ -2095,6 +2322,9 @@ mod tests {
             log_path.display()
         )));
         assert!(recorded.contains("--setenv=PORT=18460"));
+        // The password by name, its value in systemd-run's environment only.
+        assert!(recorded.lines().any(|line| line == format!("--setenv={PASSWORD_ENV}")));
+        assert!(!recorded.contains("open sesame"), "a password is on no command line");
         assert!(recorded.contains("/opt/example/bfeserver"));
         assert!(recorded.contains("--serve"));
 
@@ -2456,6 +2686,93 @@ print("bfeserver stopped", flush=True)
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Invented prepared folders: a 2004 map and a 2005 battle (with its mission file).
+    fn mixed_content(label: &str) -> (PathBuf, PathBuf) {
+        let dir = temp_test_dir(label);
+        let content = dir.join("content");
+        create_fake_content_dir(&content);
+        let later = family_dir(&content, GameFamily::Swbf2);
+        fs::create_dir_all(later.join("common")).unwrap();
+        fs::create_dir_all(later.join("maps/dune7/scripts")).unwrap();
+        fs::write(later.join("common/common.json"), b"{}").unwrap();
+        fs::write(later.join("maps/dune7/map.json"), b"{}").unwrap();
+        fs::write(later.join("maps/dune7/scripts/gcw-eli.json"), b"{}").unwrap();
+        (dir, content)
+    }
+
+    #[test]
+    fn a_2005_host_map_is_looked_for_in_the_2005_folder() {
+        let (dir, content) = mixed_content("later-primary");
+        let later = HostOptions { family: GameFamily::Swbf2, map: "dune7".into(), side: "all".into(), game_mode: Some("eli".into()), ..HostOptions::default() };
+        assert_eq!(check_host_content_present(&content, &later), Ok(()));
+        let other_mode = HostOptions { game_mode: Some("ass".into()), ..later.clone() };
+        assert!(check_host_content_present(&content, &other_mode).is_err(), "a battle whose mission is not prepared is refused");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mixed_playlist_is_checked_and_written_as_one_rotation() {
+        let (dir, content) = mixed_content("mixed");
+        let playlist: Vec<String> = ["swbf1/nab2:rep:conquest", "swbf2/dune7:gcw:eli", "swbf1/nab2:all:conquest"].map(String::from).to_vec();
+        let options = HostOptions { playlist: playlist.clone(), ..HostOptions::default() };
+        assert_eq!(options.validate(), Ok(()));
+        assert_eq!(check_host_content_present(&content, &options), Ok(()));
+        let config = options.to_server_config_json(Path::new("/engine"), &content, 18461, DEFAULT_MASTER_URL);
+        assert_eq!(config["rotation"], json!(playlist));
+        let missing = HostOptions { playlist: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/dune7:cw:ass".into()], ..HostOptions::default() };
+        assert!(check_host_content_present(&content, &missing).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_server_rules_of_the_form_reach_its_config() {
+        let options = HostOptions {
+            bots: Some("classic".into()),
+            friendly_fire: Some(false),
+            description: Some("  Weeknight battles  ".into()),
+            ..HostOptions::default()
+        };
+        assert_eq!(options.validate(), Ok(()));
+        let config = options.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(config["ai"], "classic");
+        assert_eq!(config["friendlyFire"], false);
+        assert_eq!(config["description"], "Weeknight battles");
+        let bots = HostOptions { ai_units_per_team: Some(24), ai_difficulty: Some(AiDifficulty::Hard), ..HostOptions::default() };
+        let config = bots.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!((config["aiUnitsPerTeam"].clone(), config["aiDifficulty"].clone()), (json!(24), json!("hard")));
+        // A password never reaches the server's config (it goes in the server's environment), nor
+        // the options' JSON, nor their Debug text.
+        let locked = HostOptions { password: HostPassword::new("open sesame"), ..HostOptions::default() };
+        let config = locked.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert!(config.get("password").is_none() && !config.to_string().contains("open sesame"));
+        assert!(!serde_json::to_string(&locked).unwrap().contains("open sesame"));
+        assert!(!format!("{locked:?}").contains("open sesame"));
+        assert!(HostPassword::new("").is_none() && HostPassword::new(&"x".repeat(65)).is_none());
+        let plain = HostOptions::default().to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(plain["ai"], "enhanced");
+        assert!(plain.get("friendlyFire").is_none() && plain.get("description").is_none(), "unset rules are not written");
+        assert!(HostOptions { bots: Some("smart".into()), ..HostOptions::default() }.validate().is_err());
+        assert!(HostOptions { description: Some("x".repeat(281)), ..HostOptions::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn the_status_reads_the_network_facts_and_each_players_path() {
+        let network: HostNetwork = serde_json::from_value(json!({
+            "relayPolicy": "auto", "listed": true,
+            "ipv4": {"address": "198.51.100.4", "port": 40211, "own": false}, "ipv6": null
+        }))
+        .unwrap();
+        assert_eq!(network.ipv4.as_ref().map(|a| (a.port, a.own)), Some((40211, false)));
+        assert!(network.listed && network.ipv6.is_none());
+        let player: HostedPlayer = serde_json::from_value(json!({
+            "id": "a".repeat(64), "name": "Amber", "path": {"kind": "relay", "family": "IPv4", "address": "x", "port": 1}
+        }))
+        .unwrap();
+        assert_eq!(player.path(), Some((true, false)));
+        let direct: HostedPlayer = serde_json::from_value(json!({"id": "b", "path": {"kind": "direct", "family": "IPv6"}})).unwrap();
+        assert_eq!(direct.path(), Some((false, true)));
     }
 
     /// Optional integration check: when `BFE_HOST_REAL_SERVER` and `BFE_CONTENT_DIR`

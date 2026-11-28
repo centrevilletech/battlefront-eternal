@@ -174,6 +174,7 @@ pub struct Unit {
 
 /// The authored facts the events name: classDef.Label by class, and each
 /// weapon's ShotDelay as the shooter's own arsenal, seat or turret holds it.
+#[derive(Default)]
 pub struct Tables {
     labels: Vec<String>,
     soldier_shots: HashMap<(usize, u32), f64>,

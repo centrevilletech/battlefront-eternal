@@ -46,6 +46,11 @@ pub struct SlotDesc {
     pub team: Option<f64>,
     pub classes: Vec<(String, String)>,
     pub respawn_time: f64,
+    /// A 2005 pad's own times, in seconds (None where the content names none): how long a hull left empty away
+    /// from its pad stands in enemy ground and in the field before it decays, and how long its decay takes.
+    pub expire_enemy: Option<f64>,
+    pub expire_field: Option<f64>,
+    pub decay_time: Option<f64>,
 }
 
 impl SlotDesc {
@@ -63,6 +68,9 @@ impl SlotDesc {
             team: desc.get("team").and_then(Value::as_f64),
             classes,
             respawn_time: desc.get("respawnTime").and_then(Value::as_f64).unwrap_or(f64::NAN),
+            expire_enemy: desc.get("expireEnemy").and_then(Value::as_f64),
+            expire_field: desc.get("expireField").and_then(Value::as_f64),
+            decay_time: desc.get("decayTime").and_then(Value::as_f64),
         }
     }
 
@@ -288,5 +296,21 @@ impl Hull {
         self.previous = self.position;
         self.sync_body(w);
         self.render(w, 1.0, 0.0, false);
+    }
+}
+
+#[cfg(test)]
+mod pad_tests {
+    use super::*;
+
+    #[test]
+    fn a_pad_keeps_the_times_its_content_names_and_none_it_does_not() {
+        let named = bfe_content::json::parse(r#"{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,5,0,7,1],"respawnTime":45,"decayTime":10,"expireEnemy":20,"expireField":40,"classes":{"1":"zed_tank"}}"#).unwrap();
+        let pad = SlotDesc::of(&named);
+        assert_eq!((pad.respawn_time, pad.decay_time, pad.expire_enemy, pad.expire_field), (45.0, Some(10.0), Some(20.0), Some(40.0)));
+        // A pad of a battle that names none (every 2004 pad) has none.
+        let plain = bfe_content::json::parse(r#"{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,5,0,7,1],"respawnTime":30,"decayTime":null,"classes":{}}"#).unwrap();
+        let pad = SlotDesc::of(&plain);
+        assert_eq!((pad.decay_time, pad.expire_enemy, pad.expire_field), (None, None, None));
     }
 }

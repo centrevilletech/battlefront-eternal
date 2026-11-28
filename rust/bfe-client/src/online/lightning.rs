@@ -163,6 +163,33 @@ impl Guns {
             guns.colors[id] = effect.and_then(|name| bolts.iter().find(|(known, _, _)| known == name)).and_then(|(_, bolt, _)| bolt.color);
             // `weapon.levels[0].MaxPressedTime`.
             guns.holds[id] = weapon.record.get("MaxPressedTime").and_then(Value::as_f64).unwrap_or(0.);
+            if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
+                if let Some(charges) = weapon.record.get("charges").and_then(Value::as_array) {
+                    let class = defs.classes.get(weapon.owner).and_then(|c| c.registry_id);
+                    for level in charges {
+                        if let (Some(round), Some(class)) = (
+                            level.get("ordnance").and_then(|o| defs.combat_id(o)),
+                            class,
+                        ) {
+                            let pair = (class as usize, id);
+                            if !guns.shooters[round as usize].contains(&pair) {
+                                guns.shooters[round as usize].push(pair);
+                            }
+                        }
+                        if guns.charge_effects[id].is_none() {
+                            guns.charge_effects[id] = level
+                                .get("ChargeUpEffect")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
+                        if let Some(t) = level.get("MaxPressedTime").and_then(Value::as_f64) {
+                            if t > guns.holds[id] {
+                                guns.holds[id] = t;
+                            }
+                        }
+                    }
+                }
+            }
             // The first weapon of the class whose ordnance throws lightning.
             if let (Some(_), Some(class)) = (effect, defs.classes.get(weapon.owner).and_then(|c| c.registry_id)) {
                 let cone = ordnance.and_then(|o| o.get("ConeLength")).and_then(Value::as_f64).unwrap_or(30.);

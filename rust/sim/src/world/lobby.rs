@@ -35,7 +35,7 @@ fn text(w: &World, id: Option<crate::store::StrId>, bytes: usize) -> String {
 pub fn table(w: &World, tick: u32) -> LobbyTable {
     let store = &w.sim.store;
     let battle = &store.battle;
-    let phase = if battle.game_over || battle.finished { 2 } else if tick > 0 { 1 } else { 0 };
+    let phase = if battle.over || battle.game_over || battle.finished { 2 } else if tick > 0 { 1 } else { 0 };
     let winner = match battle.loser { Some(loser) if battle.over && (loser == 1.0 || loser == 2.0) => (3.0 - loser) as u8, _ => 0 };
     let mut rows = Vec::with_capacity(battle.characters.len().min(256));
     let mut fielded = [false; 8];
@@ -51,7 +51,10 @@ pub fn table(w: &World, tick: u32) -> LobbyTable {
     let mut teams = Vec::with_capacity(4);
     for team in (1u8..=7).filter(|&t| fielded[usize::from(t)]) {
         let label = store.spawning.teams.get(team as usize).map_or_else(String::new, |t| text(w, t.name, 64));
-        let score = if team <= 2 { clamp_i32(tickets(store, f64::from(team))) } else { 0 };
+        // A world whose battle was never admitted (content that admits none)
+        // has no teams yet, so no tickets: its table still reads.
+        let armies = store.spawning.teams.len() > usize::from(team) || store.battle.reinforcements.at(f64::from(team)).is_some();
+        let score = if team <= 2 && armies { clamp_i32(tickets(store, f64::from(team))) } else { 0 };
         teams.push(LobbyTeam { team, label, score, limit: 0 });
     }
     LobbyTable { tick, phase, winner, teams, rows }
@@ -81,4 +84,32 @@ pub fn player_slot(w: &World, player: u32) -> Option<u16> {
     let handle = w.input.players.pool.get(player as usize)?.character.as_ref()?;
     let reference = crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, handle)?;
     w.sim.store.battle.characters.iter().take(256).position(|&r| r == reference).map(|slot| slot as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    // A server whose battle admitted no world still answers a client that
+    // sits it out: the table of an empty world has the two armies at zero and
+    // no rows.
+    #[test]
+    fn the_table_of_a_world_with_no_battle_reads() {
+        let world = crate::world::owner::World::new();
+        let table = super::table(&world, 0);
+        assert_eq!(table.teams.iter().map(|t| (t.team, t.score)).collect::<Vec<_>>(), [(1, 0), (2, 0)]);
+        assert!(table.rows.is_empty() && table.phase == 0 && table.winner == 0);
+    }
+
+    // As soon as a battle decides its loser (`over`), the two-second end hold
+    // precedes `game_over`; the table must already carry phase 2 so a client
+    // sitting out accepts the winning team.
+    #[test]
+    fn the_table_marks_end_phase_when_over_decides_a_winner() {
+        let mut world = crate::world::owner::World::new();
+        world.sim.store.battle.over = true;
+        world.sim.store.battle.game_over = false;
+        world.sim.store.battle.finished = false;
+        world.sim.store.battle.loser = Some(1.0);
+        let table = super::table(&world, 3723);
+        assert_eq!((table.phase, table.winner), (2, 2));
+    }
 }

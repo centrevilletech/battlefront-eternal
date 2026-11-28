@@ -415,7 +415,7 @@ impl ServerEndpoint {
             self.initiation_window_at = now;
             self.initiation_window_count = 0;
         }
-        self.initiation_window_count += 1;
+        self.initiation_window_count = self.initiation_window_count.saturating_add(1);
         self.initiation_window_count > 200 || self.handshakes.pending_count() > 64
     }
 
@@ -457,6 +457,7 @@ impl ServerEndpoint {
         // Ignore empty datagrams or oversized frames exceeding standard Ethernet UDP payload;
         // canonicalize IPv4-mapped IPv6 addresses before rate-limiting or routing.
         if packet.is_empty() || packet.len() > 1500 {
+            self.counters.malformed += 1;
             return;
         }
         let from = normalize_socket_addr(from);
@@ -477,7 +478,8 @@ impl ServerEndpoint {
         // packets route by the 32-bit `RECEIVER` session ID at byte offset 1.
         let kind = packet[0] as usize;
         if kind == packet::DATA || kind == packet::DATA_PHASE {
-            if packet.len() < d::BYTES + lim::TAG + 1 {
+            if packet.len() < d::BYTES + lim::TAG + 1 || packet.len() > lim::MAX_DATAGRAM {
+                self.counters.malformed += 1;
                 return;
             }
             let Ok(recv_bytes) = packet[d::RECEIVER..d::RECEIVER + 4].try_into() else {
@@ -576,6 +578,8 @@ impl ServerEndpoint {
         ) {
             self.counters.sent += 1;
             sink.send_packet(&reply, from);
+        } else {
+            self.counters.malformed += 1;
         }
     }
 
@@ -595,21 +599,26 @@ impl ServerEndpoint {
         let Some(completed) = self.handshakes.confirm(packet, &source, now) else {
             // If the pending entry was already consumed, check whether this is a duplicate
             // `CONFIRM` for a live session and re-queue `HANDSHAKE_DONE` if the bytes match.
-            let Ok(sess_bytes) = packet[conf::SESSION..conf::SESSION + 4].try_into() else {
+            let Some(sess_bytes) = packet.get(conf::SESSION..).and_then(|field| field.first_chunk::<4>()) else {
+                self.counters.malformed += 1;
                 return;
             };
-            let session_id = u32::from_le_bytes(sess_bytes);
-            if let Some(session) = self.sessions.get_mut(&session_id) {
-                if session.connection.closed.is_none() && session.confirm_bytes == packet {
-                    session.connection.confirm_handshake();
-                    let mut conn_sink = ConnSink {
-                        session_id,
-                        counters: &mut self.counters,
-                        inner: sink,
-                    };
-                    let _ = session.connection.flush(now, &mut conn_sink);
-                }
+            let session_id = u32::from_le_bytes(*sess_bytes);
+            let Some(session) = self.sessions.get_mut(&session_id) else {
+                self.counters.unknown_session += 1;
+                return;
+            };
+            if session.confirm_bytes != packet {
+                self.counters.malformed += 1;
+                return;
             }
+            if session.connection.closed.is_some() {
+                self.counters.stray_replies += 1;
+                return;
+            }
+            session.connection.confirm_handshake();
+            let mut conn_sink = ConnSink { session_id, counters: &mut self.counters, inner: sink };
+            let _ = session.connection.flush(now, &mut conn_sink);
             return;
         };
 
@@ -1007,6 +1016,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn handshake_admission_budgets_reset_without_opening_a_session() {
+        let mut server = ServerEndpoint::new(Identity::from_seed([3; 32]),
+            RetryTokens::from_secret([5; 32], 10_000.), 18451, 8, Some(4), 2.);
+        let addr = SocketAddr::from(([127, 0, 0, 1], 12001));
+        let accepted = (0..512).filter(|_| server.allow_handshake(addr, 0.)).count();
+        assert_eq!(accepted, 4);
+        assert_eq!(server.counters.rate_limited, 508);
+        assert!(server.allow_handshake(addr, 500.));
+        assert_eq!(server.buckets.len(), 1);
+        for _ in 0..200 { assert!(!server.under_load(0.)); }
+        assert!(server.under_load(0.));
+        assert!(!server.under_load(1001.));
+        assert_eq!(server.handshakes.pending_count(), 0);
+        assert_eq!(server.live_sessions(), 0);
+    }
+
+    #[test]
+    fn packet_extent_corpus_keeps_unadmitted_data_out_of_the_game() {
+        let mut server = ServerEndpoint::new(Identity::from_seed([19; 32]),
+            RetryTokens::from_secret([23; 32], 10_000.), 18451, 8, Some(4), 1.);
+        let mut sink = TestServerSink::new();
+        let from = SocketAddr::from(([127, 0, 0, 1], 12001));
+        let mut bytes = [0; 1536];
+        let mut word = 0x5eed_45a1u32;
+        for byte in &mut bytes {
+            word ^= word << 13;
+            word ^= word >> 17;
+            word ^= word << 5;
+            *byte = word as u8;
+        }
+        for length in 0..=bytes.len() {
+            bytes[0] = [0, packet::DATA as u8, packet::CONFIRM as u8, packet::INITIATION as u8][length % 4];
+            server.receive(&bytes[..length], from, length as f64, &mut sink);
+            sink.outbox.clear();
+        }
+        for packet in include_str!("../tests/fixtures/discovery-datagrams.txt").lines() {
+            server.receive(packet.as_bytes(), from, 2000., &mut sink);
+        }
+        assert!(server.counters.malformed > 0);
+        assert!(server.counters.unknown_session > 0);
+        assert!(sink.sessions.is_empty());
+        assert!(sink.messages.is_empty());
+    }
+
     // Verifies deterministic in-memory 3-way handshake, `HANDSHAKE_DONE` confirmation,
     // server-to-client `Events` + `State` delivery, and client-to-server `State` input.
     #[test]
@@ -1077,6 +1131,11 @@ mod tests {
         }
         assert_eq!(server_sink.messages.len(), 1);
         assert_eq!(server_sink.messages[0].3, vec![9, 8, 7]);
+        server.close_all(40.0, &mut server_sink);
+        server.poll(3041.0, &mut server_sink);
+        assert_eq!(server.total_sessions(), 0);
+        server.receive(hs.confirm(), client_addr, 3042.0, &mut server_sink);
+        assert_eq!(server.counters.unknown_session, 1);
         Ok(())
     }
 

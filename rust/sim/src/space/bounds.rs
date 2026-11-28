@@ -260,8 +260,10 @@ pub struct SpaceBounds {
     pub center: [f64; 3],
     /// Spatial world half-extent from `SetWorldExtents` (defaults to `1024.0`).
     pub world_extents: f64,
-    /// Authored 2D XZ boundary polygon from `boundaryPaths`, if present.
-    pub boundary_polygon: Vec<[f64; 2]>,
+    /// Authored 2D XZ boundary polygons, one per `boundaryPaths` entry with
+    /// three nodes or more: the battlefield is every point inside any of
+    /// them (a map can ring each capital ship with its own boundary).
+    pub boundary_polygons: Vec<Vec<[f64; 2]>>,
     /// Non-auxiliary authored box regions from `map.json` eligible for explicit
     /// `AddLandingRegion` registration.
     pub authored_regions: Vec<OrientedRegion>,
@@ -270,6 +272,32 @@ pub struct SpaceBounds {
     pub landing_zones: Vec<OrientedRegion>,
     /// Hangar bay forcefields (`UseVCollForFlyers = 1`).
     pub forcefields: Vec<HangarForcefield>,
+    /// The static triangles of objects that have no collision for flyers (a
+    /// hangar's shield, whose class gives flyers its cleared vehicle
+    /// collision): the prepared mask leaves flyers out, and a craft passes them.
+    pub flyer_clear: Vec<[[f64; 3]; 3]>,
+}
+
+/// How near a static hit must lie to a flyer-clear triangle, across and
+/// beyond its edges, to be a hit on it (the cast's rounding, not a size).
+const FLYER_CLEAR_SURFACE: f64 = 0.01;
+
+fn on_triangle(t: &[[f64; 3]; 3], p: [f64; 3]) -> bool {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+    let area = dot(n, n).sqrt();
+    if !(area > 1e-12) || (dot(sub(p, t[0]), n) / area).abs() > FLYER_CLEAR_SURFACE {
+        return false;
+    }
+    (0..3).all(|i| {
+        let (a, b) = (t[i], t[(i + 1) % 3]);
+        let edge = sub(b, a);
+        let length = dot(edge, edge).sqrt();
+        // The signed distance of p inside the edge, in the triangle's plane.
+        dot(cross(edge, sub(p, a)), n) / area >= -FLYER_CLEAR_SURFACE * length
+    })
 }
 
 /// Precision audit at the farthest reachable coordinate on the battlefield.
@@ -449,8 +477,8 @@ impl SpaceBounds {
             0.5 * (min[2] + max[2]),
         ];
 
-        // Parse authored boundary polygon from `boundaryPaths` + `paths`.
-        let mut boundary_polygon = Vec::new();
+        // Parse the authored boundary polygons from `boundaryPaths` + `paths`.
+        let mut boundary_polygons = Vec::new();
         let boundary_names: Vec<String> = world
             .get("boundaryPaths")
             .and_then(Value::as_array)
@@ -472,12 +500,12 @@ impl SpaceBounds {
                         continue;
                     };
                     if let Some(nodes) = path.get("nodes").and_then(Value::as_array) {
-                        for node in nodes {
+                        let polygon: Vec<[f64; 2]> = nodes.iter().map(|node| {
                             let pos = read_vec3(node.get("position"), [0.0; 3]);
-                            boundary_polygon.push([pos[0], pos[2]]);
-                        }
-                        if boundary_polygon.len() >= 3 {
-                            break;
+                            [pos[0], pos[2]]
+                        }).collect();
+                        if polygon.len() >= 3 {
+                            boundary_polygons.push(polygon);
                         }
                     }
                 }
@@ -557,10 +585,30 @@ impl SpaceBounds {
             max,
             center,
             world_extents: DEFAULT_WORLD_EXTENTS,
-            boundary_polygon,
+            boundary_polygons,
             authored_regions,
             landing_zones: Vec::new(),
             forcefields,
+            flyer_clear: Vec::new(),
+        }
+    }
+
+    /// Takes from the battle's static collision every triangle whose mask
+    /// leaves flyers out (none for content without masks).
+    pub fn attach_flyer_clear(&mut self, collision: &bfe_content::collision::MapCollision) {
+        use bfe_content::collision::mask;
+        let corner = |triangle: usize, k: usize| -> Option<[f64; 3]> {
+            let i = *collision.indices.get(3 * triangle + k)? as usize;
+            let p = collision.positions.get(3 * i..3 * i + 3)?;
+            Some([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
+        };
+        for (triangle, &bits) in collision.masks.iter().enumerate() {
+            if mask::matches(bits, mask::FLYER) {
+                continue;
+            }
+            if let (Some(a), Some(b), Some(c)) = (corner(triangle, 0), corner(triangle, 1), corner(triangle, 2)) {
+                self.flyer_clear.push([a, b, c]);
+            }
         }
     }
 
@@ -570,7 +618,7 @@ impl SpaceBounds {
             return false;
         }
         self.world_extents = half_extent;
-        if self.boundary_polygon.len() < 3 {
+        if self.boundary_polygons.is_empty() {
             self.min[0] = self.center[0] - half_extent;
             self.max[0] = self.center[0] + half_extent;
             self.min[2] = self.center[2] - half_extent;
@@ -665,6 +713,7 @@ impl SpaceBounds {
         self.forcefields
             .iter()
             .any(|ff| ff.matches_flyer_passthrough(code, point, normal))
+            || (code == crate::collision::STATIC && self.flyer_clear.iter().any(|t| on_triangle(t, point)))
     }
 
     /// Tests whether a world-space segment `(from -> to)` is blocked by any
@@ -687,8 +736,11 @@ impl SpaceBounds {
     /// recovery direction at `point`.
     pub fn check_boundary(&self, point: [f64; 3]) -> BoundaryCheck {
         let margin_y = v8math::min(point[1] - self.min[1], self.max[1] - point[1]);
-        let margin_xz = if self.boundary_polygon.len() >= 3 {
-            polygon_signed_margin(&self.boundary_polygon, point[0], point[2])
+        // Inside any boundary polygon is inside the battlefield, as the game
+        // tests it (x and z only): the margin is the best polygon's.
+        let margin_xz = if !self.boundary_polygons.is_empty() {
+            self.boundary_polygons.iter().map(|polygon| polygon_signed_margin(polygon, point[0], point[2]))
+                .fold(f64::NEG_INFINITY, v8math::max)
         } else {
             let mx = v8math::min(point[0] - self.min[0], self.max[0] - point[0]);
             let mz = v8math::min(point[2] - self.min[2], self.max[2] - point[2]);
@@ -722,7 +774,7 @@ impl SpaceBounds {
                 farthest = a;
             }
         }
-        for p in &self.boundary_polygon {
+        for p in self.boundary_polygons.iter().flatten() {
             for &c in p {
                 let a = c.abs();
                 if a > farthest {
@@ -811,15 +863,16 @@ mod tests {
             max: [2000.0, 1800.0, 2000.0],
             center: [0.0, 0.0, 0.0],
             world_extents: DEFAULT_WORLD_EXTENTS,
-            boundary_polygon: vec![
+            boundary_polygons: vec![vec![
                 [-2000.0, -2000.0],
                 [2000.0, -2000.0],
                 [2000.0, 2000.0],
                 [-2000.0, 2000.0],
-            ],
+            ]],
             authored_regions: vec![],
             landing_zones: vec![],
             forcefields: vec![],
+            flyer_clear: vec![],
         };
         assert!(bounds.set_world_extents(2000.0));
         assert_eq!(bounds.world_extents, 2000.0);
@@ -849,6 +902,50 @@ mod tests {
             -2.0,
         ));
         assert!(bounds.landing_zone_at([0.0, 0.0, 0.0]).is_some());
+    }
+
+    // An invented field ringed by two boundaries, one around each ship (the
+    // second given first in the map's list): inside either is inside, and
+    // only a point outside both starts the craft's timer.
+    #[test]
+    fn a_point_inside_any_boundary_is_inside_the_battlefield() {
+        let square = |name: &str, x: f64, z: f64| format!(r#"{{"name":"{name}","nodes":[{{"position":[{a},0,{c}]}},{{"position":[{b},0,{c}]}},{{"position":[{b},0,{d}]}},{{"position":[{a},0,{d}]}}]}}"#,
+            a = x - 300., b = x + 300., c = z - 300., d = z + 300.);
+        let map = format!(r#"{{"bounds":{{"min":[-5000,-900,-5000],"max":[5000,900,5000]}},"boundaryPaths":["ring_far","ring_near","ring_short"],
+            "paths":[{},{},{{"name":"ring_short","nodes":[{{"position":[0,0,0]}},{{"position":[9,0,9]}}]}}]}}"#,
+            square("ring_near", 0., 0.), square("ring_far", 900., 1500.));
+        let bounds = SpaceBounds::from_world_json(&bfe_content::json::parse(&map).unwrap());
+        assert_eq!(bounds.boundary_polygons.len(), 2);
+        for point in [[0., 0., 0.], [900., 0., 1500.], [1150., 0., 1750.]] {
+            assert!(!bounds.check_boundary(point).outside, "{point:?}");
+        }
+        let between = bounds.check_boundary([450., 0., 750.]);
+        assert!(between.outside && between.signed_margin < 0.);
+        // Deep inside the far ring, the margin is that ring's.
+        let deep = bounds.check_boundary([900., 0., 1500.]);
+        assert_eq!(deep.signed_margin, 300.);
+    }
+
+    // An invented hangar: a shield quad whose mask leaves flyers out, beside
+    // a wall that admits everything. A craft's hit on the shield passes; on
+    // the wall, off the shield's surface or beyond its edge, it does not.
+    #[test]
+    fn a_craft_passes_the_triangles_its_collision_leaves_out() {
+        use bfe_content::collision::{mask, MapCollision};
+        let floats: Vec<u8> = [0f32, 0., 0., 10., 0., 0., 10., 6., 0., 0., 6., 0., 0., 0., -5., 0., 6., -5.]
+            .iter().flat_map(|v| v.to_le_bytes()).collect();
+        let words: Vec<u8> = [0u32, 1, 2, 0, 2, 3, 0, 3, 5, 0, 5, 4].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut collision = MapCollision::load(&floats, &words, &[], &[], &[]).unwrap();
+        collision.masks = std::rc::Rc::from(vec![mask::SOLDIER | mask::ORDNANCE, mask::SOLDIER | mask::ORDNANCE, mask::ALL, mask::FLYER]);
+        let mut bounds = SpaceBounds::from_world_json(&Value::Null);
+        bounds.attach_flyer_clear(&collision);
+        assert_eq!(bounds.flyer_clear.len(), 2);
+        let static_hit = |p: [f64; 3]| bounds.is_forcefield_hit(crate::collision::STATIC, p, [0., 0., 1.]);
+        assert!(static_hit([2., 1., 0.]) && static_hit([9., 5., 0.004]) && static_hit([10.005, 3., 0.]));
+        assert!(!static_hit([0., 3., -2.]), "the wall admits flyers");
+        assert!(!static_hit([5., 3., 0.5]) && !static_hit([10.5, 3., 0.]) && !static_hit([5., 6.5, 0.]));
+        assert!(!bounds.is_forcefield_hit(7, [2., 1., 0.], [0., 0., 1.]), "only the static world's triangles");
+        assert!(SpaceBounds::from_world_json(&Value::Null).flyer_clear.is_empty());
     }
 
     #[test]

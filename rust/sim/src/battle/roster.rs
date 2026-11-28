@@ -4,7 +4,7 @@
 //! the battle (the network names Characters by place). When the roster is
 //! made, the local player's Character goes dormant, each army is trimmed to
 //! its size (the Characters cut go dormant too) and filled with bots; a
-//! player joining takes a bot's place (one whose body is dead first), one
+//! player joining takes a bot's place (dead first in a 2004 battle), one
 //! leaving hands his place back to a new bot, and one switching teams trades
 //! places with a bot of the other team.
 
@@ -20,6 +20,7 @@ pub const MAX_TEAM_SIZE: f64 = 32.0;
 /// Name generators and Character construction can be native or supplied
 /// by the existing spawn manager during the live transition.
 pub trait RosterWorld {
+    fn is_swbf2_mission(&self) -> bool { false }
     /// Recycle native backing storage before reset clears the public record.
     /// This storage hook performs no gameplay callbacks.
     fn recycle_record(&mut self, _s: &mut Store, _character: Ref<Character>) {}
@@ -217,11 +218,25 @@ fn available<W: RosterWorld + ?Sized>(s: &Store, team: f64, world: &mut W) -> Op
     dead.or(first)
 }
 
+/// A 2005 mission takes an ordinary bot before a hero, preferring a vacant or dead place in either group.
+fn available_for_battle<W: RosterWorld + ?Sized>(s: &Store, team: f64, world: &mut W) -> Option<Ref<Character>> {
+    if !world.is_swbf2_mission() {
+        return available(s, team, world);
+    }
+    s.spawning.teams[team as usize].characters.iter().copied()
+        .filter(|&r| !s.character.get(r).unwrap().human)
+        .min_by_key(|&r| {
+            let c = s.character.get(r).unwrap();
+            let alive = c.unit.is_some_and(|u| world.unit_alive(s, u));
+            (c.hero == Some(true), alive)
+        })
+}
+
 /// reserve(team, id, name): a player takes a
 /// bot's place; Err when the team has none.
 #[allow(clippy::too_many_arguments)]
 pub fn reserve_with<W: RosterWorld + ?Sized>(s: &mut Store, team: f64, id: PlayerId, name: &[u16], world: &mut W) -> Result<Ref<Character>, &'static str> {
-    let Some(r) = available(s, team, world) else { return Err("team full") };
+    let Some(r) = available_for_battle(s, team, world) else { return Err("team full") };
     retire(s, r, world);
     let name = world.player_name(name);
     world.recycle_record(s, r);
@@ -253,7 +268,7 @@ pub fn switch_team_with<W: RosterWorld + ?Sized>(s: &mut Store, r: Ref<Character
     if target == previous {
         return true;
     }
-    let Some(replacement) = available(s, target, world) else { return false };
+    let Some(replacement) = available_for_battle(s, target, world) else { return false };
     retire(s, replacement, world);
     spawning::change_post(s, r, None);
     let swap = |list: &mut Vec<Ref<Character>>, from: Ref<Character>, to: Ref<Character>| {

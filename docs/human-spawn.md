@@ -329,7 +329,7 @@ The screen reads the world only through the spawn port (`SpawnPort`,
 | `posts` | Every post, with whether the team may spawn there (the Classic spawn manager's relations when it runs, else the registry's) and its vehicles (map.json `spawnScreen.postVehicles`). |
 | `choose_post` | A post name or none: the previous one while it is eligible, else the eligible post nearest it, else the front line (`choose_frontline_post`). |
 | `request`, `suicide`, `cancel` | Queued as human commands. |
-| `camera_shots` | map.json `spawnScreen.cameraShots`. |
+| `camera_shots` | The 2004 map supplies `spawnScreen.cameraShots`. The 2005 mission supplies its `AddCameraShot` positions and rotations in local and joined play. Its first placement stays fixed through the initial team, class and post selection. |
 | `set_view_shot` | Sets the drawn camera every frame, after the soldier camera and its shake, until it is cleared; the sound's listener follows. The world's camera is never touched. Changing the shot resets the temporal upscaler's history. |
 
 ## Command vehicles

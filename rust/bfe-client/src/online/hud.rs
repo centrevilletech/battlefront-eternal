@@ -49,6 +49,8 @@ pub struct HudClassMeta {
     pub class_name: String,
     pub display_name: String,
     pub weapons: Vec<String>,
+    /// Each displayed 2005 weapon's one-based definition in the battle arsenal.
+    pub weapon_ids: Vec<u32>,
 }
 
 /// Names for the end-of-match records (contentLabels):
@@ -244,6 +246,62 @@ impl Post {
 }
 // PlayerCombat.updateHud uses the mounted object's authored health/icon;
 // vehicle seats also name their position independently of their weapons.
+/// The most seats the 2005 screens chart for one hull.
+pub(crate) const MAX_SEATS: usize = 8;
+
+/// Who holds a seat of the player's hull: the player, or another unit's life
+/// with its roster slot when the unit summaries name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    Own,
+    Unit(Option<usize>),
+}
+
+/// One weapon of the player's hull seat as this frame predicts it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SeatWeapon {
+    pub definition: u32,
+    /// Share of a clip loaded, and of the reserve.
+    pub clip: f64,
+    pub reserve: f64,
+    pub bottomless: bool,
+    /// The weapon heats with each shot (`HeatPerShot`), and how hot it is.
+    pub heats: bool,
+    pub heat: f64,
+    pub overheated: bool,
+    /// Seconds until it fires again, and its time between shots.
+    pub wait: f64,
+    pub shot_delay: f64,
+    pub reload_left: f64,
+    pub reload_time: f64,
+    pub charging: bool,
+    pub charge: f64,
+}
+
+/// The seat of a ground hull the player holds (see [`Hud::ground_seat`]).
+pub(crate) struct GroundSeat<'a> {
+    /// The hull's id and life.
+    pub hull: (u32, u32),
+    /// The occupied seat's place, and how many the hull has.
+    pub seat: usize,
+    pub seats: usize,
+    /// The hull's health over its class's `MaxHealth`.
+    pub health: f64,
+    /// The hull's boost/energy bar fill (0..=1), when the hull has one.
+    pub boost: Option<f64>,
+    /// Ground-map flyer flight state and landing availability (pilot seat only).
+    pub flight_state: Option<u8>,
+    pub flight_can_land: bool,
+    pub position: [f64; 3],
+    pub yaw: f64,
+    /// Each seat's position key, seat 0 first (shorter when the class names none).
+    pub positions: &'a [String],
+    /// Who holds each seat (none: empty).
+    pub holders: [Option<Holder>; MAX_SEATS],
+    /// The seat's weapons by trigger.
+    pub weapons: [Option<SeatWeapon>; 2],
+}
+
 struct MountHud {
     kind: f64,
     source: usize,
@@ -252,6 +310,10 @@ struct MountHud {
     // HealthTexture alone: the icon an enemy sees it by, hud_health without.
     target_icon: u32,
     seats: Vec<u32>,
+    // Each seat's position key (`common.vehiclepositions.*`), seat 0 first:
+    // the 2005 screens name an empty seat by it.
+    seat_keys: Vec<String>,
+    has_energy: bool,
 }
 struct RemoteHud {
     def_id: usize,
@@ -283,6 +345,8 @@ pub struct Prepared {
     buildings: Vec<(f64, u32)>,
     repair_icon: u32,
     loadouts: Vec<super::mission::Loadout>,
+    infantry_weapons: usize,
+    no_enter: Vec<bool>,
 }
 #[derive(Clone, Copy)]
 pub struct Aim {
@@ -336,6 +400,12 @@ pub struct Hud {
     target_icons: Vec<u32>,
     aimed: [Option<super::hud_target::Aimed>; 2],
     locks: [Option<Lock>; 2],
+    // The weapons of the ground hull seat the player holds, by trigger, as
+    // this frame predicts them (none on foot): the 2005 screens' seat slots.
+    seat_weapons: [Option<SeatWeapon>; 2],
+    infantry_weapons: usize,
+    no_enter: Vec<bool>,
+    enterable_mount: Option<bfe_sim::units::infantry::screen::EnterableMount>,
     corrected: u64,
     // The score the HUD was last given.
     score: Option<[f64; 4]>,
@@ -391,6 +461,8 @@ impl Prepared {
             buildings: vec![],
             repair_icon: 0,
             loadouts: vec![],
+            infantry_weapons: defs.weapons.len(),
+            no_enter: vec![false; defs.registry.classes.len() + 1],
             // Battle.names: each mission team's label, else
             // its name; a team the mission does not list has none.
             team_names: std::array::from_fn(|team| {
@@ -472,6 +544,7 @@ impl Prepared {
                     .map(str::to_string)
                     .unwrap_or_else(|| class_name.replace('_', " ").to_ascii_uppercase());
                 let mut weapons = Vec::new();
+                let mut weapon_ids = Vec::new();
                 for &w_idx in &c.weapons {
                     if let Some(w_def) = defs.weapons.get(w_idx) {
                         let wd = authored_json(&w_def.record);
@@ -487,6 +560,9 @@ impl Prepared {
                             });
                         if !w_label.is_empty() && !weapons.contains(&w_label) {
                             weapons.push(w_label);
+                            if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
+                                weapon_ids.push(w_idx as u32 + 1);
+                            }
                         }
                     }
                 }
@@ -526,6 +602,7 @@ impl Prepared {
                     class_name,
                     display_name,
                     weapons,
+                    weapon_ids,
                 });
             }
         }
@@ -545,13 +622,12 @@ impl Prepared {
                 &mut result,
             )?;
             let mut seats = Vec::new();
+            let mut seat_keys = Vec::new();
             for seat in &vehicle.seats {
-                let key = seat
-                    .record
-                    .get("settings")
-                    .and_then(|s| s.get("da1b8c0c"))
-                    .and_then(bfe_content::Value::as_str)
-                    .unwrap_or("");
+                // A 2005 seat exports its own plural `position` beside its
+                // settings; a 2004 seat keeps its position under the key's hash.
+                let key = seat_position_key(&seat.record);
+                seat_keys.push(key.to_owned());
                 let fallback = match key {
                     "common.vehiclepositions.pilot" => "PILOT",
                     "common.vehiclepositions.copilot" => "CO-PILOT",
@@ -567,6 +643,8 @@ impl Prepared {
                     .labels
                     .push(result.strings[key].as_str().unwrap_or(fallback).into());
             }
+            let has_energy = bfe_content::odf::num(settings.get("EnergyBar"), 0.) > 0.
+                || vehicle.record.get("base").and_then(bfe_content::Value::as_str) == Some("flyer");
             result.mounts.push(MountHud {
                 kind: k::VEHICLE as f64,
                 source: source as usize,
@@ -574,6 +652,8 @@ impl Prepared {
                 icon,
                 target_icon: 0,
                 seats,
+                seat_keys,
+                has_energy,
             });
         }
         let buildings = bfe_sim::world::admit::rows::props::live_sources(&content.content.battle);
@@ -602,6 +682,8 @@ impl Prepared {
                 icon,
                 target_icon,
                 seats: vec![],
+                seat_keys: vec![],
+                has_energy: false,
             });
             // Where the turret stands and how big its model is, for the
             // reticle's target search.
@@ -644,6 +726,7 @@ impl Prepared {
             let shield = class.weapons.iter().filter_map(|&index| defs.weapons.get(index)).find(|weapon| weapon.base.map(|base| defs.names.text(base)) == Some("shield"));
             result.shield_max[id as usize] = shield.and_then(|weapon| weapon.record.get("MaxShield")).and_then(bfe_content::Value::as_f64).unwrap_or(0.);
             result.target_classes[id as usize] = super::hud_target::Class::soldier(&class.record);
+            result.no_enter[id as usize] = bfe_content::odf::num(class.record.get("NoEnterVehicles"), 0.) != 0.;
             let icon = asset(class.record.get("HealthTexture").and_then(bfe_content::Value::as_str).unwrap_or(""), &mut result)?;
             result.target_icons[id as usize] = icon;
         }
@@ -718,12 +801,12 @@ impl Prepared {
                     .filter_map(|p| p.record.get("weapon").map(|def| (def, Some(0)))),
             );
         let family = content.content.battle.family;
-        if family == bfe_family::GameFamily::Swbf2 {
-            result.loadouts = defs.weapons.iter().map(|w| super::mission::Loadout::of(&w.record)).collect();
-        }
         // Vehicle.current indexes its seat weapons by trigger channel; the
         // nested weapon definition only supplies the common firing constants.
         for (index, (weapon, mounted_channel)) in definitions.enumerate() {
+            if family == bfe_family::GameFamily::Swbf2 {
+                result.loadouts.push(super::mission::Loadout::of(weapon));
+            }
             let cooked = bfe_sim::world::admit::rows::combat::vehicle_missile_definition(weapon).map_err(|e| e.to_string())?;
             let weapon = &cooked;
             let d = authored_json(weapon);
@@ -938,6 +1021,10 @@ impl Prepared {
             target_icons: self.target_icons,
             aimed: [None; 2],
             locks: [None; 2],
+            seat_weapons: [None; 2],
+            infantry_weapons: self.infantry_weapons,
+            no_enter: self.no_enter,
+            enterable_mount: None,
             corrected: 0,
             score: None,
             shield_max: self.shield_max,
@@ -971,11 +1058,77 @@ fn heading(own: &super::receiver::Own, piloting: bool, view_yaw: f64) -> f64 {
 }
 impl Hud {
     /// A 2005 weapon's loadout and the trigger it answers to, by definition.
-    pub(super) fn weapon_loadout(&self, definition: u32) -> Option<(super::mission::Loadout, usize)> {
+    /// The seat of a ground hull the player holds, as the 2005 screens draw it:
+    /// none on foot, in a turret, or while the hull's record has not come.
+    pub(crate) fn ground_seat(&self, receiver: &Receiver) -> Option<GroundSeat<'_>> {
+        let lease = receiver.own.mount.filter(|_| receiver.own.alive && receiver.own.mount_kind == k::VEHICLE)?;
+        let row = receiver.active().find(|row| {
+            row[r::KIND] == k::VEHICLE as f64 && row[r::ID] == lease.0 as f64 && row[r::GENERATION] == lease.1 as f64
+        })?;
+        let class = row[r::CLASS_ID] as usize;
+        let mount = self.mounts.iter().find(|m| m.kind == k::VEHICLE as f64 && m.source == class);
+        let count = (row[r::SEAT_COUNT].max(0.) as usize).min(MAX_SEATS);
+        let positions = mount.map_or(&[][..], |m| &m.seat_keys[..m.seat_keys.len().min(count)]);
+        let mut holders = [None; MAX_SEATS];
+        for other in receiver.active().filter(|o| o[r::ID] != receiver.own.id && matches!(o[r::KIND] as u32, k::SOLDIER | k::DROIDEKA)) {
+            if other[r::SEAT_PRESENT] != 0.
+                && other[r::SEAT_VEHICLE_ID] == lease.0 as f64
+                && other[r::SEAT_VEHICLE_GENERATION] == lease.1 as f64
+            {
+                if let Some(holder) = holders.get_mut(other[r::SEAT_INDEX] as usize) {
+                    *holder = Some(Holder::Unit(self.feed.unit_slot(other[r::ID] as u32, other[r::GENERATION] as u32)));
+                }
+            }
+        }
+        if let Some(own) = holders.get_mut(lease.2) {
+            *own = Some(Holder::Own);
+        }
+        let max = mount.map_or(1000., |m| m.health);
+        let pilot_flight = lease.2 == 0 && receiver.own.flight.is_some();
+        let boost = if pilot_flight {
+            Some((receiver.own.flight_power / 100.).clamp(0., 1.))
+        } else if mount.is_some_and(|m| m.has_energy) {
+            Some(1.)
+        } else {
+            None
+        };
+        Some(GroundSeat {
+            hull: (lease.0, lease.1),
+            seat: lease.2,
+            seats: count,
+            health: (row[r::HEALTH] / if max > 0. { max } else { 1000. }).clamp(0., 1.),
+            boost,
+            flight_state: pilot_flight.then_some(receiver.own.flight).flatten(),
+            flight_can_land: pilot_flight && receiver.own.flight_can_land,
+            position: [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]],
+            yaw: super::hulls::hull_heading(row),
+            positions,
+            holders,
+            weapons: self.seat_weapons,
+        })
+    }
+    /// The vehicle hull or turret in reach of the on-foot player's use key, from
+    /// the last applied correction (used when no local simulation world supplies it).
+    pub(crate) fn enterable_mount(&self) -> Option<bfe_sim::units::infantry::screen::EnterableMount> {
+        self.enterable_mount
+    }
+    /// What a 2005 weapon is called and drawn as on the battle screens, by definition.
+    pub(crate) fn seat_loadout(&self, definition: u32) -> Option<super::mission::Loadout> {
+        self.weapon_loadout(definition).map(|(loadout, _)| loadout)
+    }
+    pub(crate) fn weapon_loadout(&self, definition: u32) -> Option<(super::mission::Loadout, usize)> {
         let at = (definition as usize).checked_sub(1)?;
         Some((*self.loadouts.get(at)?, self.weapons.get(at)?.channel))
     }
     /// The roster slot of a unit life's character, from the unit summaries.
+    /// A class's CollisionRootScale as the reticle's targets take it (1 for one it does not know).
+    pub(crate) fn class_scale(&self, class: usize) -> f64 {
+        self.targets.class(class).scale
+    }
+    /// The roster slot of the player whose unit this is, as the unit summaries say.
+    pub(crate) fn player_slot(&self, id: u32, generation: u32) -> Option<usize> {
+        self.feed_unit_slot(id, generation)
+    }
     pub(super) fn feed_unit_slot(&self, id: u32, generation: u32) -> Option<usize> {
         self.feed.unit_slot(id, generation)
     }
@@ -983,6 +1136,9 @@ impl Hud {
     /// A class's health, by registry id.
     pub(super) fn class_health(&self, class: usize) -> f64 {
         self.max_health.get(class).copied().unwrap_or(300.)
+    }
+    pub(super) fn class_shield(&self, class: usize) -> f64 {
+        self.shield_max.get(class).copied().unwrap_or(0.)
     }
     /// How a team looks to the viewer's: 0 neutral, 1 friendly, 2 enemy, 3
     /// locals (radarRelation).
@@ -1300,7 +1456,7 @@ impl Hud {
             Some((if icon == 0 { self.repair_icon } else { icon } as f64, fill, if fill <= 0.5 { 1. } else { 0. }))
         });
         let shield = receiver.own.shield.filter(|_| on_foot && receiver.own.walker).map(|value| {
-            let max = self.shield_max.get(receiver.own.class).copied().unwrap_or(0.);
+            let max = self.class_shield(receiver.own.class);
             let fill = if max > 0. { value / max } else { 0. };
             (self.shield_icon as f64, fill, if fill <= 0.25 { 1. } else { 0. })
         });
@@ -1406,6 +1562,8 @@ impl Hud {
         // carries state facts; HudModel decides priority, fades and reticles.
         self.aimed = [None; 2];
         self.locks = [None; 2];
+        self.seat_weapons = [None; 2];
+        let in_hull = receiver.own.mount.is_some() && receiver.own.mount_kind == k::VEHICLE;
         let mut any = false;
         self.scope = 0;
         self.scope_weapon = None;
@@ -1517,6 +1675,42 @@ impl Hud {
                 any = true;
             }
         }
+        // The weapons of the ground hull seat he holds (pilot or gunner, local
+        // or online): mounted definitions alone (id > infantry_weapons), the
+        // first of each trigger, as a seat selects none.
+        if in_hull {
+            for weapon in prediction.weapons() {
+                let def_id = weapon.def.0 as usize;
+                if def_id <= self.infantry_weapons {
+                    continue;
+                }
+                let Some(def) = self.weapons.get(def_id - 1) else {
+                    continue;
+                };
+                if def.channel >= 2 {
+                    continue;
+                }
+                let slot = &mut self.seat_weapons[def.channel];
+                if slot.is_some() {
+                    continue;
+                }
+                *slot = Some(SeatWeapon {
+                    definition: weapon.def.0,
+                    clip: weapon.clip,
+                    reserve: weapon.reserve,
+                    bottomless: weapon.bottomless,
+                    heats: def.row[W::HEAT_PER_SHOT] > 0.,
+                    heat: weapon.heat,
+                    overheated: weapon.overheated,
+                    wait: weapon.wait,
+                    shot_delay: def.row[W::SHOT_DELAY],
+                    reload_left: weapon.reload_left,
+                    reload_time: def.row[W::RELOAD_TIME],
+                    charging: weapon.charging,
+                    charge: weapon.charge,
+                });
+            }
+        }
         let flight = flight_status(&receiver.own);
         for (at, value) in [
             H::FLIGHT_PILOT,
@@ -1563,10 +1757,29 @@ impl Hud {
         // Only a vehicle's seat has a second reticle with a target of its own.
         let seat = receiver.own.mount.is_some() && receiver.own.mount_kind == k::VEHICLE;
         let weapons = [self.aimed[0], self.aimed[1].filter(|_| seat)];
+        let can_board = receiver.own.alive
+            && receiver.own.mount.is_none()
+            && !receiver.own.walker
+            && receiver.own.air == 0
+            && !self.no_enter.get(receiver.own.class).copied().unwrap_or(false);
+        let mut enterable = None;
         let found = ray.filter(|_| receiver.own.alive).map(|ray| {
             let mut collision = prediction.collision.borrow_mut();
+            if can_board {
+                enterable = find_enterable_mount(
+                    receiver,
+                    &self.radar,
+                    &self.feed,
+                    &prediction.fleet.bodies,
+                    self.targets.turrets(),
+                    &mut collision,
+                    prediction.world,
+                    ray,
+                );
+            }
             self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons)
         });
+        self.enterable_mount = enterable;
         let x = &mut bridge.hud_model.input;
         x[H::TARGET_RELATION] = found.as_ref().map_or(4., |found| found.relations[0]);
         x[H::SECOND_RELATION] = found.as_ref().map_or(4., |found| found.relations[1]);
@@ -1720,6 +1933,130 @@ fn aim_anchor(view: &crate::scene::View, point: [f64; 3]) -> Option<[f64; 2]> {
 
 // Flight prompt facts come from the qualified pilot checkpoint, never a
 // guessed terrain test or an infantry body's remaining view state.
+#[allow(clippy::too_many_arguments)]
+fn find_enterable_mount(
+    receiver: &Receiver,
+    teams: &super::radar::Teams,
+    feed: &super::hud_feed::Feed,
+    bodies: &super::collision::Bodies,
+    turrets: &[(usize, [f64; 3], f64)],
+    collision: &mut bfe_sim::collision::CollisionOwner,
+    world: u32,
+    ray: ([f64; 3], [f64; 3]),
+) -> Option<bfe_sim::units::infantry::screen::EnterableMount> {
+    use bfe_sim::collision::Ray;
+    use bfe_sim::units::infantry::screen::EnterableMount;
+    use three::{Quaternion, Vector3};
+    let eye = Vector3::new(ray.0[0], ray.0[1], ray.0[2]);
+    let dir = Vector3::new(ray.1[0], ray.1[1], ray.1[2]);
+    let own_team = receiver.own.team;
+    for row in receiver.active() {
+        if row[r::KIND] != k::VEHICLE as f64 || row[r::HEALTH] <= 0. || row[r::STATE] == 6. {
+            continue;
+        }
+        let seats = (row[r::SEAT_COUNT].max(0.) as usize).min(MAX_SEATS);
+        if seats == 0 {
+            continue;
+        }
+        let key = (row[r::ID] as u32, row[r::GENERATION] as u32);
+        let Some((body, b)) = bodies.hull(key) else {
+            continue;
+        };
+        let mut enemy_crew = false;
+        let mut human_seats = 0usize;
+        for other in receiver.active() {
+            if !matches!(other[r::KIND] as u32, k::SOLDIER | k::DROIDEKA) || other[r::SEAT_PRESENT] == 0. {
+                continue;
+            }
+            if other[r::SEAT_VEHICLE_ID] != row[r::ID] || other[r::SEAT_VEHICLE_GENERATION] != row[r::GENERATION] {
+                continue;
+            }
+            if teams.relation(own_team, other[r::TEAM] as usize) <= 0. {
+                enemy_crew = true;
+                break;
+            }
+            let human = feed
+                .unit_slot(other[r::ID] as u32, other[r::GENERATION] as u32)
+                .and_then(|slot| receiver.roster.rows().find(|(i, _)| *i == slot))
+                .is_some_and(|(_, entry)| entry.human);
+            if human {
+                human_seats += 1;
+            }
+        }
+        if enemy_crew || human_seats >= seats {
+            continue;
+        }
+        let q = r::QUATERNION;
+        let mut matrix = Matrix4::default();
+        matrix.compose(
+            &Vector3::new(row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]),
+            &Quaternion::new(row[q], row[q + 1], row[q + 2], row[q + 3]),
+            &Vector3::new(1., 1., 1.),
+        );
+        let mut center = Vector3::new((b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5);
+        center.apply_matrix4(&matrix);
+        let mut toward = Vector3::default();
+        toward.sub_vectors(&center, &eye);
+        let span = toward.length();
+        let radius = (b[3] - b[0]).max(b[5] - b[2]) * 0.5;
+        if span > radius + 3.5 || toward.dot(&dir) < 0. {
+            continue;
+        }
+        if span > 1e-6 {
+            let cast = Ray {
+                ox: eye.x,
+                oy: eye.y,
+                oz: eye.z,
+                dx: toward.x / span,
+                dy: toward.y / span,
+                dz: toward.z / span,
+            };
+            if let Some((hit_body, hit)) = collision.ray_hit(world, cast, span, -1) {
+                if hit_body != body as i32 && hit.distance < span {
+                    continue;
+                }
+            }
+        }
+        return Some(EnterableMount::Vehicle);
+    }
+    for row in receiver.active() {
+        if row[r::KIND] != k::TURRET as f64 || row[r::HEALTH] <= 0. {
+            continue;
+        }
+        let building = row[r::BUILDING] as usize;
+        let Some(&(_, center, _)) = turrets.iter().find(|t| t.0 == building) else {
+            continue;
+        };
+        let mut to_c = Vector3::new(center[0] - eye.x, center[1] - eye.y, center[2] - eye.z);
+        let reach = 2.25;
+        if to_c.length() > reach + 3.5 {
+            continue;
+        }
+        let along = to_c.dot(&dir);
+        if along < 0. || along > reach + 5.0 {
+            continue;
+        }
+        let miss = to_c.add_scaled_vector(&dir, -along).length();
+        if miss > reach + along {
+            continue;
+        }
+        let human_gunner = receiver.active().any(|other| {
+            matches!(other[r::KIND] as u32, k::SOLDIER | k::DROIDEKA)
+                && other[r::SEAT_PRESENT] != 0.
+                && other[r::SEAT_VEHICLE_ID] == row[r::ID]
+                && other[r::SEAT_VEHICLE_GENERATION] == row[r::GENERATION]
+                && feed
+                    .unit_slot(other[r::ID] as u32, other[r::GENERATION] as u32)
+                    .and_then(|slot| receiver.roster.rows().find(|(i, _)| *i == slot))
+                    .is_some_and(|(_, entry)| entry.human)
+        });
+        if !human_gunner {
+            return Some(EnterableMount::Turret);
+        }
+    }
+    None
+}
+
 fn flight_status(own: &super::receiver::Own) -> [f64; 4] {
     use bfe_sim::{flight::Message, gen::FlightState};
     let pilot = own.alive
@@ -1987,10 +2324,60 @@ fn read_hud_weapon_fields_for_family(
     }
 }
 
+fn seat_position_key(record: &bfe_content::Value) -> &str {
+    record
+        .get("position")
+        .or_else(|| {
+            record
+                .get("settings")
+                .and_then(|s| s.get("da1b8c0c").or_else(|| s.get("VehiclePosition")))
+        })
+        .and_then(bfe_content::Value::as_str)
+        .unwrap_or("")
+}
+
 #[cfg(test)]
 mod heading_tests {
     use super::heading;
     use crate::online::receiver::Own;
+
+    #[test]
+    fn seat_position_prefers_exported_plural_key_over_settings() {
+        let swbf2_seat = bfe_content::json::parse(
+            r#"{"position":"common.vehiclepositions.gunner","settings":{"VehiclePosition":"common.vehicleposition.gunner"}}"#,
+        )
+        .unwrap();
+        assert_eq!(super::seat_position_key(&swbf2_seat), "common.vehiclepositions.gunner");
+
+        let swbf1_seat = bfe_content::json::parse(
+            r#"{"settings":{"da1b8c0c":"common.vehiclepositions.pilot"}}"#,
+        )
+        .unwrap();
+        assert_eq!(super::seat_position_key(&swbf1_seat), "common.vehiclepositions.pilot");
+    }
+
+    #[test]
+    fn vehicle_weapon_loadout_trims_name_falls_back_icon_and_reads_display_refire() {
+        use crate::online::mission::Loadout;
+        let missile = bfe_content::json::parse(
+            r#"{"displayName":"Concussion Missile ","base":"launcher","HUDTag":"hud_concussion_missile","ReticuleTexture":"reticule_00","RoundsPerClip":"6"}"#,
+        )
+        .unwrap();
+        let out = Loadout::of(&missile);
+        assert_eq!(out.name.as_str(), "Concussion Missile");
+        assert_eq!(out.icon.as_str(), "hud_concussion_missile");
+        assert_eq!(out.reticle.as_str(), "reticule_00");
+        assert_eq!(out.rounds, 6.);
+        assert!(out.display_refire);
+
+        let cannon = bfe_content::json::parse(
+            r#"{"displayName":"Blaster Cannon","HUDModel":"hud_cannon_fallback","DisplayRefire":"0"}"#,
+        )
+        .unwrap();
+        let out = Loadout::of(&cannon);
+        assert_eq!(out.icon.as_str(), "hud_cannon_fallback");
+        assert!(!out.display_refire);
+    }
 
     #[test]
     fn the_minimap_heading_follows_the_view_except_in_a_recon_droid_or_a_plain_seat() {
@@ -2049,5 +2436,101 @@ mod heading_tests {
         assert!(swbf2.sniper_scope);
         assert_eq!(swbf2.stats[5].1, 0.75);
         assert_eq!(swbf2.channel, 1);
+    }
+
+    #[test]
+    fn ground_seat_uses_the_vehicle_quaternion_heading_as_it_turns() {
+        use super::{k, r, Holder, Hud, Receiver};
+        let hud = Hud {
+            loadouts: Vec::new(),
+            weapons: Vec::new(),
+            mounts: Vec::new(),
+            remotes: Vec::new(),
+            size: [0, 0],
+            quads: 0,
+            frames: 0,
+            teams: [[0.; 4]; 8],
+            seat: None,
+            radar: super::super::radar::Teams::default(),
+            map: None,
+            posts: Vec::new(),
+            max_health: Vec::new(),
+            unit_defs: Vec::new(),
+            countdown: 0.,
+            losing: false,
+            over: false,
+            game_over: false,
+            finished: false,
+            loser: 0,
+            end_labels: [0, 0],
+            names: std::collections::HashMap::new(),
+            strings: std::collections::HashMap::new(),
+            class_meta: Vec::new(),
+            post_meta: Vec::new(),
+            record_names: super::RecordNames::default(),
+            own_summary: super::HudOwnSummary::default(),
+            auto_build: false,
+            flight_key: String::new(),
+            scope: 0,
+            scope_weapon: None,
+            zoom_first_person: false,
+            scoped: false,
+            reticle_at: [0., 0.],
+            reticle_visible: false,
+            reticle_relation: 0.,
+            hover_target: None,
+            feed: super::super::hud_feed::Feed::new(super::super::hud_feed::Tables::default()),
+            team_names: Default::default(),
+            targets: super::super::hud_target::Targets::new(Vec::new(), Vec::new()),
+            reticles: Vec::new(),
+            target_icons: Vec::new(),
+            aimed: [None, None],
+            locks: [None, None],
+            seat_weapons: [None, None],
+            infantry_weapons: 0,
+            no_enter: Vec::new(),
+            enterable_mount: None,
+            corrected: 0,
+            score: None,
+            shield_max: Vec::new(),
+            shield_icon: 0,
+            buildings: Vec::new(),
+            repair_icon: 0,
+        };
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.alive = true;
+        receiver.own.id = 1.;
+        receiver.own.mount = Some((7, 2, 0));
+        receiver.own.mount_kind = k::VEHICLE;
+
+        for yaw in [0.0_f64, 1.25, -2.1, 2.85] {
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = k::VEHICLE as f64;
+            row[r::ID] = 7.;
+            row[r::GENERATION] = 2.;
+            row[r::SEAT_COUNT] = 2.;
+            row[r::HEALTH] = 800.;
+            // Vehicle records leave r::YAW at 0 and publish orientation via quaternion.
+            row[r::YAW] = 0.;
+            let mut q = three::Quaternion::default();
+            q.set_from_euler(&three::Euler::new(0.12, yaw, -0.08, three::EulerOrder::YXZ));
+            row[r::QUATERNION] = q.x;
+            row[r::QUATERNION + 1] = q.y;
+            row[r::QUATERNION + 2] = q.z;
+            row[r::QUATERNION + 3] = q.w;
+            receiver.insert_fact(k::VEHICLE, row);
+
+            let seat = hud.ground_seat(&receiver).expect("seated in ground vehicle");
+            let expected = super::super::hulls::hull_heading(&row);
+            assert!((seat.yaw - expected).abs() < 1e-12, "yaw {yaw}: got {}, expected {expected}", seat.yaw);
+            assert!((seat.yaw - yaw).abs() < 1e-9, "yaw {yaw}: got {}", seat.yaw);
+            assert_eq!(seat.holders[0], Some(Holder::Own));
+        }
+
+        // Turret and on-foot return None.
+        receiver.own.mount_kind = k::TURRET;
+        assert!(hud.ground_seat(&receiver).is_none());
+        receiver.own.mount = None;
+        assert!(hud.ground_seat(&receiver).is_none());
     }
 }

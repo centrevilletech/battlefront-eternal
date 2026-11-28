@@ -27,6 +27,7 @@
 //! admission (mailbox, `players_input`, fire, acknowledgements).
 mod after;
 mod before;
+pub mod bot_states;
 mod capture;
 pub mod census;
 #[cfg(test)]
@@ -133,6 +134,10 @@ pub struct Authority {
     swbf2_effects: Vec<crate::units::f3::Swbf2Effect>,
     /// Retained drain buffer for Battlefront II power events.
     swbf2_powers: Vec<crate::combat::powers::PublishedPower>,
+    /// Read-only cursor into `infantry.contacts` for Battlefront II melee contact publication.
+    swbf2_contact_seq: u32,
+    /// Retained buffer for Battlefront II melee contacts published on schema 8.
+    swbf2_contacts: Vec<after::PublishedContact>,
     edge_actions: gen::PlayerActions,
     args: Arguments,
 }
@@ -165,6 +170,8 @@ impl Default for Authority {
             views: Vec::new(),
             swbf2_effects: Vec::with_capacity(64),
             swbf2_powers: Vec::with_capacity(256),
+            swbf2_contact_seq: 0,
+            swbf2_contacts: Vec::with_capacity(32),
             edge_actions: gen::PlayerActions {
                 entry: gen::IaEntry {
                     actions: Vec::with_capacity(1),
@@ -202,6 +209,7 @@ impl Authority {
         self.written = self.enabled.clone();
         self.capture = capture;
         self.content = content;
+        self.swbf2_contact_seq = 0;
         self.bind_dispensers(context)?;
         self.started = true;
         Ok(())

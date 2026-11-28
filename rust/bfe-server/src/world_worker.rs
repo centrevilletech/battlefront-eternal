@@ -945,11 +945,11 @@ pub fn decode_publication_block(
     }
     let start = words[BlockHeader::HEAP] as usize;
     let count = words[BlockHeader::HEAP_WORDS] as usize;
-    if start < BlockHeader::WORDS + WirePublicationOutput::WORDS || start + count > words.len() {
+    if start < BlockHeader::WORDS + WirePublicationOutput::WORDS {
         return Err("invalid publication heap range");
     }
     let row = &words[BlockHeader::WORDS..BlockHeader::WORDS + WirePublicationOutput::WORDS];
-    let heap = &words[start..start + count];
+    let heap = words.get(start..).and_then(|tail| tail.get(..count)).ok_or("invalid publication heap range")?;
     let byte_len = (row[WirePublicationOutput::BYTE_LENGTH] as usize).min(pub_data.bytes.len());
     let bytes = &pub_data.bytes[..byte_len];
 
@@ -969,7 +969,7 @@ pub fn decode_publication_block(
     let slice_span = |r: &[f64], at: usize| -> Result<&[u8], &'static str> {
         let off = r[at + WireSpan::OFFSET] as usize;
         let len = r[at + WireSpan::LENGTH] as usize;
-        bytes.get(off..off + len).ok_or("span exceeds byte arena")
+        bytes.get(off..).and_then(|tail| tail.get(..len)).ok_or("span exceeds byte arena")
     };
 
     let mut out = DecodedPublication {
@@ -1032,14 +1032,14 @@ pub fn decode_publication_block(
         let rec_off = edge[WirePublishedEdges::RECEIVED] as usize;
         let rec_len = edge[WirePublishedEdges::RECEIVED + 1] as usize;
         let received_slice = heap
-            .get(rec_off..rec_off + rec_len)
+            .get(rec_off..).and_then(|tail| tail.get(..rec_len))
             .ok_or("edge received exceeds heap")?;
         let received: Vec<u32> = received_slice.iter().map(|&v| v as u32).collect();
 
         let res_off = edge[WirePublishedEdges::RESULTS] as usize;
         let res_len = edge[WirePublishedEdges::RESULTS + 1] as usize;
         let res_slice = heap
-            .get(res_off..res_off + res_len * WirePublishedOutcome::WORDS)
+            .get(res_off..).and_then(|tail| tail.get(..res_len.checked_mul(WirePublishedOutcome::WORDS)?))
             .ok_or("edge results exceed heap")?;
         let mut results = Vec::with_capacity(res_len);
         for r in res_slice.chunks_exact(WirePublishedOutcome::WORDS) {
@@ -1095,7 +1095,7 @@ pub fn decode_publication_block(
         let idx_off = rel[WirePublishedReliable::RECORDS] as usize;
         let idx_len = rel[WirePublishedReliable::RECORDS + 1] as usize;
         let idx_slice = heap
-            .get(idx_off..idx_off + idx_len)
+            .get(idx_off..).and_then(|tail| tail.get(..idx_len))
             .ok_or("reliable indices exceed heap")?;
         let mut peer_records = Vec::with_capacity(idx_len);
         for &idx in idx_slice {
@@ -1122,7 +1122,7 @@ pub fn decode_publication_block(
         let cli_off = group[WirePublishedGroup::CLIENTS] as usize;
         let cli_len = group[WirePublishedGroup::CLIENTS + 1] as usize;
         let cli_slice = heap
-            .get(cli_off..cli_off + cli_len)
+            .get(cli_off..).and_then(|tail| tail.get(..cli_len))
             .ok_or("group clients exceed heap")?;
         let clients: Vec<String> = cli_slice
             .iter()
@@ -1134,7 +1134,7 @@ pub fn decode_publication_block(
         let part_off = group[WirePublishedGroup::PARTS] as usize;
         let part_len = group[WirePublishedGroup::PARTS + 1] as usize;
         let part_slice = heap
-            .get(part_off..part_off + part_len * WireSpan::WORDS)
+            .get(part_off..).and_then(|tail| tail.get(..part_len.checked_mul(WireSpan::WORDS)?))
             .ok_or("group parts exceed heap")?;
         let mut parts = Vec::with_capacity(part_len);
         for part in part_slice.chunks_exact(WireSpan::WORDS) {
@@ -1531,11 +1531,21 @@ impl NativeWorldHost {
             let fields = bfe_content::mission::Query::parse(query);
             admit_options.map.clone_from(&map);
             if !fields.get("mode").is_empty() { admit_options.mode = fields.get("mode").to_owned(); }
-            // The modes the script host runs are admitted through their mission
-            // selection, so a dedicated authority runs the same script, rosters
-            // and scoring as a local one.
-            if matches!(admit_options.mode.as_str(), "eli" | "ass") {
-                return Self::load_scripted(&files, root, query, epoch, admit_options, script.as_deref(), fp, gate);
+            // A battle with a mission (every mode of the game's own maps, not only the
+            // two opening battles' Assault) is admitted through its mission selection,
+            // so a dedicated authority runs the same script, rosters, scoring and
+            // ending as Instant Action does. Only content with no mission manifest for
+            // the battle (invented test battles) keeps the plain admission.
+            let era = match fields.get("era") {
+                "" => bfe_content::mission::era_of_side(&admit_options.side).unwrap_or("cw"),
+                era => era,
+            };
+            let manifest = format!("maps/{map}/scripts/{era}-{}.json", admit_options.mode);
+            let has_mission = { use bfe_content::files::Files; files.read(&manifest).is_some() };
+            if has_mission || matches!(admit_options.mode.as_str(), "eli" | "ass") {
+                let host = Self::load_scripted(&files, root, query, epoch, admit_options, script.as_deref(), fp, gate)?;
+                files.check_budget()?;
+                return Ok(host);
             }
         }
         let (defs, registry_descriptor, registry_content) =
@@ -1545,6 +1555,7 @@ impl NativeWorldHost {
             bfe_family::GameFamily::Swbf1 => context.world_network_admit(&files, &admit_options),
             family => context.world_network_admit_for_family(&files, family, &admit_options, script.as_deref()),
         };
+        files.check_budget()?;
         Self::start_admitted(root,query,map,epoch,context,HostAdmission {options:admit_options,world,defs,fingerprint:fp,
             descriptor:registry_descriptor,registry:registry_content,mission:None,gate})
     }
@@ -1569,8 +1580,41 @@ impl NativeWorldHost {
             seed: options.seed,
         };
         let context = Context::new();
+        // The operator's AI units per team (`bots`) and the battle mode's own limits (`time` in
+        // minutes, `limit` in points, `reinf` in percent), which the mission's scripts read.
+        let number = |key: &str| fields.get(key).parse::<u32>().ok();
+        let preferences = MissionPreferences {
+            bots_per_team: number("bots").filter(|n| *n <= 64),
+            time_limit_minutes: number("time").filter(|n| *n <= 600),
+            score_limit: number("limit").filter(|n| (1..=100_000).contains(n)),
+            reinforcement_percent: number("reinf").filter(|n| (1..=1000).contains(n)),
+            // The host's Hero page (`heroes=1` turns heroes on in the admission itself): the
+            // award's unlock, choice and return; a key left out keeps the game's own value.
+            heroes: options.heroes.then(|| {
+                use bfe_sim::battle::rules::hero_award::{HeroAssign, HeroSettings, HeroUnlock};
+                let page = HeroSettings::default();
+                let unlock = match (number("heroUnlock"), number("heroPoints"), number("heroSeconds")) {
+                    (Some(1), _, Some(seconds)) => HeroUnlock::Seconds(seconds.min(3600)),
+                    (Some(0) | None, Some(points), _) => HeroUnlock::Points(points.min(1000)),
+                    _ => page.unlock,
+                };
+                let assign = match number("heroAssign") {
+                    Some(1) => HeroAssign::Worst,
+                    Some(2) => HeroAssign::Random,
+                    Some(_) => HeroAssign::Best,
+                    None => page.assign,
+                };
+                let respawn = match number("heroReturn") {
+                    Some(0) => None,
+                    Some(seconds) => Some(seconds.min(3600)),
+                    None => page.respawn,
+                };
+                HeroSettings { unlock, assign, respawn }
+            }),
+            ..MissionPreferences::default()
+        };
         let (world, resources) = context
-            .world_network_mission_content(files, &options, &selection, MissionPreferences::default())
+            .world_network_mission_content(files, &options, &selection, preferences)
             .map_err(|e| e.to_string())?;
         let admitted = bfe_content::mission::Query::parse(&resources.query);
         if script != Some(admitted.get("mission")) {
@@ -1608,7 +1652,7 @@ impl NativeWorldHost {
             Some(host) => host,
             None => {
                 // No admitted battle exists. The service can still answer status and join requests.
-                let last = rotation.slots.last().unwrap();
+                let last = rotation.slots.last().ok_or("empty mission rotation")?;
                 let mission = MissionLaunch { selection: last.selection.clone(), startup: MissionStartup::Parked(ROTATION_STOPPED),
                     rotation: None, building_sources: vec![] };
                 let error = bfe_sim::abi::context::Error::new(bfe_sim::abi::context::ErrorKind::MissionSetup, ROTATION_STOPPED);
@@ -1621,7 +1665,7 @@ impl NativeWorldHost {
                 parked
             }
         };
-        host.mission.as_mut().unwrap().rotation = Some(rotation);
+        host.mission.as_mut().ok_or("missing battle mission")?.rotation = Some(rotation);
         Ok(host)
     }
 
@@ -1646,7 +1690,7 @@ impl NativeWorldHost {
     }
 
     fn advance_scripted_rotation(&mut self, finished_playable_match: bool) -> Result<bool, String> {
-        let mission = self.mission.as_mut().unwrap();
+        let mission = self.mission.as_mut().ok_or("missing battle mission")?;
         if matches!(mission.startup, MissionStartup::Parked(_)) { return Ok(false); }
         let Some(mut rotation) = mission.rotation.take() else {
             // A service's battle: the service schedules what follows it.
@@ -1662,14 +1706,14 @@ impl NativeWorldHost {
         if rotation.remaining != 0 { epoch = epoch.checked_add(1).ok_or("battle epoch exhausted")?; }
         match rotation.admit(&self.content_root, &mut epoch) {
             Ok(Some(mut next)) => {
-                next.mission.as_mut().unwrap().rotation = Some(rotation);
+                next.mission.as_mut().ok_or("missing battle mission")?.rotation = Some(rotation);
                 next.last_now_ms = self.last_now_ms;
                 next.set_state_budget(self.state_budget);
                 *self = next;
                 Ok(true)
             }
             Ok(None) => {
-                self.mission.as_mut().unwrap().startup = MissionStartup::Parked(ROTATION_STOPPED);
+                mission.startup = MissionStartup::Parked(ROTATION_STOPPED);
                 Ok(false)
             }
             Err(error) => Err(error.to_string()),
@@ -2711,6 +2755,48 @@ impl NativeWorldHost {
         }
     }
 
+    /// Handles a validated 2005 client-written reliable record (`{"type":"record",...}`).
+    /// Only records negotiated in the peer's match plan are accepted; unknown, unnegotiated,
+    /// or malformed payloads are ignored without disturbing the world or other peers.
+    pub fn handle_record(
+        &mut self,
+        peer_id: &str,
+        kind: u8,
+        revision: u16,
+        body: &Value,
+        now_ms: f64,
+    ) -> bool {
+        use bfe_sim::wire::revisions::{Use, HERO_DECLINE};
+        self.last_now_ms = self.last_now_ms.max(now_ms);
+        if self.family != GameFamily::Swbf2 || !self.world_admitted {
+            return false;
+        }
+        let negotiated = self
+            .plans
+            .get(peer_id)
+            .is_some_and(|plan| plan.of(kind) == Use::Revision(revision));
+        if !negotiated {
+            return false;
+        }
+        match (kind, revision) {
+            (HERO_DECLINE, 1) => {
+                if !body.as_object().is_some_and(|o| o.is_empty()) {
+                    return false;
+                }
+                let Some(native_id) = self.native_by_client.get(peer_id) else {
+                    return false;
+                };
+                let Some(&player) = self.player_by_native.get(native_id) else {
+                    return false;
+                };
+                self.context
+                    .world_network_decline_hero_offer(player)
+                    .unwrap_or(false)
+            }
+            _ => false,
+        }
+    }
+
     pub fn handle_input(&mut self, peer_id: &str, bytes: &[u8], now_ms: f64) {
         self.last_now_ms = self.last_now_ms.max(now_ms);
         let Some(&native_id) = self.native_by_client.get(peer_id) else {
@@ -2871,10 +2957,10 @@ impl NativeWorldHost {
                     if words.len() >= HEADER + ImResult::WORDS {
                         let start = words[BlockHeader::HEAP] as usize;
                         let count = words[BlockHeader::HEAP_WORDS] as usize;
-                        if start + count <= words.len() {
+                        if let Some(heap) = words.get(start..).and_then(|tail| tail.get(..count)) {
                             let res = ImResult::take(
                                 &words[HEADER..HEADER + ImResult::WORDS],
-                                &words[start..start + count],
+                                heap,
                             );
                             accepted = res.accepted;
                         }
@@ -3214,11 +3300,19 @@ mod family_tests {
     }
 
     #[test]
-    fn a_game_this_build_cannot_play_is_refused_before_content() {
+    fn a_game_a_gate_closes_is_refused_before_content() {
+        struct Only2004;
+        impl bfe_family::Availability for Only2004 {
+            fn plays(&self, family: GameFamily) -> bool { family == GameFamily::Swbf1 }
+            fn name(&self) -> &'static str { "the 2004 game only" }
+        }
         let query = query_for_rotation("swbf2/kam9:gcw:hunt", "enhanced").unwrap();
         let missing = std::path::Path::new("/nonexistent/content");
-        let refused = NativeWorldHost::load_battle(missing, GameFamily::Swbf2, &query, 1, bfe_family::Gate::BUILT).err();
+        let refused = NativeWorldHost::load_battle(missing, GameFamily::Swbf2, &query, 1, bfe_family::Gate::new(&Only2004)).err();
         assert_eq!(refused.as_deref(), Some("Battlefront II (2005) is not available in this build"));
+        // The build's own gate plays the 2005 game: it fails on its content.
+        let built = NativeWorldHost::load_battle(missing, GameFamily::Swbf2, &query, 1, bfe_family::Gate::BUILT).err();
+        assert!(built.is_some_and(|e| !e.contains("not available")));
         // The same root with a 2004 family fails on its content, not on its game.
         let missing_content = NativeWorldHost::load_battle(missing, GameFamily::Swbf1, "?map=nab2&side=rep", 1, bfe_family::Gate::BUILT).err();
         assert!(missing_content.is_some_and(|e| !e.contains("not available")));
@@ -3259,7 +3353,7 @@ mod mission_tests {
         let selection = MissionSelection { family: bfe_content::GameFamily::Swbf2, map: options.map.clone(),
             era: "gcw".into(), mode: "eli".into(), seed: options.seed };
         let slot = |count| DeveloperMission { options: options.clone(), selection: selection.clone(),
-            preferences: MissionPreferences { bots_per_team: Some(count), assault_target: None, direct_spawn: false } };
+            preferences: MissionPreferences { bots_per_team: Some(count), assault_target: None, direct_spawn: false, ..Default::default() } };
         let mut host = NativeWorldHost::developer_rotation(&root, vec![slot(1), slot(2), slot(3)], 17).unwrap();
         assert_eq!(host.epoch, 18);
         host.step(17.0, 17).unwrap();
@@ -3303,7 +3397,7 @@ mod mission_tests {
         for (map,era,mode,side) in [("tat2","gcw","eli","all"),("spa6","cw","ass","rep")] {
             let options=AdmitOptions{family:bfe_family::GameFamily::Swbf2,mode:mode.into(),practice_target:None,map:map.into(),seed:59,side:side.into(),unit:None,enhanced:false,heroes:false,name:None,bots:Bots::read("classic","medium","full")};
             let selection=MissionSelection{family:bfe_content::GameFamily::Swbf2,map:map.into(),era:era.into(),mode:mode.into(),seed:options.seed};
-            let mut host=NativeWorldHost::developer_mission(&root,&options,&selection,MissionPreferences{bots_per_team:Some(3),assault_target:None,direct_spawn:false},1).unwrap();
+            let mut host=NativeWorldHost::developer_mission(&root,&options,&selection,MissionPreferences{bots_per_team:Some(3),assault_target:None,direct_spawn:false,..Default::default()},1).unwrap();
             assert!(host.world_admitted && host.publication_session!=0);
             // A server battle runs the same per-life soldier step and hero powers as a local one.
             assert!(host.context.owned(|w| bfe_sim::combat::powers::powers_in(w).is_some()).unwrap(), "{map}: no hero powers");
@@ -3337,7 +3431,7 @@ mod mission_tests {
             };
             // The options name the battle the rotation goes to: its map and its mode.
             (options.map, options.mode) = (other.map.clone(), other.mode.clone());
-            let prefs = MissionPreferences { bots_per_team: Some(3), assault_target: None, direct_spawn: false };
+            let prefs = MissionPreferences { bots_per_team: Some(3), assault_target: None, direct_spawn: false, ..Default::default() };
             assert!(!host.rotate_developer_mission(&options, &other, prefs).unwrap());
             host.ended = true;
             let mut invalid = other.clone();

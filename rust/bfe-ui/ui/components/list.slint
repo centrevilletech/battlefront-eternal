@@ -30,8 +30,15 @@ export component PageListRow inherits Interaction {
     opacity: root.visual-state == ControlState.disabled ? 0.4 : 1;
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: root.selected-row && root.visual-state == ControlState.focused ? Theme.bfe-accent-fill
-            : root.selected-row ? Theme.bfe-list-selected : root.active ? Theme.bfe-list-hover : transparent;
+        background: root.selected-row && root.visual-state != ControlState.focused ? Theme.bfe-list-selected
+            : root.active ? Theme.bfe-list-hover : transparent;
+        animate background { duration: Theme.row-duration; }
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: Theme.bfe-accent-fill;
+            opacity: root.selected-row && root.visual-state == ControlState.focused ? 1 : 0;
+            animate opacity { duration: Theme.row-duration; }
+        }
         HorizontalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             padding-left: 0.9 * Theme.list-font-size;

@@ -10,20 +10,14 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(bfe_dev_online)]
-mod dev_online;
 pub mod owner;
+pub mod swbf1;
 pub mod swbf2;
 pub mod tag;
 pub use tag::FamilyTag;
 
 /// The mode of every 2004 battle, and the mode an entry that names none plays.
 pub const DEFAULT_MODE: &str = "conquest";
-
-/// The 2005 game's availability gate: false until the game is switched on.
-/// [`Gate::BUILT`] follows it, so setting it opens the 2005 game everywhere at
-/// once.
-pub const SWBF2_AVAILABLE: bool = false;
 
 /// Which games a [`Gate`] lets a build play.
 pub trait Availability: Sync {
@@ -33,16 +27,15 @@ pub trait Availability: Sync {
     fn name(&self) -> &'static str;
 }
 
-/// What this build was compiled to play: every 2004 battle, and a 2005 battle
-/// only when [`SWBF2_AVAILABLE`] is set.
+/// What this build plays: every battle of both games. Whether a battle can be
+/// started is a fact about the prepared game data (a map the player or the
+/// server has not prepared is not offered, and its loading refuses it), never
+/// a switch of the build.
 struct Built;
 
 impl Availability for Built {
-    fn plays(&self, family: GameFamily) -> bool {
-        match family {
-            GameFamily::Swbf1 => true,
-            GameFamily::Swbf2 => SWBF2_AVAILABLE,
-        }
+    fn plays(&self, _family: GameFamily) -> bool {
+        true
     }
     fn name(&self) -> &'static str {
         "built"
@@ -52,9 +45,8 @@ impl Availability for Built {
 /// The availability gate as a value. Each check of a battle's game takes the
 /// gate of whoever started that work: a server's from its configuration, a
 /// client's from the application, a simulation admission's from its options.
-/// Shipped code only ever holds [`Gate::BUILT`]; no shipped program contains
-/// a gate that opens the 2005 game (see `docs/network-two-games.md`, "The
-/// gate").
+/// Shipped code holds [`Gate::BUILT`], which plays both games; a test may hand
+/// what it starts another gate (see `docs/network-two-games.md`, "The gate").
 #[derive(Clone, Copy)]
 pub struct Gate(&'static dyn Availability);
 
@@ -83,18 +75,6 @@ impl Gate {
             Err(UnavailableFamily::not_available(family))
         }
     }
-}
-
-/// The gate a program plays online under: the dedicated server's for the
-/// battles it hosts, the client's for the battles it joins. It is
-/// [`Gate::BUILT`]; only a developer build reads the developer switch as well
-/// (`--cfg bfe_dev_online`, which no release build sets).
-pub fn online_gate() -> Gate {
-    #[cfg(bfe_dev_online)]
-    if let Some(gate) = dev_online::gate() {
-        return gate;
-    }
-    Gate::BUILT
 }
 
 impl Default for Gate {
@@ -358,21 +338,20 @@ mod tests {
         assert_eq!(GameFamily::default(), GameFamily::Swbf1);
     }
 
+    // The build plays both games; a gate that closes one refuses it with the
+    // one message for that game.
     #[test]
-    fn availability_gate_allows_swbf1_and_refuses_swbf2() {
-        assert!(GameFamily::Swbf1.is_available());
-        assert_eq!(GameFamily::Swbf1.require_available(), Ok(()));
-        assert!(!GameFamily::Swbf2.is_available());
-        let err = GameFamily::Swbf2.require_available().unwrap_err();
-        assert_eq!(err, UnavailableFamily::not_available(GameFamily::Swbf2));
-        assert_eq!(
-            err.to_string(),
-            "Battlefront II (2005) is not available in this build"
-        );
+    fn the_build_plays_both_games() {
+        for family in GameFamily::ALL {
+            assert!(family.is_available());
+            assert_eq!(family.require_available(), Ok(()));
+        }
+        let err = UnavailableFamily::not_available(GameFamily::Swbf2);
+        assert_eq!(err.to_string(), "Battlefront II (2005) is not available in this build");
     }
 
-    // A gate is a value: one that plays every game leaves the built gate, and
-    // every other gate, as it was.
+    // A gate is a value: the built one plays every game, and a gate that
+    // closes one is another value.
     #[test]
     fn a_gate_is_a_value_that_no_other_gate_changes() {
         struct Every;
@@ -382,37 +361,17 @@ mod tests {
         }
         let every = Gate::new(&Every);
         assert!(every.plays(GameFamily::Swbf2) && every.require(GameFamily::Swbf2).is_ok());
-        assert!(Gate::BUILT.plays(GameFamily::Swbf1));
-        assert!(!Gate::BUILT.plays(GameFamily::Swbf2));
         assert_eq!(Gate::default(), Gate::BUILT);
-        assert_ne!(every, Gate::BUILT);
+        assert_eq!(every, Gate::BUILT, "the build plays both games");
         assert_eq!(format!("{:?}", Gate::BUILT), "Gate(\"built\")");
-        assert!(!GameFamily::Swbf2.is_available());
-    }
-
-    // The developer switch is not compiled into an ordinary build, so its
-    // environment variable does nothing there.
-    #[cfg(not(bfe_dev_online))]
-    #[test]
-    fn an_ordinary_build_has_no_developer_switch() {
-        std::env::set_var("BFE_DEV_SWBF2_ONLINE", "1");
-        assert_eq!(format!("{:?}", super::online_gate()), "Gate(\"built\")");
-        assert!(!super::online_gate().plays(GameFamily::Swbf2));
-    }
-
-    // A developer build opens the gate only while the switch is on.
-    #[cfg(bfe_dev_online)]
-    #[test]
-    fn a_developer_build_follows_the_switch() {
-        for (value, open) in [(None, false), (Some("0"), false), (Some(""), false), (Some("1"), true)] {
-            match value {
-                Some(value) => std::env::set_var("BFE_DEV_SWBF2_ONLINE", value),
-                None => std::env::remove_var("BFE_DEV_SWBF2_ONLINE"),
-            }
-            let gate = super::online_gate();
-            assert_eq!(gate.plays(GameFamily::Swbf2), open, "{value:?}");
-            assert_eq!(format!("{gate:?}").contains(super::dev_online::MARKER), open, "{value:?}");
-            assert!(!Gate::BUILT.plays(GameFamily::Swbf2));
+        assert!(GameFamily::Swbf1.is_available() && GameFamily::Swbf2.is_available());
+        struct Older;
+        impl Availability for Older {
+            fn plays(&self, family: GameFamily) -> bool { family == GameFamily::Swbf1 }
+            fn name(&self) -> &'static str { "the 2004 game only" }
         }
+        let older = Gate::new(&Older);
+        assert_ne!(older, Gate::BUILT);
+        assert!(older.require(GameFamily::Swbf2).is_err() && Gate::BUILT.require(GameFamily::Swbf2).is_ok());
     }
 }

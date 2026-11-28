@@ -111,6 +111,41 @@ impl Class {
     }
 }
 
+/// Unit.hitPosture: a soldier's posture for his hit shapes from his state and
+/// published posture.
+fn hit_posture(state: u32, posture: f64) -> HitPosture {
+    if DEAD.contains(&state) {
+        HitPosture::Prone
+    } else if DIVE.contains(&state) {
+        HitPosture::Crouch
+    } else if AIR.contains(&state) {
+        HitPosture::Stand
+    } else {
+        [HitPosture::Stand, HitPosture::Crouch, HitPosture::Prone][(posture as usize).min(2)]
+    }
+}
+
+/// How tall a unit stands now, for the name the game sets over it: the top of its hit shapes,
+/// a soldier's in his posture at his class's CollisionRootScale (a Wookiee's taller, a crouched
+/// soldier's lower), a droideka's deployed shape (its record does not say when it rolls).
+pub fn unit_height(kind: u32, state: u32, posture: f64, scale: f64) -> f64 {
+    if kind == k::DROIDEKA {
+        return DROIDEKA_ORD_AT[1] + DROIDEKA_ORD_HALF;
+    }
+    soldier_shapes(hit_posture(state, posture), scale)
+        .iter()
+        .map(|p| {
+            p.at[1]
+                + match p.kind {
+                    ShapeType::Sphere => p.radius,
+                    ShapeType::Box => p.half_box[1],
+                    ShapeType::Cylinder => p.half,
+                    ShapeType::Capsule => p.half + p.radius,
+                }
+        })
+        .fold(0., f64::max)
+}
+
 /// Turret.sphere for a built turret: the middle of its
 /// model's box where it stands, and half the box's diagonal.
 pub fn turret_sphere(model_box: Option<&Value>, matrix: &[f64; 16]) -> ([f64; 3], f64) {
@@ -184,6 +219,13 @@ pub struct Targets {
 impl Targets {
     pub fn new(classes: Vec<Class>, turrets: Vec<(usize, [f64; 3], f64)>) -> Self {
         Self { query: Box::new(Query::new()), classes, turrets, sights: Vec::with_capacity(TARGETS), shapes: Default::default() }
+    }
+    /// A class as a target (`scale` 1 and a person for a class it does not know).
+    pub fn class(&self, id: usize) -> Class {
+        self.classes.get(id).copied().unwrap_or(Class { scale: 1., category: 0 })
+    }
+    pub(super) fn turrets(&self) -> &[(usize, [f64; 3], f64)] {
+        &self.turrets
     }
     pub fn point(&self, key: (u32, u32)) -> Option<[f64; 3]> {
         let index = self.sights.iter().position(|s| s.key == key && s.alive && s.health > 0.)?;
@@ -279,15 +321,7 @@ impl Targets {
                 k::SOLDIER => {
                     // Unit.hitPosture and updateSpheres: the
                     // posture's two shapes about his feet, turned with him.
-                    let posture = if DEAD.contains(&state) {
-                        HitPosture::Prone
-                    } else if DIVE.contains(&state) {
-                        HitPosture::Crouch
-                    } else if AIR.contains(&state) {
-                        HitPosture::Stand
-                    } else {
-                        [HitPosture::Stand, HitPosture::Crouch, HitPosture::Prone][(fact[r::POSTURE] as usize).min(2)]
-                    };
+                    let posture = hit_posture(state, fact[r::POSTURE]);
                     let (sin, cos) = fact[r::YAW].sin_cos();
                     for (shape, part) in self.shapes.iter_mut().zip(soldier_shapes(posture, class.scale)) {
                         let [x, y, z] = part.at;
@@ -457,5 +491,19 @@ mod tests {
         let (center, radius) = turret_sphere(Some(&def("[[0,0,0],[2,4,4]]")), &matrix);
         assert_eq!((center, radius), ([11., 2., 2.], 3.));
         assert_eq!(turret_sphere(None, &matrix), ([10., 1., 0.], 1.));
+    }
+
+    // A unit's height for its name: the top of its own shapes, by class scale and posture; a
+    // droideka's deployed shape.
+    #[test]
+    fn a_units_height_is_its_own_by_class_and_posture() {
+        let trooper = unit_height(k::SOLDIER, 0, 0., 1.);
+        let wookiee = unit_height(k::SOLDIER, 0, 0., 1.25);
+        let crouched = unit_height(k::SOLDIER, 0, 1., 1.);
+        assert!(trooper > 1.5 && trooper < 2.2, "{trooper}");
+        assert!((wookiee - 1.25 * trooper).abs() < 1e-9, "{wookiee}");
+        assert!(crouched < trooper, "{crouched}");
+        assert_eq!(unit_height(k::SOLDIER, 3, 1., 1.), trooper, "in the air he stands");
+        assert_eq!(unit_height(k::DROIDEKA, 0, 0., 1.), 2.);
     }
 }

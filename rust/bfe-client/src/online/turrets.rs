@@ -106,6 +106,7 @@ struct Turret {
     id: f64,
     generation: f64,
     shown: bool,
+    space_live: bool,
     health: f64,
     node_count: usize,
     effects: Option<ClassFx>,
@@ -187,7 +188,8 @@ pub(super) fn copy_nodes(tree: &three::TransformTree, node: three::NodeId, paren
     }
 }
 impl Turrets {
-    pub fn new(content: &BattleContent, bridge: &mut Bridge, textures: &[u32], effects: &[(String,usize)], class_base: usize) -> Result<Self, String> {
+    /// The armed buildings, one a loading step at a time.
+    pub async fn new(content: &BattleContent, bridge: &mut Bridge, textures: &[u32], effects: &[(String,usize)], class_base: usize) -> Result<Self, String> {
         let shadow_cascades = bridge.shadow_cascades();
         let placed = bfe_content_native::placed::admit_turrets(content)?;
         let props = content.content.battle.props.as_ref();
@@ -205,10 +207,13 @@ impl Turrets {
             if desc.get("base").and_then(bfe_content::Value::as_str) != Some("armedbuilding") {
                 continue;
             }
+            if crate::loading_work::checkpoint().await {
+                bridge.r.core.state.reset();
+            }
             let model = desc.get("model").and_then(bfe_content::Value::as_str).ok_or("turret has no model")?;
             let rig = props.and_then(|p| p.get("models")).and_then(|models| models.get(model)).ok_or("turret has no rig")?;
             let def = bfe_pose::rig::content::hull_records(&bfe_content::Value::Null, rig, &[], vec![], false);
-            let mut hull = bfe_pose::rig::hull::HullRig::new(&def);
+            let mut hull = bfe_pose::rig::hull::HullRig::try_new(&def)?;
             // Inverses are captured in the unplaced bind frame. Reusing a
             // placed inverse would erase the attached skin's world rounding.
             let inverses = hull
@@ -319,6 +324,11 @@ impl Turrets {
                             }
                         }
                     }
+                }
+            }
+            if muzzles.is_empty() {
+                if let Some(b) = bone("hp_fire") {
+                    muzzles.push(ids[b as usize]);
                 }
             }
             let aim_node = ids[gun.or(drum).unwrap_or(root) as usize];
@@ -445,6 +455,7 @@ impl Turrets {
                 id: -1.,
                 generation: 0.,
                 shown: true,
+                space_live: false,
                 health: number("MaxHealth",1000.),
                 node_count,
                 effects,
@@ -504,11 +515,16 @@ impl Turrets {
             }
         }
         if let Some((space, alpha)) = receiver.space.as_ref().and_then(|h| h.sample(receiver.clock.shown)) {
-            for (i, turret) in self.rows.iter().enumerate() {
+            for (i, turret) in self.rows.iter_mut().enumerate() {
                 if let Some(matrix) = space.placement(turret.instance, alpha) { self.owner.place_turret(i, matrix); }
                 let Some(building) = turret.building else { continue };
                 let Ok(index) = space.turrets.binary_search_by_key(&building, |t| t.building) else { continue };
                 let aim = &space.turrets[index];
+                turret.space_live = true;
+                turret.shown = aim.alive;
+                if let Some(health) = aim.health {
+                    turret.health = f64::from(health);
+                }
                 let [yaw, pitch] = std::array::from_fn(|k| {
                     let delta = aim.current[k] - aim.previous[k];
                     aim.previous[k] + alpha * delta.sin().atan2(delta.cos())
@@ -543,7 +559,7 @@ impl Turrets {
         self.visible = 0;
         for turret in &mut self.rows {
             if let Some(fx) = &turret.effects {
-                if turret.id >= 0. {
+                if turret.id >= 0. || turret.space_live {
                     effects.hull(fx, &mut turret.body, Frame {
                         key: (1u64 << 49) | turret.building.unwrap_or(0) as u64,
                         generation: turret.generation as u32,

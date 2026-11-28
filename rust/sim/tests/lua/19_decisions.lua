@@ -35,5 +35,10 @@ function ScriptPostLoad()
             OnTimerElapse(function() SetTeamPoints(2, 2) end, clock)
             StartTimer(clock)
         end
+    elseif scenario == 13 or scenario == 14 then
+        -- Plays to its own limit, as XL's objective does: past the battle's target, short of its own.
+        ScriptCB_ShowHuntScoreLimit(3)
+        if scenario == 13 then ScriptCB_SetUberScoreLimit(5) else ScriptCB_SetUberScoreLimit(2) end
+        SetTeamPoints(1, 2)
     end
 end

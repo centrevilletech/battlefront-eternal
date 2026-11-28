@@ -4,7 +4,16 @@
 variants. The `post-hud` family owns fourteen stable full-screen and battle HUD
 programs. The `world` family owns static near/far geometry, terrain (including three-layer
 blending), foliage, canopy, and extended-lighting (`ext-world`) programs,
-including their Enhanced variants. The FXAA source license is retained in `shaders/post-hud/NOTICE`.
+including their Enhanced variants. The `ext-world` entries are one source compiled
+with the defines of each 2005 world surface kind (baked or lit colour, glow, tint,
+bump, scroll, specular, cutout, blending, far scenery, painted ground of one to
+eight layers, no texture), at each shadow setting (none, two, three or four
+cascades; with lamp lighting for dynamically lit ones), for every surface kind
+the 2005 battlefields' prepared worlds name. Each entry declares every uniform the
+source declares under its defines (as the opening battles' entries do), not only
+those one driver keeps active: another driver's compiler may keep more of them.
+A 2005 surface whose kind has no entry stops the battle's display admission
+("unowned extended world variant"). The FXAA source license is retained in `shaders/post-hud/NOTICE`.
 The `actors` family owns rigid, skinned, depth, and extended-lighting
 (`ext-actor`) actor programs. The `effects` family owns water, particles,
 decals, sky domes (including layered `sky-ext` modes and the provisional

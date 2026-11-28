@@ -16,10 +16,13 @@ const NATIVE_SETTINGS_VERSION: u32 = 2;
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env, fmt, fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc, Arc, Mutex,
+    },
 };
 
 /// Returns the platform string matching `bfe-desktop` conventions (`"linux"`, `"darwin"`, `"win32"`).
@@ -157,6 +160,28 @@ pub struct PersistedPlayerSettings {
     /// Whether Instant Action randomizes mission order (`ORDER: RANDOM` vs `ORDER: IN ORDER`).
     #[serde(default)]
     pub ia_random: bool,
+    /// Instant Action's settings pages (AI units, type and difficulty, ...), by
+    /// control id (an earlier build ignores the key; a value that is not a
+    /// whole number is dropped, never the file).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "ia_settings")]
+    pub ia_settings: BTreeMap<String, i32>,
+    /// The Host Server screen's settings and playlist, kept for the next visit
+    /// (an earlier build ignores the key).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "host_settings")]
+    pub host: Option<bfe_shell::screens::HostConfig>,
+}
+
+// A saved host section an earlier or later build wrote in another shape is dropped,
+// never the whole file.
+fn host_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bfe_shell::screens::HostConfig>, D::Error> {
+    let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn ia_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, i32>, D::Error> {
+    let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
+    let Value::Object(map) = value else { return Ok(BTreeMap::new()) };
+    Ok(map.into_iter().filter_map(|(id, v)| serde_json::from_value::<i32>(v).ok().map(|v| (id, v))).collect())
 }
 
 fn default_profile_name() -> String {
@@ -183,6 +208,8 @@ impl Default for PersistedPlayerSettings {
             pause_kv,
             ia_playlist: Vec::new(),
             ia_random: false,
+            ia_settings: BTreeMap::new(),
+            host: None,
         }
     }
 }
@@ -334,6 +361,151 @@ impl PersistedPlayerSettings {
     }
 }
 
+enum PlayerSaveCmd {
+    Write { path: PathBuf, text: String },
+    Flush(mpsc::SyncSender<()>),
+}
+
+/// Serialized background writer for `player-settings.json` so atomic temp-file
+/// write + `fsync` + rename never stall menu frames on the render thread.
+struct PlayerSaveWriter {
+    tx: Mutex<Option<mpsc::Sender<PlayerSaveCmd>>>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl fmt::Debug for PlayerSaveWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PlayerSaveWriter")
+    }
+}
+
+impl PlayerSaveWriter {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel::<PlayerSaveCmd>();
+        let worker = std::thread::Builder::new()
+            .name("bfe-player-settings-save".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        PlayerSaveCmd::Write { mut path, mut text } => {
+                            let mut pending_flushes: Vec<mpsc::SyncSender<()>> = Vec::new();
+                            // Coalesce consecutive writes to the same path so rapid slider/stepper
+                            // changes issue one atomic write + fsync instead of piling up I/O.
+                            while let Ok(next) = rx.try_recv() {
+                                match next {
+                                    PlayerSaveCmd::Write {
+                                        path: next_path,
+                                        text: next_text,
+                                    } if next_path == path => {
+                                        text = next_text;
+                                    }
+                                    PlayerSaveCmd::Write {
+                                        path: next_path,
+                                        text: next_text,
+                                    } => {
+                                        if let Err(err) = write_player_file(&path, &text) {
+                                            eprintln!(
+                                                "could not save player settings {}: {err}",
+                                                path.display()
+                                            );
+                                        }
+                                        path = next_path;
+                                        text = next_text;
+                                    }
+                                    PlayerSaveCmd::Flush(ack) => pending_flushes.push(ack),
+                                }
+                            }
+                            if let Err(err) = write_player_file(&path, &text) {
+                                eprintln!(
+                                    "could not save player settings {}: {err}",
+                                    path.display()
+                                );
+                            }
+                            for ack in pending_flushes {
+                                let _ = ack.send(());
+                            }
+                        }
+                        PlayerSaveCmd::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self {
+            tx: Mutex::new(worker.is_some().then_some(tx)),
+            worker: Mutex::new(worker),
+        }
+    }
+
+    fn enqueue(&self, path: PathBuf, text: String) -> bool {
+        if let Ok(guard) = self.tx.lock() {
+            if let Some(tx) = guard.as_ref() {
+                return tx.send(PlayerSaveCmd::Write { path, text }).is_ok();
+            }
+        }
+        false
+    }
+
+    fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel::<()>(1);
+        let sent = self
+            .tx
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|tx| tx.send(PlayerSaveCmd::Flush(ack_tx)).is_ok()))
+            .unwrap_or(false);
+        if sent {
+            let _ = ack_rx.recv();
+        }
+    }
+}
+
+impl Drop for PlayerSaveWriter {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tx.lock() {
+            guard.take();
+        }
+        if let Ok(mut worker) = self.worker.lock() {
+            if let Some(handle) = worker.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+fn write_player_file(path: &Path, text: &str) -> Result<(), String> {
+    static SAVE_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let (tmp, mut file) = loop {
+        let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!(
+            "json.native-{}-{sequence}.tmp",
+            std::process::id()
+        ));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    let published = written
+        .and_then(|()| {
+            bfe_storage::preserve_unreadable(path, |bytes| {
+                AppSettingsStore::parse_player_record(bytes).is_ok()
+            })
+        })
+        .and_then(|_| fs::rename(&tmp, path));
+    if published.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    published.map_err(|e| e.to_string())
+}
+
 /// Unified settings store owning [`DesktopSettings`] (`desktop-settings.json`),
 /// [`bfe_interface::Settings`] (all 59 canonical option keys), and
 /// [`PersistedPlayerSettings`] (`player-settings.json`).
@@ -353,6 +525,8 @@ pub struct AppSettingsStore {
     pub interface: InterfaceSettings,
     /// Persisted player profile, playlist, and synchronized shell/pause settings.
     pub player: PersistedPlayerSettings,
+    /// Optional serialized background writer so `save_player()` never stalls the render thread.
+    player_writer: Option<Arc<PlayerSaveWriter>>,
 }
 
 // Battle view selectors are optional interface extensions, rather than new
@@ -384,6 +558,7 @@ impl AppSettingsStore {
             saved_games,
             interface,
             player,
+            player_writer: None,
         };
         // Persist the revision once so choosing 0.5 after upgrading stays a
         // deliberate preference. A read-only file still uses the corrected value.
@@ -548,7 +723,11 @@ impl AppSettingsStore {
         eprintln!("first-run graphics: GPU={renderer} fill={} ms/Mpix preset={}",
             fill_ms_per_mpix.map_or("unmeasured".into(), |v| format!("{v:.3}")), self.interface.get_string("performancePreset"));
         self.player.shell = PersistedPlayerSettings::extract_shell_from_interface(&self.interface, &self.player.shell);
-        self.save_player()?;
+        // The preset applies whether or not it can be saved: a user folder that cannot be written
+        // is said on the first screen in plain words, not as an error that stops the program.
+        if let Err(error) = self.save_player() {
+            eprintln!("first-run graphics preset not saved: {error}");
+        }
         Ok(())
     }
 
@@ -643,6 +822,28 @@ impl AppSettingsStore {
             app.ia_entries = self.player.ia_playlist.clone();
         }
         app.ia_random = self.player.ia_random;
+        app.ia_setup.settings = if self.player.ia_settings.is_empty() {
+            // First visit: Instant Action starts from the Options screen's AI.
+            let mut first = BTreeMap::new();
+            match self.interface.get_string("aiMode").as_str() {
+                "off" => {
+                    first.insert("aiUnits".to_string(), 0);
+                }
+                "classic" => {
+                    first.insert("aiType".to_string(), 1);
+                }
+                _ => {}
+            }
+            if self.interface.get_string("aiDifficulty") == "hard" {
+                first.insert("aiDifficulty".to_string(), 1);
+            }
+            first
+        } else {
+            self.player.ia_settings.clone()
+        };
+        if let Some(host) = &self.player.host {
+            app.host_config = host.clone();
+        }
     }
 
     /// Captures changes made in [`ShellApp`] and persists them to disk if dirty.
@@ -652,7 +853,9 @@ impl AppSettingsStore {
             || self.player.privacy_notice_accepted != notice_accepted
             || self.player.shell != app.settings
             || self.player.ia_playlist != app.ia_entries
-            || self.player.ia_random != app.ia_random;
+            || self.player.ia_random != app.ia_random
+            || self.player.ia_settings != app.ia_setup.settings
+            || self.player.host.as_ref() != Some(&app.host_config);
         if !changed {
             return Ok(false);
         }
@@ -661,40 +864,43 @@ impl AppSettingsStore {
         self.player.shell = app.settings.clone();
         self.player.ia_playlist = app.ia_entries.clone();
         self.player.ia_random = app.ia_random;
+        self.player.ia_settings = app.ia_setup.settings.clone();
+        self.player.host = Some(app.host_config.clone());
         self.sync_interface_from_player();
         self.save_player()?;
         Ok(true)
     }
 
-    /// Saves `player-settings.json` atomically after synchronizing `self.interface`
-    /// with `self.player`.
-    pub fn save_player(&mut self) -> Result<(), String> {
-        static SAVE_SEQUENCE: AtomicU32 = AtomicU32::new(0);
-        self.sync_interface_from_player();
-        let path = &self.paths.player_settings_file;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    /// Enables non-blocking serialized background writes for [`Self::save_player`].
+    /// Pending saves are flushed automatically when the last store clone drops.
+    pub fn enable_async_player_save(&mut self) {
+        if self.player_writer.is_none() {
+            self.player_writer = Some(Arc::new(PlayerSaveWriter::new()));
         }
+    }
+
+    /// Waits until every previously queued background player-settings save has
+    /// finished writing to disk. No-op when async saving is not enabled.
+    pub fn flush_player_saves(&self) {
+        if let Some(writer) = &self.player_writer {
+            writer.flush();
+        }
+    }
+
+    /// Saves `player-settings.json` atomically after synchronizing `self.interface`
+    /// with `self.player`. When [`Self::enable_async_player_save`] has been called,
+    /// hands the serialized JSON off to the background writer thread so `fsync`
+    /// never blocks menu rendering.
+    pub fn save_player(&mut self) -> Result<(), String> {
+        self.sync_interface_from_player();
         let mut text = serde_json::to_string_pretty(&self.player).map_err(|e| e.to_string())?;
         text.push('\n');
-        let (tmp, mut file) = loop {
-            let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let tmp = path.with_extension(format!("json.native-{}-{sequence}.tmp", std::process::id()));
-            match fs::File::create_new(&tmp) {
-                Ok(file) => break (tmp, file),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.to_string()),
+        if let Some(writer) = &self.player_writer {
+            if writer.enqueue(self.paths.player_settings_file.clone(), text.clone()) {
+                return Ok(());
             }
-        };
-        let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
-        drop(file);
-        let published = written
-            .and_then(|()| bfe_storage::preserve_unreadable(path, |bytes| Self::parse_player_record(bytes).is_ok()))
-            .and_then(|_| fs::rename(&tmp, path));
-        if published.is_err() {
-            let _ = fs::remove_file(&tmp);
         }
-        published.map_err(|e| e.to_string())
+        write_player_file(&self.paths.player_settings_file, &text)
     }
 
     /// Replaces `self.desktop` from a completed background search while keeping
@@ -793,6 +999,63 @@ mod tests {
             update_root: None,
             project_root: dir,
         }
+    }
+
+    #[test]
+    fn the_host_screen_settings_are_kept_and_a_malformed_copy_is_dropped_alone() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        app.host_config.server_name = "Kept".into();
+        app.host_config.playlist = vec![bfe_shell::launch::PlaylistEntry::with_family_and_mode(
+            bfe_family::GameFamily::Swbf2,
+            "dune7",
+            Some("gcw"),
+            "eli",
+        )];
+        assert!(store.capture_from_shell_app(&app).unwrap());
+        let reopened = AppSettingsStore::load(paths.clone());
+        let mut fresh = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        reopened.apply_to_shell_app(&mut fresh);
+        assert_eq!(fresh.host_config, app.host_config);
+
+        fs::write(&paths.player_settings_file, br#"{"profileName":"Amber","nativeSettingsVersion":2,"host":{"serverName":7}}"#).unwrap();
+        let odd = AppSettingsStore::load(paths.clone());
+        assert_eq!(odd.player.profile_name, "Amber", "the rest of the file is read");
+        assert!(odd.player.host.is_none());
+    }
+
+    // A password is never on disk: the host page's is held in memory only (the saved host
+    // settings come back without it), a join's is never written, and a remembered list an
+    // unreleased build wrote (`serverPasswords`) is dropped on load and never written back.
+    #[test]
+    fn no_password_is_ever_written_to_the_settings_files() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        app.host_config.server_name = "Locked".into();
+        app.host_config.password = bfe_shell::screens::password::Secret::new("open sesame");
+        assert!(store.capture_from_shell_app(&app).unwrap());
+        let written = |paths: &DesktopPaths| {
+            [&paths.player_settings_file, &paths.settings_file]
+                .iter()
+                .filter_map(|file| fs::read_to_string(file).ok())
+                .collect::<String>()
+        };
+        assert!(written(&paths).contains("Locked") && !written(&paths).contains("open sesame"));
+        let mut fresh = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        AppSettingsStore::load(paths.clone()).apply_to_shell_app(&mut fresh);
+        assert_eq!(fresh.host_config.server_name, "Locked");
+        assert!(fresh.host_config.password.is_empty(), "the next run starts with no password");
+
+        fs::write(&paths.player_settings_file, br#"{"profileName":"Amber","nativeSettingsVersion":2,"serverPasswords":{"s1":"hunter2"}}"#).unwrap();
+        let mut legacy = AppSettingsStore::load(paths.clone());
+        assert_eq!(legacy.player.profile_name, "Amber");
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        legacy.apply_to_shell_app(&mut app);
+        app.host_config.server_name = "Changed".into();
+        assert!(legacy.capture_from_shell_app(&app).unwrap());
+        assert!(!written(&paths).contains("hunter2") && !written(&paths).contains("serverPasswords"));
     }
 
     #[test]
@@ -1106,6 +1369,22 @@ mod tests {
             "clearing swbf2 then calling save_desktop resurrected old data: {after_clear}"
         );
 
+        let _ = fs::remove_dir_all(&paths.user_data_dir);
+    }
+
+    #[test]
+    fn async_player_save_coalesces_and_persists_cleanly() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        store.enable_async_player_save();
+        for name in ["Alpha", "Bravo", "Charlie"] {
+            store.player.profile_name = name.to_string();
+            store.save_player().expect("queue async player save");
+        }
+        store.flush_player_saves();
+        let reloaded = AppSettingsStore::load(paths.clone());
+        assert_eq!(reloaded.player.profile_name, "Charlie");
+        drop(store);
         let _ = fs::remove_dir_all(&paths.user_data_dir);
     }
 }

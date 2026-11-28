@@ -67,7 +67,10 @@ copy has it and the copy's own language otherwise (tools/zero_language.py).
 The check's event says which (language), and a run's first line does.
 
 Progress goes to stdout as lines starting with "@@" followed by JSON; the
-tools' own output passes through between them.
+tools' own output passes through between them. A tool a step runs may say how
+far it is with a line @@{"event": "progress", "progress": 0.4} (it is asked to
+by BFE_STEP_PROGRESS in its environment): that goes on as a "running" step
+event of its step with that progress.
 """
 
 import argparse
@@ -91,7 +94,7 @@ import zero_addon
 import zero_family
 import zero_language
 from zero_addon import add_ons, missions
-from zero_paths import GAME, PUBLIC, write_text_lf
+from zero_paths import GAME, PUBLIC, install_dir, resolve, write_text_lf
 
 TOOLS = Path(__file__).resolve().parent
 # Re-exports the armies when it moves (stored as the state's muzzleVersion):
@@ -226,18 +229,40 @@ class Ran:
         return self.ok
 
 
+# The step (see step()) the running thread works on, set by run_steps.
+STEP = threading.local()
+
+
+def progress_of(line):
+    """The fraction a tool's @@ progress line says, or None for any other line."""
+    try:
+        event = json.loads(line[2:]) if line.startswith("@@") else None
+        part = float(event["progress"]) if isinstance(event, dict) and event.get("event") == "progress" else None
+    except (ValueError, TypeError, KeyError):
+        return None
+    return None if part is None or part != part else min(max(part, 0.), 1.)
+
+
 def run_tool(script, *args, prefix="", env=None):
     """Runs a tool with this interpreter; a Ran, true when it succeeds. Its
     output passes through, each line led by prefix when tools run side by
-    side. After a lock handover (handed_lock) the tool gets no standard
+    side, but for the progress it reports inside a step (the module's
+    notes). After a lock handover (handed_lock) the tool gets no standard
     input, so that it cannot keep the lock after this run ends."""
     command = [sys.executable, "-u", str(TOOLS / script), *map(str, args)]
     say(f"{prefix}$ " + " ".join(command[2:]))
+    item = getattr(STEP, "item", None)
+    if item:
+        env = dict(os.environ if env is None else env, BFE_STEP_PROGRESS="1")
     child = subprocess.Popen(command, cwd=TOOLS.parent, env=env, stdin=subprocess.DEVNULL if client_lock_requested() else None,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, encoding="utf-8", errors="replace", bufsize=1)
     tail = deque(maxlen=12)
     for line in child.stdout:
+        part = progress_of(line) if item else None
+        if part is not None:
+            emit("step", key=item[0], label=item[2], phase=item[1], weight=item[3], status="running", progress=round(part, 3))
+            continue
         say(prefix + line.rstrip("\n"))
         if line.strip():
             tail.append(line.strip())
@@ -555,6 +580,17 @@ def satisfied(dep, unfinished):
     return dep not in unfinished
 
 
+def in_step(item):
+    """item's action, run with STEP naming item for the tools it runs."""
+    def run():
+        STEP.item = item
+        try:
+            return item[5]()
+        finally:
+            STEP.item = None
+    return run
+
+
 def run_steps(steps, jobs, finish, workers=None):
     """Runs the steps as their needs and the cores allow: a step starts
     once every step it is after has finished (done or failed), while the
@@ -570,7 +606,7 @@ def run_steps(steps, jobs, finish, workers=None):
             extractions = sum(1 for item, _ in running.values() if batch_of(item[0]))
             limit = map_workers(jobs) if workers is None else workers
             for item in list(pending):
-                key, phase, label, weight, _, action, _ = item
+                key, phase, label, weight, *_ = item
                 extra = needs(item)
                 if not all(satisfied(dep, unfinished) for dep in extra["after"]):
                     continue
@@ -582,13 +618,13 @@ def run_steps(steps, jobs, finish, workers=None):
                 used += extra["cores"]
                 extractions += 1 if batch_of(key) else 0
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="start", parallel=len(running) + 1)
-                running[pool.submit(action)] = (item, time.time())
+                running[pool.submit(in_step(item))] = (item, time.time())
             if not running:
                 # Nothing can start: a need no step of the plan meets. Run
                 # the first anyway rather than stop.
                 item = pending.pop(0)
                 emit("step", key=item[0], label=item[2], phase=item[1], weight=item[3], status="start", parallel=1)
-                running[pool.submit(item[5])] = (item, time.time())
+                running[pool.submit(in_step(item))] = (item, time.time())
             done, _ = wait(running, return_when=FIRST_COMPLETED)
             for future in done:
                 item, began = running.pop(future)
@@ -813,7 +849,8 @@ def damaged_sound_maps(damaged, game):
 
 
 def maintain_sound(args, *, locked=False):
-    """Run optional preparation steps for changed sound files. A clean folder needs only stat calls."""
+    """Run optional preparation steps for changed sound files. A clean folder needs only stat calls and a read of
+    its sound manifests (about 8 MB), whose contents the record holds."""
     import zero_sound_health as health
     from zero_paths import child
     from zero_sound_upgrade import prepared_game, refresh_prepared
@@ -826,8 +863,8 @@ def maintain_sound(args, *, locked=False):
         scopes.append(("enhanced", "Verifying Enhanced Sound"))
     if not scopes or not os.access(PUBLIC, os.W_OK) or not os.access(audio, os.W_OK):
         return
-    def inputs(scope):
-        files = health.inputs(audio, enhanced=scope == "enhanced")
+    def inputs(scope, digests=True):
+        files = health.inputs(audio, enhanced=scope == "enhanced", digests=digests)
         if scope == "manifests":
             game = prepared_game()
             core = child(game, "core.lvl")
@@ -842,6 +879,14 @@ def maintain_sound(args, *, locked=False):
     lock = None
     try:
         saved = health.load(PUBLIC)
+        # A record written before content digests: where nothing changed since it by size and time and every
+        # manifest still reads, it takes the digests without the whole step; a manifest that no longer reads (or
+        # anything else that changed) runs the step, which repairs it.
+        if (any(scope == "manifests" for scope, _ in scopes) and health.uses_stamps(saved.get("manifests"))
+                and saved["manifests"] == inputs("manifests", digests=False) and health.manifests_read(audio)):
+            saved["manifests"] = inputs("manifests")
+            if health.can_record(PUBLIC):
+                health.save(PUBLIC, saved)
         pending = [(scope, label) for scope, label in scopes
                    if (saved.get(scope) != inputs(scope)
                        or health.retry_due(saved, audio, preparing=locked, key="retry" + scope.title()))]
@@ -966,8 +1011,16 @@ def main():
                 return 2
         emit("finished", failed=[], failures=[], addOnFailures=[])
         return 0
-    if not (GAME / prof.side_dir).exists():
-        emit("error", message=f"No {prof.title} installation at {GAME.parents[1]}")
+    if not resolve(GAME, prof.side_dir).exists():
+        emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
+        return 2
+    # A cut archive would prepare what it holds and lose the rest without a word: stop first.
+    from prepare_check import cut_archives
+    cut = cut_archives(GAME)
+    if cut:
+        more = f" and {len(cut) - 1} more" if len(cut) > 1 else ""
+        emit("error", message=f"Some of the game's files are cut off ({cut[0]}{more}), perhaps by a download that did not "
+                              "finish. Nothing was prepared from them. Repair the game in Steam or GOG, then try again.")
         return 2
     PUBLIC.mkdir(parents=True, exist_ok=True)
     try:

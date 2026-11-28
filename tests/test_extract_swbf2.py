@@ -92,7 +92,37 @@ def _make_regn(rtype, rname, pos, size):
     return chunk(b"regn", info)
 
 
+class PlanningChoiceTests(unittest.TestCase):
+    def test_the_last_plan_holds_with_the_groups_loaded_after_it(self):
+        import extract_swbf2
+        body = b"".join([chunk(b"plan", b"A" * 4), chunk(b"plnp", b"a" * 4), chunk(b"tex_", b"t" * 4),
+                         chunk(b"plan", b"B" * 8), chunk(b"plnp", b"b" * 8), chunk(b"plan", b"C" * 12),
+                         chunk(b"plnp", b"c" * 12)])
+        data = ucfb(body)
+        def parse(data, b, e):
+            return bytes(data[b:e])
+        with mock.patch.object(zero_swbf2, "parse_plan_v2", side_effect=parse):
+            plan, groups = extract_swbf2.planning(data, 8, len(data))
+            self.assertEqual((plan, bytes(data[slice(*groups)])), (b"C" * 12, b"c" * 12))
+            # A graph loaded after the last groups has none; a world without a plan has neither.
+            tail = ucfb(body + chunk(b"plan", b"D" * 4))
+            self.assertEqual(extract_swbf2.planning(tail, 8, len(tail)), (b"D" * 4, None))
+            empty = ucfb(chunk(b"plnp", b"x" * 4))
+            self.assertEqual(extract_swbf2.planning(empty, 8, len(empty)), (None, None))
+
+
 class ExtractSwbf2Tests(unittest.TestCase):
+    def test_a_post_bleeds_ten_for_each_army_unless_its_class_or_itself_says_otherwise(self):
+        from extract_swbf2 import _post_bleed
+        from zero_hash import fnv1a
+        self.assertEqual(_post_bleed([], []), [0, 10, 10, 10, 10, 0, 10, 10])
+        # The class's keys first, the placed post's after; an unnamed key arrives as its hash.
+        cls = [("ValueBleed", "4"), ("ValueBleed_Cis", "7")]
+        own = [(f"{fnv1a('ValueBleed_Empire'):08x}", "2 points"), ("ValueBleed_Neutral", "x")]
+        self.assertEqual(_post_bleed(cls, own), [4, 4, 2, 4, 7, 4, 4, 4])
+        self.assertEqual(_post_bleed(cls, [("ValueBleed", "0")]), [0] * 8)
+        self.assertEqual(_post_bleed([], [(f"{fnv1a('ValueBleed_Locals'):08x}", "3")]), [0, 10, 10, 10, 10, 3, 10, 10])
+
     def test_navigation_records_keep_their_world_layer_and_source_order(self):
         import extract
         import extract_swbf2
@@ -212,6 +242,44 @@ class ExtractSwbf2Tests(unittest.TestCase):
         self.assertEqual([(e["socket"], e["texture"], e["width"]) for e in b["blades"]], [("c", "Mint", 0.031)])
         with self.assertRaisesRegex(ValueError, "foil: missing hilt socket cup/c"):
             saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": rigs["bar"]}, images)
+
+    def test_fire_points_without_a_blade_texture_are_damage_edges_of_their_own(self):
+        from zero_hash import crc
+        from zero_saber import bladeless_edges
+        from xform import IDENTITY, mat4
+        shift = mat4([1, 0, 0, 0, 1, 0, 0, 0, 1, 0.5, 0, 0.25])
+        rigs = {"vexa": {"names": ["P", "R"], "model": [shift, IDENTITY]}, "orlo": {"names": ["Q"], "model": [IDENTITY]}}
+        body = {"names": ["spur", "stem"], "parents": ["wrist", ""], "local": [shift, IDENTITY]}
+        joint = {"boneCrc": f"{crc('lobe'):08x}", "parentCrc": f"{crc('stem'):08x}", "position": [0, 1, 0], "rotation": [0, 0, 0, 1]}
+        animation = {"name": "hold_t", "joints": [joint]}
+        weapon = {"class": "grip", "base": "melee", "properties": [
+            ("GeometryName", "VEXA"), ("OffhandFirePointName", "P spur"), ("LightSaberLength", "0.0"),
+            ("LightSaberWidth", "0.05"), ("FirePointName", "R"), ("LightSaberTexture", "glow"),
+            ("FirePointName", "R"), ("OffhandGeometryName", "orlo"), ("OffhandFirePointName", "Q lobe"),
+            ("LightSaberWidth", "0.2"), ("OffhandFirePointName", "missing lobe"), ("LightSaberLength", "1")]}
+        first, second = bladeless_edges(weapon, body, animation, rigs)
+        self.assertEqual((first["model"], first["socket"], first["transform"], first["attachment"]["name"]),
+                         ("vexa", "p", shift, "spur"))
+        self.assertEqual((first["length"], first["width"]), (0.0, 0.05))
+        self.assertEqual((second["model"], second["attachment"], second["width"]), ("orlo", {"name": "lobe", "skeleton": "hold_t", **joint}, 0.2))
+        self.assertNotIn("length", second)
+        self.assertEqual(bladeless_edges({**weapon, "base": "cannon"}, body, animation, rigs), [])
+
+    def test_an_object_whose_class_clears_vehicle_collision_keeps_it_from_vehicles_and_flyers(self):
+        import extract_swbf2
+        from extract import new_polys
+        from xform import IDENTITY
+        veil = {"props": [("GeometryName", "veil"), ("vehiclecollision", " Clear "), ("UseVCollForFlyers", "1")]}
+        gate = {"props": [("VehicleCollision", "none")]}
+        wall = {"props": [("VehicleCollision", "p_body"), ("UseVCollForFlyers", "1")]}
+        self.assertEqual(extract_swbf2.collision_cleared(veil), 0x22)
+        self.assertEqual(extract_swbf2.collision_cleared(gate), 0x02)
+        self.assertEqual((extract_swbf2.collision_cleared(wall), extract_swbf2.collision_cleared(None)), (0, 0))
+        meshes = {"veil": [([(0, 0, 0), (4, 0, 0), (0, 4, 0)], [(0, 1, 2)], 0), ([(0, 0, 1), (4, 0, 1), (0, 4, 1)], [(0, 1, 2)], 0x11)]}
+        polys = new_polys()
+        extract_swbf2._place_collision("veil", IDENTITY, meshes, {}, None, polys, 0x22)
+        extract_swbf2._place_collision("veil", IDENTITY, meshes, {}, None, polys)
+        self.assertEqual(bytes(polys["masks"]), bytes([0x1D, 0x11, 0, 0x11]))
 
     def test_prop_joint_streams_use_matching_indices_and_weights(self):
         from extract_swbf2 import _write_prop_attributes
@@ -438,6 +506,55 @@ class ExtractSwbf2Tests(unittest.TestCase):
             self.assertEqual(runner["model"], model)
             self.assertEqual(props["GeometryName"], "Relay_Mesh")
             self.assertIn(model, json.loads((out / "sides/crew/weapons.json").read_text())["models"])
+
+    def test_soldier_loadout_channels_default_to_primary_and_clamp_above_one(self):
+        from extract_swbf2 import _loadout_swbf2
+
+        props = [
+            ("WeaponSection", "1"),
+            ("WeaponName", "inv_carbine"),
+            ("WeaponAmmo", "4"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "inv_launcher"),
+            ("WeaponAmmo", "3"),
+            ("WeaponSection", "3"),
+            ("WeaponName", "inv_satchel"),
+            ("WeaponAmmo", "2"),
+            ("WeaponChannel", "1"),
+            ("WeaponSection", "4"),
+            ("WeaponName", "inv_award_carbine"),
+            ("WeaponAmmo", "5"),
+            ("WeaponChannel", "3"),
+        ]
+        soldier_slots = _loadout_swbf2(props, soldier=True)
+        self.assertEqual(
+            [(s["weapon"], s["channel"]) for s in soldier_slots],
+            [
+                ("inv_carbine", 0),
+                ("inv_launcher", 0),
+                ("inv_satchel", 1),
+                ("inv_award_carbine", 0),
+            ],
+        )
+
+        # Non-soldier classes (vehicles, turrets, walker droids) default each section to its index.
+        walker_props = [
+            ("WeaponSection", "1"),
+            ("WeaponName", "inv_twin_blaster"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "inv_personal_shield"),
+            ("WeaponSection", "3"),
+            ("WeaponName", "inv_aux_pod"),
+        ]
+        walker_slots = _loadout_swbf2(walker_props, soldier=False)
+        self.assertEqual(
+            [(s["weapon"], s["channel"]) for s in walker_slots],
+            [
+                ("inv_twin_blaster", 0),
+                ("inv_personal_shield", 1),
+                ("inv_aux_pod", 2),
+            ],
+        )
 
 
 if __name__ == "__main__":

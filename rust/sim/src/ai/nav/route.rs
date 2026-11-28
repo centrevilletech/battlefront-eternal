@@ -117,6 +117,14 @@ impl MapNavigation {
     }
     // ----- 2005 navigation controls -----
 
+    pub fn prepare_owned(&mut self) {
+        self.common.prepare_owned();
+        let barriers_len = self.common.barriers.list.len();
+        if let Some(state) = self.swbf2.as_mut() {
+            state.barrier_search.reserve_local(barriers_len);
+        }
+    }
+
     pub fn new_control(&mut self) -> usize {
         let control = self.common.new_control();
         if let Some(s) = &mut self.swbf2 {

@@ -30,7 +30,9 @@ def write_text_lf(path, text):
 
 
 def atomic_write(path, data, label, *, sync=False):
-    """Publish a complete file with ordinary creation permissions, including the caller's umask."""
+    """Publish a complete file with ordinary creation permissions, including the caller's umask. With sync, its
+    bytes are on disk before the rename and the rename is on disk after it (sync_folder), so that a power cut
+    leaves the previous file or the new one, never a published name over bytes that were not written."""
     part = path.with_name(f".bfe-{label}-{uuid4().hex}.part")
     handle = part.open("xb")
     try:
@@ -40,8 +42,37 @@ def atomic_write(path, data, label, *, sync=False):
                 handle.flush()
                 os.fsync(handle.fileno())
         part.replace(path)
+        if sync:
+            sync_folder(path.parent)
     finally:
         part.unlink(missing_ok=True)
+
+
+def sync_folder(folder):
+    """Put the renames in folder on disk where the platform has a call for it: a POSIX file system keeps a
+    folder's entries in the folder itself, which fsync flushes; Windows has no such call for a folder. A file
+    system that cannot flush a folder (some network ones) is left as it is."""
+    if os.name != "posix":
+        return
+    try:
+        descriptor = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def replace_durably(part, path):
+    """part.replace(path) for a file written under a temporary name: its bytes on disk before the rename, the
+    rename on disk after it."""
+    with open(part, "r+b") as handle:
+        os.fsync(handle.fileno())
+    Path(part).replace(path)
+    sync_folder(Path(path).parent)
 
 
 def child(base, *parts):
@@ -64,6 +95,61 @@ def child(base, *parts):
     return at
 
 
+def resolve(base, *parts):
+    """base/parts, trying exact spelling first, then case-insensitive match
+    on disk, falling back to exact base/parts when absent (for messages)."""
+    direct = Path(base).joinpath(*parts)
+    if direct.exists():
+        return direct
+    return child(base, *parts) or direct
+
+
+def install_dir(game):
+    """The folder holding Battlefront*.exe and AddOn: GameData in a normal
+    install, or the mounted disc / direct-data root when Data/_LVL_PC or
+    _LVL_PC sits directly inside it."""
+    p = Path(game)
+    if p.name.lower() == "_lvl_pc":
+        if len(p.parents) >= 2 and p.parent.name.lower() == "data":
+            return p.parents[1]
+        if len(p.parents) >= 1:
+            return p.parent
+    return p
+
+
+def _has_lvl_markers(folder, prof):
+    if not folder.is_dir():
+        return False
+    if prof.id == zero_family.SWBF2:
+        return (child(folder, "side") is not None
+                and all(child(folder, name) is not None
+                        for name in ("common.lvl", "core.lvl", "mission.lvl", "ingame.lvl", "shell.lvl")))
+    return child(folder, "SIDE") is not None and child(folder, "Common") is not None
+
+
+def resolve_game_layout(root, prof):
+    """Locate (install_dir, game_lvl_pc) under root: standard GameData/Data/_LVL_PC
+    (exact spelling first, then case-insensitive), else a mounted disc or direct
+    folder holding Data/_LVL_PC, _LVL_PC, or the level files directly."""
+    exact_install = root / "GameData"
+    exact_game = exact_install.joinpath(*prof.data_subpath)
+    if exact_game.is_dir():
+        return exact_install, exact_game
+    gd = child(root, "GameData")
+    if gd is not None:
+        lvl = child(gd, *prof.data_subpath)
+        if lvl is not None and lvl.is_dir():
+            return gd, lvl
+    for parts in (prof.data_subpath, (prof.data_subpath[-1],)):
+        direct = child(root, *parts)
+        if direct is not None and direct.is_dir():
+            return root, direct
+    if _has_lvl_markers(root, prof):
+        return root, root
+    fallback_install = gd or exact_install
+    return fallback_install, child(fallback_install, *prof.data_subpath) or fallback_install.joinpath(*prof.data_subpath)
+
+
 if FAMILY == zero_family.SWBF2:
     parent = INSTALL.parent.resolve()
     # Helpers start in the project directory. Give them the caller's exact
@@ -73,8 +159,9 @@ if FAMILY == zero_family.SWBF2:
     if os.environ.get("BFE_CONTENT_DIR"):
         PUBLIC = PUBLIC.absolute()
         os.environ["BFE_CONTENT_DIR"] = str(PUBLIC)
-    INSTALL = child(parent, "GameData") or parent / "GameData"
-    GAME = child(INSTALL, *PROFILE.data_subpath) or INSTALL.joinpath(*PROFILE.data_subpath)
+    INSTALL, GAME = resolve_game_layout(parent, PROFILE)
+elif not GAME.exists():
+    INSTALL, GAME = resolve_game_layout(INSTALL.parent, PROFILE)
 
 
 @contextmanager

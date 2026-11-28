@@ -13,6 +13,7 @@
 //! - Pause, focus suspension, spawn, respawn, and shutdown travel as explicit
 //!   `WorldMessage` variants rather than shared mutable flags.
 
+mod infantry;
 mod recording;
 
 use std::collections::BTreeMap;
@@ -134,6 +135,9 @@ pub enum WorldMessage {
     Respawn,
     /// The Friendly Fire option changed during the battle (a world setting, applied at once).
     FriendlyFire(bool),
+    /// The player declines the hero offered to them (the Decline key): the battle's character list place the
+    /// offer names. The battle passes the hero on at once.
+    DeclineHero(usize),
     /// Terminates the 60 Hz world thread cleanly.
     Shutdown,
 }
@@ -564,14 +568,19 @@ impl WorldThread {
         })
     }
 
+    /// Admits a scripted (2005) mission on the world thread, telling `announce`
+    /// the mission's query and description from that thread as soon as its
+    /// script has composed them, before the world is built.
     pub(crate) fn admit_scripted(
         root: &std::path::Path, options: bfe_sim::world::admit::Options,
         selection: bfe_sim::world::admit::mission::MissionSelection,
         preferences: bfe_sim::world::admit::mission::MissionPreferences,
+        mut announce: impl FnMut(&str, &str) + Send + 'static,
     ) -> Result<(Self, AdmittedWorldInfo), String> {
         let root = root.to_path_buf();
         Self::admit_with(options.bots.friendly_fire, move || {
-            let (prepared, journal) = super::launch::Prepared::developer_mission(&root, &options, &selection, preferences)?;
+            let (prepared, journal) =
+                super::launch::Prepared::developer_mission_announcing(&root, &options, &selection, preferences, &mut announce)?;
             Ok((prepared, Some(journal.resources.mission_json)))
         })
     }
@@ -902,6 +911,7 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
                 }
                 WorldMessage::Respawn => runtime.respawn_human(),
                 WorldMessage::FriendlyFire(on) => runtime.set_friendly_fire(on),
+                WorldMessage::DeclineHero(place) => runtime.decline_hero_offer(place),
                 WorldMessage::Shutdown => {
                     shared.shutdown.store(true, Ordering::Release);
                     runtime.close();

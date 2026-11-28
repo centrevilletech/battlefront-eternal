@@ -385,6 +385,97 @@ impl BarrierSearch {
     pub fn abort(&mut self) {
         self.finished = true;
     }
+
+    /// Pre-size internal arenas so live local barrier detours never allocate.
+    pub fn reserve_local(&mut self, barriers_len: usize) {
+        let cap = self.node_capacity.max(0.0).ceil() as usize + 1;
+        self.nodes.reserve(cap);
+        self.closed.reserve(cap);
+        self.scratch
+            .reserve(barriers_len.saturating_mul(4).saturating_add(1));
+    }
+
+    /// Start a standalone local barrier search without touching `PathStore`.
+    pub fn begin_local(
+        &mut self,
+        barriers: &mut BarrierSet,
+        start: Vec3,
+        goal: Vec3,
+        radius: f64,
+        mask: u32,
+    ) -> bool {
+        if !barriers.point_clear(goal, radius, mask).0 {
+            self.finished = true;
+            self.success = false;
+            return false;
+        }
+        let dx = goal.x - start.x;
+        let dz = goal.z - start.z;
+        let len = f32(v8math::sqrt(dx * dx + dz * dz));
+        if !(len > 1e-4) {
+            self.finished = true;
+            self.success = false;
+            return false;
+        }
+        self.heap.clear();
+        self.closed.clear();
+        self.nodes.clear();
+        self.live = 0.0;
+        self.start = start;
+        self.goal = goal;
+        self.radius = radius;
+        self.mask = mask;
+        self.finished = false;
+        self.success = false;
+        let inv = 1.0 / len;
+        self.perp_x = dz * inv;
+        self.perp_z = -dx * inv;
+        self.lateral = v8math::max(len, lateral_min());
+        if !self.full() {
+            let root = self.node(start.x, start.y, start.z, 0.0, None);
+            self.insert(root);
+        }
+        true
+    }
+
+    /// Copy the interior detour corners in forward order into `out`,
+    /// linearly interpolating `y` between `start` and `goal`.
+    pub fn collect_interior(&self, out: &mut [Vec3; 8]) -> Option<usize> {
+        if !self.success {
+            return None;
+        }
+        let mut rev = [Vec3::default(); 8];
+        let mut count = 0usize;
+        let mut n = self.heap.top().and_then(|i| self.nodes[i].parent);
+        while let Some(i) = n {
+            let node = self.nodes[i];
+            if node.parent.is_none() {
+                break;
+            }
+            if count >= rev.len() {
+                return None;
+            }
+            rev[count] = Vec3::new(node.x, node.y, node.z);
+            count += 1;
+            n = node.parent;
+        }
+        if count == 0 {
+            return Some(0);
+        }
+        let dx = self.goal.x - self.start.x;
+        let dz = self.goal.z - self.start.z;
+        let span2 = dx * dx + dz * dz;
+        for k in 0..count {
+            let p = rev[count - 1 - k];
+            let t = if span2 > 1e-6 {
+                (((p.x - self.start.x) * dx + (p.z - self.start.z) * dz) / span2).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            out[k] = Vec3::new(p.x, self.start.y + t * (self.goal.y - self.start.y), p.z);
+        }
+        Some(count)
+    }
 }
 
 fn relink(n: &mut SearchNode, x: f64, y: f64, z: f64, step: f64, parent_g: f64, parent: usize) {

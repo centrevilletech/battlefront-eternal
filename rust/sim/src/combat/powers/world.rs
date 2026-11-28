@@ -240,6 +240,7 @@ pub struct Powers {
     lives: Vec<Option<LifeRow>>,
     regen_scratch: Vec<(LifeKey, f64)>,
     burn_scratch: Vec<(LifeKey, super::effects::Burn, bool)>,
+    poison_scratch: Vec<(LifeKey, super::effects::Poison)>,
     log: PowerLog,
     /// The events every viewer draws (casts, hits, throws, blocks, burns) since
     /// the host last published them; bounded, never grown during a battle.
@@ -451,6 +452,7 @@ impl Powers {
             lives: vec![None; slots],
             regen_scratch: Vec::with_capacity(slots),
             burn_scratch: Vec::with_capacity(slots),
+            poison_scratch: Vec::with_capacity(slots),
             log: PowerLog::default(),
             published: Vec::with_capacity(PUBLISHED),
             tick: 0,
@@ -987,10 +989,16 @@ impl Powers {
             crate::units::f3::push_swbf2_effect_in(w, fx, feet, None, None, None);
         }
         let mut any = false;
+        let has_buff = aura.offense.is_some() || aura.defense.is_some() || aura.regen.is_some();
         for (_, b) in near.iter() {
-            if w.combat.power_effects.give(b.key, aura.offense, aura.defense, aura.regen) {
+            let mut took = w.combat.power_effects.give(b.key, aura.offense, aura.defense, aura.regen);
+            if let Some(poison) = aura.poison {
+                took |= w.combat.power_effects.give_poison(b.key, c.key, poison);
+            }
+            if took {
                 any = true;
-                self.event(c.key, Some(b.key), def.weapon, PowerEventKind::Buffed, bot);
+                let kind = if has_buff { PowerEventKind::Buffed } else { PowerEventKind::Hit };
+                self.event(c.key, Some(b.key), def.weapon, kind, bot);
             }
         }
         if any && aura.owner_with_others && aura.relations.friends && w.combat.power_effects.give(c.key, aura.offense, aura.defense, aura.regen) {
@@ -1147,14 +1155,26 @@ impl Powers {
     }
 
     fn bot_aura(w: &World, c: &Caster, aura: &Aura) -> bool {
-        if !aura.relations.friends {
-            return false;
-        }
         let Some(feet) = w.sim.store.unit.get(c.reference).map(|u| u.position()).map(|p| [p.x, p.y, p.z]) else { return false };
         let ai_combat = Self::bot_in_combat(w, c.reference);
         let mut threat = ai_combat.unwrap_or(false);
         if ai_combat == Some(false) {
             return false;
+        }
+        if !aura.relations.friends {
+            if !(aura.relations.enemies && aura.poison.is_some()) {
+                return false;
+            }
+            let mut in_radius = false;
+            live_bodies(w, c.reference, |b, _| {
+                if enemy(c.team, b.team) && om::distance_to(b.feet, feet) <= aura.radius {
+                    in_radius = true;
+                    if ai_combat.is_none() {
+                        threat = true;
+                    }
+                }
+            });
+            return threat && in_radius;
         }
         let mut friends = 1usize; // Include the caster itself.
         live_bodies(w, c.reference, |b, _| {
@@ -1211,6 +1231,24 @@ impl Powers {
                     self.published.push((event, Some((fx, burn.seconds))));
                 }
             }
+        }
+        self.poison_scratch.clear();
+        w.combat.power_effects.tick_poisons(dt, |life, poison| {
+            self.poison_scratch.push((life, poison));
+        });
+        for &(life, poison) in &self.poison_scratch {
+            if !life.unit(&w.sim.store).is_some_and(alive) {
+                w.combat.power_effects.clear_slot(life.slot);
+                continue;
+            }
+            let attacker = if poison.attacker.unit(&w.sim.store).is_some() {
+                Attacker::Unit(poison.attacker.reference())
+            } else {
+                Attacker::Null
+            };
+            crate::units::f3::with_services_in(w, |w, services| {
+                crate::combat::live::burn_damage_in(w, life.reference(), poison.dps * dt, attacker, services);
+            });
         }
         for slot in 0..self.lives.len() {
             let Some(row) = self.lives[slot] else { continue };
@@ -1297,6 +1335,7 @@ pub fn reserve_in(w: &mut World, slots: usize) {
         }
         p.regen_scratch.reserve(slots.saturating_sub(p.regen_scratch.len()));
         p.burn_scratch.reserve(slots.saturating_sub(p.burn_scratch.len()));
+        p.poison_scratch.reserve(slots.saturating_sub(p.poison_scratch.len()));
     }
     w.combat.power_effects.reserve(slots);
 }

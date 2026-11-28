@@ -7,6 +7,8 @@ export component Interaction inherits FocusScope {
     in property <bool> disabled: false;
     in property <bool> interactive: true;
     in property <bool> focus-on-hover: true;
+    // Takes no input at all: a control of a screen that is leaving.
+    in property <bool> inert: false;
     in property <MouseCursor> cursor: pointer;
     in property <MenuSound> accept-sound: MenuSound.accept;
     in property <ControlState> visual-state: root.disabled ? ControlState.disabled : !root.interactive ? ControlState.idle
@@ -27,6 +29,7 @@ export component Interaction inherits FocusScope {
     callback pointer-down(length, length);
     callback pointer-moved(length, length);
     focus-on-click: false;
+    enabled: !root.inert;
     focus-on-tab-navigation: !root.disabled && root.interactive && root.focus-on-hover;
     focus-gained(reason) => {
         root.keyboard-focus = true;
@@ -55,6 +58,7 @@ export component Interaction inherits FocusScope {
         return reject;
     }
     hit-area := TouchArea {
+        enabled: !root.inert;
         mouse-cursor: root.disabled || !root.interactive ? default : root.cursor;
         changed has-hover => {
             if (self.has-hover && !root.disabled && root.interactive) {

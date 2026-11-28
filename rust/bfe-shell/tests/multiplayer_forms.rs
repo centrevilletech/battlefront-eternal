@@ -2,7 +2,7 @@
 use bfe_shell::{
     data::{MapEraInfo, ShellData, ShellMap},
     launch::{GameFamily, PlaylistEntry},
-    screens::{HostControl, ScreenId, ShellAction, ShellApp},
+    screens::{host, HostControl, ScreenId, ShellAction, ShellApp},
 };
 fn app() -> ShellApp {
     let map = |id: &str| ShellMap {
@@ -33,44 +33,109 @@ fn app() -> ShellApp {
     app
 }
 #[test]
-fn host_dialog_edits_one_map_without_using_instant_action() {
+fn host_screen_builds_a_playlist_without_using_instant_action() {
     let mut app = app();
     app.ia_entries.push(PlaylistEntry::new("tat2", Some("gcw")));
     assert_eq!(app.host_config.server_name, "My Battlefront server");
-    app.host_control(HostControl::Select(2));
-    app.host_control(HostControl::Choice(1));
-    app.host_control(HostControl::Select(3));
-    app.host_control(HostControl::Choice(3));
+    // Opened with every battle of the game this host has (both maps, both eras).
+    let opened: Vec<String> = app.host_config.playlist.iter().map(host::rotation_entry).collect();
+    assert_eq!(opened, ["swbf1/nab2:rep:conquest", "swbf1/nab2:all:conquest", "swbf1/bes2:rep:conquest", "swbf1/bes2:all:conquest"]);
+    app.host_control(HostControl::RemoveAll);
+    app.host_control(HostControl::Map(1));
+    app.host_control(HostControl::Era(0));
+    app.host_control(HostControl::AddMaps);
+    app.host_control(HostControl::Map(0));
+    app.host_control(HostControl::AddMaps);
+    app.host_control(HostControl::Entry(2));
+    app.host_control(HostControl::Remove);
+    app.host_control(HostControl::Move(-1));
     app.host_control(HostControl::Select(5));
     app.host_control(HostControl::Choice(2));
     app.host_config.server_name = "Edited battle".into();
-    app.host_form.players = "12".into();
     app.host_control(HostControl::Start);
     assert!(app.host_form.error.is_none());
-    assert_eq!(app.host_config.server_name, "Edited battle");
-    assert_eq!(app.host_config.max_players, 12);
+    assert_eq!(app.host_config.max_players, 8, "a host who never chose a player count gets the released page's 8");
     assert_eq!(app.host_config.relay_policy, "never");
+    let rotation: Vec<String> = app.host_config.playlist.iter().map(host::rotation_entry).collect();
+    assert_eq!(rotation, ["swbf1/nab2:rep:conquest", "swbf1/bes2:all:conquest"]);
     let Some(ShellAction::LaunchMultiplayer(launch)) = app.take_action() else {
         panic!("host launch")
     };
-    assert_eq!(launch.map, "bes2");
-    assert_eq!(launch.side, "imp");
-    assert_eq!(launch.era, "gcw");
+    assert_eq!((launch.map.as_str(), launch.side.as_str(), launch.era.as_str()), ("nab2", "rep", "cw"));
     assert_eq!(app.ia_entries[0].map, "tat2");
 }
 #[test]
-fn invalid_players_do_not_launch_and_public_notice_can_be_reopened() {
+fn an_empty_playlist_does_not_start_and_a_ready_made_list_refills_it() {
     let mut app = app();
-    for value in ["", "1", "65", "abc"] {
-        app.host_form.players = value.into();
-        app.host_control(HostControl::Start);
-        assert!(app.host_form.error.is_some());
-        assert!(app.take_action().is_none());
-    }
-    app.host_form.players = "8".into();
+    app.host_control(HostControl::RemoveAll);
+    app.host_control(HostControl::Start);
+    assert_eq!(app.host_form.error.as_deref(), Some("Add at least one map to the playlist."));
+    assert!(app.take_action().is_none());
+    app.host_control(HostControl::Select(10));
+    app.host_control(HostControl::Choice(1));
+    assert_eq!(app.host_form.error.as_deref(), Some("That list needs maps you have not prepared yet."), "no 2005 battle prepared");
+    assert!(app.host_config.playlist.is_empty());
+    app.host_control(HostControl::Select(10));
+    app.host_control(HostControl::Choice(0));
+    assert_eq!(app.host_config.playlist.len(), 4);
+    app.host_control(HostControl::Entry(3));
+    app.host_control(HostControl::Remove);
+    assert_eq!((app.host_config.playlist.len(), app.host_form.picker.entry), (3, 2));
+}
+#[test]
+fn the_host_settings_and_playlist_stay_for_the_next_visit() {
+    let mut app = app();
+    app.host_control(HostControl::RemoveAll);
+    app.host_control(HostControl::Map(1));
+    app.host_control(HostControl::AddMaps);
+    app.host_config.server_name = "Kept".into();
+    app.host_control(HostControl::Setting("aiUnits".into(), 0));
+    app.back();
+    app.request_host();
+    assert_eq!(app.host_config.server_name, "Kept");
+    assert_eq!(app.host_config.playlist, vec![PlaylistEntry::new("bes2", Some("cw")), PlaylistEntry::new("bes2", Some("gcw"))]);
+    assert_eq!(bfe_shell::screens::match_pages::shown(&app.host_config.settings, "aiUnits"), "No AI");
+    // An entry this computer can no longer host is dropped when the screen opens.
+    app.host_config.playlist.push(PlaylistEntry::new("gone", Some("cw")));
+    app.back();
+    app.request_host();
+    assert_eq!(app.host_config.playlist.len(), 2);
+}
+#[test]
+fn a_first_host_gets_eight_players_and_a_chosen_count_is_kept() {
+    let mut app = app();
+    let shown = |app: &ShellApp| bfe_shell::screens::match_pages::shown(&app.host_config.settings, "maxPlayers");
+    assert_eq!(shown(&app), "8", "never saved: the released page's 8, not the 2005 game's 64");
+    app.host_control(HostControl::Setting("maxPlayers".into(), 20));
+    app.back();
+    app.request_host();
+    assert_eq!(shown(&app), "20", "a chosen count is kept");
+    // A form saved before the setting existed opens at 8 too.
+    app.host_config.settings.clear();
+    app.back();
+    app.request_host();
+    assert_eq!(shown(&app), "8");
+}
+
+#[test]
+fn only_a_setting_the_build_honours_changes_and_the_pages_follow_the_game() {
+    let mut app = app();
+    app.host_control(HostControl::Setting("maxPlayers".into(), 99));
+    app.host_control(HostControl::Setting("warmUp".into(), 10));
+    let shown = |app: &ShellApp, id: &str| bfe_shell::screens::match_pages::shown(&app.host_config.settings, id);
+    assert_eq!((shown(&app, "maxPlayers"), shown(&app, "warmUp")), ("64".to_string(), "45".to_string()), "a count above the most is the most");
+    app.host_control(HostControl::Page(Some(1)));
+    assert_eq!(app.host_form.page, Some(bfe_shell::screens::match_pages::Page::Host));
+    app.host_control(HostControl::Cancel);
+    assert_eq!((app.host_form.page, app.current_screen()), (None, ScreenId::HostDialog), "BACK leaves a settings page first");
+}
+#[test]
+fn the_public_notice_can_be_reopened_before_hosting_on_the_internet() {
+    let mut app = app();
     app.mp_needs_notice = true;
     app.host_control(HostControl::Select(1));
-    app.host_control(HostControl::Choice(1));
+    app.host_control(HostControl::Choice(0));
+    assert!(!app.host_config.lan_only);
     app.host_control(HostControl::Start);
     assert!(app.popup.is_some());
     app.back();
@@ -107,10 +172,10 @@ fn direct_connect_uses_address_and_port_and_brackets_ipv6() {
     }
 }
 
-// The host form offers only maps of a game this build can play, so a 2005 map
-// that shares a 2004 map's id is never hosted as the 2004 map.
+// The host screen offers only battles of a game this build can play, so a 2005
+// map that shares a 2004 map's id is never hosted as the 2004 map.
 #[test]
-fn host_dialog_offers_only_maps_of_a_playable_game() {
+fn host_screen_offers_only_battles_of_a_playable_game() {
     let map = |family: GameFamily, id: &str, name: &str| ShellMap {
         family,
         id: id.into(),
@@ -136,10 +201,10 @@ fn host_dialog_offers_only_maps_of_a_playable_game() {
     app.unlock_gate();
     app.push_screen(ScreenId::Multiplayer);
     app.request_host();
-    assert_eq!((app.host_config.family, app.host_config.map.as_str()), (GameFamily::Swbf1, "kam9"));
+    let offered: Vec<(GameFamily, String, String)> = app.host_maps().into_iter().map(|m| (m.family, m.id, m.name)).collect();
     assert_eq!(
-        app.host_choices(2),
-        vec![("kam9".to_string(), "Earlier kam9".to_string()), ("bes2".to_string(), "bes2".to_string())]
+        offered,
+        vec![(GameFamily::Swbf1, "kam9".to_string(), "EARLIER KAM9".to_string()), (GameFamily::Swbf1, "bes2".to_string(), "BES2".to_string())]
     );
     app.host_control(HostControl::Start);
     let Some(ShellAction::LaunchMultiplayer(launch)) = app.take_action() else {

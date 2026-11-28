@@ -11,6 +11,8 @@ use bfe_presentation::{
     unit_content::FirstPersonInput,
     units::Units,
 };
+
+mod admission;
 // FirstPersonView resource identity is the source rig, not its class id.
 // Classes which share a rig also share immutable geometry and clip data.
 // A separate numeric view handle retains mutable clip and attachment clocks;

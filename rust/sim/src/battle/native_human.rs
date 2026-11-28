@@ -62,6 +62,9 @@ impl HumanDriver for Driver {
         lifecycle: &mut F,
         local: Option<Ref<Unit>>,
     ) {
+        // The battle's open hero offer to this player opens the hero to their own choice.
+        let offered = self.human.prepared.character.and_then(|r| super::rules::hero_award::offered_class(w, r));
+        self.human.prepared.follow_offer(offered);
         let mut none = NoHuman;
         let mut actions = Actions {
             w,

@@ -72,6 +72,9 @@ pub struct SetupView {
     pub link_action: Option<usize>,
     pub warning: bool,
     pub error: bool,
+    /// The page and its logo without the panel: the first frames while the program looks for
+    /// the games, and the frames while the menu loads.
+    pub boot: bool,
 }
 
 /// How a content transfer ended, for the notice screen (`transfer-done` and
@@ -91,14 +94,14 @@ pub struct TransferEnd {
 pub const NO_ACTION: usize = usize::MAX;
 
 #[cfg(not(target_os = "macos"))]
-pub const MISSING_DETAIL: &str = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004). Import a content export from your other computer, or install the original from Steam or GOG. If it is installed somewhere else, choose its folder.";
+pub const MISSING_DETAIL: &str = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004). Copy the prepared files from your other computer, or install the original from Steam or GOG. If it is installed somewhere else, choose its folder.";
 // The original is a Windows game: neither store's Mac client installs it, so a Mac player brings the copy over.
 #[cfg(target_os = "macos")]
-pub const MISSING_DETAIL: &str = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004). It is a Windows game, which Steam and GOG do not install on a Mac. Import a content export from a PC, or choose the folder of your copy: one copied from a PC, on an external drive, or inside a CrossOver or Whisky bottle.";
+pub const MISSING_DETAIL: &str = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004). It is a Windows game, which Steam and GOG do not install on a Mac. Copy the prepared files from a PC, or choose the folder of your copy: one copied from a PC, on an external drive, or inside a CrossOver or Whisky bottle.";
 #[cfg(not(target_os = "macos"))]
-const OUTDATED_DETAIL: &str = "This content was prepared for a different version. Install Star Wars: Battlefront (2004) from Steam or GOG, or choose its folder, to update automatically, or import a current content export from your other computer.";
+const OUTDATED_DETAIL: &str = "These game files were prepared by a different version. Install Star Wars: Battlefront (2004) from Steam or GOG, or choose its folder, to update them automatically, or copy current prepared files from your other computer.";
 #[cfg(target_os = "macos")]
-const OUTDATED_DETAIL: &str = "This content was prepared for a different version. Choose the folder of your copy of Star Wars: Battlefront (2004) to update automatically, or import a current content export from your other computer.";
+const OUTDATED_DETAIL: &str = "These game files were prepared by a different version. Choose the folder of your copy of Star Wars: Battlefront (2004) to update them automatically, or copy current prepared files from your other computer.";
 pub const REPAIR: &str = "In Steam: the game's Properties > Installed Files > Verify integrity of game files. In GOG Galaxy: the game's settings > Manage installation > Verify / Repair.";
 /// Ports failureMessage: use the tool's saved receipt for `family`, including skipped tools.
 pub fn failure_message_for(
@@ -148,11 +151,6 @@ pub fn failure_message_for(
     lines.join("\n")
 }
 
-/// Ports failureMessage for 2004 (`swbf1`): reads `<target>/.prepare.json`.
-pub fn failure_message(target: &Path, snapshot: &PrepareSnapshot) -> String {
-    failure_message_for(target, bfe_family::GameFamily::Swbf1, snapshot)
-}
-
 #[derive(Clone, Copy)]
 pub enum Action {
     Choose,
@@ -170,6 +168,26 @@ pub enum Action {
     Dismiss,
 }
 
+/// What a stopped screen is about, so it can say what happened and offer the one thing to do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum StopKind {
+    /// The released failure screen: what could not be prepared, TRY AGAIN, CHOOSE FOLDER.
+    #[default]
+    General,
+    /// The disk holding the content folder is full, or would be before preparation ends.
+    Space {
+        game: bfe_family::GameFamily,
+        needed: Option<f64>,
+        free: Option<f64>,
+        folder: PathBuf,
+        started: bool,
+    },
+    /// The content folder cannot be written.
+    ReadOnly { folder: PathBuf },
+    /// One game is ready and the other could not be prepared: the menu can open with the first.
+    Partial { ready: bfe_family::GameFamily, failed: bfe_family::GameFamily },
+}
+
 pub struct Setup {
     pub copies: Vec<GameInstall>,
     pub selected: usize,
@@ -185,12 +203,32 @@ pub struct Setup {
     /// Set when this screen reports the end of a content transfer: done, cancelled or failed.
     pub transfer: Option<TransferEnd>,
     pub outdated: bool,
-    found_battlefront_ii: bool,
     pub show_details: bool,
     pub logs: Vec<String>,
     pub enhanced_sound: bool,
     pub failed_snapshot: Option<Box<PrepareSnapshot>>,
-    timings: bfe_desktop::prepare::StepTimings,
+    /// Whether this build looks for the 2005 game too: the screens then name both games.
+    pub two_games: bool,
+    /// The 2005 game's copies, the selected one first.
+    pub copies2: Vec<GameInstall>,
+    /// The read-only check of the first 2005 copy.
+    pub check2: Option<Value>,
+    check2_session: Option<PrepareSession>,
+    /// A preparation that was stopped before it finished: it continues once the copies are
+    /// checked, without asking again.
+    pub resume: bool,
+    /// What a stopped screen is about.
+    pub stop: StopKind,
+    /// What TRY AGAIN prepares on a stopped screen: the game that stopped and those after it.
+    pub retry: Vec<(bfe_family::GameFamily, PathBuf)>,
+    /// Opened from the menu to add a game: the content folder the menu plays from, which a
+    /// preparation writes into and BACK TO MENU returns to.
+    pub back: Option<PathBuf>,
+    /// The one game this screen is about (adding a game from the menu): its texts and store
+    /// pages name that game alone.
+    pub only: Option<bfe_family::GameFamily>,
+    /// This computer's pace from its earlier preparations, for the time a preparation takes.
+    pub book: super::pace::PaceBook,
 }
 impl Setup {
     pub fn missing(outdated: bool) -> Self {
@@ -206,28 +244,76 @@ impl Setup {
             stopped: false,
             transfer: None,
             outdated,
-            found_battlefront_ii: false,
             show_details: false,
             logs: Vec::new(),
             enhanced_sound: true,
             failed_snapshot: None,
-            timings: Default::default(),
+            two_games: bfe_family::GameFamily::Swbf2.is_available(),
+            copies2: Vec::new(),
+            check2: None,
+            check2_session: None,
+            resume: false,
+            stop: StopKind::General,
+            retry: Vec::new(),
+            back: None,
+            only: None,
+            book: Default::default(),
         }
     }
-    pub fn missing_with_content<'a>(outdated: bool, mut roots: impl Iterator<Item = &'a Path>) -> Self {
-        use bfe_content::layout::{family_dir, is_swbf2_marked_dir, SWBF2_PREPARE_STATE_FILE};
-        let mut setup = Self::missing(outdated);
-        let family = bfe_family::GameFamily::Swbf2;
-        if !outdated && !family.is_available() {
-            setup.found_battlefront_ii = roots.any(|root| {
-                let dir = family_dir(root, family);
-                std::fs::symlink_metadata(dir.join(SWBF2_PREPARE_STATE_FILE)).is_ok_and(|m| m.is_file())
-                    && is_swbf2_marked_dir(&dir)
-                    && bfe_desktop::prepare::read_prepare_state_for(Some(root), family)
-                        .is_some_and(|s| s.version.is_some() && s.complete.is_some())
-            });
+    /// The confirm screen for the copies of both games (either list may be empty, not both).
+    pub fn confirm_games(copies: Vec<GameInstall>, copies2: Vec<GameInstall>, store: &AppSettingsStore) -> Self {
+        let mut model = Self::missing(false);
+        model.copies = copies;
+        model.copies2 = copies2;
+        model.enhanced_sound = store.desktop.enhanced_sound.unwrap_or(true);
+        model.recheck(store);
+        model
+    }
+    /// A stopped screen of `kind`, with the preparation log behind SHOW DETAILS.
+    pub fn stopped_with(kind: StopKind, logs: Vec<String>) -> Self {
+        let mut model = Self::missing(false);
+        model.message = Some(String::new());
+        model.stopped = true;
+        model.stop = kind;
+        model.logs = logs;
+        model
+    }
+    /// Whether every copy shown has its check report.
+    fn checked(&self) -> bool {
+        (self.copies.is_empty() || self.check.is_some()) && (self.copies2.is_empty() || self.check2.is_some())
+    }
+    /// The games PREPARE prepares, in order: each shown copy whose check passed (a 2004 copy
+    /// that could not be checked too, as the released PREPARE ANYWAY does).
+    pub fn games_to_prepare(&self) -> Vec<(bfe_family::GameFamily, PathBuf)> {
+        let mut games = Vec::new();
+        if let (Some(copy), Some(check)) = (self.copies.get(self.selected), &self.check) {
+            if check["ok"] == true || check["unavailable"] == true {
+                games.push((bfe_family::GameFamily::Swbf1, copy.dir.clone()));
+            }
         }
-        setup
+        if let (Some(copy), Some(check)) = (self.copies2.first(), &self.check2) {
+            if check["ok"] == true {
+                games.push((bfe_family::GameFamily::Swbf2, copy.dir.clone()));
+            }
+        }
+        games
+    }
+    /// The seconds a preparation of `family` is expected to take on this computer, from its
+    /// check's counts and the measured step times.
+    pub fn expected_seconds(&self, family: bfe_family::GameFamily) -> f64 {
+        let check = match family {
+            bfe_family::GameFamily::Swbf1 => self.check.as_ref(),
+            bfe_family::GameFamily::Swbf2 => self.check2.as_ref(),
+        };
+        check.map_or(0., |check| plan_seconds(family, check, self.enhanced_sound, &self.book))
+    }
+    /// The bytes a preparation of `family` is expected to write.
+    pub fn expected_bytes(&self, family: bfe_family::GameFamily) -> f64 {
+        let check = match family {
+            bfe_family::GameFamily::Swbf1 => self.check.as_ref(),
+            bfe_family::GameFamily::Swbf2 => self.check2.as_ref(),
+        };
+        check.map_or(0., |check| super::games::expected_bytes(family, &check["counts"], self.enhanced_sound))
     }
     pub fn confirm(copies: Vec<GameInstall>, store: &AppSettingsStore) -> Self {
         let mut model = Self::missing(false);
@@ -256,12 +342,26 @@ impl Setup {
         self.check = None;
         self.cursor = NO_ACTION;
         self.focus = None;
-        self.timings = std::fs::read_to_string(&store.paths.timings_file)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        self.book = super::pace::load_book(&store.paths.user_data);
         self.check_started = Instant::now();
+        self.check2 = None;
+        self.check2_session = None;
+        if let Some(copy) = self.copies2.first() {
+            match PrepareSession::start(options_for(
+                bfe_family::GameFamily::Swbf2,
+                &copy.dir,
+                &store.paths.managed_content_dir,
+                store,
+                true,
+            )) {
+                Ok(session) => self.check2_session = Some(session),
+                Err(error) => self.check2 = Some(unavailable(error)),
+            }
+        }
         let Some(copy) = self.copies.get(self.selected) else {
+            if self.check2.is_some() {
+                self.cursor = 0;
+            }
             return;
         };
         match PrepareSession::start(options(
@@ -279,6 +379,28 @@ impl Setup {
         }
     }
     pub fn poll(&mut self) {
+        if let Some(session) = &self.check2_session {
+            while let Ok(snap) = session.events.try_recv() {
+                if let Some(check) = snap.check_report {
+                    self.check2 = Some(check);
+                } else if snap.status == "failed" {
+                    self.check2 = Some(unavailable(snap.error.unwrap_or_else(|| {
+                        "The preparation tools couldn't check this copy.".into()
+                    })));
+                }
+            }
+            if self.check2.is_none() && self.check_started.elapsed().as_secs() > 60 {
+                session.cancel();
+                self.check2 = Some(unavailable("Checking this copy took too long. Is it on a drive that's asleep or disconnected?".into()));
+            }
+            if self.check2.is_some() {
+                self.check2_session = None;
+                if self.checked() {
+                    self.cursor = 0;
+                    self.focus = None;
+                }
+            }
+        }
         if let Some(session) = &self.check_session {
             while let Ok(snap) = session.events.try_recv() {
                 if let Some(check) = snap.check_report {
@@ -293,16 +415,22 @@ impl Setup {
                 session.cancel();
                 self.check=Some(unavailable("Checking this copy took too long. Is it on a drive that's asleep or disconnected?".into()));
             }
-            if self.check.is_some() {
+            if self.check.is_some() && self.checked() {
                 self.cursor = 0;
                 self.focus = None;
+            }
+            if self.check.is_some() {
                 self.check_session = None;
             }
         }
     }
+    /// An interrupted preparation continues by itself once its copies are checked and one passed.
+    pub fn resume_now(&self) -> bool {
+        self.resume && !self.stopped && self.message.is_none() && self.checked() && !self.games_to_prepare().is_empty()
+    }
     /// Checking has no primary action until the read-only report arrives.
     pub fn primary_action(&self) -> usize {
-        if self.check.is_none() && !self.copies.is_empty() && self.message.is_none() {
+        if !self.checked() && self.message.is_none() {
             NO_ACTION
         } else {
             0
@@ -332,6 +460,12 @@ impl Setup {
     }
     /// Tab (and the arrow keys) move the keyboard's focus; nothing holds it until the first
     /// press, which takes the first or, backwards, the last focusable item.
+    /// What Escape does on this card: the step back to the menu where the card offers one (BACK
+    /// TO MENU, MAIN MENU); elsewhere nothing to go back to.
+    pub fn escape_action(&self) -> Option<usize> {
+        self.actions().iter().position(|(_, action)| matches!(action, Action::MainMenu))
+    }
+
     pub fn move_focus(&mut self, backwards: bool) {
         let order = self.focus_order();
         if order.is_empty() {
@@ -356,6 +490,22 @@ impl Setup {
     }
     pub fn actions(&self) -> Vec<(String, Action)> {
         let button = |label: &str, action| (label.into(), action);
+        if self.stopped && self.stop != StopKind::General {
+            let mut actions = match &self.stop {
+                StopKind::Partial { .. } => vec![
+                    button("MAIN MENU", Action::MainMenu),
+                    button("TRY AGAIN", Action::Retry),
+                ],
+                _ => vec![button("TRY AGAIN", Action::Retry)],
+            };
+            if !self.logs.is_empty() {
+                actions.push(button(
+                    if self.show_details { "HIDE DETAILS" } else { "SHOW DETAILS" },
+                    Action::Details,
+                ));
+            }
+            return actions;
+        }
         if self.stopped {
             let mut actions = vec![
                 button("TRY AGAIN", Action::Retry),
@@ -375,13 +525,13 @@ impl Setup {
         }
         if self.message.is_some() {
             if let Some(end) = &self.transfer {
-                // MAIN MENU (primary) when there is content, IMPORT CONTENT EXPORT,
+                // MAIN MENU (primary) when there is content, COPY FROM ANOTHER COMPUTER,
                 // CHOOSE GAME FOLDER when there is none.
                 let mut actions = Vec::new();
                 if end.content.is_some() {
                     actions.push(button("MAIN MENU", Action::MainMenu));
                 }
-                actions.push(button("IMPORT CONTENT EXPORT", Action::Import));
+                actions.push(button("COPY FROM ANOTHER COMPUTER", Action::Import));
                 if end.content.is_none() {
                     actions.push(button("CHOOSE GAME FOLDER", Action::Choose));
                 }
@@ -389,16 +539,29 @@ impl Setup {
             }
             return vec![button("OK", Action::Dismiss)];
         }
-        if self.copies.is_empty() {
+        if self.copies.is_empty() && self.copies2.is_empty() && self.two_games && !self.outdated {
+            let mut actions = vec![
+                button("CHOOSE GAME FOLDER", Action::Choose),
+                button("COPY FROM ANOTHER COMPUTER", Action::Import),
+                button("SEARCH AGAIN", Action::Search),
+                button("STEAM STORE", Action::Steam),
+                button("GOG STORE", Action::Gog),
+            ];
+            if self.back.is_some() {
+                actions.push(button("BACK TO MENU", Action::MainMenu));
+            }
+            return actions;
+        }
+        if self.copies.is_empty() && self.copies2.is_empty() {
             return if self.outdated {
                 vec![
                     button("CHOOSE GAME FOLDER", Action::Choose),
-                    button("IMPORT CONTENT EXPORT", Action::Import),
+                    button("COPY FROM ANOTHER COMPUTER", Action::Import),
                     button("SEARCH AGAIN", Action::Search),
                 ]
             } else {
                 vec![
-                    button("IMPORT CONTENT EXPORT", Action::Import),
+                    button("COPY FROM ANOTHER COMPUTER", Action::Import),
                     button("CHOOSE GAME FOLDER", Action::Choose),
                     button("GET IT ON STEAM", Action::Steam),
                     button("GET IT ON GOG", Action::Gog),
@@ -407,7 +570,20 @@ impl Setup {
             };
         }
         let mut actions = Vec::new();
-        if let Some(check) = &self.check {
+        if !self.copies2.is_empty() {
+            // Both lists: PREPARE takes every copy that passed its check; CHECK AGAIN follows
+            // whenever one did not.
+            if self.checked() {
+                let passed = self.games_to_prepare().len();
+                let shown = usize::from(!self.copies.is_empty()) + 1;
+                if passed > 0 {
+                    actions.push(button("PREPARE", Action::Prepare));
+                }
+                if passed < shown {
+                    actions.push(button("CHECK AGAIN", Action::Check));
+                }
+            }
+        } else if let Some(check) = &self.check {
             if check["ok"] == true {
                 actions.push(button("PREPARE", Action::Prepare));
             } else {
@@ -418,11 +594,12 @@ impl Setup {
             }
         }
         actions.push(button("CHOOSE ANOTHER FOLDER", Action::Choose));
-        actions.push(button("IMPORT CONTENT EXPORT", Action::Import));
+        actions.push(button("COPY FROM ANOTHER COMPUTER", Action::Import));
         if self
             .check
             .as_ref()
             .is_some_and(|c| c["ok"] == true || c["unavailable"] == true)
+            || self.check2.as_ref().is_some_and(|c| c["ok"] == true)
         {
             actions.push(button("ENHANCED SOUND", Action::Sound));
         }
@@ -431,12 +608,28 @@ impl Setup {
                 actions.push(button("USE THIS COPY", Action::Pick(i)));
             }
         }
+        if self.back.is_some() {
+            actions.push(button("BACK TO MENU", Action::MainMenu));
+        }
+        // The folders are a click away for whoever wants them; the screen says where in words.
+        if self.two_games {
+            actions.push(button(if self.show_details { "HIDE FOLDERS" } else { "SHOW FOLDERS" }, Action::Details));
+        }
         actions
     }
     pub fn view(&self) -> SetupView {
         let mut v = SetupView::default();
         let action_pairs = self.actions();
         v.actions = action_pairs.iter().map(|(label, _)| label.clone()).collect();
+        if self.stopped && self.stop != StopKind::General {
+            return self.stop_view(v);
+        }
+        if !self.stopped && self.message.is_none() && self.two_games && !self.outdated {
+            if self.copies.is_empty() && self.copies2.is_empty() {
+                return missing_games_view(v, self.only);
+            }
+            return self.games_view(v, &action_pairs);
+        }
         if self.stopped {
             v.title = "SOMETHING WENT WRONG".into();
             v.detail = self.message.clone().unwrap_or_default();
@@ -458,8 +651,8 @@ impl Setup {
             v.detail = message.clone();
             if let Some(end) = &self.transfer {
                 v.title = match (end.failed, end.operation) {
-                    (true, _) => "CONTENT TRANSFER STOPPED",
-                    (false, TransferKind::Export) => "CONTENT EXPORTED",
+                    (true, _) => "COPY STOPPED",
+                    (false, TransferKind::Export) => "PREPARED FILES SAVED",
                     (false, TransferKind::Import) => "READY FOR BATTLE",
                 }
                 .into();
@@ -479,9 +672,7 @@ impl Setup {
                 "STAR WARS BATTLEFRONT NOT FOUND"
             }
             .into();
-            v.detail = if self.found_battlefront_ii {
-                format!("Battlefront II (2005) content was found. It is not available in this build.\n{MISSING_DETAIL}")
-            } else if self.outdated {
+            v.detail = if self.outdated {
                 OUTDATED_DETAIL.into()
             } else {
                 MISSING_DETAIL.into()
@@ -512,33 +703,8 @@ impl Setup {
         if !failed && !unchecked {
             if let Some(check) = &self.check {
                 if check["counts"].is_object() {
-                    let workers = check["workers"].as_f64().unwrap_or(1.).max(1.);
-                    let sides = check["counts"]["sides"].as_f64().unwrap_or(0.);
-                    let maps = check["counts"]["maps"].as_f64().unwrap_or(0.);
-                    let sec = |kind| {
-                        bfe_desktop::prepare::expected_seconds_for_kind(kind, Some(&self.timings))
-                    };
-                    let sound = if self.enhanced_sound {
-                        check["counts"]["sublevels"].as_f64().unwrap_or(0.) * sec("audio")
-                    } else {
-                        0.
-                    };
-                    let serial = [
-                        "catalog",
-                        "common",
-                        "shell",
-                        "catalog-update",
-                        "environment",
-                        "hud",
-                        "textures",
-                        "movies",
-                    ]
-                    .iter()
-                    .map(|kind| sec(kind))
-                    .sum::<f64>();
-                    let seconds =
-                        serial + (sides * sec("side") + maps * sec("map")) / workers + sound;
-                    v.detail=format!("Battlefront Eternal converts the game's maps, armies, sound and movies into formats it can read. This happens once and takes about {} on this computer. Your installation is only read, never changed.",clock(seconds));
+                    let seconds = plan_seconds(bfe_family::GameFamily::Swbf1, check, self.enhanced_sound, &self.book);
+                    v.detail=format!("Battlefront Eternal converts the game's maps, armies, sound and movies into formats it can read. This happens once and takes about {} on this computer{}. Your installation is only read, never changed.",clock(seconds),decided_by());
                 }
             }
         }
@@ -628,11 +794,9 @@ impl Setup {
                     .iter()
                     .position(|(_, a)| matches!(a, Action::Sound))
                 {
-                    let sound = check["counts"]["sublevels"].as_f64().unwrap_or(0.)
-                        * bfe_desktop::prepare::expected_seconds_for_kind(
-                            "audio",
-                            Some(&self.timings),
-                        );
+                    let sound = (plan_seconds(bfe_family::GameFamily::Swbf1, check, true, &self.book)
+                        - plan_seconds(bfe_family::GameFamily::Swbf1, check, false, &self.book))
+                        .max(0.);
                     let adds = if sound > 0. {
                         format!(" Adds about {}.", clock(sound))
                     } else {
@@ -663,6 +827,284 @@ impl Setup {
         v
     }
 }
+impl Setup {
+    /// A stopped screen that names what happened, what was kept and the one thing to do.
+    fn stop_view(&self, mut v: SetupView) -> SetupView {
+        use super::games::{game_name, size_text};
+        v.link_action = v.actions.iter().position(|a| a.ends_with("DETAILS"));
+        if self.show_details {
+            v.logs = self.logs.clone();
+        }
+        match &self.stop {
+            StopKind::Space { game, needed, free, folder, started } => {
+                v.title = "NOT ENOUGH DISK SPACE".into();
+                v.error = true;
+                let need = match (needed, free) {
+                    (Some(needed), Some(free)) if *started => format!(
+                        "The drive that holds the folder below filled up while {} was being prepared. It needs about {} in all, and {} is free now.",
+                        game_name(*game),
+                        size_text(*needed),
+                        size_text(*free)
+                    ),
+                    (Some(needed), Some(free)) => format!(
+                        "Preparing {} needs about {} free on the drive that holds the folder below, and {} is free.",
+                        game_name(*game),
+                        size_text(*needed),
+                        size_text(*free)
+                    ),
+                    _ => format!("The drive that holds the folder below filled up while {} was being prepared.", game_name(*game)),
+                };
+                let kept = if *started {
+                    "The work done so far is kept."
+                } else {
+                    "Nothing was changed."
+                };
+                v.detail = format!("{need} {kept}");
+                v.code = Some(folder.to_string_lossy().into_owned());
+                v.help = "Free some space on that drive (empty the trash, or remove files or programs you no longer need), then choose TRY AGAIN. Preparation continues where it stopped.".into();
+            }
+            StopKind::ReadOnly { folder } => {
+                v.title = "CAN'T SAVE THE GAME FILES".into();
+                v.error = true;
+                v.detail = "Battlefront Eternal keeps the prepared game files in its own folder, below, and that folder can't be written to. Nothing was changed.".into();
+                v.code = Some(folder.to_string_lossy().into_owned());
+                v.help = "Check that the folder is not read-only and that it belongs to your user account, then choose TRY AGAIN. Your game folder is not the problem: it is only ever read.".into();
+            }
+            StopKind::Partial { ready, failed } => {
+                v.title = format!("{} IS READY", game_name(*ready).to_uppercase());
+                v.warning = true;
+                let why = self.message.as_deref().filter(|m| !m.is_empty()).unwrap_or("it stopped before it finished");
+                v.detail = format!(
+                    "{} could not be prepared: {why}\nYou can play {} now, and prepare {} later from the main menu.",
+                    game_name(*failed),
+                    game_name(*ready),
+                    game_name(*failed)
+                );
+            }
+            StopKind::General => {}
+        }
+        v
+    }
+
+    /// The confirm screen of a build that plays both games: what was found of each, what
+    /// happens next and how long it takes.
+    fn games_view(&self, mut v: SetupView, action_pairs: &[(String, Action)]) -> SetupView {
+        use super::games::{found_where, game_name};
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let one = self.copies.get(self.selected);
+        let two = self.copies2.first();
+        let state = |check: &Option<Value>| match check {
+            None => "busy",
+            Some(c) if c["ok"] == true => "good",
+            Some(c) if c["unavailable"] == true => "unchecked",
+            Some(_) => "bad",
+        };
+        let (s1, s2) = (one.map(|_| state(&self.check)), two.map(|_| state(&self.check2)));
+        let shown: Vec<_> = [s1, s2].into_iter().flatten().collect();
+        let checked = self.checked();
+        let failed = shown.contains(&"bad");
+        let unchecked = !failed && shown.contains(&"unchecked") && self.copies2.is_empty();
+        let preparing = self.games_to_prepare();
+        v.listing = true;
+        v.busy = !checked;
+        v.error = failed && preparing.is_empty();
+        v.warning = unchecked || (failed && !preparing.is_empty());
+        let capital = |text: String| {
+            let mut letters = text.chars();
+            letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+        };
+        v.title = if !checked {
+            if one.is_some() && two.is_some() { "CHECKING YOUR GAMES" } else { "CHECKING YOUR COPY" }.into()
+        } else if failed && !preparing.is_empty() {
+            let broken = if s1 == Some("bad") { Swbf1 } else { Swbf2 };
+            format!("{} NEEDS A REPAIR", game_name(broken).to_uppercase())
+        } else if failed {
+            "THIS COPY CAN'T BE PREPARED".into()
+        } else if unchecked {
+            "YOUR COPY COULDN'T BE CHECKED".into()
+        } else if one.is_some() && two.is_some() {
+            "BOTH GAMES FOUND".into()
+        } else if one.is_some() {
+            "STAR WARS BATTLEFRONT FOUND".into()
+        } else {
+            "STAR WARS BATTLEFRONT II FOUND".into()
+        };
+        let mut found = Vec::new();
+        match (one, two) {
+            (Some(a), Some(b)) if found_where(a) == found_where(b) => {
+                found.push(format!("{} and {} found {}.", game_name(Swbf1), game_name(Swbf2), found_where(a)))
+            }
+            _ => {
+                for (family, copy) in [(Swbf1, one), (Swbf2, two)] {
+                    if let Some(copy) = copy {
+                        found.push(format!("{} found {}.", game_name(family), found_where(copy)));
+                    }
+                }
+                // When one game is added or continued, the other is the one already prepared.
+                for (family, copy) in [(Swbf1, one), (Swbf2, two)] {
+                    if copy.is_none() && self.only.is_none_or(|only| only == family) {
+                        found.push(format!("{} not found: that is fine, you can add it later from the main menu.", game_name(family)));
+                    }
+                }
+            }
+        }
+        let plural = preparing.len() > 1;
+        let next = if !checked {
+            "Looking at what preparing needs. This takes a few seconds.".to_string()
+        } else if unchecked {
+            "Battlefront Eternal couldn't look at this copy before converting it, so it doesn't know yet whether anything is missing. CHECK AGAIN tries once more. PREPARE ANYWAY starts now, and says what stopped it if a file turns out to be missing or damaged.".into()
+        } else if failed && preparing.is_empty() {
+            "Battlefront Eternal looked at the game before converting anything, and found what would stop it. Nothing was changed.".into()
+        } else {
+            let seconds: f64 = preparing.iter().map(|(family, _)| self.expected_seconds(*family)).sum();
+            let time = if seconds > 0. { format!(" and takes about {} on this computer{}", clock(seconds), decided_by()) } else { String::new() };
+            let mut text = format!(
+                "Next, Battlefront Eternal prepares {} own files for this engine. This happens once{time}. Nothing is changed in your game folder{}.",
+                if plural { "the games'" } else { "the game's" },
+                if plural { "s" } else { "" }
+            );
+            if failed {
+                let broken = if s1 == Some("bad") { Swbf1 } else { Swbf2 };
+                text = format!(
+                    "{} has missing or damaged files (below). PREPARE prepares {} now; {} can be added later from the main menu once it is repaired.",
+                    game_name(broken),
+                    game_name(preparing[0].0),
+                    game_name(broken)
+                );
+            }
+            text
+        };
+        if self.resume && checked && !failed {
+            found.insert(0, "Preparation stopped before it finished last time. The work done is kept, and it continues now where it stopped.".into());
+        }
+        v.detail = format!("{}\n{next}", found.join(" "));
+        for (family, copy, check, status) in [(Swbf1, one, &self.check, s1), (Swbf2, two, &self.check2, s2)] {
+            let Some(copy) = copy else {
+                let ready = self.only.is_some_and(|only| only != family);
+                v.facts.push(SetupFact {
+                    name: game_name(family).to_uppercase(),
+                    value: if ready { "Ready" } else { "Not found" }.into(),
+                    monospace: false,
+                    status: "",
+                });
+                continue;
+            };
+            // One row per game: where it was found and what its check says, then its folder.
+            let text = match (check, status) {
+                (None, _) => "checking what preparation needs.".to_string(),
+                (Some(_), Some("good")) => "everything preparation needs is there.".into(),
+                (Some(c), Some("unchecked")) => c["problems"][0]["message"].as_str().unwrap_or("The check couldn't run.").into(),
+                (Some(c), _) => {
+                    let n = c["problems"].as_array().map_or(0, Vec::len);
+                    if n == 1 { "a problem found.".into() } else { format!("{n} problems found.") }
+                }
+            };
+            v.facts.push(SetupFact {
+                name: game_name(family).to_uppercase(),
+                value: capital(format!("found {}: {text}", found_where(copy))),
+                monospace: false,
+                status: status.unwrap_or("busy"),
+            });
+            if self.show_details {
+                v.facts.push(SetupFact {
+                    name: "FOLDER".into(),
+                    value: copy.dir.to_string_lossy().into_owned(),
+                    monospace: true,
+                    status: "",
+                });
+            }
+            if let Some(c) = check {
+                if status == Some("bad") {
+                    let prefix = if one.is_some() && two.is_some() { format!("{}: ", game_name(family)) } else { String::new() };
+                    for p in c["problems"].as_array().into_iter().flatten().take(6) {
+                        if let Some(text) = p["message"].as_str() {
+                            v.problems.push(format!("{prefix}{text}"));
+                        }
+                    }
+                }
+                if family == Swbf1 && status == Some("good") {
+                    if let Some(language) = c["language"]["message"].as_str() {
+                        v.facts.push(SetupFact { name: "LANGUAGE".into(), value: language.into(), monospace: false, status: "" });
+                    }
+                    v.facts.push(SetupFact { name: "ADD-ON MAPS".into(), value: add_ons_text(&c["addOns"]), monospace: false, status: "" });
+                }
+            }
+        }
+        if failed {
+            v.help = "Repair the game in Steam or GOG (it downloads only what is missing), then choose CHECK AGAIN.".into();
+            v.repair = REPAIR.into();
+        }
+        v.link_action = action_pairs.iter().position(|(_, a)| matches!(a, Action::Details));
+        if let Some(index) = action_pairs.iter().position(|(_, a)| matches!(a, Action::Sound)) {
+            let sound: f64 = preparing
+                .iter()
+                .map(|(family, _)| {
+                    let check = if *family == Swbf1 { &self.check } else { &self.check2 };
+                    check.as_ref().map_or(0., |c| {
+                        plan_seconds(*family, c, true, &self.book) - plan_seconds(*family, c, false, &self.book)
+                    })
+                })
+                .sum::<f64>()
+                .max(0.);
+            let adds = if sound > 0. { format!(" Adds about {}.", clock(sound)) } else { String::new() };
+            v.sound = Some(SetupSound {
+                action: index,
+                checked: self.enhanced_sound,
+                description: format!("The original sound, resampled and sharpened for modern speakers.{adds} Without it the game plays the original sound, and you can add it later."),
+            });
+        }
+        for (i, other) in self.copies.iter().enumerate() {
+            if i != self.selected {
+                let action_idx = action_pairs
+                    .iter()
+                    .position(|(_, a)| matches!(a, Action::Pick(idx) if *idx == i))
+                    .unwrap_or(NO_ACTION);
+                v.other_copies.push(SetupCopy {
+                    index: i,
+                    action: action_idx,
+                    dir: other.dir.to_string_lossy().into_owned(),
+                    how: found_in(other),
+                });
+            }
+        }
+        v
+    }
+}
+
+/// The screen of a build that plays both games when neither was found: what the player needs and
+/// where each way on is.
+fn missing_games_view(mut v: SetupView, only: Option<bfe_family::GameFamily>) -> SetupView {
+    v.title = "NO BATTLEFRONT GAME FOUND".into();
+    v.warning = true;
+    v.detail = "Battlefront Eternal plays the battles from your own copy of Star Wars: Battlefront (2004), Star Wars: Battlefront II (2005), or both. It looked in your Steam, GOG, EA / Origin, Amazon, and retail folders and found neither.".into();
+    if let Some(family) = only {
+        let full = match family {
+            bfe_family::GameFamily::Swbf1 => "Star Wars: Battlefront (2004)",
+            bfe_family::GameFamily::Swbf2 => "Star Wars: Battlefront II (2005)",
+        };
+        v.title = format!("{} NOT FOUND", super::games::game_name(family).to_uppercase());
+        v.detail = format!("Battlefront Eternal looked in your Steam, GOG, EA / Origin, Amazon, and retail folders for {full} and did not find it. The game you have keeps working as it is.");
+    }
+    let fact = |name: &str, value: &str| SetupFact { name: name.into(), value: value.into(), monospace: false, status: "" };
+    v.facts.push(fact("INSTALLED ELSEWHERE?", "Choose CHOOSE GAME FOLDER and pick the game's folder (holding GameData, or a mounted disc with Data/_LVL_PC)."));
+    #[cfg(not(target_os = "macos"))]
+    v.facts.push(fact("NOT INSTALLED YET?", if only.is_some() { "Get it from the Steam or GOG store and install it. Then choose SEARCH AGAIN." } else { "Get either game, or both, from the Steam or GOG store and install it. Then choose SEARCH AGAIN." }));
+    #[cfg(target_os = "macos")]
+    v.facts.push(fact("NOT ON THIS MAC?", "Both are Windows games, which Steam and GOG do not install on a Mac. Copy the game's folder from a PC, or use one in a CrossOver or Whisky bottle, then choose CHOOSE GAME FOLDER."));
+    v.facts.push(fact("ON ANOTHER COMPUTER?", "Already playing there? Choose EXPORT CONTENT in its main menu, bring the file it saves here, and choose COPY FROM ANOTHER COMPUTER."));
+    v
+}
+
+/// The seconds a preparation of `family` takes on this computer, from its check report's counts
+/// and this computer's pace ([`super::pace::plan`]).
+pub fn plan_seconds(family: bfe_family::GameFamily, check: &Value, enhanced_sound: bool, book: &super::pace::PaceBook) -> f64 {
+    if !check["counts"].is_object() {
+        return 0.;
+    }
+    let workers = check["workers"].as_f64().unwrap_or(1.).max(1.);
+    super::pace::plan(family, &check["counts"], enhanced_sound, book, super::pace::computer(), workers)
+}
+
 /// Ports `foundIn`: where a copy of the game came from.
 fn found_in(copy: &GameInstall) -> String {
     match copy.source.as_str() {
@@ -687,9 +1129,34 @@ pub fn options(
     store: &AppSettingsStore,
     check: bool,
 ) -> PrepareSpawnOptions {
+    options_for(bfe_family::GameFamily::Swbf1, game, target, store, check)
+}
+
+/// The environment variable naming the 2005 mission recorder for the preparation tools, and the
+/// one carrying the argument that makes this program act as it.
+pub const SCRIPT_TOOL_ENV: &str = "BFE_SCRIPT_TOOL";
+pub const SCRIPT_TOOL_ARG_ENV: &str = "BFE_SCRIPT_TOOL_ARG";
+pub use crate::MISSION_RECORDER_ARG;
+
+/// The preparation of `family` from `game` into the content folder `target`. A 2005 run reads the
+/// mission scripts through this program as the recorder, unless one is named already.
+pub fn options_for(
+    family: bfe_family::GameFamily,
+    game: &Path,
+    target: &Path,
+    store: &AppSettingsStore,
+    check: bool,
+) -> PrepareSpawnOptions {
     let resources = application_resources();
+    let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    if family == bfe_family::GameFamily::Swbf2 && !env.get(SCRIPT_TOOL_ENV).is_some_and(|tool| !tool.trim().is_empty()) {
+        if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.to_str().map(String::from)) {
+            env.insert(SCRIPT_TOOL_ENV.into(), exe);
+            env.insert(SCRIPT_TOOL_ARG_ENV.into(), MISSION_RECORDER_ARG.into());
+        }
+    }
     PrepareSpawnOptions {
-        family: bfe_family::GameFamily::Swbf1,
+        family,
         toolchain: toolchain_paths(&ToolchainOptions {
             packaged: resources.is_some(),
             resources_path: resources,
@@ -699,7 +1166,7 @@ pub fn options(
         }),
         game_dir: game.into(),
         content_dir: target.into(),
-        env: std::env::vars().collect(),
+        env,
         platform: current_platform_str().into(),
         include_add_ons: true,
         enhanced_sound: store.desktop.enhanced_sound.unwrap_or(true),
@@ -707,11 +1174,261 @@ pub fn options(
     }
 }
 
+/// The once-per-release update of the prepared sound files, by name: what it is, the step
+/// running and how far the steps are.
+pub fn sound_update_view(snapshot: &PrepareSnapshot, elapsed: f64) -> SetupView {
+    let steps: Vec<_> = snapshot.steps.iter().filter(|s| !IDLE_STEPS.contains(&s.status.as_str())).collect();
+    let done = steps.iter().filter(|s| s.status == "done" || s.status == "failed").count();
+    let running = snapshot
+        .current_step
+        .as_ref()
+        .and_then(|key| steps.iter().find(|s| &s.id == key))
+        .map(|s| s.detail.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| s.label.clone()));
+    SetupView {
+        // The bar is the one progress display: no loading disk beside it.
+        busy: false,
+        title: "UPDATING SOUND FILES".into(),
+        detail: "This version of Battlefront Eternal brings fixes to the game's sounds. Your prepared sound files are updated once, now; this takes a few seconds. Nothing is changed in your game folder.".into(),
+        progress: Some(SetupProgress {
+            fraction: if steps.is_empty() { 0. } else { (done as f64 / steps.len() as f64).min(0.999) },
+            label: running.unwrap_or_else(|| "Starting".into()).to_uppercase(),
+            numbers: if elapsed >= 2. { format!("{} s", elapsed.floor()) } else { String::new() },
+            phases: [0; 7],
+            show_phases: false,
+            estimating: steps.is_empty(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Step states that are not work.
+const IDLE_STEPS: &[&str] = bfe_desktop::prepare::IDLE_STATUSES;
+
+/// The games a preparation run works through: the ones done, the one running, the ones after it
+/// (each with its expected seconds).
+#[derive(Clone, Debug, Default)]
+pub struct PrepQueue {
+    pub done: Vec<bfe_family::GameFamily>,
+    pub running: bfe_family::GameFamily,
+    pub next: Vec<(bfe_family::GameFamily, PathBuf, f64)>,
+    /// This run continues one that was stopped before it finished.
+    pub resumed: bool,
+    /// The bytes the running game's preparation is expected to write in all.
+    pub needed: f64,
+    /// The time left last shown for the running game, and when ([`steady_left`]).
+    pub shown_left: Option<ShownLeft>,
+    /// When the progress was last written to the log (every half minute).
+    pub logged: Option<std::time::Instant>,
+    /// The largest share of the work shown so far: the bar never goes back when the tools plan
+    /// more work after reading the game's catalog.
+    pub shown_fraction: f64,
+    /// This computer's pace per kind of step from its earlier preparations.
+    pub book: super::pace::PaceBook,
+    /// The seconds the running game was expected to take when it started (the found screen's
+    /// estimate): its time left until the tools have planned their steps.
+    pub expected: f64,
+}
+
+/// What the player can do while preparation runs, and what closing the window does.
+pub const MEANWHILE: &str = "You can use your computer meanwhile. If you close this window, the work done so far is kept and preparation continues where it stopped the next time you start Battlefront Eternal.";
+
+/// The preparing screen: [`progress_view`] with the game's name, the games before and after it,
+/// the time left for all of them, and what the player can do meanwhile.
+pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupView {
+    use super::games::game_name;
+    let shown = queue.shown_left.map(|shown| shown.left);
+    // The games after this one, at the pace this run shows this computer has.
+    let pace = work(snapshot, queue.running, Some(&queue.book));
+    let extra: f64 = queue.next.iter().map(|(_, _, seconds)| seconds * pace.calibration).sum();
+    let mut v = progress_view_with(snapshot, extra, queue.running, shown, true, Some(&queue.book));
+    // How long first: the running game's row says it from the first second, the found screen's
+    // estimate counting down until the tools have planned their steps, then the time left shown.
+    let numbers = v.progress.as_ref().map(|p| p.numbers.clone()).unwrap_or_default();
+    // The found screen's estimate only until the tools have planned; then the time kept on screen,
+    // or the work's own time left once that reaches nothing.
+    let early = (!pace.measured && shown.is_none() && queue.expected > 0.).then(|| (queue.expected - pace.elapsed).max(60.));
+    let left = shown.or(pace.measured.then_some(pace.left)).or(early);
+    let running_now = if numbers.contains("taking longer than expected") {
+        "Preparing now \u{00b7} taking longer than expected".to_string()
+    } else {
+        match left {
+            Some(left) if left > 0. => format!("Preparing now \u{00b7} {}", left_text(left)),
+            // Everything planned is done but the tools have not said they finished.
+            Some(_) => "Preparing now \u{00b7} almost done".to_string(),
+            None => "Preparing now".to_string(),
+        }
+    };
+    if early.is_some() {
+        if let Some(progress) = v.progress.as_mut() {
+            progress.numbers = progress
+                .numbers
+                .split(" \u{00b7} ")
+                .filter(|part| *part != "working out the time left")
+                .collect::<Vec<_>>()
+                .join(" \u{00b7} ");
+        }
+    }
+    let fact = |family, value: String, status| SetupFact {
+        name: game_name(family).to_uppercase(),
+        value,
+        monospace: false,
+        status,
+    };
+    if let Some(progress) = v.progress.as_mut() {
+        if progress.fraction < queue.shown_fraction && progress.fraction < 1. {
+            progress.fraction = queue.shown_fraction;
+            let percent = format!("{}%", (queue.shown_fraction * 100.).floor() as u32);
+            progress.numbers = match progress.numbers.split_once(" \u{00b7} ") {
+                Some((_, rest)) => format!("{percent} \u{00b7} {rest}"),
+                None if progress.numbers.ends_with('%') => percent,
+                None => progress.numbers.clone(),
+            };
+        }
+    }
+    v.help = MEANWHILE.into();
+    if !bfe_family::GameFamily::Swbf2.is_available() {
+        v.facts.push(fact(queue.running, running_now, ""));
+        return v;
+    }
+    if !snapshot.playable {
+        v.title = format!("PREPARING {}", game_name(queue.running).to_uppercase());
+        v.detail = if snapshot.enhanced_sound {
+            "Preparing the game's own files for this engine: maps, armies, sound and movies. This happens once. Nothing is changed in your game folder."
+        } else {
+            "Preparing the game's own files for this engine: maps, armies and movies. This happens once. Nothing is changed in your game folder. The Enhanced sound is off: you can add it later."
+        }
+        .into();
+        if queue.resumed {
+            v.detail = format!("Continuing where the last preparation stopped: the work done before is kept. {}", v.detail);
+        }
+    }
+    for family in &queue.done {
+        v.facts.push(fact(*family, "Ready".into(), "good"));
+    }
+    v.facts.push(fact(queue.running, running_now, ""));
+    // The running game's row is the bright one: how long it takes is asked first.
+    for (family, _, seconds) in &queue.next {
+        let after = if *seconds > 0. { format!("Next, about {}", clock(*seconds)) } else { "Next".into() };
+        v.facts.push(fact(*family, after, "busy"));
+    }
+    v
+}
+
+/// How far a preparation is: the share of its expected work done, the seconds left, and the
+/// steps running.
+pub struct Work<'a> {
+    pub fraction: f64,
+    /// Seconds left: from the expected step times corrected by this computer's measured speed at
+    /// first, then more and more from the time the work done so far took.
+    pub left: f64,
+    /// This computer's speed against the expected step times (1 until three steps are measured).
+    pub calibration: f64,
+    pub over: bool,
+    pub known: bool,
+    pub elapsed: f64,
+    pub running: Vec<&'a bfe_desktop::prepare::PrepareStep>,
+    /// A running step has taken longer than expected: its end cannot be foretold.
+    pub overrun: bool,
+    /// The estimate rests on this run's own pace: about a tenth of the work is done. Before that
+    /// no time is shown (three measured steps were not enough: the first film showed "27 min"
+    /// at 3 % for under 5).
+    pub measured: bool,
+}
+
+/// [`Work`] of a preparation of `family` from its snapshot.
+pub fn work<'a>(snapshot: &'a PrepareSnapshot, family: bfe_family::GameFamily, book: Option<&super::pace::PaceBook>) -> Work<'a> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |d| d.as_secs_f64() * 1000.);
+    let running: Vec<_> = snapshot
+        .steps
+        .iter()
+        .filter(|s| s.status == "running" && !bfe_desktop::prepare::IDLE_STATUSES.contains(&s.status.as_str()))
+        .collect();
+    let known = snapshot.steps.iter().any(|s| s.id.starts_with("map:"));
+    let over = snapshot.finished_at.is_some();
+    let empty = super::pace::PaceBook::default();
+    let pace = super::pace::estimate(snapshot, family, book.unwrap_or(&empty), super::pace::computer(), now);
+    let fraction = if over { 1. } else if known { pace.fraction.min(0.999) } else { 0. };
+    let elapsed = snapshot.started_at.map_or(0., |since| ((now - since as f64) / 1000.).max(0.));
+    let left = if over { 0. } else { pace.left };
+    Work {
+        fraction,
+        left,
+        calibration: pace.factor,
+        over,
+        known,
+        elapsed,
+        running,
+        overrun: pace.overrun,
+        measured: known,
+    }
+}
+
+/// The time left as the preparing screen shows it ([`steady_left`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ShownLeft {
+    /// The seconds shown.
+    pub left: f64,
+    /// When they were shown.
+    pub at: std::time::Instant,
+}
+
+/// The time left as shown: it counts down with the clock, eases to a lower estimate within
+/// seconds, and holds still while a higher estimate stands: it never rises. `shown` is what was
+/// shown last.
+pub fn steady_left(shown: Option<ShownLeft>, raw: f64, now: std::time::Instant) -> ShownLeft {
+    let Some(last) = shown else {
+        return ShownLeft { left: raw, at: now };
+    };
+    let dt = now.saturating_duration_since(last.at).as_secs_f64();
+    let predicted = (last.left - dt).max(0.);
+    if raw < predicted {
+        // Good news comes in within seconds, faster the further off the shown time is (two
+        // seconds a second more than the clock, and a twentieth of the gap): one low swing of an
+        // estimate moves it little, a shown time well above the work comes down in half a minute.
+        let gap = predicted - raw;
+        let left = predicted - (gap * (dt / 5.).min(1.)).min(dt * (2. + gap / 20.));
+        return ShownLeft { left, at: now };
+    }
+    // Worse news stops the count instead of raising it: the shown time holds still until the
+    // work catches up with it.
+    ShownLeft { left: predicted + (raw - predicted).min(dt), at: now }
+}
+
+/// The shown time after a frame: steadied toward the estimate where there is one; where there is
+/// none for a moment (the planned work all done, the tools not yet finished or planning more) a
+/// time already shown counts down by itself, so it never starts over above where it was.
+pub fn keep_shown(shown: Option<ShownLeft>, estimate: Option<f64>, now: std::time::Instant) -> Option<ShownLeft> {
+    match (estimate, shown) {
+        (Some(raw), previous) => Some(steady_left(previous, raw, now)),
+        (None, Some(previous)) => {
+            let counted = (previous.left - now.saturating_duration_since(previous.at).as_secs_f64()).max(0.);
+            Some(steady_left(Some(previous), counted, now))
+        }
+        (None, None) => None,
+    }
+}
+
 /// estimate(snapshot) and drawProgress from the client: duration-weighted
 /// work, capped running fractions, batched armies/maps and the same clock text.
 pub fn progress_view(snapshot: &PrepareSnapshot) -> SetupView {
+    progress_view_with(snapshot, 0., bfe_family::GameFamily::Swbf1, None, false, None)
+}
+
+/// [`progress_view`] of a preparation of `family`, with `extra` expected seconds of work queued
+/// after it.
+fn progress_view_with(
+    snapshot: &PrepareSnapshot,
+    extra: f64,
+    family: bfe_family::GameFamily,
+    shown_left: Option<f64>,
+    steady: bool,
+    book: Option<&super::pace::PaceBook>,
+) -> SetupView {
+    // The bar with its named steps is the one progress display: no loading disk beside it
+    // (`busy` stays false).
     let mut v = SetupView::default();
-    v.busy = true;
     v.title = if snapshot.playable {
         "BATTLEFIELDS READY \u{00b7} FINISHING UP"
     } else {
@@ -721,62 +1438,11 @@ pub fn progress_view(snapshot: &PrepareSnapshot) -> SetupView {
     v.detail = if snapshot.enhanced_sound {"Preparing maps, armies, sound and movies from your copy. This happens once."} else {"Preparing maps, armies and movies from your copy. This happens once. The Enhanced sound is off: you can add it later."}.into();
     if snapshot.playable {
         v.detail=if snapshot.enhanced_sound {"Every battlefield is in. Now the HUD, the enhanced sound, textures and the menu movies."}else{"Every battlefield is in. Now the HUD, textures and the menu movies."}.into();
-    } else {
-        v.code = snapshot.game.clone();
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let (mut total, mut done, mut remaining, mut measured, mut expected, mut samples) =
-        (0., 0., 0., 0., 0., 0);
-    let mut running = Vec::new();
-    for step in &snapshot.steps {
-        if ["unavailable", "off", "left-out"].contains(&step.status.as_str()) {
-            continue;
-        }
-        let e = bfe_desktop::prepare::expected_seconds(step, Some(&snapshot.timings));
-        total += e;
-        let batch = step.id.starts_with("map:") || step.id.starts_with("side:");
-        let workers = if batch {
-            snapshot.workers.max(1) as f64
-        } else {
-            1.
-        };
-        if step.status == "done" || step.status == "failed" {
-            done += e;
-            if step.status == "done" && !step.cached {
-                if let Some(seconds) = step.seconds.filter(|n| *n > 0.) {
-                    measured += seconds;
-                    expected += e;
-                    samples += 1;
-                }
-            }
-        } else if step.status == "running" {
-            let part = step
-                .started_at
-                .map_or(0., |since| now.saturating_sub(since) as f64 / 1000.)
-                .min(e * 0.95);
-            done += part;
-            remaining += (e - part) / workers;
-            running.push(step);
-        } else {
-            remaining += e / workers;
-        }
-    }
-    let known = snapshot.steps.iter().any(|s| s.id.starts_with("map:"));
-    let over = snapshot.finished_at.is_some();
-    let fraction = if over {
-        1.
-    } else if known && total > 0. {
-        (done / total).min(0.999)
-    } else {
-        0.
-    };
-    let calibration = if samples >= 3 && expected > 0. {
-        (measured / expected).clamp(0.5, 3.)
-    } else {
-        1.
-    };
+    let Work { fraction, left, over, known, elapsed, running, overrun, measured, .. } = work(snapshot, family, book);
+    let left = shown_left.unwrap_or(left);
+    // The preparing screen shows a time only once it rests on this run's pace.
+    let estimating_time = steady && !measured;
     let current = snapshot
         .current_step
         .as_ref()
@@ -792,7 +1458,7 @@ pub fn progress_view(snapshot: &PrepareSnapshot) -> SetupView {
         |s| {
             format!(
                 "{}{}",
-                s.label.to_uppercase(),
+                step_label(s).to_uppercase(),
                 if running.len() > 1 {
                     format!("  +{} MORE", running.len() - 1)
                 } else {
@@ -801,15 +1467,20 @@ pub fn progress_view(snapshot: &PrepareSnapshot) -> SetupView {
             )
         },
     );
-    let elapsed = snapshot
-        .started_at
-        .map_or(0., |since| now.saturating_sub(since) as f64 / 1000.);
     let mut numbers = vec![format!("{}%", (fraction * 100.).floor() as u32)];
-    if elapsed >= 60. && !over {
+    if elapsed >= 60. && !over && extra <= 0. {
         numbers.push(format!("{} elapsed", clock(elapsed)));
     }
-    if remaining > 0. && !over {
-        numbers.push(format!("about {} left", clock(remaining * calibration)));
+    if estimating_time && !over {
+        numbers.push("working out the time left".into());
+    } else if overrun && left < 90. && !over {
+        // Saying "under a minute" for minutes would be wrong: the step is named and said to be slow.
+        numbers.push("taking longer than expected".into());
+    } else if left > 0. && !over {
+        numbers.push(left_text(left));
+    }
+    if extra > 0. && !over && !estimating_time {
+        numbers.push(format!("about {} in all", clock(left + extra)));
     }
     let groups = [
         "catalog", "armies", "shell", "maps", "audio", "textures", "movies",
@@ -881,10 +1552,23 @@ pub fn progress_view(snapshot: &PrepareSnapshot) -> SetupView {
     });
     v
 }
+/// A step's name as the player reads it. The 2005 tools name a map, army or effects step by its
+/// bare id; the kind of work goes in front of it then.
+fn step_label(step: &bfe_desktop::prepare::PrepareStep) -> String {
+    let (kind, id) = step.id.split_once(':').unwrap_or(("", step.id.as_str()));
+    let bare = step.label.is_empty() || step.label == id || step.label == format!("{id} effects");
+    match kind {
+        "map" if bare => format!("Battlefield {id}"),
+        "side" if bare => format!("Army {id}"),
+        "effects" if bare => format!("Effects of {id}"),
+        _ if step.label.is_empty() => step.id.clone(),
+        _ => step.label.clone(),
+    }
+}
 fn phase(key: &str) -> &str {
     if key.starts_with("side:") || key == "common" {
         "armies"
-    } else if key.starts_with("map:") {
+    } else if key.starts_with("map:") || key.starts_with("effects:") {
         "maps"
     } else if key.starts_with("audio:") {
         "audio"
@@ -896,6 +1580,19 @@ fn phase(key: &str) -> &str {
         key
     }
 }
+/// What decides how long a preparation takes, after the found card's time: this computer's
+/// processor, the cores the tools run on (a weak computer's long time explained).
+fn decided_by() -> String {
+    format!("; its processor ({} cores) decides how long", super::pace::computer().cores as u32)
+}
+
+/// A time left in words: "about 12 min left", or "under a minute left" (never "about under a
+/// minute").
+pub fn left_text(seconds: f64) -> String {
+    let time = clock(seconds);
+    if time == "under a minute" { format!("{time} left") } else { format!("about {time} left") }
+}
+
 pub fn clock(seconds: f64) -> String {
     let minutes = (seconds / 60.).round() as u64;
     if minutes < 1 {
@@ -934,7 +1631,7 @@ struct TransferProgress {
 /// cancels the transfer and is its error.
 type Report<'a> = dyn FnMut(&str, &str, u64, u64) -> Result<(), String> + 'a;
 
-const CANCELLED: &str = "Transfer cancelled. Your current content is unchanged.";
+const CANCELLED: &str = "Copy cancelled. Nothing was changed.";
 
 impl TransferWork {
     /// Imports `file` into a new folder under the user data directory (`importContent`).
@@ -1043,8 +1740,8 @@ impl TransferWork {
         };
         let mut view = SetupView {
             title: match self.operation {
-                TransferKind::Export => "EXPORTING YOUR CONTENT",
-                TransferKind::Import => "IMPORTING YOUR CONTENT",
+                TransferKind::Export => "SAVING YOUR PREPARED FILES",
+                TransferKind::Import => "COPYING PREPARED FILES",
             }
             .into(),
             detail: phase.clone(),
@@ -1177,23 +1874,153 @@ mod tests {
     }
 
     #[test]
-    fn missing_game_mentions_only_a_recorded_battlefront_ii_copy() {
-        use bfe_content::layout::{family_dir, SWBF2_MARKER_FILE, SWBF2_PREPARE_STATE_FILE};
-        let root = std::env::temp_dir().join(format!("bfe-missing-game-{}", std::process::id()));
-        let dir = family_dir(&root, bfe_family::GameFamily::Swbf2);
-        std::fs::create_dir_all(&dir).unwrap();
-        let view = |outdated| Setup::missing_with_content(outdated, std::iter::once(root.as_path())).view();
-        std::fs::write(dir.join(SWBF2_MARKER_FILE), br#"{"family":"swbf2","format":1}"#).unwrap();
-        assert_eq!(view(false).detail, MISSING_DETAIL);
-        let receipt = dir.join(SWBF2_PREPARE_STATE_FILE);
-        std::fs::write(&receipt, br#"{"family":"swbf1","version":2,"complete":true}"#).unwrap();
-        assert_eq!(view(false).detail, MISSING_DETAIL);
-        std::fs::write(&receipt, br#"{"family":"swbf2","swbf2Version":8,"version":2,"complete":true}"#).unwrap();
-        let found = view(false);
-        assert_eq!(found.detail, format!("Battlefront II (2005) content was found. It is not available in this build.\n{MISSING_DETAIL}"));
-        assert_eq!(found.title, Setup::missing(false).view().title);
-        assert_eq!(view(true).detail, OUTDATED_DETAIL);
-        std::fs::remove_dir_all(root).unwrap();
+    fn the_time_left_counts_down_and_never_creeps_up() {
+        let t = Instant::now();
+        let at = |s: f64| t + std::time::Duration::from_secs_f64(s);
+        // The estimate holds: the shown time follows the clock.
+        let mut shown = steady_left(None, 300., at(0.));
+        for second in 1..=10 {
+            shown = steady_left(Some(shown), 300. - second as f64, at(second as f64));
+        }
+        assert!((shown.left - 290.).abs() < 0.01, "{}", shown.left);
+        // The estimate leaps up by 200 s for five seconds: the shown time holds still.
+        let mut spike = shown;
+        for second in 11..=15 {
+            spike = steady_left(Some(spike), 490., at(second as f64));
+            assert!((spike.left - 290.).abs() < 0.01, "{}", spike.left);
+        }
+        let after = steady_left(Some(spike), 285. - 1., at(16.));
+        assert!(after.left <= 290. && after.left >= 284., "{}", after.left);
+        // An estimate that stands 200 s higher for half a minute is not shown: the shown time holds
+        // still (it never rises) while the work catches up.
+        let mut long = shown;
+        for second in 11..=40 {
+            let next = steady_left(Some(long), 500. - second as f64, at(second as f64));
+            assert!(next.left <= long.left + 0.01, "{} after {}", next.left, long.left);
+            long = next;
+        }
+        assert!((long.left - 290.).abs() < 0.01, "{}", long.left);
+        // A little higher (a tenth) is never believed: the shown time holds.
+        let mut little = shown;
+        for second in 11..=60 {
+            little = steady_left(Some(little), 319., at(second as f64));
+            assert!(little.left <= 290. + 0.01, "{}", little.left);
+        }
+        // It drops by 200 s: the shown time follows within forty seconds, never below it.
+        let mut value = ShownLeft { left: 290., at: at(10.) };
+        for second in 11..=50 {
+            value = steady_left(Some(value), 80., at(second as f64));
+            assert!(value.left >= 80. - 0.01);
+        }
+        assert!((value.left - 80.).abs() < 1., "{}", value.left);
+        // A dip of 20 s for three seconds moves it about ten seconds, not all the way.
+        let mut dip = ShownLeft { left: 290., at: at(10.) };
+        for second in 11..=13 {
+            dip = steady_left(Some(dip), 290. - second as f64 - 20., at(second as f64));
+        }
+        assert!(dip.left > 270., "{}", dip.left);
+    }
+
+    #[test]
+    fn adding_one_game_from_the_menu_names_that_game_alone() {
+        let mut setup = Setup::missing(false);
+        setup.two_games = true;
+        setup.only = Some(bfe_family::GameFamily::Swbf2);
+        setup.back = Some("/opt/example/content".into());
+        let view = setup.view();
+        assert_eq!(view.title, "BATTLEFRONT II (2005) NOT FOUND");
+        assert!(!view.detail.contains("found neither"));
+        assert_eq!(view.actions.last().map(String::as_str), Some("BACK TO MENU"));
+        // Escape takes that step back; a first start has none to take.
+        assert_eq!(setup.escape_action(), Some(view.actions.len() - 1));
+        assert_eq!(Setup::missing(false).escape_action(), None);
+    }
+
+    #[test]
+    fn a_moment_without_an_estimate_does_not_start_the_shown_time_over() {
+        let t = Instant::now();
+        let at = |s: f64| t + std::time::Duration::from_secs_f64(s);
+        let shown = keep_shown(None, Some(22.), at(0.));
+        // The planned work is all done for a moment: the shown time counts down by itself.
+        let gap = keep_shown(shown, None, at(5.));
+        assert!((gap.unwrap().left - 17.).abs() < 0.01, "{:?}", gap);
+        // Then an estimate of 32 s: the shown time holds, it does not start over at 32.
+        let after = keep_shown(gap, Some(32.), at(6.));
+        assert!(after.unwrap().left <= 17. + 0.01, "{:?}", after);
+        // Nothing shown yet and no estimate: nothing to show.
+        assert!(keep_shown(None, None, at(0.)).is_none());
+    }
+
+    #[test]
+    fn the_found_card_says_what_decides_its_time() {
+        let cores = super::super::pace::computer().cores as u32;
+        assert_eq!(decided_by(), format!("; its processor ({cores} cores) decides how long"));
+    }
+
+    #[test]
+    fn the_running_game_says_its_time_left_from_the_first_second() {
+        let snapshot = bfe_desktop::prepare::create_snapshot();
+        let queue = PrepQueue { expected: 17. * 60., ..Default::default() };
+        let row = |view: &SetupView| view.facts.iter().find(|f| f.value.starts_with("Preparing now")).map(|f| f.value.clone()).unwrap_or_default();
+        // Before the tools have planned: the found screen's estimate, and no "working out" line.
+        let view = preparing_view(&snapshot, &queue);
+        assert_eq!(row(&view), "Preparing now \u{00b7} about 17 min left");
+        assert!(!view.progress.as_ref().is_some_and(|p| p.numbers.contains("working out")), "{:?}", view.progress.as_ref().map(|p| &p.numbers));
+        // Then the time left the screen keeps.
+        let t = Instant::now();
+        let queue = PrepQueue { expected: 17. * 60., shown_left: Some(steady_left(None, 9. * 60., t)), ..Default::default() };
+        assert_eq!(row(&preparing_view(&snapshot, &queue)), "Preparing now \u{00b7} about 9 min left");
+        assert_eq!(left_text(20.), "under a minute left");
+        assert_eq!(left_text(125.), "about 2 min left");
+        // Every planned step done, the tools not yet finished: no estimate from the found screen.
+        let mut done = bfe_desktop::prepare::create_snapshot();
+        done.steps = vec![bfe_desktop::prepare::PrepareStep {
+            id: "map:tat2".into(),
+            kind: "core".into(),
+            label: "tat2".into(),
+            status: "done".into(),
+            detail: None,
+            cached: false,
+            seconds: Some(300.),
+            started_at: Some(0),
+            progress: Some(1.),
+            size: None,
+        }];
+        let queue = PrepQueue { expected: 17. * 60., ..Default::default() };
+        assert_eq!(row(&preparing_view(&done, &queue)), "Preparing now \u{00b7} almost done");
+    }
+
+    #[test]
+    fn a_game_added_or_continued_beside_a_ready_one_calls_that_one_ready() {
+        let mut copy2 = copy("/opt/example/two");
+        copy2.family = bfe_family::GameFamily::Swbf2;
+        let mut setup = Setup::missing(false);
+        setup.two_games = true;
+        setup.copies2 = vec![copy2];
+        setup.check2 = Some(json!({"ok": true}));
+        setup.only = Some(bfe_family::GameFamily::Swbf2);
+        setup.resume = true;
+        let view = setup.view();
+        assert!(!view.detail.contains("not found"), "{}", view.detail);
+        assert!(view.detail.contains("continues now where it stopped"), "{}", view.detail);
+        let row = view.facts.iter().find(|f| f.name == "BATTLEFRONT (2004)").map(|f| f.value.clone());
+        assert_eq!(row.as_deref(), Some("Ready"));
+        // Without a game being added, a game that is not there is said so.
+        setup.only = None;
+        assert!(setup.view().detail.contains("Battlefront (2004) not found"));
+    }
+
+    #[test]
+    fn a_missing_game_names_what_is_needed_and_every_way_on() {
+        let mut setup = Setup::missing(false);
+        setup.two_games = true;
+        let view = setup.view();
+        assert_eq!(view.title, "NO BATTLEFRONT GAME FOUND");
+        assert!(view.detail.contains("Battlefront (2004)") && view.detail.contains("Battlefront II (2005)"));
+        assert_eq!(view.actions, ["CHOOSE GAME FOLDER", "COPY FROM ANOTHER COMPUTER", "SEARCH AGAIN", "STEAM STORE", "GOG STORE"]);
+        setup.two_games = false;
+        assert_eq!(setup.view().detail, MISSING_DETAIL);
+        assert_eq!(Setup::missing(true).view().detail, OUTDATED_DETAIL);
     }
 
     fn notice(failed: bool, operation: TransferKind, content: Option<&str>) -> Setup {
@@ -1214,16 +2041,16 @@ mod tests {
         // MAIN MENU first when there is content, and no folder choice then.
         let done = notice(false, TransferKind::Export, Some("/opt/example/content"));
         let view = done.view();
-        assert_eq!(view.title, "CONTENT EXPORTED");
+        assert_eq!(view.title, "PREPARED FILES SAVED");
         assert_eq!(view.code.as_deref(), Some("/opt/example/out.bfepack"));
         assert!(!view.error);
-        assert_eq!(view.actions, ["MAIN MENU", "IMPORT CONTENT EXPORT"]);
+        assert_eq!(view.actions, ["MAIN MENU", "COPY FROM ANOTHER COMPUTER"]);
         assert_eq!(notice(false, TransferKind::Import, Some("/x")).view().title, "READY FOR BATTLE");
         // `transfer-error`: a plain title, and without content a way to choose a folder.
         let stopped = notice(true, TransferKind::Import, None).view();
-        assert_eq!(stopped.title, "CONTENT TRANSFER STOPPED");
+        assert_eq!(stopped.title, "COPY STOPPED");
         assert!(!stopped.error);
-        assert_eq!(stopped.actions, ["IMPORT CONTENT EXPORT", "CHOOSE GAME FOLDER"]);
+        assert_eq!(stopped.actions, ["COPY FROM ANOTHER COMPUTER", "CHOOSE GAME FOLDER"]);
     }
 
     #[test]
@@ -1241,7 +2068,13 @@ mod tests {
     fn tab_walks_sound_then_copies_then_the_actions_and_wraps() {
         let mut setup = ready();
         let mut seen = Vec::new();
-        for _ in 0..6 {
+        // A build that plays both games also offers SHOW FOLDERS last.
+        let mut expected = vec!["sound", "copy", "prepare", "choose", "import"];
+        if setup.two_games {
+            expected.push("other");
+        }
+        expected.push("sound");
+        for _ in 0..expected.len() {
             setup.move_focus(false);
             seen.push(setup.actions()[setup.focus.unwrap()].1);
         }
@@ -1256,13 +2089,19 @@ mod tests {
                 _ => "other",
             })
             .collect();
-        assert_eq!(names, ["sound", "copy", "prepare", "choose", "import", "sound"]);
+        assert_eq!(names, expected);
     }
 
     #[test]
     fn shift_tab_from_nothing_takes_the_last_item_and_lights_it() {
         let mut setup = ready();
         setup.move_focus(true);
+        // A build that plays both games ends on SHOW FOLDERS, outside the button group:
+        // one more Shift+Tab reaches the last button.
+        if setup.two_games {
+            assert!(matches!(setup.actions()[setup.focus.unwrap()].1, Action::Details));
+            setup.move_focus(true);
+        }
         let focus = setup.focus.unwrap();
         assert!(matches!(setup.actions()[focus].1, Action::Import));
         assert_eq!(setup.cursor, focus);
@@ -1290,7 +2129,7 @@ mod tests {
         .unwrap();
 
         let snap = bfe_desktop::prepare::create_snapshot();
-        let msg1 = failure_message(&root, &snap);
+        let msg1 = failure_message_for(&root, bfe_family::GameFamily::Swbf1, &snap);
         assert!(msg1.contains("Made-up map (map:qq7): bad lvl"), "{msg1}");
         let msg2 = failure_message_for(&root, bfe_family::GameFamily::Swbf2, &snap);
         assert!(msg2.contains("missing (textures)"), "{msg2}");

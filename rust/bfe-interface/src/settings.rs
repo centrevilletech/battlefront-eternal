@@ -175,6 +175,8 @@ pub struct PerformancePreset {
     pub destruction_effects: &'static str,
     /// Jetpack thruster plumes (`jetpackEffects`: `"classic"` or `"enhanced"`).
     pub jetpack_effects: &'static str,
+    /// Craft engine exhaust (`exhaustEffects`: `"classic"` or `"enhanced"`).
+    pub exhaust_effects: &'static str,
     /// Water splashes and steam (`environmentEffects`: `"classic"` or `"enhanced"`).
     pub environment_effects: &'static str,
     /// Weather rain streaks (`rainEffects`: `"classic"` or `"enhanced"`).
@@ -216,6 +218,7 @@ impl PerformancePreset {
             "droidekaEffects" => SettingValue::Text(self.droideka_effects.to_string()),
             "destructionEffects" => SettingValue::Text(self.destruction_effects.to_string()),
             "jetpackEffects" => SettingValue::Text(self.jetpack_effects.to_string()),
+            "exhaustEffects" => SettingValue::Text(self.exhaust_effects.to_string()),
             "environmentEffects" => SettingValue::Text(self.environment_effects.to_string()),
             "rainEffects" => SettingValue::Text(self.rain_effects.to_string()),
             "oceanEffects" => SettingValue::Text(self.ocean_effects.to_string()),
@@ -254,6 +257,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         droideka_effects: "classic",
         destruction_effects: "classic",
         jetpack_effects: "classic",
+        exhaust_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
         ocean_effects: "classic",
@@ -285,6 +289,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         droideka_effects: "classic",
         destruction_effects: "classic",
         jetpack_effects: "classic",
+        exhaust_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
         ocean_effects: "classic",
@@ -314,6 +319,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         droideka_effects: "enhanced",
         destruction_effects: "enhanced",
         jetpack_effects: "enhanced",
+        exhaust_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
         ocean_effects: "classic",
@@ -343,6 +349,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         droideka_effects: "enhanced",
         destruction_effects: "enhanced",
         jetpack_effects: "enhanced",
+        exhaust_effects: "classic",
         environment_effects: "enhanced",
         rain_effects: "enhanced",
         ocean_effects: "enhanced",
@@ -366,7 +373,7 @@ pub fn performance_preset(id: &str) -> Option<&'static PerformancePreset> {
 /// Modifying any key in this list while `performancePreset` is set to a named
 /// preset (`minimum`, `performance`, `balanced`, `quality`) flips `performancePreset`
 /// back to `"custom"`.
-pub const PRESET_KEYS: [&str; 26] = [
+pub const PRESET_KEYS: [&str; 27] = [
     // Resolution scaling, upscaling, antialiasing, shadows, and texture filtering.
     "renderScale",
     "upscaler",
@@ -387,6 +394,7 @@ pub const PRESET_KEYS: [&str; 26] = [
     "droidekaEffects",
     "destructionEffects",
     "jetpackEffects",
+    "exhaustEffects",
     "environmentEffects",
     "rainEffects",
     "oceanEffects",
@@ -478,9 +486,9 @@ impl SettingDefault {
 /// All 60 keys and defaults from `DEFAULTS`, in exact source order.
 /// Settings of the 2005 game a complete record writes only once the player changes them, so a
 /// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 1] = ["bloomSwbf2"];
+pub const UNWRITTEN_AT_DEFAULT: [&str; 2] = ["bloomSwbf2", "exhaustEffects"];
 
-pub const DEFAULTS: [SettingDefault; 61] = [
+pub const DEFAULTS: [SettingDefault; 62] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -532,6 +540,7 @@ pub const DEFAULTS: [SettingDefault; 61] = [
     SettingDefault::s("destructionEffects", "enhanced"),
     // 22. Jetpack thruster plumes and lighting (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("jetpackEffects", "enhanced"),
+    SettingDefault::s("exhaustEffects", "classic"),
     // 23. Water splashes, mist, and steam emitters (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("environmentEffects", "enhanced"),
     // 24. Weather rain streaks and surface ripples (`"classic"` vs. `"enhanced"`).
@@ -1359,6 +1368,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn released_profiles_inherit_exhaust_from_their_saved_preset() {
+        for preset in ["minimum", "performance", "balanced", "quality", "custom"] {
+            let raw = serde_json::json!({"complete": true, "values": {"performancePreset": preset}});
+            let store = Settings::from_json_str(&raw.to_string());
+            assert_eq!(store.get_string("exhaustEffects"), "classic");
+            assert!(!store.to_desktop_snapshot().values.contains_key("exhaustEffects"));
+            let mut fresh = Settings::new();
+            fresh.set("performancePreset", preset);
+            assert_eq!(fresh.get_string("exhaustEffects"), "classic");
+        }
+        let explicit = r#"{"complete":true,"values":{"performancePreset":"minimum","exhaustEffects":"enhanced"}}"#;
+        let store = Settings::from_json_str(explicit);
+        assert_eq!(store.get_string("exhaustEffects"), "enhanced");
+        assert_eq!(store.to_desktop_snapshot().values["exhaustEffects"], "enhanced");
+    }
+
+    #[test]
     fn light_bloom_starts_on_and_no_quality_preset_turns_it_off() {
         // The 2005 game starts with Light Bloom on on every computer that runs it.
         assert!(Settings::new().get_bool("bloomSwbf2"));
@@ -1393,7 +1419,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 61);
+        assert_eq!(DEFAULTS.len(), 62);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");
@@ -1425,7 +1451,7 @@ mod tests {
 
         // The presets set the same 26 keys as the client build's, adaptive resolution among them and
         // sharpening and the death camera not.
-        assert_eq!(PRESET_KEYS.len(), 26);
+        assert_eq!(PRESET_KEYS.len(), 27);
         assert_eq!(s.get_string("dynamicResolution"), "0");
         s.set("performancePreset", "minimum");
         assert_eq!(s.get_string("dynamicResolution"), "30");

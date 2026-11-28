@@ -1247,6 +1247,44 @@ def stream_kinds(manifest):
     return kinds
 
 
+class Progress:
+    """How much of this run's sound is made, by length (seconds): printed as
+    an @@ progress line for prepare.py at most every two seconds when it asks
+    (BFE_STEP_PROGRESS). Sound found made before leaves the whole."""
+
+    def __init__(self, whole):
+        self.whole, self.made, self.said = whole, 0., 0.
+        self.on = bool(os.environ.get("BFE_STEP_PROGRESS"))
+
+    def add(self, seconds, before=False):
+        if before:
+            self.whole -= seconds
+        else:
+            self.made += seconds
+        now = time.time()
+        if self.on and self.whole > 0 and now - self.said >= 2:
+            self.said = now
+            print("@@" + json.dumps({"event": "progress", "progress": round(min(self.made / self.whole, 1.), 3)}), flush=True)
+
+
+def segment_seconds(index, key):
+    """A stream segment's length in seconds, its frames over its rate."""
+    _, _, frames, rate = index["segments"][key]
+    return frames / rate if rate > 0 else 0.
+
+
+def streams_seconds(names):
+    """The length of the named streams' segments, those that can be read."""
+    whole = 0.
+    for name in names:
+        try:
+            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
+            whole += sum(segment_seconds(index, key) for key in index["segments"])
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return whole
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("sublevel", nargs="?", default="nab2cw")
@@ -1300,6 +1338,7 @@ def main():
     result.setdefault("samples", {})
     result.setdefault("streams", {})
     started = time.time()
+    progress = Progress(0. if args.only == "samples" else streams_seconds(manifest.get("streams", [])))
     if args.only != "streams":
         kinds, loops = sample_kinds(manifest)
         choices = session_sample_choices(args.stream_session)
@@ -1324,15 +1363,19 @@ def main():
             jobs.append(job)
         if args.limit:
             jobs = jobs[: args.limit]
+        length = {job[0]: len(job[1]) / 2 / job[2] if job[2] > 0 else 0. for job in jobs}
+        progress.whole += sum(length.values())
         if jobs:
             with ProcessPoolExecutor(args.jobs) as pool:
                 for sid, report in pool.map(sample_job, jobs, chunksize=4):
                     result["samples"][sid] = battle_sample(sid, report, out, sid in choices and not is_swbf2())
+                    progress.add(length[sid])
         print(f"samples {len(jobs)} made, {reused} made before: {sum(1 for r in result['samples'].values() if r['fallback'])} fall back", flush=True)
     if args.only != "samples":
         kinds = stream_kinds(manifest)
         jobs = []
         reused = 0
+        length = {}
         for name in manifest.get("streams", []):
             index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
             data = (PUBLIC / "streams" / f"{name}.bin").read_bytes()
@@ -1346,14 +1389,17 @@ def main():
                 if report:
                     result["streams"].setdefault(name, {})[key] = report
                     reused += 1
+                    progress.add(segment_seconds(index, key), before=True)
                     continue
                 jobs.append(segment_args(name, key, index, data, kind, loop, OUT))
+                length[name, key] = segment_seconds(index, key)
         # The long segments (music) first, so no one of them ends the run alone.
         jobs.sort(key=lambda job: -job[6])
         if jobs:
             with ProcessPoolExecutor(args.jobs) as pool:
                 for stream, key, report in pool.map(segment_job, jobs):
                     result["streams"].setdefault(stream, {})[key] = report
+                    progress.add(length[stream, key])
         for stream, segments in result["streams"].items():
             for report in segments.values():
                 for layout, source in segment_files(report, OUT).items():

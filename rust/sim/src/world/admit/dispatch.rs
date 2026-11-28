@@ -304,7 +304,7 @@ pub(crate) fn call(world: &mut World, stage: Stage, name: &str, call: &Call) -> 
         "veh_map" => { crate::vehicles::module::veh_map_in(w, u(c,0), a(c,1)); N },
         // A cold call carries the pack's bytes in its scratch (the host wrote
         // them into veh_bytes' loan).
-        "veh_pack" => { if !c.scratch.is_empty() { fill_u8(crate::vehicles::module::veh_bytes_in(w, c.scratch.len() as u32), c); } S(if u(c,2) == 0 { 0 } else { crate::vehicles::module::veh_pack_in(w, u(c,0), u(c,1), u(c,2), u(c,3)) } as f64) },
+        "veh_pack" => { if !c.scratch.is_empty() { fill_u8(crate::vehicles::module::veh_bytes_in(w, c.scratch.len() as u32), c); } S(if u(c,2) == 0 && u(c,0) == 0 { 0 } else { crate::vehicles::module::veh_pack_in(w, u(c,0), u(c,1), u(c,2), u(c,3)) } as f64) },
         // A cold call carries the pulled pose in its scratch (the host wrote
         // it into veh_input's loan).
         "veh_pull" => { if !c.scratch.is_empty() { fill_f64(crate::vehicles::module::veh_input_in(w, (c.scratch.len() / 8) as u32), c); } S(crate::vehicles::module::veh_pull_in(w, u(c,0), a(c,1), u(c,2), u(c,3)) as f64) },

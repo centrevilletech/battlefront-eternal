@@ -3,7 +3,7 @@
 `rust/bfe-server` and `rust/bfe-client` share one frozen `NETWORK_CONTRACT`.
 There is one required simulation revision, not independently negotiated features.
 
-Protocol 4 runs on the native UDP transport, BFE-UDP/1 (`rust/bfe-transport`,
+Protocol 5 runs on the native UDP transport, BFE-UDP/1 (`rust/bfe-transport`,
 [native-udp-transport.md](native-udp-transport.md)). Both `bfeserver` and
 `bfe-client` link `rust/bfe-transport` and `rust/sim` from the same workspace,
 so a server and the clients of the same release speak the same wire. Both hellos
@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-30`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-31`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -172,8 +172,10 @@ now are too). Clients and servers on `bfe-sim-28` must update together: a mixed
 join is refused with "Update required" rather than allowing prediction to
 disagree. The wire format remains protocol 3; no content generation changes.
 
-Simulation `bfe-sim-30` with application protocol 4 carries the 2005 game;
-neither is released yet. A 2004 battle simulates, publishes and exchanges
+Preview 391 used simulation `bfe-sim-30` and application protocol 4.
+The combined release uses `bfe-sim-31` and protocol 5. Battlefront II
+replicates flag positions, hero offers and melee contacts, and its bots use
+the new navigation rules. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
 exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
 same hellos, announcements and `/info` apart from the two version values, and

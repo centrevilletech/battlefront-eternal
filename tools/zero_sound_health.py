@@ -89,7 +89,7 @@ def save(root, record):
     path = record_path(root)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, json.dumps(record, separators=(",", ":")).encode(), "verdict")
+        atomic_write(path, json.dumps(record, separators=(",", ":")).encode(), "verdict", sync=True)
     except OSError as error:
         print(f"Could not remember sound verification: {error}")
 
@@ -100,6 +100,26 @@ def stamp(path):
         return [info.st_size, info.st_mtime_ns]
     except OSError:
         return [None, None]
+
+
+def uses_stamps(record):
+    """Whether a saved manifests record is of the kind written before content digests: size and time for each
+    manifest."""
+    if not isinstance(record, dict):
+        return False
+    entries = [value for key, value in record.items() if key.rsplit("/", 1)[-1] in MANIFESTS]
+    return bool(entries) and all(isinstance(value, list) and value[:1] != ["sha256"] for value in entries)
+
+
+def manifests_read(audio):
+    """Whether the index and every manifest read as JSON: the check that lets a record of the earlier kind take
+    content digests without running the whole step again."""
+    for path in [audio / "index.json", *audio.glob("*/sound.json")]:
+        try:
+            json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return False
+    return True
 
 
 def archive_inputs(game):
@@ -115,12 +135,26 @@ def archive_inputs(game):
     return result
 
 
-def inputs(audio, enhanced=False):
-    """File metadata only. Include source banks so restoring one permits another repair."""
+def content(path):
+    """A file's content digest. A size and a time cannot show bytes lost under them: a write that a power cut
+    caught before the file system flushed it can leave a file of the right size and time holding zeros."""
+    try:
+        return ["sha256", hashlib.sha256(Path(path).read_bytes()).hexdigest()]
+    except OSError:
+        return [None, None]
+
+
+MANIFESTS = ("sound.json", "index.json")
+
+
+def inputs(audio, enhanced=False, digests=True):
+    """File metadata, and for the original sound's manifests and index (about 8 MB in all) their contents, which
+    the start-up step rewrites in place. Include source banks so restoring one permits another repair."""
     paths = [audio / "index.json", *audio.glob("*/sound.json"), *audio.glob("*/bank.bin")]
     if enhanced:
         paths.extend((audio / "streams").glob("*"))
-    result = {p.relative_to(audio).as_posix(): stamp(p) for p in paths}
+    result = {p.relative_to(audio).as_posix(): content(p) if digests and not enhanced and p.name in MANIFESTS else stamp(p)
+              for p in paths}
     if not enhanced:
         # A killed writer can leave a sibling without changing the published file.
         result["@folders"] = {p.relative_to(audio).as_posix(): [*stamp(p), os.access(p, os.W_OK)]

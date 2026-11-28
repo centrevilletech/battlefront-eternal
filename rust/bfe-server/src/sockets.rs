@@ -45,28 +45,14 @@ fn datagram_error(error: &io::Error) -> bool {
 /// on recv_from. Drop that notification and keep draining unrelated peers;
 /// WouldBlock and real socket failures still reach the caller unchanged.
 pub(crate) fn recv_from(socket: &UdpSocket, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-    loop {
+    // Too many discarded notifications in one turn: let the caller poll again.
+    for _ in 0..8 {
         match socket.recv_from(buf) {
-            Err(error)
-                if !matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                eprintln!(
-                    "server UDP receive local={:?} capacity={} raw_os_error={:?}: {error}",
-                    socket.local_addr(),
-                    buf.len(),
-                    error.raw_os_error()
-                );
-                if datagram_error(&error) {
-                    continue;
-                }
-                return Err(error);
-            }
+            Err(error) if datagram_error(&error) => continue,
             result => return result,
         }
     }
+    Err(io::ErrorKind::WouldBlock.into())
 }
 
 /// Error diagnostics stay off the successful packet path.

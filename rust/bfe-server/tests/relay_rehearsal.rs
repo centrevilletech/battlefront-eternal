@@ -53,7 +53,7 @@ fn many_offers_stop_at_the_relay_limit() {
     for _ in 0..players {
         let player = ServerIdentity::generate().expect("identity");
         let master = MasterClient::new(master_url, player, true).expect("master client");
-        let (events_tx, events_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::sync_channel(64);
         master.connect(events_tx).expect("signalling");
         let nonce: String = stun::new_transaction().expect("random").iter().chain(&[0u8; 4]).map(|b| format!("{b:02x}")).collect();
         assert!(master.signal(server_id, &json!({"type": "offer", "udp": 1, "nonce": nonce, "candidates": [{"address": mapped.ip().to_string(), "port": mapped.port(), "kind": "srflx"}]})));
@@ -98,7 +98,7 @@ fn join_and_play_through_the_relay() {
         .expect("server listed");
     println!("listed: relayPolicy={} endpoints={}", row["relayPolicy"], row["endpoints"]);
 
-    let (events_tx, events_rx) = mpsc::channel();
+    let (events_tx, events_rx) = mpsc::sync_channel(64);
     master.connect(events_tx).expect("signalling");
     let mut first_relayed = None;
     for battle in 0..=follow {

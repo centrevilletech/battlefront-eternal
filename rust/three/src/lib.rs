@@ -9,7 +9,7 @@ pub mod quaternion;
 pub mod transform;
 pub mod vector;
 
-pub use euler::{Euler, EulerOrder, ProperEulerOrder};
+pub use euler::{Euler, EulerOrder};
 pub use geom::{Box3, Cylindrical, Line3, Plane, Ray, Sphere, Spherical, Triangle};
 pub use mathutils::{clamp, deg_to_rad, lerp, smoothstep};
 pub use matrix::{CoordinateSystem, Matrix3, Matrix4};

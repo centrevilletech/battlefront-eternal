@@ -95,9 +95,12 @@
 //!   running while the overlay is open.
 
 pub mod screens;
+use screens::HeroRow;
 #[cfg(test)]
 mod admission_controls;
 mod shortcuts;
+#[cfg(feature = "host-stills")]
+mod stills_aim;
 use bfe_interface::hotkeys::ControlContext;
 use crate::{
     app::settings::AppSettingsStore,
@@ -155,6 +158,16 @@ fn initial_policy(source: &bfe_content::Value, era: &str) -> bfe_content::missio
     bfe_content::mission::spawn_policy(&query, world.get("mission"))
 }
 
+/// The Hero page's rule as the hero award takes it.
+pub(crate) fn hero_settings(rule: &bfe_shell::screens::match_pages::HeroRule) -> bfe_sim::battle::rules::hero_award::HeroSettings {
+    use bfe_sim::battle::rules::hero_award::{HeroAssign, HeroSettings, HeroUnlock};
+    HeroSettings {
+        unlock: if rule.by_points { HeroUnlock::Points(rule.points) } else { HeroUnlock::Seconds(rule.seconds) },
+        assign: match rule.assign { 1 => HeroAssign::Worst, 2 => HeroAssign::Random, _ => HeroAssign::Best },
+        respawn: rule.respawn,
+    }
+}
+
 fn next_online_launch(launch: &MultiplayerLaunch, next: Option<&crate::online::rotation::NextMatch>) -> MultiplayerLaunch {
     let mut launch = launch.clone();
     if let Some(next) = next {
@@ -191,23 +204,24 @@ pub struct OnlineAdmission {
     /// The battle the server named, resolved once before any content was read.
     selection: crate::online::selection::Selection,
     endpoint: Box<bfe_transport::endpoint::Endpoint>,
-    /// The scene of the battle this join plays; none for a 2005 battle it
-    /// sits out.
+    /// The scene of the battle this join plays; none for a battle it sits
+    /// out.
     graphics: Option<crate::scene::Prepared>,
-    /// Whether this build plays the 2005 game.
+    /// The games this build plays: a battle of one it does not is sat out.
     gate: bfe_family::Gate,
 }
 
 impl OnlineAdmission {
-    /// The map-free connection of a 2005 battle this join sits out, with the
-    /// launch to carry on to the next battle; none for a battle it plays.
+    /// The map-free connection of a battle this join sits out, of either
+    /// game, with the launch to carry on to the next battle; none for a battle
+    /// it plays.
     pub fn sit_out(self) -> Result<(crate::online::sitout::SitOut, MultiplayerLaunch), Self> {
         use crate::online::sitout::{SitOut, Why};
         if self.graphics.is_some() {
             return Err(self);
         }
         let Some(expected) = self.selection.join.clone() else { return Err(self) };
-        let why = if self.gate.plays(GameFamily::Swbf2) { Why::NoMap } else { Why::Unavailable };
+        let why = if self.gate.plays(self.selection.family) { Why::NoMap } else { Why::Unavailable };
         let client = crate::online::lobby_client::LobbyClient::connect(self.endpoint, expected);
         Ok((SitOut::new(client, self.target, self.server_info.query, why), self.launch))
     }
@@ -217,8 +231,8 @@ impl OnlineAdmission {
 /// root and its query, as released; a 2005 battle's by the 2005 loader from
 /// the 2005 content folder and its content query, reading the files the
 /// offered digest was computed from as they were then (the selection's pinned
-/// generation, released once read); none for a 2005 battle the join sits
-/// out, which reads no 2005 content.
+/// generation, released once read); none for a battle the join sits out, of
+/// either game, which reads none of that game's content.
 fn online_scene(
     root: &Path,
     server: &crate::online::info::Server,
@@ -226,8 +240,8 @@ fn online_scene(
     textures: crate::scene::TextureOptions,
 ) -> Result<Option<crate::scene::Prepared>, String> {
     match selection.family {
+        _ if selection.sits_out() => Ok(None),
         GameFamily::Swbf1 => Scene::prepare_online(root, &server.query, textures).map(Some),
-        GameFamily::Swbf2 if selection.sits_out() => Ok(None),
         GameFamily::Swbf2 => {
             let content = online_content_swbf2(root, server, selection, textures)?;
             Scene::prepare_online_content(content, &selection.map).map(Some)
@@ -353,6 +367,9 @@ pub struct MissionLauncher {
     pub points: [Option<u32>; 2],
     /// The game's own line for a class at its limit.
     pub closed_note: String,
+    /// The player's open hero offer as the spawn screen shows it: the game's
+    /// question with the hero's name ("Play as %s?") and the seconds left.
+    pub hero_offer: Option<(String, f64)>,
 }
 
 /// The spawn screen's Math.random (gives its model no
@@ -668,10 +685,22 @@ impl SpawnPort for LiveSpawnPort {
             .get(class_idx)
             .copied()
             .unwrap_or(1) as u16;
+        // A request that names no post, or one the list lacks (a battle whose
+        // mission hides its posts, as Capture the Flag does, opens the screen
+        // with none selected), deploys at a post the authority lists as
+        // eligible for the team, else one the team holds, as a local battle's
+        // authority picks one; never at the list's first post, which may be the
+        // enemy's and is refused.
+        let eligibility = &self.spawn_eligibility;
+        let listed = |i: usize| eligibility.valid && eligibility.team == team
+            && eligibility.posts[..eligibility.post_count.min(eligibility.posts.len())]
+                .contains(&(self.post_ids.get(i).copied().unwrap_or(0) as u16));
         let post_idx = self
             .posts
             .iter()
             .position(|p| p.name == choice.post)
+            .or_else(|| (0..self.posts.len()).find(|&i| listed(i)))
+            .or_else(|| (0..self.posts.len()).find(|&i| self.posts[i].owner == team))
             .unwrap_or(0);
         let post_reg_id = self.post_ids.get(post_idx).copied().unwrap_or(1) as u16;
 
@@ -991,10 +1020,52 @@ pub enum BattleAuthority {
     },
 }
 
+/// What the hero offer's keys do this step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeroKey {
+    Nothing,
+    /// Decline: the offer closes for the player.
+    Decline,
+    /// Accept while playing: the soldier is left (the pause menu's Respawn) for the deployment screen.
+    LeaveSoldier,
+    /// Accept on the deployment screen: the hero's row is picked.
+    PickRow,
+}
+
+/// The game's hero offer keys: only while an offer to the player is open (not declined); Decline first when
+/// both are pressed together.
+pub(crate) fn hero_offer_key(open: bool, alive: bool, deploying: bool, accept: bool, decline: bool) -> HeroKey {
+    match (open, decline, accept) {
+        (false, ..) => HeroKey::Nothing,
+        (true, true, _) => HeroKey::Decline,
+        (true, false, true) if deploying => HeroKey::PickRow,
+        (true, false, true) if alive => HeroKey::LeaveSoldier,
+        _ => HeroKey::Nothing,
+    }
+}
+
 /// A 2005 space craft's seat: the pilot flies it, every other seat works a turret, as the
 /// battle screen shows it.
 fn space_seat_context(mount: Option<usize>, seat: u8) -> Option<ControlContext> {
     mount.map(|_| if seat == 0 { ControlContext::Starfighter } else { ControlContext::Turret })
+}
+
+/// `BFE_INPUT_TRACE=1`: one line for each command that carries a press or a change of held keys, with what the window
+/// reads the player to be (his control context, his seat, whether the receiver has him in flight controls): the key-to-command
+/// log of a seated player.
+fn trace_input(cmd: &ClientCommand, flight: &ClientFlightCommand, look: &ClientLook, context: Option<ControlContext>, receiver: &Receiver) {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    thread_local! { static HELD: Cell<(u32, u32)> = const { Cell::new((0, 0)) }; }
+    if !*ON.get_or_init(|| std::env::var_os("BFE_INPUT_TRACE").is_some()) { return; }
+    let before = HELD.with(Cell::get);
+    let now = (cmd.held, flight.held);
+    HELD.with(|h| h.set(now));
+    if cmd.actions == 0 && flight.actions == 0 && before == now { return; }
+    eprintln!("INPUTTRACE tick {} actions {:#x} held {:#x} flightActions {:#x} flightHeld {:#x} look {:.0},{:.0} context {:?} mount {:?} mountKind {} flightControls {} inAircraft {}",
+        cmd.tick, cmd.actions, cmd.held, flight.actions, flight.held, look.x, look.y, context, receiver.own.mount, receiver.own.mount_kind,
+        receiver.uses_flight_controls(), receiver.in_aircraft());
 }
 
 fn swbf2_context(receiver: &Receiver, classes: &[HudClassMeta]) -> ControlContext {
@@ -1064,6 +1135,8 @@ pub struct BattleController {
     pub input: BattleInput,
     /// Monotonic 60 Hz client input tick counter.
     pub input_tick: u32,
+    /// The hero offer was accepted while playing: the deployment screen picks the hero's row when it opens.
+    hero_pick_pending: bool,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -1125,6 +1198,10 @@ pub struct BattleController {
     pub player_spawns: u64,
     /// Whether the local player has spawned at least once in this battle.
     pub first_life_spawned: bool,
+    /// A 2005 launcher has been fed from its mission's observation. An online
+    /// battle has none while it is built: its launcher starts on the first
+    /// frame that has one.
+    launcher_started: bool,
     /// Whether a 2D overlay was open on the previous frame (triggers full HUD quad buffer upload).
     pub overlay_was_active: bool,
     /// Last synced `settings.interface.revision` for zero-allocation binding/flight updates.
@@ -1138,6 +1215,11 @@ pub struct BattleController {
 }
 
 impl BattleController {
+    pub(super) fn deployment_icons(&self, class: &str) -> &[slint::Image] {
+        self.mission_screen.as_ref().and_then(|screen| screen.weapon_icons.get(class))
+            .map(Vec::as_slice).unwrap_or_default()
+    }
+
     /// Admits and starts an Instant Action battle for `request.playlist[playlist_index]`
     /// through the authority for its selected game family.
     ///
@@ -1158,6 +1240,9 @@ impl BattleController {
         // (`BattleRequest::battle_at`, which the loading screen reads too). A game this build
         // cannot play is refused before any content is read.
         let default_era = request.era.clone().unwrap_or_else(|| "cw".to_string());
+        // The AI chosen on Instant Action's Global page, else the Options screen's.
+        let chosen_bots = battle_bots(bots, request.ai.as_ref());
+        let bots = &chosen_bots;
         let planned = request.battle_at(playlist_index);
         super::instant::check(planned).map_err(|e| e.to_string())?;
         let (family, mode) = (planned.family, planned.mode.to_string());
@@ -1189,8 +1274,11 @@ impl BattleController {
             )?;
             let seed = super::bench::seed().unwrap_or(playlist_index as u32 + 1);
             let selection = MissionSelection { family, map: map_id.clone(), era: era.clone(), mode: mode.clone(), seed };
+            // The Hero page: heroes on or off, and the award's unlock, choice and return.
+            let no_values = bfe_shell::screens::match_pages::Values::new();
+            let hero = bfe_shell::screens::match_pages::hero_rule(request.ai.as_ref().map_or(&no_values, |ai| &ai.rules));
             let launch = BattleOptions { family, map: map_id.clone(), mode: mode.clone(), seed,
-                side: side.into(), unit: std::env::var("BFE_DEV_SWBF2_UNIT").ok(), heroes: false,
+                side: side.into(), unit: std::env::var("BFE_DEV_SWBF2_UNIT").ok(), heroes: hero.on,
                 ai: if bots.mode == "enhanced" { Ai::Enhanced } else { Ai::Classic } };
             launch.check()?;
             let population = bfe_sim::world::admit::Bots { friendly_fire: bots.friendly_fire,
@@ -1199,22 +1287,62 @@ impl BattleController {
             let assault_target = std::env::var("BFE_DEV_SWBF2_ASSAULT_TARGET").ok()
                 .map(|value| value.parse().map_err(|_| "invalid mission score limit"))
                 .transpose()?;
-            let bots_per_team = match (space, std::env::var_os("BFE_DEV_SWBF2_ASSAULT_BOTS")) {
+            // The mode page's values the player changed in Instant Action.
+            let rules = request.ai.as_ref()
+                .map(|ai| bfe_shell::screens::ia_setup::mode_rules(&ai.rules, &mode))
+                .unwrap_or_default();
+            let chosen = match (space, std::env::var_os("BFE_DEV_SWBF2_ASSAULT_BOTS")) {
                 (true, Some(value)) => Some(value.to_str().and_then(|v| v.parse().ok())
                     .ok_or("invalid Space Assault bot count")?),
-                _ => super::bench::mission_ai_units_per_team()?,
+                _ => match super::bench::mission_ai_units_per_team()? {
+                    Some(units) => Some(units),
+                    None => rules.units_per_team.or(request.ai.as_ref().and_then(|ai| ai.units_per_team)),
+                },
             };
+            let bots_per_team = swbf2_ai_units_per_team(&population, chosen);
             let preferences = MissionPreferences {
                 assault_target,
                 bots_per_team,
                 // Both battles open the spawn launcher; a developer start may deploy at once.
                 direct_spawn: std::env::var("BFE_DEV_SWBF2_DIRECT_SPAWN").as_deref() == Ok("1"),
+                time_limit_minutes: rules.time_limit_minutes,
+                score_limit: rules.score_limit,
+                reinforcement_percent: rules.reinforcement_percent,
+                heroes: Some(hero_settings(&hero)),
+                ..Default::default()
             };
-            let (world, mut admitted) = WorldThread::admit_scripted(content_dir, options, selection, preferences)?;
+            // The mission script composes the battle's description in a fraction
+            // of a second; building its world takes seconds. The scene's content
+            // is read from that description on a thread of its own as soon as the
+            // admission announces it, and handed to the window at once: the
+            // display resources are made while the world is still being built,
+            // as a 2004 battle's are.
+            let (announce, announced) = std::sync::mpsc::channel::<(String, String)>();
+            let map_name = map_id.as_str();
+            let (admission, read) = std::thread::scope(|scope| {
+                let reader = std::thread::Builder::new()
+                    .name("bfe-battle-scene".into())
+                    .stack_size(8 << 20)
+                    .spawn_scoped(scope, move || {
+                        let (query, mission) = announced.recv().ok()?;
+                        scene_ready(Scene::prepare_scripted(content_dir, map_name, &query, &mission, textures, true));
+                        Some((query, mission))
+                    });
+                let admission = WorldThread::admit_scripted(content_dir, options, selection, preferences, move |query: &str, mission: &str| {
+                    let _ = announce.send((query.to_string(), mission.to_string()));
+                });
+                let read = reader.ok().and_then(|reader| reader.join().ok().flatten());
+                (admission, read)
+            });
+            let (world, mut admitted) = admission?;
             let mission = admitted.mission_json.take().ok_or("missing admitted mission")?;
+            match read {
+                Some((query, read)) if query == admitted.query && read == mission => {}
+                Some((query, _)) => return Err(format!("world admitted {} but the scene was read for {query}", admitted.query)),
+                None => return Err("the admission announced no mission to read the scene for".into()),
+            }
             let fingerprint = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(content_dir, family), family, &admitted.query)?;
             eprintln!("Instant Action {family:?}/{map_id}:{era}:{mode} {fingerprint}; world {}", admitted.query);
-            scene_ready(Scene::prepare_scripted(content_dir, &map_id, &admitted.query, &mission, textures, true));
             return Ok(InstantAdmission { request, playlist_index, family, map_id, era, mode, world, admitted });
         }
         let files = DirFiles::new(content_dir, bfe_family::GameFamily::Swbf1);
@@ -1224,10 +1352,13 @@ impl BattleController {
         let source = bfe_content::json::parse_bytes(&bytes).map_err(|e| e.to_string())?;
         let policy = initial_policy(&source, &era);
         let (side, unit) = (policy.side, policy.class_name);
-        let population = bfe_sim::world::admit::Bots {
-            friendly_fire: bots.friendly_fire,
-            ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size)
-        };
+        let population = swbf1_population(
+            bfe_sim::world::admit::Bots {
+                friendly_fire: bots.friendly_fire,
+                ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size)
+            },
+            request.ai.as_ref().and_then(|ai| ai.units_per_team),
+        );
 
         // The world thread admits the battle while this worker reads the
         // scene's content for the same mission query (the query the admission
@@ -1294,6 +1425,13 @@ impl BattleController {
         graphics.shadows(&settings.interface.get_string("shadows"));
         let (mut scene, camera) = Scene::open_prepared(graphics, size, &mut make_gl).await?;
         crate::loading_work::frame().await;
+        // The world may still be on its way (a 2005 battle's is built while its
+        // scene opens). The lamp lighting's program rebuild needs the scene
+        // alone, so it is made now rather than after the world arrives; the
+        // settings applied at the opening then find it done.
+        if let Err(err) = scene.set_lamp_lighting(settings.interface.get_bool("lampLighting")).await {
+            eprintln!("battle settings: lamp lighting not applied: {err}");
+        }
         let InstantAdmission {
             request,
             playlist_index,
@@ -1348,7 +1486,7 @@ impl BattleController {
 
         // Drain the initial tick-0 publication so `replicas.hud` has the mission's
         // authoritative command posts, unit classes, and reinforcement counts.
-        world.poll_publications(&mut receiver, 0.0)?;
+        scene.infantry.poll(&mut world, &mut receiver, 0.0)?;
         crate::loading_work::frame().await;
         eprintln!("local welcome received: welcomed={} packets={} corrections={} alive={}",
             receiver.welcomed, receiver.packets, receiver.corrections, receiver.own.alive);
@@ -1396,7 +1534,8 @@ impl BattleController {
             &era,
             size,
             settings,
-        )?;
+        )
+        .await?;
         battle.leaving = leaving;
         Ok(battle)
     }
@@ -1441,8 +1580,9 @@ impl BattleController {
             }));
         }
         let id_path = crate::online::info::default_identity()?;
-        // What this build plays: a 2005 battle it does not is sat out.
-        let gate = bfe_family::online_gate();
+        // What this build plays (both games); a battle whose game data the
+        // player has not prepared is sat out.
+        let gate = bfe_family::Gate::BUILT;
         // A listed server without a direct address: its listing and the master's
         // signalling (hole punching, then the relay) replace /info.
         if targets.is_empty() {
@@ -1454,6 +1594,7 @@ impl BattleController {
                 content_dir,
                 &id_path,
                 &settings.player.profile_name,
+                launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
                 gate,
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
@@ -1496,6 +1637,7 @@ impl BattleController {
                     content_dir,
                     &id_path,
                     &settings.player.profile_name,
+                    launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
                     launch.listed_identity(),
                     gate,
                 ) {
@@ -1563,6 +1705,13 @@ impl BattleController {
     }
     /// The map-free session of an online join the server gave the sit-out
     /// role, with the launch it carries on to the next battle.
+    /// The join this online battle came from (none in Instant Action).
+    pub fn online_launch(&self) -> Option<&MultiplayerLaunch> {
+        match &self.authority {
+            BattleAuthority::Online { launch, .. } => Some(launch),
+            _ => None,
+        }
+    }
     pub fn hand_over_sit_out(&mut self) -> Option<(crate::online::sitout::SitOut, MultiplayerLaunch)> {
         match &mut self.authority {
             BattleAuthority::Online { client, launch, .. } => client.hand_over().map(|session| (session, launch.clone())),
@@ -1634,7 +1783,8 @@ impl BattleController {
             &era,
             size,
             settings,
-        )?;
+        )
+        .await?;
         battle.leaving = leaving;
         Ok(battle)
     }
@@ -1650,7 +1800,7 @@ impl BattleController {
     ///   and opens the spawn screen (`OpenReason::Start`).
     /// - Initializes `ScoreboardController`, `PauseMenu` (with `RESTART MISSION` in
     ///   Instant Action and `PLAYER LIST` in Online), and `ChatController`.
-    fn finish_init(
+    async fn finish_init(
         family_root: &Path,
         authority: BattleAuthority,
         mut scene: Scene,
@@ -1668,7 +1818,7 @@ impl BattleController {
         // Configure `SpawnScreenController` with the mission's overhead map projection and UI assets.
         let mut spawn_ctrl = match family {
             GameFamily::Swbf1 => SpawnScreenController::try_with_family(family, height).map_err(|e| e.to_string())?,
-            GameFamily::Swbf2 => SpawnScreenController::new(height),
+            GameFamily::Swbf2 => SpawnScreenController::for_mission(height),
         };
         if let Some(replicas) = &scene.online {
             if let Some(map_arr) = replicas.hud.map {
@@ -1732,10 +1882,12 @@ impl BattleController {
         let chat = ChatController::new(&settings.player.profile_name);
         let pause_page = super::page_pause::PagePause::admit(&mut scene,size,settings)?;
 
+        scene.loading_step().await;
         let page_battle = match super::page_battle::PageBattle::new(&mut scene,size,settings) {
             Ok(page) => page,
             Err(err) => { let mut pause_page = pause_page; pause_page.blur.dispose(&scene.bridge.r.core.gl); return Err(err); }
         };
+        scene.loading_step().await;
         if page_battle.spawn { spawn_ctrl.view.theme_hotspots=Some(Vec::with_capacity(64)); }
         if page_battle.scoreboard { scoreboard_ctrl.view.theme_hotspots=Some(Vec::with_capacity(128)); }
         let mission_screen = match &authority {
@@ -1744,6 +1896,7 @@ impl BattleController {
                 Some(Box::new(screens::Live::admit(&mut scene, family_root, map_id, mode, &pause_page.theme, &settings.player.profile_name)?)),
             _ => None,
         };
+        scene.loading_step().await;
         // A 2005 mission's map, as its admission completed it, places the launcher's posts.
         if let (Some(_), Some(map_arr)) = (&mission_screen, scene.online.as_ref().and_then(|r| r.hud.map)) {
             spawn_ctrl.view.map_proj = MapProjection {
@@ -1759,6 +1912,7 @@ impl BattleController {
             scene: Box::new(scene),
             input: BattleInput::default(),
             input_tick: 0,
+            hero_pick_pending: false,
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -1791,21 +1945,36 @@ impl BattleController {
             death_classic: false,
             player_spawns: 0,
             first_life_spawned: false,
+            launcher_started: false,
             overlay_was_active: true,
             settings_revision: u64::MAX,
             direct_allowed: false,
             modifiers_shift_or_ctrl: false,
             modifiers_chat: false,
         };
-        ctrl.sync_input_settings(settings);
-        if ctrl.feed_launcher() {
-            ctrl.launcher_emblems()?;
-            if ctrl.spawn_port.human.phase != "alive" {
-                ctrl.spawn_ctrl.open(&mut ctrl.spawn_port, OpenReason::Start, ctrl.height);
-                eprintln!("spawn screen shown: initial class and post selection");
-            }
-        }
+        // Applying every setting at a battle's opening builds programs and
+        // worlds: in loading steps, so the loading screen keeps drawing.
+        ctrl.apply_settings(settings).await;
+        ctrl.start_launcher()?;
         Ok(ctrl)
+    }
+
+    /// A 2005 launcher's start, once its mission has been observed: its
+    /// emblems, and the launcher itself for a player who is not alive (a
+    /// joining player chooses his team, class and post there). Instant Action
+    /// observes its mission before the battle is built; an online battle on the
+    /// first frame after its first state.
+    fn start_launcher(&mut self) -> Result<(), String> {
+        if self.launcher_started || !self.feed_launcher() {
+            return Ok(());
+        }
+        self.launcher_started = true;
+        self.launcher_emblems()?;
+        if self.spawn_port.human.phase != "alive" && !self.spawn_ctrl.is_open() {
+            self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Start, self.height);
+            eprintln!("spawn screen shown: initial class and post selection");
+        }
+        Ok(())
     }
 
     /// A 2005 mission's team icons stand on the launcher's stage as its emblems.
@@ -1842,7 +2011,18 @@ impl BattleController {
         let Some(observed) = receiver.mission_view.as_deref() else {
             return false;
         };
-        screen.feed_launcher(&mut self.spawn_port, observed, &replicas.hud, (receiver.own.team, receiver.own.alive));
+        let hero = screen.feed_launcher(&mut self.spawn_port, observed, &replicas.hud, (receiver.own.team, receiver.own.alive), receiver.declined_offer.as_ref());
+        // The awarded hero is the picked class when its row appears (the game's deployment
+        // screen shows it picked); when the offer ends the picked class falls back.
+        match hero {
+            HeroRow::Offered(index) => {
+                self.spawn_ctrl.model.select_class(&self.spawn_port, index);
+            }
+            HeroRow::Gone(fallback) if self.spawn_ctrl.model.class_index >= self.spawn_port.roster_len(self.spawn_ctrl.model.team) => {
+                self.spawn_ctrl.model.select_class(&self.spawn_port, fallback);
+            }
+            _ => {}
+        }
         true
     }
 
@@ -1937,6 +2117,16 @@ impl BattleController {
         }
     }
 
+    /// The last player command the server confirmed during an online battle.
+    pub fn confirmed_online_input(&self) -> Option<f64> {
+        match &self.authority {
+            BattleAuthority::Online { client, .. } if client.receiver.welcomed => {
+                Some(client.receiver.corrected_sequence)
+            }
+            _ => None,
+        }
+    }
+
     /// Programmatically spawns the human player if the spawn screen is open.
     pub fn trigger_spawn(&mut self) {
         if self.spawn_ctrl.is_open() {
@@ -2025,6 +2215,17 @@ impl BattleController {
     /// Synchronizes the battle family's bindings and starfighter response settings into
     /// `self.input` whenever `settings.interface.revision` advances (zero steady-frame allocations).
     fn sync_input_settings(&mut self, settings: &AppSettingsStore) {
+        // Runs every frame: nothing to do unless a setting changed.
+        if self.settings_revision == settings.interface.revision {
+            return;
+        }
+        crate::loading_work::finish(self.apply_settings(settings));
+    }
+
+    /// Applies the settings that changed since the last call. Outside loading
+    /// it runs straight through (`sync_input_settings`); at a battle's start
+    /// its heavy parts end a loading step when the frame's time is used up.
+    async fn apply_settings(&mut self, settings: &AppSettingsStore) {
         let rev = settings.interface.revision;
         if self.settings_revision == rev {
             return;
@@ -2041,11 +2242,15 @@ impl BattleController {
             BattleAuthority::Online { client, .. } => client.camera.set_view_range(fade, far),
         }
         if let Err(err)=self.scene.set_post_effects(settings.interface.get_bool("bloom"), settings.interface.get_bool("bloomSwbf2"), settings.interface.get_bool("softFocus"), &settings.interface.get_string("upscaler")){eprintln!("battle settings: post effects not applied: {err}");}
+        self.scene.loading_step().await;
         if let Err(err)=self.scene.set_tree_detail(settings.interface.get_string("treeDetail")!="original"){eprintln!("battle settings: tree detail not applied: {err}");}
         if let Err(err)=self.scene.set_vehicle_blur(settings.interface.get_bool("vehicleMotionBlur")){eprintln!("battle settings: vehicle blur not applied: {err}");}
-        if let Err(err)=self.scene.set_lamp_lighting(settings.interface.get_bool("lampLighting")){eprintln!("battle settings: lamp lighting not applied: {err}");}
+        self.scene.loading_step().await;
+        if let Err(err)=self.scene.set_lamp_lighting(settings.interface.get_bool("lampLighting")).await{eprintln!("battle settings: lamp lighting not applied: {err}");}
+        self.scene.loading_step().await;
         if let Err(err)=self.scene.set_far_terrain(settings.interface.get_string("farTerrain") == "reduced"){eprintln!("battle settings: far terrain not applied: {err}");}
         if let Err(err)=self.scene.set_shadows(&settings.interface.get_string("shadows")){eprintln!("battle settings: shadows not applied: {err}");}
+        self.scene.loading_step().await;
         self.scene.set_material_detail(settings.interface.get_bool("bumpMapping"), settings.interface.get_string("terrainDetail") == "enhanced");
         if let Err(err) = self
             .scene
@@ -2088,6 +2293,7 @@ impl BattleController {
                 rain: settings.interface.get_string("rainEffects") == "enhanced",
                 environment: settings.interface.get_string("environmentEffects") != "classic",
                 destruction: settings.interface.get_string("destructionEffects") == "enhanced",
+                exhaust: settings.interface.get_string("exhaustEffects") == "enhanced",
             });
         }
         let family = self.authority.family();
@@ -2131,6 +2337,94 @@ impl BattleController {
         self.input.set_context(swbf2_context(receiver, classes));
     }
 
+    /// The hero offer's keys, the 2005 game's (Accept: Page Up or F1, Decline: Page Down or F2, as bound):
+    /// Accept leaves the player's soldier, as the pause menu's Respawn does, so the deployment screen opens with
+    /// the hero's row picked (on that screen it picks the row again); Decline closes the offer for the player.
+    fn hero_offer_keys(&mut self, accept: bool, decline: bool) {
+        let receiver = match &mut self.authority {
+            BattleAuthority::InstantAction { receiver, .. } => receiver,
+            BattleAuthority::Online { client, .. } => &mut client.receiver,
+        };
+        let offer = receiver.mission_view.as_deref().and_then(|o| {
+            let (place, _) = o.local_character?;
+            o.hero_offers.iter().find(|s| s.place == place).map(|s| (s.place, s.class.clone()))
+        });
+        // A declined offer is forgotten when it ends, so a later one shows.
+        if receiver.declined_offer.is_some() && receiver.declined_offer != offer {
+            receiver.declined_offer = None;
+        }
+        let open = offer.clone().filter(|o| receiver.declined_offer.as_ref() != Some(o));
+        let alive = receiver.own.alive;
+        // Accepted while playing: the deployment screen, once open, has the hero's row picked (the game's).
+        if open.is_none() {
+            self.hero_pick_pending = false;
+        }
+        let pick = if self.hero_pick_pending && self.spawn_ctrl.is_open() {
+            HeroKey::PickRow
+        } else {
+            hero_offer_key(open.is_some(), alive, self.spawn_ctrl.is_open(), accept, decline)
+        };
+        match pick {
+            HeroKey::Nothing => {}
+            HeroKey::Decline => {
+                eprintln!("hero offer: declined");
+                let place = open.as_ref().map(|(place, _)| *place);
+                receiver.declined_offer = open;
+                match &mut self.authority {
+                    BattleAuthority::InstantAction { world, .. } => {
+                        if let Some(place) = place {
+                            world.send(WorldMessage::DeclineHero(place));
+                        }
+                    }
+                    BattleAuthority::Online { client, .. } => {
+                        let _ = client.decline_hero_offer();
+                    }
+                }
+            }
+            HeroKey::LeaveSoldier => {
+                eprintln!("hero offer: accepted; the soldier is left for the deployment screen");
+                self.pause_menu.respawn_triggered += 1;
+                self.hero_pick_pending = true;
+            }
+            HeroKey::PickRow => {
+                let class = open.map(|(_, class)| class).unwrap_or_default();
+                let team = self.spawn_ctrl.model.team;
+                if let Some(index) = self.spawn_port.roster(team).iter().position(|c| c.class_name == class) {
+                    // Picked once the screen takes a choice (it may still be opening).
+                    if self.spawn_ctrl.model.class_index == index || self.spawn_ctrl.model.select_class(&self.spawn_port, index) {
+                        self.hero_pick_pending = false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_swbf2_sprint(&mut self) {
+        if self.authority.family() != GameFamily::Swbf2 { return; }
+        let predicted = match &self.authority {
+            BattleAuthority::Online { client, .. } if client.replay.ahead() => {
+                client
+                    .replay
+                    .swbf2_state()
+                    .map(|s| (s.sprint_time.is_some(), s.exhausted))
+            }
+            _ => None,
+        };
+        let receiver = self.authority.receiver();
+        let own = &receiver.own;
+        let (sprinting, exhausted) = receiver
+            .infantry
+            .map(|sample| (sample.sprint, sample.exhausted))
+            .or(predicted)
+            .or_else(|| {
+                receiver
+                    .swbf2_display(own.id as u32, own.generation as u32)
+                    .map(|display| (display.sprint, display.exhausted))
+            })
+            .unwrap_or((false, false));
+        self.input.sync_swbf2_sprint(own.alive, sprinting, exhausted);
+    }
+
     fn take_step_command(
         &mut self,
         generation: u32,
@@ -2139,6 +2433,9 @@ impl BattleController {
     ) -> (ClientCommand, ClientLook, ClientFlightCommand, ViewActions, crate::input::Swbf2Actions) {
         self.sync_input_settings(settings);
         self.sync_swbf2_context();
+        #[cfg(feature = "host-stills")]
+        stills_aim::step(self, settings);
+        self.sync_swbf2_sprint();
         self.input_tick = self.input_tick.wrapping_add(1);
         // The transport revision can consume the resolved 2005 actions at this boundary.
         let ((command, look, flight, view), actions) = self.input.sample_battle(
@@ -2390,6 +2687,8 @@ impl BattleController {
                 self.settings_revision = settings.interface.revision;
             }
         }
+        let (accept, decline) = step_cmds.iter().flatten().fold((false, false), |(a, d), (.., keys)| (a || keys.accept, d || keys.decline));
+        self.hero_offer_keys(accept, decline);
 
         let receive_timer=self.scene.bridge.r.core.profile.clock();
         let mut view: View = match &mut self.authority {
@@ -2420,7 +2719,7 @@ impl BattleController {
                 // freezes it); only a hidden window suspends it.
                 world.set_suspended(hidden);
                 world.set_friendly_fire(settings.interface.get_bool("friendlyFire"));
-                world.poll_publications(receiver, *now_ms)?;
+                self.scene.infantry.poll(world, receiver, *now_ms)?;
                 if self.frames == 60 {
                     eprintln!("local HUD publications: focused={} welcomed={} packets={} corrections={} alive={} active={} visible={}",
                         focused, receiver.welcomed, receiver.packets, receiver.corrections, receiver.own.alive,
@@ -2447,6 +2746,7 @@ impl BattleController {
                     }
                     self.keys_released = halted;
                     cmd.first_person = Some(camera.first_person);
+                    trace_input(&cmd, &flight, &look, self.input.context(), receiver);
                     // A Space battle's pilot controls ride beside the command to the Space seat driver.
                     let pilot_controls = (receiver.control_family == GameFamily::Swbf2 && receiver.space.is_some())
                         .then(|| crate::local::space::controls(&cmd, &look, &flight, extra.use_held));
@@ -2641,6 +2941,7 @@ impl BattleController {
             }
         };
 
+        self.start_launcher()?;
         // closes at battle.over, including when the
         // player was dead or had never spawned. Otherwise an open spawn
         // view would keep the end scoreboard from updating forever.
@@ -2763,18 +3064,23 @@ impl BattleController {
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
-        if page_spawn {self.page_battle.direct(&mut view);}
+        // The first world frame can precede the joining player's own correction.
+        let mission_entry = self.mission_screen.is_some() && self.player_spawns == 0 && !own_alive
+            && !self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some());
+        if page_spawn || mission_entry {self.page_battle.direct(&mut view);}
         let motion=match &self.authority{BattleAuthority::InstantAction{replay,..}=>replay.fleet.vehicle_motion(),BattleAuthority::Online{client,..}=>client.replay.fleet.vehicle_motion()};
         self.scene.vehicle_motion(motion.0,motion.1,dt)?;
+        let pause_blur = self.pause_page.blur_factor(self.pause_menu.is_open);
+        let pause_visual = self.pause_menu.is_open || pause_blur > 0.005;
         super::bench::apply_view(&mut view);
-        self.scene.set_direct(self.direct_allowed && !overlay_active && !self.pause_menu.is_open && !page_spawn && !page_score);
+        self.scene.set_direct(self.direct_allowed && !overlay_active && !pause_visual && !page_spawn && !page_score);
         let behind=if page_spawn {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
         // Instant Action's world stands still behind the pause menu: its
-        // filtered frame is drawn once and shown again until something
-        // that changes it (window size, settings, look).
+        // filtered frame is drawn once and shown again once the 0.25 s open
+        // blur reaches full strength, until something changes it.
         let frozen=self.pause_menu.is_open&&matches!(self.authority,BattleAuthority::InstantAction{..});
         let key=(self.size,settings.interface.revision,self.pause_page.theme.clone());
-        let kept=frozen&&self.pause_page.kept.as_ref()==Some(&key)&&self.pause_page.blur.show_kept(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer);
+        let kept=frozen&&pause_blur>=0.999&&self.pause_page.kept.as_ref()==Some(&key)&&self.pause_page.blur.show_kept(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer);
         if kept {
         } else if behind==super::page_battle::Backdrop::Draw {
             self.scene.draw(&view)?;
@@ -2787,7 +3093,7 @@ impl BattleController {
                 // A kept frame (a slow machine's in-between frame) already holds the stage.
                 if behind!=super::page_battle::Backdrop::Reuse {
                     let class = self.page_battle.class_id;
-                    self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port);
+                    self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port)?;
                     self.page_battle.drawn_behind(&self.scene);
                 }
             } else {
@@ -2796,13 +3102,16 @@ impl BattleController {
             self.scene.bridge.r.core.state.reset();
             self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=pause_groups;
         }
-        if self.pause_menu.is_open {
+        if pause_visual {
             if !kept {
                 let gl=&self.scene.bridge.r.core.gl;
-                self.pause_page.blur.apply(gl,self.scene.canvas.framebuffer,6.);
+                let sigma = 6. * pause_blur;
+                if sigma > 0.05 {
+                    self.pause_page.blur.apply(gl,self.scene.canvas.framebuffer,sigma);
+                }
                 self.pause_page.modal=None;
                 self.pause_page.kept=None;
-                if frozen {
+                if frozen && pause_blur >= 0.999 {
                     match self.pause_page.blur.keep(gl) {
                         Ok(())=>self.pause_page.kept=Some(key),
                         Err(err)=>eprintln!("pause backdrop not kept: {err}"),
@@ -2810,7 +3119,9 @@ impl BattleController {
                 }
             }
             self.scene.bridge.r.core.state.reset();
-            self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=pause_groups;
+            if self.pause_menu.is_open {
+                self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=pause_groups;
+            }
         } else if self.pause_page.kept.take().is_some() {
             self.pause_page.modal=None;
             self.pause_page.blur.forget(&self.scene.bridge.r.core.gl);
@@ -2926,7 +3237,7 @@ impl BattleController {
             if self.page_battle.spawn {
                 let status = super::slint_battle::spawn_battle_status(self);
                 self.page_battle.scale=self.size[0] as f64/self.page_size[0].max(1) as f64;
-                self.page_battle.update(dt,&self.spawn_ctrl.model,&self.spawn_port,self.page_size,&self.pause_page.theme,status.countdown.is_some());
+                self.page_battle.update(dt,&self.spawn_ctrl.model,&self.spawn_port,self.page_size,&self.pause_page.theme,status.countdown.is_some(),self.player_spawns == 0);
                 self.page_battle.map_texture(&mut self.scene,&self.spawn_ctrl.view,self.height);
                 self.scene.bridge.hud_model.batch.begin();
                 super::slint_battle::sync_spawn_hotspots(self);
@@ -3829,7 +4140,7 @@ mod tests {
         use bfe_presentation::network_layout::net_kind;
         let mut receiver = Receiver::new(serde_json::Value::Null);
         let class = HudClassMeta { jedi_controls: true, registry_id: 7, team: 1, roster_order: 0,
-            side: String::new(), class_name: String::new(), display_name: String::new(), weapons: vec![] };
+            side: String::new(), class_name: String::new(), display_name: String::new(), weapons: vec![], weapon_ids: vec![] };
         let classes = [class];
         assert_eq!(swbf2_context(&receiver, &classes), ControlContext::Infantry);
         receiver.own.class = 7;
@@ -3861,6 +4172,7 @@ mod tests {
             roster_order: order,
             display_name: name.into(),
             weapons: vec![],
+            weapon_ids: vec![],
         };
         let classes = [
             class(2, "rep", "rep_soldier", 4, 0),
@@ -3901,6 +4213,27 @@ mod tests {
             port.sync_from_hud(&[[0.; 4]; 8], &[], &summary, false, 1);
             assert_eq!(port.human_state().phase, expected);
         }
+    }
+
+    // A battle whose mission hides its posts (Capture the Flag) opens the
+    // screen with none selected: SPAWN then deploys at a post the authority
+    // lists for the player's team, else one his team holds, never at the
+    // list's first post when that is the enemy's.
+    #[test]
+    fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
+        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true };
+        let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
+        let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
+        let request = |port: &mut LiveSpawnPort, post: &str| {
+            port.request(&SpawnRequest { team: 1, class_name: "yard_guard".into(), post: post.into() });
+            port.pending_spawn.take().unwrap().post_reg_id
+        };
+        assert_eq!(request(&mut port, ""), 2, "a post his team holds, not the enemy's first one");
+        let mut summary = HudOwnSummary { valid: true, team: 1, post_count: 1, ..Default::default() };
+        summary.posts[0] = 4;
+        port.sync_from_hud(&[[0.; 4]; 8], &metas, &summary, false, 1);
+        assert_eq!(request(&mut port, ""), 4, "the authority's eligible post first");
+        assert_eq!(request(&mut port, "west_yard"), 2, "a named post stays");
     }
 
     #[test]
@@ -4049,10 +4382,40 @@ impl Drop for BattleController {
 }
 
 #[cfg(test)]
+mod hero_key_tests {
+    use super::{hero_offer_key, HeroKey};
+
+    // The hero offer's keys act only on an open offer: Decline closes it (first, when both come together);
+    // Accept leaves a living soldier for the deployment screen, or picks the hero's row there.
+    #[test]
+    fn the_offer_keys_follow_the_game() {
+        assert_eq!(hero_offer_key(false, true, false, true, true), HeroKey::Nothing);
+        assert_eq!(hero_offer_key(true, true, false, false, true), HeroKey::Decline);
+        assert_eq!(hero_offer_key(true, true, false, true, true), HeroKey::Decline);
+        assert_eq!(hero_offer_key(true, true, false, true, false), HeroKey::LeaveSoldier);
+        assert_eq!(hero_offer_key(true, false, true, true, false), HeroKey::PickRow);
+        assert_eq!(hero_offer_key(true, false, false, true, false), HeroKey::Nothing, "dying: the screen comes by itself");
+        assert_eq!(hero_offer_key(true, true, false, false, false), HeroKey::Nothing);
+    }
+
+    // The offer names the keys the player has: by default F1 and F2 (the keys the game's text names, though Page
+    // Up and Page Down are bound ahead of them); rebound, the new binding's leading key.
+    #[test]
+    fn the_offer_names_the_players_bindings() {
+        let mut settings = bfe_interface::Settings::default();
+        assert_eq!(crate::app::battle::screens::hero_key_captions(&settings, |_| None), ["F1".to_string(), "F2".to_string()]);
+        let mut accept = std::collections::BTreeMap::new();
+        accept.insert("presses.accept".to_string(), vec!["KeyK".to_string()]);
+        settings.swbf2_bindings.insert(bfe_interface::hotkeys::ControlContext::Infantry, accept);
+        assert_eq!(crate::app::battle::screens::hero_key_captions(&settings, |_| None), ["K".to_string(), "F2".to_string()]);
+    }
+}
+
+#[cfg(test)]
 mod startup_policy_tests {
     use super::initial_policy;
     #[test]
-    #[ignore = "requires the prepared mission_setup_fixture.py test copy and BFE_DEV_SWBF2_IA=1"]
+    #[ignore = "requires the prepared mission_setup_fixture.py test copy"]
     fn a_setup_draw_reaches_the_menu_loading_error_before_opening_a_scene() {
         use super::*;
         let root = std::path::PathBuf::from(std::env::var_os("BFE_SETUP_TEST_CONTENT").unwrap());
@@ -4061,7 +4424,6 @@ mod startup_policy_tests {
         let folder = root.parent().and_then(std::path::Path::parent).unwrap();
         assert_eq!(bfe_content::layout::family_dir(folder, GameFamily::Swbf2), root,
             "BFE_SETUP_TEST_CONTENT must name <folder>/swbf2/.content");
-        assert!(super::super::instant::enabled(), "the 2005 battles open only with BFE_DEV_SWBF2_IA=1");
         let mut request = BattleRequest::single("swbf2/tat2", Some("gcw")).unwrap();
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
@@ -4124,12 +4486,77 @@ impl BotSettings {
     }
 }
 
+/// A 2004 battle's bots with Instant Action's AI units per team: a share of the
+/// map's own count (the game's 16 is all of it; a 2004 map fields no more than
+/// its own), else the Options screen's battle size.
+fn swbf1_population(bots: bfe_sim::world::admit::Bots, units_per_team: Option<u32>) -> bfe_sim::world::admit::Bots {
+    match units_per_team {
+        Some(units) => bfe_sim::world::admit::Bots { scale_percent: (units.min(16) * 100 / 16).max(1) as u8, ..bots },
+        None => bots,
+    }
+}
+
+/// The bot settings of a battle: the Options screen's, with the AI type and
+/// difficulty Instant Action's Global page chose when the battle came from it.
+fn battle_bots(options: &BotSettings, chosen: Option<&bfe_shell::launch::BattleAi>) -> BotSettings {
+    match chosen {
+        Some(ai) => BotSettings { mode: ai.mode.clone(), difficulty: ai.difficulty.clone(), ..options.clone() },
+        None => options.clone(),
+    }
+}
+
+/// The AI units per team a 2005 mission fields: none when the player turned the
+/// AI off, else the count chosen for the battle, else the mission's own.
+fn swbf2_ai_units_per_team(population: &bfe_sim::world::admit::Bots, chosen: Option<u32>) -> Option<u32> {
+    if population.fielded { chosen } else { Some(0) }
+}
+
+#[cfg(test)]
+mod ai_units_tests {
+    use bfe_sim::world::admit::Bots;
+
+    // AI off fields no 2005 bots at all, whatever count was chosen; with the AI
+    // on, the chosen count, else the mission's own.
+    // Instant Action's AI units per team on a 2004 battle: a share of the map's
+    // own count, never more; the game's 16 (no count sent) keeps the battle size.
+    #[test]
+    fn a_2004_battle_fields_its_share_of_the_maps_own_ai_units() {
+        let full = bfe_sim::world::admit::Bots::read("enhanced", "medium", "full");
+        assert_eq!(super::swbf1_population(full, None).scale_percent, 100);
+        assert_eq!(super::swbf1_population(full, Some(8)).scale_percent, 50);
+        assert_eq!(super::swbf1_population(full, Some(32)).scale_percent, 100, "no more than the map's own");
+        assert_eq!(super::swbf1_population(full, Some(1)).scale_percent, 6);
+    }
+
+    // A battle launched from Instant Action fields the AI its Global page chose
+    // (type and difficulty); any other keeps the Options screen's.
+    #[test]
+    fn an_instant_action_battle_takes_the_ai_its_global_page_chose() {
+        let options = super::BotSettings { mode: "enhanced".into(), difficulty: "medium".into(), heroes: true, size: "full".into(), friendly_fire: true };
+        let chosen = bfe_shell::launch::BattleAi { mode: "off".into(), difficulty: "hard".into(), units_per_team: None, rules: Default::default() };
+        let bots = super::battle_bots(&options, Some(&chosen));
+        assert_eq!((bots.mode.as_str(), bots.difficulty.as_str(), bots.heroes, bots.size.as_str()), ("off", "hard", true, "full"));
+        assert_eq!(super::battle_bots(&options, None).mode, "enhanced");
+    }
+
+    #[test]
+    fn a_2005_battle_with_the_ai_off_fields_no_bots() {
+        let off = Bots::read("off", "medium", "full");
+        let on = Bots::read("enhanced", "hard", "full");
+        assert_eq!(super::swbf2_ai_units_per_team(&off, Some(12)), Some(0));
+        assert_eq!(super::swbf2_ai_units_per_team(&off, None), Some(0));
+        assert_eq!(super::swbf2_ai_units_per_team(&on, Some(12)), Some(12));
+        assert_eq!(super::swbf2_ai_units_per_team(&on, None), None);
+    }
+}
+
 #[cfg(test)]
 mod family_tests {
     use super::{BattleController, BotSettings};
     use bfe_shell::launch::{parse_rotation, BattleRequest, GameFamily};
 
-    const UNAVAILABLE: &str = "Battlefront II (2005) is not available in this build";
+    // What a 2005 battle meets with no prepared 2005 game data: its content.
+    const UNPREPARED: &str = "Content: missing mission world";
 
     fn prepare(request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
@@ -4156,23 +4583,26 @@ mod family_tests {
         }
     }
 
+    // Each slot of a mixed playlist reaches its own game's content, however it
+    // is reached: here neither game is prepared, so each meets its missing data.
     #[test]
-    fn a_2005_battle_is_refused_before_content_whichever_way_it_is_reached() {
+    fn each_slot_of_a_mixed_playlist_reaches_its_own_games_content() {
         let mixed = parse_rotation(Some("swbf1/tat2:gcw:conquest,swbf2/tat2:gcw:eli"));
         let first = BattleRequest::from_rotation(None, None, mixed.clone(), 0, false).unwrap();
         assert_eq!(prepare(first.clone(), 0), "missing map mission metadata");
-        assert_eq!(prepare(first.next(|| 0.5), 1), UNAVAILABLE);
-        assert_eq!(prepare(first, 1), UNAVAILABLE, "a direct index plays that slot");
-        // An override naming the other game plays the override.
+        assert_eq!(prepare(first.next(|| 0.5), 1), UNPREPARED);
+        assert_eq!(prepare(first, 1), UNPREPARED, "a direct index plays that slot");
+        // An override naming the other game plays the override (with the 2004
+        // entry's mode): it reaches the 2005 game's content, missing here.
         let over = BattleRequest::from_rotation(Some("swbf2/tat2"), None, parse_rotation(Some("swbf1/tat2:gcw:conquest")), 0, false).unwrap();
         assert_eq!(over.battle_at(0).family, GameFamily::Swbf2);
-        assert_eq!(prepare(over, 0), UNAVAILABLE);
+        assert!(["Content: invalid scripted mission selection", UNPREPARED].contains(&prepare(over, 0).as_str()));
         let back = BattleRequest::from_rotation(Some("swbf1/tat2"), None, parse_rotation(Some("swbf2/tat2:gcw:eli")), 0, false).unwrap();
         let planned = back.battle_at(0);
         assert_eq!((planned.family, planned.mode), (GameFamily::Swbf1, "conquest"));
         assert_eq!(prepare(back, 0), "missing map mission metadata");
         let bare = BattleRequest::from_rotation(Some("tat2"), None, parse_rotation(Some("swbf2/tat2:gcw:eli")), 0, false).unwrap();
-        assert_eq!(prepare(bare, 0), UNAVAILABLE);
+        assert_eq!(prepare(bare, 0), UNPREPARED);
     }
 
     // Serves one body to every connection and counts the connections.
@@ -4244,6 +4674,7 @@ mod family_tests {
                 fallbacks: vec![second],
                 player_name: "Pilot".into(),
                 refused: None,
+                password: None,
             };
             let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
             let root = std::path::Path::new("/nonexistent/content");

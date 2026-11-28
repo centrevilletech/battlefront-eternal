@@ -8,6 +8,7 @@ pub(super) struct Director {
     turn: f64,
     aim: Quaternion,
     active: bool,
+    fixed: bool,
     cut: bool,
 }
 fn position(shot: CameraShot) -> V {
@@ -37,14 +38,18 @@ impl Director {
             turn: 1.,
             aim: Quaternion::default(),
             active: false,
+            fixed: false,
             cut: false,
         }
     }
-    /// The screen opens on a shot chosen at random, then the picked post's best shot takes over
-    /// (open(): director.show(random), then follow(post)).
-    pub fn open(&mut self) {
+    /// A mission opens on its first placement and holds it while the player chooses.
+    /// A moving backdrop starts on a random placement and follows the picked post.
+    pub fn open(&mut self, fixed: bool) {
+        self.fixed = fixed;
         self.active = !self.shots.is_empty();
-        if self.active {
+        if self.active && fixed {
+            self.show(0);
+        } else if self.active {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos() as usize);
@@ -66,7 +71,7 @@ impl Director {
     /// A post picked: the shot that best sees it, turned part way toward it. Only a different shot
     /// cuts and restarts the hold; the same shot keeps its age (ShotDirector.follow).
     pub fn follow(&mut self, p: [f64; 3]) {
-        if self.shots.is_empty() {
+        if self.fixed || self.shots.is_empty() {
             return;
         }
         let point = V::new(p[0], p[1], p[2]);
@@ -101,6 +106,9 @@ impl Director {
     pub fn update(&mut self, dt: f64) -> Option<CameraShot> {
         if !self.active {
             return None;
+        }
+        if self.fixed {
+            return Some(self.shots[self.index]);
         }
         self.age += dt;
         if self.age >= HOLD {
@@ -148,9 +156,25 @@ mod tests {
     }
 
     #[test]
+    fn the_first_mission_shot_holds_through_post_changes() {
+        let first = shots()[0];
+        let mut director = Director::new(shots());
+        director.open(true);
+        for point in [[55., 0., -30.], [-40., 0., -30.]] {
+            director.follow(point);
+            let view = director.update(HOLD + 1.).unwrap();
+            assert_eq!(view.position, first.position);
+            assert_eq!(view.quaternion, first.quaternion);
+        }
+        director.open(false);
+        director.follow([55., 0., -30.]);
+        assert_eq!(director.index, 1);
+    }
+
+    #[test]
     fn a_post_picks_the_shot_that_sees_it_and_cuts_once() {
         let mut director = Director::new(shots());
-        director.open();
+        director.open(false);
         director.index = 0;
         director.take_cut();
         director.follow([55., 0., -30.]);
@@ -162,7 +186,7 @@ mod tests {
     #[test]
     fn following_a_post_in_the_same_shot_keeps_the_hold_running() {
         let mut director = Director::new(shots());
-        director.open();
+        director.open(false);
         director.follow([55., 0., -30.]);
         director.update(4.);
         director.follow([60., 0., -40.]);
@@ -172,7 +196,7 @@ mod tests {
     #[test]
     fn a_shot_is_held_for_eleven_seconds_then_the_next_one_cuts_in() {
         let mut director = Director::new(shots());
-        director.open();
+        director.open(false);
         director.follow([55., 0., -30.]);
         director.take_cut();
         director.update(10.9);

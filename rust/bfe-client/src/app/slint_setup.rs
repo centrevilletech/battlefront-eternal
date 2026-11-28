@@ -44,10 +44,17 @@ pub(super) struct SetupHostState {
     left_out_items: Rc<VecModel<SharedString>>,
     action_row_1: Rc<VecModel<SetupActionItem>>,
     action_row_2: Rc<VecModel<SetupActionItem>>,
+    action_row_3: Rc<VecModel<SetupActionItem>>,
     disk_leds: Rc<VecModel<Color>>,
     /// The viewport size and look the backdrop pattern image was built for.
     pattern_key: Option<(usize, usize, usize)>,
+    /// When the search for the games began: a quick search shows no panel at all.
+    searching_since: Option<std::time::Instant>,
 }
+
+/// A search that ends within this time shows the page and logo only, never a panel that
+/// would flash for a few frames.
+const QUIET_SEARCH: std::time::Duration = std::time::Duration::from_millis(700);
 
 impl SlintHost {
     pub(super) fn register_setup_callbacks(&self) {
@@ -69,6 +76,7 @@ impl SlintHost {
         model.set_left_out_items(self.setup.left_out_items.clone().into());
         model.set_action_row_1(self.setup.action_row_1.clone().into());
         model.set_action_row_2(self.setup.action_row_2.clone().into());
+        model.set_action_row_3(self.setup.action_row_3.clone().into());
         model.set_disk_led_colors(self.setup.disk_leds.clone().into());
         {
             let q = self.setup.actions.clone();
@@ -127,23 +135,43 @@ impl SlintHost {
     }
 
     pub(super) fn sync_setup(&mut self, shell: &ShellHost, state: &StartupContentState) {
+        if !matches!(state, StartupContentState::Searching(_)) {
+            self.setup.searching_since = None;
+        }
+        let boot = SetupView { boot: true, busy: true, ..Default::default() };
         let (view, cursor, focus) = match state {
-            StartupContentState::Ready(_) => {
-                self.set_setup_visible(false);
-                return;
+            // The menu loads behind the page and its logo: no other screen comes between. The
+            // load holds the frame, so the loading disk (which would stop turning) is left out.
+            StartupContentState::Ready(_) => (SetupView { boot: true, ..Default::default() }, NO_ACTION, None),
+            StartupContentState::Searching(_)
+                if self.setup.searching_since.get_or_insert_with(std::time::Instant::now).elapsed() < QUIET_SEARCH =>
+            {
+                (boot, NO_ACTION, None)
             }
             StartupContentState::Searching(_) => (
-                SetupView {
-                    title: "SEARCHING FOR STAR WARS BATTLEFRONT".into(),
-                    detail: "Looking through your Steam and GOG libraries.".into(),
-                    busy: true,
-                    ..Default::default()
+                if bfe_family::GameFamily::Swbf2.is_available() {
+                    SetupView {
+                        title: "LOOKING FOR YOUR GAMES".into(),
+                        detail: "Looking for Star Wars: Battlefront (2004) and Star Wars: Battlefront II (2005) in your Steam and GOG libraries.".into(),
+                        busy: true,
+                        ..Default::default()
+                    }
+                } else {
+                    SetupView {
+                        title: "SEARCHING FOR STAR WARS BATTLEFRONT".into(),
+                        detail: "Looking through your Steam and GOG libraries.".into(),
+                        busy: true,
+                        ..Default::default()
+                    }
                 },
                 0,
                 None,
             ),
-            StartupContentState::Preparing { latest, .. } => {
-                (first_run::progress_view(latest), 0, None)
+            StartupContentState::Preparing { latest, queue, .. } => {
+                (first_run::preparing_view(latest, queue), 0, None)
+            }
+            StartupContentState::UpdatingSound { latest, started_at, .. } => {
+                (first_run::sound_update_view(latest, started_at.elapsed().as_secs_f64()), NO_ACTION, None)
             }
             // lights no button while a transfer runs: CANCEL carries no `primary` flag.
             StartupContentState::Transfer(work) => (work.view(), NO_ACTION, None),
@@ -322,6 +350,11 @@ impl StandaloneWindowApp {
                                 return true;
                             }
                             Key::Named(NamedKey::Escape) => {
+                                // Escape goes back one step: to the menu, on a card that offers it.
+                                if let Some(index) = model.escape_action() {
+                                    self.first_run_action(index);
+                                    return true;
+                                }
                                 model.message = None;
                                 model.cursor = 0;
                                 model.focus = None;
@@ -360,6 +393,7 @@ fn sync_view_to_model(
 ) {
     let model = root.global::<SetupModel>();
     model.set_visible(true);
+    model.set_panel_visible(!view.boot);
     model.set_listing(view.listing);
     model.set_busy(view.busy);
     model.set_warning(view.warning);
@@ -522,7 +556,7 @@ fn sync_view_to_model(
         };
         let chars: Vec<_> = shown.encode_utf16().collect();
         let bw = (button_font.width(&chars, fs / 64., fs * tracking) + fs * 2.8).max(min_bw);
-        if used + bw > inner && !rows.last().unwrap().is_empty() && rows.len() < 2 {
+        if used + bw > inner && !rows.last().unwrap().is_empty() && rows.len() < 3 {
             rows.push(Vec::new());
             used = 0.0;
         }
@@ -534,8 +568,10 @@ fn sync_view_to_model(
     }
     let row1 = rows.first().cloned().unwrap_or_default();
     let row2 = rows.get(1).cloned().unwrap_or_default();
+    let row3 = rows.get(2).cloned().unwrap_or_default();
     sync_rows(&cache.action_row_1, &row1);
     sync_rows(&cache.action_row_2, &row2);
+    sync_rows(&cache.action_row_3, &row3);
     model.set_selected_action(if cursor == NO_ACTION {
         -1
     } else {
@@ -544,12 +580,15 @@ fn sync_view_to_model(
 
     if let Some(link_idx) = view.link_action {
         model.set_details_visible(true);
+        let label = view.actions.get(link_idx).map(String::as_str).unwrap_or("");
+        model.set_details_label(if label.ends_with("FOLDERS") { label.into() } else { "".into() });
         model.set_show_details(!view.logs.is_empty());
         model.set_details_focused(focus == Some(link_idx));
         let start = view.logs.len().saturating_sub(80);
         model.set_log_text(view.logs[start..].join("\n").into());
     } else {
         model.set_details_visible(false);
+        model.set_details_label("".into());
         model.set_show_details(false);
         model.set_details_focused(false);
         model.set_log_text("".into());

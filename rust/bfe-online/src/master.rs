@@ -233,7 +233,7 @@ impl MasterClient {
             .timeout_global(Some(timeout))
             .ip_family(ip_family.into_ureq())
             .build();
-        let agent = Agent::new_with_config(config);
+        let agent = crate::http::agent(config);
         Self {
             base_url: normalize_base_url(&base_url.into()),
             identity,
@@ -451,6 +451,56 @@ mod tests {
         assert_eq!(read.servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         let empty: ServersEnvelope = serde_json::from_str("{}").unwrap();
         assert!(empty.servers.is_empty());
+    }
+
+    // No listed entry, however malformed, empties the list or hides another:
+    // every field of a readable entry (its own, its battle's, its rotation's)
+    // replaced by each hostile value or left out, entries that are not objects,
+    // and one nested deeper than any reader follows, each between two good
+    // entries, leave both good entries listed, in order.
+    #[test]
+    fn no_entry_however_malformed_empties_the_list() {
+        use serde_json::{json, Value};
+        let good = |id: &str| json!({"id": id, "name": "Good", "address": "192.0.2.1", "port": 18451, "players": 2,
+            "maxPlayers": 16, "simulation": "bfe-sim-1", "protocol": 1, "latencyMs": 30, "password": true,
+            "battle": {"map": "nab2", "mapName": "NABOO: THEED", "side": "rep", "era": "cw", "mode": "conquest"},
+            "rotation": ["swbf1/nab2:rep:conquest", {"map": "swbf2/tat2", "era": "gcw", "mode": "eli", "family": "swbf2"}]});
+        let hostile = [Value::Null, json!(true), json!(7), json!(-1), json!(1e300), json!(""), json!("x".repeat(100_000)),
+            json!([]), json!({}), json!([null]), json!({"x": null}), json!(["swbf9/a:b:c"]), json!({"family": "swbf9"})];
+        let mut bad: Vec<Value> = vec![Value::Null, json!(1), json!("server"), json!([]), json!(true), json!({})];
+        let base = good("bad");
+        for key in base.as_object().unwrap().keys() {
+            let mut gone = base.clone();
+            gone.as_object_mut().unwrap().remove(key);
+            bad.push(gone);
+            for value in &hostile {
+                let mut entry = base.clone();
+                entry[key] = value.clone();
+                bad.push(entry);
+            }
+        }
+        for key in ["map", "mapName", "side", "era", "mode", "family"] {
+            for value in &hostile {
+                let mut entry = base.clone();
+                entry["battle"][key] = value.clone();
+                bad.push(entry);
+            }
+        }
+        for at in 0..2 {
+            for value in &hostile {
+                let mut entry = base.clone();
+                entry["rotation"][at] = value.clone();
+                bad.push(entry);
+            }
+        }
+        let deep = format!("{}{}", "[".repeat(4000), "]".repeat(4000));
+        let lists = bad.iter().map(|entry| entry.to_string()).chain([deep]);
+        for (at, entry) in lists.enumerate() {
+            let list = format!(r#"{{"servers":[{},{entry},{}]}}"#, good("first"), good("last"));
+            let read: ServersEnvelope = serde_json::from_str(&list).unwrap_or_else(|e| panic!("case {at}: the list is refused: {e}"));
+            let ids: Vec<&str> = read.servers.iter().map(|s| s.id.as_str()).collect();
+            assert!(ids.first() == Some(&"first") && ids.last() == Some(&"last"), "case {at}: {ids:?}");
+        }
     }
 
     // Minimal HTTP/1.1 request reader for loopback mock master tests: reads

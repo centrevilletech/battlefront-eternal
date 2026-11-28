@@ -101,6 +101,9 @@ pub struct ObjectiveAgent {
     pub job_at: f64,
     pub job: Option<JobRef>,
     pub service: Option<ServiceState>,
+    /// 2005: failed walks to the post in a row, and when the next walk starts (0: none waits).
+    pub failed_walks: u8,
+    pub retry_at: f64,
 }
 
 impl ObjectiveAgent {
@@ -123,6 +126,8 @@ impl ObjectiveAgent {
             job_at: -1.0,
             job: None,
             service: None,
+            failed_walks: 0,
+            retry_at: 0.0,
         }
     }
 }

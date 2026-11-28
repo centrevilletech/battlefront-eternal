@@ -220,6 +220,8 @@ TIP_WIDTH = 400 - 2 * 18  # text area with the minimum panel insets
 
 
 def _locale_table(data, start, end):
+    """A language's strings by key. A table can list a key twice, its computer wording first and a game pad's
+    wording (with button names) after it: the computer game shows the computer wording, so that one is kept."""
     table = {}
     while start < end:
         if end - start <= 8 and not any(data[start:end]):
@@ -231,7 +233,7 @@ def _locale_table(data, start, end):
             raise ConfigError("invalid localization record size or terminator")
         if len(table) >= 65536:
             raise ConfigError("too many localized strings")
-        table[key] = data[start + 6:start + size].decode("utf-16-le").rstrip("\0")
+        table.setdefault(key, data[start + 6:start + size].decode("utf-16-le").rstrip("\0"))
         start += size
     return table
 

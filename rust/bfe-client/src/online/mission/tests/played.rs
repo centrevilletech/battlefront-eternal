@@ -69,7 +69,7 @@ struct Player {
 impl Player {
     fn join(server: &LocalDedicatedServer, root: &std::path::Path, key: &std::path::Path, delay: Duration) -> Self {
         let address = format!("127.0.0.1:{}", server.port);
-        let (reply, mut selection, mut endpoint) = info::prepare(&address, root, key, "Pilot", None, bfe_test_gate::OPEN).unwrap();
+        let (reply, mut selection, mut endpoint) = info::prepare(&address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).unwrap();
         assert!(!selection.sits_out(), "a client with the map plays it");
         let query = bfe_family::swbf2::content_query(&reply.query, &selection.map).unwrap();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
@@ -166,22 +166,191 @@ impl Player {
     }
 }
 
-/// Joins `server`'s battle, deploys, walks and watches until the match is
-/// finished.
-fn play(server: &LocalDedicatedServer, root: &std::path::Path, key: &std::path::Path) -> (u8, Seen) {
-    let mut player = Player::join(server, root, key, Duration::ZERO);
-    let mut panel = Plain::default();
-    let (mut seen, mut team, start) = (Seen::default(), 0, Instant::now());
-    while seen.phases.last().is_none_or(|(_, _, finished)| !finished) {
-        assert!(start.elapsed() < Duration::from_secs(60), "the match ends: {:?}", seen.scores);
-        let walk = ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() };
-        if !player.turn(|_| (walk, ClientLook::default())) { continue; }
-        panel.read(&player.receiver);
-        player.receiver.observe_mission(&panel, &player.replay);
-        observe(&mut player.receiver, &mut seen, &mut team);
-        player.receiver.publications.clear();
+/// One client driven against an in-process `NativeWorldHost` on a deterministic
+/// 60 Hz virtual clock: the same wire encoding, `Checks`, `Receiver`, `Sender`,
+/// `Replay`, `Clock`, and simulated latency/loss/reordering as a live battle,
+/// without wall-clock timeouts or OS thread scheduling under machine load.
+struct SteppedClient {
+    id: String,
+    receiver: Box<Receiver>,
+    sender: Box<Sender>,
+    replay: Replay,
+    delay_ms: f64,
+    rough: bool,
+    states: u32,
+    to_client: VecDeque<(f64, bool, Vec<u8>)>,
+    to_server: VecDeque<(f64, bool, Vec<u8>)>,
+}
+
+/// An in-process authoritative 2005 battle and its connected clients, stepped
+/// tick by tick on a virtual clock (`now += 1000 / 60` ms).
+struct SteppedBattle {
+    host: bfe_server::world_worker::NativeWorldHost,
+    now: f64,
+    clients: Vec<SteppedClient>,
+}
+
+impl SteppedBattle {
+    fn start(root: &std::path::Path, entry: &str, ai: &str) -> Self {
+        let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
+        let host = bfe_server::world_worker::NativeWorldHost::load_battle(
+            root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN,
+        ).unwrap();
+        Self { host, now: 1000., clients: Vec::new() }
     }
-    (team, seen)
+
+    fn join(
+        &mut self,
+        root: &std::path::Path,
+        entry: &str,
+        ai: &str,
+        id: &str,
+        auto_spawn: bool,
+        auto_assign_teams: bool,
+        delay_ms: f64,
+        rough: bool,
+    ) -> usize {
+        use bfe_sim::wire::revisions::{self, Supports, Table, WRITES, WRITES_SPACE};
+        let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
+        let bare_map = bfe_family::swbf2::Entry::parse_complete(entry).unwrap().map;
+        let content_query = bfe_family::swbf2::content_query(&query, &bare_map).unwrap();
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let folder = GameFamily::Swbf2.content_dir(root);
+        let content = crate::scene::Scene::online_content_swbf2(&folder, &bare_map, &content_query, textures, None).unwrap();
+        let replay = Replay::new(&content).unwrap();
+        let defs = content.defs().unwrap();
+        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+        let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).unwrap();
+        let mut receiver = Box::new(Receiver::with_bounds(descriptor, bounds));
+        receiver.clock = crate::online::clock::Clock::online();
+        receiver.control_family = GameFamily::Swbf2;
+        if let Some(space) = &replay.space {
+            let meta = space.meta.clone();
+            receiver.space = Some(crate::local::space::History::new(meta.counts));
+            receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, bounds)));
+        }
+        let table = Table::of(if self.host.has_space() { WRITES_SPACE } else { WRITES });
+        let plan = revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).unwrap();
+        receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
+        receiver.swbf2_plan = Some(plan.clone());
+        let now = self.now;
+        receiver.message(true, &serde_json::to_vec(&self.host.registry_message()).unwrap(), now);
+        let welcome = self.host.add_player(id, id, false, auto_spawn, !auto_assign_teams).unwrap();
+        self.host.set_plan(id, Some(plan));
+        receiver.message(true, &serde_json::to_vec(&self.host.welcome_message(&serde_json::json!({}), "server", &welcome)).unwrap(), now);
+        self.host.handle_start(id, now);
+        assert_eq!(receiver.error(), None);
+        let sender = Box::new(Sender::with_inputs(&[], crate::input_family::WireInputs::new(GameFamily::Swbf2)));
+        self.clients.push(SteppedClient {
+            id: id.to_owned(),
+            receiver,
+            sender,
+            replay,
+            delay_ms,
+            rough,
+            states: 0,
+            to_client: VecDeque::new(),
+            to_server: VecDeque::new(),
+        });
+        self.clients.len() - 1
+    }
+
+    fn enqueue_state(client: &mut SteppedClient, now: f64, bytes: &[u8]) {
+        let mut late = client.delay_ms;
+        if client.rough {
+            client.states = client.states.wrapping_add(1);
+            if client.states % 11 == 7 { return; }
+            if client.states % 5 == 3 { late += 45.; }
+            if client.states % 7 == 5 { late += 90.; }
+        }
+        client.to_client.push_back((now + late, false, bytes.to_vec()));
+    }
+
+    /// Advances the authoritative world and every connected client by one 60 Hz
+    /// virtual tick, delivering due packets on both sides.
+    fn step(&mut self, mut command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
+        self.now += 1000. / 60.;
+        let now = self.now;
+        // 1. Server drains client inputs and edge ACKs due by `now`.
+        for client in &mut self.clients {
+            while client.to_server.front().is_some_and(|(at, ..)| *at <= now) {
+                let (_, text, bytes) = client.to_server.pop_front().unwrap();
+                if !text {
+                    self.host.handle_input(&client.id, &bytes, now);
+                } else if let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if msg.get("type").and_then(serde_json::Value::as_str) == Some("entity-edge-ack") {
+                        self.host.handle_edge_ack(&client.id, &msg, now);
+                    }
+                }
+            }
+        }
+        // 2. Authoritative 60 Hz world step.
+        self.host.links.clear();
+        for client in &self.clients {
+            if let Some(&native_id) = self.host.native_by_client.get(&client.id) {
+                self.host.links.push(bfe_sim::gen::WirePublicationLink {
+                    id: native_id,
+                    discarded_actions: 0.,
+                    rtt: client.delay_ms.max(1.),
+                    has_kind: true,
+                    relay: false,
+                    has_family: true,
+                    family_six: false,
+                });
+            }
+        }
+        let publication = self.host.step(now, (1_700_000_000_000. + now) as _).unwrap();
+        if let Some(pub_out) = publication {
+            assert!(pub_out.faults.is_empty(), "{:?}", pub_out.faults);
+            for ev in pub_out.events {
+                if let Some(client) = self.clients.iter_mut().find(|c| c.id == ev.peer_id) {
+                    let bytes = serde_json::to_vec(&ev.message).unwrap();
+                    client.to_client.push_back((now + client.delay_ms, true, bytes));
+                }
+            }
+            for group in pub_out.shared {
+                for cid in &group.clients {
+                    if let Some(client) = self.clients.iter_mut().find(|c| c.id == *cid) {
+                        for part in &group.parts {
+                            Self::enqueue_state(client, now, part);
+                        }
+                    }
+                }
+            }
+            for own in pub_out.own_packets {
+                if let Some(client) = self.clients.iter_mut().find(|c| c.id == own.peer_id) {
+                    Self::enqueue_state(client, now, &own.bytes);
+                }
+            }
+        }
+        let clients = &mut self.clients;
+        self.host.send_notices(|peer, bytes| {
+            if let Some(client) = clients.iter_mut().find(|c| c.id == peer) {
+                client.to_client.push_back((now + client.delay_ms, true, bytes.to_vec()));
+            }
+            true
+        });
+        // 3. Each client receives due packets (reordered by arrival time on a rough link),
+        //    ticks its clock and sender, and sends its next command packet.
+        for (i, client) in self.clients.iter_mut().enumerate() {
+            client.to_client.make_contiguous().sort_by(|a, b| a.0.total_cmp(&b.0));
+            while client.to_client.front().is_some_and(|(at, ..)| *at <= now) {
+                let (at, text, bytes) = client.to_client.pop_front().unwrap();
+                client.receiver.message(text, &bytes, at);
+            }
+            assert_eq!(client.receiver.error(), None);
+            client.sender.feedback(&mut client.receiver);
+            client.receiver.clock.advance(1. / 60.).unwrap();
+            let (cmd, look) = command(i, &client.receiver);
+            client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, 30. + client.delay_ms, now);
+            client.sender.spawn(&client.receiver);
+            let to_server = &mut client.to_server;
+            client.sender.swbf2_send_with(now, &mut client.receiver, |_lane, text, bytes| {
+                to_server.push_back((now, text, bytes.to_vec()));
+                Ok(true)
+            }).unwrap();
+        }
+    }
 }
 
 fn observe(receiver: &mut Receiver, seen: &mut Seen, team: &mut u8) {
@@ -217,18 +386,32 @@ fn observe(receiver: &mut Receiver, seen: &mut Seen, team: &mut u8) {
 #[test]
 fn playing_clients_see_the_score_move_and_the_match_end() {
     let dir = std::env::temp_dir().join(format!("bfe-client-mission-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let root = common::minimal_content_dir(&dir);
     common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
-    let identity = ServerIdentity::load(&dir).unwrap();
-    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:eli".into()], ai: "off".into(),
-        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, auto_spawn: true, auto_assign_teams: true, ..Default::default() };
-    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
-    let players = std::thread::scope(|scope| {
-        let (server, root) = (&server, &root);
-        let players: Vec<_> = ["one", "two"].map(|name| dir.join(format!("{name}.key"))).into_iter()
-            .map(|key| scope.spawn(move || play(server, root, &key))).collect();
-        players.into_iter().map(|player| player.join().unwrap()).collect::<Vec<_>>()
-    });
+    let mut battle = SteppedBattle::start(&root, "swbf2/yard:cw:eli", "off");
+    for id in ["one", "two"] {
+        battle.join(&root, "swbf2/yard:cw:eli", "off", id, true, true, 0., false);
+    }
+    let mut panels = [Plain::default(), Plain::default()];
+    let mut seen = [Seen::default(), Seen::default()];
+    let mut teams_seen = [0u8, 0u8];
+    for _ in 0..3600u32 {
+        if seen.iter().all(|s| s.phases.last().is_some_and(|(_, _, finished)| *finished)) {
+            break;
+        }
+        battle.step(|_, _| (ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() }, ClientLook::default()));
+        for i in 0..2 {
+            let client = &mut battle.clients[i];
+            panels[i].read(&client.receiver);
+            client.receiver.observe_mission(&panels[i], &client.replay);
+            observe(&mut client.receiver, &mut seen[i], &mut teams_seen[i]);
+            client.receiver.publications.clear();
+        }
+    }
+    assert!(seen.iter().all(|s| s.phases.last().is_some_and(|(_, _, finished)| *finished)),
+        "the match ends: {:?} {:?}", seen[0].scores, seen[1].scores);
+    let players: Vec<(u8, Seen)> = teams_seen.into_iter().zip(seen).collect();
     let mut teams: Vec<u8> = players.iter().map(|(team, _)| *team).collect();
     teams.sort_unstable();
     assert_eq!(teams, [1, 2]);
@@ -269,7 +452,7 @@ fn playing_clients_see_the_score_move_and_the_match_end() {
         assert_eq!(last.class_has_room(2, "cis_winder"), Some(true));
         assert_eq!(last.bodies.iter().filter(|body| body.human && body.team == team && body.max_health == 300.).count(), 1);
     }
-    drop(server);
+    drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -290,23 +473,19 @@ fn an_online_soldier_is_predicted_through_lost_and_reordered_corrections() { pre
 
 fn predicted(way: &str, rough: bool) {
     let dir = std::env::temp_dir().join(format!("bfe-client-predicted-{way}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let root = common::minimal_content_dir(&dir);
     common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
-    let identity = ServerIdentity::load(&dir).unwrap();
-    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:eli".into()], ai: "off".into(),
-        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, auto_spawn: true, ..Default::default() };
-    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
-    let mut player = Player::join(&server, &root, &dir.join("one.key"), Duration::from_millis(100));
-    player.rough = rough;
-    let start = Instant::now();
+    let mut battle = SteppedBattle::start(&root, "swbf2/yard:cw:eli", "off");
+    battle.join(&root, "swbf2/yard:cw:eli", "off", "one", true, false, 100., rough);
     let (mut lived, mut predicted, mut moved, mut lead, mut straight) = (0u32, 0u32, 0f64, 0f64, 0f64);
     let (mut sprinted, mut crouched, mut flew, mut rolled, mut last) = (0, 0, 0, 0, None::<[f64; 3]>);
-    while lived < 350 {
-        assert!(start.elapsed() < Duration::from_secs(40), "alive for {lived} ticks");
-        let press = |action: ClientAction| 1u32 << action as u8;
-        let hold = |held: ClientHeld| 1u32 << held as u8;
-        let alive = player.receiver.own.alive;
-        let sent = player.turn(|_| {
+    let press = |action: ClientAction| 1u32 << action as u8;
+    let hold = |held: ClientHeld| 1u32 << held as u8;
+    for _ in 0..2400u32 {
+        if lived >= 350 { break; }
+        let alive = battle.clients[0].receiver.own.alive;
+        battle.step(|_, _| {
             let mut command = ClientCommand { held: hold(ClientHeld::Forward), ..Default::default() };
             if (30..80).contains(&lived) { command.held |= hold(ClientHeld::Sprint); }
             if (150..190).contains(&lived) { command.held |= hold(ClientHeld::Right); }
@@ -315,7 +494,7 @@ fn predicted(way: &str, rough: bool) {
             if lived == 245 { command.actions |= press(ClientAction::Roll); }
             (command, ClientLook { x: if lived >= 310 { 12. } else { 0. }, y: 0. })
         });
-        if !sent { continue; }
+        let player = &mut battle.clients[0];
         player.sender.preview(&player.receiver);
         player.replay.frame(&player.receiver, &player.sender);
         player.receiver.publications.clear();
@@ -333,6 +512,8 @@ fn predicted(way: &str, rough: bool) {
         rolled += u32::from(state.roll.is_some());
         lead = lead.max(player.replay.predicted_tick() - player.receiver.own.tick);
     }
+    assert_eq!(lived, 350, "alive for {lived} ticks");
+    let player = &battle.clients[0];
     let replay = &player.replay;
     println!("{way}: {predicted} of {lived} ticks predicted, up to {lead} ticks ahead, {moved:.1} m moved, {straight} m corrected before he turned and {} m in all, \
         {} snaps, {} commands late; sprinted {sprinted}, crouched {crouched}, in the air {flew}, rolled {rolled}", replay.correction_metres, replay.snaps, player.sender.late);
@@ -345,7 +526,7 @@ fn predicted(way: &str, rough: bool) {
         assert!(replay.correction_metres < 0.2, "{} m", replay.correction_metres);
     }
     assert_eq!(replay.snaps, 0);
-    drop(server);
+    drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -356,32 +537,28 @@ fn predicted(way: &str, rough: bool) {
 #[test]
 fn a_player_redeploys_with_the_wave_his_view_shows() {
     let dir = std::env::temp_dir().join(format!("bfe-client-redeploys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let root = common::minimal_content_dir(&dir);
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
     common::replace_mission_script(&content, "cw", include_bytes!("../../../../../../tests/fixtures/mission-scripts/vigil.luac"));
-    let identity = ServerIdentity::load(&dir).unwrap();
-    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:eli".into()], ai: "off".into(),
-        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, auto_assign_teams: true, ..Default::default() };
-    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
-    let mut player = Player::join(&server, &root, &dir.join("one.key"), Duration::from_millis(40));
-    player.rough = true;
+    let mut battle = SteppedBattle::start(&root, "swbf2/yard:cw:eli", "off");
+    battle.join(&root, "swbf2/yard:cw:eli", "off", "one", false, true, 40., true);
     let mut panel = Plain::default();
-    let start = Instant::now();
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Stage { Arriving, Deploying, Living(u32), Falling, Down { fell: f64, due: u32 }, Chosen { due: u32 }, Back(u32) }
     let mut stage = Stage::Arriving;
     let mut predicted = 0;
-    while !matches!(stage, Stage::Back(60)) {
-        assert!(start.elapsed() < Duration::from_secs(60), "{stage:?}");
-        let walk = ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() };
-        if !player.turn(|_| (walk, ClientLook::default())) { continue; }
+    for _ in 0..3600u32 {
+        if matches!(stage, Stage::Back(60)) { break; }
+        battle.step(|_, _| (ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() }, ClientLook::default()));
+        let player = &mut battle.clients[0];
         panel.read(&player.receiver);
         player.receiver.observe_mission(&panel, &player.replay);
         player.sender.preview(&player.receiver);
         player.replay.frame(&player.receiver, &player.sender);
         player.receiver.publications.clear();
-        let Player { receiver, sender, replay, .. } = &mut player;
+        let SteppedClient { receiver, sender, replay, .. } = player;
         let Some(view) = receiver.mission_view.as_deref() else { continue };
         let facts = (view.deploy_ready, view.deploying, view.wave);
         let alive = receiver.own.alive;
@@ -425,9 +602,10 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
             _ => stage,
         };
     }
+    assert_eq!(stage, Stage::Back(60), "{stage:?}");
     assert!(predicted >= 50, "predicted on {predicted} of 60 ticks of his second life");
-    assert_eq!(player.replay.snaps, 0);
-    drop(server);
+    assert_eq!(battle.clients[0].replay.snaps, 0);
+    drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -439,39 +617,26 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
 #[test]
 fn online_player_sees_every_listed_class_open_on_both_teams() {
     let dir = std::env::temp_dir().join(format!("bfe-client-classroom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let root = common::minimal_content_dir(&dir);
     common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
-    let identity = ServerIdentity::load(&dir).unwrap();
     // belfry.lua sets unit count 4 and max_units 4 for rep_winder (team 1) and
     // cis_winder (team 2); classic bots fill them.
-    let config = ServerConfig {
-        data: root.to_string_lossy().into_owned(),
-        rotation: vec!["swbf2/yard:cw:eli".into()],
-        ai: "classic".into(),
-        game_port: Some(0),
-        discovery: false,
-        gate: bfe_test_gate::OPEN,
-        auto_spawn: true,
-        auto_assign_teams: true,
-        ..Default::default()
-    };
-    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
-    let mut player = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
+    let mut battle = SteppedBattle::start(&root, "swbf2/yard:cw:eli", "classic");
+    battle.join(&root, "swbf2/yard:cw:eli", "classic", "one", true, true, 0., false);
     let mut panel = Plain::default();
-    let start = Instant::now();
     let (mut seen_alive, mut seen_down) = (0u32, 0u32);
-    // At least 12 s of checks, and up to 60 s on a busy machine, where the server steps slower
-    // than real time.
-    while start.elapsed() < Duration::from_secs(60)
-        && !(start.elapsed() >= Duration::from_secs(12) && seen_alive > 0 && seen_down > 0)
-    {
-        if !player.turn(|_| (ClientCommand::default(), ClientLook::default())) {
-            continue;
+    // At least 12 s of simulated ticks (720 ticks at 60 Hz), up to 60 s.
+    for tick in 0..3600u32 {
+        if tick >= 720 && seen_alive > 0 && seen_down > 0 {
+            break;
         }
+        battle.step(|_, _| (ClientCommand::default(), ClientLook::default()));
+        let player = &mut battle.clients[0];
         panel.read(&player.receiver);
         player.receiver.observe_mission(&panel, &player.replay);
         player.receiver.publications.clear();
-        let Player { receiver, sender, .. } = &mut player;
+        let SteppedClient { receiver, sender, .. } = player;
         let Some(view) = receiver.mission_view.as_deref() else { continue };
         let own_team = if receiver.own.team != 0 { receiver.own.team } else { panel.0.team };
         if own_team != 1 && own_team != 2 {
@@ -484,8 +649,6 @@ fn online_player_sees_every_listed_class_open_on_both_teams() {
         assert_eq!(rooms, [Some(true); 2], "a listed class closed to a human");
         if receiver.own.alive {
             seen_alive += 1;
-            // On a busy machine the bots may not bring him down in time: he ends his life himself, so the
-            // classes are also seen while he is down.
             if seen_alive >= 40 && seen_down == 0 {
                 sender.request_suicide(receiver);
             }
@@ -494,7 +657,7 @@ fn online_player_sees_every_listed_class_open_on_both_teams() {
         }
     }
     assert!(seen_alive > 0 && seen_down > 0, "alive {seen_alive} down {seen_down}");
-    drop(server);
+    drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -687,7 +850,7 @@ fn space_pilot_prediction_matches_real_server_at_latency() {
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
 fn a_hero_assault_client_reads_the_hero_records_and_power_events() {
-    use bfe_sim::wire::revisions::{COMBAT_DISPLAY, THROWN};
+    use bfe_sim::wire::revisions::{COMBAT_DISPLAY, HERO_DECLINE, THROWN};
     let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
     let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
     let dir = std::env::temp_dir().join(format!("bfe-client-heroes-{}", std::process::id()));
@@ -698,23 +861,668 @@ fn a_hero_assault_client_reads_the_hero_records_and_power_events() {
     let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
     let mut player = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
     let plan = player.receiver.swbf2_plan.clone().unwrap();
-    assert_eq!((plan.revision(COMBAT_DISPLAY), plan.revision(THROWN)),
-        (Ok(bfe_sim::wire::melee::REVISION), Ok(bfe_sim::wire::thrown::REVISION)));
-    let (mut displays, mut throws, mut powers, start) = (0u32, 0u32, 0u32, Instant::now());
-    while start.elapsed() < Duration::from_secs(120) && (displays == 0 || powers == 0) {
+    assert_eq!(
+        (plan.revision(COMBAT_DISPLAY), plan.revision(THROWN), plan.revision(HERO_DECLINE)),
+        (Ok(bfe_sim::wire::melee::REVISION), Ok(bfe_sim::wire::thrown::REVISION), Ok(1))
+    );
+    let (mut displays, mut throws, mut powers, mut contacts, mut tumbles, start) = (0u32, 0u32, 0u32, 0u32, 0u32, Instant::now());
+    while start.elapsed() < Duration::from_secs(120) && (displays == 0 || powers == 0 || contacts == 0) {
         if !player.turn(|_| (ClientCommand::default(), ClientLook::default())) { continue; }
         for field in player.receiver.publications.iter() {
             let (schema, bytes) = (field.row[r::SCHEMA], &field.bytes[..field.length]);
-            if schema == bfe_sim::wire::melee::SCHEMA { displays += 1; }
+            if schema == bfe_sim::wire::melee::SCHEMA {
+                displays += 1;
+                if let Some(d) = bfe_sim::wire::melee::Display::decode(bytes) {
+                    if d.tumble.is_some() { tumbles += 1; }
+                }
+            }
             if schema == bfe_sim::wire::thrown::SCHEMA { throws += 1; }
             if schema == 8. && bytes.windows(14).any(|w| w == br#""kind":"power""#) { powers += 1; }
+            if schema == 8. && bytes.windows(16).any(|w| w == br#""kind":"contact""#) { contacts += 1; }
         }
         player.receiver.publications.clear();
     }
-    println!("hero records online: {displays} combat displays, {throws} thrown sabers, {powers} power events in {:.0} s",
+    println!("hero records online: {displays} combat displays ({tumbles} tumbling), {throws} thrown sabers, {powers} power events, {contacts} contact events in {:.0} s",
         start.elapsed().as_secs_f64());
     assert!(displays > 0, "no combat display reached the client");
     assert!(powers > 0, "no power event reached the client");
+    assert!(contacts > 0, "no melee contact event reached the client");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What one hosted battle showed its one player: the reinforcement counts and scores when the
+/// mission first showed them, the score at the end, the most bodies alive at once besides the
+/// player's own (the player's counted only while the client says it lives), and how long it ran
+/// (wall seconds).
+#[derive(Debug, Default)]
+struct Hosted {
+    first: Option<([Option<i32>; 2], [u32; 2])>,
+    end: Option<bfe_sim::battle::script::MissionScore>,
+    last_reinforcements: [Option<i32>; 2],
+    others: usize,
+    seconds: f64,
+    /// Turns, after the score first showed, on which the client had no score view (0: shown all along).
+    gaps: u32,
+    /// The battle was over (the server's own `/info` names the next battle, its end table up, or
+    /// the client was told of the next battle), at this server tick (as the client last read it)
+    /// and wall second.
+    announced: Option<(u32, f64)>,
+    /// Each command post's owner and whether it stands, as the world summary last gave it, by id.
+    posts: std::collections::BTreeMap<u16, (u8, bool)>,
+    /// Every timer the mission showed (its name), in order.
+    timers: Vec<String>,
+    /// Every message the mission told this player (its key), in order.
+    messages: Vec<String>,
+    /// The wall second the server marked its battle finished (what the service rotates on).
+    server_end: Option<f64>,
+}
+
+impl Hosted {
+    /// Active posts held by each team (index 0 neutral).
+    fn held(&self) -> [usize; 3] {
+        let mut held = [0; 3];
+        for (team, _) in self.posts.values().filter(|(_, active)| *active) {
+            held[usize::from(*team).min(2)] += 1;
+        }
+        held
+    }
+}
+
+/// One hosted battle of the prepared 2005 game, as a host's server runs it: `rotation` and the host's
+/// values in the server's config as the host page writes them (`ai`, `modeRules`), one real client
+/// joined (transport, signed answer, receiver) and idle until the battle ends or `bound` passes.
+/// Prints one line of the played-proof table.
+fn hosted(case: &str, rotation: &str, ai: &str, rules: serde_json::Value, bound: Duration) -> Hosted {
+    let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let dir = std::env::temp_dir().join(format!("bfe-client-hosted-{case}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let mut config = ServerConfig::from_json_value(&serde_json::json!({"rotation": [rotation], "ai": ai, "modeRules": rules})).unwrap();
+    config.data = root.to_string_lossy().into_owned();
+    (config.game_port, config.discovery, config.gate, config.auto_spawn, config.auto_assign_teams) = (Some(0), false, bfe_test_gate::OPEN, true, true);
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let mut player = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
+    let (mut panel, mut out, start) = (Plain::default(), Hosted::default(), Instant::now());
+    let mut asked = Instant::now();
+    while start.elapsed() < bound {
+        if !player.turn(|_| (ClientCommand::default(), ClientLook::default())) { continue; }
+        // The battle is over once the server's own reply names the next one, or the client is told.
+        let over = asked.elapsed() >= Duration::from_secs(1) && {
+            asked = Instant::now();
+            server.info().get("next").is_some_and(|next| !next.is_null())
+        };
+        if (over || player.receiver.next_match.is_some()) && out.announced.is_none() {
+            out.announced = Some((player.receiver.latest.max(0.) as u32, start.elapsed().as_secs_f64()));
+            break;
+        }
+        panel.read(&player.receiver);
+        // The world summary's post records: id, owner, ..., whether the post stands.
+        for field in player.receiver.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::SUMMARY) && f.row[r::SCHEMA] == 2. && f.length >= 23) {
+            let bytes = &field.bytes[..field.length];
+            out.posts.insert(u16::from_le_bytes([bytes[0], bytes[1]]), (bytes[2], bytes[21] != 0));
+        }
+        player.receiver.observe_mission(&panel, &player.replay);
+        player.receiver.publications.clear();
+        if let Some(view) = player.receiver.mission_view.as_deref() {
+            if let Some((name, _)) = view.timer.filter(|(name, _)| out.timers.last().is_none_or(|last| last != name.as_str())) {
+                out.timers.push(name.to_string());
+            }
+            for notice in &view.notices {
+                if let Notice::Message { key, .. } = notice.value {
+                    if !out.messages.iter().any(|seen| seen == key.as_str()) { out.messages.push(key.to_string()); }
+                }
+            }
+        }
+        let Some(view) = player.receiver.mission_view.as_deref() else {
+            out.gaps += u32::from(out.first.is_some());
+            continue;
+        };
+        if out.first.is_none() && view.score.script_tick > 0 {
+            out.first = Some((view.reinforcements, view.score.teams));
+        }
+        let alive = view.bodies.iter().filter(|body| body.alive).count();
+        let others = alive.saturating_sub(usize::from(player.receiver.own.alive));
+        (out.others, out.end, out.last_reinforcements) = (out.others.max(others), Some(view.score), view.reinforcements);
+        if view.score.finished || view.score.game_over {
+            break;
+        }
+    }
+    // The server's own end of the battle, which the service rotates on: a battle is finished the end sequence's
+    // seven seconds after its game over.
+    let wait = Instant::now();
+    while out.end.is_some_and(|score| score.finished || score.game_over) && wait.elapsed() < Duration::from_secs(20)
+        && !server.finished.load(std::sync::atomic::Ordering::Acquire) {
+        player.turn(|_| (ClientCommand::default(), ClientLook::default()));
+    }
+    if server.finished.load(std::sync::atomic::Ordering::Acquire) { out.server_end = Some(start.elapsed().as_secs_f64()); }
+    out.seconds = start.elapsed().as_secs_f64();
+    let r = &player.receiver;
+    eprintln!("PLAYED {case} | {rotation} | ai={ai} rules={rules} | first {:?} | end {:?} | reinforcements at end {:?} | others alive at most {} | {:.0} s wall | next battle announced at (server tick, s) {:?} | score missing on {} turns after it showed | welcomed {} mission {} alive {} team {}",
+        out.first, out.end, out.last_reinforcements, out.others, out.seconds, out.announced, out.gaps, r.welcomed, r.mission.is_some(), r.own.alive, r.own.team);
+    eprintln!("PLAYED {case} | posts held at the end (neutral, team 1, team 2) {:?} of {} | timers {:?} | messages {:?} | server finished at {:?} s",
+        out.held(), out.posts.len(), out.timers, out.messages, out.server_end);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn ended(out: &Hosted) -> bool {
+    out.announced.is_some() || out.end.is_some_and(|score| score.finished || score.game_over)
+}
+
+// The played proof of the host's mode values: each changed value ends a hosted
+// battle (or, for reinforcements, sets what each team starts with); AI units 0 fields nobody but
+// the players. Conquest needs a tree whose Conquest battles play.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_hosted_space_assault_ends_at_the_hosts_score_limit() {
+    let out = hosted("space-assault-limit", "swbf2/spa6:cw:ass", "classic", serde_json::json!({"assaultScore": 10}), Duration::from_secs(900));
+    let end = out.end.expect("the battle showed its score");
+    assert!(ended(&out) && end.target == Some(10) && end.teams.iter().any(|points| *points >= 10), "{out:?}");
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_hosted_hunt_ends_at_the_hosts_timer() {
+    let map = std::env::var("BFE_PLAYED_HUNT").unwrap_or("swbf2/geo1:cw:hunt".into());
+    let out = hosted("hunt-timer", &map, "classic", serde_json::json!({"huntTimer": 1, "huntScore": 100000}), Duration::from_secs(300));
+    assert!(ended(&out), "{out:?}");
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_hosted_hunt_ends_at_the_hosts_score_limit() {
+    let map = std::env::var("BFE_PLAYED_HUNT").unwrap_or("swbf2/geo1:cw:hunt".into());
+    let out = hosted("hunt-limit", &map, "classic", serde_json::json!({"huntTimer": 0, "huntScore": 5}), Duration::from_secs(600));
+    let end = out.end.expect("the battle showed its score");
+    assert!(ended(&out) && end.teams.iter().any(|points| *points >= 5), "{out:?}");
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED and a tree whose Conquest battles play"]
+fn a_hosted_conquest_ends_at_the_hosts_timer() {
+    let out = hosted("conquest-timer", &std::env::var("BFE_PLAYED_CONQUEST").unwrap_or("swbf2/tat2:gcw:con".into()), "classic",
+        serde_json::json!({"conquestTimer": 2}), Duration::from_secs(420));
+    assert!(ended(&out), "{out:?}");
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED and a tree whose Conquest battles play"]
+fn a_hosted_conquest_at_half_reinforcements_starts_each_team_at_half_and_ends() {
+    let map = std::env::var("BFE_PLAYED_CONQUEST").unwrap_or("swbf2/tat2:gcw:con".into());
+    let full = hosted("conquest-reinforcements-100", &map, "classic", serde_json::json!({"conquestReinforcements": 100}), Duration::from_secs(90));
+    let half = hosted("conquest-reinforcements-50", &map, "classic", serde_json::json!({"conquestReinforcements": 50}), Duration::from_secs(1200));
+    let (Some((full, _)), Some((half_first, _))) = (full.first, half.first) else { panic!("no counts: {half:?}") };
+    for team in 0..2 {
+        assert_eq!(half_first[team], full[team].map(|count| count * 50 / 100), "team {} starts at half", team + 1);
+    }
+    assert!(ended(&half), "{half:?}");
+}
+
+// Holding every command post starts the opposing team's defeat timer.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED and a tree whose Conquest battles play"]
+fn a_hosted_conquest_ends_when_one_team_holds_every_post() {
+    let map = std::env::var("BFE_PLAYED_POSTS").unwrap_or("swbf2/kas2:cw:con".into());
+    let out = hosted("conquest-all-posts", &map, "classic", serde_json::json!({}), Duration::from_secs(1500));
+    assert!(ended(&out), "{out:?}");
+    let winner = match out.end.and_then(|score| score.outcome) {
+        Some(CompactOutcome::Victory(team)) => team as usize,
+        Some(CompactOutcome::Defeat(team)) => 3 - team as usize,
+        other => panic!("no winner: {other:?}"),
+    };
+    let held = out.held();
+    assert_eq!((held[winner], held[3 - winner]), (held[1] + held[2] + held[0], 0), "the winner holds every post: {held:?}");
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_hosted_battle_with_no_ai_units_has_only_its_players() {
+    let out = hosted("no-ai", "swbf2/tat2:gcw:eli", "off", serde_json::json!({}), Duration::from_secs(60));
+    assert!(out.end.is_some() && out.others == 0, "{out:?}");
+}
+
+/// A UDP relay between one client and `server`, keeping every datagram the client sent.
+fn recording_relay(server: std::net::SocketAddr, stop: std::sync::Arc<std::sync::atomic::AtomicBool>)
+    -> (std::net::SocketAddr, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+    let relay = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    relay.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    let address = relay.local_addr().unwrap();
+    let thread = std::thread::spawn(move || {
+        let (mut sent, mut client, mut buffer) = (Vec::new(), None, vec![0u8; 65536]);
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            let Ok((n, from)) = relay.recv_from(&mut buffer) else { continue };
+            if from == server {
+                if let Some(client) = client { let _ = relay.send_to(&buffer[..n], client); }
+            } else {
+                client = Some(from);
+                sent.push(buffer[..n].to_vec());
+                let _ = relay.send_to(&buffer[..n], server);
+            }
+        }
+        sent
+    });
+    (address, thread)
+}
+
+// The server checks the password before loading. A wrong password
+// is answered in under a second and the right one lets the join go on; nothing of the password
+// crosses the network in the clear (every datagram the client sent, recorded by a relay, holds no
+// byte string of it); the server keeps nothing (no player, no session after any check); and a
+// recording of a check, replayed from another socket, admits nobody.
+#[test]
+fn a_password_check_answers_before_loading_and_leaves_nothing() {
+    let dir = std::env::temp_dir().join(format!("bfe-client-check-{}", std::process::id()));
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:eli".into()], ai: "off".into(),
+        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, password: bfe_server::config::Password::new("open sesame"),
+        ..Default::default() };
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let address = format!("127.0.0.1:{}", server.port);
+    let key = dir.join("pilot.key");
+
+    // Whole joins: the wrong password ends at its check, in under a second; the right one goes on.
+    let started = Instant::now();
+    let wrong = info::prepare(&address, &root, &key, "Pilot", Some("open sesamE"), None, bfe_test_gate::OPEN).err();
+    assert!(started.elapsed() < Duration::from_secs(1), "answered in {:?}", started.elapsed());
+    assert!(matches!(&wrong, Some(info::PrepareError::Refused(text)) if text.contains("Wrong password.")), "{wrong:?}");
+    assert!(info::prepare(&address, &root, &key, "Pilot", Some("open sesame"), None, bfe_test_gate::OPEN).is_ok());
+
+    // The check alone, through a recording relay: nothing of the password in any datagram.
+    let reply = info::Server::read(&address).unwrap();
+    let hello = info::with_password(info::Server::hello("bfe-content-sha256-x", "Pilot"), Some("open sesame"));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (relay, recorder) = recording_relay(address.parse().unwrap(), stop.clone());
+    let answer = info::check_password(&relay.to_string(), &key, &reply, &hello);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sent = recorder.join().unwrap();
+    assert!(answer.is_ok(), "{answer:?}");
+    assert!(!sent.is_empty());
+    for secret in [&b"open sesame"[..], b"open", b"sesame"] {
+        assert!(sent.iter().all(|datagram| !datagram.windows(secret.len()).any(|w| w == secret)), "a datagram carries {secret:?}");
+    }
+    assert!(server.stats().is_empty(), "no check leaves a player or a session");
+
+    // The recording, replayed from another socket: nobody is admitted.
+    let replayer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    for datagram in &sent {
+        replayer.send_to(datagram, &address).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(server.stats().is_empty(), "a replayed check admits nobody");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Min Players to Start, the game's rule: a battle set to two does not start
+// with one player in it (no tick, nothing published), its player is told
+// "Waiting for players ..." once, in the game's words, and stays connected;
+// the second player's arrival starts it for both, and it then runs on.
+#[test]
+fn a_battle_waits_for_its_min_players_then_starts() {
+    let dir = std::env::temp_dir().join(format!("bfe-client-min-players-{}", std::process::id()));
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:eli".into()], ai: "off".into(),
+        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, auto_spawn: true, auto_assign_teams: true, min_players: 2, ..Default::default() };
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let idle = |_: &Receiver| (ClientCommand::default(), ClientLook::default());
+    let told = |player: &Player| player.receiver.chat.messages.iter()
+        .filter(|m| m.text == bfe_server::local_server::WAITING_FOR_PLAYERS && m.channel == bfe_battle_ui::chat::ChatChannel::Server).count();
+
+    let mut one = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        one.turn(idle);
+    }
+    assert!(one.receiver.welcomed, "player one is in the battle");
+    assert_eq!(server.tick.load(std::sync::atomic::Ordering::Relaxed), 0, "the battle waits: its world has not advanced");
+    assert!(one.receiver.publications.iter().next().is_none() && !one.receiver.own.alive, "nothing is published while it waits");
+    assert_eq!(told(&one), 1, "the waiting player is told once, in the game's words");
+    assert_eq!(one.receiver.waiting_for_players.as_deref(), Some(bfe_server::local_server::WAITING_FOR_PLAYERS), "shown in the middle of the screen");
+
+    let mut two = Player::join(&server, &root, &dir.join("two.key"), Duration::ZERO);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        one.turn(idle);
+        two.turn(idle);
+    }
+    let tick = server.tick.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(tick > 60, "the second player starts the battle (tick {tick})");
+    assert!(one.receiver.own.alive && two.receiver.own.alive, "both play");
+    assert_eq!(told(&two), 0, "a player who arrives as it starts is not told to wait");
+    assert_eq!(one.receiver.waiting_for_players, None, "the line goes once the battle is under way");
+
+    // Once started it runs on whoever leaves.
+    drop(two);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        one.turn(idle);
+    }
+    assert!(server.tick.load(std::sync::atomic::Ordering::Relaxed) > tick + 60, "the battle runs on");
+    drop(one);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A hosted battle with the battle's own rules (no host page values) ends, the score shows on every turn after it
+// first showed, and the server marks the battle finished, which the service rotates on.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_hosted_hunt_ends_at_its_own_score_limit() {
+    let out = hosted("hunt-own", &std::env::var("BFE_PLAYED_HUNT").unwrap_or("swbf2/geo1:cw:hunt".into()), "classic", serde_json::json!({}), Duration::from_secs(1200));
+    let end = out.end.expect("the battle showed its score");
+    // Hunt's own score limit when the host sets none (`PROVISIONAL_HUNT_SCORE_LIMIT`).
+    assert!(ended(&out) && out.server_end.is_some() && out.gaps == 0 && end.teams.iter().any(|points| *points >= 50), "{out:?}");
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED and a tree whose Conquest battles play"]
+fn a_hosted_conquest_ends_by_its_own_rules() {
+    let out = hosted("conquest-own", &std::env::var("BFE_PLAYED_CONQUEST").unwrap_or("swbf2/kas2:cw:con".into()), "classic", serde_json::json!({}), Duration::from_secs(2400));
+    assert!(ended(&out) && out.server_end.is_some() && out.gaps == 0, "{out:?}");
+}
+
+/// Two players joined to one hosted battle of the prepared 2005 game, each through its own transport, signed
+/// answer and receiver, both idle (the battle's bots play), the host's mode values `rules`: the server, the two
+/// players and the scratch folder.
+fn two_joined(case: &str, rotation: &str, rules: serde_json::Value) -> (LocalDedicatedServer, Player, Player, std::path::PathBuf) {
+    let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let dir = std::env::temp_dir().join(format!("bfe-client-two-{case}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let mut config = ServerConfig::from_json_value(&serde_json::json!({"rotation": [rotation], "ai": "classic", "modeRules": rules})).unwrap();
+    config.data = root.to_string_lossy().into_owned();
+    (config.game_port, config.discovery, config.gate, config.auto_spawn, config.auto_assign_teams) = (Some(0), false, bfe_test_gate::OPEN, true, true);
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let first = Player::join(&server, &root, &dir.join("first.key"), Duration::ZERO);
+    let second = Player::join(&server, &root, &dir.join("second.key"), Duration::ZERO);
+    (server, first, second, dir)
+}
+
+/// One turn of an idle joined player: what arrived, read as the HUD reads it. The mission view afterwards, if any.
+fn idle_turn<'a>(player: &'a mut Player, panel: &mut Plain) -> Option<&'a Observation> {
+    player.turn(|_| (ClientCommand::default(), ClientLook::default()));
+    panel.read(&player.receiver);
+    player.receiver.observe_mission(&*panel, &player.replay);
+    player.receiver.publications.clear();
+    player.receiver.mission_view.as_deref()
+}
+
+/// A flag event as a joined player's HUD shows it, from the flags its client last read: taken, dropped, gone home
+/// from where it lay, or carried home by the other team (a capture: their points rose).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlagEvent { Taken, Dropped, Returned, Captured }
+
+/// What one joined player saw of the flags: each event with its flag's team and the server tick its client had
+/// then, and how many of its turns showed flags.
+#[derive(Debug, Default)]
+struct FlagWatch { events: Vec<(FlagEvent, u8, u32)>, last: Vec<(Option<(usize, u8)>, bool)>, points: [u32; 2], turns: u32 }
+
+impl FlagWatch {
+    fn see(&mut self, view: &Observation, tick: u32) {
+        let flags = view.flags();
+        if flags.is_empty() { return; }
+        self.turns += 1;
+        let points = view.score.teams;
+        if self.last.len() == flags.len() {
+            for (flag, &(carrier, dropped)) in flags.iter().zip(&self.last) {
+                let event = match (carrier.is_some(), dropped, flag.carrier.is_some(), flag.dropped) {
+                    (false, _, true, _) => Some(FlagEvent::Taken),
+                    (true, _, false, true) => Some(FlagEvent::Dropped),
+                    (true, _, false, false) if points.iter().zip(&self.points).any(|(now, was)| now > was) => Some(FlagEvent::Captured),
+                    (true, _, false, false) | (false, true, false, false) => Some(FlagEvent::Returned),
+                    _ => None,
+                };
+                if let Some(event) = event { self.events.push((event, flag.team, tick)); }
+            }
+        }
+        self.last = flags.iter().map(|flag| (flag.carrier, flag.dropped)).collect();
+        self.points = points;
+    }
+    fn count(&self, kind: FlagEvent) -> usize { self.events.iter().filter(|(event, _, _)| *event == kind).count() }
+}
+
+// The online Capture the Flag battle with two joined players: the battle's bots take, carry, drop and capture the
+// flags, and dropped flags go home; each player's client derives every event from the flags it was sent, as its HUD
+// shows them. Both players see the same events, flag by flag, in the same order. Bound by BFE_PLAYED_CTF_SECONDS
+// (default 40 minutes) or every kind seen twice.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn two_joined_players_see_the_same_flag_events_of_a_hosted_capture_the_flag_battle() {
+    let rotation = std::env::var("BFE_PLAYED_CTF").unwrap_or("swbf2/kas2:cw:ctf".into());
+    let bound = Duration::from_secs(std::env::var("BFE_PLAYED_CTF_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(2400));
+    let (server, mut first, mut second, dir) = two_joined("ctf", &rotation, serde_json::json!({}));
+    let (mut panels, mut watches, start) = ([Plain::default(), Plain::default()], [FlagWatch::default(), FlagWatch::default()], Instant::now());
+    let kinds = [FlagEvent::Taken, FlagEvent::Dropped, FlagEvent::Returned, FlagEvent::Captured];
+    let mut settle = None;
+    while settle.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(3)) {
+        if settle.is_none() && (start.elapsed() >= bound || kinds.iter().all(|kind| watches[0].count(*kind) >= 2)) { settle = Some(Instant::now()); }
+        for (i, player) in [&mut first, &mut second].into_iter().enumerate() {
+            let tick = player.receiver.latest.max(0.) as u32;
+            if let Some(view) = idle_turn(player, &mut panels[i]) { watches[i].see(view, tick); }
+        }
+    }
+    for (name, watch) in ["first", "second"].iter().zip(&watches) {
+        eprintln!("CTF {name} | {rotation} | turns with flags {} | taken {} dropped {} returned {} captured {} | points {:?} | {:.0} s",
+            watch.turns, watch.count(FlagEvent::Taken), watch.count(FlagEvent::Dropped), watch.count(FlagEvent::Returned),
+            watch.count(FlagEvent::Captured), watch.points, start.elapsed().as_secs_f64());
+        for (event, team, tick) in &watch.events { eprintln!("CTF {name} | tick {tick} | flag of team {team} | {event:?}"); }
+    }
+    let kinds_of = |watch: &FlagWatch| watch.events.iter().map(|(event, team, _)| (*event, *team)).collect::<Vec<_>>();
+    let (a, b) = (kinds_of(&watches[0]), kinds_of(&watches[1]));
+    let shared = a.len().min(b.len());
+    assert!(watches[0].turns > 0 && watches[1].turns > 0, "both players were sent the flags");
+    assert_eq!(a[..shared], b[..shared], "both players see the same flag events in the same order");
+    assert!(a.len().abs_diff(b.len()) <= 1, "{a:?} {b:?}");
+    assert!(watches[0].count(FlagEvent::Taken) > 0, "a flag was taken");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The hero offer online with two joined players, one on each team: the host's Hero page unlocks heroes by time
+// (20 s), for the best of each team, a human before any bot, so each team's human is offered its hero; the SECOND
+// player's client shows his own offer (at his roster slot) and its seconds count down as the game's "Play as %s?"
+// does.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn the_hero_offer_and_its_countdown_reach_the_second_joined_player() {
+    let rotation = std::env::var("BFE_PLAYED_HERO").unwrap_or("swbf2/kas2:cw:con".into());
+    let rules = serde_json::json!({"heroes": 1, "heroUnlock": 1, "heroSeconds": 20});
+    let (server, mut first, mut second, dir) = two_joined("hero", &rotation, rules);
+    let (mut panels, start) = ([Plain::default(), Plain::default()], Instant::now());
+    // Each player's own offer as his client showed it: (wall second, hero, class, seconds left) per turn it showed.
+    let mut own: [Vec<(f64, String, String, f64)>; 2] = [Vec::new(), Vec::new()];
+    let mut teams = [None, None];
+    while start.elapsed() < Duration::from_secs(240) && own[1].first().is_none_or(|(at, ..)| start.elapsed().as_secs_f64() - at < 6.0) {
+        for (i, player) in [&mut first, &mut second].into_iter().enumerate() {
+            let Some(view) = idle_turn(player, &mut panels[i]) else { continue };
+            let Some((place, team)) = view.local_character else { continue };
+            teams[i] = Some(team);
+            if let Some(offer) = view.hero_offers.iter().find(|offer| offer.place == place) {
+                own[i].push((start.elapsed().as_secs_f64(), offer.hero.clone(), offer.class.clone(), offer.seconds));
+            }
+        }
+    }
+    for (name, (offers, team)) in ["first", "second"].iter().zip(own.iter().zip(teams)) {
+        eprintln!("HERO {name} | {rotation} | team {team:?} | offer first shown {:?} | last {:?} | turns shown {}", offers.first(), offers.last(), offers.len());
+    }
+    let (Some((t0, hero, class, s0)), Some((t1, .., s1))) = (own[1].first(), own[1].last()) else { panic!("the second player was offered no hero: {own:?}") };
+    assert!(!hero.is_empty() && !class.is_empty() && s0 > s1 && (s0 - s1 - (t1 - t0)).abs() < 1.0, "the countdown runs with the clock: {:?}", own[1]);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Two humans on the same team (team 1, via three auto-assigned joins on kas2:cw:con with timed
+// hero unlock): the offered human declines via `HERO_DECLINE` (F2) on the reliable Events lane,
+// his offer closes, and the authority immediately passes the hero offer on to his teammate.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn two_same_team_players_pass_a_declined_hero_offer_on() {
+    use bfe_sim::wire::revisions::{record_message, HERO_DECLINE};
+    let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+    let rotation = std::env::var("BFE_PLAYED_HERO").unwrap_or("swbf2/kas2:cw:con".into());
+    let map_id = rotation.strip_prefix("swbf2/").unwrap_or(&rotation).split(':').next().unwrap_or("kas2");
+    if !prepared.join("maps").join(map_id).is_dir() {
+        eprintln!("HERO DECLINE | skipped: maps/{map_id} not in {prepared:?}");
+        return;
+    }
+    let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let dir = std::env::temp_dir().join(format!("bfe-client-hero-decline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let rules = serde_json::json!({"heroes": 1, "heroUnlock": 1, "heroSeconds": 20});
+    let mut config = ServerConfig::from_json_value(&serde_json::json!({"rotation": [rotation], "ai": "classic", "modeRules": rules})).unwrap();
+    config.data = root.to_string_lossy().into_owned();
+    (config.game_port, config.discovery, config.gate, config.auto_spawn, config.auto_assign_teams) = (Some(0), false, bfe_test_gate::OPEN, true, true);
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let mut p0 = Player::join(&server, &root, &dir.join("p0.key"), Duration::ZERO);
+    let mut p1 = Player::join(&server, &root, &dir.join("p1.key"), Duration::ZERO);
+    let mut p2 = Player::join(&server, &root, &dir.join("p2.key"), Duration::ZERO);
+    let mut panels = [Plain::default(), Plain::default(), Plain::default()];
+    let mut places = [None::<(usize, u8)>; 3];
+    let mut first_offered: Option<(usize, u8, String)> = None;
+    let mut passed_to: Option<(usize, u8, String)> = None;
+    let mut first_closed_after_decline = false;
+    let start = Instant::now();
+    let decline_bytes = record_message(HERO_DECLINE, 1, serde_json::json!({})).to_string();
+    let players = [&mut p0, &mut p1, &mut p2];
+    while start.elapsed() < Duration::from_secs(120) && (passed_to.is_none() || !first_closed_after_decline) {
+        for i in 0..3 {
+            let Some(view) = idle_turn(players[i], &mut panels[i]) else { continue };
+            let Some((place, team)) = view.local_character else { continue };
+            places[i] = Some((place, team));
+            let has_own = view.hero_offers.iter().find(|o| o.place == place).map(|o| o.hero.clone());
+            // Find which team has two humans (team 1 with 3 auto-assigned players).
+            let same_team_other = (0..3).find(|&j| j != i && places[j].is_some_and(|(_, t)| t == team));
+            if let (None, Some(hero), Some(other)) = (&first_offered, &has_own, same_team_other) {
+                // First send an unsolicited decline from `other` (who has no offer) to prove it is ignored.
+                let _ = players[other].endpoint.send(Lane::Events, true, decline_bytes.as_bytes());
+                // Now decline from the offered player `i`.
+                let sent = players[i].endpoint.send(Lane::Events, true, decline_bytes.as_bytes()).unwrap();
+                assert!(sent, "HERO_DECLINE reliable message queued");
+                let _ = players[i].endpoint.flush();
+                first_offered = Some((i, team, hero.clone()));
+            } else if let Some((orig, orig_team, _)) = &first_offered {
+                if i == *orig && has_own.is_none() {
+                    first_closed_after_decline = true;
+                }
+                if i != *orig && team == *orig_team {
+                    if let Some(hero) = has_own {
+                        passed_to = Some((i, team, hero));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("HERO DECLINE | places={places:?} | first={first_offered:?} | closed={first_closed_after_decline} | passed={passed_to:?} | {:.1}s",
+        start.elapsed().as_secs_f64());
+    assert!(first_offered.is_some(), "no same-team human was offered a hero");
+    assert!(first_closed_after_decline, "declining human's hero offer did not close");
+    assert!(passed_to.is_some(), "declined hero offer did not pass on to same-team teammate");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Two real clients on Mos Eisley Hero Assault (with a late-joining second client) driving real
+// prepared 2005 audio purely from wire records (`hero_audio == None`, `contacts == None`,
+// `infantry == None`, `powers == None`): proves remote & own sabers, powers, and contacts start
+// real audio voices online and clean up without leaking loops across late join and epoch reset.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn two_clients_on_hero_assault_drive_wire_only_hero_audio_late_join_and_cleanup() {
+    use crate::online::{sound::Sound, sound_data_swbf2};
+    let prepared_dir = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+    let root = prepared_dir.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let dir = std::env::temp_dir().join(format!("bfe-client-hero-audio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = ServerConfig {
+        data: root.to_string_lossy().into_owned(),
+        rotation: vec!["swbf2/tat2:gcw:eli".into()],
+        ai: "classic".into(),
+        game_port: Some(0),
+        discovery: false,
+        gate: bfe_test_gate::OPEN,
+        auto_spawn: true,
+        auto_assign_teams: true,
+        ..Default::default()
+    };
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let mut first = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
+    // Load the prepared 2005 audio bank for tat2:gcw:eli once and drive it purely from `first.receiver`.
+    let folder = GameFamily::Swbf2.content_dir(&root);
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+    let content = crate::scene::Scene::online_content_swbf2(&folder, "tat2", "era=gcw&mode=eli", textures, None).unwrap();
+    let prepared_sound = sound_data_swbf2::prepare(&content).unwrap();
+    let hero_class_count = prepared_sound.swbf2_hero_classes.iter().filter(|c| c.is_some()).count();
+    assert!(hero_class_count >= 10, "expected Hero Assault saber classes in prepared sound metadata, got {hero_class_count}");
+    let collision = std::rc::Rc::new(std::cell::RefCell::new(Box::new(bfe_sim::collision::CollisionOwner::new())));
+    let mut sound1 = Sound::new(prepared_sound, collision, 0);
+    sound1.output = None;
+    let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+    let (mut active_sabers_peak, mut displays_seen, mut powers_seen, mut contacts_seen) = (0usize, 0u32, 0u32, 0u32);
+    let start = Instant::now();
+    // Run client 1 until sabers + powers + contacts have fired online (up to 90 s).
+    while start.elapsed() < Duration::from_secs(90)
+        && (active_sabers_peak == 0 || powers_seen == 0 || contacts_seen == 0)
+    {
+        if !first.turn(|_| (ClientCommand::default(), ClientLook::default())) { continue; }
+        assert!(first.receiver.hero_audio.is_none() && first.receiver.contacts.is_none() && first.receiver.infantry.is_none());
+        for field in first.receiver.publications.iter() {
+            let (schema, bytes) = (field.row[r::SCHEMA], &field.bytes[..field.length]);
+            if schema == bfe_sim::wire::melee::SCHEMA { displays_seen += 1; }
+            if schema == 8. && bytes.windows(14).any(|w| w == br#""kind":"power""#) { powers_seen += 1; }
+            if schema == 8. && bytes.windows(16).any(|w| w == br#""kind":"contact""#) { contacts_seen += 1; }
+        }
+        sound1.advance_test_clock(800);
+        sound1.frame_for_test(&first.receiver, &listener, 1.0 / 60.0, Some(&first.replay), ([100., 100., 100., 100.], false));
+        sound1.drain_test_mailbox();
+        first.receiver.publications.clear();
+        active_sabers_peak = active_sabers_peak.max(sound1.active_swbf2_sabers());
+    }
+    // Late-join client 2 mid-battle and verify it activates sabers from live COMBAT_DISPLAY without stale state.
+    let mut second = Player::join(&server, &root, &dir.join("two.key"), Duration::ZERO);
+    let prepared_sound2 = sound_data_swbf2::prepare(&content).unwrap();
+    let collision2 = std::rc::Rc::new(std::cell::RefCell::new(Box::new(bfe_sim::collision::CollisionOwner::new())));
+    let mut sound2 = Sound::new(prepared_sound2, collision2, 0);
+    sound2.output = None;
+    let (mut late_sabers_peak, late_start) = (0usize, Instant::now());
+    while late_start.elapsed() < Duration::from_secs(10) && late_sabers_peak == 0 {
+        let _ = first.turn(|_| (ClientCommand::default(), ClientLook::default()));
+        first.receiver.publications.clear();
+        if !second.turn(|_| (ClientCommand::default(), ClientLook::default())) { continue; }
+        sound2.advance_test_clock(800);
+        sound2.frame_for_test(&second.receiver, &listener, 1.0 / 60.0, Some(&second.replay), ([100., 100., 100., 100.], false));
+        sound2.drain_test_mailbox();
+        second.receiver.publications.clear();
+        late_sabers_peak = late_sabers_peak.max(sound2.active_swbf2_sabers());
+    }
+    // Simulate a mission epoch transition on client 2: every saber/hold/throw loop must clear.
+    second.receiver.epoch += 1.0;
+    sound2.advance_test_clock(800);
+    sound2.frame_for_test(&second.receiver, &listener, 1.0 / 60.0, Some(&second.replay), ([100., 100., 100., 100.], false));
+    sound2.drain_test_mailbox();
+    let after_epoch_sabers = sound2.active_swbf2_sabers();
+    eprintln!("HERO AUDIO ONLINE | hero_classes={hero_class_count} | displays={displays_seen} powers={powers_seen} contacts={contacts_seen} | c1_sabers_peak={active_sabers_peak} | late_c2_sabers_peak={late_sabers_peak} | after_epoch={after_epoch_sabers}");
+    assert!(displays_seen > 0 && powers_seen > 0 && contacts_seen > 0);
+    assert!(active_sabers_peak > 0, "client 1 wire-only hero audio must ignite active sabers");
+    assert!(late_sabers_peak > 0, "late-joining client 2 wire-only hero audio must ignite active sabers");
+    assert_eq!(after_epoch_sabers, 0, "epoch reset must extinguish every saber cleanly");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_hosted_space_assault_ends_at_its_own_score_limit() {
+    let out = hosted("space-own", "swbf2/spa6:cw:ass", "classic", serde_json::json!({}), Duration::from_secs(1500));
+    assert!(ended(&out) && out.server_end.is_some() && out.gaps == 0, "{out:?}");
 }

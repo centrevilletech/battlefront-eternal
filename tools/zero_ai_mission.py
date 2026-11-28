@@ -49,7 +49,7 @@ SCHEMA = 1
 GENERATOR = "zero_ai_mission.py 1"
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, write_text_lf  # noqa: E402
+from zero_paths import GAME, resolve, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 # Mission calls the AI reads (Lua names as the original game registers them).
@@ -539,7 +539,7 @@ def build(name, side="rep", game=GAME, public=PUBLIC):
     # (tools/zero_addon.py).
     map_path = zero_addon.map_archive(name, game)
     common_path = zero_language.common_archive(game)
-    core_path = game / "core.lvl"
+    core_path = resolve(game, "core.lvl")
     if not map_path.exists():
         raise FileNotFoundError(f"no archive for {name}: expected {map_path}")
     scripts = zero_addon.missions(game)

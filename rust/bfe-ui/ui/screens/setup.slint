@@ -34,6 +34,8 @@ export struct SetupActionItem {
 
 export global SetupModel {
     in-out property <bool> visible: false;
+    // False while the program starts and while the menu loads: the page and its logo alone.
+    in-out property <bool> panel-visible: true;
     in-out property <bool> listing: false;
     in-out property <bool> busy: false;
     in-out property <bool> warning: false;
@@ -84,9 +86,12 @@ export global SetupModel {
     // Actions & log viewer (.actions, .link, #log)
     in-out property <[SetupActionItem]> action-row-1: [];
     in-out property <[SetupActionItem]> action-row-2: [];
+    in-out property <[SetupActionItem]> action-row-3: [];
     in-out property <int> selected-action: 0;
     in-out property <bool> details-visible: false;
     in-out property <bool> show-details: false;
+    // The link's own words when it is not the log's (SHOW FOLDERS); empty for SHOW/HIDE DETAILS.
+    in-out property <string> details-label: "";
     in-out property <bool> details-focused: false;
     in-out property <string> log-text: "";
 
@@ -439,7 +444,7 @@ export component SetupScreen inherits Rectangle {
     property <length> confirm-margin: min(18px, max(12px, 2 * Theme.vh));
     property <length> progress-margin: min(24px, max(14px, 2.4 * Theme.vh));
     property <length> actions-margin: min(26px, max(16px, 2.8 * Theme.vh));
-    property <bool> has-actions: SetupModel.action-row-1.length > 0 || SetupModel.action-row-2.length > 0;
+    property <bool> has-actions: SetupModel.action-row-1.length > 0 || SetupModel.action-row-2.length > 0 || SetupModel.action-row-3.length > 0;
     property <color> detail-color: Theme.bfe-setup-detail;
     property <color> code-color: Theme.bfe-setup-code;
 
@@ -506,8 +511,43 @@ export component SetupScreen inherits Rectangle {
     property <length> panel-y: logo.y + logo.height + root.panel-margin-top;
     property <length> max-panel-height: max(180px, root.height - root.panel-y - 5 * Theme.vh);
     property <length> natural-panel-height: panel-body.preferred-height;
+    property <bool> want-panel: SetupModel.panel-visible;
+    property <bool> panel-shown: false;
+    property <bool> panel-kick: false;
+    property <float> panel-enter: root.panel-shown ? 1.0 : 0.0;
+    animate panel-enter {
+        duration: root.panel-shown ? 320ms : 200ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1.0);
+    }
+    init => {
+        if (SetupModel.panel-visible) {
+            root.panel-kick = true;
+        }
+    }
+    changed want-panel => {
+        if (root.want-panel) {
+            root.panel-shown = true;
+        } else {
+            root.panel-kick = false;
+            root.panel-shown = false;
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: root.panel-kick;
+        triggered => {
+            root.panel-kick = false;
+            if (SetupModel.panel-visible) {
+                root.panel-shown = true;
+            }
+        }
+    }
 
     panel := Surface {
+        visible: root.panel-enter > 0.005;
+        opacity: root.panel-enter;
+        transform-scale-x: 0.97 + 0.03 * root.panel-enter;
+        transform-scale-y: self.transform-scale-x;
         x: (parent.width - root.panel-width) / 2;
         y: root.panel-y;
         width: root.panel-width;
@@ -603,6 +643,9 @@ export component SetupScreen inherits Rectangle {
                                 }
                             }
                             Text {
+                                // A wrapped line is measured at the width it is drawn at: without it the
+                                // panel counts one line and cuts off what follows (the second button row).
+                                width: root.inner-width - SetupModel.fact-label-width - 18px;
                                 horizontal-stretch: 1;
                                 text: fact.value;
                                 font-family: fact.monospace ? Theme.monospace-font-family : Theme.font-family;
@@ -640,6 +683,7 @@ export component SetupScreen inherits Rectangle {
                                 horizontal-alignment: left;
                             }
                             Text {
+                                width: root.inner-width - 20px;
                                 horizontal-stretch: 1;
                                 text: problem;
                                 font-family: Theme.font-family;
@@ -906,6 +950,24 @@ export component SetupScreen inherits Rectangle {
                             activated => { SetupModel.action-activated(item.action-index); }
                         }
                     }
+                    // A card with more buttons than two rows hold (ADD A GAME's NOT FOUND page) wraps to a third.
+                    if SetupModel.action-row-3.length > 0: HorizontalLayout {
+                        alignment: center;
+                        spacing: min(14px, max(8px, 0.8 * Theme.vw));
+                        for item in SetupModel.action-row-3: PageButton {
+                            variant: ButtonVariant.small;
+                            label: item.label;
+                            highlighted: item.action-index == SetupModel.selected-action;
+                            changed hovered => {
+                                if (self.hovered) {
+                                    SetupModel.action-hovered(item.action-index);
+                                } else {
+                                    SetupModel.actions-pointer-left();
+                                }
+                            }
+                            activated => { SetupModel.action-activated(item.action-index); }
+                        }
+                    }
                 }
 
                 // Details toggle link (.link) and log viewer (#log)
@@ -920,7 +982,7 @@ export component SetupScreen inherits Rectangle {
                             activated => { SetupModel.details-toggled(); }
                             link-label := Text {
                                 x: 8px; y: 2px;
-                                text: SetupModel.show-details ? "HIDE DETAILS" : "SHOW DETAILS";
+                                text: SetupModel.details-label != "" ? SetupModel.details-label : SetupModel.show-details ? "HIDE DETAILS" : "SHOW DETAILS";
                                 font-family: Theme.font-family;
                                 font-size: min(13px, max(11px, 1.4 * Theme.vh));
                                 font-weight: 700;

@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
-from ucfb import child, chunks, cstr_at, root_section, u32  # noqa: E402
+from ucfb import child, chunks, cstr_at, named_subarchives, root_section, u32  # noqa: E402
 from xform import transform_dir, transform_point  # noqa: E402
 import zero_anim  # noqa: E402
 from zero_hash import crc, fnv1a  # noqa: E402
@@ -796,6 +796,7 @@ def _collect_classes_from_archives(game_dir, sides_units):
         catalog = zero_swbf2.class_catalog([(sdata, sections), *shared])
         entc = catalog.get("entc") or {}
         names = [n.lower() for n in wanted] if wanted else sorted(entc)
+        packages = {h for h, _, _ in named_subarchives(sdata)}
         models = None
         for uname in names:
             if uname not in entc:
@@ -804,7 +805,8 @@ def _collect_classes_from_archives(game_dir, sides_units):
                     models = {cstr_at(sdata, *name).lower() for begin, end in sections
                               for tag, start, stop in chunks(sdata, begin, end)
                               if tag == b"modl" and (name := child(sdata, start, stop, b"NAME"))}
-                if uname not in models:
+                # A requested package can hold no class of its own name (or nothing at all).
+                if uname not in models and fnv1a(uname) not in packages:
                     raise ValueError(f"{side_l}/{uname}: requested class or model missing from side archive")
                 continue
             resolved = zero_swbf2.resolve_class("entc", uname, catalog)

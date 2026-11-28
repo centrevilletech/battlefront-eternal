@@ -80,7 +80,15 @@ impl Context {
 
     pub fn world_mission_content(&self, files:&dyn Files,options:&Options,selection:&admit::mission::MissionSelection,
         preferences:admit::mission::MissionPreferences)->Result<(Admitted,admit::mission::MissionJournal),Error> {
-        let result=self.owned(|w|admit::mission::admit_developer_mission(w,files,options,selection,preferences)
+        self.world_mission_content_announcing(files,options,selection,preferences,&mut |_,_|{})
+    }
+
+    /// [`Self::world_mission_content`], telling `announce` the mission's query
+    /// and description as soon as its script has composed them, before the
+    /// world is built (`admit_developer_mission_announcing`).
+    pub fn world_mission_content_announcing(&self, files:&dyn Files,options:&Options,selection:&admit::mission::MissionSelection,
+        preferences:admit::mission::MissionPreferences,announce:&mut dyn FnMut(&str,&str))->Result<(Admitted,admit::mission::MissionJournal),Error> {
+        let result=self.owned(|w|admit::mission::admit_developer_mission_announcing(w,files,options,selection,preferences,announce)
             .map(|(admitted,journal,_)|(admitted,journal)))?.map_err(admit_error)?;
         if preferences.direct_spawn {
             self.host(|host| host.bind_deployed_dispensers(self))?.map_err(Error::host)?;

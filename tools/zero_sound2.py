@@ -35,11 +35,22 @@ def mission_audio(calls):
     return mission
 
 
-CONFIG = {**sound.CONFIG, fnv1a("MaxPlaybackTime"): "MaxPlaybackTime", 0x148F0D58: "SpaceAttenuations"}
+_TSR_HASH_KEYS = {"Alliance", "Empire", "Republic", "CIS"}
+CONFIG = {
+    **sound.CONFIG,
+    fnv1a("MaxPlaybackTime"): "MaxPlaybackTime",
+    0x148F0D58: "SpaceAttenuations",
+    fnv1a("Region"): "Region",
+    fnv1a("Reinforcements"): "Reinforcements",
+    fnv1a("Alliance"): "Alliance",
+    fnv1a("Empire"): "Empire",
+    fnv1a("Republic"): "Republic",
+    fnv1a("CIS"): "CIS",
+}
 
 
 def _value(kind, key, index, raw):
-    if kind == "space" and key == "space" and index == 0:
+    if (kind == "space" and key == "space" and index == 0) or key in _TSR_HASH_KEYS:
         return sound.hexname(struct.unpack("<I", raw)[0])
     return sound._config_value(kind, key, index, raw)
 
@@ -60,6 +71,10 @@ def config_objects(data, configs):
                     layers.append(layer)
                 if layers:
                     obj["Layer.children"] = layers
+            elif kind == "Region":
+                groups = [values[0] for key, values, _ in fields if key == "Group" and values]
+                if groups:
+                    obj["Groups"] = groups
             objects.append(obj)
     return objects
 

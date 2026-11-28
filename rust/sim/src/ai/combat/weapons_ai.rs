@@ -975,6 +975,10 @@ pub fn switch_weapon<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, i
     if !has_fire {
         return false;
     }
+    // A 2005 weapon on a seat may name a fire channel outside the two buttons (a guided rocket names 2): it takes
+    // the button of its place in the seat.
+    let mut channel = channel.num();
+    if w.uses_swbf2() && channel != 0.0 && channel != 1.0 { channel = (index as f64).min(1.0); }
     let fire = fire_mut(w, controller).unwrap();
     fire.sniper_active = false;
     fire.single_waiting = true;
@@ -983,7 +987,7 @@ pub fn switch_weapon<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, i
     fire.last_release = -1.0;
     fire.charging = false;
     fire.burst.state = 0.0;
-    fire.channel = channel.num();
+    fire.channel = channel;
     w.arsenal_select(unit, index)
 }
 
@@ -1079,6 +1083,9 @@ pub fn consume_fire<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: O
             }
         }
         if request && protected_veto(w, controller, unit, Some(index)) {
+            request = false;
+        }
+        if request && w.uses_swbf2() && line_veto(w, controller, unit) {
             request = false;
         }
         prepare_spread(w, &cx.weapons, controller, unit, Some(index));
@@ -1511,6 +1518,16 @@ pub fn protected_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, 
     false
 }
 
+/// The 2005 game's line of fire, tested before every bot shot with every
+/// weapon: anything on the line from the shooter's eye to its target's aim
+/// point but the two of them (terrain, buildings, vehicles, any soldier, a
+/// team-mate included) holds the shot. No target, nothing to test.
+pub fn line_veto<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj) -> bool {
+    let Some(target) = resolve(w, w.ctl(controller).target) else { return false };
+    let point = w.aim_point(target);
+    !super::perception::clear_shot(w, unit, &point, Some(target))
+}
+
 // ---------------------------------------------------------------------------
 // Spread.
 
@@ -1623,6 +1640,7 @@ mod swbf2_cadence_tests {
     struct TestWeaponWorld {
         swbf2: bool,
         throw_reloading: bool,
+        line_clear: bool,
         shooter: UnitView,
         target: UnitView,
         weapons: Vec<super::super::world::WeaponView>,
@@ -1667,7 +1685,7 @@ mod swbf2_cadence_tests {
         fn query(&mut self, _center: &Vector3, _radius: f64, _filter: QueryFilter) -> crate::ai::owned::scratch::List<Obj> { unimplemented!() }
         fn relation(&mut self, a: f64, b: f64) -> f64 { if a == b { 1.0 } else { -1.0 } }
         fn living(&mut self) -> crate::ai::owned::scratch::List<Obj> { unimplemented!() }
-        fn los(&mut self, _from: &Vector3, _to: &Vector3, _a: Option<Obj>, _b: Option<Obj>) -> bool { true }
+        fn los(&mut self, _from: &Vector3, _to: &Vector3, _a: Option<Obj>, _b: Option<Obj>) -> bool { self.line_clear }
         fn curves_for(&mut self, _team: f64) -> Option<super::super::world::Curves> { None }
         fn character_team(&self, _character: Obj) -> f64 { 1.0 }
         fn fresh_perception(&mut self, _c: Obj) -> super::super::perception::Perception { Default::default() }
@@ -1721,6 +1739,53 @@ mod swbf2_cadence_tests {
     }
 
     #[test]
+    fn a_2005_bot_holds_a_shot_whose_line_meets_anything_but_its_target() {
+        let blaster = Rc::new(JsObj { fields: vec![("base".into(), Js::Str("cannon".into()))], def: None });
+        let mut w = TestWeaponWorld {
+            swbf2: true,
+            throw_reloading: false,
+            line_clear: false,
+            shooter: UnitView { obj: 1, alive: true, team: 1.0, generation: 1.0, ..Default::default() },
+            target: UnitView { obj: 2, alive: true, team: 2.0, generation: 1.0, position: Vector3 { x: 15.0, y: 0.0, z: 0.0 }, ..Default::default() },
+            weapons: vec![super::super::world::WeaponView { def: blaster, clip: 10.0, reserve: 10.0, rounds: Js::Num(10.0), ..Default::default() }],
+            selected: Some(0),
+            ctl: super::super::world::Ctl { perception: Some(Default::default()), ..Default::default() },
+        };
+        assert!(!line_veto(&mut w, 10, 1), "no target, nothing to test");
+        w.ctl.target = Some(Ref { obj: 2, generation: 1.0 });
+        assert!(line_veto(&mut w, 10, 1), "something on the line holds the shot");
+        w.line_clear = true;
+        assert!(!line_veto(&mut w, 10, 1), "a clear line fires");
+        w.line_clear = false;
+        w.target.alive = false;
+        assert!(!line_veto(&mut w, 10, 1), "a dead target is no target");
+    }
+
+    #[test]
+    fn a_2005_seat_weapon_naming_a_third_channel_takes_the_button_of_its_place() {
+        let rocket = Rc::new(JsObj { fields: vec![("base".into(), Js::Str("cannon".into()))], def: None });
+        let view = |channel: f64| super::super::world::WeaponView { def: rocket.clone(), channel: Js::Num(channel), clip: 1.0, reserve: 0.0, rounds: Js::Num(1.0), ..Default::default() };
+        let mut w = TestWeaponWorld {
+            swbf2: true,
+            throw_reloading: false,
+            line_clear: true,
+            shooter: UnitView { obj: 1, alive: true, team: 1.0, generation: 1.0, ..Default::default() },
+            target: UnitView { obj: 2, alive: true, team: 2.0, generation: 1.0, ..Default::default() },
+            weapons: vec![view(2.0), view(1.0)],
+            selected: Some(0),
+            ctl: super::super::world::Ctl { perception: Some(Default::default()), ..Default::default() },
+        };
+        assert!(switch_weapon(&mut w, 10, 1, 0));
+        assert_eq!(w.ctl.perception.as_ref().unwrap().fire.channel, 0.0, "a channel beyond the two buttons is its place's");
+        assert!(switch_weapon(&mut w, 10, 1, 1));
+        assert_eq!(w.ctl.perception.as_ref().unwrap().fire.channel, 1.0);
+        // The 2004 rule keeps whatever the content names.
+        w.swbf2 = false;
+        assert!(switch_weapon(&mut w, 10, 1, 0));
+        assert_eq!(w.ctl.perception.as_ref().unwrap().fire.channel, 2.0);
+    }
+
+    #[test]
     fn ai_category_mask_defaults_independently_of_target_flags_and_allows_craft_or_buildings() {
         let table = WeaponAiTable::default();
         // Soldier weapon clears TargetVehicle and TargetBuilding without authoring AITarget* keys.
@@ -1739,6 +1804,7 @@ mod swbf2_cadence_tests {
         let make_world = |swbf2: bool, def: Rc<JsObj>, target_kind: f64, target_category: f64| TestWeaponWorld {
             swbf2,
             throw_reloading: false,
+            line_clear: true,
             shooter: UnitView { obj: 1, alive: true, team: 1.0, kind: 0.0, generation: 1.0, ..Default::default() },
             target: UnitView {
                 obj: 2,
@@ -1816,6 +1882,7 @@ mod swbf2_cadence_tests {
         let mut w = TestWeaponWorld {
             swbf2: true,
             throw_reloading: false,
+            line_clear: true,
             shooter: UnitView { obj: 1, alive: true, team: 1.0, kind: 0.0, generation: 1.0, ..Default::default() },
             target: UnitView {
                 obj: 2,
