@@ -4,6 +4,8 @@ Bug reports, fidelity comparisons, tests, documentation and code changes are all
 
 This guide is written so a capable newcomer can clone the repository, run the same checks CI runs, test against their own copy of either game and open a focused pull request.
 
+**Where the commands come from.** Every command in this guide is either copied from CI's own files (`.github/workflows/ci.yml` and the scripts under `build/ci/`), or read from the usage text of the script or program it runs. The ones marked *(checked)* were also run, as written, on a clean Linux x86_64 checkout with Rust 1.99.0 and Python 3.13 when this guide was last updated. If a command here and a CI script ever disagree, the CI script is right: please open an issue or a pull request for this guide.
+
 ## What this project is and is not
 
 Battlefront Eternal is a fan-made native Rust engine that plays *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005) from your own Steam or GOG copies, with Instant Action against bots and online multiplayer on dedicated servers.
@@ -27,7 +29,8 @@ If a pull request has to break one of those invariants, state that at the top of
 ### Toolchains (pinned to match CI)
 
 - **Rust `1.99.0`**, pinned in `rust/rust-toolchain.toml` (`profile = "minimal"`). Install [rustup](https://rustup.rs); running `cargo` inside `rust/` installs `1.99.0` automatically, or run `bash build/ci/install-rust.sh` to install `1.99.0` with `rustfmt` and `clippy` (pass `--minimal` to skip components, as CI does on ARM64 and Windows).
-- **Python 3** (3.11 or newer recommended; CI runs Ubuntu 24.04's Python 3 on Linux and standalone CPython 3.13 on macOS). The standard library is enough for the core preparation tool tests and policy scripts. Optional packages (`numpy`, `fonttools`, `Pillow`) enable additional tests in `tests/`. You can also fetch the standalone pinned preparation toolchain (`Python 3.13`, `ffmpeg` and KTX-Software) with `python3 build/native/fetch-toolchain.py <linux|win|mac> <x64|arm64>`.
+- **Python 3.** CI runs the system Python 3 of Ubuntu 24.04 on Linux, the hosted runner's Python on Windows, and on macOS the pinned standalone CPython 3.13.16 that `build/native/fetch-toolchain.py` downloads. The standard library is enough for the policy scripts and most tool tests. The Linux job also installs `python3-numpy`, `python3-fonttools` and `python3-pil`; `build/ci/python-tests.py` skips, by name, the three test modules whose optional package (`soundfile`, `PIL`, `vtracer`) is missing.
+- **The preparation toolchain (optional for development).** The packages players install carry their own standalone Python 3.13, the project's own LGPL build of `ffmpeg` (FFmpeg, libopus and libsoxr, pinned in `build/toolchain/ffmpeg.json` and published as the `toolchain-N` GitHub release) and KTX-Software's `ktx`. Fetch the same files into the gitignored `toolchain/<os>-<arch>/` with `python3 build/native/fetch-toolchain.py <linux|win|mac> <x64|arm64>` (the command CI's macOS job runs). In a plain checkout the tools run with your system `python3` and the `ffmpeg` on your `PATH`, and a preparation step whose tool is missing is skipped and reported, not failed. To test the tools' ffmpeg commands against the pinned build, CI sets `BFE_FFMPEG_DIR=<toolchain>/bin` and `BFE_TOOLCHAIN_FFMPEG=1` for `tests/test_ffmpeg_invocations.py`. How the toolchain is built and how a pin changes: [docs/desktop.md](docs/desktop.md#the-toolchain).
 
 ### Platform prerequisites
 
@@ -40,7 +43,7 @@ Commands below match `.github/workflows/ci.yml` and [docs/development.md](docs/d
     build-essential pkg-config libfontconfig1-dev libasound2-dev alsa-utils \
     python3-numpy python3-fonttools python3-pil
   ```
-  For software-OpenGL renderer smoke checks (`tools/renderer-smoke-native.py`), also install the Mesa, X11/Wayland and `xvfb` packages listed in the `renderer-smoke-native` job of `.github/workflows/ci.yml`.
+  The packages after `build-essential pkg-config` are the list CI's Linux job installs; those two are what a minimal Ubuntu needs beyond the hosted runner's image. For software-OpenGL renderer smoke checks (`tools/renderer-smoke-native.py`), also install the Mesa, X11/Wayland and `xvfb` packages listed in the `renderer-smoke-native` job of `.github/workflows/ci.yml`. Controllers need no extra library: the client finds them through `/dev/input` (the workspace patches out `libudev`, see `rust/libudev-none`), so your user must be able to read the pad's `/dev/input/event*` device, as on any desktop distribution.
 - **Windows (x86_64 MSVC):**
   Install Visual Studio Build Tools with the "Desktop development with C++" workload (for the `x86_64-pc-windows-msvc` target), Git for Windows (which provides Git Bash for running `build/ci/windows.sh`), `rustup` and Python 3.
 - **macOS (Apple silicon, `aarch64-apple-darwin`):**
@@ -52,13 +55,19 @@ Commands below match `.github/workflows/ci.yml` and [docs/development.md](docs/d
 git clone https://github.com/centrevilletech/battlefront-eternal.git
 cd battlefront-eternal
 
-# Verify generated files match their schemas and shaders
+# Generated files match their schemas and shaders (CI's first step; checked)
 bash build/ci/check-generated.sh
 
-# Run all unit and integration tests that need no game files
-cargo test --manifest-path rust/Cargo.toml --locked
+# The fast repository policy suite (checked; see below)
+BFE_POLICY_BASE=origin/main bash build/ci/policy.sh
 
-# Build the client and dedicated server
+# Python tests of the preparation and packaging tools (checked)
+python3 build/ci/python-tests.py
+
+# Every Rust test that needs no game files (as build/ci/linux-arm64.sh runs it)
+cargo test --manifest-path rust/Cargo.toml --locked --no-fail-fast --workspace
+
+# The client and the dedicated server (as the release workflow builds them)
 cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
 ```
 
@@ -139,7 +148,13 @@ See [docs/development.md](docs/development.md) and [docs/desktop.md](docs/deskto
   rust/target/release/bfeserver --dir /path/to/server-state --admin '{"action":"status"}'
   rust/target/release/bfeserver --contract
   ```
+  `bfeserver --help` lists every command and environment variable (checked, with `--version` and `--contract`, on a debug build); `build/ci/linux.sh` starts `--serve` and queries `--admin` the same way on every pull request.
   On Windows, use `rust\target\x86_64-pc-windows-msvc\release\bfe-client.exe` and `bfeserver.exe` (or `rust\target\release\...` when built without `--target`).
+
+### Controllers and field of view
+
+- **Controllers.** Xbox, PlayStation, Switch Pro and Steam Deck controls work in menus and battles, with per-game default layouts drawn in [docs/controllers.md](docs/controllers.md) and the settings described in [docs/desktop.md](docs/desktop.md#controllers). The code lives in `rust/bfe-client/src/input/controller.rs` (reading pads, aim assist) and `rust/bfe-client/src/app/gamepad.rs` (menus and the button layout page). So far it has been played with a virtual Xbox controller on Linux only: reports from real pads on Windows, macOS and the Steam Deck are very welcome.
+- **Field of view.** Wide windows show more at the sides of the original 4:3 picture, and **Options > Video** has field of view settings for on foot, vehicles and starfighters ([docs/desktop.md](docs/desktop.md#field-of-view); camera code in `rust/bfe-presentation/src/cameras/lens.rs`). A profile that never changes them stores nothing new, which is how every new setting must behave (see "Frictionless upgrades" below).
 
 ### Developer switches and diagnostics
 
@@ -201,6 +216,16 @@ CI lives in `.github/workflows/ci.yml` and delegates to scripts under `build/ci/
   cargo build --manifest-path rust/Cargo.toml --locked -p bfe-client --bin render-smoke
   python3 tools/renderer-smoke-native.py --output renderer-smoke-native.jsonl --png-out renderer-smoke-native.png
   ```
+- **Release app smoke (ARM64 Linux, Windows and macOS jobs):** CI builds the release client and starts it on a software OpenGL driver, saving screenshots and logs:
+  ```bash
+  cargo build --manifest-path rust/Cargo.toml --locked --release -p bfe-client --bin bfe-client
+  python3 tools/platform-smoke-native.py --client-bin rust/target/release/bfe-client --output-dir platform-smoke-linux-arm64
+  ```
+- **Formatting rehearsal (not a required check):**
+  ```bash
+  bash build/ci/format.sh
+  ```
+  The workspace has not had its one formatting commit yet, so `cargo fmt --check` only warns in `build/ci/linux.sh`. This job rehearses that commit on every change (rustfmt, generated files left as generated, the same tokens in every formatted file). Do not reformat files you are not otherwise changing.
 
 ### Policy and budget checks in detail
 
@@ -242,7 +267,7 @@ Every one of these is enforced by CI or review (see [docs/invariants.md](docs/in
 - **Classic vs Enhanced.** Classic matches the original game's behaviour and look, quirks included. Enhanced (sound, picture options, Enhanced AI) is always an opt-in choice beside Classic and never alters gameplay rules (damage, weapon values, physics, scoring or the 60 Hz step).
 - **No `unsafe` and no new 64-bit integers.** New Rust code may not add `unsafe` blocks/functions/impls or new `u64`, `i64`, `u128`, `i128`, `AtomicU64` or `AtomicI64` types (`f64` is fine). Use 32-bit types for ticks, counters and ids; use `bfe_wide::Wide` and `bfe_wide::Fnv` whenever 64-bit arithmetic or hashing is required.
 - **Zero allocation on hot paths.** After admission and warm-up, per-tick simulation, snapshot encoding/decoding, prediction, presentation and per-frame UI must not allocate on the heap. Measure with `bfe-test-alloc` (`measure_thread`).
-- **Frictionless upgrades.** No release may require a manual step from players or server operators. If preparation output changes, raise the matching generation in `tools/content-version.json` so installs rebuild automatically on next start. Saved files (`player-settings.json`, `desktop-settings.json`, `config.json`) must stay byte-identical until the player edits a setting and must keep reading keys written by older builds.
+- **Frictionless upgrades.** No release may require a manual step from players or server operators. If preparation output changes, raise the matching generation in `tools/content-version.json` so installs rebuild automatically on next start. Saved files (`player-settings.json`, `controller-settings.json`, `desktop-settings.json`, `config.json`) must stay byte-identical until the player edits a setting and must keep reading keys written by older builds.
 - **Public-facing copy rules.** In docs, UI text, commit messages and PR descriptions:
   - Distinguish implemented features from planned roadmap items.
   - Do not use em dashes.
@@ -320,7 +345,9 @@ Use the issue templates under `.github/ISSUE_TEMPLATE/`:
 
 ## License of contributions
 
-This repository is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`; see [LICENSE](LICENSE)). Inbound equals outbound: by opening a pull request or submitting a patch, you agree to license your contribution under `GPL-3.0-only` and confirm that you have the right to do so.
+This repository is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`; see [LICENSE](LICENSE)). Inbound equals outbound: by opening a pull request or submitting a patch, you agree to license your contribution under `GPL-3.0-only` and confirm that you have the right to do so. There is no contributor license agreement.
+
+You may add a [Developer Certificate of Origin](https://developercertificate.org/) sign-off to your commits (`git commit -s`, which appends a `Signed-off-by: Your Name <you@example.com>` line). It is optional today and nothing checks for it; if the project ever requires it, this guide will say so first.
 
 ## Code of Conduct
 
