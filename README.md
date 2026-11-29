@@ -508,13 +508,16 @@ holds that the engine does not do yet.
 
 ## Contributing
 
-Bug reports and pull requests are welcome, and Battlefront II reports are
-especially useful right now: say which game and map you were playing and
-what the 2005 game does differently. Read [CONTRIBUTING.md](CONTRIBUTING.md)
-first: never commit original game files or code taken from the original
-games, and read the [crate map](docs/crate-map.md) and the
-[invariants](docs/invariants.md) before changing code. Report security problems privately as described in
-[SECURITY.md](SECURITY.md).
+Bug reports, fidelity comparisons, tests, documentation and pull requests are
+all welcome, and Battlefront II reports are especially useful right now: use
+the bug or fidelity issue template to say which game and map you were playing
+and what the original game does differently. Read
+[CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request: never commit
+original game files or code taken from the original games, read the
+[crate map](docs/crate-map.md) and [invariants](docs/invariants.md) before
+changing code, and run the repository's CI checks locally. Participation is
+covered by [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Report security problems
+privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
