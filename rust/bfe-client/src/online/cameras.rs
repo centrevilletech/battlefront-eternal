@@ -3,7 +3,11 @@
 //! obstruction, eye/chase selection, easing and lenses remain in Phase.
 use super::{hulls::Hulls, receiver::Receiver, replay::Collision};
 use bfe_presentation::{
-    cameras::{math::V8, Cast, Content, Phase},
+    cameras::{
+        lens::{Group, Lens},
+        math::V8,
+        Cast, Content, Phase,
+    },
     layout::{camera_eye as eyes, camera_frame as f, camera_output as o, VERSION},
     network_layout::{net_kind as k, net_record as r},
 };
@@ -33,6 +37,15 @@ pub struct Cameras {
     death_hfov: f64,
     /// The deathCamera setting: Classic draws the original's rules, else Enhanced.
     pub death_classic: bool,
+    /// The player's lens (the field of view settings): how every camera's
+    /// horizontal angle becomes the drawn picture.
+    pub lens: Lens,
+    /// The weaponFieldOfView setting: first-person arms and weapon follow
+    /// the on-foot scale; otherwise they keep the class's own angle.
+    pub weapon_scales: bool,
+    /// This frame's scale for first-person arms' projection: the one that
+    /// undoes the on-foot scale while they keep their own angle.
+    pub arms_scale: f64,
     killer: Option<(u32, u32, i32)>,
     killer_tick: f64,
 }
@@ -164,6 +177,9 @@ impl Cameras {
             death_serial: 0,
             death_hfov: 0.837758,
             death_classic: false,
+            lens: Lens::player(1.0, 1.0, 1.0),
+            weapon_scales: false,
+            arms_scale: 1.0,
             killer: None,
             killer_tick: f64::NEG_INFINITY,
         })
@@ -328,7 +344,12 @@ impl Cameras {
             // not the drawn one. Only the drawn camera takes the class lens, so
             // the world's is still at its 60 degree default when he dies and
             // the shot settles wider than the chase view. Kept it.
-            let across = 2. * ((60_f64.to_radians() * 0.5).tan() * camera.aspect().max(1e-6)).atan();
+            let aspect = camera.aspect().max(1e-6);
+            let across = if self.lens.widen {
+                self.lens.across::<V8>(60., aspect, aspect, Group::Foot)
+            } else {
+                2. * ((60_f64.to_radians() * 0.5).tan() * aspect).atan()
+            };
             let first = self.first_fovs.get(def_idx).copied().unwrap_or(70_f64.to_radians());
             let base = if receiver.own.zoom > 1. { first } else { across };
             // deadFov: one world step of 1/60 s toward DEAD_FOV at FOV_RATE.
@@ -435,6 +456,8 @@ impl Cameras {
         let swbf2 = receiver.control_family == bfe_family::GameFamily::Swbf2;
         self.owner.set_near_clearance(swbf2);
         self.owner.set_authored_pilot_chase(swbf2);
+        self.owner.set_lens(self.lens);
+        self.arms_scale = if self.eye_view && !self.weapon_scales { self.lens.scale(Group::Foot) } else { 1. };
         let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored };
         self.owner.frame::<V8, _>(&mut queries);
         if self.owner.output[o::STATUS] == 0. {
@@ -618,6 +641,30 @@ fn rolled_share(mode: u8, time: f64) -> f64 {
 }
 
 #[cfg(test)]
+mod lens_settings_tests {
+    use super::*;
+    use bfe_interface::{options::option_entry, settings::default_for};
+    use bfe_presentation::cameras::lens;
+
+    // The settings' defaults and slider ends are the lens's: the default profile
+    // draws the default lens exactly, and every slider end is a lens limit.
+    #[test]
+    fn the_field_of_view_settings_name_the_lenss_limits() {
+        let number = |key: &str| default_for(key).unwrap().to_setting_value().as_f64().unwrap();
+        let foot = option_entry("fieldOfView").unwrap();
+        assert_eq!((foot.min, foot.max), (lens::FOOT_MIN, lens::FOOT_MAX));
+        assert_eq!(number("fieldOfView"), lens::FOOT_DEFAULT);
+        for key in ["vehicleFieldOfView", "flightFieldOfView"] {
+            let spec = option_entry(key).unwrap();
+            assert_eq!((spec.min, spec.max), (lens::GROUP_MIN, lens::GROUP_MAX));
+            assert_eq!(number(key), 1.0);
+        }
+        let defaults = Lens::from_settings(number("fieldOfView"), number("vehicleFieldOfView"), number("flightFieldOfView"));
+        assert_eq!(defaults, Lens::player(1.0, 1.0, 1.0));
+    }
+}
+
+#[cfg(test)]
 mod mounted_tests {
     use super::*;
     use bfe_content::install::CollisionKernel;
@@ -712,6 +759,9 @@ mod mounted_tests {
             death_serial: 0,
             death_hfov: 0.837758,
             death_classic: false,
+            lens: Lens::player(1.0, 1.0, 1.0),
+            weapon_scales: false,
+            arms_scale: 1.0,
             killer: None,
             killer_tick: f64::NEG_INFINITY,
         }

@@ -298,6 +298,9 @@ pub fn build_for_family(
         mixer::AMBI3
     } else if classic_speakers {
         mixer::ALSOFT
+    } else if swbf2 && !enhanced && !headphones && channels == 2 {
+        // 2005 Classic on stereo speakers pans as the game's own software mixer does.
+        mixer::LINEAR
     } else if channels == 2 {
         mixer::PANPOT
     } else {
@@ -368,6 +371,22 @@ mod tests {
         assert!(r.lfe && o.channels == 6);
         let (o, r) = build(&s(false, "7.1.4"), 2, ALL, None, 1., None);
         assert!(!r.lfe && !r.light && o.channels == 12);
+    }
+
+    // 2005 Classic on two speakers is mixed by the game's own linear law (a centred 3D voice half each,
+    // a 2D voice full on both); headphones, Enhanced and the 2004 game keep their own laws. The engine's
+    // 2D marker is the mixer's.
+    #[test]
+    fn swbf2_classic_stereo_mixes_with_the_games_linear_law() {
+        let settings = |enhanced: bool, output: &str| AudioSettings { enhanced, output: output.into(), dynamics: "normal".into(), mono: false, clarity: true };
+        let law = |family, enhanced, output| build_for_family(family, &settings(enhanced, output), 2, ALL, None, 1., None).0.mixer.law();
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        assert_eq!(law(Swbf2, false, "stereo"), mixer::LINEAR);
+        assert_eq!(law(Swbf2, true, "stereo"), mixer::PANPOT);
+        assert_eq!(law(Swbf1, false, "stereo"), mixer::ALSOFT);
+        assert_eq!(law(Swbf1, true, "stereo"), mixer::PANPOT);
+        assert_ne!(law(Swbf2, false, "headphones"), mixer::LINEAR);
+        assert_eq!(audio_control::engine::PLACE_2D, mixer::FLAT_2D as f64);
     }
 
     #[test]

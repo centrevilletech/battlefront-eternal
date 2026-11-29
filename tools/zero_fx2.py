@@ -19,7 +19,7 @@ from zero_fx import NAMES, emitters, textures as emitter_assets
 from zero_hash import fnv1a
 from zero_mission2 import mission_assets
 from zero_model import lod_name, parse_model, parse_skeleton
-from zero_paths import child as game_path
+from zero_paths import child as game_path, read_archive
 from zero_scripts2 import write_if_changed
 from zero_swbf2 import class_catalog, package_sections, property_name, resolve_class
 from zero_texture import collect_textures, write_png, SWBF2_DECODABLE
@@ -181,7 +181,7 @@ def sources(game, map_id, assets):
         path = game_path(game, *Path(rel).parts)
         if path is None:
             raise FileNotFoundError(rel)
-        data = path.read_bytes()
+        data = read_archive(path)
         # A map without a requested layer uses its root alone. A side without
         # individual package names is loaded whole.
         sections = package_sections(data, names)
@@ -189,7 +189,7 @@ def sources(game, map_id, assets):
             sections = sections[:1]
         result.append((data, sections))
     for path in family.shared_archive_paths(game):
-        data = path.read_bytes()
+        data = read_archive(path)
         result.append((data, list(iter_all_archives(data))))
     return result
 

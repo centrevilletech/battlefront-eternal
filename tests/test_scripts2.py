@@ -195,6 +195,8 @@ class ScriptChainTests(unittest.TestCase):
             ran = []
 
             def extract(tool, *args, env=None):
+                if tool == "enhance_audio.py" and args[0] == "--plan-streams":
+                    return True  # the shared streams' treatments, planned once: not a step
                 if tool == "enhance_audio.py":
                     ran.append(("audio", args[0]))
                     enhanced = root / "audio" / "enhanced" / args[0]
@@ -234,6 +236,8 @@ class ScriptChainTests(unittest.TestCase):
                   mock.patch("zero_mission2.listed_missions", return_value=[]),
                   mock.patch("zero_mission2.opening_manifest", return_value=recording()) as recorder,
                   mock.patch("prepare.run_tool", side_effect=extract),
+                  mock.patch("prepare.SoundStage._hand_over",
+                             lambda stage, sublevel, session: (extract("enhance_audio.py", sublevel), None)),
                   mock.patch("zero_mission2.write_interface", side_effect=interface_files), mock.patch("prepare.maintain_sound"),
                   mock.patch("prepare.emit")):
                 def run(**options):
@@ -321,6 +325,8 @@ class ScriptChainTests(unittest.TestCase):
                 path.write_bytes(data)
 
             def extract(tool, *args, env=None):
+                if tool == "enhance_audio.py" and args[0] == "--plan-streams":
+                    return True  # the shared streams' treatments, planned once: not a step
                 if tool == "enhance_audio.py":
                     ran.append(("audio", args[0]))
                     put(root, f"audio/enhanced/{args[0]}/manifest.json", b"{}")
@@ -360,6 +366,8 @@ class ScriptChainTests(unittest.TestCase):
                   mock.patch("zero_mission2.listed_missions", return_value=[]),
                   mock.patch("zero_mission2.opening_manifest", return_value=recording()) as recorder,
                   mock.patch("prepare.run_tool", side_effect=extract),
+                  mock.patch("prepare.SoundStage._hand_over",
+                             lambda stage, sublevel, session: (extract("enhance_audio.py", sublevel), None)),
                   mock.patch("zero_mission2.write_interface", side_effect=interface_files), mock.patch("prepare.maintain_sound"),
                   mock.patch("prepare.emit"), mock.patch("prepare.has_modules", return_value=True),
                   mock.patch("prepare.ffmpeg_ok", return_value=True)):
@@ -541,6 +549,8 @@ class StopAndResumeTests(unittest.TestCase):
         install_shared = zero_outputs2.publish_shared
 
         def extract(tool, *args, env=None):
+            if tool == "enhance_audio.py" and args[0] == "--plan-streams":
+                return True  # the shared streams' treatments, planned once: not a step
             if tool == "enhance_audio.py":
                 put_file(root, f"audio/enhanced/{args[0]}/manifest.json", b"{}")
                 return True
@@ -590,6 +600,8 @@ class StopAndResumeTests(unittest.TestCase):
               mock.patch("zero_mission2.listed_missions", return_value=[]),
               mock.patch("zero_mission2.opening_manifest", side_effect=self.manifest),
               mock.patch("prepare.run_tool", side_effect=extract),
+              mock.patch("prepare.SoundStage._hand_over",
+                         lambda stage, sublevel, session: (extract("enhance_audio.py", sublevel), None)),
               mock.patch("zero_outputs2.publish_shared", side_effect=install),
               mock.patch("zero_mission2.write_interface", side_effect=interface_files),
               mock.patch("prepare.maintain_sound"), mock.patch("prepare.has_modules", return_value=True),

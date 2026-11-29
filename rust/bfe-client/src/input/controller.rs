@@ -1,0 +1,711 @@
+//! The console layouts use physical button positions, independent of the player's keyboard map.
+pub mod assist;
+use super::{Action, BattleCommands, FlightAction, FlightHeld, Held, Swbf2Actions};
+use bfe_family::GameFamily;
+use bfe_interface::hotkeys::ControlContext;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PadKey {
+    South,
+    East,
+    West,
+    North,
+    Back,
+    Start,
+    Lb,
+    Rb,
+    Lt,
+    Rt,
+    Ls,
+    Rs,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl PadKey {
+    pub const BINDABLE: [Self; 15] = [
+        Self::South,
+        Self::East,
+        Self::West,
+        Self::North,
+        Self::Back,
+        Self::Lb,
+        Self::Rb,
+        Self::Lt,
+        Self::Rt,
+        Self::Ls,
+        Self::Rs,
+        Self::Up,
+        Self::Down,
+        Self::Left,
+        Self::Right,
+    ];
+    fn bit(self) -> u32 {
+        1 << self as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Press(Action),
+    Flight(FlightAction),
+    Fire(usize),
+    Sprint,
+    Brake,
+    Boost,
+    Block,
+    Lock,
+    Squad,
+    MapScoreboard,
+    Accept,
+    Decline,
+    Unbound,
+}
+
+impl Binding {
+    /// The label in the game's own terms where the games differ (crouch, then prone or roll).
+    pub fn label_in(self, game: GameFamily) -> &'static str {
+        match (self, game) {
+            (Self::Press(Action::Crouch), GameFamily::Swbf1) => "Crouch (tap twice: prone)",
+            (Self::Press(Action::Crouch), GameFamily::Swbf2) => "Crouch (while running: roll)",
+            _ => self.label(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use Action::*;
+        match self {
+            Self::Press(action) => match action {
+                Jump => "Jump",
+                Crouch => "Crouch / evade",
+                Prone => "Prone",
+                Use => "Use / enter",
+                Reload => "Reload",
+                NextPrimary => "Next weapon / position",
+                NextSecondary => "Next secondary",
+                Zoom => "Zoom",
+                SquadMoveOut => "Move out",
+                SquadAtEase => "At ease",
+                SquadFollow => "Follow",
+                SquadHold => "Hold",
+                _ => "Action",
+            },
+            Self::Flight(FlightAction::Takeoff) => "Take off / land",
+            Self::Flight(FlightAction::Trick) => "Evade",
+            Self::Flight(FlightAction::TargetLock) | Self::Lock => "Track target",
+            Self::Flight(FlightAction::Immelmann) => "Loop",
+            Self::Fire(0) => "Primary attack",
+            Self::Fire(_) => "Secondary attack",
+            Self::Sprint => "Sprint",
+            Self::Brake => "Brake",
+            Self::Boost => "Boost",
+            Self::Block => "Saber block",
+            Self::Squad => "Squad command",
+            Self::MapScoreboard => "Map (hold: scoreboard)",
+            Self::Accept => "Accept offer",
+            Self::Decline => "Decline offer",
+            Self::Unbound => "Unassigned",
+        }
+    }
+}
+
+/// One row of a game's default pad layout: a physical button, the seats it acts in, what it does.
+#[derive(Clone, Copy)]
+pub struct Entry {
+    pub key: PadKey,
+    pub seats: u8,
+    pub binding: Binding,
+}
+
+const fn seats(list: &[ControlContext]) -> u8 {
+    let mut bits = 0;
+    let mut i = 0;
+    while i < list.len() {
+        bits |= 1 << list[i] as u8;
+        i += 1;
+    }
+    bits
+}
+
+const fn row(key: PadKey, on: &[ControlContext], binding: Binding) -> Entry {
+    Entry { key, seats: seats(on), binding }
+}
+
+use ControlContext::{Infantry as FOOT, Jedi as HERO, Starfighter as FLY, Turret as GUN, Vehicle as DRIVE};
+
+/// The 2004 game's console layout (its Xbox manual, pages 3 and 4). The original's black and
+/// white buttons sit on the right and left shoulders: black switches the primary weapon and
+/// the position inside a vehicle, white the secondary weapon. The 2004 game has no hero or
+/// turret seat of its own (a gunner's seat is a vehicle seat there).
+pub const SWBF1: &[Entry] = &[
+    row(PadKey::Rt, &[FOOT, DRIVE, FLY], Binding::Fire(0)),
+    row(PadKey::Lt, &[FOOT, DRIVE, FLY], Binding::Fire(1)),
+    row(PadKey::North, &[FOOT, DRIVE, FLY], Binding::Press(Action::Use)),
+    row(PadKey::Back, &[FOOT, DRIVE, FLY], Binding::MapScoreboard),
+    row(PadKey::South, &[FOOT], Binding::Press(Action::Jump)),
+    row(PadKey::South, &[FLY], Binding::Flight(FlightAction::Takeoff)),
+    // A tap crouches; two quick taps go prone (sampled below).
+    row(PadKey::East, &[FOOT], Binding::Press(Action::Crouch)),
+    row(PadKey::West, &[FOOT], Binding::Press(Action::Reload)),
+    row(PadKey::Lb, &[FOOT], Binding::Press(Action::NextSecondary)),
+    row(PadKey::Rb, &[FOOT, DRIVE, FLY], Binding::Press(Action::NextPrimary)),
+    row(PadKey::Rs, &[FOOT, DRIVE, FLY], Binding::Press(Action::Zoom)),
+    row(PadKey::Up, &[FOOT, DRIVE, FLY], Binding::Press(Action::SquadMoveOut)),
+    row(PadKey::Down, &[FOOT, DRIVE, FLY], Binding::Press(Action::SquadHold)),
+    row(PadKey::Left, &[FOOT, DRIVE, FLY], Binding::Press(Action::SquadAtEase)),
+    row(PadKey::Right, &[FOOT, DRIVE, FLY], Binding::Press(Action::SquadFollow)),
+];
+
+/// The 2005 game's console layout (its Xbox manual, pages 3 to 5). Its white button (left
+/// shoulder) is the next primary weapon and a hero's saber block; its black button (right
+/// shoulder) the next secondary weapon or Force power and the position inside a vehicle.
+/// A gunner's seat inside a hull reads as a turret seat and switches position too. The
+/// starfighter page leaves the white button unused: it loops (a port decision).
+pub const SWBF2: &[Entry] = &[
+    row(PadKey::Rt, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Fire(0)),
+    row(PadKey::Lt, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Fire(1)),
+    row(PadKey::North, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Press(Action::Use)),
+    row(PadKey::Back, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::MapScoreboard),
+    row(PadKey::South, &[FOOT, HERO], Binding::Press(Action::Jump)),
+    // A hull reads the jump key as its brake.
+    row(PadKey::South, &[DRIVE], Binding::Brake),
+    row(PadKey::South, &[FLY], Binding::Flight(FlightAction::Takeoff)),
+    // A tap crouches; while running it rolls (sampled below).
+    row(PadKey::East, &[FOOT, HERO], Binding::Press(Action::Crouch)),
+    row(PadKey::East, &[FLY], Binding::Flight(FlightAction::Trick)),
+    row(PadKey::West, &[FOOT, HERO, DRIVE, GUN], Binding::Lock),
+    row(PadKey::West, &[FLY], Binding::Flight(FlightAction::TargetLock)),
+    row(PadKey::Lb, &[FOOT], Binding::Press(Action::NextPrimary)),
+    row(PadKey::Lb, &[HERO], Binding::Block),
+    row(PadKey::Lb, &[FLY], Binding::Flight(FlightAction::Immelmann)),
+    row(PadKey::Rb, &[FOOT, HERO], Binding::Press(Action::NextSecondary)),
+    row(PadKey::Rb, &[DRIVE, FLY, GUN], Binding::Press(Action::NextPrimary)),
+    row(PadKey::Ls, &[FOOT, HERO], Binding::Sprint),
+    row(PadKey::Ls, &[DRIVE], Binding::Boost),
+    row(PadKey::Ls, &[FLY, GUN], Binding::Press(Action::Zoom)),
+    row(PadKey::Rs, &[FOOT, HERO, DRIVE, GUN], Binding::Press(Action::Zoom)),
+    row(PadKey::Rs, &[FLY], Binding::Boost),
+    row(PadKey::Up, &[FOOT, DRIVE, FLY], Binding::Squad),
+    row(PadKey::Down, &[FOOT], Binding::Press(Action::Reload)),
+    row(PadKey::Left, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Accept),
+    row(PadKey::Right, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Decline),
+];
+
+pub fn layout(game: GameFamily) -> &'static [Entry] {
+    match game {
+        GameFamily::Swbf1 => SWBF1,
+        GameFamily::Swbf2 => SWBF2,
+    }
+}
+
+/// The default button of an action in a seat, if the layout gives it one.
+pub fn default_key(game: GameFamily, seat: ControlContext, action: Binding) -> Option<PadKey> {
+    let bit = 1 << seat as u8;
+    layout(game).iter().find(|e| e.binding == action && e.seats & bit != 0).map(|e| e.key)
+}
+
+pub fn binding(game: GameFamily, seat: ControlContext, key: PadKey) -> Binding {
+    let bit = 1 << seat as u8;
+    layout(game)
+        .iter()
+        .find(|e| e.key == key && e.seats & bit != 0)
+        .map_or(Binding::Unbound, |e| e.binding)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tuning {
+    pub dead_zone: u8,
+    pub sensitivity: u8,
+    pub invert: bool,
+    pub vibration: bool,
+    /// Aim help where it is allowed: always in Instant Action, online only on a server that
+    /// allows it (look slowdown only). On by default, as on the consoles.
+    pub assist: bool,
+    /// Look response curve in tenths: the look speed follows the stick's push to this power.
+    pub curve: u8,
+    /// Extra look speed, in percent, reached after holding the look stick fully over for 0.4 s.
+    pub acceleration: u8,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            dead_zone: 18,
+            sensitivity: 100,
+            invert: false,
+            vibration: true,
+            assist: true,
+            curve: 20,
+            acceleration: 40,
+        }
+    }
+}
+
+/// The look stick after its dead zone, bent by the response curve: small pushes aim finely and
+/// a full push still turns at full speed.
+pub fn look_curve(v: [f64; 2], tuning: Tuning) -> [f64; 2] {
+    let push = v[0].hypot(v[1]);
+    if !(push > 0.) {
+        return [0.; 2];
+    }
+    let exponent = f64::from(tuning.curve.clamp(10, 30)) / 10.;
+    let shaped = push.min(1.).powf(exponent);
+    v.map(|c| c * shaped / push)
+}
+
+/// Ticks of a full look push before the acceleration is complete (0.4 s at 60 ticks a second).
+const RAMP_TICKS: u16 = 24;
+
+pub fn stick(x: f32, y: f32, tuning: Tuning) -> [f64; 2] {
+    let (x, y) = (f64::from(x), f64::from(y));
+    let radius = x.hypot(y);
+    let dead = f64::from(tuning.dead_zone.min(85)) * 0.01;
+    if !radius.is_finite() || radius <= dead {
+        return [0.; 2];
+    }
+    let scale = (radius.min(1.) - dead) / ((1. - dead) * radius);
+    [x * scale, y * scale]
+}
+
+#[derive(Default)]
+pub struct Controller {
+    held: u32,
+    pressed: u32,
+    pub axes: [f32; 4],
+    pub tuning: Tuning,
+    pub seat: Option<(GameFamily, ControlContext)>,
+    pub assist: assist::Assist,
+    pub(super) fire_presses: [u32; 2],
+    stance_tap: Option<u32>,
+    full_ticks: u16,
+}
+
+impl Controller {
+    pub fn clear(&mut self) {
+        self.held = 0;
+        self.pressed = 0;
+        self.axes = [0.; 4];
+        self.stance_tap = None;
+        self.full_ticks = 0;
+        self.seat = None;
+        self.assist = assist::Assist::default();
+        self.fire_presses = [0; 2];
+    }
+
+    pub fn occupy(&mut self, game: GameFamily, context: ControlContext) {
+        if self.seat != Some((game, context)) {
+            self.clear();
+            self.seat = Some((game, context));
+        }
+    }
+
+    pub fn button(&mut self, button: PadKey, down: bool) -> Option<usize> {
+        let bit = button.bit();
+        if !down {
+            self.held &= !bit;
+            return None;
+        }
+        if self.held & bit != 0 {
+            return None;
+        }
+        self.held |= bit;
+        self.pressed |= bit;
+        let (game, seat) = self.seat?;
+        if let Binding::Fire(i) = binding(game, seat, button) {
+            self.fire_presses[i] = self.fire_presses[i].saturating_add(1);
+            Some(i)
+        } else {
+            None
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        stick(self.axes[0], self.axes[1], self.tuning) != [0.; 2]
+    }
+
+    pub fn firing_primary(&self) -> bool {
+        (self.held | self.pressed) & PadKey::Rt.bit() != 0
+    }
+
+    pub fn sample(&mut self, commands: &mut BattleCommands, extra: &mut Swbf2Actions) {
+        let Some((game, seat)) = self.seat else {
+            return;
+        };
+        use bfe_sim::combat::combo::ComboButton;
+        let (cmd, look, flight, view) = commands;
+        let second = game == GameFamily::Swbf2;
+        let pilot = seat == ControlContext::Starfighter;
+        let [lx, ly, rx, ry] = self.axes;
+        let left = stick(lx, ly, self.tuning);
+        let right = stick(rx, ry, self.tuning);
+        let (travel, aim) = if pilot { (right, left) } else { (left, right) };
+        let gain = f64::from(self.tuning.sensitivity.clamp(20, 220)) / 100.;
+        let invert = if self.tuning.invert { -1. } else { 1. };
+        if pilot {
+            // Released aircraft input accepts absolute turn/pitch and throttle/roll axes.
+            flight.pad_axes = [
+                (aim[0] * gain).clamp(-1., 1.),
+                (aim[1] * gain * invert).clamp(-1., 1.),
+                travel[0],
+                travel[1],
+            ];
+        } else {
+            // A full push held keeps speeding up the turn to the acceleration's top.
+            let push = aim[0].hypot(aim[1]);
+            self.full_ticks = if push >= 0.9 { (self.full_ticks + 1).min(RAMP_TICKS) } else { 0 };
+            let ramp = f64::from(self.full_ticks) / f64::from(RAMP_TICKS);
+            let accel = 1. + f64::from(self.tuning.acceleration.min(100)) / 100. * ramp;
+            let aim = look_curve(aim, self.tuning);
+            let counts = 24. * gain * accel * (1. - self.assist.slowdown);
+            let mouse_sign = if cmd.invert == Some(true) { -1. } else { 1. };
+            let scale = if cmd.mouse_scale.is_finite() && cmd.mouse_scale > 0. { cmd.mouse_scale.min(2.) } else { 1. };
+            look.x += (aim[0] * counts + self.assist.follow[0]) / scale;
+            look.y +=
+                (aim[1] * counts * invert + self.assist.follow[1]) * mouse_sign / scale;
+            for (on, flag) in [
+                (travel[1] < -0.1, Held::Forward),
+                (travel[1] > 0.1, Held::Backward),
+                (travel[0] > 0.1, Held::Right),
+                (travel[0] < -0.1, Held::Left),
+            ] {
+                if on {
+                    cmd.held |= 1 << flag as u8;
+                }
+            }
+        }
+        let edges = std::mem::take(&mut self.pressed);
+        self.fire_presses = [0; 2];
+        for key in PadKey::BINDABLE {
+            let down = self.held & key.bit() != 0;
+            let tap = edges & key.bit() != 0;
+            if !down && !tap {
+                continue;
+            }
+            let melee = match binding(game, seat, key) {
+                Binding::Press(mut a) => {
+                    if a == Action::Use {
+                        extra.use_held |= second && down;
+                    }
+                    if a == Action::Jump && down {
+                        cmd.held |= 1 << Held::Space as u8;
+                    }
+                    if a == Action::Crouch && tap {
+                        if second && self.moving() {
+                            extra.roll = true;
+                            continue;
+                        }
+                        let tick = cmd.tick as u32;
+                        if !second && self.stance_tap.is_some_and(|t| tick.wrapping_sub(t) <= 15) {
+                            a = Action::Prone;
+                            self.stance_tap = None;
+                        } else {
+                            self.stance_tap = Some(tick);
+                        }
+                    }
+                    if tap {
+                        cmd.actions |= 1 << a as u8;
+                    }
+                    match a {
+                        Action::Jump => Some(ComboButton::Jump),
+                        Action::Reload => Some(ComboButton::Reload),
+                        Action::Crouch => Some(ComboButton::Crouch),
+                        _ => None,
+                    }
+                }
+                Binding::Fire(side) => {
+                    if down {
+                        let hold = [Held::Primary, Held::Secondary][side];
+                        cmd.held |= 1 << hold as u8;
+                    }
+                    if side == 1 {
+                        extra.offhand_pressed |= second && tap;
+                    }
+                    (side == 0).then_some(ComboButton::Fire)
+                }
+                Binding::Flight(action) => {
+                    if tap {
+                        flight.actions |= 1 << action as u8;
+                    }
+                    if action == FlightAction::Takeoff && down {
+                        cmd.held |= 1 << Held::Space as u8;
+                    }
+                    None
+                }
+                Binding::Brake => {
+                    if down {
+                        cmd.held |= 1 << Held::Space as u8;
+                    }
+                    None
+                }
+                Binding::Sprint => {
+                    extra.sprint |= down && travel[1] < -0.1;
+                    Some(ComboButton::Sprint)
+                }
+                Binding::Block => {
+                    extra.block |= down;
+                    extra.block_pressed |= tap;
+                    None
+                }
+                Binding::Boost => {
+                    if pilot && down {
+                        let boost = 1 << FlightHeld::Boost as u8;
+                        flight.held |= boost;
+                        flight.default_held |= boost;
+                    }
+                    extra.boost |= down;
+                    None
+                }
+                Binding::Lock => {
+                    extra.target_lock |= tap;
+                    None
+                }
+                Binding::Squad => {
+                    extra.squad_command |= tap;
+                    None
+                }
+                Binding::MapScoreboard => {
+                    view.map |= tap;
+                    None
+                }
+                Binding::Accept => {
+                    extra.accept |= tap;
+                    None
+                }
+                Binding::Decline => {
+                    extra.decline |= tap;
+                    None
+                }
+                Binding::Unbound => None,
+            };
+            if let Some(button) = melee.filter(|_| second) {
+                if down {
+                    extra.melee_held |= button.bit();
+                }
+                if tap {
+                    extra.melee_pressed |= button.bit();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::BattleInput;
+    use ControlContext::{Infantry, Starfighter};
+    use GameFamily::{Swbf1, Swbf2};
+
+    #[test]
+    fn tap_survives_one_sample_and_unplug_releases_both_sticks() {
+        for game in [Swbf1, Swbf2] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(game, Infantry);
+            input.controller.axes = [0., -1., 0.5, 0.4];
+            input.pad_button(PadKey::Rt, true);
+            input.pad_button(PadKey::Rt, false);
+            let ((cmd, look, ..), _) = input.sample_battle(1, 1, true, 1., 0.5, false);
+            assert_eq!(cmd.primary_count, 1);
+            assert_ne!(cmd.held & (1 << Held::Forward as u8), 0);
+            assert_eq!(cmd.held & (1 << Held::Primary as u8), 0);
+            assert!(look.x > 0. && look.y > 0.);
+            input.clear();
+            let ((cmd, look, flight, _), _) = input.sample_battle(2, 1, true, 1., 0.5, false);
+            assert_eq!(
+                (cmd.held, look.x, look.y, flight.pad_axes),
+                (0, 0., 0., [0.; 4])
+            );
+        }
+    }
+
+    #[test]
+    fn mouse_fire_keeps_its_own_press_and_never_gets_pad_magnetism() {
+        use crate::input::MouseButton;
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf1, Infantry);
+        input.pad_button(PadKey::Rt, true);
+        assert!(input.controller_primary_only());
+        input.mouse(MouseButton::Left, true);
+        assert!(!input.controller_primary_only());
+        input.release_controller();
+        let ((cmd, ..), _) = input.sample_battle(1, 1, true, 1., 1., false);
+        assert_eq!(cmd.primary_count, 1);
+        assert_ne!(cmd.held & (1 << Held::Primary as u8), 0);
+    }
+
+    // Online, a server that allows it gives a pad only a slower turn near a highlighted
+    // enemy: the player's own look counts shrink and nothing is added to the command.
+    // On foot no gamepad field is produced, so a client has nothing to claim with.
+    #[test]
+    fn online_slowdown_only_scales_own_look_and_sends_no_gamepad_field_on_foot() {
+        for game in [Swbf1, Swbf2] {
+            let sample = |slowdown: f64| {
+                let mut input = BattleInput::default();
+                input.controller.occupy(game, Infantry);
+                input.controller.axes = [0.4, -1., 0.8, 0.3];
+                input.controller.assist = assist::Assist { slowdown, ..Default::default() };
+                input.pad_button(PadKey::Rt, true);
+                input.sample_battle(1, 1, true, 1., 1., false)
+            };
+            let ((plain, plain_look, plain_flight, _), _) = sample(0.);
+            let ((slowed, slowed_look, slowed_flight, _), _) = sample(0.45);
+            assert_eq!(
+                (slowed.held, slowed.actions, slowed.primary_count, slowed.secondary_count),
+                (plain.held, plain.actions, plain.primary_count, plain.secondary_count)
+            );
+            assert!(plain_look.x > 0. && (slowed_look.x - plain_look.x * 0.55).abs() < 1e-9);
+            assert!((slowed_look.y - plain_look.y * 0.55).abs() < 1e-9);
+            for flight in [plain_flight, slowed_flight] {
+                assert_eq!((flight.pad_axes, flight.pad_buttons), ([0.; 4], 0));
+            }
+        }
+    }
+
+    // The 2005 console turret page: both stick clicks zoom, the white button and the
+    // pad's down are unused, Y leaves and X tracks. The vehicle pages' black button
+    // switches position, which a gunner's seat (a turret context) needs as well.
+    // A 2004 turret keeps its own layout.
+    #[test]
+    fn a_2005_turret_zooms_on_either_stick_and_a_gunner_can_switch_position() {
+        use ControlContext::Turret;
+        for key in [PadKey::Ls, PadKey::Rs] {
+            assert!(matches!(binding(Swbf2, Turret, key), Binding::Press(Action::Zoom)));
+        }
+        assert!(matches!(binding(Swbf2, Turret, PadKey::Rb), Binding::Press(Action::NextPrimary)));
+        for key in [PadKey::Lb, PadKey::Down, PadKey::Up] {
+            assert!(matches!(binding(Swbf2, Turret, key), Binding::Unbound));
+        }
+        assert!(matches!(binding(Swbf2, Turret, PadKey::North), Binding::Press(Action::Use)));
+        assert!(matches!(binding(Swbf2, Turret, PadKey::West), Binding::Lock));
+        assert!(matches!(binding(Swbf1, Turret, PadKey::Ls), Binding::Unbound));
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf2, Turret);
+        input.pad_button(PadKey::Ls, true);
+        let ((cmd, ..), _) = input.sample_battle(1, 1, true, 1., 1., false);
+        assert_ne!(cmd.actions & (1 << Action::Zoom as u8), 0);
+    }
+
+    #[test]
+    fn flight_uses_each_games_sticks_and_foot_look_uses_pad_settings() {
+        for game in [Swbf1, Swbf2] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(game, Starfighter);
+            input.controller.axes = [0., -1., 1., 0.];
+            let ((_, _, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+            assert_eq!(flight.pad_axes, [0., -1., 1., 0.]);
+            input.controller.occupy(game, Infantry);
+            input.controller.axes = [0.1, 0.1, 0., 1.];
+            input.controller.tuning.invert = true;
+            input.controller.tuning.acceleration = 0;
+            let ((cmd, look, ..), _) = input.sample_battle(2, 1, true, 1., 0.5, true);
+            assert_eq!(cmd.held, 0);
+            assert_eq!(look.y * cmd.mouse_scale, 24.);
+        }
+    }
+
+    fn contexts(game: GameFamily) -> &'static [ControlContext] {
+        match game {
+            Swbf1 => &[Infantry, ControlContext::Vehicle, Starfighter],
+            Swbf2 => &ControlContext::ALL,
+        }
+    }
+
+    // Each game's table gives a button one action per seat: the first match is the only match.
+    #[test]
+    fn no_two_actions_share_a_button_in_the_same_seat() {
+        for game in [Swbf1, Swbf2] {
+            for &seat in contexts(game) {
+                for key in PadKey::BINDABLE {
+                    let rows = layout(game).iter().filter(|e| e.key == key && e.seats & (1 << seat as u8) != 0).count();
+                    assert!(rows <= 1, "{game:?} {seat:?} {key:?} has {rows} actions");
+                }
+            }
+        }
+    }
+
+    // Every gameplay action a seat has in that game is on some button by default.
+    #[test]
+    fn every_gameplay_action_has_a_default_button_in_each_seat() {
+        use Binding::*;
+        use ControlContext::{Jedi, Turret, Vehicle};
+        let common = [Fire(0), Fire(1), Press(Action::Use), MapScoreboard];
+        let wanted = |game: GameFamily, seat: ControlContext| -> Vec<Binding> {
+            let mut list = common.to_vec();
+            let squad = [
+                Press(Action::SquadMoveOut),
+                Press(Action::SquadHold),
+                Press(Action::SquadAtEase),
+                Press(Action::SquadFollow),
+            ];
+            match (game, seat) {
+                (Swbf1, Infantry) => list.extend([
+                    Press(Action::Jump), Press(Action::Crouch), Press(Action::Reload),
+                    Press(Action::NextPrimary), Press(Action::NextSecondary), Press(Action::Zoom),
+                ]),
+                (Swbf1, Vehicle) => list.extend([Press(Action::NextPrimary), Press(Action::Zoom)]),
+                (Swbf1, _) => list.extend([Flight(FlightAction::Takeoff), Press(Action::NextPrimary)]),
+                (Swbf2, Infantry) => list.extend([
+                    Press(Action::Jump), Press(Action::Crouch), Sprint, Lock, Press(Action::Reload),
+                    Press(Action::NextPrimary), Press(Action::NextSecondary), Press(Action::Zoom),
+                    Squad, Accept, Decline,
+                ]),
+                (Swbf2, Jedi) => list.extend([
+                    Press(Action::Jump), Press(Action::Crouch), Sprint, Lock, Block,
+                    Press(Action::NextSecondary), Accept, Decline,
+                ]),
+                (Swbf2, Vehicle) => list.extend([
+                    Brake, Boost, Lock, Press(Action::NextPrimary), Press(Action::Zoom), Squad,
+                ]),
+                (Swbf2, Starfighter) => list.extend([
+                    Flight(FlightAction::Takeoff), Flight(FlightAction::Trick), Flight(FlightAction::Immelmann),
+                    Flight(FlightAction::TargetLock), Boost, Press(Action::NextPrimary), Press(Action::Zoom), Squad,
+                ]),
+                (Swbf2, Turret) => list.extend([Lock, Press(Action::Zoom), Press(Action::NextPrimary)]),
+            }
+            if game == Swbf1 {
+                list.extend(squad);
+            }
+            list
+        };
+        for game in [Swbf1, Swbf2] {
+            for &seat in contexts(game) {
+                let bound: Vec<Binding> = PadKey::BINDABLE.iter().map(|&k| binding(game, seat, k)).collect();
+                for action in wanted(game, seat) {
+                    assert!(bound.contains(&action), "{game:?} {seat:?} lacks {action:?}");
+                }
+            }
+        }
+    }
+
+    // A small push turns slowly (the response curve), a full push at full speed, and holding it
+    // over speeds the turn up to the acceleration's top in 0.4 s.
+    #[test]
+    fn the_look_curve_aims_finely_and_a_held_push_accelerates() {
+        let tuning = Tuning::default();
+        let half = look_curve([0.5, 0.], tuning);
+        assert!((half[0] - 0.25).abs() < 1e-12);
+        assert_eq!(look_curve([1., 0.], tuning), [1., 0.]);
+        assert_eq!(look_curve([0., 0.], tuning), [0., 0.]);
+        let linear = Tuning { curve: 10, ..tuning };
+        assert!((look_curve([0.5, 0.], linear)[0] - 0.5).abs() < 1e-12);
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf1, Infantry);
+        input.controller.axes = [0., 0., 1., 0.];
+        let turn = |input: &mut BattleInput, tick| input.sample_battle(tick, 1, true, 1., 1., false).0 .1.x;
+        let first = turn(&mut input, 1);
+        let mut last = first;
+        for tick in 2..=40 {
+            last = turn(&mut input, tick);
+        }
+        assert!((last / first - 1.4 / (1. + 0.4 / 24.)).abs() < 1e-9, "{first} {last}");
+        input.controller.axes = [0., 0., 0.5, 0.];
+        let eased = turn(&mut input, 41);
+        // Half a push leaves (0.5 - 0.18) / 0.82 of the travel past the dead zone, then squared.
+        let past = (0.5_f64 - 0.18) / 0.82;
+        assert!((eased - 24. * past * past).abs() < 1e-6, "the ramp starts again below a full push: {eased}");
+    }
+}

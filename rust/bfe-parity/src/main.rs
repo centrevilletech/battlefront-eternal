@@ -17,6 +17,7 @@
 //! (`swbf2_parity_behaviour`), whose measurements the page sets beside the original game's. Every battle is set up with no bots,
 //! every class it loads is given one body, and nothing is stepped: the
 //! numbers are those the battle starts with. A battle is never written to.
+#![forbid(unsafe_code)]
 
 use bfe_family::GameFamily;
 use bfe_parity::data::{self, Family};

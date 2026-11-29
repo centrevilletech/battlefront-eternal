@@ -14,8 +14,10 @@ const FLAG: f64 = -4.0;
 const SHAPE: usize = 22;
 /// Values per flag in a flag map's extension: team, home x y z, whether its
 /// class gives a life span, the life span, its small-map picture's label and
-/// size, its lying and carried models' labels (each absent as -1).
-const FLAG_VALUES: usize = 10;
+/// size, its lying and carried models' labels (each absent as -1), and how far
+/// it stands above its stand. An older recording has no stand value.
+const FLAG_VALUES: usize = 11;
+const OLD_FLAG_VALUES: usize = 10;
 const HULL: f64 = -2.0;
 const ABSENT: f64 = -1.0;
 
@@ -80,6 +82,7 @@ pub(crate) fn encode(request: &Selection, objects: Vec<NamedObject>, regions: Op
                 let id = model.as_ref().map_or(ABSENT, |n| f64::from(intern(&mut c, n).0));
                 c.row.push(id);
             }
+            c.row.push(f.stand_rise.max(0.0));
         }
         c.row.push(f64::from(u8::from(space)));
     }
@@ -183,13 +186,19 @@ fn decode_ctf(values: &[f64], objects: &[NamedObject], label: &impl Fn(f64) -> R
     }
     let (&flags, rest) = rest.split_first().ok_or(invalid)?;
     let flags = count(flags)?;
-    if rest.len() != flags * FLAG_VALUES + 1 { return Err(invalid); }
-    let (rest, space) = rest.split_at(flags * FLAG_VALUES);
+    let per = if rest.len() == flags * FLAG_VALUES + 1 {
+        FLAG_VALUES
+    } else if rest.len() == flags * OLD_FLAG_VALUES + 1 {
+        OLD_FLAG_VALUES
+    } else {
+        return Err(invalid);
+    };
+    let (rest, space) = rest.split_at(flags * per);
     let space = match space[0] { 0.0 => false, 1.0 => true, _ => return Err(invalid) };
     let names = objects.iter().filter_map(|o| match o.object { ObjectHandle::Flag(i) => Some((i, o.name.clone())), _ => None }).collect::<Vec<_>>();
     if names.len() != flags || names.iter().enumerate().any(|(n, (i, _))| *i as usize != n) { return Err(invalid); }
     let mut homes = Vec::with_capacity(flags);
-    for ((_, name), f) in names.into_iter().zip(rest.chunks_exact(FLAG_VALUES)) {
+    for ((_, name), f) in names.into_iter().zip(rest.chunks_exact(per)) {
         if f.iter().any(|v| !v.is_finite()) || !(f[4] == 0.0 || f[4] == 1.0) { return Err(invalid); }
         homes.push(crate::battle::ctf::FlagHome {
             name: name.unwrap_or_default(), team: f[0], home: [f[1], f[2], f[3]], life_span: (f[4] == 1.0).then_some(f[5]),
@@ -197,6 +206,7 @@ fn decode_ctf(values: &[f64], objects: &[NamedObject], label: &impl Fn(f64) -> R
             map_scale: (f[7] != ABSENT).then_some(f[7]),
             geometry: if f[8] == ABSENT { None } else { Some(label(f[8])?) },
             carried_geometry: if f[9] == ABSENT { None } else { Some(label(f[9])?) },
+            stand_rise: f.get(10).copied().unwrap_or(0.0).max(0.0),
         });
     }
     let mut ctf = crate::battle::ctf::Ctf::new(regions, homes);

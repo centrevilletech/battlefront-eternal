@@ -123,7 +123,9 @@ class EnhancedStreamsTests(unittest.TestCase):
             args = audio.segment_args("loom", "bed", index, raw, "ambience", True, root)
             with mock.patch.object(audio, "enhance", wraps=audio.enhance) as enhance:
                 _, _, report = audio.segment_job(args)
-            self.assertEqual((enhance.call_args.args[0][:, 0] * 32768).tolist(), [100, 200, 300, 400])
+            channels = audio.np.array(list(enhance.call_args.args[0]))
+            self.assertEqual((channels[:, 0] * 32768).tolist(), [100, 200, 300, 400])
+            self.assertEqual(channels.shape[1], 120)
             self.assertEqual(report["channels"], 4)
             self.assertEqual(report["source_loop"], [0, 120])
             self.assertEqual(report["loop_frames"], [0, 240])

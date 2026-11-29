@@ -2,6 +2,7 @@
 //! and the spawn-shot override. First-person attachments
 //! consume the pre-shake record; rendering and sound consume the final one.
 pub mod death;
+pub mod lens;
 pub mod math;
 pub mod motion;
 pub mod shake;
@@ -64,6 +65,7 @@ pub struct Phase {
     pub skipped: u64,
     near_clearance: bool,
     authored_pilot_chase: bool,
+    lens: lens::Lens,
 }
 // Cold registration refuses a new class with -1. Float-to-usize saturation
 // would otherwise select row zero; rejected and malformed ids use the empty
@@ -168,7 +170,29 @@ impl Phase {
             skipped: skipped as u64,
             near_clearance: false,
             authored_pilot_chase: false,
+            lens: lens::Lens::RELEASED,
         }
+    }
+    /// How every camera's authored horizontal angle becomes the drawn picture
+    /// (`lens.rs`). The released rule until a display owner sets the player's:
+    /// the world's own camera never does, so nothing the simulation reads moves.
+    pub fn set_lens(&mut self, lens: lens::Lens) {
+        if self.lens == lens {
+            return;
+        }
+        self.lens = lens;
+        self.apply_lens();
+    }
+    pub fn lens(&self) -> lens::Lens {
+        self.lens
+    }
+    fn apply_lens(&mut self) {
+        let lens = self.lens;
+        self.soldier.lens = lens;
+        self.remote.lens = lens;
+        self.vehicle.lens = lens;
+        self.turret.lens = lens;
+        self.death.lens = lens;
     }
     /// Enable or disable the 2005 game's round-robin parallel chase pullback
     /// for the own-soldier chase camera. Defaults to `false` (2004 behavior
@@ -201,6 +225,7 @@ impl Phase {
         self.death = death::Death::default();
         self.shake = shake::Shake::default();
         self.last_turret = -1.0;
+        self.apply_lens();
     }
     // ShotDirector.show/follow/bestFor are semantic spawn-screen events.
     // Their numeric selection and aim live with the subsequent native pose.
@@ -377,7 +402,7 @@ impl Phase {
         // Death-start is another cold command, with the current camera as input.
         if flag(a, f::PROJECT_ONLY) {
             mode = modes::REMOTE as f64;
-            cam.fov = 2.0 * T::atan(T::tan(a[f::REMOTE_FOV] / 2.0) / cam.aspect) * (180.0 / PI);
+            cam.fov = self.lens.vertical::<T>(a[f::REMOTE_FOV], cam.aspect, cam.aspect, lens::Group::Foot);
         } else if dead && flag(a, f::AUTHORITY) {
             mode = modes::DEATH as f64;
             let mut state = world_death::State {
@@ -397,7 +422,7 @@ impl Phase {
                     vector(a, f::FEET),
                     flag(a, f::WORLD_DEATH_KILLED),
                     if flag(a, f::DERIVE_DEATH_FOV) {
-                        2.0 * T::atan(T::tan(cam.fov * DEG / 2.0) * cam.aspect)
+                        self.lens.across::<T>(cam.fov, cam.aspect, cam.aspect, lens::Group::Foot)
                     } else {
                         a[f::DEATH_HFOV]
                     },
@@ -629,6 +654,7 @@ impl Phase {
             mode = modes::TURRET as f64;
             if self.last_turret != a[f::TURRET_ID] {
                 self.turret = vehicle::Turret::new();
+                self.turret.lens = self.lens;
                 self.last_turret = a[f::TURRET_ID];
             }
             // TurretCamera.update uses the placed building's up, not the

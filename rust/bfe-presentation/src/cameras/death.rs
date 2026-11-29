@@ -31,7 +31,7 @@
 // him. With no killer it stays on the body, drifting round it. It is over
 // in about 3.3 s, before the corpse leaves the world at 4 s.
 
-use super::{math::*, Camera, Cast};
+use super::{lens::{Group, Lens}, math::*, Camera, Cast};
 use three::{Quaternion as Q, Vector3 as V};
 
 #[derive(Clone, Copy, Default)]
@@ -243,6 +243,8 @@ pub struct Death {
     handoff_velocity: V,
     handoff_spin: V,
     pub trace: Trace,
+    /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
+    pub lens: Lens,
 }
 #[derive(Default)]
 pub struct Trace {
@@ -336,7 +338,7 @@ impl Death {
             yaw: e.y,
             pitch: e.x,
             roll: e.z,
-            hfov: 2.0 * M::atan(M::tan(cam.fov * DEG / 2.0) * cam.aspect),
+            hfov: self.lens.across::<M>(cam.fov, cam.aspect, cam.aspect, Group::Foot),
             bearing: e.y + wrap(bearing - e.y),
             radius,
             height: cam.p.y - body.y,
@@ -570,7 +572,7 @@ impl Death {
                 };
                 self.bearing_r = Some(br);
                 let pos_a = Self::place2::<M>(pivot, br, 3.4, 1.3);
-                let half = M::atan(M::tan(input.hfov / 2.0) / cam.aspect);
+                let half = M::atan(self.lens.half_tan(M::tan(input.hfov / 2.0), cam.aspect, cam.aspect, Group::Foot));
                 let to_body = norm(sub(body, pos_a));
                 let to_killer = norm(sub(self.killer_aim, pos_a));
                 let apart = M::acos(clamp(to_body.dot(&to_killer), -1.0, 1.0)).max(1e-3);
@@ -596,7 +598,7 @@ impl Death {
                     (11.0 * DEG).min(base),
                     base,
                 );
-                let hfov_k = 2.0 * M::atan(M::tan(vfov / 2.0) * cam.aspect);
+                let hfov_k = 2.0 * M::atan(self.lens.across_tan(M::tan(vfov / 2.0), cam.aspect, cam.aspect, Group::Foot));
                 bearing = lerp(bearing, br, reveal);
                 radius = lerp(radius, 3.4, reveal);
                 height = lerp(height, 1.3, reveal);
@@ -750,6 +752,6 @@ impl Death {
         }
         cam.p = self.drawn.p;
         cam.q = self.drawn.q;
-        cam.fov = 2.0 * M::atan(M::tan(self.hfov.x / 2.0) / cam.aspect) * (180.0 / PI);
+        cam.fov = self.lens.vertical::<M>(self.hfov.x, cam.aspect, cam.aspect, Group::Foot);
     }
 }

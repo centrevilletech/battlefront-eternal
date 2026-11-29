@@ -25,10 +25,13 @@ pub const UNIT_DETAIL: u32 = 5;
 pub const UNIT_LAYERS: u32 = 6; // layerMap0..7: 6..13
 // The Enhanced inputs: the shadow cascades' depth maps (cascadeMaps[i] on
 // 16 + i), the lamp table, and the jetpack flame's noise volume (a
-// sampler3D: effects.rs). 22 and 23 are free.
+// sampler3D: effects.rs), and the 2005 moving casters' own depth for the two
+// nearest cascades (unitMaps[i] on 22 + i: shadows.rs in the client).
 pub const UNIT_CASCADES: u32 = 16;
 pub const UNIT_LAMPS: u32 = 20;
 pub const UNIT_FLAME_NOISE: u32 = 21;
+pub const UNIT_UNIT_SHADOWS: u32 = 22;
+pub const UNIT_SHADOW_MAPS: usize = 2;
 pub const UNITS: usize = 24;
 const SAMPLERS: &[(&str, u32)] = &[("map", UNIT_MAP), ("farMap", UNIT_FAR), ("bumpMap", UNIT_BUMP), ("boneTexture", UNIT_BONES), ("bfeInstances", UNIT_INSTANCES),
     ("treeStates", UNIT_TREE_STATES), ("layer1Map", UNIT_LAYER1), ("detailMap", UNIT_DETAIL),
@@ -382,6 +385,7 @@ pub struct Core<C: HasContext, M: MultiDraw> {
     shadow: Vec<f32>,
     shadow_ubo: C::Buffer,
     shadow_maps: Vec<C::Texture>,
+    unit_maps: Vec<C::Texture>,
     // Extended lighting block (shader.rs BfeLight2): second global directional light,
     // glow boost, and up to four world-space light/shadow regions. Dormant on 2004 maps.
     pub light2_input: Vec<f64>,
@@ -478,7 +482,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         unsafe { gl.bind_texture(glow::TEXTURE_2D, None) };
         Core {
             gl, multi, scene_stamp: 0, programs: vec![], owned_programs: vec![], instance_programs: vec![], builds: 0, longest_build: 0., geometries: vec![], textures: vec![], far_map: None, frame_ubos, framebuffers: vec![],
-            shadow_input: vec![0.0; SHADOW_FLOATS], shadow: vec![0.0; SHADOW_FLOATS], shadow_ubo, shadow_maps: vec![],
+            shadow_input: vec![0.0; SHADOW_FLOATS], shadow: vec![0.0; SHADOW_FLOATS], shadow_ubo, shadow_maps: vec![], unit_maps: vec![],
             light2_input: vec![0.0; LIGHT2_FLOATS], light2: vec![0.0; LIGHT2_FLOATS], light2_ubo, light2_active: false, light2_dirty: false,
             lamp_texture, lamps: vec![], lamps_dirty: false, frame: vec![0.0; FRAME_FLOATS],
             input: vec![0.0; input_len], bones: vec![0.0; bones_len], state: GlState::default(), stats: Stats::default(), profile: crate::profile::Profile::default(), scene_end_mark: None, log: vec![], fault: None, canvas_framebuffer: None,
@@ -519,7 +523,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         let old = *self.textures.get(id).ok_or("Unknown sample texture")?;
         self.textures[id] = texture;
         if self.far_map == Some(old) { self.far_map = Some(texture); }
-        for map in &mut self.shadow_maps { if *map == old { *map = texture; } }
+        for map in self.shadow_maps.iter_mut().chain(self.unit_maps.iter_mut()) { if *map == old { *map = texture; } }
         if old != texture {
             for i in 0..self.framebuffers.len() {
                 let (color, depth, previous) = self.framebuffers[i];
@@ -655,6 +659,12 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
                 for i in 0..4 {
                     if let Some(l) = gl.get_uniform_location(program, &format!("cascadeMaps[{i}]")) {
                         gl.uniform_1_i32(Some(&l), (UNIT_CASCADES + i) as i32);
+                    }
+                }
+                // A 2005 baked surface's moving-caster maps.
+                for i in 0..UNIT_SHADOW_MAPS as u32 {
+                    if let Some(l) = gl.get_uniform_location(program, &format!("unitMaps[{i}]")) {
+                        gl.uniform_1_i32(Some(&l), (UNIT_UNIT_SHADOWS + i) as i32);
                     }
                 }
             }
@@ -894,6 +904,12 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         }
         unsafe { self.gl.bind_buffer_base(glow::UNIFORM_BUFFER, LIGHT2_BINDING, Some(self.light2_ubo)) };
         self.stats.gl_calls += 1;
+        // The 2005 baked surfaces declare the shadow block whether shadows are
+        // on or not (they read it only while bfeLightMeta.w says the moving
+        // casters' maps are live): it is always backed by its buffer.
+        if !self.shadows() {
+            self.bind_shadow();
+        }
     }
 
     // The camera and light count of the frame block's values in `input`.
@@ -949,6 +965,12 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         self.shadow_maps = ids.iter().filter_map(|&i| self.textures.get(i as usize).copied()).collect();
     }
 
+    // The 2005 moving casters' depth maps (cascades 0 and 1), bound with the
+    // cascades' maps for the baked surfaces that take only their shadows.
+    pub fn set_unit_maps(&mut self, ids: &[u32]) {
+        self.unit_maps = ids.iter().take(UNIT_SHADOW_MAPS).filter_map(|&i| self.textures.get(i as usize).copied()).collect();
+    }
+
     // Whether the frame has shadows for its receivers.
     pub fn shadows(&self) -> bool {
         !self.shadow_maps.is_empty()
@@ -974,7 +996,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
 
     // The shadow block and maps bound again (a phase drawn later in the frame).
     pub fn bind_shadow(&mut self) {
-        if !self.shadows() {
+        if !self.shadows() && !self.light2_active {
             return;
         }
         unsafe { self.gl.bind_buffer_base(glow::UNIFORM_BUFFER, SHADOW_BINDING, Some(self.shadow_ubo)) };
@@ -982,6 +1004,10 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         for i in 0..self.shadow_maps.len() {
             let t = self.shadow_maps[i];
             self.state.bind_texture(&self.gl, &mut self.stats, UNIT_CASCADES + i as u32, Some(t));
+        }
+        for i in 0..self.unit_maps.len() {
+            let t = self.unit_maps[i];
+            self.state.bind_texture(&self.gl, &mut self.stats, UNIT_UNIT_SHADOWS + i as u32, Some(t));
         }
     }
 

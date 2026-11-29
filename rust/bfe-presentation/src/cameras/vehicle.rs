@@ -3,6 +3,7 @@
 //! camera placement, obstruction, blending and FOV belong to this phase.
 
 use super::{
+    lens::Group,
     math::*,
     soldier::{clearance, ease_axes},
     Camera, Cast,
@@ -91,6 +92,8 @@ pub struct Vehicle {
     /// `Vehicle::seat` instead of the 2004 hover/bike chase boom. Defaults to
     /// `false` so 2004 framing stays bit-for-bit unchanged.
     pub authored_pilot_chase: bool,
+    /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
+    pub lens: super::lens::Lens,
 }
 impl Vehicle {
     pub fn new() -> Self {
@@ -170,7 +173,8 @@ impl Vehicle {
         } else {
             cam.aspect
         };
-        cam.fov = 2.0 * T::atan(T::tan(self.fov / 2.0) / fov_aspect) * (180.0 / PI);
+        let group = if input.flying { Group::Flight } else { Group::Vehicle };
+        cam.fov = self.lens.vertical::<T>(self.fov, cam.aspect, fov_aspect, group);
         if input.first {
             self.eye(input, cam)
         } else if mode == 0 {
@@ -472,7 +476,7 @@ impl Vehicle {
         } else {
             cam.aspect
         };
-        let mut fov = 2.0 * T::atan(T::tan(across / 2.0) / fov_aspect) * (180.0 / PI);
+        let mut fov = self.lens.vertical::<T>(across, cam.aspect, fov_aspect, Group::Flight);
         if let Some(time) = self.blend_time {
             if time < i.blend_duration {
                 let time = time + dt;
@@ -513,6 +517,8 @@ pub struct Turret {
     pub fresh: bool,
     pub reach: f64,
     pub fov: Option<f64>,
+    /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
+    pub lens: super::lens::Lens,
 }
 // TurretCamera from gunner.js keeps its own reach and null initial FOV.
 // Changing emplacements recreates these three scalars in the outer phase.
@@ -527,6 +533,7 @@ impl Turret {
             fresh: true,
             reach: 1.0,
             fov: None,
+            lens: super::lens::Lens::RELEASED,
         }
     }
     // TurretCamera.frame entry point across seat, frame, and aim state.
@@ -556,7 +563,7 @@ impl Turret {
             .fov
             .map_or(want, |f| f + (want - f) * (1.0 - T::exp(-25.0 * dt)));
         self.fov = Some(fov);
-        cam.fov = 2.0 * T::atan(T::tan(fov / 2.0) / cam.aspect) * (180.0 / PI);
+        cam.fov = self.lens.vertical::<T>(fov, cam.aspect, cam.aspect, Group::Vehicle);
         cam.q = look_basis(scale(forward, -1.0), up);
         if first {
             cam.p = eye;

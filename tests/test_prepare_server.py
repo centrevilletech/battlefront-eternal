@@ -14,7 +14,9 @@ class ServerLibrary(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        # The tool answers with resolved paths; macOS keeps the temporary folder behind a link
+        # (/var -> /private/var), so the expected paths are resolved too.
+        self.root = Path(temporary.name).resolve()
         self.retail = self.root / "owned"
         self.data = self.root / "prepared"
         self.retail.mkdir()

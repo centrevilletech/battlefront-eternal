@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The game's content as the world simulation reads it, in Rust: every file
 //! a battle loads parsed as the JavaScript parses it, and every number the
 //! JavaScript derives from the files at load (an item's radius and pickup

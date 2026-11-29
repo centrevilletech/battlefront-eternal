@@ -10,6 +10,7 @@ use crate::{
 use bfe_content::Value;
 use bfe_content_native::BattleContent;
 use bfe_presentation::cameras::{
+    lens::{Group, Lens},
     math::{
         add, axis, inv, look_basis, mix, mul, norm, plus, rotate, scale, slerp, sub, transformed,
         Math, DEG, PI, UP, V8,
@@ -20,9 +21,6 @@ use bfe_pose::rig::hull::HullRig;
 use bfe_sim::space::flight::SpaceTrick;
 use three::{CoordinateSystem, Matrix4, Quaternion, Vector3};
 
-/// 4:3 reference vertical-to-horizontal ratio (`3 / 4`) used to convert
-/// horizontal FOV into the viewport vertical FOV (Hor+ widescreen scaling).
-const REFERENCE_VERTICAL_SCALE: f64 = 0.75;
 /// Exponential lens smoothing rate (1/s) shared across cockpit and chase views.
 const FOV_SMOOTH_RATE: f64 = 25.0;
 /// The 2005 chase camera's obstruction (its chase update, which the flyer camera
@@ -937,6 +935,8 @@ pub(crate) struct Fleet {
     /// `BFE_DEV_SWBF2_CAMERA_TRACE`: one line per drawn frame while seated in a
     /// craft, the frame's step, the craft's drawn frame and the camera.
     trace: Option<std::io::BufWriter<std::fs::File>>,
+    /// The player's lens: how a craft's horizontal angle becomes the drawn picture.
+    pub(crate) lens: Lens,
 }
 
 fn find_unit_def<'a>(content: &'a BattleContent, class_name: &str) -> Option<&'a Value> {
@@ -952,9 +952,11 @@ fn find_unit_def<'a>(content: &'a BattleContent, class_name: &str) -> Option<&'a
     None
 }
 
-fn projection_from_hfov(hfov: f64, aspect: f64, near: f64, far: f64) -> [f64; 16] {
+/// A craft's projection: its horizontal angle at 4:3 through the player's lens
+/// (the 4:3 picture's height kept on a wider window, the width on a narrower one).
+fn projection_from_hfov(lens: &Lens, hfov: f64, aspect: f64, near: f64, far: f64) -> [f64; 16] {
     let aspect = aspect.max(1e-6);
-    let top = near * (hfov * 0.5).tan() * REFERENCE_VERTICAL_SCALE;
+    let top = near * lens.half_tan((hfov * 0.5).tan(), aspect, aspect, Group::Flight);
     let right = top * aspect;
     let mut projection = Matrix4::default();
     projection.make_perspective(
@@ -1083,6 +1085,7 @@ impl Fleet {
             trace: std::env::var_os("BFE_DEV_SWBF2_CAMERA_TRACE")
                 .and_then(|path| std::fs::File::create(path).ok())
                 .map(std::io::BufWriter::new),
+            lens: Lens::player(1.0, 1.0, 1.0),
         }))
     }
 
@@ -1331,7 +1334,7 @@ impl Fleet {
                         let mut eye = Matrix4::default();
                         eye.compose(&out.position, &out.rotation, &Vector3::new(1.0, 1.0, 1.0));
                         let mut view = *camera.snapshot();
-                        let projection = projection_from_hfov(out.hfov, camera.aspect(), out.near, camera.far());
+                        let projection = projection_from_hfov(&self.lens, out.hfov, camera.aspect(), out.near, camera.far());
                         view.values[..16].copy_from_slice(&projection);
                         view.values[16..32].copy_from_slice(&eye.invert().elements);
                         use bfe_render::cameras::layout::shader_frame::EYE;
@@ -1370,7 +1373,7 @@ impl Fleet {
                     let mut eye = Matrix4::default();
                     eye.compose(&out.position, &out.rotation, &Vector3::new(1.0, 1.0, 1.0));
                     let mut view = *camera.snapshot();
-                    let projection = projection_from_hfov(out.hfov, camera.aspect(), out.near, camera.far());
+                    let projection = projection_from_hfov(&self.lens, out.hfov, camera.aspect(), out.near, camera.far());
                     view.values[..16].copy_from_slice(&projection);
                     view.values[16..32].copy_from_slice(&eye.invert().elements);
                     use bfe_render::cameras::layout::shader_frame::EYE;
@@ -1419,7 +1422,7 @@ impl Fleet {
                 eye.compose(&out.position, &out.rotation, &Vector3::new(1.0, 1.0, 1.0));
                 let mut view = *camera.snapshot();
                 let projection =
-                    projection_from_hfov(out.hfov, camera.aspect(), out.near, camera.far());
+                    projection_from_hfov(&self.lens, out.hfov, camera.aspect(), out.near, camera.far());
                 view.values[..16].copy_from_slice(&projection);
                 view.values[16..32].copy_from_slice(&eye.invert().elements);
                 use bfe_render::cameras::layout::shader_frame::EYE;
@@ -1970,8 +1973,9 @@ mod tests {
         assert!((out.hfov - 88.0 * DEG).abs() < 1e-9);
 
         // Hor+ scaling preserves vertical FOV across 4:3 and 16:9 viewports.
-        let p43 = projection_from_hfov(48.0 * DEG, 4.0 / 3.0, 0.3, 1000.0);
-        let p169 = projection_from_hfov(48.0 * DEG, 16.0 / 9.0, 0.3, 1000.0);
+        let lens = bfe_presentation::cameras::lens::Lens::player(1.0, 1.0, 1.0);
+        let p43 = projection_from_hfov(&lens, 48.0 * DEG, 4.0 / 3.0, 0.3, 1000.0);
+        let p169 = projection_from_hfov(&lens, 48.0 * DEG, 16.0 / 9.0, 0.3, 1000.0);
         assert!((p43[5] - p169[5]).abs() < 1e-12);
         assert!(((p169[5] / p169[0]) - (16.0 / 9.0)).abs() < 1e-12);
     }

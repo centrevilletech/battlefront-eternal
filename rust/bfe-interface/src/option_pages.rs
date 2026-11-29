@@ -7,6 +7,8 @@
 //! screen state synchronization.
 
 mod battle_controls;
+mod controller;
+pub use controller::{PadButton, PadEvent, PadOptions, PadPage, PadRow, BUTTONS_PAGE as PAD_BUTTONS_PAGE, SETTINGS_PAGE as PAD_SETTINGS_PAGE};
 pub use battle_controls::CapturePointer;
 use bfe_family::GameFamily;
 use crate::fonts::{FONT_LARGE, FONT_MEDIUM, FONT_TINY};
@@ -21,7 +23,7 @@ use crate::options::{
 };
 use crate::popup::{confirm_popup, key_popup, ok_popup, KeyCaptureOutcome};
 use crate::screen::MenuScreen;
-use crate::settings::{SettingValue, Settings};
+use crate::settings::{SettingValue, Settings, FIELD_OF_VIEW_KEYS};
 use crate::stack::ScreenStack;
 use crate::widgets::{
     ButtonWidget, ListColumn, ListEntry, ListLook, ListWidget, OptionsItem, OptionsLayoutKind,
@@ -52,6 +54,9 @@ pub const TOP_LAYOUT: RowsLayout = RowsLayout {
     // Fixed 8-slot centering count (`listCount: TOP_COUNT`).
     list_count: Some(TOP_COUNT),
 };
+
+/// The video page's row that puts the four field of view settings back to their defaults.
+pub const FIELD_OF_VIEW_RESET: &str = "fieldOfViewReset";
 
 /// Row count used for `rowsShift` on `ifs_opt_top` (`TOP_COUNT = 8`).
 ///
@@ -252,6 +257,8 @@ pub fn options_menu(ctx: &OptionsContext) -> MenuScreen {
             ),
             Some(WidgetAction::OpenPage("controls".to_string())),
         ),
+        // A game pad's settings and button layout (option_pages/controller.rs).
+        RowItem::enabled("controller", "CONTROLLER OPTIONS", Some(WidgetAction::OpenPage("controller".to_string()))),
     ];
 
     // Optional front-end and desktop rows (hidden during an active battle when disabled in `ctx`).
@@ -326,7 +333,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
 
     // Convert every schema entry belonging to `page` into a formatted `OptionsItem` row.
     for spec in options_for(page) {
-        if matches!(spec.key, "exhaustEffects" | "saberEffects") && ctx.battle_family != Some(GameFamily::Swbf2) {
+        if matches!(spec.key, "exhaustEffects" | "rocketEffects" | "saberEffects") && ctx.battle_family != Some(GameFamily::Swbf2) {
             continue;
         }
         let label = say(&ctx.strings, spec.label_key, spec.label);
@@ -367,6 +374,27 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             note,
             action: None,
         });
+        // The field of view rows end with their own reset, apart from the page's.
+        if spec.key == "weaponFieldOfView" {
+            let at_default = FIELD_OF_VIEW_KEYS.iter().all(|key| {
+                crate::settings::default_for(key).is_some_and(|d| settings.get(key).same_value(&d.to_setting_value()))
+            });
+            items.push(OptionsItem {
+                id: FIELD_OF_VIEW_RESET.to_string(),
+                label: "FIELD OF VIEW".to_string(),
+                value_text: "RESET TO DEFAULT".to_string(),
+                kind: OptionKind::Action,
+                ratio: 0.0,
+                min: 0.0,
+                max: 1.0,
+                step: 1.0,
+                disabled: false,
+                dim: at_default,
+                hidden: false,
+                note: "81 ON FOOT, 100% IN VEHICLES AND STARFIGHTERS, WEAPON OFF".to_string(),
+                action: Some(WidgetAction::Named(FIELD_OF_VIEW_RESET.to_string())),
+            });
+        }
     }
 
     // `GAME OPTIONS` places `RESET TO DEFAULTS` as its final list row rather than a bottom button.
@@ -803,6 +831,8 @@ pub struct OptionsController {
     /// switches the display when the setting changes; unless the player answers YES in time, the controller
     /// puts the old value back (a mode the monitor cannot show leaves the player a black screen otherwise).
     pub display_trial: Option<(SettingValue, f64)>,
+    /// The controller pages: what the client shows and the changes it collects.
+    pub pad: PadOptions,
 }
 
 /// Seconds a new display resolution stays without the player's YES.
@@ -829,6 +859,7 @@ impl OptionsController {
             game_selector: GameFamily::Swbf2.is_available(),
             last_named_action: None,
             display_trial: None,
+            pad: PadOptions::default(),
         }
     }
 
@@ -1033,6 +1064,9 @@ impl OptionsController {
                     } else if name == "audioPanel" {
                         let panel = audio_panel_page(&self.context);
                         self.stack.push(panel);
+                    } else if name == FIELD_OF_VIEW_RESET {
+                        self.settings.reset_keys(FIELD_OF_VIEW_KEYS);
+                        self.refresh_active_screen();
                     } else if name == "credits" {
                         let mut popup = ok_popup(
                             "BATTLEFRONT ETERNAL\nA fan-made mod for the Steam versions of\nStar Wars: Battlefront (2004) and Battlefront II (2005).\nBattlefront II support is planned.",
@@ -1114,7 +1148,63 @@ mod tests {
             let rows = build_option_items("video", &Settings::new(), &context);
             assert_eq!(rows.iter().any(|row| row.id == "exhaustEffects"), family == Some(GameFamily::Swbf2));
             assert_eq!(rows.iter().any(|row| row.id == "saberEffects"), family == Some(GameFamily::Swbf2));
+            assert_eq!(rows.iter().any(|row| row.id == "rocketEffects"), family == Some(GameFamily::Swbf2));
         }
+    }
+
+    // The video page's field of view rows: in order, stepped by the keyboard or a
+    // pad one degree (5%) at a time inside their range, set by the pointer along
+    // the bar, live, with their own reset row.
+    #[test]
+    fn the_video_page_steps_and_resets_the_field_of_view() {
+        let rows = |settings: &Settings| build_option_items("video", settings, &OptionsContext::default());
+        let ids = |settings: &Settings| rows(settings).into_iter().map(|row| row.id).collect::<Vec<_>>();
+        let first = ids(&Settings::new()).iter().position(|id| id == "fieldOfView").unwrap();
+        assert_eq!(
+            ids(&Settings::new())[first..first + 5],
+            ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView", FIELD_OF_VIEW_RESET]
+        );
+        let shown = rows(&Settings::new());
+        assert_eq!(shown[first].value_text, "81");
+        assert_eq!(shown[first + 1].value_text, "100%");
+        assert_eq!(shown[first + 3].value_text, "OFF");
+        assert!(shown[first + 4].dim);
+
+        let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
+        ctrl.open_page("video");
+        let step = |ctrl: &mut OptionsController, key: &str, dir: i32| {
+            ctrl.apply_event(MenuInputEvent::StepOption { key: key.into(), dir });
+        };
+        step(&mut ctrl, "fieldOfView", 1);
+        assert_eq!(ctrl.settings.get_f64("fieldOfView"), 82.0);
+        for _ in 0..80 {
+            step(&mut ctrl, "fieldOfView", 1);
+        }
+        assert_eq!(ctrl.settings.get_f64("fieldOfView"), 120.0);
+        for _ in 0..80 {
+            step(&mut ctrl, "fieldOfView", -1);
+        }
+        assert_eq!(ctrl.settings.get_f64("fieldOfView"), 65.0);
+        step(&mut ctrl, "vehicleFieldOfView", 1);
+        assert!((ctrl.settings.get_f64("vehicleFieldOfView") - 1.05).abs() < 1e-9);
+        ctrl.apply_event(MenuInputEvent::SetOptionRatio { key: "flightFieldOfView".into(), ratio: 1.0 });
+        assert_eq!(ctrl.settings.get_f64("flightFieldOfView"), 1.5);
+        step(&mut ctrl, "weaponFieldOfView", 1);
+        assert!(ctrl.settings.get_bool("weaponFieldOfView"));
+        let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+        let reset = opts.items.iter().find(|row| row.id == FIELD_OF_VIEW_RESET).unwrap();
+        assert!(!reset.dim);
+        let action = reset.action.clone().unwrap();
+        let revision = ctrl.settings.revision;
+        ctrl.apply_event(MenuInputEvent::Action(action));
+        assert_ne!(ctrl.settings.revision, revision);
+        assert_eq!(ctrl.settings.get_f64("fieldOfView"), 81.0);
+        assert_eq!(ctrl.settings.get_f64("vehicleFieldOfView"), 1.0);
+        assert_eq!(ctrl.settings.get_f64("flightFieldOfView"), 1.0);
+        assert!(!ctrl.settings.get_bool("weaponFieldOfView"));
+        // Back at the defaults, the profile writes none of them.
+        let written = ctrl.settings.to_desktop_snapshot().values;
+        assert!(FIELD_OF_VIEW_KEYS.iter().all(|key| !written.contains_key(*key)));
     }
 
     #[test]
@@ -1291,19 +1381,21 @@ mod tests {
         ctrl.on_key_down("Escape", false);
         assert_eq!(ctrl.stack.top().ok_or("missing options top")?.id, "options");
 
-        // Open VIDEO OPTIONS and verify all 33 front-end rendering rows (`performancePreset`..`deathCamera`).
+        // Open VIDEO OPTIONS and verify all 38 front-end rendering rows (`performancePreset`..`deathCamera`).
         ctrl.open_page("video");
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
             // The browser build's 31 video options in its order, the native RESOLUTION second,
-            // and LIGHT BLOOM after BLOOM AND GLOW.
-            assert_eq!(opts.items.len(), 33);
+            // the four field of view rows and their reset after it, and LIGHT BLOOM after BLOOM AND GLOW.
+            assert_eq!(opts.items.len(), 38);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "displayMode");
+            assert_eq!(opts.items[2].id, "fieldOfView");
+            assert_eq!(opts.items[6].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
-            assert!(!opts.items.iter().any(|row| row.id == "exhaustEffects" || row.id == "saberEffects"));
-            assert_eq!(opts.items[32].id, "deathCamera");
+            assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
+            assert_eq!(opts.items[37].id, "deathCamera");
         } else {
             return Err("expected Options widget on videoPage".into());
         }

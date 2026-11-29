@@ -57,6 +57,7 @@ suitable license is chosen; see docs/audio.md.
 """
 
 import argparse
+from collections import deque
 from contextlib import contextmanager
 import filecmp
 import hashlib
@@ -64,20 +65,24 @@ import json
 import math
 import mmap
 import os
+import queue
 import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import tempfile
+import traceback
 import uuid
 import zlib
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait as first_of
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 from zero_family import is_swbf2  # noqa: E402
-from zero_paths import PUBLIC as _PUBLIC, write_text_lf  # noqa: E402
+from zero_paths import PUBLIC as _PUBLIC, read_archive, write_text_lf  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 OUT = PUBLIC / "enhanced"
 RATE = 48000
@@ -94,15 +99,17 @@ except ImportError as error:  # pragma: no cover - optional dependencies
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import zero_memory  # noqa: E402
+import zero_stft  # noqa: E402
 from zero_sound import decode_xbox_adpcm  # noqa: E402
 
-# What one item needs while it is made, from measured peaks (2005 streams, 29 Nov 2026): a
-# worker's own interpreter and libraries; the chain's arrays per second of each channel at 48 kHz
-# (a 191 s four-channel stream peaked at 1.9 GB); and a stereo music segment's surround copies
-# per second (a 154 s track at 2.2 GB). Each a little over what was measured.
+# What one item needs while it is made, from measured peaks (2005 streams, 29 Nov 2026, the sound
+# shaped a block of frames at a time): a worker's own interpreter and libraries; the chain's arrays
+# per second of each channel at 48 kHz (a 191 s four-channel stream peaked at 0.93 GB once the 48 kHz
+# originals were no longer kept beside the results); and a stereo music segment's surround signals
+# per second (a 154 s track at 0.83 GB). Each a little over what was measured.
 ITEM_MB = 160
-CHANNEL_SECOND_MB = 2.8
-UPMIX_SECOND_MB = 8.0
+CHANNEL_SECOND_MB = 1.1
+UPMIX_SECOND_MB = 2.5
 
 
 def item_bytes(seconds, channels, music=False):
@@ -396,7 +403,7 @@ def k_energy(x, rate):
     total = 0.0
     for ch in x:
         y = signal.lfilter(rb, ra, signal.lfilter(pb, pa, ch))
-        total += float(np.mean(y * y))
+        total += float(np.mean(np.multiply(y, y, out=y)))
     return total
 
 
@@ -422,18 +429,20 @@ def declick(x):
     d2 = np.abs(np.diff(x, 2))
     med = signal.medfilt(np.abs(np.diff(x)), 63) + 1e-6
     spikes = np.where(d2 > 12 * med[:-1])[0] + 1
-    fixed = 0
+    spikes = spikes[(spikes >= 4) & (spikes <= len(x) - 5)]
     y = x.copy()
-    for i in spikes:
-        if i < 4 or i > len(x) - 5:
-            continue
-        before = x[i - 3:i]
-        after = x[i + 1:i + 4]
-        trend = (before.mean() + after.mean()) / 2
-        if abs(x[i] - trend) > 8 * (np.std(np.concatenate([before, after])) + 1e-6):
-            y[i] = trend
-            fixed += 1
-    return y, fixed
+    if not spikes.size:
+        return y, 0
+    # Every candidate at once, a row each: the three samples before it and the three after (from the
+    # signal as it came, so one fix never feeds the next), each row's mean and spread reduced as
+    # the six-sample slices were one at a time, to the same numbers.
+    before = x[spikes[:, None] + np.arange(-3, 0)]
+    after = x[spikes[:, None] + np.arange(1, 4)]
+    trend = (before.mean(axis=1) + after.mean(axis=1)) / 2
+    spread = np.concatenate([before, after], axis=1).std(axis=1)
+    keep = np.abs(x[spikes] - trend) > 8 * (spread + 1e-6)
+    y[spikes[keep]] = trend[keep]
+    return y, int(keep.sum())
 
 
 def denoise(x, rate):
@@ -442,23 +451,41 @@ def denoise(x, rate):
     n = 1024
     if len(x) < n * 4:
         return x, 0.0
-    f, t, Z = signal.stft(x, rate, nperseg=n, noverlap=n * 3 // 4)
-    mag = np.abs(Z)
-    frame_power = (mag ** 2).mean(axis=0)
+    # The spectrum a block of frames at a time (tools/zero_stft.py), twice: the levels first, then the
+    # gains. The same numbers as one whole spectrum, in a fraction of the memory.
+    plan = zero_stft.Plan(x, n, n * 3 // 4)
+    frame_power = np.empty(plan.count)
+    for a, Z in plan.blocks():
+        mag = np.abs(Z)
+        frame_power[a:a + Z.shape[1]] = (mag ** 2).mean(axis=0)
     # Only where there is noise to find: the quiet frames well under the
     # sound (a steady loop's quiet frames are the sound itself).
     if 10 * np.log10((np.percentile(frame_power, 95) + 1e-20) / (np.percentile(frame_power, 10) + 1e-20)) < 30:
         return x, 0.0
     quiet = frame_power <= np.percentile(frame_power, 10)
-    floor = mag[:, quiet].mean(axis=1, keepdims=True) + 1e-12
+    # The quiet frames' magnitudes, laid out as the whole spectrum's selection is (bins by frames, frames
+    # apart in memory), so their mean adds them up in the same order.
+    picked = np.empty((plan.bins, int(quiet.sum())), order="F")
+    taken = 0
+    for a, Z in plan.blocks():
+        chosen = quiet[a:a + Z.shape[1]]
+        if chosen.any():
+            mag = np.abs(Z[:, chosen])
+            picked[:, taken:taken + mag.shape[1]] = mag
+            taken += mag.shape[1]
+    floor = picked.mean(axis=1, keepdims=True) + 1e-12
+    del picked
     floor_db = 10 * np.log10(float((floor ** 2).mean()) * 2 / n + 1e-20)
     if floor_db < -60:
         return x, 0.0
-    snr = mag / floor
-    gain = np.clip((snr - 1.0) / 3.0, 10 ** (-6 / 20), 1.0)
-    gain = signal.lfilter([0.3], [1, -0.7], gain, axis=1)
-    _, y = signal.istft(Z * gain, rate, nperseg=n, noverlap=n * 3 // 4)
-    return y[: len(x)], floor_db
+    out = zero_stft.Overlap(plan.count, n, n * 3 // 4)
+    state = np.zeros((plan.bins, 1))
+    for a, Z in plan.blocks():
+        snr = np.abs(Z) / floor
+        gain = np.clip((snr - 1.0) / 3.0, 10 ** (-6 / 20), 1.0)
+        gain, state = signal.lfilter([0.3], [1, -0.7], gain, axis=1, zi=state)
+        out.add(a, Z * gain)
+    return out.result()[: len(x)], floor_db
 
 
 def extend_bandwidth(y, rate, edge, level_db):
@@ -468,35 +495,40 @@ def extend_bandwidth(y, rate, edge, level_db):
     hop = 512
     if len(y) < n:
         return y, 0.0
-    f, t, Z = signal.stft(y, rate, nperseg=n, noverlap=n - hop, boundary="even")
-    bins = len(f)
+    bins = n // 2 + 1
     df = rate / n
     k_edge = int(edge / df)
     k_low = k_edge // 2
     k_top = min(2 * k_edge, int(19500 / df), bins - 1)
     if k_top <= k_edge + 4:
         return y, 0.0
-    mag = np.abs(Z)
-    phase = np.angle(Z)
-    out = np.zeros_like(Z)
-    # The source octave's slope per frame, in dB per octave, from two halves.
-    lo = mag[k_low:(k_low + k_edge) // 2].mean(axis=0) + 1e-12
-    hi = mag[(k_low + k_edge) // 2:k_edge].mean(axis=0) + 1e-12
-    slope = np.clip(20 * np.log10(hi / lo) / 0.5, -24, -3)  # dB per octave
-    for k in range(k_edge, k_top):
-        src = k / 2
-        k0 = int(src)
-        frac = src - k0
-        m = mag[k0] * (1 - frac) + mag[min(k0 + 1, bins - 1)] * frac
-        ph = 2 * phase[k0]
-        # The source bin sits an octave below: one octave up the slope says
-        # `slope` dB quieter, and the conservative offset takes more off.
-        gain = 10 ** ((slope + level_db) / 20)
-        out[k] = m * gain * np.exp(1j * ph)
+    # A block of frames at a time (tools/zero_stft.py): every frame's new octave follows from that
+    # frame alone.
+    plan = zero_stft.Plan(y, n, n - hop, boundary="even")
+    synthesis = zero_stft.Overlap(plan.count, n, n - hop)
     # A short ramp in at the edge so the seam doesn't show.
     ramp = np.clip((np.arange(bins) - k_edge) / 6.0, 0, 1)[:, None]
-    out *= ramp
-    _, add = signal.istft(out, rate, nperseg=n, noverlap=n - hop, boundary=True)
+    for a, Z in plan.blocks():
+        mag = np.abs(Z)
+        phase = np.angle(Z)
+        out = np.zeros_like(Z)
+        # The source octave's slope per frame, in dB per octave, from two halves.
+        lo = mag[k_low:(k_low + k_edge) // 2].mean(axis=0) + 1e-12
+        hi = mag[(k_low + k_edge) // 2:k_edge].mean(axis=0) + 1e-12
+        slope = np.clip(20 * np.log10(hi / lo) / 0.5, -24, -3)  # dB per octave
+        for k in range(k_edge, k_top):
+            src = k / 2
+            k0 = int(src)
+            frac = src - k0
+            m = mag[k0] * (1 - frac) + mag[min(k0 + 1, bins - 1)] * frac
+            ph = 2 * phase[k0]
+            # The source bin sits an octave below: one octave up the slope says
+            # `slope` dB quieter, and the conservative offset takes more off.
+            gain = 10 ** ((slope + level_db) / 20)
+            out[k] = m * gain * np.exp(1j * ph)
+        out *= ramp
+        synthesis.add(a, out)
+    add = synthesis.result()
     add = add[: len(y)]
     if len(add) < len(y):
         add = np.pad(add, (0, len(y) - len(add)))
@@ -587,16 +619,38 @@ def parity(ref, out, rate, edge, faded=False):
     return {"envelope": round(corr, 4), "drift_db": round(drift, 2), "spectrum_db": round(spec, 2)}
 
 
+class Int16Channels:
+    """A stream segment's 16-bit channels for enhance, each turned into floats (sample / 32768, as
+    the whole array did) only when its turn comes: one channel's floats in memory, not all."""
+
+    def __init__(self, channels):
+        self.channels = channels
+
+    def __len__(self):
+        return len(self.channels)
+
+    def __iter__(self):
+        for channel in self.channels:
+            yield np.asarray(channel, dtype=np.float64) / 32768
+
+
 def enhance(x, rate, kind, loop, *, extension=True):
     """One mono or multichannel signal (channels first) through the chain."""
-    x = np.atleast_2d(np.asarray(x, dtype=np.float64))
+    if not isinstance(x, Int16Channels):
+        x = np.atleast_2d(np.asarray(x, dtype=np.float64))
     spec = KINDS.get(kind, KINDS["effects"])
     notes = {"declicked": 0, "noise_floor_db": None, "extended_db": None, "faded": False}
-    chans = []
-    refs = []
+    # Each channel's result goes straight into its row (the same numbers np.array of a list of them
+    # gave, without the list and the array side by side). The original at 48 kHz is not kept beside
+    # them: its K-weighted energy is summed channel by channel in their order, as k_energy sums the
+    # rows of the whole, and the parity check makes each channel's copy again when its turn comes.
+    chans = None
+    e0 = 0.0
     edge = 0.48 * rate
-    for ch in x:
+    for row, ch in enumerate(x):
         ref48 = resample(ch, rate, RATE, loop)
+        e0 += k_energy(ref48, RATE)
+        del ref48
         if spec["declick"]:
             ch, fixed = declick(ch)
             notes["declicked"] += fixed
@@ -610,6 +664,7 @@ def enhance(x, rate, kind, loop, *, extension=True):
             notes["noise_floor_db"] = round(floor, 1)
         ch = work[wrap:wrap + len(ch)] if wrap else work
         y = resample(ch, rate, RATE, loop)
+        del ch, work  # the source-rate copies, before the 48 kHz stage makes its own
         n48 = len(y)
         wrap48 = min(n48, int(0.25 * RATE)) if loop else 0
         if wrap48:
@@ -623,21 +678,23 @@ def enhance(x, rate, kind, loop, *, extension=True):
             y = y[wrap48:wrap48 + n48]
         y, faded = fix_tail(y, loop, RATE)
         notes["faded"] = notes["faded"] or faded
-        chans.append(y)
-        refs.append(ref48)
-    y = np.array(chans)
-    ref = np.array(refs)
+        if chans is None:
+            chans = np.empty((len(x), len(y)), dtype=y.dtype)
+        chans[row] = y
+        del y  # in its row now: not held through the next channel's work
+    y = chans
+    del chans
     # Back to the original's K-weighted energy: the game's gains mix it.
-    e0 = k_energy(ref, RATE)
     e1 = k_energy(y, RATE)
     gain = math.sqrt(e0 / e1) if e1 > 0 and e0 > 0 else 1.0
     y *= gain
-    checks = [parity(r, o, RATE, edge, notes["faded"]) for r, o in zip(ref, y)]
+    checks = [parity(resample(ch, rate, RATE, loop), y[row], RATE, edge, notes["faded"]) for row, ch in enumerate(x)]
+    del x
     # Sources at full scale come out of any filtering with peaks a little
     # over it. FLAC holds integers, so such an item is stored that much
     # quieter and the game plays it back up by playback_db: the level is
-    # the original's either way.
-    peak = float(np.max(np.abs(y))) if y.size else 0.0
+    # the original's either way. (Each channel's peak, then theirs: no copy of the whole.)
+    peak = float(np.max([np.max(np.abs(channel)) for channel in y])) if y.size else 0.0
     notes["playback_db"] = 0.0
     if peak > 0.999:
         y *= 0.999 / peak
@@ -684,6 +741,8 @@ def upmix_parts(stereo):
     frames = stereo.shape[1]
     if is_swbf2() and frames < n:
         stereo = np.pad(stereo, ((0, 0), (0, n - frames)))
+    if stereo.shape[1] >= n:
+        return upmix_blocks(stereo, frames)
     L, R = stereo
     hop = 512
     f, t, ZL = signal.stft(L, RATE, nperseg=n, noverlap=n - hop)
@@ -711,6 +770,63 @@ def upmix_parts(stereo):
     al = inv(ZL * amb)
     ar = inv(ZR * amb)
     return fl, fr, c, al, ar
+
+
+def upmix_blocks(stereo, frames):
+    """upmix_parts a block of frames at a time (tools/zero_stft.py): each bin's coherence is smoothed
+    along time by a one-pole filter whose state passes from block to block, so every number is the
+    one the whole spectra give; the five signals are added up frame by frame as they come."""
+    n = 2048
+    hop = 512
+    a = 0.8
+    left = zero_stft.Plan(stereo[0], n, n - hop)
+    right = zero_stft.Plan(stereo[1], n, n - hop)
+    outputs = [zero_stft.Overlap(left.count, n, n - hop)]
+    outputs += [zero_stft.Overlap(left.count, n, n - hop, norm=outputs[0].norm) for _ in range(4)]
+    states = [np.zeros((left.bins, 1)), np.zeros((left.bins, 1)), np.zeros((left.bins, 1), dtype=complex)]
+    for first in range(0, left.count, zero_stft.BLOCK):
+        last = min(left.count, first + zero_stft.BLOCK)
+        ZL, ZR = left.frames(first, last), right.frames(first, last)
+        pLL, states[0] = signal.lfilter([1 - a], [1, -a], np.abs(ZL) ** 2, axis=1, zi=states[0])
+        pRR, states[1] = signal.lfilter([1 - a], [1, -a], np.abs(ZR) ** 2, axis=1, zi=states[1])
+        pLR, states[2] = signal.lfilter([1 - a], [1, -a], ZL * np.conj(ZR), axis=1, zi=states[2])
+        coh = np.abs(pLR) / np.sqrt(pLL * pRR + 1e-20)
+        del pLL, pRR, pLR
+        amb = np.clip(1 - coh, 0, 1) ** 0.5
+        direct = 1 - amb
+        pan = (np.abs(ZL) - np.abs(ZR)) / (np.abs(ZL) + np.abs(ZR) + 1e-12)
+        centre_share = direct * np.clip(1 - np.abs(pan), 0, 1) ** 2 * 0.5
+        C = (ZL + ZR) * 0.5 * centre_share
+        outputs[0].add(first, ZL * (1 - amb) - C * 0.7071)
+        outputs[1].add(first, ZR * (1 - amb) - C * 0.7071)
+        outputs[2].add(first, C)
+        outputs[3].add(first, ZL * amb)
+        outputs[4].add(first, ZR * amb)
+    return tuple(out.result()[:frames] for out in outputs)
+
+
+def upmix_chunks(parts, layout):
+    """upmix_layout's rows a chunk of frames at a time, for write_opus_from: (channels, frames,
+    chunk). Every number is the one the whole layout holds (a delayed row is the same samples
+    shifted, with the same gain applied), without 6 or 8 whole rows in memory."""
+    fl, fr, c, al, ar = parts
+    frames = len(fl)
+
+    def delayed(x, ms, start, end):
+        shift = int(ms * RATE / 1000)
+        out = np.zeros(end - start)
+        first = max(start, shift)
+        if first < end:
+            out[first - start:] = x[first - shift:end - shift]
+        return out
+
+    if layout == "5.1":
+        rows = lambda s, e: [fl[s:e], fr[s:e], c[s:e] * 0.5, np.zeros(e - s), delayed(al, 12, s, e) * 0.7071,
+                             delayed(ar, 15, s, e) * 0.7071]
+        return 6, frames, lambda s, e: np.array(rows(s, e))
+    rows = lambda s, e: [fl[s:e], fr[s:e], c[s:e] * 0.5, np.zeros(e - s), delayed(al, 23, s, e) * 0.5,
+                         delayed(ar, 27, s, e) * 0.5, delayed(al, 10, s, e) * 0.7071, delayed(ar, 13, s, e) * 0.7071]
+    return 8, frames, lambda s, e: np.array(rows(s, e))
 
 
 def upmix_layout(parts, layout):
@@ -752,7 +868,12 @@ def write_opus(path, y):
     none is treated as an LFE, which Chromium decodes as written."""
 
     y = np.asarray(y)
-    channels = y.shape[0]
+    write_opus_from(path, y.shape[0], y.shape[-1], lambda start, end: y[:, start:end])
+
+
+def write_opus_from(path, channels, frames, chunk):
+    """write_opus of `channels` rows of `frames` samples that chunk(start, end) hands over a few
+    seconds at a time (the surround layouts are made that way instead of whole)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -766,8 +887,8 @@ def write_opus(path, y):
         # whole copy of the stream, without holding two more copies of it.
         with subprocess.Popen([*cmd, str(part)], stdin=subprocess.PIPE) as encoder:
             try:
-                for start in range(0, y.shape[-1], OPUS_CHUNK):
-                    piece = np.clip(np.asarray(y[:, start:start + OPUS_CHUNK], dtype=np.float32), -1, 1)
+                for start in range(0, frames, OPUS_CHUNK):
+                    piece = np.clip(np.asarray(chunk(start, min(frames, start + OPUS_CHUNK)), dtype=np.float32), -1, 1)
                     encoder.stdin.write(piece.T.tobytes())
                 encoder.stdin.close()
             except BrokenPipeError:
@@ -782,14 +903,18 @@ def write_opus(path, y):
         part.unlink(missing_ok=True)
 
 
-def sample_job(args):
+def sample_job(args, wait=True):
+    """One sample made, or reused when made already; without wait, (sid, None) while another job
+    makes it."""
     sid, pcm_bytes, rate, kind, loop, out, *proof = args
     root = Path(out)
     source = proof[0] if proof else None
     variant = len(proof) == 2
     stem = proof[1] if variant else sid
     path = root / "samples" / f"{stem}.flac"
-    with segment_lock(root, "samples", stem):
+    with segment_lock(root, "samples", stem, wait=wait) as held:
+        if not held:
+            return sid, None
         cached = cached_report(path.with_suffix(".json"), kind, loop, root, source)
         if cached is not None:
             return sid, cached
@@ -918,8 +1043,9 @@ def write_json(path, data):
 
 
 @contextmanager
-def segment_lock(out, stream, key, *, path=None):
-    """Reserve one byte per segment in the existing preparation lock file."""
+def segment_lock(out, stream, key, *, path=None, wait=True):
+    """Reserve one byte per segment in the existing preparation lock file. Without wait, a segment
+    another job holds is not waited for: the context gives False (else True)."""
     if path is None:
         path = out.parent.parent / ".locks" / "audio-index.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -933,11 +1059,18 @@ def segment_lock(out, stream, key, *, path=None):
                     msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except PermissionError:
+                    if not wait:
+                        yield False
+                        return
                     time.sleep(0.05)
         else:
             import fcntl
-            fcntl.lockf(handle, fcntl.LOCK_EX, 1, offset)
-        yield  # Closing the descriptor also releases the lock after an interrupted job.
+            try:
+                fcntl.lockf(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB, 1, offset)
+            except (BlockingIOError, PermissionError):
+                yield False
+                return
+        yield True  # Closing the descriptor also releases the lock after an interrupted job.
 
 
 def shared_stream_settings(session, stream, settings):
@@ -956,15 +1089,66 @@ def shared_stream_settings(session, stream, settings):
         return settings
 
 
-def segment_job(args):
+def plan_stream_settings(session, battles):
+    """Each shared stream's treatment for this preparation, decided before any battle's sound starts:
+    the first battle in `battles` (the plan's order) that opens it, as shared_stream_settings does for
+    the first to ask. Battles can then start in any order and in any number at once and still make
+    the same files (two 2005 battles treat their era's music differently: one plays it once)."""
+    if session is None:
+        return
+    planned = {}
+    for battle in battles:
+        path = PUBLIC / battle / "sound.json"
+        if not path.is_file():
+            continue
+        manifest = json.loads(path.read_text())
+        kinds = stream_kinds(manifest)
+        for name in manifest.get("streams", []):
+            planned.setdefault(name, list(kinds.get(name, ("voice" if "vo" in name else "ambience", False))))
+    choices = session / "streams.json"
+    with segment_lock(OUT, "", ""):
+        saved = json.loads(choices.read_bytes()) if choices.exists() else {}
+        for name, settings in planned.items():
+            saved.setdefault(name, settings)
+        pending = choices.with_suffix(".tmp")
+        write_text_lf(pending, json.dumps(saved))
+        pending.replace(choices)
+
+
+def segment_job(args, wait=True):
+    """One stream segment made, or reused when made already. Without wait, a segment another job is
+    making comes back with no report (stream, key, None), to be tried again later."""
     stream, key = args[:2]
     kind, loop, out = args[-3:]
     root = Path(out)
-    with segment_lock(root, stream, key):
+    with segment_lock(root, stream, key, wait=wait) as held:
+        if not held:
+            return stream, key, None
         report = cached_report(root / "streams" / stream / f"{key}.json", kind, loop, root)
         if report is not None:
             return stream, key, report
         return encode_segment(args)
+
+
+# The workers live on through every battle of the stage: after each item a worker gives the heap it
+# freed back to the system (zero_memory.trim, about a millisecond), so thousands of short items and
+# the long ones between them leave nothing behind that the items' plan no longer counts.
+
+
+def segment_try(job):
+    """segment_job for the pool: (args, wait)."""
+    try:
+        return segment_job(job[0], wait=job[1])
+    finally:
+        zero_memory.trim()
+
+
+def sample_try(job):
+    """sample_job for the pool: (args, wait)."""
+    try:
+        return sample_job(job[0], wait=job[1])
+    finally:
+        zero_memory.trim()
 
 
 def record_span(report, source_frames):
@@ -1000,20 +1184,27 @@ def encode_segment(args, layouts=None):
         if frames < span[0]:
             raise ValueError(f"{stream}/{key}: decoded {frames} source frames, expected {span[0]}")
         frames = span[0]
-    x = np.array([np.frombuffer(c, dtype=np.int16)[:frames] for c in decoded], dtype=np.float64) / 32768
-    y, report = enhance(x, rate, kind, loop)
+    y, report = enhance(Int16Channels([np.frombuffer(c, dtype=np.int16)[:frames] for c in decoded]), rate, kind, loop)
+    del decoded
     native = "stereo" if y.shape[0] == 2 else f"{y.shape[0]}ch"
     files = {native: f"streams/{stream}/{key}.opus"}
-    if layouts is None or native in layouts:
-        write_opus(base / f"{key}.opus", y)
-    if kind == "music" and y.shape[0] == 2:
-        wanted = [layout for layout in ("5.1", "7.1") if layouts is None or layout in layouts]
-        parts = upmix_parts(y) if wanted else None
-        for layout in ("5.1", "7.1"):
-            if layout in wanted:
-                write_opus(base / f"{key}.{layout}.opus", upmix_layout(parts, layout))
-            files[layout] = f"streams/{stream}/{key}.{layout}.opus"
-        del parts
+    # The encoders run beside the work: the stereo file while the surround is worked out, the two
+    # surround layouts side by side (each its own ffmpeg, fed the same bytes as one after another).
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as encoders:
+        encodes = []
+        if layouts is None or native in layouts:
+            encodes.append(encoders.submit(write_opus, base / f"{key}.opus", y))
+        if kind == "music" and y.shape[0] == 2:
+            wanted = [layout for layout in ("5.1", "7.1") if layouts is None or layout in layouts]
+            parts = upmix_parts(y) if wanted else None
+            for layout in ("5.1", "7.1"):
+                if layout in wanted:
+                    encodes.append(encoders.submit(write_opus_from, base / f"{key}.{layout}.opus",
+                                                   *upmix_chunks(parts, layout)))
+                files[layout] = f"streams/{stream}/{key}.{layout}.opus"
+        for encode in encodes:
+            encode.result()
     report = {"files": files, "rate": RATE, "frames": int(y.shape[-1]), "channels": int(y.shape[0]), "source_rate": rate, **report}
     if span:
         record_span(report, frames)
@@ -1348,9 +1539,11 @@ class Progress:
     an @@ progress line for prepare.py at most every two seconds when it asks
     (BFE_STEP_PROGRESS). Sound found made before leaves the whole."""
 
-    def __init__(self, whole):
+    def __init__(self, whole, battle=None):
         self.whole, self.made, self.said = whole, 0., 0.
         self.on = bool(os.environ.get("BFE_STEP_PROGRESS"))
+        # Named in each line when one process makes several battles (serve).
+        self.battle = battle
 
     def add(self, seconds, before=False):
         if before:
@@ -1360,7 +1553,10 @@ class Progress:
         now = time.time()
         if self.on and self.whole > 0 and now - self.said >= 2:
             self.said = now
-            print("@@" + json.dumps({"event": "progress", "progress": round(min(self.made / self.whole, 1.), 3)}), flush=True)
+            line = {"event": "progress", "progress": round(min(self.made / self.whole, 1.), 3)}
+            if self.battle is not None:
+                line["battle"] = self.battle
+            print("@@" + json.dumps(line), flush=True)
 
 
 def segment_seconds(index, key):
@@ -1381,6 +1577,293 @@ def streams_seconds(names):
     return whole
 
 
+class BankSlice:
+    """A 2004 sample's bytes in its battle's bank, copied out only when the sample starts: its len()
+    is what the slice holds (cut at the bank's end, as slicing the bank cut it)."""
+    __slots__ = ("start", "end")
+
+    def __init__(self, offset, size, whole):
+        self.start, self.end = min(offset, whole), min(offset + size, whole)
+
+    def __len__(self):
+        return max(0, self.end - self.start)
+
+    def take(self, bank):
+        return bytes(bank[self.start:self.end])
+
+
+class Battle:
+    """One battle's Enhanced sound as a group of items for zero_memory.run_groups: the samples and
+    stream segments it still needs (items: the stream segments, the long ones first, then the
+    samples), what happens as each ends (done) and what it writes once all have (finish). main()
+    makes one battle; serve() makes several through one pool, so one battle's last long items run
+    beside the next one's first. Which items run beside which changes nothing in what each makes,
+    and a battle's records keep the order they have when it is made alone. data: the streams'
+    files (StreamFiles), a segment's bytes read from them as it starts."""
+
+    def __init__(self, sublevel, data, session=None, only=None, count=0, named=False):
+        self.sublevel, self.only, self.data = sublevel, only, data
+        self.tag = f"[{sublevel}] " if named else ""
+        manifest = json.loads((PUBLIC / sublevel / "sound.json").read_text())
+        # The bank mapped, not read: a sample's bytes are copied out as it starts (BankSlice), so the
+        # battles in hand hold no copies of their samples.
+        self.bank = read_archive(PUBLIC / sublevel / "bank.bin") if only != "streams" else b""
+        self.out = OUT / sublevel
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.result_path = self.out / "manifest.json"
+        try:
+            result = json.loads(self.result_path.read_bytes())
+            if not isinstance(result.get("streams"), dict) or not isinstance(result.get("samples"), dict):
+                raise ValueError("Invalid Enhanced Sound manifest")
+        except (OSError, ValueError, TypeError, AttributeError):
+            result = {}
+        result.update({"version": VERSION, "tool": "tools/enhance_audio.py", "rate": RATE, "method": "dsp"})
+        result.setdefault("samples", {})
+        result.setdefault("streams", {})
+        self.result = result
+        self.started = time.time()
+        self.progress = Progress(0. if only == "samples" else streams_seconds(manifest.get("streams", [])),
+                                 battle=sublevel if named else None)
+        self.rows = {"sample": {}, "segment": {}}
+        self.made = {"sample": 0, "segment": 0}
+        self.reused = {"sample": 0, "segment": 0}
+        # Samples and segments another battle's job was making: not waited for the first time, so
+        # they come again at the end of the queue.
+        self.busy_samples, self.busy_segments = set(), set()
+        self.length, self.segment_length, self.indexes, self.choices = {}, {}, {}, {}
+        samples = self._samples(manifest, session, count) if only != "streams" else []
+        segments = self._segments(manifest, session, count) if only != "samples" else []
+        self.items = [("segment", index, job) for index, job in enumerate(segments)] + \
+                     [("sample", index, job) for index, job in enumerate(samples)]
+
+    def _samples(self, manifest, session, count):
+        kinds, loops = sample_kinds(manifest)
+        self.choices = choices = session_sample_choices(session)
+        jobs = []
+        for sid, (offset, frames, rate) in manifest["samples"].items():
+            kind, loop = kinds.get(sid, "effects"), sid in loops
+            variant = sid in choices and not is_swbf2()
+            if variant:
+                job = chosen_sample(sid, choices[sid][self.sublevel], variant=True)
+                report = cached_report(OUT / "samples" / f"{job[-1]}.json", kind, loop, OUT, job[6])
+            elif is_swbf2():
+                job = chosen_sample(sid, choices.get(sid, [self.sublevel, offset, frames, rate, kind, loop]))
+                report = cached_report(OUT / "samples" / f"{sid}.json", job[3], job[4], OUT, job[6])
+            else:
+                job = (sid, BankSlice(offset, 2 * frames, len(self.bank)), rate, kind, loop, str(OUT))
+                report = cached_sample(sid, kind, loop)
+            if report:
+                self.result["samples"][sid] = battle_sample(sid, report, self.out, variant)
+                self.reused["sample"] += 1
+                continue
+            jobs.append(job)
+        if count:
+            jobs = jobs[:count]
+        self.length = {job[0]: len(job[1]) / 2 / job[2] if job[2] > 0 else 0. for job in jobs}
+        self.progress.whole += sum(self.length.values())
+        self.made["sample"] = len(jobs)
+        return jobs
+
+    def _segments(self, manifest, session, count):
+        kinds = stream_kinds(manifest)
+        jobs = []
+        for name in manifest.get("streams", []):
+            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
+            self.indexes[name] = index
+            settings = kinds.get(name, ("voice" if "vo" in name else "ambience", False))
+            kind, loop = shared_stream_settings(session, name, settings)
+            items = list(index["segments"].items())
+            if count:
+                items = items[:count]
+            for key, _ in items:
+                report = cached_segment(name, key, kind, loop)
+                if report:
+                    self.result["streams"].setdefault(name, {})[key] = report
+                    self.reused["segment"] += 1
+                    self.progress.add(segment_seconds(index, key), before=True)
+                    continue
+                jobs.append((name, key, kind, loop))
+                self.segment_length[name, key] = segment_seconds(index, key)
+        # The long segments (music) first, so no one of them ends the run alone.
+        jobs.sort(key=lambda job: -self.indexes[job[0]]["segments"][job[1]][1])
+        self.made["segment"] = len(jobs)
+        return jobs
+
+    def cost(self, item):
+        """The memory an item is planned to need while it is made."""
+        kind, _, job = item
+        if kind == "sample":
+            return item_bytes(self.length[job[0]], 1)
+        return segment_bytes(self.indexes[job[0]], job[1], job[2])
+
+    def key(self, item):
+        """A stream segment is the same item for every battle that asks for it with the same
+        treatment (its record is one file the battles share): a battle takes the result of the one
+        already making it. Samples are short and each battle makes its own (a sample another job is
+        making comes again later)."""
+        kind, _, job = item
+        return ("segment", *job) if kind == "segment" else None
+
+    def task(self, item):
+        """(function, argument) that make an item in a worker."""
+        kind, _, job = item
+        if kind == "sample":
+            if isinstance(job[1], BankSlice):
+                job = (job[0], job[1].take(self.bank), *job[2:])
+            return sample_try, (job, job[0] in self.busy_samples)
+        name, key, stream_kind, loop = job
+        # A segment's bytes are read from its stream when it starts, not all held here at once.
+        return segment_try, (segment_args(name, key, self.indexes[name], self.data[name], stream_kind, loop, OUT),
+                             (name, key) in self.busy_segments)
+
+    def done(self, item, outcome):
+        """An item ended with outcome: True when another job was making it, so it comes again."""
+        kind, index, _ = item
+        if kind == "sample":
+            sid, report = outcome
+            if report is None:
+                self.busy_samples.add(sid)
+                return True
+            self.rows["sample"][index] = (sid, battle_sample(sid, report, self.out, sid in self.choices and not is_swbf2()))
+            self.progress.add(self.length[sid])
+            return False
+        stream, key, report = outcome
+        if report is None:
+            self.busy_segments.add((stream, key))
+            return True
+        self.rows["segment"][index] = (stream, key, report)
+        self.progress.add(self.segment_length[stream, key])
+        return False
+
+    def say(self, line):
+        print(self.tag + line, flush=True)
+
+    def finish(self):
+        """Every item made: the battle's records in their order, its files linked, its manifest written."""
+        result = self.result
+        if self.only != "streams":
+            for index in sorted(self.rows["sample"]):
+                sid, row = self.rows["sample"][index]
+                result["samples"][sid] = row
+            fallbacks = sum(1 for r in result["samples"].values() if r["fallback"])
+            self.say(f"samples {self.made['sample']} made, {self.reused['sample']} made before: {fallbacks} fall back")
+        if self.only != "samples":
+            for index in sorted(self.rows["segment"]):
+                stream, key, report = self.rows["segment"][index]
+                result["streams"].setdefault(stream, {})[key] = report
+            for stream, segments in result["streams"].items():
+                for report in segments.values():
+                    for layout, source in segment_files(report, OUT).items():
+                        place_stream(source, self.out / report["files"][layout])
+            self.say(f"stream segments {self.made['segment']} made, {self.reused['segment']} made before")
+        write_json(self.result_path, result)
+        self.bank = b""
+        self.say(f"wrote {self.out} in {time.time() - self.started:.0f} s")
+
+
+class Requests:
+    """The service's standard input a line at a time: get(block) gives the next nonblank line, ""
+    when none has come (without block) and None once it has closed. On POSIX it is read in the
+    service's own thread through select: the workers are forked from that process, and a thread
+    waiting inside a read could hold something a forked worker then waits on forever (a worker
+    would never start). Where workers start as fresh processes (Windows), a thread reads it."""
+
+    def __init__(self, fd=0):
+        self.fd, self.lines, self.held, self.closed = fd, deque(), b"", False
+        self.queue = None
+        if os.name != "posix":
+            self.queue = queue.Queue()
+            threading.Thread(target=self._read_all, daemon=True).start()
+
+    def _take(self, chunk):
+        if not chunk:
+            self.closed = True
+            chunk, self.held = self.held + b"\n", b""
+        self.held += chunk
+        *lines, self.held = self.held.split(b"\n")
+        self.lines.extend(line.decode("utf-8", "replace") for line in lines if line.strip())
+
+    def _read_all(self):
+        while not self.closed:
+            try:
+                chunk = os.read(self.fd, 1 << 16)
+            except OSError:
+                chunk = b""
+            self._take(chunk)
+            while self.lines:
+                self.queue.put(self.lines.popleft())
+        self.queue.put(None)
+
+    def get(self, block):
+        if self.queue is not None:
+            if self.closed and self.queue.empty():
+                return None
+            try:
+                line = self.queue.get(block=block)
+            except queue.Empty:
+                return ""
+            if line is None:
+                self.queue.put(None)
+            return line
+        import select
+        while not self.lines and not self.closed:
+            ready, _, _ = select.select([self.fd], [], [], None if block else 0)
+            if not ready:
+                return ""
+            try:
+                chunk = os.read(self.fd, 1 << 16)
+            except OSError:
+                chunk = b""
+            self._take(chunk)
+        return self.lines.popleft() if self.lines else None
+
+
+def serve(args, limit):
+    """--serve: the Enhanced sound of the battles named on standard input, one JSON line each
+    ({"battle": its name, "session": the stream session or null}), all through one pool of workers
+    within one memory limit. A battle's items join the queue as it comes, so its first ones run
+    beside the last ones of the battle before it, and one set of workers serves every battle. Each
+    battle ends with an @@ line {"event": "battle", "battle": name, "ok": true or false, "tail": the
+    lines that say why}; its progress lines name it. Standard input closing ends the service (the
+    preparation is done or was stopped). A worker the system ended fails every battle in hand and
+    ends it, for the preparation to start it again with less at once."""
+    requests = Requests()
+
+    def ended(battle, error):
+        name = battle if isinstance(battle, str) else battle.sublevel
+        tail = []
+        if error is not None:
+            tail = [line for part in traceback.format_exception(error) for line in part.rstrip().splitlines()][-12:]
+            print(f"[{name}] " + (tail[-1] if tail else "failed"), flush=True)
+        print("@@" + json.dumps({"event": "battle", "battle": name, "ok": error is None, "tail": tail}), flush=True)
+
+    def arrivals(block):
+        battles = []
+        while True:
+            line = requests.get(block and not battles)
+            if line == "":
+                return battles
+            if line is None:
+                return battles or None
+            try:
+                request = json.loads(line)
+                name = str(request["battle"])
+            except (ValueError, TypeError, KeyError) as error:
+                print(f"Enhanced sound: a request it could not read ({error}): {line.strip()[:200]}", flush=True)
+                continue
+            try:
+                if not (PUBLIC / name / "sound.json").exists():
+                    raise FileNotFoundError(f"no {PUBLIC / name / 'sound.json'}: run tools/extract.py first")
+                session = Path(request["session"]) if request.get("session") else None
+                battles.append(Battle(name, data, session, named=True))
+            except Exception as error:  # noqa: BLE001 - that battle fails, the service goes on
+                ended(name, error)
+
+    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(args.jobs) as pool:
+        zero_memory.run_groups(pool, arrivals, ended, limit, most=args.jobs)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("sublevel", nargs="?", default="nab2cw")
@@ -1391,8 +1874,13 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="process only this many items of each kind (a quick look)")
     parser.add_argument("--memory-mb", type=int, default=0,
                         help="the memory its workers may plan with (default: what is free, less a reserve)")
+    parser.add_argument("--plan-streams", nargs="+", metavar="BATTLE", help=argparse.SUPPRESS)
+    parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     limit = args.memory_mb * zero_memory.MB if args.memory_mb > 0 else int(zero_memory.budget() * zero_memory.width())
+    if args.plan_streams:
+        plan_stream_settings(args.stream_session, args.plan_streams)
+        return 0
     if args.repair_streams:
         import zero_sound_health as health
         if not os.access(OUT, os.W_OK):
@@ -1418,115 +1906,19 @@ def main():
         encoded, linked = repair_streams(progress, record=record)
         print(f"Enhanced Sound repair: {encoded} streams encoded, {linked} battle files restored", flush=True)
         return int(not (manifests_ok and samples_ok) or bool(record["failedStreams"]))
+    if args.serve:
+        return serve(args, limit)
     src = PUBLIC / args.sublevel / "sound.json"
     if not src.exists():
         print(f"no {src}: run tools/extract.py first", file=sys.stderr)
         return 1
-    manifest = json.loads(src.read_text())
-    pcm = (PUBLIC / args.sublevel / "bank.bin").read_bytes()
-    out = OUT / args.sublevel
-    out.mkdir(parents=True, exist_ok=True)
-    result_path = out / "manifest.json"
-    try:
-        result = json.loads(result_path.read_bytes())
-        if not isinstance(result.get("streams"), dict) or not isinstance(result.get("samples"), dict):
-            raise ValueError("Invalid Enhanced Sound manifest")
-    except (OSError, ValueError, TypeError, AttributeError):
-        result = {}
-    result.update({"version": VERSION, "tool": "tools/enhance_audio.py", "rate": RATE, "method": "dsp"})
-    result.setdefault("samples", {})
-    result.setdefault("streams", {})
-    started = time.time()
-    progress = Progress(0. if args.only == "samples" else streams_seconds(manifest.get("streams", [])))
-    if args.only != "streams":
-        kinds, loops = sample_kinds(manifest)
-        choices = session_sample_choices(args.stream_session)
-        jobs = []
-        reused = 0
-        for sid, (offset, frames, rate) in manifest["samples"].items():
-            kind, loop = kinds.get(sid, "effects"), sid in loops
-            variant = sid in choices and not is_swbf2()
-            if variant:
-                job = chosen_sample(sid, choices[sid][args.sublevel], variant=True)
-                report = cached_report(OUT / "samples" / f"{job[-1]}.json", kind, loop, OUT, job[6])
-            elif is_swbf2():
-                job = chosen_sample(sid, choices.get(sid, [args.sublevel, offset, frames, rate, kind, loop]))
-                report = cached_report(OUT / "samples" / f"{sid}.json", job[3], job[4], OUT, job[6])
-            else:
-                job = (sid, pcm[offset:offset + 2 * frames], rate, kind, loop, str(OUT))
-                report = cached_sample(sid, kind, loop)
-            if report:
-                result["samples"][sid] = battle_sample(sid, report, out, variant)
-                reused += 1
-                continue
-            jobs.append(job)
-        if args.limit:
-            jobs = jobs[: args.limit]
-        length = {job[0]: len(job[1]) / 2 / job[2] if job[2] > 0 else 0. for job in jobs}
-        progress.whole += sum(length.values())
-        if jobs:
-            rows = {}
-
-            def sample_done(index, outcome):
-                sid, report = outcome
-                rows[index] = (sid, battle_sample(sid, report, out, sid in choices and not is_swbf2()))
-                progress.add(length[sid])
-            with ProcessPoolExecutor(args.jobs) as pool:
-                zero_memory.run_within(pool, sample_job, jobs, lambda job: item_bytes(length[job[0]], 1), limit,
-                                       sample_done, most=args.jobs)
-            for index in sorted(rows):
-                sid, row = rows[index]
-                result["samples"][sid] = row
-        print(f"samples {len(jobs)} made, {reused} made before: {sum(1 for r in result['samples'].values() if r['fallback'])} fall back", flush=True)
-    if args.only != "samples":
-        kinds = stream_kinds(manifest)
-        jobs = []
-        reused = 0
-        length = {}
-        indexes = {}
-        for name in manifest.get("streams", []):
-            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
-            indexes[name] = index
-            settings = kinds.get(name, ("voice" if "vo" in name else "ambience", False))
-            kind, loop = shared_stream_settings(args.stream_session, name, settings)
-            items = list(index["segments"].items())
-            if args.limit:
-                items = items[: args.limit]
-            for key, _ in items:
-                report = cached_segment(name, key, kind, loop)
-                if report:
-                    result["streams"].setdefault(name, {})[key] = report
-                    reused += 1
-                    progress.add(segment_seconds(index, key), before=True)
-                    continue
-                jobs.append((name, key, kind, loop))
-                length[name, key] = segment_seconds(index, key)
-        # The long segments (music) first, so no one of them ends the run alone.
-        jobs.sort(key=lambda job: -indexes[job[0]]["segments"][job[1]][1])
-        if jobs:
-            # A segment's bytes are read from its stream when it starts, not all held here at once.
-            with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(args.jobs) as pool:
-                rows = {}
-
-                def segment_done(index, outcome):
-                    stream, key, report = outcome
-                    rows[index] = (stream, key, report)
-                    progress.add(length[stream, key])
-                zero_memory.run_within(
-                    pool, segment_job, jobs,
-                    lambda job: segment_bytes(indexes[job[0]], job[1], job[2]), limit, segment_done,
-                    make=lambda job: segment_args(job[0], job[1], indexes[job[0]], data[job[0]], job[2], job[3], OUT),
-                    most=args.jobs)
-            for index in sorted(rows):
-                stream, key, report = rows[index]
-                result["streams"].setdefault(stream, {})[key] = report
-        for stream, segments in result["streams"].items():
-            for report in segments.values():
-                for layout, source in segment_files(report, OUT).items():
-                    place_stream(source, out / report["files"][layout])
-        print(f"stream segments {len(jobs)} made, {reused} made before", flush=True)
-    write_json(result_path, result)
-    print(f"wrote {out} in {time.time() - started:.0f} s", flush=True)
+    errors = []
+    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(args.jobs) as pool:
+        given = [Battle(args.sublevel, data, args.stream_session, args.only, args.limit)]
+        zero_memory.run_groups(pool, lambda block: [given.pop()] if given else None,
+                               lambda battle, error: errors.append(error), limit, most=args.jobs)
+    if errors and errors[0] is not None:
+        raise errors[0]
     return 0
 
 

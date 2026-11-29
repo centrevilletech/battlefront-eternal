@@ -1,0 +1,134 @@
+{
+  "audio": {
+    "unsafe": 7,
+    "wide": 63
+  },
+  "audio-control": {
+    "unsafe": 5,
+    "wide": 134
+  },
+  "audio-decode": {
+    "unsafe": 0,
+    "wide": 67
+  },
+  "basis-transcode": {
+    "unsafe": 6,
+    "wide": 1
+  },
+  "bfe-battle-ui": {
+    "unsafe": 0,
+    "wide": 7
+  },
+  "bfe-client": {
+    "unsafe": 217,
+    "wide": 515
+  },
+  "bfe-content-native": {
+    "unsafe": 0,
+    "wide": 9
+  },
+  "bfe-desktop": {
+    "unsafe": 21,
+    "wide": 263
+  },
+  "bfe-environment": {
+    "unsafe": 8,
+    "wide": 43
+  },
+  "bfe-family": {
+    "unsafe": 0,
+    "wide": 2
+  },
+  "bfe-interface": {
+    "unsafe": 0,
+    "wide": 18
+  },
+  "bfe-online": {
+    "unsafe": 1,
+    "wide": 38
+  },
+  "bfe-parity": {
+    "unsafe": 0,
+    "wide": 0
+  },
+  "bfe-pose": {
+    "unsafe": 4,
+    "wide": 2
+  },
+  "bfe-presentation": {
+    "unsafe": 49,
+    "wide": 35
+  },
+  "bfe-render": {
+    "unsafe": 308,
+    "wide": 156
+  },
+  "bfe-script": {
+    "unsafe": 0,
+    "wide": 36
+  },
+  "bfe-server": {
+    "unsafe": 1,
+    "wide": 188
+  },
+  "bfe-shell": {
+    "unsafe": 8,
+    "wide": 29
+  },
+  "bfe-storage": {
+    "unsafe": 0,
+    "wide": 3
+  },
+  "bfe-test-alloc": {
+    "unsafe": 9,
+    "wide": 0
+  },
+  "bfe-test-gate": {
+    "unsafe": 0,
+    "wide": 0
+  },
+  "bfe-transport": {
+    "unsafe": 0,
+    "wide": 142
+  },
+  "bfe-ui": {
+    "unsafe": 0,
+    "wide": 0
+  },
+  "bfe-video": {
+    "unsafe": 0,
+    "wide": 31
+  },
+  "bfe-wide": {
+    "unsafe": 0,
+    "wide": 0
+  },
+  "content": {
+    "unsafe": 0,
+    "wide": 7
+  },
+  "jsrt": {
+    "unsafe": 0,
+    "wide": 132
+  },
+  "sim": {
+    "unsafe": 26,
+    "wide": 389
+  },
+  "sim-gen": {
+    "unsafe": 0,
+    "wide": 3
+  },
+  "three": {
+    "unsafe": 0,
+    "wide": 0
+  },
+  "v8math": {
+    "unsafe": 0,
+    "wide": 23
+  },
+  "xtask": {
+    "unsafe": 0,
+    "wide": 12
+  }
+}

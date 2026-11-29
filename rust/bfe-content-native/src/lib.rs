@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Prepared assets enter through one native admission boundary. Files, JSON,
 //! binary geometry and encoded images are cold work; drawing receives stable
 //! numeric resources and borrowed presentation/collision content.

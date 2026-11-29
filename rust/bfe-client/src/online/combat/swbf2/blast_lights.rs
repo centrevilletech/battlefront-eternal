@@ -107,10 +107,18 @@ pub(super) fn class_lights(battle: &bfe_content_native::BattleContent, names: &[
 pub(super) struct BlastLights {
     /// By wire definition id (registry index + 1).
     by_definition: Vec<Option<Light>>,
+    /// With Enhanced rockets, the brief light of an explosion that has an Enhanced blast
+    /// and names no light of its own, by wire definition id.
+    by_enhanced: Vec<Option<Light>>,
+    /// The rocketEffects setting is Enhanced.
+    pub(super) enhanced: bool,
     seen: Vec<(u32, u32)>,
     seen_at: usize,
     due: Vec<(f64, [f64; 3], Light)>,
 }
+
+/// The brief warm light of an Enhanced blast: the fireball's orange, 8 m, 0.3 s.
+pub(super) const ENHANCED_BLAST_LIGHT: Light = Light { rgb: [1.0, 0.56, 0.26], radius: 8.0, duration: 0.3 };
 
 impl BlastLights {
     /// The lights of the explosion classes in the battle's combat registry.
@@ -121,10 +129,24 @@ impl BlastLights {
                 by_definition[i + 1] = light_of(def);
             }
         }
-        Self { by_definition, seen: vec![(0, 0); SEEN], seen_at: 0, due: Vec::with_capacity(DUE) }
+        let by_enhanced = vec![None; by_definition.len()];
+        Self { by_definition, by_enhanced, enhanced: false, seen: vec![(0, 0); SEEN], seen_at: 0, due: Vec::with_capacity(DUE) }
+    }
+    /// The explosions (wire definition ids) that have an Enhanced blast: those that name no
+    /// light of their own flash the Enhanced one with Enhanced rockets.
+    pub(super) fn set_enhanced_blasts(&mut self, definitions: impl Iterator<Item = usize>) {
+        for definition in definitions {
+            if self.by_definition.get(definition).is_some_and(Option::is_none) {
+                self.by_enhanced[definition] = Some(ENHANCED_BLAST_LIGHT);
+            }
+        }
+    }
+    fn light(&self, definition: usize) -> Option<Light> {
+        let own = self.by_definition.get(definition).copied().flatten();
+        own.or_else(|| self.by_enhanced.get(definition).copied().flatten().filter(|_| self.enhanced))
     }
     pub(super) fn is_empty(&self) -> bool {
-        self.by_definition.iter().all(Option::is_none)
+        self.by_definition.iter().all(Option::is_none) && !(self.enhanced && self.by_enhanced.iter().any(Option::is_some))
     }
     pub(super) fn clear(&mut self) {
         self.seen.fill((0, 0));
@@ -132,7 +154,7 @@ impl BlastLights {
     }
     /// One published explosion: its id and generation, wire definition, tick and point.
     pub(super) fn observe(&mut self, id: u32, generation: u32, definition: usize, tick: f64, position: [f64; 3]) {
-        let Some(light) = self.by_definition.get(definition).copied().flatten() else { return };
+        let Some(light) = self.light(definition) else { return };
         if self.seen.contains(&(id, generation)) {
             return;
         }
@@ -208,6 +230,31 @@ mod tests {
         let a = 128. / 255.;
         assert!((c[0] - 200. / 255. * a).abs() < 1e-12 && (c[2] - 50. / 255. * a).abs() < 1e-12);
         assert!(BlastLights::new(&registry[2..]).is_empty());
+    }
+
+    // Two invented rocket explosions with an Enhanced blast, one naming its own light: with
+    // Enhanced rockets the dark one flashes the Enhanced light and the other keeps its own;
+    // with Classic only its own shows.
+    #[test]
+    fn an_enhanced_blast_flashes_a_brief_light_only_with_enhanced_rockets_and_never_over_its_own() {
+        let registry = vec![
+            ("lit".to_string(), def(r#"{"base": "explosion", "LightColor": "10 20 30 255", "LightRadius": 3, "LightDuration": 0.2}"#)),
+            ("dark".to_string(), def(r#"{"base": "explosion"}"#)),
+        ];
+        let mut lights = BlastLights::new(&registry);
+        lights.set_enhanced_blasts([1, 2].into_iter());
+        let flashes = |lights: &mut BlastLights, id: u32| {
+            lights.observe(id, 1, 1, 10., [0.; 3]);
+            lights.observe(id + 1, 1, 2, 10., [0.; 3]);
+            let mut radii = Vec::new();
+            lights.flash_due(11., &mut |_, _, radius, _| radii.push(radius));
+            radii
+        };
+        assert_eq!(flashes(&mut lights, 1), [3.], "Classic: its own light only");
+        lights.enhanced = true;
+        assert!(!lights.is_empty());
+        assert_eq!(flashes(&mut lights, 5), [3., ENHANCED_BLAST_LIGHT.radius]);
+        assert!(BlastLights::new(&registry[1..]).is_empty(), "dark and Classic: nothing to flash");
     }
 
     #[test]

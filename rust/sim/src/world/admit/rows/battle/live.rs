@@ -468,6 +468,15 @@ fn flag_placements(cx: &Cx) -> Vec<(String, crate::battle::ctf::FlagHome)> {
             .and_then(|p| p.get(1)?.as_str().map(str::trim).map(str::to_owned))
     };
     let number = |class: &str, key: &str| property(class, key)?.parse::<f64>().ok().filter(|v| v.is_finite());
+    // The map stands each flag of a flag game over a flag base: the nearest one under it.
+    let stand_rise = |p: [f64; 3]| {
+        data.map_admission.placed.iter()
+            .filter(|b| b.class.to_ascii_lowercase().contains("ctfbase") && b.position[1] <= p[1])
+            .map(|b| ((b.position[0] - p[0]).hypot(b.position[2] - p[2]), p[1] - b.position[1]))
+            .filter(|(across, _)| *across <= crate::battle::ctf::STAND_REACH)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(0.0, |(_, rise)| rise)
+    };
     data.map_admission.placed.iter()
         .filter(|o| o.base.eq_ignore_ascii_case("flag") && !o.name.is_empty())
         .map(|o| (o.class.clone(), crate::battle::ctf::FlagHome {
@@ -475,6 +484,7 @@ fn flag_placements(cx: &Cx) -> Vec<(String, crate::battle::ctf::FlagHome)> {
             map_icon: property(&o.class, "MapTexture").filter(|n| !n.is_empty()), map_scale: number(&o.class, "MapScale"),
             geometry: property(&o.class, "GeometryName").filter(|n| !n.is_empty()),
             carried_geometry: property(&o.class, "CarriedGeometryName").filter(|n| !n.is_empty()),
+            stand_rise: stand_rise(o.position),
         }))
         .collect()
 }

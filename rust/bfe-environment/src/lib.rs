@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The destruction and weather presentation phase. The client writes scalar
 //! commands (a birth, an arc), the world matrices of the objects arcs hang
 //! from and the frame's time into fixed blocks; one call per frame advances

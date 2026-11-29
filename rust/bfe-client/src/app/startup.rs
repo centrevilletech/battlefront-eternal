@@ -263,8 +263,12 @@ impl StartupContentState {
         // 1. Honor an explicit `--content-dir` / positional CLI path if it is already usable.
         if let Some(explicit) = cli_content_dir {
             if is_usable_content_dir(explicit) {
-                store.desktop.chosen_content_dir = Some(explicit.to_string_lossy().into_owned());
-                let _ = store.save_desktop();
+                // A folder already saved (under either key) is not a change: nothing is written.
+                let saved = store.desktop.chosen_content_dir.as_deref().or(store.desktop.content_dir.as_deref());
+                if saved.map(Path::new) != Some(explicit) {
+                    store.desktop.chosen_content_dir = Some(explicit.to_string_lossy().into_owned());
+                    let _ = store.save_desktop();
+                }
                 return Self::Ready(explicit.to_path_buf());
             }
         }
@@ -340,11 +344,13 @@ impl StartupContentState {
                 let resume = store.desktop.preparing_content_dir.is_some()
                     || res.mode == StartupMode::Prepare
                     || swbf2.resumable;
-                // If `resolve_startup_content` validated a prepared directory, persist and use it.
+                // The next start searches the folder found here first: saved only when it changes.
                 if let Some(content) = res.content {
-                    store.desktop.found_content_dir =
-                        Some(content.dir.to_string_lossy().into_owned());
-                    let _ = store.save_desktop();
+                    let found = content.dir.to_string_lossy().into_owned();
+                    if store.desktop.found_content_dir.as_deref() != Some(found.as_str()) {
+                        store.desktop.found_content_dir = Some(found);
+                        let _ = store.save_desktop();
+                    }
                     // A 2005 preparation stopped before it finished continues by itself, as a 2004
                     // one does: its copy is checked and prepared without a question, then the
                     // menu opens with both games.

@@ -3836,7 +3836,7 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
     let ctf = Ctf::new(
         vec![("north_gate".into(), gate(30.0)), ("south_gate".into(), gate(-30.0))],
         vec![FlagHome { name: "banner".into(), team: 2.0, home: [-30.0, 0.0, 0.0], life_span: Some(4.0),
-            map_icon: Some("pennant".into()), map_scale: Some(0.5), geometry: Some("pole".into()), carried_geometry: None }],
+            map_icon: Some("pennant".into()), map_scale: Some(0.5), geometry: Some("pole".into()), carried_geometry: None, stand_rise: 0.0 }],
     );
     let objects = vec![NamedObject { object: ObjectHandle::Flag(0), name: Some("banner".into()), class: Some("test_banner".into()) }];
     let params = ModeParameters { command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT, timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT, score_limit: None, time_limit: None };

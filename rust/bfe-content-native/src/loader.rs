@@ -65,6 +65,9 @@ pub struct BattleContent {
     pub map: Value,
     pub world: Vec<Mesh>,
     pub models: Vec<Mesh>,
+    /// A 2005 battle's own map prop models: where they sit in `models` (see
+    /// [`BattleContent::placed_mesh`]). None keeps the first mesh of a name.
+    pub prop_meshes: Option<std::ops::Range<usize>>,
     pub sky_flyers: Option<Value>,
     pub actors: Vec<ActorMesh>,
     /// A class's own skin, by "<side>/<class>", for classes whose
@@ -91,6 +94,11 @@ pub struct BattleContent {
     pub craft_rigs: Vec<bfe_content::content::CraftRig>,
 }
 impl BattleContent {
+    /// The mesh (geometry and material) of a placed object's part `source` of
+    /// `model`. See [`placed_mesh`].
+    pub fn placed_mesh(&self, model: &str, source: usize) -> Option<&Mesh> {
+        placed_mesh(&self.models, self.prop_meshes.as_ref(), model, source)
+    }
     pub fn visual_effects(&self) -> &Authored {
         self.mission_effects.as_ref().unwrap_or(&self.content.battle.effects)
     }
@@ -625,6 +633,7 @@ impl Loader {
             map: metadata,
             world,
             models,
+            prop_meshes: None,
             sky_flyers,
             actors,
             skins,
@@ -754,15 +763,13 @@ impl Loader {
             crate::map::build_world_meshes(admission, &metadata, &mut textures, &map_table)?;
 
         let mut models = Vec::new();
-        let mut packs = content
-            .weapon_packs
-            .iter()
-            .map(|(_, pack)| pack)
-            .collect::<Vec<_>>();
-        packs.extend(content.props_models.iter());
-        for pack in packs {
-            append_pack_swbf2(&mut models, pack, "", &resolve, &mut textures)?;
-        }
+        let prop_meshes = append_battle_packs_swbf2(
+            &mut models,
+            content.weapon_packs.iter().map(|(_, pack)| pack),
+            content.props_models.as_ref(),
+            &resolve,
+            &mut textures,
+        )?;
         // The craft rigs (presentation only, read here and never by a battle's
         // admission) and their parts, one model a bone (the fleet draws them posed).
         let mut craft_rigs = Vec::new();
@@ -888,6 +895,7 @@ impl Loader {
             map: metadata,
             world,
             models,
+            prop_meshes: Some(prop_meshes),
             sky_flyers: None,
             actors,
             skins,
@@ -1571,6 +1579,89 @@ pub(crate) fn append_pack_swbf2(
         }
     }
     Ok(())
+}
+
+/// A 2005 battle's side weapon packs, then the map's own prop models, in that
+/// order; returns where the map's prop models sit in `out`.
+pub(crate) fn append_battle_packs_swbf2<'a>(
+    out: &mut Vec<Mesh>,
+    side_packs: impl Iterator<Item = &'a bfe_content::models::ModelMap>,
+    props: Option<&bfe_content::models::ModelMap>,
+    resolve: &impl Fn(&str) -> Option<String>,
+    textures: &mut Library,
+) -> Result<std::ops::Range<usize>, String> {
+    for pack in side_packs {
+        append_pack_swbf2(out, pack, "", resolve, textures)?;
+    }
+    let first = out.len();
+    if let Some(pack) = props {
+        append_pack_swbf2(out, pack, "", resolve, textures)?;
+    }
+    Ok(first..out.len())
+}
+
+/// The mesh of part `source` of placed model `model`. A placed object's
+/// geometry comes from the map's prop models, so its material does too where
+/// the map has that model (`props`): a side can carry a copy of the same model
+/// whose parts name no texture, the texture being in the map's files only, and
+/// that copy comes first in `models`. Otherwise the first mesh of that name.
+pub fn placed_mesh<'a>(
+    models: &'a [Mesh],
+    props: Option<&std::ops::Range<usize>>,
+    model: &str,
+    source: usize,
+) -> Option<&'a Mesh> {
+    let name = format!("{model}/{source}");
+    props
+        .and_then(|range| models.get(range.clone()))
+        .and_then(|own| own.iter().find(|m| m.name == name))
+        .or_else(|| models.iter().find(|m| m.name == name))
+}
+
+#[cfg(test)]
+mod placed_mesh_tests {
+    use super::*;
+
+    fn pack(texture: &str) -> bfe_content::models::ModelMap {
+        let records = bfe_content::json::parse(&format!(
+            r#"{{"post_gun":[{{"texture":"{texture}","material":{{"flags":1}},"flags":1,
+                "vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}}]}}"#
+        ))
+        .unwrap();
+        let floats = [0f32, 0., 0., 0., 1., 0., 0., 0., 2., 0., 0., 0., 1., 0., 1., 0., 0., 0., 3., 0., 1., 0., 0., 1.];
+        bfe_content::models::model_pack_swbf2(Some(&records), &floats, &[0, 1, 2], "test").unwrap()
+    }
+
+    // A side copy of a placed model that names no texture comes before the
+    // map's own copy: the placed part takes the map's, with its texture.
+    #[test]
+    fn a_placed_part_takes_the_maps_own_model_before_a_side_copy() {
+        let dir = std::env::temp_dir().join(format!("bfe-placed-mesh-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(dir.join("maps/yard/textures")).unwrap();
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(&[200, 150, 90, 255]).unwrap();
+        }
+        std::fs::write(dir.join("maps/yard/textures/yard_paint.png"), encoded).unwrap();
+        let mut library = Library::new(&dir, true, 4096, 0).unwrap();
+        let resolve = |name: &str| name.eq_ignore_ascii_case("Yard_Paint").then(|| "maps/yard/textures/yard_paint.png".to_string());
+        let mut models = Vec::new();
+        let side = pack("");
+        let map = pack("Yard_Paint");
+        let props = append_battle_packs_swbf2(&mut models, [&side].into_iter(), Some(&map), &resolve, &mut library).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(props, 1..2);
+        assert_eq!(models[0].material.texture, None, "the side copy names no texture");
+        let texture = models[1].material.texture;
+        assert!(texture.is_some());
+        assert_eq!(placed_mesh(&models, Some(&props), "post_gun", 0).unwrap().material.texture, texture);
+        // Without the map's range (the 2004 game) the first mesh of the name stays.
+        assert_eq!(placed_mesh(&models, None, "post_gun", 0).unwrap().material.texture, None);
+        assert!(placed_mesh(&models, Some(&props), "post_gun", 1).is_none());
+    }
 }
 
 /// A 2005 model part retains its original nested descriptor even when its

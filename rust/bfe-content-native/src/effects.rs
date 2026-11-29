@@ -2,6 +2,7 @@
 //! Resolve names, shared definitions and child groups once. Runtime particles
 //! consume numeric handles and never walk the authored JSON library.
 pub(crate) mod enhanced_exhaust;
+pub mod enhanced_ordnance;
 pub(crate) mod swbf2;
 
 use bfe_content::{Object, Value};

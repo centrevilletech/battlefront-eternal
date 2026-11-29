@@ -56,13 +56,13 @@ fn engine_colour(group: &Value) -> Option<[f64; 3]> {
     })
 }
 
-fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+pub(super) fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
 /// One emitter in the pack's own authored form.
 #[allow(clippy::too_many_arguments)]
-fn emitter(
+pub(super) fn emitter(
     name: &str,
     kind: &str,
     blend: &str,

@@ -56,6 +56,25 @@ fn key(s: &str) -> String {
 fn hash_hex(s: &str) -> u32 {
     parse_prefixed_hex(s).unwrap_or_else(|| zero_hash(s))
 }
+/// The 2005 game's options set five of its buses to the bus's own gain times
+/// a slider (sound effects, ambience and menu effects times SFX, music times
+/// Music, voice-over times Speech, chatter times Battle Speech), and its
+/// defaults are SFX 70%, Music 70%, Speech 90%, Battle Speech 100%. Our own
+/// sliders stand at 100% by default and scale a category after its bus, so
+/// those defaults are part of the bus gains: our 100% plays what the game
+/// plays at its defaults, and every saved slider keeps its meaning.
+fn stock_default_slider(bus: u32) -> f64 {
+    match bus {
+        // sound effects, ambience, menu effects: SFX
+        0xeceb308a | 0xaebbad4d | 0x82c7f467 => 0.7,
+        // music: Music
+        0x9f9c4fd4 => 0.7,
+        // voice-over: Speech
+        0x3b13aa4b => 0.9,
+        // chatter (Battle Speech 100%) and the buses no slider reaches
+        _ => 1.0,
+    }
+}
 fn parse_raw_hex_or_hash(s: &str) -> u32 {
     if let Some(h) = parse_prefixed_hex(s) {
         h
@@ -1702,7 +1721,7 @@ impl SoundInputs {
         for (name, id) in data.table("Bus") {
             let o = &data.objects[*id].data;
             let mut row = [f64::NAN; bus::STRIDE];
-            row[bus::GAIN] = field(o, "Gain").map_or(1., |v| number(Some(v)));
+            row[bus::GAIN] = field(o, "Gain").map_or(1., |v| number(Some(v))) * stock_default_slider(hash_hex(name));
             row[bus::PARENT] = buses
                 .get(text(o.get("Parent")))
                 .filter(|_| text(o.get("Parent")) != name)
@@ -3183,6 +3202,24 @@ mod tests {
             section_objs.push((sec, ci));
         }
         flatten_section_class_indexed(&section_objs, name)
+    }
+
+    // The game's default SFX, Music, Speech and Battle Speech positions scale the buses they reach:
+    // our 100% plays the game's defaults; the buses no slider reaches keep their own gain.
+    #[test]
+    fn the_games_default_slider_positions_scale_their_buses() {
+        for (bus, want) in [
+            ("0xeceb308a", 0.7),
+            ("0xaebbad4d", 0.7),
+            ("0x82c7f467", 0.7),
+            ("0x9f9c4fd4", 0.7),
+            ("0x3b13aa4b", 0.9),
+            ("0x74d771fc", 1.0),
+            ("0xea90e208", 1.0),
+            ("0xb00a2068", 1.0),
+        ] {
+            assert_eq!(stock_default_slider(hash_hex(bus)), want, "{bus}");
+        }
     }
 
     #[test]

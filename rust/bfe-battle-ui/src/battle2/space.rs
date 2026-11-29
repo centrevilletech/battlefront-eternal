@@ -29,7 +29,11 @@ pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32)
 
 /// The control hint on the tooltip strip at `opacity`, in the game's PC words. The take-off
 /// hint names the player's own take-off key where he has bound another than the game's.
-pub(super) fn hint(p: &mut Painter<'_>, slot: usize, opacity: f32, takeoff_key: &str) {
+pub(super) fn hint(p: &mut Painter<'_>, slot: usize, opacity: f32, takeoff_key: &str, pad: &[String]) {
+    // With a game pad in use, the client words each hint with the pad's own buttons.
+    if let Some(text) = pad.get(slot).filter(|t| !t.is_empty()) {
+        return strip(p, opacity, format_args!("{text}"));
+    }
     let text = Caption::Key(super::tips::DEFS[slot].text).resolve(p.catalog);
     const NAMED: &str = "[SPACE]";
     match text.split_once(NAMED).filter(|_| slot == super::tips::slot::TAKE_OFF && !takeoff_key.is_empty()) {

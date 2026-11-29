@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-33`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-34`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -175,13 +175,15 @@ disagree. The wire format remains protocol 3; no content generation changes.
 Preview 391 used simulation `bfe-sim-30` and application protocol 4.
 Preview 393 used `bfe-sim-31` and protocol 5. Battlefront II
 replicates flag positions, hero offers and melee contacts, and its bots use
-the new navigation rules. The next preview kept protocol 5 and used
-`bfe-sim-32`: Battlefront II command posts, vehicle values, doors, bots and
-specialist unlocks behave differently, so a Preview 393 peer gets the update
-message. Spectator seats and specialist counts are optional records that an
-older reader skips. This release keeps protocol 5 and uses `bfe-sim-33`:
-Battlefront II bots aim as the game's bots do and Space craft park at their
-landed height on their pads, so a `bfe-sim-32` peer gets the update message too. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
+the new navigation rules. Preview 394 kept protocol 5 and used
+`bfe-sim-33`: Battlefront II command posts, vehicle values, doors, bots and
+specialist unlocks behave differently, its bots aim as the game's bots do and
+Space craft park at their landed height on their pads, so a Preview 393 peer
+gets the update message. Spectator seats and specialist counts are optional
+records that an older reader skips. This release keeps protocol 5 and uses
+`bfe-sim-34`: Battlefront II ground vehicles drive the routes made for their
+size, soldiers steer straight at their next point, and Capture the Flag takes a
+home flag from the stand under it, so a `bfe-sim-33` peer gets the update message too. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
 exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
 same hellos, announcements and `/info` apart from the two version values, and

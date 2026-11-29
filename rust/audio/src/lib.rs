@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Rust owns the complete audio render phase: source playback, streams,
 //! placement, convolution, room sends, mono and master processing. The client
 //! supplies decoded PCM and context-timed commands. One worklet copies the
@@ -134,6 +136,29 @@ mod tests {
         let want = (0.5f64 * std::f64::consts::FRAC_1_SQRT_2) as f32;
         assert_eq!(out_data[0], want);
         assert_eq!(out_data[128], want);
+    }
+
+    // The 2005 game's software mixer on two speakers: a 3D voice pans linearly (half each at the centre,
+    // all of it on the side it is on), a 2D voice plays full on the side its Pan leans to and 1 - |Pan|
+    // on the other, and a lane with no speaker is silent.
+    #[test]
+    fn linear_law_is_the_2005_software_mixer() {
+        let gains = |x: f32, y: f32, z: f32| {
+            let mut m = mixer::Mixer::new(1, 2, mixer::LINEAR, None, &[Some((30.0, 0.0)), Some((-30.0, 0.0))]);
+            m.take(&[0.0, x, y, z, 0.0, 0.0], true);
+            let input = vec![1.0f32; 128];
+            let mut out_data = vec![0.0f32; 256];
+            let mut out = BlockMut { data: &mut out_data, channels: 2, frames: 128 };
+            m.process(&input, &[1], &mut out, None);
+            (out_data[0], out_data[128])
+        };
+        assert_eq!(gains(0.0, 0.0, -1.0), (0.5, 0.5), "3D at the centre: half each");
+        assert_eq!(gains(1.0, 0.0, 0.0), (0.0, 1.0), "3D hard right");
+        let (left, right) = gains(-0.5, 0.0, -0.866_025_4);
+        assert!((left - 0.75).abs() < 1e-6 && (right - 0.25).abs() < 1e-6, "3D half left: {left} {right}");
+        assert_eq!(gains(0.0, mixer::FLAT_2D, 0.0), (1.0, 1.0), "2D at the centre: full on both");
+        assert_eq!(gains(-0.5, mixer::FLAT_2D, 0.0), (1.0, 0.5), "2D leaning left");
+        assert_eq!(gains(0.0, mixer::NO_SPEAKER, 0.0), (0.0, 0.0), "a lane with no speaker");
     }
 
     #[test]

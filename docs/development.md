@@ -135,7 +135,7 @@ and `python3 -m unittest discover -s tests -p 'test_vehicle*.py'`.
 The options (Esc -> OPTIONS) cover:
 
 - GAME: friendly fire, the Classic AI's mode, difficulty and heroes, the stats line; gameplay advances at a fixed 60 Hz, independently of display refresh;
-- VIDEO: the presets, frame pacing, render scale and upscaling, antialiasing, shadows, texture filtering, view distance, bump mapping, the map's soft-focus blur, and each Classic or Enhanced effect;
+- VIDEO: the presets, the field of view (on foot in degrees across a 16:9 screen, vehicles and starfighters as a share of each craft's own angle, whether a first-person weapon follows it), frame pacing, render scale and upscaling, antialiasing, shadows, texture filtering, view distance, bump mapping, the map's soft-focus blur, and each Classic or Enhanced effect;
 - AUDIO: the volumes, Original or Enhanced sound, the output layout and dynamics, and the speaker test;
 - CONTROL: mouse sensitivity on the game's own 0.5 to 10 slider, invert Y, and the key list.
 

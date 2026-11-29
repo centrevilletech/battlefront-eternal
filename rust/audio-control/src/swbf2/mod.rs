@@ -16,6 +16,12 @@ use bfe_family::GameFamily;
 
 /// Case-folded 32-bit FNV-1a hash used for 2005 audio, class, combo, state and
 /// placed-object identifiers (ORs each byte with `0x20`; empty string hashes to `0`).
+/// The Enhanced stage's whole-mix level in a 2005 battle: its equal-power
+/// panning and clarity lift play louder than the game's own linear mix
+/// (Classic), so it is brought back to Classic's loudness, keeping its
+/// fuller sound and leaving the limiter idle in ordinary play.
+pub const SWBF2_ENHANCED_TRIM: f64 = 0.595_662; // -4.5 dB
+
 pub fn zero_hash(name: &str) -> u32 {
     if name.is_empty() {
         return 0;
@@ -640,6 +646,7 @@ impl Phase {
             self.room_pending = if enhanced { 0 } else { self.original_room_mask };
         }
         self.engine.enhanced = enhanced;
+        self.engine.mix_trim = if enhanced { SWBF2_ENHANCED_TRIM } else { 1.0 };
         self.engine.light = self.frame[f::LIGHT] != 0.0;
         self.engine.hrtf = self.frame[f::HRTF] != 0.0;
         self.engine.binaural = self.frame[f::BINAURAL] != 0.0;

@@ -49,7 +49,7 @@ SCHEMA = 1
 GENERATOR = "zero_ai_mission.py 1"
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, resolve, write_text_lf  # noqa: E402
+from zero_paths import GAME, read_archive, resolve, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 # Mission calls the AI reads (Lua names as the original game registers them).
@@ -517,7 +517,12 @@ def bot_names(locl, world_name):
 
 
 def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """The file's SHA-256, read a megabyte at a time."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def world_data(data):
@@ -546,15 +551,15 @@ def build(name, side="rep", game=GAME, public=PUBLIC):
     records = {s: script_record(s, lua_calls(lua_load(scripts[s]))) for s in map_scripts(scripts, name)}
     # mission.lvl, and an add-on's where it holds this map's missions.
     mission_paths = [path for path, root in zero_addon.mission_files(game)
-                     if root is None or set(mission_scripts(path.read_bytes())) & set(records)]
+                     if root is None or set(mission_scripts(read_archive(path))) & set(records)]
     preferred = None
     manifest = public / "maps" / name / "map.json"
     if manifest.exists():
         preferred = (json.loads(manifest.read_text()).get("mission") or {}).get("name")
     mission = pick_mission(records, side, preferred)
 
-    data = map_path.read_bytes()
-    shared = [p.read_bytes() for p in (common_path, core_path) if p.exists()]
+    data = read_archive(map_path)
+    shared = [read_archive(p) for p in (common_path, core_path) if p.exists()]
     classes = class_records([data, *shared])
     records_world, world_regions, world_name = world_data(data)
     paths = spawn_paths(data)
@@ -562,7 +567,7 @@ def build(name, side="rep", game=GAME, public=PUBLIC):
 
     side_names = sorted({s for r in records.values() for s in r["sides"]})
     side_paths = [zero_addon.side_archive(s, game) for s in side_names]
-    side_classes = class_records([path.read_bytes() for path in side_paths if path.exists()])
+    side_classes = class_records([read_archive(path) for path in side_paths if path.exists()])
     locl = zero_addon.localization(game)
 
     sources = {}

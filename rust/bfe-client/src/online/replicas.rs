@@ -145,6 +145,9 @@ pub struct Looks {
     pub destruction: bool,
     /// exhaustEffects: Enhanced craft exhaust (2005 Space) only when it says "enhanced".
     pub exhaust: bool,
+    /// rocketEffects: Enhanced 2005 rockets, missiles, torpedoes and bombs and their
+    /// explosions only when it says "enhanced".
+    pub rockets: bool,
 }
 pub struct Replicas {
     /// A Space battle's rounds, hits, explosions, thrust and damage
@@ -924,6 +927,11 @@ impl Replicas {
             effects.frame(history, receiver.clock.shown, own, &mut probe, &mut self.combat);
         }
         self.combat.frame(receiver, tick, dt);
+        // The Space rounds' models, and their trails into the effects player's batch the
+        // combat frame has just opened.
+        if let (Some(effects), Some(history)) = (&mut self.space_effects, &receiver.space) {
+            effects.round_views(history, receiver.clock.shown, &mut self.combat);
+        }
         // The player's own rounds fired in this frame's replay are drawn
         // from now on, from the gun origin beside his head as he fired.
         for shot in &prediction.shots {
@@ -1991,6 +1999,7 @@ impl Replicas {
         self.soft = looks.soft_particles;
         self.combat.enhanced_bolts = looks.bolts;
         self.combat.enhanced_sniper = looks.sniper;
+        self.combat.enhanced_rockets = looks.rockets;
         self.jets.enhanced = looks.jetpack;
         if let Some(rain) = &mut self.rain {
             rain.enhanced = looks.rain;
@@ -2002,6 +2011,7 @@ impl Replicas {
         self.combat.destruction.enhanced = looks.destruction;
         if let Some(mission) = &mut self.combat.mission_effects {
             mission.set_enhanced_exhaust(looks.exhaust);
+            mission.set_enhanced_rockets(looks.rockets);
         }
     }
     /// The softParticles setting: particles and arcs fade where they meet

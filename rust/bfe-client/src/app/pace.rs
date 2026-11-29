@@ -150,8 +150,8 @@ pub fn save_book(user_data: &Path, book: &PaceBook) {
 /// step's seconds where they differ, in the order the tools start them when ready (the 2004 shared
 /// steps before the maps still waiting). The 2005 maps phase as the
 /// tools report it since they keep every finished step (each step done as it ends: 27 Nov, scaled
-/// to that run's 338 s phase); its maps and armies run two at a time on every computer, a map's
-/// seconds being its time alone (beside the effects packs it takes longer: `MAP_BESIDE_EFFECTS`).
+/// to that run's 338 s phase); its maps and armies ran two at a time then (now as many as the tools'
+/// memory allows, `workers`), a map's seconds being its time alone (beside the effects packs it takes longer: `MAP_BESIDE_EFFECTS`).
 const REFERENCE: &[(&str, f64, f64, f64)] = &[
     ("swbf1:catalog", 15.3, 1.0, 0.),
     ("swbf1:side", 4.6, 6.0, 0.),
@@ -331,12 +331,11 @@ pub struct PaceEstimate {
 /// computer's one-core speed, with no more at once than this computer has cores (`workers` for maps).
 fn base(kind: &str, book: &PaceBook, computer: Computer, workers: f64, sound_mb: f64) -> KindPace {
     let sound = kind.ends_with(":audio");
-    // The 2004 tools run maps and armies only as many at once as memory allows (`workers`), the
-    // 2005 tools two at a time, and sound steps as many as their workers fit in the cores.
-    let limit = if kind == "swbf1:map" || kind == "swbf1:side" {
+    // The tools run maps and armies only as many at once as their memory allows (`workers`; the
+    // 2005 game's ran two at a time before), and sound steps as many as their workers fit in the
+    // cores.
+    let limit = if matches!(kind, "swbf1:map" | "swbf1:side" | "swbf2:map" | "swbf2:side") {
         workers.min(computer.cores)
-    } else if kind == "swbf2:map" || kind == "swbf2:side" {
-        computer.cores.min(2.)
     } else if sound {
         (computer.cores / audio_jobs(computer.cores)).floor()
     } else {

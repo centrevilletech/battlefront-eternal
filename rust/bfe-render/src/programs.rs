@@ -138,6 +138,9 @@ impl<G: HasContext, M: MultiDraw> Core<G, M> {
                 let instanced = matches!(s.kind, Kind::Skinned | Kind::Rigid);
                 if instanced && u.size == 1 && ((u.name == "bfeInstanceBase" && u.utype == glow::INT) || (matches!(u.name.as_str(), "bfeInstances" | "bfeLamps") && u.utype == glow::SAMPLER_2D)) { continue; }
                 if instanced && u.name == "cascadeMaps[0]" && u.size <= 4 && u.utype == glow::SAMPLER_2D_SHADOW { continue; }
+                // A 2005 baked surface's moving-caster maps (ext-actor.frag,
+                // ext-world.frag): bound by the core, never a material value.
+                if (instanced || s.kind == Kind::World) && u.name == "unitMaps[0]" && u.size as usize <= crate::core::UNIT_SHADOW_MAPS && u.utype == glow::SAMPLER_2D_SHADOW { continue; }
                 // Without the lamp table the soldier's four local lights stay the
                 // ordinary uniform arrays three's source declares; with it the
                 // rewrite removes them, so only then are they undeclared.

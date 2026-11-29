@@ -58,6 +58,7 @@ pub struct Client {
     target: String,
     query: String,
     pub watch_expected: bool,
+    pub(crate) pad_aim_assist: bool,
     // Refused for content before the welcome: did the server change battle meanwhile?
     rejoin: Option<(super::rotation::Probe, f64, String)>,
     dt: f64,
@@ -139,6 +140,7 @@ impl Client {
             rotation_mismatch: None,
             rotation_ready: false,
             target,
+            pad_aim_assist: bfe_content::mission::Query::parse(&query).get("padAimAssist") == "1",
             query,
             rejoin: None,
             dt: 0.,

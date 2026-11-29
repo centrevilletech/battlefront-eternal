@@ -1235,6 +1235,10 @@ pub struct BattleController {
     pub death_screen_pending: bool,
     /// The deathCamera setting as last read (`"classic"` or `"enhanced"`).
     death_classic: bool,
+    /// The field of view settings as last read: the player's lens and whether
+    /// a first-person weapon follows the on-foot angle.
+    lens: bfe_presentation::cameras::lens::Lens,
+    weapon_scales: bool,
     /// Confirmed transitions into a living controlled body.
     pub player_spawns: u64,
     /// Whether the local player has spawned at least once in this battle.
@@ -2021,6 +2025,8 @@ impl BattleController {
             was_alive: false,
             death_screen_pending: false,
             death_classic: false,
+            lens: bfe_presentation::cameras::lens::Lens::player(1.0, 1.0, 1.0),
+            weapon_scales: false,
             player_spawns: 0,
             first_life_spawned: false,
             launcher_started: false,
@@ -2411,6 +2417,7 @@ impl BattleController {
                 environment: settings.interface.get_string("environmentEffects") != "classic",
                 destruction: settings.interface.get_string("destructionEffects") == "enhanced",
                 exhaust: settings.interface.get_string("exhaustEffects") == "enhanced",
+                rockets: settings.interface.get_string("rocketEffects") == "enhanced",
             });
         }
         let family = self.authority.family();
@@ -2437,6 +2444,12 @@ impl BattleController {
         };
         self.input.device.flight_invert = settings.interface.get_bool("flightInvertY");
         self.death_classic = settings.interface.get_string("deathCamera") == "classic";
+        self.lens = bfe_presentation::cameras::lens::Lens::from_settings(
+            settings.interface.get_f64("fieldOfView"),
+            settings.interface.get_f64("vehicleFieldOfView"),
+            settings.interface.get_f64("flightFieldOfView"),
+        );
+        self.weapon_scales = settings.interface.get_bool("weaponFieldOfView");
         let first = settings.interface.get_bool("flightFirstPerson");
         match &mut self.authority {
             BattleAuthority::InstantAction { camera, .. } => camera.set_flight_perspective(first),
@@ -2444,14 +2457,41 @@ impl BattleController {
         }
     }
 
+    pub(super) fn controller_context(&self) -> ControlContext {
+        let receiver = self.authority.receiver();
+        if self.authority.family() == GameFamily::Swbf1 {
+            if receiver.in_aircraft() { return ControlContext::Starfighter; }
+            if receiver.own.mount.is_some() || receiver.own.vehicle != 0. { return ControlContext::Vehicle; }
+            return ControlContext::Infantry;
+        }
+        let classes = self.scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
+        swbf2_context(receiver, classes)
+    }
+
+    pub(super) fn set_pad_captions(&mut self, [takeoff, accept, decline]: [&str; 3], hints: Vec<String>) {
+        self.scene.set_flight_hud_key(takeoff);
+        if let Some(live) = &mut self.mission_screen {
+            live.screens.takeoff_key = takeoff.into();
+            live.screens.hero_keys = [accept.into(), decline.into()];
+            live.screens.pad_hints = hints;
+        }
+    }
+
+    pub(super) fn restore_control_captions(&mut self, settings: &AppSettingsStore) {
+        if let Some(live) = &mut self.mission_screen {
+            screens::apply_screen_bindings(&mut live.screens, &settings.interface);
+            live.screens.pad_hints.clear();
+        }
+        let strings = self.scene.online.as_ref().map(|r| &r.hud.strings);
+        let caption = super::control_strings::takeoff_caption(self.authority.family(), &settings.interface, |key| {
+            strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
+        });
+        self.scene.set_flight_hud_key(&caption);
+    }
+
     fn sync_swbf2_context(&mut self) {
         if self.authority.family() != GameFamily::Swbf2 { return; }
-        let receiver = match &self.authority {
-            BattleAuthority::InstantAction { receiver, .. } => &**receiver,
-            BattleAuthority::Online { client, .. } => &client.receiver,
-        };
-        let classes = self.scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
-        self.input.set_context(swbf2_context(receiver, classes));
+        self.input.set_context(self.controller_context());
     }
 
     /// The hero offer's keys, the 2005 game's (Accept: Page Up or F1, Decline: Page Down or F2, as bound):
@@ -2560,6 +2600,22 @@ impl BattleController {
             self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
         );
         (command, look, flight, view, actions)
+    }
+
+    fn controller_assist(&self) -> Option<(crate::input::controller::assist::Assist, u32)> {
+        let pad = &self.input.controller;
+        if !pad.tuning.assist || !matches!(pad.seat, Some((_, ControlContext::Infantry | ControlContext::Jedi))) { return None; }
+        let (receiver, replay, local) = match &self.authority {
+            BattleAuthority::InstantAction { receiver, replay, .. } => (&**receiver, &**replay, true),
+            BattleAuthority::Online { client, .. } if client.pad_aim_assist => (&*client.receiver, &*client.replay, false),
+            _ => return None,
+        };
+        let resources = self.scene.online.as_ref()?;
+        let (enemy, target) = resources.hud.controller_enemy()?;
+        let (origin, facing) = resources.aim_ray(receiver, replay)?;
+        receiver.record(enemy.kind, f64::from(enemy.key.0), f64::from(enemy.key.1))?;
+        let assist = crate::input::controller::assist::Assist::for_target(origin, facing, target, pad.moving(), local)?;
+        resources.shot_aim.borrow().clear_to_unit(origin, target, receiver.own.id as u32, enemy.key.0).then_some((assist, enemy.key.0))
     }
 
     /// Steps the battle simulation/network client and renders one complete frame into
@@ -2746,6 +2802,11 @@ impl BattleController {
         // The cameras are admitted with the scene, after the settings were first read.
         if let Some(online) = &mut self.scene.online {
             online.cameras.death_classic = self.death_classic;
+            online.cameras.lens = self.lens;
+            online.cameras.weapon_scales = self.weapon_scales;
+            if let Some(fleet) = &mut online.space_fleet {
+                fleet.lens = self.lens;
+            }
         }
         let measure_steady = !self.is_overlay_open() && self.steady_frames >= 45;
 
@@ -2790,6 +2851,9 @@ impl BattleController {
             ViewActions,
             crate::input::Swbf2Actions,
         )>; MAX_FRAME_STEPS] = std::array::from_fn(|_| None);
+        let assist = (active_gameplay && steps > 0).then(|| self.controller_assist()).flatten();
+        self.input.controller.assist = assist.map(|(a, _)| a).unwrap_or_default();
+        let pad_shot = assist.filter(|_| self.input.controller_primary_only()).and_then(|(a, id)| Some((a.target?, id)));
         for slot in step_cmds.iter_mut().take(steps) {
             *slot = Some(self.take_step_command(generation, active_gameplay, settings));
         }
@@ -2915,6 +2979,11 @@ impl BattleController {
                     cmd.tick = sender.command_tick();
                     self.commands_sent += 1;
                     held_now = cmd.held;
+                    let fire_aim = pad_shot.and_then(|(point, id)| {
+                        if cmd.secondary_count != 0 || cmd.held & (1 << crate::generated_input::ClientHeld::Secondary as u8) != 0 { return None; }
+                        let scene = sender.aim_scene.as_ref()?.borrow();
+                        scene.controller_round(&receiver.own, sender.yaw, sender.pitch, sender.fire_aim?, point, id)
+                    }).or(sender.fire_aim);
                     world.send(WorldMessage::Step {
                         infantry: infantry_controls,
                         pilot: pilot_controls,
@@ -2922,7 +2991,7 @@ impl BattleController {
                         look,
                         flight,
                         view_tick: crate::online::clock::rendered_tick(receiver.clock.shown, receiver.latest),
-                        fire_aim: sender.fire_aim,
+                        fire_aim,
                         flight_mode: receiver.uses_flight_controls(),
                     });
                 }

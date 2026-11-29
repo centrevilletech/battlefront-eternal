@@ -43,7 +43,7 @@ import zero_family
 from ucfb import child, chunks, cstr_at
 from zero_hash import fnv1a
 from zero_lua import calls, load, mission_scripts
-from zero_paths import GAME, write_text_lf
+from zero_paths import GAME, read_archive, write_text_lf
 
 # The original game's defaults (SkyObjectClass constructor).
 DEFAULT_COUNT = 1
@@ -174,7 +174,7 @@ class Loads:
 
     def archive(self, path):
         if path not in self.archives:
-            self.archives[path] = path.read_bytes()
+            self.archives[path] = read_archive(path)
         return self.archives[path]
 
     def models(self, chunk, root=None):

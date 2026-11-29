@@ -1041,6 +1041,10 @@ impl SlintHost {
         self.root.global::<Theme>().set_keyboard_nav(on);
     }
 
+    pub(super) fn controller_confirm(&self, glyph: &str) {
+        self.root.global::<Theme>().set_controller_confirm(glyph.into());
+    }
+
     pub fn repeat_pointer(&mut self) {
         self.root.window().dispatch_event(UiEvent::PointerMoved {
             position: self.cursor_position,

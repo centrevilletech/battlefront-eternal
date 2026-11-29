@@ -604,13 +604,23 @@ mod tests {
     #[test]
     fn at_the_earlier_builds_own_yield_points_the_window_draws_no_more_often_than_it_did() {
         // Work in a loop of the earlier build (`Budget::tick` after each 4 ms
-        // item): it ended a frame after every three items (10 ms). The window
-        // ends frames there at most as often, whatever the time left.
+        // item): it ended a frame after every three items (12 ms, past its
+        // 10 ms). The window ends frames there at most as often, whatever the
+        // time left.
         crate::loading_work::ledger::begin();
+        // Each item spins for its 4 ms rather than sleeping: a hosted runner's
+        // 4 ms sleep can take 11 ms, which put every yield point at the earlier
+        // build's 10 ms edge, where the two clocks' small offset decided a frame.
+        fn item() {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(4);
+            while std::time::Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        }
         let mut opening: Steps<u32> = Some(Box::pin(async {
             let mut budget = crate::loading_work::Budget::new();
             for _ in 0..30 {
-                std::thread::sleep(std::time::Duration::from_millis(4));
+                item();
                 budget.tick().await;
             }
             Ok(30)

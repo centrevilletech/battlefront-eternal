@@ -508,15 +508,10 @@ impl ShellApp {
     /// Mirrors the `rowScreen` definitions.
     pub fn rows_for(&self, screen: ScreenId) -> Vec<MenuRow> {
         match screen {
-            // `main()`: PLAY NOW, then the 7 released top-level rows, with ADD A GAME
-            // before EXIT when the player has prepared one game of the two.
+            // `main()`: the top-level rows, with ADD A GAME before EXIT when the
+            // player has prepared one game of the two.
             ScreenId::Main => {
                 let mut rows = vec![
-                    if self.play_now_entry().is_some() {
-                        MenuRow::enabled("play", "PLAY NOW")
-                    } else {
-                        MenuRow::disabled("play", "PLAY NOW")
-                    },
                     MenuRow::enabled("sp", "SINGLEPLAYER"),
                     MenuRow::enabled("mp", "MULTIPLAYER"),
                     MenuRow::enabled("replays", "REPLAYS"),
@@ -1064,36 +1059,55 @@ mod tests {
         assert_eq!(app.game_to_add(), Some(GameFamily::Swbf1));
     }
 
-    // PLAY NOW starts a first battle of a game the player has: Naboo: Theed with
-    // the 2004 game, else its first prepared map, else the 2005 game's first
-    // prepared mission in its own era and mode; with nothing prepared it is
-    // greyed and starts nothing.
+    // Main menu omits PLAY NOW for every combination of prepared games (both,
+    // 2004 only, 2005 only, neither) and opens with SINGLEPLAYER as the first
+    // and default focused row; vertical navigation wraps cleanly across all rows.
     #[test]
-    fn play_now_starts_a_first_battle_of_a_game_the_player_has() {
+    fn main_menu_opens_on_singleplayer_without_play_now() {
         let mut browser = ServerBrowser::default();
-        let mut data = test_shell_data();
-        data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
-        let mut app = ShellApp::new(data, None);
-        assert_eq!(app.play_now_entry(), Some(PlaylistEntry::new("geo1", Some("cw"))), "no Naboo: the first 2004 map");
-        let mut nab2 = app.data.maps[0].clone();
-        nab2.id = "nab2".into();
-        app.data.maps.push(nab2);
-        assert_eq!(app.play_now_entry(), Some(PlaylistEntry::new("nab2", Some("cw"))));
-        app.data.maps.retain(|m| m.family == GameFamily::Swbf2);
-        assert_eq!(app.play_now_entry(), Some(PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "zq1a", Some("cw"), "con")));
-
-        // The key that lifts the title is consumed: the menu opens on PLAY NOW, the
-        // first row, and the next press launches.
-        app.handle_key("Enter", false, false, false, &mut browser);
-        assert!(app.take_action().is_none(), "one Enter on the title never starts a battle");
-        assert_eq!((app.current_screen(), app.rows_for(ScreenId::Main)[0].label.as_str()), (ScreenId::Main, "PLAY NOW"));
-        app.accept(&mut browser);
-        match app.take_action() {
-            Some(ShellAction::LaunchBattle(req)) => assert_eq!((req.family, req.map.as_str(), req.mode.as_str()), (GameFamily::Swbf2, "zq1a", "con")),
-            other => panic!("expected a launch, got {other:?}"),
+        let both = || {
+            let mut data = test_shell_data();
+            data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+            data
+        };
+        let only_2004 = test_shell_data;
+        let only_2005 = || {
+            let mut data = both();
+            data.maps.retain(|m| m.family == GameFamily::Swbf2);
+            data
+        };
+        let neither = || {
+            let mut data = test_shell_data();
+            data.maps.clear();
+            data
+        };
+        for (name, data, expects_add) in [
+            ("both games", both(), false),
+            ("2004 only", only_2004(), true),
+            ("2005 only", only_2005(), true),
+            ("neither game", neither(), false),
+        ] {
+            let mut app = ShellApp::new(data, None);
+            // The key that lifts the title is consumed: the menu opens on SINGLEPLAYER.
+            app.handle_key("Enter", false, false, false, &mut browser);
+            assert!(app.take_action().is_none(), "{name}: one Enter on the title stays on Main");
+            assert_eq!(app.current_screen(), ScreenId::Main, "{name}");
+            let rows = app.rows_for(ScreenId::Main);
+            assert!(!rows.iter().any(|r| r.id == "play" || r.label == "PLAY NOW"), "{name}: PLAY NOW must be absent");
+            assert_eq!(rows[0], MenuRow::enabled("sp", "SINGLEPLAYER"), "{name}: SINGLEPLAYER is top row");
+            assert_eq!(app.selected_row_index(ScreenId::Main), 0, "{name}: SINGLEPLAYER is focused by default");
+            assert_eq!(rows.iter().any(|r| r.id == "add-game"), expects_add, "{name}: ADD A GAME presence");
+            // Up wraps from row 0 to the exit row; Down wraps back to SINGLEPLAYER.
+            app.move_vertical(-1);
+            assert_eq!(rows[app.selected_row_index(ScreenId::Main)].id, "quit", "{name}: Up wraps to exit");
+            app.move_vertical(1);
+            assert_eq!(app.selected_row_index(ScreenId::Main), 0, "{name}: Down wraps back to SINGLEPLAYER");
+            // Next Enter opens SINGLEPLAYER with INSTANT ACTION selected.
+            app.accept(&mut browser);
+            assert_eq!(app.current_screen(), ScreenId::Singleplayer, "{name}");
+            let sp_rows = app.rows_for(ScreenId::Singleplayer);
+            assert_eq!(sp_rows[app.selected_row_index(ScreenId::Singleplayer)].id, "instant", "{name}");
         }
-        app.data.maps.clear();
-        assert!(app.play_now_entry().is_none() && app.rows_for(ScreenId::Main)[0].disabled);
     }
 
     // Instant Action is the shared picker without the Host page: ADD MAPS adds
@@ -1196,8 +1210,8 @@ mod tests {
         assert!(app.handle_key("Enter", false, false, false, &mut browser));
         assert_eq!(app.current_screen(), ScreenId::Main);
 
-        // Enter on SINGLEPLAYER (row 1, after PLAY NOW) opens Singleplayer, where row 2 (INSTANT ACTION) is the first enabled row.
-        app.move_vertical(1);
+        // Enter on SINGLEPLAYER (row 0, the default focused row) opens Singleplayer, where row 2 (INSTANT ACTION) is the first enabled row.
+        assert_eq!(app.selected_row_index(ScreenId::Main), 0);
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::Singleplayer);
         assert_eq!(app.selected_row_index(ScreenId::Singleplayer), 2);
@@ -1250,8 +1264,8 @@ mod tests {
         let mut app = ShellApp::new(test_shell_data(), None);
         app.unlock_gate();
 
-        // Navigate to MULTIPLAYER (row 2, after PLAY NOW and SINGLEPLAYER).
-        app.move_vertical(2);
+        // Navigate to MULTIPLAYER (row 1, after SINGLEPLAYER).
+        app.move_vertical(1);
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::Multiplayer);
 
@@ -1325,8 +1339,8 @@ mod tests {
         app.profile.name = "JOSH".to_string();
         app.unlock_gate();
 
-        // Navigate to MULTIPLAYER (row 2) -> HOST (row 0).
-        app.move_vertical(2);
+        // Navigate to MULTIPLAYER (row 1) -> HOST (row 0).
+        app.move_vertical(1);
         app.accept(&mut browser);
         assert_eq!(app.current_screen(), ScreenId::Multiplayer);
         app.accept(&mut browser);

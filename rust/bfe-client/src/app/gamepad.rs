@@ -1,0 +1,1066 @@
+//! One controller owns the local seat. gilrs reads the platform's own controller interface
+//! (evdev on Linux, Windows.Gaming.Input, IOKit on macOS), names buttons by their position
+//! through the SDL controller database, and reports hot-plug edges.
+mod browser;
+mod settings;
+use super::{AppState, StandaloneWindowApp};
+pub(super) use browser::Purpose;
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
+use std::{path::Path, time::Instant};
+use winit::{
+    application::ApplicationHandler,
+    event::{DeviceId, ElementState, MouseButton, WindowEvent},
+    event_loop::ActiveEventLoop,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Face {
+    Xbox,
+    PlayStation,
+    Nintendo,
+    Generic,
+}
+
+impl Face {
+    /// The button names printed on the pad: its USB maker first, then its name.
+    fn of(vendor: Option<u16>, name: &str) -> Self {
+        match vendor {
+            // Valve: the Steam Deck's controls and Steam Input's virtual pads use Xbox names.
+            Some(0x045e | 0x28de) => Self::Xbox,
+            Some(0x054c) => Self::PlayStation,
+            Some(0x057e) => Self::Nintendo,
+            _ => {
+                let name = name.to_lowercase();
+                if ["xbox", "x-box", "steam"].iter().any(|n| name.contains(n)) {
+                    Self::Xbox
+                } else if ["dualsense", "dualshock", "playstation", "ps4", "ps5"].iter().any(|n| name.contains(n)) {
+                    Self::PlayStation
+                } else if ["nintendo", "switch", "pro controller"].iter().any(|n| name.contains(n)) {
+                    Self::Nintendo
+                } else {
+                    Self::Generic
+                }
+            }
+        }
+    }
+
+    fn names(self) -> [&'static str; 4] {
+        match self {
+            Self::Xbox => ["A", "B", "X", "Y"],
+            Self::PlayStation => ["×", "○", "□", "△"],
+            Self::Nintendo => ["B", "A", "Y", "X"],
+            Self::Generic => ["South", "East", "West", "North"],
+        }
+    }
+}
+
+use crate::input::controller::PadKey as Key;
+
+impl Key {
+    fn button(b: Button) -> Option<Self> {
+        Some(match b {
+            Button::South => Self::South,
+            Button::East => Self::East,
+            Button::West => Self::West,
+            Button::North => Self::North,
+            Button::Select => Self::Back,
+            Button::Start => Self::Start,
+            Button::LeftTrigger => Self::Lb,
+            Button::RightTrigger => Self::Rb,
+            Button::LeftTrigger2 => Self::Lt,
+            Button::RightTrigger2 => Self::Rt,
+            Button::LeftThumb => Self::Ls,
+            Button::RightThumb => Self::Rs,
+            Button::DPadUp => Self::Up,
+            Button::DPadDown => Self::Down,
+            Button::DPadLeft => Self::Left,
+            Button::DPadRight => Self::Right,
+            _ => return None,
+        })
+    }
+
+    fn menu(self) -> Option<&'static str> {
+        Some(match self {
+            Self::South | Self::Start => "Enter",
+            Self::East | Self::Back => "Escape",
+            Self::West => " ",
+            Self::North | Self::Lb | Self::Rb => "Tab",
+            Self::Up => "ArrowUp",
+            Self::Down => "ArrowDown",
+            Self::Left => "ArrowLeft",
+            Self::Right => "ArrowRight",
+            _ => return None,
+        })
+    }
+}
+
+/// Whether Steam (or the player) asked games to leave a device alone, by the variables
+/// SDL games honour: `SDL_GAMECONTROLLER_IGNORE_DEVICES` lists devices to skip and
+/// `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` the only ones to use, as `0xVVVV/0xPPPP`.
+/// Steam Input sets them so a game sees its virtual pad and not the hardware twice.
+fn ignored(ignore: Option<&str>, except: Option<&str>, vendor: u16, product: u16) -> bool {
+    let listed = |list: &str| {
+        list.split(',').any(|entry| {
+            let mut ids = entry.trim().split('/').map(|id| u16::from_str_radix(id.trim().trim_start_matches("0x"), 16));
+            matches!((ids.next(), ids.next()), (Some(Ok(v)), Some(Ok(p))) if v == vendor && p == product)
+        })
+    };
+    ignore.is_some_and(listed) || except.is_some_and(|list| !list.trim().is_empty() && !listed(list))
+}
+
+enum Input {
+    Button(Key, bool),
+    Stick(usize, f32),
+    Detached,
+}
+
+struct Devices {
+    gilrs: Gilrs,
+    seat: Option<GamepadId>,
+    face: Face,
+    rumble: Option<(GamepadId, gilrs::ff::Effect)>,
+    ignore: Option<String>,
+    except: Option<String>,
+}
+
+impl Devices {
+    fn open() -> Result<Self, String> {
+        // Triggers count as pressed from half travel, as the console games read them.
+        let gilrs = gilrs::GilrsBuilder::new()
+            .set_axis_to_btn(0.5, 0.25)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut devices = Self {
+            gilrs,
+            seat: None,
+            face: Face::Generic,
+            rumble: None,
+            ignore: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok(),
+            except: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok(),
+        };
+        devices.attach_any();
+        Ok(devices)
+    }
+
+    /// A game controller the player can use: connected, not set aside for Steam Input, and
+    /// either in the controller database or with a bottom face button (not a touchpad).
+    fn usable(&self, id: GamepadId) -> bool {
+        let pad = self.gilrs.gamepad(id);
+        let (vendor, product) = (pad.vendor_id().unwrap_or(0), pad.product_id().unwrap_or(0));
+        pad.is_connected()
+            && !ignored(self.ignore.as_deref(), self.except.as_deref(), vendor, product)
+            && (pad.mapping_source() == gilrs::MappingSource::SdlMappings || pad.button_code(Button::South).is_some())
+    }
+
+    fn attach(&mut self, id: GamepadId) {
+        let pad = self.gilrs.gamepad(id);
+        eprintln!("Game controller connected: {}", pad.name());
+        self.face = Face::of(pad.vendor_id(), pad.name());
+        self.seat = Some(id);
+        self.rumble = None;
+    }
+
+    fn attach_any(&mut self) {
+        let first = self.gilrs.gamepads().map(|(id, _)| id).find(|&id| self.usable(id));
+        if let Some(id) = first {
+            self.attach(id);
+        }
+    }
+
+    fn next(&mut self) -> Option<Input> {
+        while let Some(gilrs::Event { id, event, .. }) = self.gilrs.next_event() {
+            match event {
+                EventType::Connected if self.seat.is_none() && self.usable(id) => self.attach(id),
+                EventType::Disconnected if Some(id) == self.seat => {
+                    self.seat = None;
+                    self.rumble = None;
+                    self.attach_any();
+                    return Some(Input::Detached);
+                }
+                EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _)
+                    if Some(id) == self.seat =>
+                {
+                    if let Some(key) = Key::button(button) {
+                        return Some(Input::Button(key, matches!(event, EventType::ButtonPressed(..))));
+                    }
+                }
+                EventType::AxisChanged(axis, value, _) if Some(id) == self.seat => {
+                    let index = match axis {
+                        Axis::LeftStickX => 0,
+                        Axis::LeftStickY => 1,
+                        Axis::RightStickX => 2,
+                        Axis::RightStickY => 3,
+                        _ => continue,
+                    };
+                    // gilrs counts up as positive; the seat's sticks count down as positive.
+                    let value = if index % 2 == 1 { -value } else { value };
+                    return Some(Input::Stick(index, value.clamp(-1., 1.)));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// A short trigger pulse on pads that vibrate (Linux and Windows; macOS has no rumble here).
+    fn rumble(&mut self) {
+        use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
+        let Some(id) = self.seat else { return };
+        if !self.gilrs.gamepad(id).is_ff_supported() {
+            return;
+        }
+        if self.rumble.as_ref().map(|(pad, _)| *pad) != Some(id) {
+            let pulse = |kind| BaseEffect {
+                kind,
+                scheduling: Replay { play_for: Ticks::from_ms(65), ..Default::default() },
+                ..Default::default()
+            };
+            self.rumble = EffectBuilder::new()
+                .add_effect(pulse(BaseEffectType::Strong { magnitude: 0x2600 }))
+                .add_effect(pulse(BaseEffectType::Weak { magnitude: 0x3600 }))
+                .gamepads(&[id])
+                .finish(&mut self.gilrs)
+                .ok()
+                .map(|effect| (id, effect));
+        }
+        if let Some((_, effect)) = &self.rumble {
+            let _ = effect.play();
+        }
+    }
+}
+
+pub(super) struct Pad {
+    devices: Option<Devices>,
+    player_name: String,
+    directory: std::path::PathBuf,
+    profile: settings::Profile,
+    /// A button row waiting for its new button on CONTROLLER BUTTONS: game, seat, row.
+    rebind: Option<(bfe_family::GameFamily, bfe_interface::hotkeys::ControlContext, usize)>,
+    browser: Option<browser::Browser>,
+    battle_captions: Option<[&'static str; 3]>,
+    last_hint: Option<(Face, u8, usize, usize)>,
+    axes: [f32; 4],
+    active: bool,
+    pointer: bool,
+    clicking: bool,
+    synthetic: bool,
+    last_frame: Instant,
+    nav: Option<Key>,
+    list_cursor: Option<i32>,
+    cursor: Option<[f64; 2]>,
+    lock_seen: Option<(bool, bool)>,
+    /// The map and scoreboard button held: its physical key, its logical key, since, scoreboard shown.
+    board: Option<(Key, Key, Instant, bool)>,
+    repeat: f32,
+    letter: usize,
+    alphabet: usize,
+}
+
+impl Pad {
+    pub(super) fn new(dir: &Path, name: &str) -> Self {
+        let devices = Devices::open()
+            .map_err(|e| eprintln!("Game controller input unavailable: {e}"))
+            .ok();
+        let directory = settings::directory(dir, name);
+        Self {
+            devices,
+            player_name: name.to_owned(),
+            profile: settings::Profile::load(&directory),
+            directory,
+            rebind: None,
+            browser: None,
+            battle_captions: None,
+            last_hint: None,
+            axes: [0.; 4],
+            active: false,
+            pointer: false,
+            clicking: false,
+            synthetic: false,
+            last_frame: Instant::now(),
+            nav: None,
+            list_cursor: None,
+            cursor: None,
+            lock_seen: None,
+            board: None,
+            repeat: 0.,
+            letter: 0,
+            alphabet: 0,
+        }
+    }
+
+    fn face(&self) -> Face {
+        self.devices.as_ref().map_or(Face::Generic, |d| d.face)
+    }
+}
+
+const LETTERS: [&[u8]; 4] = [
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    b"abcdefghijklmnopqrstuvwxyz",
+    b"0123456789",
+    b" .,:-_@/!?#+%=()[]{}<>\\$\"';&*|~^\x60",
+];
+
+fn direction(x: f32, y: f32) -> Option<Key> {
+    if x.abs().max(y.abs()) < 0.55 {
+        None
+    } else if x.abs() > y.abs() {
+        Some(if x < 0. { Key::Left } else { Key::Right })
+    } else {
+        Some(if y < 0. { Key::Up } else { Key::Down })
+    }
+}
+
+/// Steps the open list's choice by `delta` and chooses it as a click would. With no list
+/// open on Instant Action: the game. A ready-made list keeps the pad's own cursor, since
+/// the screen shows its heading again after each choice.
+fn step_open_list(ui: &super::slint_ui::SlintHost, delta: i32, cursor: &mut Option<i32>) {
+    use super::slint_ui::{IaModel, MpModel};
+    use slint::{ComponentHandle, Model};
+    let step = |rows: usize, at: i32| (at + delta).clamp(0, (rows as i32 - 1).max(0));
+    let (ia, mp) = (ui.root.global::<IaModel>(), ui.root.global::<MpModel>());
+    if ui.root.get_active_screen() == "ia" {
+        if ia.get_setup_ready_open() {
+            let at = step(ia.get_setup_ready_options().row_count(), cursor.unwrap_or(0));
+            *cursor = Some(at);
+            ia.set_setup_ready_index(at);
+            ia.invoke_setup_ready_selected(at);
+        } else {
+            ia.invoke_setup_game_selected(step(ia.get_setup_games().row_count(), ia.get_setup_game_index()));
+        }
+    } else if mp.get_host_active() && mp.get_host_ready_open() {
+        let at = step(mp.get_host_ready_options().row_count(), cursor.unwrap_or(0));
+        *cursor = Some(at);
+        mp.set_host_ready_index(at);
+        mp.invoke_host_ready_selected(at);
+    } else if mp.get_host_active() && mp.get_host_games_open() {
+        mp.invoke_host_game_selected(step(mp.get_host_game_options().row_count(), mp.get_host_game_index()));
+    } else if mp.get_browser_active() && mp.get_source_open() {
+        let at = step(mp.get_source_options().row_count(), mp.get_source_index());
+        mp.set_source_index(at);
+        mp.invoke_source_selected(at);
+    } else if mp.get_browser_active() && mp.get_map_open() {
+        let at = step(mp.get_map_options().row_count(), mp.get_map_index());
+        mp.set_map_index(at);
+        mp.invoke_map_selected(at);
+    } else if mp.get_browser_active() && mp.get_era_open() {
+        let at = step(mp.get_era_options().row_count(), mp.get_era_index());
+        mp.set_era_index(at);
+        mp.invoke_era_selected(at);
+    } else if mp.get_browser_active() && mp.get_ping_open() {
+        let at = step(mp.get_ping_options().row_count(), mp.get_ping_index());
+        mp.set_ping_index(at);
+        mp.invoke_ping_selected(at);
+    }
+}
+
+impl StandaloneWindowApp {
+    pub(super) fn pad_keyboard_mouse(&mut self) {
+        if self.pad.synthetic || !self.pad.active {
+            return;
+        }
+        self.pad.active = false;
+        self.pad.last_hint = None;
+        self.pad.axes = [0.; 4];
+        self.pad.nav = None;
+        self.pad.rebind = None;
+        if let Some(browser) = self.pad.browser.take() {
+            browser.cancel();
+        }
+        self.pad.battle_captions = None;
+        let board = self.pad.board.take();
+        if let AppState::Battle(b) = &mut self.state {
+            if matches!(board, Some((.., true))) {
+                b.handle_key("Tab", false, false, &mut self.settings);
+            }
+            b.input.release_controller();
+            b.restore_control_captions(&self.settings);
+        }
+        self.pad.pointer = false;
+        if let Some(ui) = &self.slint_ui {
+            ui.controller_confirm("");
+            ui.root.set_pad_hint("".into());
+            ui.root.set_pad_cursor(false);
+            ui.root.set_pad_settings("".into());
+        }
+        if let Some(w) = &self.window {
+            w.set_cursor_visible(!self.pointer_locked && !self.mission_cursor_hidden);
+        }
+    }
+
+    fn pad_gameplay(&self) -> bool {
+        matches!(&self.state, AppState::Battle(b) if !b.is_overlay_open() && !b.options_open)
+    }
+
+    pub(super) fn choose_with_pad(
+        &mut self,
+        purpose: Purpose,
+        start: Option<std::path::PathBuf>,
+        message: String,
+    ) -> bool {
+        if !self.pad.active {
+            return false;
+        }
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from);
+        let dir = start
+            .or(home)
+            .unwrap_or_else(|| self.settings.paths.user_data.clone());
+        let (picker, answer) = browser::Browser::open(purpose, dir, message);
+        self.folder_dialog = Some(answer);
+        self.pad.browser = Some(picker);
+        self.pad.pointer = false;
+        self.pad.last_hint = None;
+        self.show_pad_browser();
+        true
+    }
+
+    fn show_pad_browser(&self) {
+        if let (Some(browser), Some(ui)) = (&self.pad.browser, &self.slint_ui) {
+            let [a, b, ..] = self.pad.face().names();
+            ui.root.set_pad_panel_title(browser.title().into());
+            ui.root.set_pad_settings(browser.text(a, b).into());
+            ui.root.set_pad_cursor(false);
+        }
+    }
+
+    fn pad_event(&mut self, ev: WindowEvent, el: &ActiveEventLoop) {
+        if let Some(id) = self.window.as_ref().map(|w| w.id()) {
+            self.pad.synthetic = true;
+            self.window_event(el, id, ev);
+            self.pad.synthetic = false;
+        }
+    }
+
+    fn pad_click(&mut self, down: bool, el: &ActiveEventLoop) {
+        self.pad.clicking = down;
+        self.pad_event(
+            WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                button: MouseButton::Left,
+                state: if down {
+                    ElementState::Pressed
+                } else {
+                    ElementState::Released
+                },
+            },
+            el,
+        );
+    }
+
+    /// A text field takes the pad: the shell's, only while the shell is shown (a field keeps
+    /// its focus behind a loading battle), or the battle's chat.
+    fn pad_text(&self) -> bool {
+        matches!(self.state, AppState::Shell)
+            && self
+                .slint_ui
+                .as_ref()
+                .is_some_and(|u| u.root.get_profile_editing() || u.mp_text_focused())
+            || matches!(&self.state, AppState::Battle(b) if b.chat.is_open())
+    }
+
+    fn pad_type(&mut self, key: Key, el: &ActiveEventLoop) -> bool {
+        let p = &mut self.pad;
+        let alphabet = LETTERS[p.alphabet];
+        let text = match key {
+            Key::Left => {
+                p.letter = (p.letter + alphabet.len() - 1) % alphabet.len();
+                return true;
+            }
+            Key::Right => {
+                p.letter = (p.letter + 1) % alphabet.len();
+                return true;
+            }
+            Key::Up | Key::Down => {
+                p.alphabet = (p.alphabet + if key == Key::Up { LETTERS.len() - 1 } else { 1 })
+                    % LETTERS.len();
+                p.letter = 0;
+                return true;
+            }
+            Key::South => char::from(alphabet[p.letter]),
+            Key::West => slint::platform::Key::Backspace.into(),
+            Key::Start => slint::platform::Key::Return.into(),
+            _ => return false,
+        };
+        if let AppState::Battle(battle) = &mut self.state {
+            if battle.chat.is_open() {
+                match key {
+                    Key::South => self.insert_text(&text.to_string()),
+                    Key::West => {
+                        battle.chat.draft.pop();
+                    }
+                    Key::Start => battle.handle_key("Enter", true, false, &mut self.settings),
+                    _ => {}
+                }
+                return true;
+            }
+        }
+        use slint::{platform::WindowEvent as UiEvent, ComponentHandle};
+        if let Some(ui) = &mut self.slint_ui {
+            let text = slint::SharedString::from(text.to_string());
+            ui.root
+                .window()
+                .dispatch_event(UiEvent::KeyPressed { text: text.clone() });
+            ui.root
+                .window()
+                .dispatch_event(UiEvent::KeyReleased { text });
+        }
+        if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
+            let next = ui.drain_actions(shell, &mut self.settings, &self.audio_router);
+            self.apply_shell_transition(next, el);
+        }
+        true
+    }
+
+    fn pad_button(&mut self, key: Key, down: bool, el: &ActiveEventLoop) {
+        if !down && key == Key::South && self.pad.clicking {
+            self.pad_click(false, el);
+            return;
+        }
+        if !self.focused {
+            return;
+        }
+        if down {
+            self.pad.active = true;
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(false);
+            }
+        }
+        if let Some(browser) = &mut self.pad.browser {
+            if down && browser.press(key) {
+                self.pad.browser = None;
+                self.pad.last_hint = None;
+                if let Some(ui) = &self.slint_ui {
+                    ui.root.set_pad_settings("".into());
+                }
+            } else if down {
+                self.show_pad_browser();
+            }
+            return;
+        }
+        if self.pad.rebind.is_some() {
+            if down {
+                self.pad_capture(key);
+            }
+            return;
+        }
+        if down && key == Key::Start && self.pad_can_edit() {
+            self.open_controller_options();
+            return;
+        }
+        let gameplay = self.pad_gameplay();
+        if self.pad_board(key, down, gameplay) {
+            return;
+        }
+        if gameplay && key != Key::Start {
+            if let AppState::Battle(battle) = &mut self.state {
+                let seat = battle.controller_context();
+                let game = battle.authority.family();
+                if !down && !self.pad.active {
+                    return;
+                }
+                battle.input.controller.occupy(game, seat);
+                let mapped = self.pad.profile.logical(game, seat, key);
+                battle.input.pad_button(mapped, down);
+                if down && mapped == Key::Rt && self.pad.profile.tuning.vibration {
+                    if let Some(devices) = self.pad.devices.as_mut() {
+                        devices.rumble();
+                    }
+                }
+            }
+            return;
+        }
+        if !gameplay && self.pad.pointer && key == Key::South && down {
+            self.pad_click(true, el);
+            return;
+        }
+        if down {
+            self.pad.pointer = false;
+            self.cursor_seen = false;
+            if !gameplay && self.pad_text() && self.pad_type(key, el) {
+                return;
+            }
+        }
+        if !gameplay && self.pad_list_key(key, down, el) {
+            return;
+        }
+        let Some(mut code) = key.menu() else { return };
+
+        if let Some(ui) = &mut self.slint_ui {
+            if down {
+                ui.set_keyboard_nav(true);
+            }
+        }
+        match &mut self.state {
+            AppState::Battle(battle) if battle.options_open && down => {
+                if let Some(shell) = &mut self.shell {
+                    shell.options_ctrl.on_key_down(code, key == Key::Lb);
+                    shell.flush_options_controller(&mut self.settings);
+                }
+            }
+            AppState::Battle(battle) if !battle.options_open => {
+                if key == Key::Start {
+                    code = "Escape";
+                } else if battle.spawn_ctrl.is_open() && key == Key::South {
+                    code = "Space";
+                }
+                battle.handle_key(code, down, false, &mut self.settings);
+            }
+            AppState::StartupLoader(_) if down => {
+                use winit::keyboard::NamedKey;
+                let named = match code {
+                    "Enter" => NamedKey::Enter,
+                    "Escape" => NamedKey::Escape,
+                    "Tab" => NamedKey::Tab,
+                    "ArrowUp" => NamedKey::ArrowUp,
+                    "ArrowDown" => NamedKey::ArrowDown,
+                    "ArrowLeft" => NamedKey::ArrowLeft,
+                    "ArrowRight" => NamedKey::ArrowRight,
+                    _ => return,
+                };
+                self.setup_key(&winit::keyboard::Key::Named(named), key == Key::Lb);
+            }
+            AppState::Shell if down => {
+                if let Some(shell) = &mut self.shell {
+                    let next = shell.handle_key_with_shift(
+                        code,
+                        key == Key::Lb,
+                        &mut self.settings,
+                        &self.audio_router,
+                    );
+                    self.apply_shell_transition(next, el);
+                }
+            }
+            AppState::SitOut { .. } if down && code == "Escape" => self.leave_sit_out(None),
+            _ => {}
+        }
+        self.sync_battle_options();
+        self.sync_pointer_lock();
+    }
+
+    pub(super) fn poll_pad(&mut self, el: &ActiveEventLoop, now: Instant) {
+        if self.pad.player_name != self.settings.player.profile_name {
+            self.pad.player_name.clone_from(&self.settings.player.profile_name);
+            self.pad.directory = settings::directory(&self.settings.paths.user_data, &self.pad.player_name);
+            self.pad.profile = settings::Profile::load(&self.pad.directory);
+            self.pad.battle_captions = None;
+        }
+        self.sync_pad_options();
+        let dt = now
+            .duration_since(self.pad.last_frame)
+            .as_secs_f32()
+            .min(0.05);
+        self.pad.last_frame = now;
+        if self
+            .pad
+            .browser
+            .as_mut()
+            .is_some_and(browser::Browser::refresh)
+        {
+            self.show_pad_browser();
+        }
+        while let Some(input) = self.pad.devices.as_mut().and_then(Devices::next) {
+            match input {
+                Input::Button(key, down) => self.pad_button(key, down, el),
+                Input::Stick(i, v) => {
+                    self.pad.axes[i] = if self.focused { v } else { 0. };
+                    if self.focused && v.abs() > f32::from(self.pad.profile.tuning.dead_zone) / 100.
+                    {
+                        self.pad.active = true;
+                        if let Some(w) = &self.window {
+                            w.set_cursor_visible(false);
+                        }
+                    }
+                }
+                Input::Detached => {
+                    if self.pad.clicking {
+                        self.pad_click(false, el);
+                    }
+                    self.pad.axes = [0.; 4];
+                    self.pad_keyboard_mouse();
+                }
+            }
+        }
+        if !self.focused {
+            self.pad.axes = [0.; 4];
+            self.pad.nav = None;
+            return;
+        }
+        // Releasing the battle's pointer lock (pause, spawn screen) shows the system cursor
+        // again; a player on the pad keeps it hidden until the mouse moves.
+        let lock = (self.pointer_locked, self.mission_cursor_hidden);
+        if self.pad.active && self.pad.lock_seen != Some(lock) {
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(false);
+            }
+        }
+        self.pad.lock_seen = Some(lock);
+        self.pad_board_hold();
+        if let AppState::Battle(b) = &mut self.state {
+            if self.pad.active {
+                use bfe_interface::hotkeys::ControlContext::{Infantry, Starfighter};
+                let game = b.authority.family();
+                let face = self.pad.face();
+                let captions = [
+                    (Starfighter, Key::South),
+                    (Infantry, Key::Left),
+                    (Infantry, Key::Right),
+                ]
+                .map(|(seat, key)| self.pad.profile.caption(game, seat, key, face));
+                if self.pad.battle_captions != Some(captions) {
+                    let hints = if game == bfe_family::GameFamily::Swbf2 {
+                        settings::hint_texts(&self.pad.profile, face)
+                    } else {
+                        Vec::new()
+                    };
+                    b.set_pad_captions(captions, hints);
+                    self.pad.battle_captions = Some(captions);
+                }
+            }
+        } else {
+            self.pad.battle_captions = None;
+        }
+        if self.pad_gameplay() {
+            self.pad.nav = None;
+            self.pad.pointer = false;
+            if let AppState::Battle(b) = &mut self.state {
+                if self.pad.active {
+                    b.input
+                        .controller
+                        .occupy(b.authority.family(), b.controller_context());
+                    b.input.controller.axes = self.pad.axes;
+                    b.input.controller.tuning = self.pad.profile.tuning;
+                }
+            }
+        } else {
+            if let AppState::Battle(b) = &mut self.state {
+                if b.input.controller.seat.is_some() {
+                    b.input.release_controller();
+                }
+            }
+            let [lx, ly, rx, ry] = self.pad.axes;
+            let nav = direction(lx, ly);
+            self.pad.repeat -= dt;
+            if let Some(key) = nav {
+                if nav != self.pad.nav || self.pad.repeat <= 0. {
+                    self.pad.repeat = if nav != self.pad.nav { 0.4 } else { 0.14 };
+                    self.pad_button(key, true, el);
+                    self.pad_button(key, false, el);
+                }
+            }
+            self.pad.nav = nav;
+            if rx.hypot(ry) > 0.22
+                && self.pad.rebind.is_none()
+                && self.pad.browser.is_none()
+                && !self.pad_gameplay()
+            {
+                let [w, h] = self.opts.size;
+                // A button press hides the pointer; it comes back where it was left.
+                if !self.cursor_seen {
+                    self.cursor_physical = self.pad.cursor.unwrap_or([f64::from(w) / 2., f64::from(h) / 2.]);
+                }
+                let speed = f64::from(dt) * f64::from(h);
+                let [x, y] = self.cursor_physical;
+                let xy = (
+                    (x + f64::from(rx) * speed).clamp(0., f64::from((w - 1).max(0))),
+                    (y + f64::from(ry) * speed).clamp(0., f64::from((h - 1).max(0))),
+                );
+                self.pad.cursor = Some([xy.0, xy.1]);
+                self.pad.active = true;
+                self.pad.pointer = true;
+                self.pad_event(
+                    WindowEvent::CursorMoved {
+                        device_id: DeviceId::dummy(),
+                        position: xy.into(),
+                    },
+                    el,
+                );
+            }
+        }
+        self.update_pad_hint();
+    }
+
+    /// The map and scoreboard button (the console games' select button): a tap toggles the map
+    /// when it is let go, a hold shows the scoreboard (Tab's own hold) until it is let go.
+    fn pad_board(&mut self, key: Key, down: bool, gameplay: bool) -> bool {
+        let AppState::Battle(battle) = &mut self.state else {
+            self.pad.board = None;
+            return false;
+        };
+        if let Some((held, logical, _, shown)) = self.pad.board {
+            if held != key {
+                return false;
+            }
+            if !down {
+                self.pad.board = None;
+                if shown {
+                    battle.handle_key("Tab", false, false, &mut self.settings);
+                } else if gameplay {
+                    battle.input.pad_button(logical, true);
+                    battle.input.pad_button(logical, false);
+                }
+            }
+            return true;
+        }
+        if !down || !gameplay {
+            return false;
+        }
+        let (game, seat) = (battle.authority.family(), battle.controller_context());
+        let logical = self.pad.profile.logical(game, seat, key);
+        if crate::input::controller::binding(game, seat, logical) != crate::input::controller::Binding::MapScoreboard {
+            return false;
+        }
+        battle.input.controller.occupy(game, seat);
+        self.pad.board = Some((key, logical, Instant::now(), false));
+        true
+    }
+
+    /// A held map and scoreboard button opens the scoreboard after 0.3 s.
+    fn pad_board_hold(&mut self) {
+        let Some((held, logical, since, false)) = self.pad.board else { return };
+        if since.elapsed().as_secs_f32() < 0.3 {
+            return;
+        }
+        if let AppState::Battle(battle) = &mut self.state {
+            battle.handle_key("Tab", true, false, &mut self.settings);
+            self.pad.board = Some((held, logical, since, true));
+        } else {
+            self.pad.board = None;
+        }
+    }
+
+    /// An open list (a game, ready-made list or browser filter) takes the pad: the d-pad
+    /// steps its choice as a click would choose it, A or B closes it, and nothing reaches
+    /// the screen behind. On Instant Action the shoulders step the game without the list.
+    fn pad_list_key(&mut self, key: Key, down: bool, el: &ActiveEventLoop) -> bool {
+        let Some(ui) = &self.slint_ui else { return false };
+        let open = ui.picker_list_open() || ui.browser_list_open();
+        if !open {
+            self.pad.list_cursor = None;
+        }
+        let shoulder = matches!(key, Key::Lb | Key::Rb)
+            && ui.root.get_active_screen() == "ia"
+            && self.shell.as_ref().is_some_and(|s| s.app.popup.is_none());
+        if !open && !shoulder {
+            return false;
+        }
+        if down {
+            match key {
+                Key::Up | Key::Left | Key::Lb => step_open_list(ui, -1, &mut self.pad.list_cursor),
+                Key::Down | Key::Right | Key::Rb => step_open_list(ui, 1, &mut self.pad.list_cursor),
+                Key::South | Key::Start | Key::East | Key::Back => {
+                    ui.close_picker_lists();
+                    ui.close_browser_lists();
+                }
+                _ => {}
+            }
+            if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
+                let next = ui.drain_actions(shell, &mut self.settings, &self.audio_router);
+                self.apply_shell_transition(next, el);
+            }
+            self.pad.last_hint = None;
+        }
+        true
+    }
+
+    fn pad_can_edit(&self) -> bool {
+        self.options_page() == Some("options-controls")
+    }
+
+    /// The Options page shown, in the menus or over a battle.
+    fn options_page(&self) -> Option<&str> {
+        let shell = self.shell.as_ref()?;
+        let visible = matches!(self.state, AppState::Shell) && shell.is_interface_options_active()
+            || matches!(&self.state, AppState::Battle(b) if b.options_open);
+        visible.then(|| shell.options_ctrl.stack.top().map(|p| p.id.as_str())).flatten()
+    }
+
+    /// Start on CONTROL OPTIONS opens CONTROLLER OPTIONS (the pad's own page).
+    fn open_controller_options(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            shell.options_ctrl.open_page("controller");
+            shell.flush_options_controller(&mut self.settings);
+        }
+        self.pad.pointer = false;
+        self.pad.last_hint = None;
+    }
+
+    /// The Options controller pages: apply the player's changes to the pad profile, and show
+    /// the profile, the connected pad's names and the chosen game and seat.
+    fn sync_pad_options(&mut self) {
+        use bfe_interface::option_pages::{PadEvent, PAD_BUTTONS_PAGE, PAD_SETTINGS_PAGE};
+        let Some(shell) = &mut self.shell else { return };
+        let ctrl = &mut shell.options_ctrl;
+        let shown = ctrl.stack.screens.iter().any(|s| s.id == PAD_SETTINGS_PAGE || s.id == PAD_BUTTONS_PAGE);
+        if !shown && ctrl.pad.events.is_empty() {
+            self.pad.rebind = None;
+            return;
+        }
+        for event in std::mem::take(&mut ctrl.pad.events) {
+            if let PadEvent::Rebind { family, tab, row } = &event {
+                self.pad.rebind = bfe_interface::hotkeys::ControlContext::from_tab(tab).map(|seat| (*family, seat, *row));
+            } else {
+                match settings::apply(&mut self.pad.profile, &event, &self.pad.directory) {
+                    // The battle's button names and hints follow the new layout.
+                    Ok(true) => self.pad.battle_captions = None,
+                    Ok(false) => {}
+                    Err(error) => eprintln!("{error}"),
+                }
+            }
+        }
+        // The prompt closed with OK or Escape: no button was taken.
+        if !ctrl.pad_capturing() {
+            self.pad.rebind = None;
+        }
+        let face = self.pad.devices.as_ref().filter(|d| d.seat.is_some()).map(|d| d.face);
+        let page = settings::page(&self.pad.profile, ctrl.pad.family, &ctrl.pad.tab, face);
+        if page != ctrl.pad.page {
+            ctrl.pad.page = page;
+            ctrl.refresh_pad_screen();
+        }
+    }
+
+    /// The button pressed while the press-a-button prompt is up takes the chosen row's action;
+    /// Start leaves the layout as it was.
+    fn pad_capture(&mut self, key: Key) {
+        let Some((family, seat, row)) = self.pad.rebind.take() else { return };
+        if key != Key::Start {
+            match settings::rebind(&mut self.pad.profile, family, seat, row, key, &self.pad.directory) {
+                Ok(true) => self.pad.battle_captions = None,
+                Ok(false) => {}
+                Err(error) => eprintln!("{error}"),
+            }
+        }
+        if let Some(shell) = &mut self.shell {
+            shell.options_ctrl.end_pad_capture();
+            shell.flush_options_controller(&mut self.settings);
+        }
+        self.sync_pad_options();
+    }
+
+    fn update_pad_hint(&mut self) {
+        if !self.pad.active {
+            return;
+        }
+        let Some(ui) = &self.slint_ui else { return };
+        let menu = !self.pad_gameplay();
+        let [a, b, x, _] = self.pad.face().names();
+        let mode = if self.pad.browser.is_some() {
+            6
+        } else if self.pad.rebind.is_some() {
+            5
+        } else if self.pad_can_edit() {
+            4
+        } else if self.options_page() == Some(bfe_interface::option_pages::PAD_BUTTONS_PAGE) {
+            9
+        } else if self.options_page() == Some(bfe_interface::option_pages::PAD_SETTINGS_PAGE) {
+            10
+        } else if !menu
+            || matches!(self.state, AppState::BattleLoading { .. } | AppState::HostStarting { .. })
+        {
+            0
+        } else if ui.picker_list_open() || ui.browser_list_open() {
+            7
+        } else if matches!(self.state, AppState::Shell)
+            && ui.root.get_active_screen() == "ia"
+            && self.shell.as_ref().is_some_and(|s| s.app.popup.is_none())
+        {
+            8
+        } else if self.pad_text() {
+            1
+        } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
+        {
+            2
+        } else {
+            3
+        };
+        let stamp = (self.pad.face(), mode, self.pad.alphabet, self.pad.letter);
+        if self.pad.last_hint != Some(stamp) {
+            ui.controller_confirm(a);
+            let start = settings::glyph(Key::Start, self.pad.face());
+            let shoulder = settings::glyph(Key::Rb, self.pad.face());
+            let hint = if mode == 6 {
+                format!("D-pad Browse    {a} Choose    {b} Cancel")
+            } else if mode == 5 {
+                format!("Press the new button    {start} Keep it as it is")
+            } else if mode == 9 {
+                let lb = settings::glyph(Key::Lb, self.pad.face());
+                format!("{lb} {shoulder} Next area    D-pad Move    {a} Change button    {b} Back")
+            } else if mode == 10 {
+                format!("D-pad Choose and adjust    {a} Select    {b} Back")
+            } else if mode == 4 {
+                format!("{a} Select    {b} Back    {start} Controller options")
+            } else if mode == 0 {
+                String::new()
+            } else if mode == 7 {
+                format!("D-pad Choose    {a} Done")
+            } else if mode == 8 {
+                let lb = settings::glyph(Key::Lb, self.pad.face());
+                format!("D-pad Map    {x} Add    {a} Launch    {lb} {shoulder} Game    {b} Back")
+            } else if self.pad_text() {
+                format!(
+                    "◀ {} ▶    ↑↓ Group    {a} Type    {x} Delete    {start} Done",
+                    char::from(LETTERS[self.pad.alphabet][self.pad.letter])
+                )
+            } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
+            {
+                format!("{a} Deploy    {shoulder} Post    {start} Pause")
+            } else {
+                format!("{a} Select    {b} Back    R stick Pointer")
+            };
+            if ui.root.get_pad_hint() != hint.as_str() {
+                ui.root.set_pad_hint(hint.into());
+            }
+            self.pad.last_hint = Some(stamp);
+        }
+        ui.root.set_pad_cursor(menu && self.pad.pointer);
+        if self.pad.pointer {
+            let scale = self.window.as_ref().map_or(1., |w| w.scale_factor());
+            ui.root.set_pad_x((self.cursor_physical[0] / scale) as f32);
+            ui.root.set_pad_y((self.cursor_physical[1] / scale) as f32);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Steam Input's own variables: a listed device is skipped, and with an EXCEPT list only
+    // the listed devices are used. Invented ids.
+    #[test]
+    fn devices_steam_sets_aside_are_left_alone() {
+        let (pad, deck) = ((0x054c, 0x0ce6), (0x28de, 0x1205));
+        let ignore = Some("0x28de/0x1205, 0x045e/0x028e");
+        assert!(ignored(ignore, None, deck.0, deck.1));
+        assert!(!ignored(ignore, None, pad.0, pad.1));
+        assert!(ignored(None, Some("0x28de/0x11ff"), pad.0, pad.1));
+        assert!(!ignored(None, Some("0x054c/0x0ce6"), pad.0, pad.1));
+        assert!(!ignored(None, Some(""), pad.0, pad.1));
+        assert!(!ignored(Some("junk,0x/"), None, pad.0, pad.1));
+    }
+
+    #[test]
+    fn button_names_follow_the_maker_or_the_name() {
+        assert_eq!(Face::of(Some(0x045e), ""), Face::Xbox);
+        assert_eq!(Face::of(Some(0x28de), "Steam Deck"), Face::Xbox);
+        assert_eq!(Face::of(Some(0x054c), "Wireless Controller"), Face::PlayStation);
+        assert_eq!(Face::of(Some(0x057e), ""), Face::Nintendo);
+        assert_eq!(Face::of(None, "Sony DualSense Wireless Controller"), Face::PlayStation);
+        assert_eq!(Face::of(Some(0x1234), "Nintendo Switch Pro Controller"), Face::Nintendo);
+        assert_eq!(Face::of(Some(0x1234), "USB Gamepad"), Face::Generic);
+    }
+
+    #[test]
+    fn glyphs_follow_physical_position_and_drift_does_not_move_focus() {
+        assert_eq!(Key::button(Button::South), Some(Key::South));
+        assert_eq!(Key::button(Button::RightTrigger2), Some(Key::Rt));
+        assert_eq!(Key::button(Button::LeftTrigger), Some(Key::Lb));
+        assert_eq!(Key::button(Button::Mode), None);
+        assert_eq!(Face::Nintendo.names()[0], "B");
+        assert_eq!(Key::South.menu(), Some("Enter"));
+        assert_eq!(direction(0.09, -0.13), None);
+        assert_eq!(direction(0.78, -0.23), Some(Key::Right));
+        assert_eq!(direction(0.61, -0.88), Some(Key::Up));
+    }
+}

@@ -502,6 +502,7 @@ impl Swbf2Input {
 #[derive(Default)]
 pub struct BattleInput {
     pub device: Input,
+    pub controller: super::controller::Controller,
     swbf2: Option<Swbf2Input>,
 }
 
@@ -635,7 +636,28 @@ impl BattleInput {
         input.event(&mut self.device, trigger, true);
     }
 
+    pub fn pad_button(&mut self, key: super::controller::PadKey, down: bool) {
+        if let Some(side) = self.controller.button(key, down) { self.device.press_fire(side); }
+    }
+
+    pub(crate) fn controller_primary_only(&self) -> bool {
+        self.controller.firing_primary() && !self.device.primary_down()
+            && self.device.fire[0] == self.controller.fire_presses[0]
+            && !self.swbf2.as_ref().is_some_and(|s| !s.held.and(Intent::Primary.bit()).is_zero())
+    }
+
+    pub(crate) fn release_controller(&mut self) {
+        for (i, action) in [Action::FirePrimary, Action::FireSecondary].into_iter().enumerate() {
+            if self.controller.fire_presses[i] > 0 {
+                self.device.fire[i] = self.device.fire[i].saturating_sub(self.controller.fire_presses[i]);
+                if self.device.fire[i] == 0 { self.device.actions &= !(1 << action as u8); }
+            }
+        }
+        self.controller.clear();
+    }
+
     pub fn clear(&mut self) {
+        self.controller.clear();
         self.device.clear();
         if let Some(input) = &mut self.swbf2 {
             input.down.fill(false);
@@ -659,7 +681,8 @@ impl BattleInput {
             self.clear();
         }
         let mut commands = self.device.sample(tick, generation, active, aspect, mouse_scale, invert);
-        let extra = self.swbf2.as_mut().map(|input| input.sample(&mut commands)).unwrap_or_default();
+        let mut extra = self.swbf2.as_mut().map(|input| input.sample(&mut commands)).unwrap_or_default();
+        if active { self.controller.sample(&mut commands, &mut extra); }
         (commands, extra)
     }
 }

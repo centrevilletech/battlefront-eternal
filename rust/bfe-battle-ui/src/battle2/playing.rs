@@ -14,6 +14,7 @@ pub(super) fn draw(
     f: f32,
     takeoff_key: &str,
     hero_keys: &[String; 2],
+    pad_hints: &[String],
     memory: &mut Memory,
 ) {
     // Bound labels attached to instruments before admitting optional lists into the frame.
@@ -98,7 +99,7 @@ pub(super) fn draw(
     timer(p, v);
     capture(p, v, f);
     if let Some((slot, opacity)) = v.tooltip {
-        super::space::hint(p, slot, opacity, takeoff_key);
+        super::space::hint(p, slot, opacity, takeoff_key, pad_hints);
     }
     stats(p, v, f, &mut memory.stats);
     flags(p, v, f, &mut memory.flag_marks);

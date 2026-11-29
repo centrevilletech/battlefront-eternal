@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Backups for existing user files that a writer cannot read.
 
 pub mod settings_json;

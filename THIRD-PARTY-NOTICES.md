@@ -38,6 +38,7 @@ the game, on the player's machine.
 | nanoprintf 0.5.2 | Copyright (C) 2019- by Charles Nicholson &lt;charles.nicholson+nanoprintf@gmail.com&gt; | 0BSD (selected from 0BSD OR Unlicense); `licenses/Nanoprintf.txt` |
 | png 0.18.1 | Copyright (c) 2015 nwin | MIT (selected from MIT OR Apache-2.0); `licenses/Png.txt` |
 | image-webp 0.2.4 | image-rs contributors | MIT (selected from MIT OR Apache-2.0); `licenses/Image-Webp.txt` |
+| [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), the controller layout database built into the client through gilrs 0.11.2 | Copyright (C) 1997-2025 Sam Lantinga &lt;slouken@libsdl.org&gt; and the database contributors | zlib; `licenses/SDL_GameControllerDB.txt` |
 | Decoder dependencies: adler2, bitflags, byteorder-lite, cfg-if, crc32fast, fdeflate, flate2, miniz_oxide, quick-error and simd-adler32 | Their respective contributors, as listed in the shipped texts | MIT, Apache-2.0, BSD-3-Clause and Zlib as applicable; complete texts under `licenses/` |
 
 <!-- BEGIN CARGO METADATA CRATES -->
@@ -110,6 +111,8 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `getrandom` | `0.3.4` | MIT OR Apache-2.0 | The Rand Project Developers | <https://github.com/rust-random/getrandom> |
 | `getrandom` | `0.4.3` | MIT OR Apache-2.0 | The Rand Project Developers | <https://github.com/rust-random/getrandom> |
 | `ghash` | `0.5.1` | Apache-2.0 OR MIT | RustCrypto Developers | <https://github.com/RustCrypto/universal-hashes> |
+| `gilrs` | `0.11.2` | Apache-2.0/MIT | Arvamer &lt;arvamer@gmail.com&gt; | <https://gitlab.com/gilrs-project/gilrs> |
+| `gilrs-core` | `0.6.8` | Apache-2.0/MIT | Mateusz Sieczko &lt;arvamer@gmail.com&gt; | <https://gitlab.com/gilrs-project/gilrs> |
 | `gl_generator` | `0.14.0` | Apache-2.0 | Brendan Zabarauskas &lt;bjzaba@yahoo.com.au&gt;, Corey Richardson, Arseny Kapoulkine | <https://github.com/brendanzab/gl-rs/> |
 | `glow` | `0.18.0` | MIT OR Apache-2.0 OR Zlib | Joshua Groves &lt;josh@joshgroves.com&gt;, Dzmitry Malyshau &lt;kvarkus@gmail.com&gt; | <https://github.com/grovesNL/glow> |
 | `glutin` | `0.32.3` | Apache-2.0 | Kirill Chibisov &lt;contact@kchibisov.com&gt; | <https://github.com/rust-windowing/glutin> |
@@ -127,6 +130,8 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `httparse` | `1.10.1` | MIT OR Apache-2.0 | Sean McArthur &lt;sean@seanmonstar.com&gt; | <https://github.com/seanmonstar/httparse> |
 | `image-webp` | `0.2.4` | MIT OR Apache-2.0 | The crate authors | <https://github.com/image-rs/image-webp> |
 | `indexmap` | `2.14.2` | Apache-2.0 OR MIT | The crate authors | <https://github.com/indexmap-rs/indexmap> |
+| `inotify` | `0.11.5` | ISC | The crate authors | <https://github.com/hannobraun/inotify-rs> |
+| `inotify-sys` | `0.1.8` | ISC | Hanno Braun &lt;hb@hannobraun.de&gt; | <https://github.com/hannobraun/inotify-sys> |
 | `inout` | `0.1.4` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/utils> |
 | `itoa` | `1.0.18` | MIT OR Apache-2.0 | David Tolnay &lt;dtolnay@gmail.com&gt; | <https://github.com/dtolnay/itoa> |
 | `jobserver` | `0.1.35` | MIT OR Apache-2.0 | Alex Crichton &lt;alex@alexcrichton.com&gt; | <https://github.com/rust-lang/jobserver-rs> |
@@ -215,6 +220,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `utf-8` | `0.7.6` | MIT OR Apache-2.0 | Simon Sapin &lt;simon.sapin@exyr.org&gt; | <https://github.com/SimonSapin/rust-utf8> |
 | `utf8-zero` | `0.8.1` | MIT OR Apache-2.0 | Simon Sapin &lt;simon.sapin@exyr.org&gt;, Martin Algesten &lt;martin@algesten.se&gt; | <https://github.com/algesten/utf8-zero> |
 | `vcpkg` | `0.2.15` | MIT/Apache-2.0 | Jim McGrath &lt;jimmc2@gmail.com&gt; | <https://github.com/mcgoo/vcpkg-rs> |
+| `vec_map` | `0.8.2` | MIT/Apache-2.0 | Alex Crichton &lt;alex@alexcrichton.com&gt;, Jorge Aparicio &lt;japaricious@gmail.com&gt;, Alexis Beingessner &lt;a.beingessner@gmail.com&gt; and contributors | <https://github.com/contain-rs/vec-map> |
 | `version_check` | `0.9.5` | MIT/Apache-2.0 | Sergio Benitez &lt;sb@sergio.bz&gt; | <https://github.com/SergioBenitez/version_check> |
 | `wayland-backend` | `0.3.17` | MIT | Elinor Berger &lt;elinor@safaradeg.net&gt; | <https://github.com/smithay/wayland-rs> |
 | `wayland-client` | `0.31.15` | MIT | Elinor Berger &lt;elinor@safaradeg.net&gt; | <https://github.com/smithay/wayland-rs> |
@@ -257,17 +263,58 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 ## Tools bundled in desktop packages
 
 The desktop packages include these programs, fetched by
-`build/native/fetch-toolchain.py`, to prepare game data on the player's machine:
+`build/native/fetch-toolchain.py` and each checked against a pinned checksum, to
+prepare game data on the player's machine. The preparation tools run them as
+separate programs (through command lines and pipes); none of them is linked into
+Battlefront Eternal.
+
+### FFmpeg
+
+`resources/toolchain/bin/ffmpeg` is the `ffmpeg` program of FFmpeg, built by
+this project from pinned sources with only what the preparation tools use
+(`build/toolchain/ffmpeg.py`, `build/toolchain/ffmpeg.json`,
+`.github/workflows/toolchain.yml`). It is configured without `--enable-gpl` and
+without `--enable-nonfree`, so it is licensed under the GNU Lesser General
+Public License version 2.1 or later.
+
+| Component | Version | License | Home |
+| --- | --- | --- | --- |
+| FFmpeg | 8.1.4 (release/8.1 branch, commit 8524289d26) | LGPL-2.1-or-later | <https://ffmpeg.org> |
+| libopus (linked into it) | 1.6.1-103-gf1afc422 (commit f1afc4222a) | BSD-3-Clause | <https://opus-codec.org> |
+| libsoxr (linked into it) | 0.1.3 | LGPL-2.1-or-later | <https://sourceforge.net/projects/soxr/> |
+
+This software uses code of FFmpeg licensed under the LGPLv2.1, and its source
+can be downloaded from the project's toolchain release:
+<https://github.com/centrevilletech/battlefront-eternal/releases/tag/toolchain-1>.
+That release holds the complete corresponding source of the programs it
+publishes: FFmpeg, libopus and libsoxr as source archives, the build script with
+its configure line, and the SHA-256 checksum of every file. Each preview release
+on GitHub carries the same source files.
+
+The license texts: `licenses/LGPL-2.1.txt` (FFmpeg and libsoxr),
+`licenses/libopus-BSD-3-Clause.txt` (libopus, with the royalty-free patent
+licenses Opus is subject to) and `licenses/libsoxr.txt` (libsoxr, with the
+notices of its pffft and fft4g files). This software is based in part on the
+work of the Independent JPEG Group: FFmpeg's libavcodec includes three files
+derived from libjpeg (`jfdctfst.c`, `jfdctint_template.c`, `jrevdct.c`).
+
+### Python and its modules
 
 | Component | License | Source |
 | --- | --- | --- |
-| FFmpeg (GPL-enabled static builds by BtbN for Windows and Linux, and by Martin Riedl for macOS) | GNU GPL | <https://ffmpeg.org>, <https://github.com/BtbN/FFmpeg-Builds>, <https://ffmpeg.martin-riedl.de> |
-| KTX-Software (Khronos Group) | Apache-2.0 | <https://github.com/KhronosGroup/KTX-Software> |
-| CPython (python-build-standalone) | Python Software Foundation License 2.0, plus the licenses of the libraries it bundles | <https://github.com/astral-sh/python-build-standalone> |
-| Pillow | MIT-CMU (HPND) | <https://github.com/python-pillow/Pillow> |
-| NumPy, SciPy | BSD-3-Clause | <https://numpy.org>, <https://scipy.org> |
-| python-soundfile, with libsndfile | BSD-3-Clause; libsndfile LGPL-2.1-or-later | <https://github.com/bastibe/python-soundfile>, <https://github.com/libsndfile/libsndfile> |
-| python-soxr, with libsoxr | LGPL-2.1-or-later | <https://github.com/dofuuz/python-soxr> |
+| CPython 3.13.16 (python-build-standalone 20261009) | Python Software Foundation License 2.0; its license and the PSF copyright notice ship unchanged in `toolchain/python/lib/python3.13/LICENSE.txt` (Windows: `toolchain/python/LICENSE.txt`) | <https://www.python.org>, <https://github.com/astral-sh/python-build-standalone> |
+| Libraries python-build-standalone builds into CPython: OpenSSL 3 (Apache-2.0), libffi (MIT), zlib (Zlib), bzip2, XZ Utils liblzma, SQLite (public domain), mpdecimal (BSD-2-Clause), Expat (MIT), libedit (BSD-3-Clause), ncurses (X11), libuuid (BSD-3-Clause), Tcl/Tk and Tix (TCL), libX11, libXau and libxcb (MIT/X11 style) | as named; the texts are in `licenses/python-standalone-*.txt` | the python-build-standalone repository at tag 20261009 |
+| Pillow 13.0.0 | MIT-CMU (HPND) | <https://github.com/python-pillow/Pillow> |
+| NumPy 2.5.3, SciPy 1.18.1 | BSD-3-Clause. Their wheels also carry OpenBLAS and LAPACK (BSD-3-Clause), the GCC runtime library libgfortran (GPL-3.0-or-later with the GCC Runtime Library Exception 3.1) and libquadmath (LGPL-2.1-or-later); the texts are in each package's `.dist-info` folder | <https://numpy.org>, <https://scipy.org> |
+| python-soundfile 0.14.0, with libsndfile 1.2.2 | BSD-3-Clause; libsndfile LGPL-2.1-or-later (its text is in `_soundfile_data/COPYING`) | <https://github.com/bastibe/python-soundfile>, <https://github.com/libsndfile/libsndfile> |
+| python-soxr 1.1.0, with libsoxr | LGPL-2.1-or-later | <https://github.com/dofuuz/python-soxr> |
+| cffi 2.1.1, pycparser 3.12, typing-extensions 4.16.0 | MIT; BSD-3-Clause; PSF-2.0 | <https://pypi.org> |
+
+### KTX-Software
+
+| Component | License | Source |
+| --- | --- | --- |
+| KTX-Software 4.4.2 (Khronos Group) | Apache-2.0 | <https://github.com/KhronosGroup/KTX-Software> |
 
 ## Downloaded on the player's machine
 

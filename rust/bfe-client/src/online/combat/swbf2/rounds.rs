@@ -504,6 +504,8 @@ impl Rounds {
                     impact,
                     explosion: [None; 2],
                     trail: None,
+                    enhanced_trail: None,
+                    enhanced_blast: None,
                     rail: None,
                     fade_out_ticks: 0.,
                 });

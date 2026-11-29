@@ -75,7 +75,14 @@ pub struct FlagHome {
     /// Its class's models lying and carried (`GeometryName`, `CarriedGeometryName`).
     pub geometry: Option<String>,
     pub carried_geometry: Option<String>,
+    /// How far the map places it above its stand (the flag base under it; 0 without one).
+    pub stand_rise: f64,
 }
+
+/// How far across the ground a flag base may stand from its flag and still be its stand.
+pub const STAND_REACH: f64 = 2.5;
+/// How high most maps hang a flag over its stand (Mos Eisley, Geonosis, Kashyyyk: 1.0 to 1.1 m).
+pub const STAND_HANG: f64 = 1.0;
 
 /// One flag of the battle.
 pub struct Flag {
@@ -100,6 +107,8 @@ pub struct Flag {
     /// Its models lying and carried: its class's, or what a script set.
     pub geometry: Option<std::sync::Arc<str>>,
     pub carried_geometry: Option<std::sync::Arc<str>>,
+    /// How far it hangs above its stand at home (see [`FlagHome::stand_rise`]).
+    stand_rise: f64,
 }
 
 impl Flag {
@@ -206,6 +215,7 @@ impl Ctf {
                 map_scale: f.map_scale,
                 geometry: f.geometry.map(std::sync::Arc::from),
                 carried_geometry: f.carried_geometry.map(std::sync::Arc::from),
+                stand_rise: f.stand_rise.max(0.0),
             })
             .collect();
         Ctf { regions, flags, gameplay: Gameplay::None, space: false, walkers: Vec::new() }
@@ -334,6 +344,8 @@ impl Ctf {
                 continue;
             }
             let flag = &self.flags[index];
+            // At home a flag is taken as though it hung no higher over its stand than most maps hang one.
+            let lower = if flag.at_home() { (flag.stand_rise - STAND_HANG).max(0.0) } else { 0.0 };
             let taker = walkers
                 .iter()
                 .filter(|w| self.may_pick_up(w))
@@ -343,7 +355,7 @@ impl Ctf {
                     let across = d[0].hypot(d[2]);
                     let near = match w.seat {
                         Seat::Craft => across.hypot(d[1]),
-                        _ if (-PICKUP_ABOVE..=PICKUP_HEIGHT).contains(&d[1]) => across,
+                        _ if (-PICKUP_ABOVE..=PICKUP_HEIGHT).contains(&(d[1] + lower)) => across,
                         _ => return None,
                     };
                     (near <= w.reach).then_some((w, near))
@@ -426,6 +438,29 @@ mod tests {
         let under = walker(8, 1.0, [-40.3, 0.0, 0.2]);
         ctf.step(0.1, &[tall, under], &mut events);
         assert_eq!(ctf.flags[0].carrier, Some(under.character), "2.3 m over his feet: his body runs through it");
+    }
+
+    #[test]
+    fn at_home_a_flag_hanging_over_its_stand_is_taken_from_the_stand() {
+        // The map places the banner 3.5 m above its flag base (a stand on the floor at y 0).
+        let mut ctf = Ctf::new(
+            vec![],
+            vec![FlagHome { name: "banner".into(), team: 2.0, home: [-40.0, 3.5, 0.0], stand_rise: 3.5, ..Default::default() }],
+        );
+        let mut events = Vec::new();
+        // Counted as hanging 1 m over the stand: a soldier on a floor 2 m below the stand's is out of reach.
+        let low = walker(7, 1.0, [-40.0, -2.0, 0.3]);
+        ctf.step(0.1, &[low], &mut events);
+        assert!(ctf.flags[0].carrier.is_none(), "below the stand's floor: out of reach");
+        let at_stand = walker(8, 1.0, [-40.3, 0.0, 0.2]);
+        ctf.step(0.1, &[low, at_stand], &mut events);
+        assert_eq!(ctf.flags[0].carrier, Some(at_stand.character), "at the stand he takes it");
+        // Dropped at the same height away from home, it hangs out of his reach.
+        ctf.step(0.1, &[Walker { alive: false, ..at_stand }], &mut events);
+        ctf.flags[0].position = [-40.0, 3.5, 0.0];
+        let under = walker(9, 1.0, [-40.0, 0.0, 0.0]);
+        ctf.step(0.1, &[under], &mut events);
+        assert!(ctf.flags[0].dropped && ctf.flags[0].carrier.is_none(), "a dropped flag has no stand");
     }
 
     #[test]

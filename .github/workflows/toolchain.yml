@@ -116,7 +116,9 @@ jobs:
           path: sources
 
       - name: Build tools (nasm for the Intel build's x86 code, autotools for libopus)
-        run: brew install nasm autoconf automake libtool pkgconf
+        run: |
+          brew install nasm autoconf automake libtool
+          command -v pkg-config >/dev/null || brew install pkgconf
 
       - name: Build, then pack each target
         shell: bash

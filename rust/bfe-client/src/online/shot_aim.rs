@@ -27,6 +27,23 @@ pub struct Scene {
     pub targets: Vec<(u32, HitShape)>,
 }
 impl Scene {
+    pub(crate) fn controller_round(&self, own: &Own, yaw: f64, pitch: f64, fire: [f64; 2], point: [f64; 3], target: u32) -> Option<[f64; 2]> {
+        let feet = Vector3::new(self.position[0], self.position[1], self.position[2]);
+        let gun = bfe_presentation::aim::Basis::new::<V8>(feet, yaw, pitch, own.posture, own.air != 0).origin;
+        let muzzle = [gun.x, gun.y, gun.z];
+        let aim = crate::input::controller::assist::Assist::round(muzzle, fire, point)?;
+        self.clear_to_unit(muzzle, point, own.id as u32, target).then_some(aim)
+    }
+    pub(crate) fn clear_to_unit(&self, from: [f64; 3], point: [f64; 3], own: u32, target: u32) -> bool {
+        let start = Vector3::new(from[0], from[1], from[2]);
+        let mut dir = Vector3::new(point[0]-from[0], point[1]-from[1], point[2]-from[2]);
+        let reach = dir.length();
+        if !(1.0..=60.).contains(&reach) { return false; }
+        dir.normalize();
+        let ray = Ray { ox:start.x, oy:start.y, oz:start.z, dx:dir.x, dy:dir.y, dz:dir.z };
+        if self.collision.borrow_mut().ray_hit(self.world, ray, reach, -1).is_some() { return false; }
+        !self.targets.iter().any(|(id, shape)| *id != own && *id != target && segment_shape(&start, &dir, reach, shape).is_some())
+    }
     pub fn new(collision: Collision, world: u32, classes: Vec<Class>) -> Shared {
         Rc::new(RefCell::new(Self { collision, world, classes, camera: [0.;3], eye_view: false, view_projection:[0.;32],
             position: [0.;3], targets: Vec::with_capacity(4096) }))

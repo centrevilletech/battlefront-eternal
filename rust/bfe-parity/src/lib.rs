@@ -5,6 +5,7 @@
 //! the data ([`data`]), writes the machine-readable table and renders the
 //! public page ([`page`]). It reads no game data of its own and its tests
 //! run on invented records.
+#![forbid(unsafe_code)]
 
 pub mod behaviour;
 pub mod constants;

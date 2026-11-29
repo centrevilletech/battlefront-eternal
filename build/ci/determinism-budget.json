@@ -1,0 +1,76 @@
+{
+  "bfe-client": {
+    "f64::atan2": 1,
+    "f64::cos": 1,
+    "f64::max": 17,
+    "f64::min": 2,
+    "f64::round": 1,
+    "f64::sin": 1,
+    "f64::tan": 1,
+    "std::collections::HashMap::values": 2,
+    "std::time::Instant::elapsed": 2,
+    "std::time::Instant::now": 12
+  },
+  "bfe-content-native": {
+    "f64::atan2": 7,
+    "f64::cos": 6,
+    "f64::hypot": 4,
+    "f64::max": 11,
+    "f64::min": 9,
+    "f64::powf": 1,
+    "f64::powi": 3,
+    "f64::round": 2,
+    "f64::sin": 6,
+    "f64::sin_cos": 4,
+    "hash-order iteration (functions)": 1
+  },
+  "bfe-family": {},
+  "bfe-pose": {
+    "f64::max": 7,
+    "f64::min": 4
+  },
+  "bfe-presentation": {
+    "f64::max": 5,
+    "f64::min": 5,
+    "std::collections::HashMap::retain": 1
+  },
+  "bfe-script": {
+    "std::hash::RandomState::new": 1
+  },
+  "bfe-server": {
+    "f64::max": 10,
+    "f64::min": 2,
+    "f64::round": 2,
+    "for loop over a hash type": 3,
+    "std::collections::HashMap::iter": 5,
+    "std::collections::HashMap::keys": 1,
+    "std::collections::HashMap::retain": 1,
+    "std::collections::HashSet::retain": 1,
+    "std::time::Instant::now": 5
+  },
+  "bfe-wide": {},
+  "content": {
+    "f64::max": 3,
+    "f64::min": 2,
+    "f64::round": 1,
+    "hash-order iteration (functions)": 1,
+    "std::collections::HashMap::keys": 1
+  },
+  "jsrt": {},
+  "sim": {
+    "f32::max": 1,
+    "f64::hypot": 13,
+    "f64::max": 76,
+    "f64::min": 22,
+    "f64::powi": 22,
+    "f64::round": 8,
+    "hash-order iteration (functions)": 2,
+    "std::collections::HashMap::iter": 1,
+    "std::collections::HashMap::values": 2,
+    "std::time::SystemTime::now": 1
+  },
+  "three": {},
+  "v8math": {
+    "f64::mul_add": 1
+  }
+}

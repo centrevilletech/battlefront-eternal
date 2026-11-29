@@ -39,7 +39,8 @@ if AUDIO:
 
 # Each (tool, function) whose code builds an ffmpeg or ffprobe command, and the test that runs it.
 COVERED = {
-    ("enhance_audio.py", "write_opus"): "test_enhanced_sound_streams_as_ogg_opus",
+    # write_opus hands its rows to write_opus_from, which builds the one encoder command.
+    ("enhance_audio.py", "write_opus_from"): "test_enhanced_sound_streams_as_ogg_opus",
     ("enhance_audio.py", "complete_opus"): "test_the_completeness_check_decodes_with_ffmpeg",
     ("zero_shell.py", "encode_audio"): "test_menu_music_as_ogg_opus and test_whooshes_as_flac",
     ("zero_shell.py", "resample"): "test_whooshes_resample_with_soxr",

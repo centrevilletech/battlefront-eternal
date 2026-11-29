@@ -721,7 +721,7 @@ No model weights are shipped or required by the current audio tools.
 | soxr 1.1.0 (libsoxr) | resampling | LGPL-2.1-or-later |
 | h5py 3.16.0 | reading the SOFA file | BSD-3-Clause |
 | matplotlib 3.11.2, resampy 0.4.3, sounddevice 0.5.6 | imported by spaudiopy | Matplotlib License (PSF-based), ISC, MIT |
-| FFmpeg with libopus | Opus encoding (the tools run it as a program; desktop builds redistribute a static FFmpeg build) | LGPL-2.1-or-later or GPL by build; Opus BSD-3-Clause; see `THIRD-PARTY-NOTICES.md` |
+| FFmpeg with libopus and libsoxr | Opus and FLAC encoding, the whooshes' resampling (the tools run it as a program; desktop builds carry the project's own LGPL build, `build/toolchain/ffmpeg.py`) | LGPL-2.1-or-later; libopus BSD-3-Clause; libsoxr LGPL-2.1-or-later; see `THIRD-PARTY-NOTICES.md` |
 
 The game's sound is the user's own copy and stays out of git.
 

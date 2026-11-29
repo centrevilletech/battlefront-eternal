@@ -21,6 +21,8 @@ every one of the tools' ffmpeg commands against the result).
   ffmpeg.py pin [SHA256SUMS]          after the release is published: its files' checksums into
                                       ffmpeg.json ("binaries", "release_sources"), each checked
                                       against a download, for the package builds
+  ffmpeg.py release-sources DEST      the pinned release's source files, checked, for the release
+                                      workflow to put on each preview release
 
 TARGET is linux-x64, linux-arm64 or win-x64 (built in the container of ./Dockerfile, the last two
 cross-compiled) or mac-arm64, mac-x64 (built on macOS with the Xcode tools; mac-x64 is
@@ -474,11 +476,35 @@ def pin(sums_file: Path | None) -> None:
         if sha256_of(path) != digest:
             raise SystemExit(f"{name}: the download is not the file SHA256SUMS lists")
         print(f"{digest}  {name}")
+        if name in (entry["file"] for entry in binaries.values()):
+            # The programs' own checksums, from the build record: a Linux or Windows build is the
+            # same file every time, so these can be compared with any other build of the pins.
+            with tarfile.open(path) as tar:
+                record = tar.extractfile(f"{name[: -len('.tar.xz')]}/build-record.txt").read().decode("utf-8")
+            for line in record.splitlines():
+                if line.startswith("sha256 "):
+                    print(f"    {line}")
     text = (HERE / "ffmpeg.json").read_text(encoding="utf-8")
     pins = json.loads(text)
     pins["binaries"], pins["release_sources"] = binaries, sources
     (HERE / "ffmpeg.json").write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
     log(f"ffmpeg.json now pins {PINS['release']}")
+
+
+def release_sources(dest: Path) -> None:
+    """The pinned release's source files into DEST, each checked against ffmpeg.json: the release
+    workflow puts them on every preview release, beside the packages that carry the programs."""
+    pinned = PINS.get("release_sources")
+    if not pinned:
+        raise SystemExit(f"ffmpeg.json pins no files of {PINS['release']} yet: run ffmpeg.py pin after publishing it")
+    dest.mkdir(parents=True, exist_ok=True)
+    for name, digest in sorted(pinned.items()):
+        path = dest / name
+        download(release_url(name), path)
+        if sha256_of(path) != digest:
+            path.unlink()
+            raise SystemExit(f"{name}: not the file ffmpeg.json pins")
+        print(f"{digest}  {name}")
 
 
 def main() -> None:
@@ -487,6 +513,7 @@ def main() -> None:
     sub.add_parser("fetch").add_argument("sources", type=Path)
     sub.add_parser("notes").add_argument("commit")
     sub.add_parser("pin").add_argument("sums", type=Path, nargs="?")
+    sub.add_parser("release-sources").add_argument("dest", type=Path)
     for command in ("build", "pack"):
         one = sub.add_parser(command)
         one.add_argument("target", choices=sorted(TARGETS))
@@ -502,6 +529,8 @@ def main() -> None:
         notes(args.commit)
     elif args.command == "pin":
         pin(args.sums.resolve() if args.sums else None)
+    elif args.command == "release-sources":
+        release_sources(args.dest.resolve())
     elif args.command == "build":
         build(args.target, args.first.resolve(), args.second.resolve())
     elif args.command == "pack":

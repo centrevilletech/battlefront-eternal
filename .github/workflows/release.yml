@@ -144,7 +144,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: toolchain/.downloads
-          key: toolchain-linux-x64-${{ hashFiles('build/native/fetch-toolchain.py') }}
+          key: toolchain-linux-x64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
 
       - name: Fetch pinned content preparation toolchain (linux-x64)
         run: python3 build/native/fetch-toolchain.py linux x64
@@ -314,7 +314,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: toolchain/.downloads
-          key: toolchain-linux-arm64-${{ hashFiles('build/native/fetch-toolchain.py') }}
+          key: toolchain-linux-arm64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
 
       - name: Fetch pinned content preparation toolchain (linux-arm64)
         run: python3 build/native/fetch-toolchain.py linux arm64
@@ -464,7 +464,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: toolchain/.downloads
-          key: toolchain-win-x64-${{ hashFiles('build/native/fetch-toolchain.py') }}
+          key: toolchain-win-x64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
 
       - name: Fetch pinned content preparation toolchain (win-x64)
         run: python build/native/fetch-toolchain.py win x64
@@ -567,7 +567,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: toolchain/.downloads
-          key: toolchain-mac-arm64-${{ hashFiles('build/native/fetch-toolchain.py') }}
+          key: toolchain-mac-arm64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
 
       # The test suites run on macOS in the CI workflow; this job builds what ships.
       - name: Build, package and check the app, its disk image and update payload
@@ -603,6 +603,19 @@ jobs:
           path: release
           merge-multiple: true
 
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: source
+          sparse-checkout: build/toolchain
+
+      # The packages carry the project's LGPL build of ffmpeg (build/toolchain/ffmpeg.py): its
+      # complete source goes onto this release too, beside the files that carry the program,
+      # copied from the toolchain release by the checksums ffmpeg.json pins. The release host
+      # publishes only the files it knows by name, so these stay on GitHub.
+      - name: The source of the packages' ffmpeg
+        run: python3 source/build/toolchain/ffmpeg.py release-sources release
+
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -613,7 +626,7 @@ jobs:
           ls -l release
           gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Development preview $VERSION" \
-            --notes "Development preview built from $GITHUB_SHA. Install it from https://battlefronteternal.com/download; installed copies update themselves once it is published there. The file macos-arm64-unsigned-build-input.tar.zst, when present, is not an installer: it is the unsigned Mac build that the project's signing Mac takes. The signed and notarized Mac disk image (Apple silicon) joins this release once the signing Mac has made it, usually within the hour."
+            --notes "Development preview built from $GITHUB_SHA. Install it from https://battlefronteternal.com/download; installed copies update themselves once it is published there. The file macos-arm64-unsigned-build-input.tar.zst, when present, is not an installer: it is the unsigned Mac build that the project's signing Mac takes. The signed and notarized Mac disk image (Apple silicon) joins this release once the signing Mac has made it, usually within the hour. The ffmpeg-, opus- and soxr- source archives and the -build archive are the complete source of the ffmpeg the packages carry (LGPL-2.1-or-later; see THIRD-PARTY-NOTICES.md)."
 
   release-macos:
     # Adds the Mac build input to the release that the job above created. Kept apart from

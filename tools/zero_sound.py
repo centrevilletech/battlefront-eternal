@@ -63,7 +63,7 @@ except ImportError:  # the plain loops decode the same, slower
     np = None
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, atomic_write, replace_durably, resolve, shared_lock, write_text_lf  # noqa: E402
+from zero_paths import GAME, atomic_write, read_archive, replace_durably, resolve, shared_lock, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC as _PUBLIC  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 
@@ -353,6 +353,26 @@ def decode_xbox_adpcm(raw, channels):
     return out
 
 
+_ADPCM_TABLES = []
+
+
+def _adpcm_tables():
+    """Every step of the decoder worked out once, for each step index (89) and code (16), as flat
+    tables at index * 16 + code: the signed difference the code adds to the sample (the same integer
+    sum the decoder makes: step/8, plus step/4, step/2 and step for its three low bits, negative with
+    its high bit) and the step index after it. The same numbers, a look-up instead of the sums."""
+    if not _ADPCM_TABLES:
+        steps = np.array(STEPS, dtype=np.int32)[:, None]
+        code = np.arange(16, dtype=np.int32)[None, :]
+        diff = (steps >> 3) + np.where(code & 1, steps >> 2, 0) + np.where(code & 2, steps >> 1, 0) \
+            + np.where(code & 4, steps, 0)
+        delta = np.where(code & 8, -diff, diff).astype(np.int32).ravel()
+        index = np.arange(len(STEPS), dtype=np.int32)[:, None]
+        following = np.clip(index + np.array(INDEX_STEP, dtype=np.int32)[code & 7], 0, 88).astype(np.int32).ravel()
+        _ADPCM_TABLES.extend((delta, following))
+    return _ADPCM_TABLES
+
+
 def _decode_xbox_adpcm_np(raw, channels):
     block = ADPCM_BLOCK * channels
     count = len(raw) // block
@@ -360,8 +380,7 @@ def _decode_xbox_adpcm_np(raw, channels):
     if not count:
         return [array.array("h") for _ in range(channels)]
     data = np.frombuffer(raw, dtype=np.uint8, count=count * block).reshape(count, block)
-    steps = np.array(STEPS, dtype=np.int32)
-    index_step = np.array(INDEX_STEP, dtype=np.int32)
+    delta, following = _adpcm_tables()
     for c in range(channels):
         head = data[:, 4 * c:4 * c + 4]
         sample = (head[:, 0].astype(np.uint16) | (head[:, 1].astype(np.uint16) << 8)).astype(np.int16).astype(np.int32)
@@ -374,11 +393,9 @@ def _decode_xbox_adpcm_np(raw, channels):
         frames = np.empty((count, ADPCM_FRAMES), dtype=np.int16)
         frames[:, 0] = sample
         for i in range(ADPCM_FRAMES - 1):
-            code = codes[:, i]
-            step = steps[index]
-            diff = (step >> 3) + np.where(code & 1, step >> 2, 0) + np.where(code & 2, step >> 1, 0) + np.where(code & 4, step, 0)
-            sample = np.clip(np.where(code & 8, sample - diff, sample + diff), -32768, 32767)
-            index = np.clip(index + index_step[code & 7], 0, 88)
+            entry = index * 16 + codes[:, i]
+            sample = np.clip(sample + delta[entry], -32768, 32767)
+            index = following[entry]
             frames[:, i + 1] = sample
         channel = array.array("h")
         channel.frombytes(frames.astype("<i2").tobytes())
@@ -685,7 +702,7 @@ def write_streams(stream_calls, out_dir, root=None):
             except (OSError, ValueError, KeyError):
                 pass
         if path not in cache:
-            cache[path] = (path.read_bytes(),)
+            cache[path] = (read_archive(path),)
         (data,) = cache[path]
         want = fnv1a(name)
         for stream in archive_contents(data)["streams"]:
@@ -694,7 +711,7 @@ def write_streams(stream_calls, out_dir, root=None):
                 continue
             start, end = stream["data"]
             temporary = out_dir / f"{name}.bin.{os.getpid()}.part"
-            temporary.write_bytes(data[start:end])
+            temporary.write_bytes(memoryview(data)[start:end])
             replace_durably(temporary, out_dir / f"{name}.bin")
             index = {
                 "name": name,
@@ -723,7 +740,7 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         print("  audio: the mission reads no sound archive", flush=True)
         return None
     file, _, sub = mission["banks"][0].split("\\")[-1].partition(";")
-    data = sound_file(mission["banks"][0], root).read_bytes()
+    data = read_archive(sound_file(mission["banks"][0], root))
     contents = archive_contents(data)
     span = contents["sublevels"].get(fnv1a(sub))
     if span is None:
@@ -733,7 +750,7 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
 
     # core.lvl's buses, interface sounds, and reverb presets come first; the
     # sub-level's objects follow.
-    core_data = resolve(GAME, "core.lvl").read_bytes()
+    core_data = read_archive(resolve(GAME, "core.lvl"))
     core_configs = []
     for start, end in iter_archives(core_data):
         for tag, b, e in chunks(core_data, start, end):
@@ -743,8 +760,8 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     objects = config_reader(core_data, core_configs) + config_reader(data, level["configs"])
 
     # Samples: the sub-level bank's ids, read from common.bnk; then core.lvl's.
-    common_bank = archive_contents(sound_archive("common.bnk").read_bytes())
-    bnk_data = sound_archive("common.bnk").read_bytes()
+    bnk_data = read_archive(sound_archive("common.bnk"))
+    common_bank = archive_contents(bnk_data)
     by_id = {}
     for bank in common_bank["banks"]:
         for item in bank["items"]:
@@ -888,9 +905,9 @@ def extract_audio(map_name, side="rep", mission=None, *, manifest_writer=write_m
         rules[mission] = audio_setup["lowReinforcementsVo"]
         audio_setup.update(voice_setup(rules, mission))
     sides = setup["sides"]
-    return write_audio(map_name, mission, mission_calls, sides, map_archive(map_name).read_bytes(),
-                       [side_archive(s).read_bytes() for s in sides if side_archive(s).exists()],
-                       common_archive().read_bytes(), root=mission_root(mission, GAME_DIR),
+    return write_audio(map_name, mission, mission_calls, sides, read_archive(map_archive(map_name)),
+                       [read_archive(side_archive(s)) for s in sides if side_archive(s).exists()],
+                       read_archive(common_archive()), root=mission_root(mission, GAME_DIR),
                        mission_reader=lambda _: audio_setup, manifest_writer=manifest_writer)
 
 

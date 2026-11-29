@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Battlefront Eternal in-battle UI crate (`bfe-battle-ui`).
 
 /// Battle presentation selected at map admission.
