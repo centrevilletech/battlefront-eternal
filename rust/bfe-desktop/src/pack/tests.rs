@@ -174,7 +174,11 @@ fn both_games_go_in_one_pack_and_come_back_with_their_links() {
     assert_eq!(imported.games.len(), 2);
     let root = &imported.content_dir;
     // The destination is resolved physically (macOS keeps its temporary folder behind a link).
-    assert!(root.starts_with(fs::canonicalize(&imports).unwrap()), "{}", root.display());
+    assert!(
+        fs::canonicalize(root).unwrap().starts_with(fs::canonicalize(&imports).unwrap()),
+        "{}",
+        root.display()
+    );
     assert_eq!(names(&imports), vec![root.file_name().unwrap().to_string_lossy().into_owned()]);
     // Both games are there, current and complete, with their receipts.
     let ver = checkout_content_version().unwrap();
