@@ -35,27 +35,38 @@ fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, u32) {
 
 #[test]
 fn count_allocs_tracks_this_thread_and_ignores_other_threads() {
-    use std::sync::{Arc, Barrier};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     let (_, own) = count_allocs(|| {
         let v = vec![1u8; 64];
         std::hint::black_box(v.len())
     });
     assert!(own > 0, "an allocation on this thread must be counted");
 
-    let start = Arc::new(Barrier::new(2));
-    let done = Arc::new(Barrier::new(2));
-    let (s, d) = (Arc::clone(&start), Arc::clone(&done));
+    // The two threads hand over through atomics only. A `Barrier` or `Condvar` is no good here:
+    // where std builds them on pthreads (macOS), each creates its lock on first use, and that
+    // allocation would land on whichever thread waits first, the measured one included.
+    let measuring = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (started, done) = (Arc::clone(&measuring), Arc::clone(&finished));
+    let wait_for = |flag: &AtomicBool| {
+        while !flag.load(Ordering::Acquire) {
+            std::hint::spin_loop();
+            std::thread::yield_now();
+        }
+    };
     let worker = std::thread::spawn(move || {
-        s.wait();
+        // The sibling allocates only once this thread's count is running.
+        wait_for(&started);
         for _ in 0..64 {
             let v = vec![7u8; 256];
             std::hint::black_box(v.as_ptr());
         }
-        d.wait();
+        done.store(true, Ordering::Release);
     });
-    start.wait();
     let (_, cross) = count_allocs(|| {
-        done.wait();
+        measuring.store(true, Ordering::Release);
+        wait_for(&finished);
     });
     worker.join().unwrap();
     assert_eq!(cross, 0, "allocations on sibling threads must not taint this thread's count");
