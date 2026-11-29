@@ -147,6 +147,11 @@ class ToolchainPinsTest(unittest.TestCase):
                 self.assertRegex(fetch_toolchain.SHA256.get(url, ''), r'^[0-9a-f]{64}$', url)
         self.assertFalse(fetch_toolchain.is_mac(fetch_toolchain.TARGETS['linux-x64']))
 
+    def test_every_python_and_ktx_download_has_a_pinned_digest(self):
+        for key, target in fetch_toolchain.TARGETS.items():
+            for url in (fetch_toolchain.python_url(target['python']), target['ktx']):
+                self.assertRegex(fetch_toolchain.SHA256.get(url, ''), r'^[0-9a-f]{64}$', f'{key}: {url}')
+
     def test_a_download_is_only_ever_the_pinned_file(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -188,23 +193,29 @@ class ToolchainPinsTest(unittest.TestCase):
                 fetch_toolchain.fetch_python(fetch_toolchain.TARGETS[key], Path(temporary))
             return [command for command in commands if 'pip' in command]
 
-        for key in ('mac-arm64', 'mac-x64'):
+        for key in fetch_toolchain.TARGETS:
             installs = pip_command(key)
             self.assertEqual(len(installs), 1)
             self.assertIn('--require-hashes', installs[0])
-            self.assertEqual(installs[0][installs[0].index('-r') + 1], str(fetch_toolchain.MAC_REQUIREMENTS))
-        self.assertFalse(any('--require-hashes' in command for command in pip_command('linux-x64')))
-        requirements = fetch_toolchain.MAC_REQUIREMENTS.read_text().replace('\\\n', ' ')
-        pinned = [line.split() for line in requirements.splitlines() if line and not line.startswith('#')]
-        names = set()
-        for name, *hashes in pinned:
-            self.assertRegex(name, r'^[a-z-]+==[0-9.]+$')
-            self.assertIn(len(hashes), (1, 2))
-            for value in hashes:
-                self.assertRegex(value, r'^--hash=sha256:[0-9a-f]{64}$')
-            names.add(name.split('==')[0])
-        # What the preparation tools import, and what those need.
-        self.assertEqual(names, {'pillow', 'numpy', 'scipy', 'soundfile', 'soxr', 'cffi', 'pycparser', 'typing-extensions'})
+            expected = fetch_toolchain.MAC_REQUIREMENTS if key.startswith('mac') else fetch_toolchain.REQUIREMENTS
+            self.assertEqual(installs[0][installs[0].index('-r') + 1], str(expected))
+        versions = []
+        # Hashes per file: Apple silicon and Intel (macOS); Linux x86_64, Linux aarch64 and Windows.
+        for path, most in ((fetch_toolchain.MAC_REQUIREMENTS, 2), (fetch_toolchain.REQUIREMENTS, 3)):
+            requirements = path.read_text().replace('\\\n', ' ')
+            pinned = [line.split() for line in requirements.splitlines() if line and not line.startswith('#')]
+            found = set()
+            for name, *hashes in pinned:
+                self.assertRegex(name, r'^[a-z-]+==[0-9.]+$')
+                self.assertIn(len(hashes), (1, most))
+                for value in hashes:
+                    self.assertRegex(value, r'^--hash=sha256:[0-9a-f]{64}$')
+                found.add(name)
+            versions.append(found)
+        # What the preparation tools import, and what those need, at the same versions everywhere.
+        self.assertEqual(versions[0], versions[1])
+        self.assertEqual({name.split('==')[0] for name in versions[0]},
+                         {'pillow', 'numpy', 'scipy', 'soundfile', 'soxr', 'cffi', 'pycparser', 'typing-extensions'})
 
 
 class StagingScriptTest(unittest.TestCase):
