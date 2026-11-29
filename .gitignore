@@ -22,6 +22,6 @@ tools/models/
 # The optional audio tools' virtual environment (tools/requirements-audio.txt).
 .venv-audio/
 
-# Desktop packages
+# Desktop packages (the fetched toolchain; build/toolchain/ is its build script, tracked)
 release/
-toolchain/
+/toolchain/
