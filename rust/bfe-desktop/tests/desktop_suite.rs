@@ -3647,8 +3647,9 @@ HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\GOG.com\Games\9999999999
 }
 
 #[test]
-fn prepared_from_and_clear_preserve_lowercase_2004_tree_on_linux() {
+fn prepared_from_and_clear_preserve_lowercase_2004_tree() {
     let tmp = TempDir::new("prepared-from-lowercase");
+    let platform = std::env::consts::OS;
     let game = tmp.path().join("swbf1-lower");
     let content = tmp.path().join("content");
     make_install(&game, true); // creates lowercase gamedata/data/_lvl_pc
@@ -3657,23 +3658,23 @@ fn prepared_from_and_clear_preserve_lowercase_2004_tree_on_linux() {
 
     let state = read_prepare_state_for(Some(&content), GameFamily::Swbf1).unwrap();
     assert!(
-        prepared_from(Some(&state), Some(&game), "linux"),
-        "released Linux comparison must match canonical GameData/Data/_LVL_PC"
+        prepared_from(Some(&state), Some(&game), platform),
+        "the preparation record must match canonical GameData/Data/_LVL_PC"
     );
     assert!(
-        !clear_prepared_for(Some(&content), Some(&game), "linux"),
+        !clear_prepared_for(Some(&content), Some(&game), platform),
         "clear_prepared_for must not delete prepared outputs for a lowercase 2004 tree"
     );
     assert!(content.join("maps/qq7/map.json").is_file());
 
-    // `.prepare.json` recording the resolved lowercase path on Linux matches too.
+    // The preparation record can also contain the spelling found on disk.
     let lower_state = PrepareState {
         game: Some(game.join("gamedata/data/_lvl_pc").to_string_lossy().into_owned()),
         ..state
     };
     assert!(
-        prepared_from(Some(&lower_state), Some(&game), "linux"),
-        "prepared_from must also recognize resolved lowercase gamedata/data/_lvl_pc on Linux"
+        prepared_from(Some(&lower_state), Some(&game), platform),
+        "prepared_from must also recognize the lowercase gamedata/data/_lvl_pc folder"
     );
 }
 
@@ -3869,7 +3870,7 @@ fn discover_accepts_mounted_disc_direct_data_folders_and_nested_picks() {
         disc_bf2
     );
     let identified = bfe_desktop::swbf2_tree::identify_install(&disc_bf2).unwrap();
-    assert_eq!(identified.lvl_pc, fs::canonicalize(&disc_bf2_lvl).unwrap());
+    assert!(same_file::is_same_file(&identified.lvl_pc, &disc_bf2_lvl).unwrap());
 }
 
 #[test]
