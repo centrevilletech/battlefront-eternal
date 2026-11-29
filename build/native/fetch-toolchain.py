@@ -33,8 +33,6 @@ KTX = "4.4.2"
 FFMPEG_MAC = {"x64": "1789931006_9.0.2", "arm64": "1789931890_9.0.2"}
 # Some download sites refuse urllib's default client name.
 USER_AGENT = "battlefront-eternal-toolchain"
-CORE_WHEELS = ["pillow>=10"]
-AUDIO_WHEELS = ["numpy==2.5.3", "scipy==1.18.1", "soundfile==0.14.0", "soxr==1.1.0"]
 
 TARGETS = {
     "linux-x64": {
@@ -83,21 +81,31 @@ TARGETS = {
 }
 
 
-# What a Mac build fetches is signed with the developer's certificate as well as shipped,
-# so every macOS download is checked against a digest written here, as its publisher
-# states it (python-build-standalone's SHA256SUMS, the .sha256 beside each FFmpeg build,
-# the digest GitHub lists for each KTX-Software file), and the macOS Python packages
-# against the hashes in macos/toolchain-requirements.txt. A new version needs its new
-# digests. The Windows and Linux downloads are not pinned yet.
+# Every Python and KTX-Software download is checked against a digest written here, as its
+# publisher states it (python-build-standalone's SHA256SUMS, the digest GitHub lists for
+# each KTX-Software file), and the Python packages against the hashes in
+# toolchain-requirements.txt (Linux, Windows) and macos/toolchain-requirements.txt, so a
+# build ships the same files until someone changes a pin on purpose; a Mac build's files are
+# also signed with the developer's certificate. A new version needs its new digests. The
+# Linux and Windows FFmpeg (BtbN's latest build) is not pinned yet.
+REQUIREMENTS = Path(__file__).resolve().parent / "toolchain-requirements.txt"
 MAC_REQUIREMENTS = Path(__file__).resolve().parent / "macos" / "toolchain-requirements.txt"
-MAC_PYTHON_ARCHIVE = "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.13.16%2B20261009-{}-apple-darwin-install_only_stripped.tar.gz"
+PYTHON_ARCHIVE = "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.13.16%2B20261009-{}-install_only_stripped.tar.gz"
+MAC_PYTHON_ARCHIVE = PYTHON_ARCHIVE.replace("{}", "{}-apple-darwin")
+KTX_FILE = f"https://github.com/KhronosGroup/KTX-Software/releases/download/v{KTX}/KTX-Software-{KTX}-{{}}"
 SHA256 = {
     MAC_PYTHON_ARCHIVE.format("aarch64"): "11785155d0f70e634178219c20925d8f20be00a3da4684fc4f5019dd15602ef7",
     MAC_PYTHON_ARCHIVE.format("x86_64"): "bd085c51e960f00ee33b630e2b13ac90fe90cdc3da25a0f0bc0719b1294920bf",
+    PYTHON_ARCHIVE.format("x86_64-unknown-linux-gnu"): "24801ea31c7d406d559a17e2226325c723d50c56900b9c0da7b62adaae2affc9",
+    PYTHON_ARCHIVE.format("aarch64-unknown-linux-gnu"): "52c6993abd6ac687cceb787ecee83b166271bc06ad80ac9cac82c5d28d3c00bc",
+    PYTHON_ARCHIVE.format("x86_64-pc-windows-msvc"): "3a7adfb69e3ff02a41ed38ac637808532b438ab3c8619af46ca5dbec5c1f5190",
     "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip": "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
     "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip": "7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4",
-    "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Darwin-arm64.pkg": "500bd8f9d63358c3f3a0d83b724c8574436a72c37dc0e4bad90ec1ca38032c3c",
-    "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Darwin-x86_64.pkg": "efecc685ab891a6e119a9fdc8cbe038e135f9a367eb2f5d8a059553f947f1fea",
+    KTX_FILE.format("Darwin-arm64.pkg"): "500bd8f9d63358c3f3a0d83b724c8574436a72c37dc0e4bad90ec1ca38032c3c",
+    KTX_FILE.format("Darwin-x86_64.pkg"): "efecc685ab891a6e119a9fdc8cbe038e135f9a367eb2f5d8a059553f947f1fea",
+    KTX_FILE.format("Linux-x86_64.tar.bz2"): "a8781bad05f9624edbf910b7f258cd0a4ba7d3e63b49ecc0a0ab440bf6a0a245",
+    KTX_FILE.format("Linux-arm64.tar.bz2"): "60382e7b842177b8048bd58ccdc770383f8ef65b94452a25d3afdb55f2405c5a",
+    KTX_FILE.format("Windows-x64.exe"): "1f323b0fec19794f5e6c0425a61d4b1da396872a10be862d105f4f4b2d2957fe",
 }
 
 
@@ -144,7 +152,7 @@ def host_key() -> tuple[str, str]:
 
 def download(url: str, attempts: int = 6, require_digest: bool = False) -> Path:
     """Fetch `url` into the cache. A URL with a pinned digest only ever yields that file;
-    `require_digest` refuses a URL that has none (every macOS download)."""
+    `require_digest` refuses a URL that has none (every download but the Linux and Windows FFmpeg)."""
     expected = SHA256.get(url)
     if expected is None and require_digest:
         raise DigestMismatch(f"{url}: no SHA-256 is pinned for it in {Path(__file__).name}")
@@ -218,7 +226,7 @@ def ensure_host_python() -> Path:
     exe = host_dir / "python" / "python.exe" if os.name == "nt" else host_dir / "python" / "bin" / "python3"
     if not exe.is_file():
         host_dir.mkdir(parents=True, exist_ok=True)
-        archive = download(python_url(triple), require_digest=os_part == "mac")
+        archive = download(python_url(triple), require_digest=True)
         run(tar_bin(), ["-xzf", str(archive), "-C", str(host_dir)])
     _HOST_PYTHON = exe
     return exe
@@ -260,7 +268,7 @@ def prune_python(py_dir: Path) -> None:
 
 
 def fetch_python(target: dict, out: Path) -> None:
-    archive = download(python_url(target["python"]), require_digest=is_mac(target))
+    archive = download(python_url(target["python"]), require_digest=True)
     run(tar_bin(), ["-xzf", str(archive), "-C", str(out)])
     host_py = ensure_host_python()
     is_win = "windows" in target["python"]
@@ -291,15 +299,8 @@ def fetch_python(target: dict, out: Path) -> None:
             ],
         )
 
-    if is_mac(target):
-        # The exact files of macos/toolchain-requirements.txt, dependencies included, or nothing.
-        pip_install(["--require-hashes", "-r", str(MAC_REQUIREMENTS)])
-    else:
-        pip_install(CORE_WHEELS)
-        try:
-            pip_install(AUDIO_WHEELS)
-        except Exception:
-            print(f"warning: no audio wheels for {target['python']}; Enhanced sound preparation will be unavailable", file=sys.stderr)
+    # The exact files of the requirements file, dependencies included, or nothing.
+    pip_install(["--require-hashes", "-r", str(MAC_REQUIREMENTS if is_mac(target) else REQUIREMENTS)])
     prune_python(out / "python")
 
 
@@ -319,7 +320,7 @@ def fetch_ffmpeg(target: dict, out: Path, key: str) -> None:
 
 
 def fetch_ktx(target: dict, out: Path, key: str) -> None:
-    archive = download(target["ktx"], require_digest=is_mac(target))
+    archive = download(target["ktx"], require_digest=True)
     work = scratch(f"ktx-{key}")
     dest = out / "ktx"
     arch_str = str(archive)
