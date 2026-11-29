@@ -1252,6 +1252,15 @@ that centre shield the thing; craft and soldiers shield nothing. The bombs and
 the V-wing's torpedo do 1,000 within 4.5 m, to 30 m; the gunship's missile and
 the droid torpedo 500 to 30 m.
 
+A Space round leaves along its gun's aim at its `Velocity`, without the
+craft's own speed. A shell (the Y-wing, TIE bomber and Grievous fighter bombs,
+the V-wing's torpedo) then falls straight down in the world at 9.8 m/s² for
+each unit of its class's `Gravity` (1 when it names none), with no drag: a
+Y-wing bomb (175 m/s, `Gravity` 2.5) dropped in level flight is 12 m down and
+175 m out after a second, 110 m down and 525 m out after three. Bolts and
+missiles do not fall; their `Gravity`, which most craft guns and torpedoes
+name, is never read.
+
 One that strikes nothing is gone after its `LifeSpan`.
 
 Its last step is as long as the life left. There it bursts if its ordnance names

@@ -25,7 +25,8 @@
 //! `BFE_CENSUS_TICKS` (default 36000): the score at every minute, the craft
 //! of each team aloft each minute, and every craft lost by what destroyed it
 //! (`CENSUS`, `CENSUS_MINUTE`, `CENSUS_LOSS`, `CENSUS_LAUNCHES`, `CENSUS_SYSTEMS`,
-//! `CENSUS_EARLY` lines).
+//! `CENSUS_EARLY` lines, and `CENSUS_SYSTEM_HITS`: hits on ship systems, their hull and shield
+//! taken and the systems ended, by the weapon that struck).
 
 use bfe_wide::Wide;
 use std::collections::BTreeMap;
@@ -625,6 +626,8 @@ fn census(seed: u32, ticks: u32) -> Vec<String> {
     let mut launches = [0u32; 3];
     // Ship systems (lock-on objects) each team lost.
     let mut systems_lost = [0u32; 3];
+    let mut system_hits: BTreeMap<(i32, String), (u32, f64, u32)> = BTreeMap::new();
+    let mut last_system_hit: BTreeMap<usize, (i32, String)> = BTreeMap::new();
     let mut winner = None;
     while s.tick < ticks {
         s.advance();
@@ -642,10 +645,26 @@ fn census(seed: u32, ticks: u32) -> Vec<String> {
             }
             landed[f.id] = !up;
         }
+        // Hits on ship systems by the weapon that struck: hits, hull and shield taken, and
+        // systems ended by that weapon's hit.
+        for i in &space.impacts {
+            let SpaceImpactTarget::Building { index } = i.target else { continue };
+            if !space.buildings.iter().any(|a| a.building_index == index && a.lock_on_enabled) {
+                continue;
+            }
+            let (name, _) = hitter(world, i.emitter, i.cause);
+            let row = system_hits.entry((i.team, name.clone())).or_insert((0, 0.0, 0));
+            row.0 += 1;
+            row.1 += i.hull_loss + i.shield_loss;
+            last_system_hit.insert(index, (i.team, name));
+        }
         for event in space.events() {
             if let SpaceEvent::BuildingDestroyed { building, team, .. } = *event {
                 if space.buildings.iter().any(|a| a.building_index == building && a.lock_on_enabled) {
                     systems_lost[team.clamp(0, 2) as usize] += 1;
+                    if let Some(key) = last_system_hit.remove(&building) {
+                        system_hits.entry(key).or_insert((0, 0.0, 0)).2 += 1;
+                    }
                 }
             }
         }
@@ -709,6 +728,9 @@ fn census(seed: u32, ticks: u32) -> Vec<String> {
         }
     }
     lines.push(format!("CENSUS_SYSTEMS seed={seed} rep_lost={} cis_lost={}", systems_lost[1], systems_lost[2]));
+    for ((team, source), (hits, damage, kills)) in system_hits {
+        lines.push(format!("CENSUS_SYSTEM_HITS seed={seed} team={team} source={source} hits={hits} damage={damage:.0} kills={kills}"));
+    }
     for ((team, source), (hits, damage, range, lost)) in early {
         lines.push(format!("CENSUS_EARLY seed={seed} team={team} source={source} hits={hits} damage={damage:.0} range_sum={range:.0} lost={lost}"));
     }

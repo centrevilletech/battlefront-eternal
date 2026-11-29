@@ -1704,7 +1704,8 @@ mod tests {
         );
         let (ship, filter) = parse_map_class_weapon(Some(&classes), "test_gun").expect("the invented gun parses");
         assert_eq!(format!("{ship:?}"), format!("{craft:?}"));
-        assert_eq!((ship.shot_delay, ship.max_damage, ship.gravity, ship.velocity), (0.29, 83.0, 0.21, 415.0));
+        // The missile names a Gravity, which only a shell reads.
+        assert_eq!((ship.shot_delay, ship.max_damage, ship.gravity, ship.velocity), (0.29, 83.0, 0.0, 415.0));
         assert_eq!(
             filter,
             TurretTargetFilter { target_person: true, target_vehicle: false, target_building: true, min_range: 13.5, max_range: 735.0 }

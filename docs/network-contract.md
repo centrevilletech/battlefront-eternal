@@ -182,8 +182,9 @@ Space craft park at their landed height on their pads, so a Preview 393 peer
 gets the update message. Spectator seats and specialist counts are optional
 records that an older reader skips. This release keeps protocol 5 and uses
 `bfe-sim-34`: Battlefront II ground vehicles drive the routes made for their
-size, soldiers steer straight at their next point, and Capture the Flag takes a
-home flag from the stand under it, so a `bfe-sim-33` peer gets the update message too. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
+size, soldiers steer straight at their next point, Capture the Flag takes a
+home flag from the stand under it, and Space bombs fall as the game's shells do
+while Space bolts and missiles do not fall, so a `bfe-sim-33` peer gets the update message too. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
 exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
 same hellos, announcements and `/info` apart from the two version values, and

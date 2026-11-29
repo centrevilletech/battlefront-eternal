@@ -120,6 +120,82 @@ fn a_seated_bomber_pilot_drops_bombs() {
     }
 }
 
+/// A seated Y-wing pilot on Space Yavin flies level at `throttle` for six seconds, drops one
+/// bomb, and the first bomb is followed for three seconds: how far it has fallen below its
+/// release point and how far it has gone, each second, beside the craft's own speed.
+fn bomb_path(root: &str, throttle: f64) -> Vec<String> {
+    std::env::set_var("BFE_DEV_SWBF2_SEATED", "1");
+    std::env::set_var("BFE_DEV_SWBF2_SPAWN", "CAM_CP1Spawn");
+    let selection = MissionSelection { family: bfe_content::GameFamily::Swbf2, map: "spa1".into(), era: "gcw".into(), mode: "ass".into(), seed: 7 };
+    let opts = bfe_sim::world::admit::Options {
+        family: bfe_family::GameFamily::Swbf2,
+        map: "spa1".into(),
+        side: "all".into(),
+        mode: "ass".into(),
+        seed: 7,
+        ..Default::default()
+    };
+    let ctx = Context::new();
+    let (prepared, _journal) = BattlePrepared::developer_mission_in(ctx.clone(), Path::new(root), &opts, &selection, MissionPreferences { direct_spawn: true, ..Default::default() }).expect("admit space mission");
+    let player = prepared.admission.handles.player;
+    let mut slot = PublicationSlot::new_preallocated();
+    let mut rt = BattleRuntime::new_into_slot(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS, &mut slot).expect("runtime");
+    let (mut flying_for, mut released, mut lines) = (0u32, None::<(u32, f64)>, Vec::new());
+    for tick in 1..=2400u32 {
+        let state = ctx.owned(|w| w.space().and_then(|s| s.pilot_fighter(player)).map(|f| f.state)).unwrap();
+        let next = rt.tick() + 1.0;
+        let generation = slot.infantry.map_or(1.0, |s| s.generation);
+        let cmd = ClientCommand { tick: next, sequence: next, generation, look_count: 1, has_aspect: true, aspect: 16.0 / 9.0, has_mouse_scale: true, mouse_scale: 1.0, ..Default::default() };
+        let flight = ClientFlightCommand { scale: 1.0, curve: 1.0, ..Default::default() };
+        let mut pilot = bfe_sim::space::local::PilotControls::default();
+        let flying = state == Some(SpaceFlightState::Flying);
+        flying_for = if flying { flying_for + 1 } else { 0 };
+        pilot.flight.takeoff_or_land = state == Some(SpaceFlightState::Landed) && tick % 10 == 5;
+        pilot.flight.throttle = if flying { throttle } else { 0.0 };
+        pilot.flight.fire_secondary = flying_for == 360;
+        rt.submit(&cmd, &ClientLook::default(), &flight, rt.tick(), None, false).unwrap();
+        rt.infantry_input(next, bfe_sim::units::infantry::Controls::default()).unwrap();
+        rt.pilot_input(next, pilot).unwrap();
+        rt.step_into_slot(&mut slot).unwrap();
+        let done = ctx
+            .owned(|w| {
+                let space = w.space()?;
+                let f = space.pilot_fighter(player)?;
+                let profile = &space.profiles[f.profile_index];
+                let is_bomb = |weapon: u32| profile.weapons.iter().any(|w| w.ordnance_kind == SpaceOrdnanceKind::BombShell && bfe_sim::combat::combo::zero_fnv1a_lower(&w.name) == weapon);
+                let bomb = space.ordnance.observations.iter().flat_map(|o| o.rounds.iter()).filter(|r| is_bomb(r.weapon)).min_by_key(|r| r.born)?;
+                let speed = f.velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let (born, craft_speed) = *released.get_or_insert((bomb.born, speed));
+                let age = bomb.tick.saturating_sub(born);
+                if age > 0 && age % 60 == 0 && bomb.active {
+                    let fallen = bomb.origin[1] - bomb.position[1];
+                    let gone = ((bomb.position[0] - bomb.origin[0]).powi(2) + (bomb.position[2] - bomb.origin[2]).powi(2)).sqrt();
+                    let ahead = (0..3).map(|i| (bomb.position[i] - f.position[i]) * f.forward()[i]).sum::<f64>();
+                    lines.push(format!("BOMB_PATH throttle={throttle} craft_speed={craft_speed:.1} t={}s fallen={fallen:.1} gone={gone:.1} ahead_of_craft={ahead:.1} below_craft={:.1}", age / 60, f.position[1] - bomb.position[1]));
+                }
+                Some(age >= 180 || !bomb.active)
+            })
+            .unwrap()
+            .unwrap_or(false);
+        if done {
+            break;
+        }
+    }
+    let _ = ctx.dispose();
+    lines
+}
+
+#[test]
+#[ignore = "requires prepared 2005 content in BFE_SWBF2_CONTENT_DIR"]
+fn a_dropped_bombs_path_over_three_seconds() {
+    let root = std::env::var("BFE_SWBF2_CONTENT_DIR").expect("BFE_SWBF2_CONTENT_DIR");
+    for throttle in [1.0, 0.35] {
+        for line in bomb_path(&root, throttle) {
+            println!("{line}");
+        }
+    }
+}
+
 /// The bomb trail of Space Yavin played as a bomb moves (220 m/s along +z, as a dropped bomb leaves
 /// a flying craft): how many particles it draws each frame and how bright the brightest is.
 #[test]

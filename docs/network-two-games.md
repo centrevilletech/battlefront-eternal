@@ -935,8 +935,9 @@ records carry flag state, hero offers and melee contacts. Simulation
 `bfe-sim-32` included the changed Battlefront II navigation, command post
 times, vehicle values, doors, bots and specialist unlocks; `bfe-sim-33` added
 the 2005 bots' aim and the Space craft's landed height; `bfe-sim-34` adds the
-2005 hulls' routes by size, the soldiers' straight steering at their next point
-and the home flag taken from its stand. Older release
+2005 hulls' routes by size, the soldiers' straight steering at their next point,
+the home flag taken from its stand, and Space bombs that fall at 9.8 m/s² times
+their class's `Gravity` while Space bolts and missiles fly without falling. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

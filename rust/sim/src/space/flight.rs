@@ -433,6 +433,10 @@ pub const PROVISIONAL_MIN_LOCK_DISTANCE: f64 = 100.0;
 pub const PROVISIONAL_MIN_WEAPON_RANGE: f64 = 50.0;
 pub const PROVISIONAL_MIN_ROUND_SPEED: f64 = 10.0;
 pub const PROVISIONAL_MIN_ROUND_LIFE: f64 = 0.05;
+/// How fast a shell falls for each unit of its class's `Gravity` (1 when it names none), in
+/// m/s², straight down in the world whatever the craft's attitude: the 2005 game's shell, in
+/// Space as on the ground (the ground rounds use the same 9.8).
+pub const SHELL_GRAVITY: f64 = 9.8;
 pub const PROVISIONAL_MIN_GUIDED_BOOST_SPEED: f64 = 50.0;
 pub const PROVISIONAL_MIN_GUIDED_SPEED: f64 = 20.0;
 pub const PROVISIONAL_MIN_GUIDED_LIFE: f64 = 2.0;
@@ -1286,7 +1290,8 @@ pub fn parse_space_weapon(w: &Value, index: usize) -> SpaceWeaponSpec {
         );
         spec.life_span = v8math::max(PROVISIONAL_MIN_ROUND_LIFE, prop_f64(ord, "LifeSpan", PROVISIONAL_WEAPON_DEFAULTS.life_span));
         spec.expire_blast = named_blast(ord, &[EXPIRE_BLAST]);
-        spec.gravity = prop_f64(ord, "Gravity", 0.0);
+        // Only a shell falls: a bolt's or a missile's Gravity is never read.
+        spec.gravity = if base == "shell" { SHELL_GRAVITY * prop_f64(ord, "Gravity", 1.0) } else { 0.0 };
         spec.turn_rate = v8math::max(0.0, prop_f64(ord, "TurnRate", 0.0));
         spec.waver_turn = v8math::max(0.0, prop_f64(ord, "WaverTurn", 0.0));
         spec.pass_through = base == "beam" && prop_f64(ord, "PassThrough", 0.0) != 0.0;
