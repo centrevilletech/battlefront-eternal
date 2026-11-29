@@ -139,8 +139,11 @@ fn seat_keys(w: &World, p: &mut Player, names: &super::owner::Names, hull: Ref<V
                 immelmann: b(keys.immelmann.truthy()), target_lock: b(keys.target_lock.truthy()),
                 response_curve: command.curve.unwrap_or(nan), no_assist: true, ..blank }
         }
+        // A 2005 driver boosts while his sprint is held: the client's gesture latch holds it down after a tap or a
+        // double-tapped forward, as the 2005 game latches its boost. A 2004 driver has no boost.
         Some(SeatControl::Drive) => FlightInput { forward: p.controls.axis(&names.forward[0], &names.forward[1]),
-            right: p.controls.axis(&names.right[0], &names.right[1]), turn: p.controls.axis(&names.turn[0], &names.turn[1]), ..blank },
+            right: p.controls.axis(&names.right[0], &names.right[1]), turn: p.controls.axis(&names.turn[0], &names.turn[1]),
+            boost: match names.swbf2.as_ref() { Some(extra) => f64::from(p.controls.has(extra.sprint)), None => nan }, ..blank },
         _ => blank,
     }
 }

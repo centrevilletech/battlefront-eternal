@@ -22,7 +22,7 @@ Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `c
 | 2004 | Mode rules | 312 | 296 | 0 | 0 | 16 | 100.0% |
 | 2004 | Vehicles | 607 | 438 | 27 | 44 | 98 | 86.1% |
 | 2004 | Weapons | 4303 | 2545 | 6 | 0 | 1752 | 99.8% |
-| 2005 | **all** | 16366 | 11153 | 103 | 177 | 4933 | 97.6% |
+| 2005 | **all** | 16369 | 11241 | 89 | 103 | 4936 | 98.3% |
 | 2005 | Blasts | 270 | 228 | 0 | 0 | 42 | 100.0% |
 | 2005 | Ground turrets | 954 | 781 | 29 | 0 | 144 | 96.4% |
 | 2005 | melee | 138 | 127 | 0 | 0 | 11 | 100.0% |
@@ -36,7 +36,7 @@ Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `c
 | 2005 | Space craft | 160 | 107 | 0 | 0 | 53 | 100.0% |
 | 2005 | Mode rules | 152 | 152 | 0 | 0 | 0 | 100.0% |
 | 2005 | Space turrets | 1380 | 1380 | 0 | 0 | 0 | 100.0% |
-| 2005 | Vehicles | 527 | 274 | 25 | 177 | 51 | 57.6% |
+| 2005 | Vehicles | 530 | 362 | 11 | 103 | 54 | 76.1% |
 | 2005 | Weapons | 5211 | 2792 | 0 | 0 | 2419 | 100.0% |
 
 In the original 2005 game, rifle and sniper bolts hit the reticle centre at about 180 to 200 metres. The bolt comparison uses zero effective gravity and keeps the authored gravity in the data table.
@@ -50,11 +50,11 @@ Each line is one field with one pair of values; the classes it applies to follow
 | 2004 | Mounted turrets | `AimerPitchLimitMax` | 20 | 30 | 2005: aimer within view; 2004: aimer or view | `bes_bldg_aaa_turret` |  |
 | 2004 | Mounted turrets | `AimerPitchLimitMin` | -10 | -25 | 2005: aimer within view; 2004: aimer or view | `hoth_bldg_dish_turret` |  |
 | 2004 | Mounted turrets | `AimerPitchLimitMin` | -10 | -35 | 2005: aimer within view; 2004: aimer or view | `yav_bldg_tower_turret` |  |
-| 2004 | Vehicle seats | `YawLimitMax` | 0 | 180 | degrees, else 180 | `imp_hover_fightertank/seat0`, `rep_hover_fightertank/seat0`, `rep_walk_atte/seat0` | As above. |
-| 2004 | Vehicle seats | `YawLimitMax` | 15 | 180 | degrees, else 180 | `cis_hover_stap/seat0`, `imp_hover_speederbike/seat0`, `rep_hover_speederbike/seat0` | As above. |
-| 2004 | Vehicle seats | `YawLimitMax` | 35 | 180 | degrees, else 180 | `imp_walk_atat/seat0`, `imp_walk_atst/seat0`, `imp_walk_atst_jungle/seat0`, `imp_walk_atst_snow/seat0` | As above. |
-| 2004 | Vehicle seats | `YawLimitMax` | 45 | 180 | degrees, else 180 | `cis_walk_spider/seat0` | As above. |
-| 2004 | Vehicle seats | `YawLimitMax` | 90 | 180 | degrees, else 180 | `all_hover_combatspeeder/seat0`, `cis_hover_aat/seat0`, `tat_hover_skiff/seat0` | As above. |
+| 2004 | Vehicle seats | `YawLimitMax` | 0 | 180 | degrees, else 180 | `imp_hover_fightertank/seat0`, `rep_hover_fightertank/seat0`, `rep_walk_atte/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2004 | Vehicle seats | `YawLimitMax` | 15 | 180 | degrees, else 180 | `cis_hover_stap/seat0`, `imp_hover_speederbike/seat0`, `rep_hover_speederbike/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2004 | Vehicle seats | `YawLimitMax` | 35 | 180 | degrees, else 180 | `imp_walk_atat/seat0`, `imp_walk_atst/seat0`, `imp_walk_atst_jungle/seat0`, `imp_walk_atst_snow/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2004 | Vehicle seats | `YawLimitMax` | 45 | 180 | degrees, else 180 | `cis_walk_spider/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2004 | Vehicle seats | `YawLimitMax` | 90 | 180 | degrees, else 180 | `all_hover_combatspeeder/seat0`, `cis_hover_aat/seat0`, `tat_hover_skiff/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
 | 2004 | Vehicle seats | `YawLimitMin` | -15 | -180 | degrees, else -180 | `cis_hover_stap/seat0`, `imp_hover_speederbike/seat0`, `rep_hover_speederbike/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
 | 2004 | Vehicle seats | `YawLimitMin` | -35 | -180 | degrees, else -180 | `imp_walk_atat/seat0`, `imp_walk_atst/seat0`, `imp_walk_atst_jungle/seat0`, `imp_walk_atst_snow/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
 | 2004 | Vehicle seats | `YawLimitMin` | -45 | -180 | degrees, else -180 | `cis_walk_spider/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
@@ -64,15 +64,15 @@ Each line is one field with one pair of values; the classes it applies to follow
 | 2004 | Vehicles | `Acceleraton` | 5 | 97.7224 | x ?? 8, times the pace for an animal | `gun_walk_kaadu` | Our code multiplies an animal's acceleration by its walk pace. |
 | 2004 | Vehicles | `ForwardTurnSpeed` | 0.03 | none | read nowhere | `cis_walk_spider`, `imp_walk_atat`, `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_atte` |  |
 | 2004 | Vehicles | `ForwardTurnSpeed` | 1 | none | read nowhere | `all_walk_tauntaun`, `gun_walk_kaadu` |  |
-| 2004 | Vehicles | `MaxSpeed` | 1 | 19.7727 | the walk clips' pace, else x ?? 12 | `all_walk_tauntaun` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2004 | Vehicles | `MaxSpeed` | 2 | 2.2222 | the walk clips' pace, else x ?? 12 | `imp_walk_atat` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2004 | Vehicles | `MaxSpeed` | 2.5 | 2.795 | the walk clips' pace, else x ?? 12 | `rep_walk_atte` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2004 | Vehicles | `MaxSpeed` | 3 | 2.9686 | the walk clips' pace, else x ?? 12 | `cis_walk_spider` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2004 | Vehicles | `MaxSpeed` | 5 | 19.5445 | the walk clips' pace, else x ?? 12 | `gun_walk_kaadu` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2004 | Vehicles | `MaxSpeed` | 5 | 6.4823 | the walk clips' pace, else x ?? 12 | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2004 | Vehicles | `MaxStrafeSpeed` | 2.5 | 0 | 0 for walkers | `all_walk_tauntaun`, `gun_walk_kaadu` |  |
-| 2004 | Vehicles | `MaxStrafeSpeed` | 3 | 0 | 0 for walkers | `cis_walk_spider` |  |
-| 2004 | Vehicles | `MaxStrafeSpeed` | 3.5 | 0 | 0 for walkers | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_atte` |  |
+| 2004 | Vehicles | `MaxSpeed` | 1 | 19.7727 | 2005: x; 2004: the walk clips' pace, else x ?? 12 | `all_walk_tauntaun` | Our 2004 walkers move at their walk animation's pace, not at MaxSpeed. |
+| 2004 | Vehicles | `MaxSpeed` | 2 | 2.2222 | 2005: x; 2004: the walk clips' pace, else x ?? 12 | `imp_walk_atat` | Our 2004 walkers move at their walk animation's pace, not at MaxSpeed. |
+| 2004 | Vehicles | `MaxSpeed` | 2.5 | 2.795 | 2005: x; 2004: the walk clips' pace, else x ?? 12 | `rep_walk_atte` | Our 2004 walkers move at their walk animation's pace, not at MaxSpeed. |
+| 2004 | Vehicles | `MaxSpeed` | 3 | 2.9686 | 2005: x; 2004: the walk clips' pace, else x ?? 12 | `cis_walk_spider` | Our 2004 walkers move at their walk animation's pace, not at MaxSpeed. |
+| 2004 | Vehicles | `MaxSpeed` | 5 | 19.5445 | 2005: x; 2004: the walk clips' pace, else x ?? 12 | `gun_walk_kaadu` | Our 2004 walkers move at their walk animation's pace, not at MaxSpeed. |
+| 2004 | Vehicles | `MaxSpeed` | 5 | 6.4823 | 2005: x; 2004: the walk clips' pace, else x ?? 12 | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow` | Our 2004 walkers move at their walk animation's pace, not at MaxSpeed. |
+| 2004 | Vehicles | `MaxStrafeSpeed` | 2.5 | 0 | 2005: max(x ?? 0, 0); 2004: 0 | `all_walk_tauntaun`, `gun_walk_kaadu` |  |
+| 2004 | Vehicles | `MaxStrafeSpeed` | 3 | 0 | 2005: max(x ?? 0, 0); 2004: 0 | `cis_walk_spider` |  |
+| 2004 | Vehicles | `MaxStrafeSpeed` | 3.5 | 0 | 2005: max(x ?? 0, 0); 2004: 0 | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_atte` |  |
 | 2004 | Vehicles | `PCMaxTurnSpeed` | 1 | none | read nowhere | `imp_walk_atat` |  |
 | 2004 | Vehicles | `PCMaxTurnSpeed` | 2 | none | read nowhere | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow` |  |
 | 2004 | Vehicles | `PCMaxTurnSpeed` | 20 | none | read nowhere | `cis_walk_spider` |  |
@@ -100,11 +100,11 @@ Each line is one field with one pair of values; the classes it applies to follow
 | 2005 | Mounted turrets | `RiderShown` | 0 | 1 | Pilot9Pose or PilotAnimation | `tur_bldg_beam`, `tur_bldg_geoturret`, `tur_bldg_hoth_dishturret`, `tur_bldg_laser`, `tur_bldg_recoilless_kas`, `tur_bldg_recoilless_lg` and 3 more |  |
 | 2005 | Rounds | `Gravity` | 0.1 | 0 | flies straight | `cis_weap_hero_jangopistol_ord`, `rep_weap_inf_chaingun_ord` | These bullet and beam classes fly straight here. Their authored gravity has no dedicated flight measurement. |
 | 2005 | Rounds | `Gravity` | 1 | 0 | flies straight | `all_weap_hero_targetpistol_ord`, `all_weap_inf_shotgun_ord`, `cis_weap_inf_shotgun_ord`, `imp_weap_inf_shotgun_ord`, `rep_weap_inf_shotgun_ord`, `tat_weap_inf_tuskensniperrifle_ord` | These bullet and beam classes fly straight here. Their authored gravity has no dedicated flight measurement. |
-| 2005 | Vehicle seats | `YawLimitMax` | 0 | 180 | degrees, else 180 | `all_hover_combatspeeder/seat0`, `cis_tread_snailtank/seat0`, `imp_hover_fightertank/seat0`, `rep_hover_fightertank/seat0` | As above. |
-| 2005 | Vehicle seats | `YawLimitMax` | 15 | 180 | degrees, else 180 | `cis_hover_stap/seat0`, `imp_hover_speederbike/seat0`, `rep_hover_barcspeeder/seat0` | As above. |
-| 2005 | Vehicle seats | `YawLimitMax` | 20 | 180 | degrees, else 180 | `rep_walk_atte/seat0` | As above. |
-| 2005 | Vehicle seats | `YawLimitMax` | 35 | 180 | degrees, else 180 | `imp_walk_atat/seat0` | As above. |
-| 2005 | Vehicle seats | `YawLimitMax` | 90 | 180 | degrees, else 180 | `all_walk_tauntaun/seat0`, `cis_hover_aat/seat0`, `cis_walk_spider/seat0`, `imp_walk_atst/seat0`, `imp_walk_atst_jungle/seat0`, `imp_walk_atst_snow/seat0` and 1 more | As above. |
+| 2005 | Vehicle seats | `YawLimitMax` | 0 | 180 | degrees, else 180 | `all_hover_combatspeeder/seat0`, `cis_tread_snailtank/seat0`, `imp_hover_fightertank/seat0`, `rep_hover_fightertank/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2005 | Vehicle seats | `YawLimitMax` | 15 | 180 | degrees, else 180 | `cis_hover_stap/seat0`, `imp_hover_speederbike/seat0`, `rep_hover_barcspeeder/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2005 | Vehicle seats | `YawLimitMax` | 20 | 180 | degrees, else 180 | `rep_walk_atte/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2005 | Vehicle seats | `YawLimitMax` | 35 | 180 | degrees, else 180 | `imp_walk_atat/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
+| 2005 | Vehicle seats | `YawLimitMax` | 90 | 180 | degrees, else 180 | `all_walk_tauntaun/seat0`, `cis_hover_aat/seat0`, `cis_walk_spider/seat0`, `imp_walk_atst/seat0`, `imp_walk_atst_jungle/seat0`, `imp_walk_atst_snow/seat0` and 1 more | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
 | 2005 | Vehicle seats | `YawLimitMin` | -15 | -180 | degrees, else -180 | `cis_hover_stap/seat0`, `imp_hover_speederbike/seat0`, `rep_hover_barcspeeder/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
 | 2005 | Vehicle seats | `YawLimitMin` | -20 | -180 | degrees, else -180 | `rep_walk_atte/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
 | 2005 | Vehicle seats | `YawLimitMin` | -35 | -180 | degrees, else -180 | `imp_walk_atat/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
@@ -112,34 +112,14 @@ Each line is one field with one pair of values; the classes it applies to follow
 | 2005 | Vehicle seats | `YawLimitMin` | 0 | -180 | degrees, else -180 | `all_hover_combatspeeder/seat0`, `cis_tread_snailtank/seat0`, `imp_hover_fightertank/seat0`, `rep_hover_fightertank/seat0` | A driver's view turns all the way round; the class limits how far it may turn from the hull. |
 | 2005 | Vehicles | `AICollisionRadius` | 2 | none | read nowhere | `rep_walk_oneman_atst` |  |
 | 2005 | Vehicles | `AIUseHoverPhysics` | 1 | none | read nowhere | `all_walk_tauntaun`, `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_oneman_atst` |  |
-| 2005 | Vehicles | `Acceleraton` | 2.4 | 47.4545 | x ?? 8, times the pace for an animal | `all_walk_tauntaun` | Our code multiplies an animal's acceleration by its walk pace. |
-| 2005 | Vehicles | `BoostAcceleration` | 10 | none | read nowhere | `cis_tread_snailtank` | Not read: no ground boost yet. |
-| 2005 | Vehicles | `BoostAcceleration` | 100 | none | read nowhere | `cis_hover_aat`, `cis_hover_stap`, `cis_tread_hailfire`, `imp_hover_fightertank`, `imp_hover_speederbike`, `imp_walk_atst` and 5 more | Not read: no ground boost yet. |
-| 2005 | Vehicles | `BoostAcceleration` | 101 | none | read nowhere | `all_fly_snowspeeder` | Not read: no ground boost yet. |
-| 2005 | Vehicles | `BoostAcceleration` | 75 | none | read nowhere | `all_hover_combatspeeder` | Not read: no ground boost yet. |
-| 2005 | Vehicles | `BoostSpeed` | 10 | none | read nowhere | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_oneman_atst` | A ground vehicle's boost (Shift: BoostSpeed while its EnergyBar lasts) is not modelled yet. |
-| 2005 | Vehicles | `BoostSpeed` | 17 | none | read nowhere | `cis_hover_aat` | A ground vehicle's boost (Shift: BoostSpeed while its EnergyBar lasts) is not modelled yet. |
-| 2005 | Vehicles | `BoostSpeed` | 20 | none | read nowhere | `all_hover_combatspeeder`, `imp_hover_fightertank`, `rep_hover_fightertank` | A ground vehicle's boost (Shift: BoostSpeed while its EnergyBar lasts) is not modelled yet. |
-| 2005 | Vehicles | `BoostSpeed` | 25 | none | read nowhere | `cis_tread_snailtank` | A ground vehicle's boost (Shift: BoostSpeed while its EnergyBar lasts) is not modelled yet. |
-| 2005 | Vehicles | `BoostSpeed` | 30 | none | read nowhere | `all_walk_tauntaun`, `cis_hover_stap`, `cis_tread_hailfire` | A ground vehicle's boost (Shift: BoostSpeed while its EnergyBar lasts) is not modelled yet. |
-| 2005 | Vehicles | `BoostSpeed` | 40 | none | read nowhere | `imp_hover_speederbike`, `rep_hover_barcspeeder` | A ground vehicle's boost (Shift: BoostSpeed while its EnergyBar lasts) is not modelled yet. |
+| 2005 | Vehicles | `Acceleraton` | 2.4 | 48 | x ?? 8, times the pace for an animal | `all_walk_tauntaun` | Our code multiplies an animal's acceleration by its walk pace. |
+| 2005 | Vehicles | `BoostAcceleration` | 100 | none | read nowhere | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_oneman_atst` | Read for a hover only: a walker keeps its own acceleration when it boosts, and a flyer's is not read. |
+| 2005 | Vehicles | `BoostAcceleration` | 101 | none | read nowhere | `all_fly_snowspeeder` | Read for a hover only: a walker keeps its own acceleration when it boosts, and a flyer's is not read. |
 | 2005 | Vehicles | `BoostTurnSpeed` | 0.3 | none | read nowhere | `all_walk_tauntaun`, `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow` |  |
 | 2005 | Vehicles | `BoostTurnSpeed` | 0.4 | none | read nowhere | `rep_walk_oneman_atst` |  |
 | 2005 | Vehicles | `EjectResistance` | 0.01 | none | read nowhere | `all_fly_snowspeeder`, `cis_hover_stap`, `imp_hover_speederbike`, `rep_hover_barcspeeder` |  |
 | 2005 | Vehicles | `EjectResistance` | 0.02 | none | read nowhere | `cis_hover_aat`, `cis_tread_snailtank`, `rep_hover_fightertank` |  |
 | 2005 | Vehicles | `EjectResistance` | 0.03 | none | read nowhere | `all_hover_combatspeeder`, `cis_tread_hailfire`, `cis_walk_spider`, `imp_hover_fightertank`, `imp_walk_atst`, `imp_walk_atst_jungle` and 2 more |  |
-| 2005 | Vehicles | `EnergyAutoRestore` | 10 | none | read nowhere | `cis_hover_stap`, `cis_tread_snailtank` | A ground vehicle has no boost energy yet; the snowspeeder's flight power takes fixed class tuning. |
-| 2005 | Vehicles | `EnergyAutoRestore` | 15 | none | read nowhere | `imp_hover_speederbike`, `rep_hover_barcspeeder` | A ground vehicle has no boost energy yet; the snowspeeder's flight power takes fixed class tuning. |
-| 2005 | Vehicles | `EnergyAutoRestore` | 20 | none | read nowhere | `all_walk_tauntaun` | A ground vehicle has no boost energy yet; the snowspeeder's flight power takes fixed class tuning. |
-| 2005 | Vehicles | `EnergyAutoRestore` | 7.5 | none | read nowhere | `all_hover_combatspeeder`, `cis_hover_aat`, `cis_tread_hailfire`, `imp_hover_fightertank`, `rep_hover_fightertank` | A ground vehicle has no boost energy yet; the snowspeeder's flight power takes fixed class tuning. |
-| 2005 | Vehicles | `EnergyAutoRestore` | 9 | none | read nowhere | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_oneman_atst` | A ground vehicle has no boost energy yet; the snowspeeder's flight power takes fixed class tuning. |
-| 2005 | Vehicles | `EnergyBar` | 100 | none | read nowhere | `all_walk_tauntaun`, `cis_tread_snailtank` | As above: a ground vehicle has no boost energy yet. |
-| 2005 | Vehicles | `EnergyBar` | 40 | none | read nowhere | `cis_hover_stap` | As above: a ground vehicle has no boost energy yet. |
-| 2005 | Vehicles | `EnergyBar` | 50 | none | read nowhere | `all_hover_combatspeeder`, `imp_hover_fightertank`, `imp_hover_speederbike`, `rep_hover_barcspeeder`, `rep_hover_fightertank` | As above: a ground vehicle has no boost energy yet. |
-| 2005 | Vehicles | `EnergyBar` | 60 | none | read nowhere | `cis_hover_aat`, `cis_tread_hailfire` | As above: a ground vehicle has no boost energy yet. |
-| 2005 | Vehicles | `EnergyBar` | 80 | none | read nowhere | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_oneman_atst` | As above: a ground vehicle has no boost energy yet. |
-| 2005 | Vehicles | `EnergyBoostDrain` | 10 | none | read nowhere | `all_walk_tauntaun` | A ground vehicle has no boost energy yet; the snowspeeder's flight power takes fixed class tuning. |
-| 2005 | Vehicles | `EnergyBoostDrain` | 20 | none | read nowhere | `all_hover_combatspeeder`, `cis_hover_aat`, `cis_hover_stap`, `cis_tread_hailfire`, `cis_tread_snailtank`, `imp_hover_fightertank` and 7 more | A ground vehicle has no boost energy yet; the snowspeeder's flight power takes fixed class tuning. |
 | 2005 | Vehicles | `EnergyCostJump` | 20 | none | read nowhere | `all_walk_tauntaun` |  |
 | 2005 | Vehicles | `ForwardTurnSpeed` | 0.03 | none | read nowhere | `imp_walk_atat` |  |
 | 2005 | Vehicles | `ForwardTurnSpeed` | 0.13 | none | read nowhere | `rep_walk_atte` |  |
@@ -147,16 +127,7 @@ Each line is one field with one pair of values; the classes it applies to follow
 | 2005 | Vehicles | `ForwardTurnSpeed` | 0.5 | none | read nowhere | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow` |  |
 | 2005 | Vehicles | `ForwardTurnSpeed` | 0.6 | none | read nowhere | `rep_walk_oneman_atst` |  |
 | 2005 | Vehicles | `ForwardTurnSpeed` | 0.8 | none | read nowhere | `all_walk_tauntaun` |  |
-| 2005 | Vehicles | `HitLocation` | 4 | none | read nowhere | `all_hover_combatspeeder`, `cis_hover_aat`, `cis_tread_hailfire`, `cis_tread_snailtank`, `cis_walk_spider`, `imp_hover_fightertank` and 4 more | A hull's weak spot (the damage multiplier its HitLocation names) is not modelled yet. |
-| 2005 | Vehicles | `MaxSpeed` | 2 | 2.2222 | the walk clips' pace, else x ?? 12 | `imp_walk_atat` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2005 | Vehicles | `MaxSpeed` | 2.5 | 2.795 | the walk clips' pace, else x ?? 12 | `rep_walk_atte` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2005 | Vehicles | `MaxSpeed` | 20 | 19.7727 | the walk clips' pace, else x ?? 12 | `all_walk_tauntaun` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2005 | Vehicles | `MaxSpeed` | 3 | 2.9686 | the walk clips' pace, else x ?? 12 | `cis_walk_spider` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2005 | Vehicles | `MaxSpeed` | 5 | 5.2021 | the walk clips' pace, else x ?? 12 | `rep_walk_oneman_atst` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2005 | Vehicles | `MaxSpeed` | 5 | 6.4823 | the walk clips' pace, else x ?? 12 | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow` | Our walkers move at their walk animation's pace, not at MaxSpeed. Which one the original uses is not yet measured. |
-| 2005 | Vehicles | `MaxStrafeSpeed` | 2.5 | 0 | 0 for walkers | `all_walk_tauntaun` | Our walkers turn with A and D; the class gives a sideways speed. Whether the 2005 walker steps sideways is not yet measured. |
-| 2005 | Vehicles | `MaxStrafeSpeed` | 3 | 0 | 0 for walkers | `cis_walk_spider` | Our walkers turn with A and D; the class gives a sideways speed. Whether the 2005 walker steps sideways is not yet measured. |
-| 2005 | Vehicles | `MaxStrafeSpeed` | 3.5 | 0 | 0 for walkers | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow`, `rep_walk_atte` | Our walkers turn with A and D; the class gives a sideways speed. Whether the 2005 walker steps sideways is not yet measured. |
+| 2005 | Vehicles | `HitLocation` | 4 | none | read nowhere | `all_hover_combatspeeder` | Ours keeps a weak spot only on a collision primitive the hull's model has, as the game's reader does, and shows the earliest named. |
 | 2005 | Vehicles | `MovingTurnOnly` | 1 | none | read nowhere | `cis_tread_hailfire` |  |
 | 2005 | Vehicles | `PCMaxTurnSpeed` | 1 | none | read nowhere | `imp_walk_atat` |  |
 | 2005 | Vehicles | `PCMaxTurnSpeed` | 2 | none | read nowhere | `imp_walk_atst`, `imp_walk_atst_jungle`, `imp_walk_atst_snow` |  |
@@ -497,18 +468,19 @@ The data states nothing for these fields, so the code's default applies. Each de
 | 2005 | Space craft | `TurnRate` | 1 | flight chassis | 4 |
 | 2005 | Space craft | `TurnRate` | 1.25 | flight chassis | 1 |
 | 2005 | Vehicles | `Deceleration` | 10 | x ?? 10 | 7 |
-| 2005 | Vehicles | `Deceleration` | 47.4545 | x ?? 10 | 1 |
+| 2005 | Vehicles | `Deceleration` | 48 | x ?? 10 | 1 |
 | 2005 | Vehicles | `EnergyAutoRestore` | 12 | flight class tuning | 1 |
 | 2005 | Vehicles | `EnergyBar` | 100 | flight power bar (fixed 100) | 1 |
 | 2005 | Vehicles | `EnergyBoostDrain` | 25 | flight class tuning | 1 |
 | 2005 | Vehicles | `GravityScale` | 4 | x ?? 1 | 1 |
 | 2005 | Vehicles | `HealthType` | 3 | 0 person, 1 animal, 2 droid, 3 vehicle, 4 building | 8 |
+| 2005 | Vehicles | `HitLocation` | 4 | the weak spot named earliest on a primitive the model has (scale 1 dropped) | 3 |
 | 2005 | Vehicles | `LegPairCount` | 1 | parsed leg pairs | 3 |
 | 2005 | Vehicles | `LegPairCount` | 2 | parsed leg pairs | 1 |
 | 2005 | Vehicles | `LegRayHitLength` | 5 | x ?? 4 | 1 |
 | 2005 | Vehicles | `LiftDamp` | 2 | x ?? 2 | 2 |
 | 2005 | Vehicles | `LiftSpring` | 5 | x ?? 5 | 2 |
-| 2005 | Vehicles | `MaxStrafeSpeed` | 0 | 0 for walkers | 1 |
+| 2005 | Vehicles | `MaxStrafeSpeed` | 0 | 2005: max(x ?? 0, 0); 2004: 0 | 1 |
 | 2005 | Vehicles | `OmegaZDamp` | 0 | x ?? 0 | 1 |
 | 2005 | Vehicles | `Repairable` | 1 | HealthType == vehicle | 8 |
 | 2005 | Vehicles | `WalkerOrientRoll` | 0 | x != 0 | 5 |
@@ -588,4 +560,4 @@ What the data alone cannot give, measured twice: by a scripted soldier in our si
 | 2005 | `tat2` | roll cost (%) | 20.833 | 20.85 | 0.25 | equal | share of a full energy bar spent by the roll | pixels the energy bar lost at the roll, of its full width |
 | 2005 | `tat2` | empty to full (s) | none | 8.03 | 0.05 | not measured |  | frames from the empty energy bar to the full one, keys released |
 
-<!-- harness digest: 92ebcce8 -->
+<!-- harness digest: a3a055df -->

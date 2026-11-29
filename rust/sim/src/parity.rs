@@ -422,10 +422,28 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
         push(out, "vehicle", &name, "HealthType", f64::from(health_scale), "0 person, 1 animal, 2 droid, 3 vehicle, 4 building");
         push(out, "vehicle", &name, "Repairable", if repairable { 1.0 } else { 0.0 }, "HealthType == vehicle");
         push(out, "vehicle", &name, "SeatCount", v.seats.len() as f64, "authored seats");
+        if let Some(spot) = class.as_ref().and_then(|c| c.hit_locations.first()) {
+            push(out, "vehicle", &name, "HitLocation", spot.scale, "the weak spot named earliest on a primitive the model has (scale 1 dropped)");
+        } else {
+            push(out, "vehicle", &name, "HitLocation", f64::NAN, UNREAD);
+        }
+        let boost = class.as_ref().and_then(|c| c.boost);
+        let boosts = |out: &mut Vec<LiveValue>, walker: bool| {
+            let Some(b) = boost else {
+                for key in ["EnergyBar", "EnergyAutoRestore", "EnergyBoostDrain", "BoostSpeed", "BoostAcceleration"] {
+                    push(out, "vehicle", &name, key, f64::NAN, UNREAD);
+                }
+                return;
+            };
+            push(out, "vehicle", &name, "BoostSpeed", b.speed, if walker { "x, a boost when above MaxSpeed" } else { "x, a boost when above 0" });
+            push(out, "vehicle", &name, "EnergyBar", b.bar, "x ?? 100, raised to a later EnergyMinSprint above it");
+            push(out, "vehicle", &name, "EnergyAutoRestore", b.restore, "x ?? 0");
+            push(out, "vehicle", &name, "EnergyBoostDrain", b.drain, "x ?? 0");
+            push(out, "vehicle", &name, "BoostAcceleration", b.acceleration.unwrap_or(f64::NAN), if walker { UNREAD } else { "x ?? 0" });
+        };
         for unread in [
             "MaxShield",
             "AddShield",
-            "HitLocation",
             "PilotSkillRepairScale",
             "TimeRequiredToEject",
             "EjectResistance",
@@ -463,8 +481,9 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
             push(out, "vehicle", &name, "EnergyBoostDrain", tuning.power_drain, "flight class tuning");
             push(out, "vehicle", &name, "BoostAcceleration", f64::NAN, UNREAD);
         } else if v.walking {
-            push(out, "vehicle", &name, "MaxSpeed", v.speed, "the walk clips' pace, else x ?? 12");
-            push(out, "vehicle", &name, "MaxStrafeSpeed", v.strafe_speed, "0 for walkers");
+            push(out, "vehicle", &name, "MaxSpeed", v.speed, "2005: x; 2004: the walk clips' pace, else x ?? 12");
+            push(out, "vehicle", &name, "MaxStrafeSpeed", v.strafe_speed, "2005: max(x ?? 0, 0); 2004: 0");
+            boosts(out, true);
             push(out, "vehicle", &name, "Acceleraton", v.acceleration, "x ?? 8, times the pace for an animal");
             push(out, "vehicle", &name, "Deceleration", v.deceleration, "x ?? 10");
             push(out, "vehicle", &name, "MaxTurnSpeed", v.turn_rate, "x ?? 1.7");
@@ -487,11 +506,6 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
                 "ForwardTurnSpeed",
                 "BoostTurnSpeed",
                 "PCMaxTurnSpeed",
-                "EnergyBar",
-                "EnergyAutoRestore",
-                "EnergyBoostDrain",
-                "BoostSpeed",
-                "BoostAcceleration",
                 "EnergyCostJump",
             ] {
                 push(out, "vehicle", &name, unread, f64::NAN, UNREAD);
@@ -503,6 +517,7 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
             push(out, "vehicle", &name, "Acceleration", v.acceleration, "x ?? 10");
             push(out, "vehicle", &name, "Deceleration", v.deceleration, "x ?? 5");
             push(out, "vehicle", &name, "TurnRate", v.turn_rate, "TurnRate, else MaxTurnSpeed, else 1.7");
+            boosts(out, false);
             if let Some(h) = class.as_ref().map(|c| &c.hover) {
                 for (key, value, rule) in [
                     ("SetAltitude", h.altitude, "x ?? 1"),
@@ -531,11 +546,6 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
                 "ReverseBackwardSteering",
                 "MovingTurnOnly",
                 "FloatsOnWater",
-                "EnergyBar",
-                "EnergyAutoRestore",
-                "EnergyBoostDrain",
-                "BoostSpeed",
-                "BoostAcceleration",
             ] {
                 push(out, "vehicle", &name, unread, f64::NAN, UNREAD);
             }

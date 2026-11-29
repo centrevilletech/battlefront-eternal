@@ -702,6 +702,99 @@ fn walker_animation(bank_name: &str, bank: &Bank, bones: &[String], floats: &mut
     Some((clips, meta))
 }
 
+/// A 2005 ground hull's boost as the hover and walker class readers keep it: the speed it boosts to, a hover's
+/// acceleration while boosting, and its energy: the bar (EnergyBar, 100 when unset), the balance at which a spent
+/// bar lets it boost again (EnergyMinSprint, 20 when unset, never above the bar), what boosting spends a second
+/// (EnergyBoostDrain) and what the bar refills a second otherwise (EnergyAutoRestore). None for a class that cannot
+/// boost: a hover whose BoostSpeed is not above 0, a walker whose BoostSpeed is not above its MaxSpeed.
+fn boost_record(base: &str, pairs: &[(String, String)]) -> Option<Value> {
+    let end = pairs.iter().position(|(k, _)| resolve(k).eq_ignore_ascii_case("ChunkSection")).unwrap_or(pairs.len());
+    let pairs = &pairs[..end];
+    let number = |name: &str, fallback: f64| property(pairs, name).and_then(leading_number).unwrap_or(fallback);
+    let speed = number("BoostSpeed", 0.0);
+    let walking = matches!(base, "walker" | "commandwalker");
+    if !(speed > if walking { number("MaxSpeed", 0.0) } else { 0.0 }) {
+        return None;
+    }
+    // The energy reader takes its keys in order: EnergyBar sets the bar (a negative one is 0) and lowers a threshold
+    // above it; EnergyMinSprint or EnergyOverheat sets the threshold (a negative one is 0) and raises a bar below it.
+    let (mut bar, mut threshold) = (100.0_f64, 20.0_f64);
+    for (key, value) in pairs {
+        let Some(v) = leading_number(value) else { continue };
+        if key.eq_ignore_ascii_case("EnergyBar") || key.eq_ignore_ascii_case(&fnv("EnergyBar")) {
+            if v < 0.0 {
+                bar = 0.0;
+            } else {
+                bar = v;
+                threshold = threshold.min(v);
+            }
+        } else if ["EnergyMinSprint", "EnergyOverheat"].iter().any(|k| key.eq_ignore_ascii_case(k) || key.eq_ignore_ascii_case(&fnv(k))) {
+            if v < 0.0 {
+                threshold = 0.0;
+            } else {
+                threshold = v;
+                bar = bar.max(v);
+            }
+        }
+    }
+    let mut entries = vec![
+        ("speed", num(speed)),
+        ("bar", num(bar)),
+        ("threshold", num(threshold)),
+        ("drain", num(number("EnergyBoostDrain", 0.0))),
+        ("restore", num(number("EnergyAutoRestore", 0.0))),
+    ];
+    if !walking {
+        entries.push(("acceleration", num(number("BoostAcceleration", 0.0))));
+    }
+    Some(obj(entries))
+}
+
+/// A 2005 walker's own pace: it walks at its class's MaxSpeed (the 2005 walker plays its walk clip faster or
+/// slower to keep up, rather than taking the clip's pace) and steps sideways at its MaxStrafeSpeed, 0 when the class
+/// gives none.
+fn walk_record(pairs: &[(String, String)]) -> Value {
+    let end = pairs.iter().position(|(k, _)| resolve(k).eq_ignore_ascii_case("ChunkSection")).unwrap_or(pairs.len());
+    let number = |name: &str| property(&pairs[..end], name).and_then(leading_number);
+    let mut entries = vec![("strafe", num(number("MaxStrafeSpeed").unwrap_or(0.0).max(0.0)))];
+    if let Some(speed) = number("MaxSpeed") {
+        entries.push(("speed", num(speed)));
+    }
+    obj(entries)
+}
+
+/// The most HitLocation entries a 2005 class keeps.
+const MAX_HIT_LOCATIONS: usize = 10;
+
+/// A 2005 hull's weak spots as its class reader keeps them: each `HitLocation <collision primitive> <scale>` names
+/// one of its model's collision primitives and the scale a round striking it deals; an entry whose primitive the
+/// model lacks, or whose scale is 1, is dropped, and at most ten are kept. Each spot carries its primitive's kind,
+/// size and placement in the model.
+fn hit_locations(pairs: &[(String, String)], model: &Swbf2VehicleModel) -> Vec<Value> {
+    let end = pairs.iter().position(|(k, _)| resolve(k).eq_ignore_ascii_case("ChunkSection")).unwrap_or(pairs.len());
+    let mut out = Vec::new();
+    for (key, value) in &pairs[..end] {
+        if !(key.eq_ignore_ascii_case("HitLocation") || key.eq_ignore_ascii_case(&fnv("HitLocation"))) || out.len() >= MAX_HIT_LOCATIONS {
+            continue;
+        }
+        let mut words = value.split_ascii_whitespace();
+        let Some(name) = words.next() else { continue };
+        let scale = words.next().and_then(leading_number).unwrap_or(1.0);
+        let Some(prim) = model.primitives.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else { continue };
+        if scale == 1.0 {
+            continue;
+        }
+        out.push(obj(vec![
+            ("prim", text(&prim.name.to_ascii_lowercase())),
+            ("kind", num(f64::from(prim.kind))),
+            ("size", numbers(prim.size)),
+            ("matrix", numbers(prim.matrix)),
+            ("scale", num(scale)),
+        ]));
+    }
+    out
+}
+
 /// One class's record, the name of its model and, for a walker, its animation record.
 struct Built {
     record: Value,
@@ -767,6 +860,18 @@ fn class_record(
     ];
     if base == "hover" {
         entries.push(("springs", arr(springs(&pairs))));
+    }
+    if let Some(boost) = boost_record(base, &pairs) {
+        entries.push(("boost", boost));
+    }
+    if walking {
+        entries.push(("walk", walk_record(&pairs)));
+    }
+    if let Some(model) = pack.collision_model_for(name) {
+        let spots = hit_locations(&pairs, model);
+        if !spots.is_empty() {
+            entries.push(("hitLocations", arr(spots)));
+        }
     }
     if let Some(blast) = final_explosion {
         entries.push(("finalExplosion", blast));
@@ -1189,6 +1294,60 @@ mod tests {
             .filter_map(|b| b.iter().find(|(k, _)| k == "FirePointName").map(|(_, v)| v.as_str()))
             .collect();
         assert_eq!(points, ["hp_tube_1", "hp_tube_2", "hp_tube_3"]);
+    }
+
+    #[test]
+    fn a_hulls_weak_spots_name_its_collision_primitives_and_their_scales() {
+        let model = invented_walker_model();
+        let spots = hit_locations(&pairs(&[
+            ("HitLocation", "P_Right_Pad 4.0"),
+            (&fnv("HitLocation"), "p_missing 3.0"),
+            ("HitLocation", "p_left_pad 1.0"),
+            ("ChunkSection", "c"),
+            ("HitLocation", "p_left_pad 9.0"),
+        ]), &model);
+        assert_eq!(spots.len(), 1, "only the primitive the model has, with a scale other than 1, before the chunks");
+        let spot = &spots[0];
+        assert_eq!(spot.get("prim").and_then(Value::as_str), Some("p_right_pad"));
+        assert_eq!(spot.get("scale").and_then(Value::as_f64), Some(4.0));
+        assert_eq!(spot.get("kind").and_then(Value::as_f64), Some(4.0));
+        let at: Vec<f64> = spot.get("matrix").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(&at[12..15], &[1.0, 2.0, 0.25]);
+    }
+
+    #[test]
+    fn a_walker_walks_at_its_class_speed_and_steps_sideways_at_its_strafe_speed() {
+        let walk = walk_record(&pairs(&[("MaxSpeed", "5.0"), ("MaxStrafeSpeed", "3.5"), ("ChunkSection", "c"), ("MaxSpeed", "99")]));
+        assert_eq!((walk.get("speed").and_then(Value::as_f64), walk.get("strafe").and_then(Value::as_f64)), (Some(5.0), Some(3.5)));
+        let still = walk_record(&pairs(&[("Acceleraton", "2")]));
+        assert_eq!((still.get("speed").and_then(Value::as_f64), still.get("strafe").and_then(Value::as_f64)), (None, Some(0.0)));
+    }
+
+    #[test]
+    fn a_ground_hulls_boost_comes_from_its_own_class_numbers() {
+        let field = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
+        let hover = boost_record("hover", &pairs(&[
+            ("ForwardSpeed", "11"), ("BoostSpeed", "23"), ("BoostAcceleration", "77"), ("EnergyBar", "40"),
+            (&fnv("EnergyBoostDrain"), "16"), ("EnergyAutoRestore", "6"), ("EnergyMinSprint", "55"),
+            ("CHUNKSECTION", "CHUNK1"), ("BoostSpeed", "999"),
+        ]))
+        .expect("a hover with a boost speed boosts");
+        assert_eq!(field(&hover, "speed"), Some(23.0));
+        assert_eq!(field(&hover, "acceleration"), Some(77.0));
+        // A threshold named after the bar raises a bar below it; a bar named after the threshold lowers it.
+        assert_eq!((field(&hover, "bar"), field(&hover, "threshold")), (Some(55.0), Some(55.0)));
+        let lowered = boost_record("hover", &pairs(&[("BoostSpeed", "9"), ("EnergyOverheat", "30"), ("EnergyBar", "25")])).unwrap();
+        assert_eq!((field(&lowered, "bar"), field(&lowered, "threshold")), (Some(25.0), Some(25.0)));
+        assert_eq!(field(&hover, "drain"), Some(16.0));
+        assert_eq!(field(&hover, "restore"), Some(6.0));
+        // Unset energy keys take the class reader's defaults.
+        let plain = boost_record("hover", &pairs(&[("BoostSpeed", "9")])).unwrap();
+        assert_eq!((field(&plain, "bar"), field(&plain, "threshold"), field(&plain, "drain")), (Some(100.0), Some(20.0), Some(0.0)));
+        assert!(boost_record("hover", &pairs(&[("ForwardSpeed", "11")])).is_none());
+        // A walker boosts only above its walking speed, and has no boost acceleration of its own.
+        let walker = boost_record("walker", &pairs(&[("MaxSpeed", "4"), ("BoostSpeed", "7"), ("BoostAcceleration", "50")])).unwrap();
+        assert_eq!((field(&walker, "speed"), field(&walker, "acceleration")), (Some(7.0), None));
+        assert!(boost_record("walker", &pairs(&[("MaxSpeed", "4"), ("BoostSpeed", "4")])).is_none());
     }
 
     #[test]

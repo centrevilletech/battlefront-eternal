@@ -89,7 +89,7 @@
 //! ## Escape Pause Menu (`PauseMenu`)
 //! - **Instant Action Mode**: Exposes `RESUME`, `RESPAWN`, `RESTART MISSION`
 //!   (`PauseRestartMode::Custom`), `OPTIONS`, `CONTROLS`, `QUIT TO MAIN MENU`,
-//!   and `EXIT TO WINDOWS`. While open, pauses the 60 Hz world thread (`world.set_paused(true)`).
+//!   and `EXIT TO <system>`. While open, pauses the 60 Hz world thread (`world.set_paused(true)`).
 //! - **Online Mode**: Hides `RESTART MISSION` (`PauseRestartMode::Hidden`), enables
 //!   `PLAYER LIST` (`show_player_list = true`), and keeps the network session
 //!   running while the overlay is open.
@@ -299,7 +299,7 @@ pub enum BattleTransition {
     /// map-free session takes the battle's connection
     /// ([`BattleController::hand_over_sit_out`]).
     SitOutOnline,
-    /// Exit the entire application to the desktop (`EXIT TO WINDOWS`).
+    /// Exit the entire application to the desktop (`EXIT TO <system>`).
     ExitToWindows,
 }
 
@@ -2818,6 +2818,7 @@ impl BattleController {
         self.hero_offer_keys(accept, decline);
 
         let receive_timer=self.scene.bridge.r.core.profile.clock();
+        let hitch_receive=bfe_render::hitch::span("battle receive and present");
         let mut view: View = match &mut self.authority {
             BattleAuthority::InstantAction {
                 world,
@@ -2890,6 +2891,10 @@ impl BattleController {
                     self.keys_released = halted;
                     if self.scene.spectator.is_some() { continue; }
                     cmd.first_person = Some(camera.first_person);
+                    // A 2005 driver's latched boost rides the command as the sprint hold, as it does online.
+                    if receiver.control_family == GameFamily::Swbf2 && extra.boost {
+                        cmd.held |= 1 << bfe_sim::gen::ClientHeld::Sprint as u8;
+                    }
                     trace_input(&cmd, &flight, &look, self.input.context(), receiver);
                     // A Space battle's pilot controls ride beside the command to the Space seat driver.
                     let pilot_controls = (receiver.control_family == GameFamily::Swbf2 && receiver.space.is_some())
@@ -3040,6 +3045,8 @@ impl BattleController {
                 *client.camera.snapshot()
             }
         };
+        drop(hitch_receive);
+        let hitch_hud=bfe_render::hitch::span("battle state and HUD");
 
                 //
         // Track transitions of the local player's `own_alive` flag across frames:
@@ -3207,6 +3214,7 @@ impl BattleController {
         let full_sync = self.scene.spectator.is_some() || mission_drawn || self.frames == 0 || self.overlay_was_active || overlay_active;
         self.overlay_was_active = overlay_active;
         self.scene.bridge.hud_sync_batch(full_sync);
+        drop(hitch_hud);
 
         // PageTheme is a compositor over the finished battle, just as its
         // CSS overlay is over the canvas. Defer only the pause UI until its
@@ -3236,6 +3244,7 @@ impl BattleController {
         let kept=frozen&&pause_blur>=0.999&&self.pause_page.kept.as_ref()==Some(&key)&&self.pause_page.blur.show_kept(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer);
         if kept {
         } else if behind==super::page_battle::Backdrop::Draw {
+            let _hitch=bfe_render::hitch::span("scene draw");
             self.scene.draw(&view)?;
         } else {
             self.page_battle.show_behind(&mut self.scene,behind);

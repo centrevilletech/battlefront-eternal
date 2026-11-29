@@ -41,13 +41,20 @@ pub(in crate::online) struct Refraction {
     source: u32,
     sample: u32,
     texture: u32,
-    size: [i32; 2],
+    // The copy's size and whether it is half-float, as the scene it copies is.
+    size: ([i32; 2], bool),
     batches: Vec<u32>,
+    /// Whether the scene's colour image is half-float (a 2005 battle's bloomed scene).
+    pub(in crate::online) wide: bool,
 }
 
-fn target(size: [i32; 2]) -> String {
+// The copy of the scene takes the scene's own kind: a multisampled scene
+// resolves only into a copy of the same format on OpenGL ES and stricter
+// desktop drivers (otherwise the copy is never written and every blur
+// particle draws what its memory held), and a bright scene keeps its values.
+fn target(size: [i32; 2], half_float: bool) -> String {
     serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,
-        "format":1023,"dataType":1009,"srgb":false,"renderTarget":true})
+        "format":1023,"dataType":if half_float { 1016 } else { 1009 },"srgb":false,"renderTarget":true})
     .to_string()
 }
 
@@ -59,8 +66,8 @@ impl Refraction {
         gpu: &mut Resources,
         bridge: &mut Bridge,
     ) -> Result<Self, String> {
-        let size = [1, 1];
-        let source = gpu.source(&target(size))?;
+        let size = ([1, 1], false);
+        let source = gpu.source(&target(size.0, size.1))?;
         let sample = gpu.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1008,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":4,"mipmaps":true,"compare":null}"#)?;
         gpu.upload(sample)?;
         let texture = bridge.r.core.add_texture(gpu.texture(sample)?);
@@ -147,6 +154,7 @@ impl Refraction {
             texture,
             size,
             batches,
+            wide: false,
         })
     }
 
@@ -166,15 +174,16 @@ impl Refraction {
             return;
         }
         let mut ready = count < draw::MAX_DRAWS && screen.iter().all(|&n| n > 0);
-        if ready && self.size != screen {
+        let wanted = (screen, self.wide);
+        if ready && self.size != wanted {
             ready = gpu
-                .source_desc(self.source, &target(screen))
+                .source_desc(self.source, &target(wanted.0, wanted.1))
                 .and_then(|_| gpu.upload(self.sample))
                 .and_then(|_| gpu.texture(self.sample))
                 .and_then(|gl| bridge.r.replace_sample_texture(self.texture as usize, gl))
                 .is_ok();
             if ready {
-                self.size = screen;
+                self.size = wanted;
             }
         }
         for row in bridge.r.effects.input[draw::DRAW_AT..]
@@ -266,6 +275,17 @@ mod tests {
     fn copy_lod(width: f32, height: f32, min_lod: f32) -> f32 {
         let copy = (width.max(height) / 256.0).max(1.0).log2().max(0.0);
         copy.max(min_lod.max(0.0))
+    }
+
+    // A multisampled scene resolves only into a copy of its own format on OpenGL ES:
+    // the copy of a half-float scene is half-float, of an 8-bit scene 8-bit.
+    #[test]
+    fn the_blur_copy_takes_the_format_of_the_scene_it_copies() {
+        let kind = |half_float: bool| serde_json::from_str::<serde_json::Value>(&target([7, 5], half_float)).unwrap();
+        let (wide, plain) = (kind(true), kind(false));
+        assert_eq!((wide["dataType"].as_f64(), wide["format"].as_f64()), (Some(1016.), Some(1023.)));
+        assert_eq!((plain["dataType"].as_f64(), plain["format"].as_f64()), (Some(1009.), Some(1023.)));
+        assert_eq!((wide["width"].as_f64(), wide["height"].as_f64(), wide["renderTarget"].as_bool()), (Some(7.), Some(5.), Some(true)));
     }
 
     #[test]

@@ -547,7 +547,7 @@ fn store_in(world_ctx: &mut crate::world::owner::World, hull: &Hull) {
 /// reads it, else an idle stick (a world drives no hull of its own player).
 fn input_of(hull: &Hull) -> Input {
     match hull.seats.first().and_then(|s| s.lease) {
-        Some(lease) if !lease.human => Input { forward: lease.forward, right: lease.right, turn: lease.turn, brake: lease.brake },
+        Some(lease) if !lease.human => Input { forward: lease.forward, right: lease.right, turn: lease.turn, brake: lease.brake, boost: false, boost_free: false },
         _ => Input::default(),
     }
 }
@@ -656,8 +656,17 @@ pub(crate) fn ground_in(world_ctx: &mut crate::world::owner::World, dt: f64, acc
         for (i, &r) in refs.iter().enumerate() {
             let v = world.world_ctx.sim.store.vehicle.get(r).expect("a hull the store holds");
             if v.alive && !v.flying {
+                // A 2005 ground hull's driver asks to boost: a bot through the lease's frozen input, a player
+                // through his driving keys (players::rows::flights).
+                let leased = v.seats.first().and_then(|s| s.lease)
+                    .and_then(|l| world.world_ctx.sim.store.seat_lease.get(l)).and_then(|l| l.input.boost) == Some(true);
+                let keyed = world.world_ctx.fleet.flight_inputs.get(r.slot as usize).and_then(Option::as_ref)
+                    .and_then(|(_, keys)| keys.as_ref()).is_some_and(|k| k.boost == 1.0);
+                let boost = leased || keyed;
                 let mut hull = load_in(world.world_ctx, r, i);
-                let input = input_of(&hull);
+                let mut input = input_of(&hull);
+                input.boost = boost && hull.boost.is_some() && hull.seats.first().and_then(|s| s.lease).is_some_and(|l| !l.human);
+                input.boost_free = input.boost && leased && !keyed;
                 hull.tick(&mut world, FIXED_STEP, &input);
                 store_in(world.world_ctx, &hull); recycle_hull_in(world.world_ctx, hull);
             }

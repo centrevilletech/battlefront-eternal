@@ -495,6 +495,10 @@ pub struct SpaceFlightProfile {
     pub bank_filter: f64,
     pub level_filter: f64,
     pub level_filter_landing: f64,
+    /// How high the origin stands over the deck when it rests (the 2005 game's
+    /// LandedHeight, see [`class_landed_height`]); None leaves the provisional
+    /// rule of [`SpaceFlightProfile::rest_height`].
+    pub landed_height: Option<f64>,
     pub takeoff_height: f64,
     pub takeoff_time: f64,
     pub takeoff_speed: f64,
@@ -585,6 +589,7 @@ pub const PROVISIONAL_FLIGHT_DEFAULTS: SpaceFlightProfile = SpaceFlightProfile {
             // The 2005 game's own default.
             level_filter: 3.0,
             level_filter_landing: 5.0,
+            landed_height: None,
             // The 2005 game's own defaults for take-off and landing.
             takeoff_height: 5.0,
             takeoff_time: 5.0,
@@ -635,6 +640,42 @@ impl SpaceFlightProfile {
 
     pub fn pilot_local_position(&self, seat: u8) -> [f64; 3] {
         self.seat_pilot_position.get(seat as usize).copied().unwrap_or([0.0; 3])
+    }
+
+    /// How high the origin stands over the deck under it when the craft rests,
+    /// takes off or settles: its LandedHeight, as the 2005 game places a craft at
+    /// its spawn and lands it on a straight-down ray; without one (content
+    /// prepared without craft rigs), its hull collision's underside a provisional
+    /// 0.15 m clear.
+    pub fn rest_height(&self) -> f64 {
+        self.landed_height
+            .unwrap_or(-self.contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y)
+    }
+}
+
+/// A 2005 flyer class's LandedHeight: the class reader sets it from the model
+/// when it reads GeometryName (minus the bottom of the model's box) and a
+/// LandedHeight written after that replaces it; one written before is replaced.
+/// `model_floor` is the model's lowest point (`craft_model_floors`). None when
+/// neither gives a height.
+pub fn class_landed_height(def: &Value, model_floor: Option<f64>) -> Option<f64> {
+    let mut geometry = None;
+    let mut landed = None;
+    for (i, pair) in def.get("properties").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
+        let Some(key) = pair.at(0).and_then(Value::as_str) else {
+            continue;
+        };
+        if key.eq_ignore_ascii_case("GeometryName") {
+            geometry = Some(i);
+        } else if key.eq_ignore_ascii_case("LandedHeight") {
+            if let Some(v) = pair.at(1).map(value_as_f64).filter(|v| v.is_finite()) {
+                landed = Some((i, v));
+            }
+        }
+    }
+    match landed {
+        Some((at, height)) if geometry.is_none_or(|g| at > g) => Some(height),
+        _ => model_floor.filter(|f| f.is_finite()).map(|f| -f),
     }
 }
 
@@ -2144,7 +2185,7 @@ impl SpaceFighter {
         landed_zone: Option<usize>,
         kernel_body: Option<u32>,
     ) -> Self {
-        let settled_y = floor_y - profile.contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y;
+        let settled_y = floor_y + profile.rest_height();
         let position = [pad.position[0], settled_y, pad.position[2]];
         let quaternion = quat_from_yaw(pad.yaw);
         let mut weapons = [SpaceWeaponRuntime::default(); 5];
@@ -2589,8 +2630,8 @@ impl SpaceFighter {
                 .filter(|y| y.is_finite())
                 .or_else(|| zone_idx.and_then(|idx| bounds.landing_zones[idx].floor_y))
                 .unwrap_or(pad.floor_y);
-                // Where the craft rests: its hull's underside on the deck.
-                let rest = -profile.contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y;
+                // Where the craft rests: its LandedHeight over the deck.
+                let rest = profile.rest_height();
                 let settled_y = deck_y + rest;
                 let height = self.position[1] - deck_y;
                 if landing {
@@ -3200,10 +3241,11 @@ pub fn step_vehicle_pads(
             .landing_zones
             .iter()
             .position(|z| z.contains(pad.position));
-        // The game makes a craft at its spawn object, so it rests on the deck
-        // under its own pad, not on the highest surface its hangar's landing
+        // The game makes a craft at its spawn object and adds its LandedHeight:
+        // it stands on its pad (the top of the hangar's raised landing pad), not
+        // on the floor under it nor on the highest surface its hangar's landing
         // region holds (a rack above some hangars' decks).
-        let floor_y = pad.floor_y;
+        let floor_y = pad.position[1];
         let next_gen = fighters[slot_idx].generation.wrapping_add(1);
         let kernel = fighters[slot_idx].kernel_body;
         fighters[slot_idx] = SpaceFighter::spawned_on_pad(
@@ -4543,7 +4585,8 @@ mod tests {
     }
 
     // An invented hangar whose landing region's sampled floor is a rack 20 m
-    // above the deck: a craft made on a pad rests on the deck under the pad.
+    // above the deck: a craft made on a pad (0.5 m up, a raised landing pad
+    // over a deck at 0) stands its LandedHeight over the pad, as the game makes it.
     #[test]
     fn a_respawned_craft_rests_on_its_pads_deck() {
         let (mut coll, world_id, mut bounds, mut flags) = synthetic_world();
@@ -4564,7 +4607,52 @@ mod tests {
         }
         assert!(fighters[0].alive);
         let rest = -profiles[0].contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y;
-        assert!((fighters[0].position[1] - rest).abs() < 1e-9, "{}", fighters[0].position[1]);
+        assert!((fighters[0].position[1] - (0.5 + rest)).abs() < 1e-9, "{}", fighters[0].position[1]);
+    }
+
+    // The class reader's order: GeometryName sets LandedHeight from the model's
+    // floor, a LandedHeight after it replaces that, one before it does not.
+    #[test]
+    fn a_classs_landed_height_follows_the_readers_order() {
+        let def = |props: &str| parse(&format!(r#"{{"properties":[{props}]}}"#)).unwrap();
+        let after = def(r#"["GeometryName","sled"],["LandedHeight","1.1"]"#);
+        assert_eq!(class_landed_height(&after, Some(-2.1)), Some(1.1));
+        let before = def(r#"["LandedHeight","1.1"],["GeometryName","sled"]"#);
+        assert_eq!(class_landed_height(&before, Some(-2.1)), Some(2.1));
+        let none = def(r#"["GeometryName","sled"]"#);
+        assert_eq!(class_landed_height(&none, Some(-1.25)), Some(1.25));
+        assert_eq!(class_landed_height(&none, None), None);
+    }
+
+    // A craft with a LandedHeight is made with its origin that high over the deck
+    // under its pad and lands back there; without one the provisional rule stands.
+    #[test]
+    fn a_craft_rests_and_lands_at_its_landed_height() {
+        let (mut coll, world_id, bounds, mut flags) = synthetic_world();
+        let mut profile = synthetic_fighter_profile();
+        let provisional = profile.rest_height();
+        assert!((provisional - (-profile.contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y)).abs() < 1e-12);
+        profile.landed_height = Some(0.7);
+        let pad = SpaceVehiclePad {
+            name: "pad_delta".into(), team: 1, profile_index: 0, control_zone: String::new(), position: [0.0, 0.0, 0.0],
+            yaw: 0.0, matrix: Matrix4::default().elements, spawn_count: 1, spawn_time: 5.0, expire_time_enemy: 15.0,
+            expire_time_field: 30.0, decay_time: 8.0, respawn_timer: 5.0, floor_y: -0.5,
+        };
+        let mut fighter = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &profile, -0.5, Some(0), None);
+        assert!((fighter.position[1] - 0.2).abs() < 1e-12, "made at {}", fighter.position[1]);
+        fighter.pilot = Some(SpacePilotId { owner: crate::store::Ref::new(1, 1), team: 1, is_human: true, repair_capable: false });
+        fighter.state = SpaceFlightState::Landing;
+        fighter.position = [0.0, 6.0, 0.0];
+        fighter.gear = 0.5;
+        for _ in 0..600 {
+            fighter.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world_id, &mut flags);
+            if fighter.state == SpaceFlightState::Landed {
+                break;
+            }
+        }
+        assert_eq!(fighter.state, SpaceFlightState::Landed);
+        // Down on the region's floor (0 here: the synthetic hangar has no deck mesh).
+        assert!((fighter.position[1] - 0.7).abs() < 1e-6, "rests at {}", fighter.position[1]);
     }
 
     #[test]

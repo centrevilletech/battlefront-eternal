@@ -244,6 +244,7 @@ pub enum AppState {
 /// before touching any display server or audio device, then runs [`run_standalone_game`].
 pub fn run(with_audio: bool) {
     let _ = frame_log::PROCESS_START.set(Instant::now());
+    bfe_render::hitch::init_from_env();
     keep_large_allocations_mapped();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(args) {
@@ -258,6 +259,8 @@ pub fn run(with_audio: bool) {
             std::process::exit(0);
         }
         Ok(CliDispatch::Standalone(opts)) => {
+            // The system the menus name on exit ("EXIT TO FEDORA"): its files read once, here.
+            let _ = bfe_battle_ui::system_name::system_name();
             // Launch the default standalone native game lifecycle.
             // Scripted and bench runs have nobody to click a dialog away.
             // Nor a start another version handed off to (BFE_LAUNCH_TOKEN): it waits for
@@ -3076,6 +3079,7 @@ impl StandaloneWindowApp {
                         && self.slint_ui.as_ref().is_some_and(|ui| !ui.battle_overlay_visible());
                     battle.scene.set_direct(false);
                     let stepped = Instant::now();
+                    let hitch_step = bfe_render::hitch::span("battle step and draw");
                     let transition = match battle.step_and_draw(
                         elapsed_dt,
                         self.focused,
@@ -3093,6 +3097,8 @@ impl StandaloneWindowApp {
                             return Ok(());
                         }
                     };
+                    drop(hitch_step);
+                    let hitch_ui = bfe_render::hitch::span("interface sync");
                     if let Some(ui) = &mut self.slint_ui {
                         ui.drain_battle_actions(battle, &mut self.settings);
                     }
@@ -3105,6 +3111,7 @@ impl StandaloneWindowApp {
                     if let Some(ui) = &mut self.slint_ui {
                         ui.sync_battle(battle);
                     }
+                    drop(hitch_ui);
                     let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                     let fb = battle.scene.canvas.framebuffer;
                     let sz = battle.size;
@@ -3116,6 +3123,7 @@ impl StandaloneWindowApp {
                         battle.pause_page.modal = None;
                     }
                     let paused_kept = battle.pause_menu.is_open && battle.pause_page.kept.is_some();
+                    let hitch_tag = (battle.frames, battle.elapsed_s, battle.player_spawns);
                     let presented = Instant::now();
                     if battle.scene.direct {
                         battle.scene.resolution_presented(battle.pause_menu.is_open||!self.focused||self.hidden)?;
@@ -3162,8 +3170,14 @@ impl StandaloneWindowApp {
                             .swap_buffers(context)
                             .map_err(|e| format!("window presentation failed: {e}"))?;
                     } else {
+                        let _hitch = bfe_render::hitch::span("present blit");
                         self.blit_framebuffer_to_window(fb, sz)?;
                     }
+                    bfe_render::hitch::end_frame(
+                        now.elapsed().as_secs_f64() * 1000.,
+                        elapsed_dt * 1000.,
+                        format_args!("frame {} t={:.2}s spawns={}", hitch_tag.0, hitch_tag.1, hitch_tag.2),
+                    );
                     if paused_kept {
                         let present_ms = presented.elapsed().as_secs_f32() * 1000.;
                         bench::drawn_menu("pause", "pause", "", step_ms, present_ms);

@@ -496,6 +496,8 @@ pub trait VehicleServices: VehicleStorage {
             min_fly_height: settings.min_fly_height,
             max_fly_height: settings.max_fly_height,
             controller,
+            // This view carries no controller state; the native scheduler's path passes it.
+            objective: false,
         };
         if view.kind == kind::WALKER {
             self.walker_contacts(w, &view);

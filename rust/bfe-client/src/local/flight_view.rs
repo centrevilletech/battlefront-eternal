@@ -813,6 +813,8 @@ struct CraftRig {
     clip: bfe_pose::Clip,
     duration: f64,
     pose: bfe_pose::Pose,
+    /// The root bone (DummyRoot), which stays where it binds (see `pose_at`).
+    root: usize,
     /// Each rig bone's parts as one model, in that bone's space.
     bones: Vec<(usize, Model)>,
     /// Parts hung from no bone the rig knows, in the model's space.
@@ -864,6 +866,7 @@ impl CraftRig {
         }
         let mut out = Self {
             pose: bfe_pose::Pose::new(rig.bones.len(), root as i32),
+            root,
             clip: bfe_pose::rig::content::clip(clip),
             duration: clip.duration,
             rig,
@@ -874,7 +877,12 @@ impl CraftRig {
         Ok(Some(out))
     }
 
-    /// Poses the rig at a lift (0 on the deck, 1 in flight).
+    /// Poses the rig at a lift (0 on the deck, 1 in flight). The root bone keeps
+    /// its bind position: some stock clips (the X-wing's, 1.79 m; the Y-wing's,
+    /// 1.33 m) lift it by about the depth of the model's box below its origin
+    /// on every frame, which the 2005 game's craft, already standing that high
+    /// (their LandedHeight, the box's depth unless the class sets one), do not
+    /// add: drawn lifted, they hung over the deck and over their own engine fire.
     fn pose_at(&mut self, lift: f64) {
         self.pose.clear();
         self.pose.add(&self.clip, lift.clamp(0.0, 1.0) * self.duration, 1.0, false);
@@ -887,6 +895,9 @@ impl CraftRig {
                 node.position.set(q[4], q[5], q[6]);
             } else {
                 node.copy_quaternion(&self.rig.bind_q[i]);
+                node.position = self.rig.bind_p[i];
+            }
+            if i == self.root {
                 node.position = self.rig.bind_p[i];
             }
         }
@@ -1646,7 +1657,8 @@ mod tests {
     #[test]
     fn a_crafts_rig_takes_the_takeoff_clips_first_frame_on_the_deck_and_its_last_in_flight() {
         // An invented rig: a root and a wing; the clip turns the wing about
-        // its z axis from 0 to 30 degrees over three frames.
+        // its z axis from 0 to 30 degrees over three frames, and lifts the root
+        // 1.5 m on every frame, which the drawn rig leaves out.
         let bones = bfe_content::json::parse_bytes(
             br#"{"bones":[{"name":"dummyroot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
                 {"name":"wing","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,2,0,0,1]}]}"#,
@@ -1658,13 +1670,17 @@ mod tests {
         node.matrix_auto_update = false;
         node.matrix = Matrix4::default();
         let mut data = Vec::new();
+        for _ in 0..3 {
+            data.extend([0.0, 0.0, 0.0, 1.0, 0.0, 1.5, 0.0]);
+        }
         for degrees in [0.0_f64, 15.0, 30.0] {
             let half = degrees.to_radians() / 2.0;
             data.extend([0.0, 0.0, half.sin() as f32, half.cos() as f32, 2.0, 0.0, 0.0]);
         }
         let mut craft = CraftRig {
             pose: bfe_pose::Pose::new(2, 0),
-            clip: bfe_pose::Clip { frames: 3, fps: 30.0, root_motion: false, tracks: vec![1], data },
+            root: 0,
+            clip: bfe_pose::Clip { frames: 3, fps: 30.0, root_motion: false, tracks: vec![0, 1], data },
             duration: 2.0 / 30.0,
             rig,
             bones: Vec::new(),
@@ -1677,6 +1693,7 @@ mod tests {
             let angle = m[1].atan2(m[0]).to_degrees();
             assert!((angle - degrees).abs() < 1e-3, "lift {lift}: {angle} degrees");
             assert!((m[12] - 2.0).abs() < 1e-9);
+            assert!(m[13].abs() < 1e-9, "the root's lift is not drawn: {}", m[13]);
         }
     }
 

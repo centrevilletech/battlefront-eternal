@@ -597,6 +597,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
     // program's lamp inputs are then uniforms of its own (WORLD_LAMP_UNIFORMS,
     // after the material's).
     pub fn add_program_lamps(&mut self, kind: Kind, vs: &str, fs: &str, attributes: &[(String, u32)], material_uniforms: &[String], lamps: bool) -> Result<u32, String> {
+        let _hitch = crate::hitch::span("program build");
         let gl = &self.gl;
         let world_lamps = lamps && kind == Kind::World && shader::reads_lamps(fs);
         let vs = shader::rewrite_lamps(vs, Stage::Vertex, kind, lamps)?;

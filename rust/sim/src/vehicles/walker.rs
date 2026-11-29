@@ -11,7 +11,12 @@ use v8math::{hypot, max, min};
 
 /// walkGround.
 pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &Input, driving: bool, old_yaw: f64) {
-    let forward = if driving { v.forward_input * (if v.forward_input >= 0.0 { v.speed } else { v.reverse_speed }) } else { 0.0 };
+    // A 2005 walker boosting walks toward its BoostSpeed instead of its own.
+    let top = match v.boost.filter(|_| v.boosting) {
+        Some(b) => b.speed,
+        None => v.speed,
+    };
+    let forward = if driving { v.forward_input * (if v.forward_input >= 0.0 { top } else { v.reverse_speed }) } else { 0.0 };
     let right = if driving && truthy(v.strafe_speed) { v.right_input * v.strafe_speed } else { 0.0 };
     let norm = max(1.0, hypot(v.forward_input, if truthy(v.strafe_speed) { v.right_input } else { 0.0 }));
     let sin = math::sin(v.yaw);

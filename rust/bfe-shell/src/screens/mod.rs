@@ -1,5 +1,5 @@
 //! Shell screens (`MAIN MENU`, `SINGLEPLAYER`, `INSTANT ACTION`, `OPTIONS`,
-//! `PROFILE MANAGEMENT`, `MULTIPLAYER`, `EXIT TO WINDOWS`) and integration with
+//! `PROFILE MANAGEMENT`, `MULTIPLAYER`, `EXIT TO <system>`) and integration with
 //! [`bfe_online::browser::ServerBrowserService`].
 
 use crate::{
@@ -27,7 +27,7 @@ pub enum ScreenId {
     /// Click/key gate (`ifs_start`: `PRESS ANY KEY OR CLICK TO BEGIN`).
     Gate,
     /// `MAIN MENU` (`SINGLEPLAYER`, `MULTIPLAYER`, `OPTIONS`, `PROFILE MANAGEMENT`,
-    /// `EXPORT CONTENT`, `IMPORT CONTENT`, `EXIT TO WINDOWS`).
+    /// `EXPORT CONTENT`, `IMPORT CONTENT`, `EXIT TO <system>`).
     Main,
     /// `SINGLEPLAYER` (`HISTORICAL CAMPAIGN` disabled, `GALACTIC CONQUEST`
     /// disabled, `INSTANT ACTION`).
@@ -142,7 +142,7 @@ pub enum PopupState {
     },
     /// Two-button confirmation dialog (`confirmPopup`).
     ConfirmExit {
-        /// Prompt text (`"EXIT TO WINDOWS?"`).
+        /// Prompt text (`"EXIT TO <system>?"`, `system_name::exit_question`).
         message: String,
         /// Whether `YES` (`true`) or `NO` (`false`) currently has focus.
         selected_yes: bool,
@@ -171,7 +171,7 @@ pub enum ShellAction {
     LaunchBattle(BattleRequest),
     /// Launch or join a multiplayer session (`MultiplayerLaunch`).
     LaunchMultiplayer(MultiplayerLaunch),
-    /// Close the application window (`EXIT TO WINDOWS` confirmed).
+    /// Close the application window (`EXIT TO <system>` confirmed).
     ExitToWindows,
     /// User decision on the 3-button `HostClosePrompt` (`0` = KeepServer, `1` = StopServer, `2` = Cancel).
     HostCloseDecision(usize),
@@ -528,7 +528,7 @@ impl ShellApp {
                 if self.game_to_add().is_some() {
                     rows.push(MenuRow::enabled("add-game", "ADD A GAME"));
                 }
-                rows.push(MenuRow::enabled("quit", "EXIT TO WINDOWS"));
+                rows.push(MenuRow::enabled("quit", bfe_battle_ui::system_name::exit_label()));
                 rows
             }
             // `singleplayer()`: `HISTORICAL CAMPAIGN`
@@ -878,7 +878,7 @@ impl ShellApp {
     /// columns or buttons (`ConfirmExit` popup, `HostClosePrompt`,
     /// `OptionsPage` sliders, `HostDialog` options).
     pub fn move_horizontal(&mut self, delta: isize) {
-        // Left/Right on `EXIT TO WINDOWS?` toggles focus between `YES` and `NO`.
+        // Left/Right on `EXIT TO <system>?` toggles focus between `YES` and `NO`.
         if let Some(PopupState::ConfirmExit { selected_yes, .. } | PopupState::OnlineNotice {selected_accept:selected_yes,..}) = &mut self.popup {
             *selected_yes = !*selected_yes;
             self.sound_queue.push("shell_select_change");

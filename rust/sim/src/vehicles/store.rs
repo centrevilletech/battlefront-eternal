@@ -25,6 +25,7 @@ impl Hull {
             id,
             hover_class: Some(class.hover.clone()),
             legs: if v.creature { None } else { class.legs.clone() },
+            boost: if v.flying { None } else { class.boost },
             dying_span: class.dying_span,
             explosion_offset: class.explosion_offset,
             has_explosion: class.has_explosion,
@@ -190,6 +191,12 @@ impl Hull {
         self.slot_index = v.slot_index as usize;
         self.target_id = v.target_id;
         self.target_generation = v.target_generation;
+        if let Some(boost) = self.boost.filter(|_| !v.flying) {
+            // A new hull starts with a full bar.
+            self.energy = v.power.unwrap_or(boost.bar);
+            self.boosting = v.boosting == Some(true);
+            self.energy_spent = v.boost_exhausted == Some(true);
+        }
     }
 
     /// What the tick changed, back into the store's hull.
@@ -240,6 +247,12 @@ impl Hull {
         v.last_attacker = self.last_attacker;
         v.target_generation = self.target_generation;
         v.team = self.flight.team;
+        // A 2005 ground hull keeps its boost energy in the fields a craft keeps its power in.
+        if self.boost.is_some() && !self.flying {
+            v.power = Some(self.energy);
+            v.boosting = Some(self.boosting);
+            v.boost_exhausted = Some(self.energy_spent);
+        }
         for (i, (s, mine)) in v.seats.iter_mut().zip(&self.seats).enumerate() {
             s.aim_yaw = mine.aim_yaw;
             s.pitch = mine.pitch;

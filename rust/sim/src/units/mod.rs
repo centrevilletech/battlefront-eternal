@@ -16,6 +16,7 @@ pub(crate) mod f3_construction;
 pub(crate) mod f3_items;
 pub(crate) mod f3_props;
 pub(crate) mod f3_hulls;
+pub use f3_hulls::{HullStrike, HullStrikes};
 pub(crate) mod f3_fleet;
 pub(crate) mod f3_sensors;
 pub mod ownership;

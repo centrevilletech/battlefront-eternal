@@ -925,3 +925,254 @@ fn an_online_pilot_and_gunner_observe_what_the_local_world_shows_in_space() {
     assert!(outside > 0, "his craft reached the edge");
     assert!(late.len() <= 6, "his leaving warning follows his craft's: {late:?}");
 }
+
+/// One client of a `Crew`: his peer name, his receiver, and the life, edge and input counts his client keeps.
+struct Member {
+    peer: String,
+    receiver: Box<Receiver>,
+    life: u32,
+    edge: u32,
+    sequence: u32,
+    class: String,
+}
+
+/// One server world and several real clients of it, a tick at a time, as `Pair` steps one.
+struct Crew {
+    host: NativeWorldHost,
+    members: Vec<Member>,
+    now: f64,
+}
+
+impl Crew {
+    /// The clients `peers` joining `host`'s battle, each with a receiver of its own made from the content he loads.
+    fn join(mut host: NativeWorldHost, root: &std::path::Path, query: &str, bare_map: &str, peers: &[&str]) -> Self {
+        let content_query = bfe_family::swbf2::content_query(query, bare_map).unwrap();
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let folder = GameFamily::Swbf2.content_dir(root);
+        let content = crate::scene::Scene::online_content_swbf2(&folder, bare_map, &content_query, textures, None).unwrap();
+        let replay = Replay::new(&content).unwrap();
+        let defs = content.defs().unwrap();
+        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+        let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).unwrap();
+        let plan = revisions::plan(&Table::of(WRITES), &Supports::of(revisions::SUPPORTS)).unwrap();
+        let now = 1000.;
+        let mut members = Vec::new();
+        for peer in peers {
+            let mut receiver = Box::new(Receiver::with_bounds(descriptor.clone(), bounds));
+            receiver.clock = crate::online::clock::Clock::online();
+            receiver.control_family = GameFamily::Swbf2;
+            receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
+            receiver.swbf2_plan = Some(plan.clone());
+            let text = |receiver: &mut Receiver, value: serde_json::Value| receiver.message(true, &serde_json::to_vec(&value).unwrap(), now);
+            text(&mut receiver, host.registry_message());
+            let welcome = host.add_player(peer, peer, false, false, true).unwrap();
+            host.set_plan(peer, Some(plan.clone()));
+            text(&mut receiver, host.welcome_message(&serde_json::json!({}), "server", &welcome));
+            host.handle_start(peer, now);
+            assert_eq!(receiver.error(), None);
+            members.push(Member { peer: peer.to_string(), receiver, life: welcome.generation, edge: 0, sequence: 0, class: welcome.class_name });
+        }
+        Self { host, members, now }
+    }
+
+    /// One tick: each client's input, the server's step, and what it sends each of them.
+    fn act(&mut self, acts: &[Act]) {
+        for (member, act) in self.members.iter_mut().zip(acts) {
+            let edges: Vec<_> = act.edges.iter().map(|(kind, payload)| { member.edge += 1; (member.edge, *kind, payload.clone()) }).collect();
+            member.sequence += 1;
+            let ack = (member.receiver.latest > 0.).then(|| (self.host.epoch as u16, member.receiver.latest as u32));
+            let packet = input_packet(self.host.epoch, member.life, member.sequence, self.host.tick + 1, act, &edges, ack);
+            self.host.handle_input(&member.peer, &packet, self.now);
+        }
+        self.now += 1000. / 60.;
+        self.host.links.clear();
+        for member in &self.members {
+            let id = self.host.native_by_client[&member.peer];
+            self.host.links.push(bfe_sim::gen::WirePublicationLink { id, discarded_actions: 0., rtt: 40., has_kind: true,
+                relay: false, has_family: true, family_six: false });
+        }
+        let publication = self.host.step(self.now, (1_700_000_000_000. + self.now) as _).unwrap().unwrap();
+        assert!(publication.faults.is_empty(), "{:?}", publication.faults);
+        let now = self.now;
+        for member in &mut self.members {
+            let peer = member.peer.as_str();
+            for event in publication.events.iter().filter(|e| e.peer_id == peer && e.message["type"] == "gameplay-events") {
+                member.receiver.message(true, &serde_json::to_vec(&event.message).unwrap(), now);
+            }
+            for own in publication.own_packets.iter().filter(|p| p.peer_id == peer) {
+                member.receiver.message(false, &own.bytes, now);
+            }
+            for part in publication.shared.iter().filter(|g| g.clients.iter().any(|c| c == peer)).flat_map(|g| &g.parts) {
+                member.receiver.message(false, part, now);
+            }
+        }
+        let members = &mut self.members;
+        self.host.send_notices(|peer, bytes| {
+            if let Some(member) = members.iter_mut().find(|m| m.peer == peer) { member.receiver.message(true, bytes, now); }
+            true
+        });
+        for member in &mut self.members {
+            assert_eq!(member.receiver.error(), None, "{}", member.peer);
+            if member.receiver.own.alive && member.receiver.own.generation as u32 != member.life {
+                (member.life, member.edge) = (member.receiver.own.generation as u32, 0);
+            }
+            member.receiver.publications.clear();
+        }
+    }
+}
+
+// Two players online in one 2005 hull: one drives it, the other guns. The server hosts the battle as a developer's
+// rotation does (as above) with two bots a team and three players: the server puts players one and three on team 1 (with two
+// players it refused the second one's switch to team 1), and those two deploy at its post nearest a two-seat hull, walk to it and
+// press use: one takes the driver's seat, then the other the gunner's. Then the driver holds forward and, for four
+// seconds, boost, while the gunner holds his trigger. One `CREW` line says what the server did with the hull (how far
+// it went, its top speed, its lowest energy, the rounds each seat fired) and what each client was shown of it (its
+// place each second, both seats held, its energy).
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn two_online_players_drive_and_gun_one_hull() {
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+    let env = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
+    let (bare, era, class) = (env("BFE_CREW_MAP", "kas2"), env("BFE_CREW_ERA", "cw"), env("BFE_CREW_CLASS", "rep_hover_fightertank"));
+    let team = 1.0;
+    let options = Options { family: GameFamily::Swbf2, map: bare.clone(), mode: "con".into(), side: if era == "cw" { "rep" } else { "all" }.into(), seed: 1,
+        bots: Bots::read("classic", "medium", "full"), ..Default::default() };
+    let selection = MissionSelection { family: GameFamily::Swbf2, map: bare.clone(), era, mode: "con".into(), seed: 1 };
+    let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let host = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences { bots_per_team: Some(2), ..Default::default() }, 1).unwrap();
+    let query = host.query.clone();
+    let mut crew = Crew::join(host, &prepared_root(), &query, &bare, &["driver", "other", "gunner"]);
+    let (driver, gunner) = (0, 2);
+    assert_eq!([0, 2].map(|i| crew.host.player_team(&crew.members[i].peer)), [Some(team); 2], "players one and three are on team 1");
+    let idle = vec![Act::default(); 3];
+    for _ in 0..120 { crew.act(&idle); }
+    // The hull: a living one of the class nearest a post of the team, with two seats or more.
+    let (hull, post) = crew.host.context.owned(|w| {
+        let mut posts = Vec::new();
+        w.post_census(|name, owner, at, active| if owner == team && active { posts.push((String::from_utf16_lossy(name), at)); });
+        let mut hulls = Vec::new();
+        w.vehicle_positions(|slot, name, alive, at, _| if alive && String::from_utf16_lossy(name) == class { hulls.push((slot, at)); });
+        let mut best: Option<(f64, u32, String)> = None;
+        for (slot, at) in hulls {
+            let mut seats = 0;
+            w.vehicle_seats(slot, |_, _, _, _, _, _, _, _| seats += 1);
+            if seats < 2 { continue; }
+            for (name, p) in &posts {
+                let d = (p[0] - at[0]).hypot(p[2] - at[2]);
+                if best.as_ref().is_none_or(|b| d < b.0) { best = Some((d, slot, name.clone())); }
+            }
+        }
+        best.map(|(_, slot, name)| (slot, name))
+    }).unwrap().expect("a two-seat hull of the class near a post of the team");
+    let id_of = |table: &str, name: &str| crew.host.registry_descriptor[table].as_array().unwrap().iter()
+        .find(|e| e[1].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|e| e[0].as_u64().unwrap() as u16);
+    let soldier = crew.members[driver].class.clone();
+    let (class_id, post_id) = (id_of("classes", &soldier).unwrap(), id_of("posts", &post).unwrap());
+    let deploy = Act { edges: vec![(3, [class_id.to_le_bytes(), post_id.to_le_bytes()].concat())], ..Default::default() };
+    crew.act(&[deploy.clone(), Act::default(), deploy]);
+    for _ in 0..600 {
+        if [driver, gunner].iter().all(|&i| crew.members[i].receiver.own.alive) { break; }
+        crew.act(&idle);
+    }
+    let states: Vec<_> = crew.members.iter().map(|m| (m.peer.clone(), m.receiver.own.alive, crew.host.player_team(&m.peer))).collect();
+    println!("CREW deploy: hull {hull} post {post} ({post_id}) class {soldier} ({class_id}): {states:?}");
+    assert!([driver, gunner].iter().all(|&i| crew.members[i].receiver.own.alive), "both deploy");
+    let codes = bfe_transport::layout::SWBF2_INPUT_CODES;
+    let code = |name: &str| codes.iter().position(|c| *c == name).unwrap();
+    let (forward, sprint, trigger) = (code("KeyW"), code("ShiftLeft"), code("Mouse0"));
+    let use_key = bfe_transport::layout::SWBF2_INPUT_ACTIONS.iter().position(|a| *a == "use").unwrap() as u8;
+    let place = |crew: &Crew| crew.host.context.owned(|w| {
+        let mut out = [0.; 3];
+        w.vehicle_positions(|slot, _, _, at, _| if slot == hull { out = at; });
+        out
+    }).unwrap();
+    let held = |crew: &Crew| crew.host.context.owned(|w| {
+        let mut out = Vec::new();
+        w.vehicle_seats(hull, |i, held, _, _, _, _, _, _| if held { out.push(i); });
+        out
+    }).unwrap();
+    // To the hull, one after the other: the driver first, then the gunner. Where something stops him, a second and a
+    // half at right angles to his way, each time on the other side.
+    let mut looks = [[0.; 2]; 3];
+    for (n, who) in [driver, gunner].into_iter().enumerate() {
+        let mut boarded = false;
+        let (mut stood, mut detour, mut side) = (crew.members[who].receiver.own.position, 0u32, 1.0_f64);
+        for tick in 0..1500u32 {
+            if held(&crew).len() > n { boarded = true; break; }
+            let at = place(&crew);
+            let own = &crew.members[who].receiver.own;
+            let (dx, dz) = (at[0] - own.position[0], at[2] - own.position[2]);
+            let distance = dx.hypot(dz);
+            if tick % 60 == 59 {
+                if detour == 0 && distance > 7. && (own.position[0] - stood[0]).hypot(own.position[2] - stood[2]) < 0.5 {
+                    (side, detour) = (-side, 90);
+                }
+                stood = own.position;
+            }
+            let off = if detour > 0 { side * std::f64::consts::FRAC_PI_2 } else { 0. };
+            detour = detour.saturating_sub(1);
+            let mut turn = dx.atan2(dz) + off - own.yaw;
+            while turn > std::f64::consts::PI { turn -= std::f64::consts::TAU; }
+            while turn < -std::f64::consts::PI { turn += std::f64::consts::TAU; }
+            looks[who][0] += (-turn * 120.).clamp(-80., 80.);
+            let mut acts: Vec<Act> = looks.iter().map(|look| Act { look: *look, ..Default::default() }).collect();
+            acts[who].held = if distance > 3. || off != 0. { vec![forward] } else { vec![] };
+            if distance < 7. && tick % 10 == 0 { acts[who].edges.push((0, vec![use_key])); }
+            crew.act(&acts);
+        }
+        let at = place(&crew);
+        let p = crew.members[who].receiver.own.position;
+        assert!(boarded, "{} boards the hull: {:.1} m from it", crew.members[who].peer, (at[0] - p[0]).hypot(at[2] - p[2]));
+    }
+    assert_eq!(held(&crew), [0, 1], "the driver holds seat 0, the gunner seat 1");
+    // Drive and gun for ten seconds; boost from the second to the sixth.
+    let (start, bar) = (place(&crew), crew.host.context.owned(|w| w.vehicle_boost(hull).map(|b| b.0)).unwrap());
+    let rounds_now = |crew: &Crew| crew.host.context.owned(|w| {
+        let mut f = [0u32; 4];
+        w.vehicle_weapons(hull, |seat, _, n, _, _| if seat < 4 { f[seat] += n; });
+        f
+    }).unwrap();
+    let fired_at_start = rounds_now(&crew);
+    let (mut top, mut lowest, mut boosted, mut samples) = (0.0_f64, f64::INFINITY, 0u32, 0u32);
+    let (mut placed, mut both_seats, mut shown_low) = ([0u32; 2], [0u32; 2], [f64::INFINITY; 2]);
+    for tick in 0..600u32 {
+        let mut acts: Vec<Act> = looks.iter().map(|look| Act { look: *look, ..Default::default() }).collect();
+        acts[driver].held.push(forward);
+        if (60..300).contains(&tick) { acts[driver].held.push(sprint); }
+        acts[gunner].look[0] += 2. * f64::from(tick % 120) - 120.;
+        if tick % 12 < 6 { acts[gunner].held.push(trigger); }
+        if tick % 6 == 0 {
+            let mut edge = vec![u8::from(tick % 12 == 0) << 1];
+            for value in [crew.members[gunner].receiver.latest, 0., 0.] { edge.extend_from_slice(&value.to_le_bytes()); }
+            acts[gunner].edges.push((1, edge));
+        }
+        crew.act(&acts);
+        let (speed, energy) = crew.host.context.owned(|w| (w.vehicle_heading(hull).map_or(0., |h| h.1), w.vehicle_boost(hull))).unwrap();
+        top = top.max(speed);
+        if let Some((e, boosting, _)) = energy { lowest = lowest.min(e); boosted += u32::from(boosting); }
+        if tick % 60 == 59 {
+            samples += 1;
+            let at = place(&crew);
+            for (i, who) in [driver, gunner].into_iter().enumerate() {
+                let receiver = &crew.members[who].receiver;
+                let apart = |row: &[f64]| (row[r::POSITION] - at[0]).hypot(row[r::POSITION + 2] - at[2]);
+                let Some(row) = receiver.active().filter(|row| row[r::KIND] == f64::from(k::VEHICLE)).min_by(|a, b| apart(&a[..]).total_cmp(&apart(&b[..]))) else { continue };
+                if apart(&row[..]) < 3. { placed[i] += 1; }
+                if receiver.vehicle_seats(row[r::ID] as u32, row[r::GENERATION] as u32).count_ones() == 2 { both_seats[i] += 1; }
+                shown_low[i] = shown_low[i].min(row[r::POWER]);
+            }
+        }
+    }
+    let end = place(&crew);
+    let fired = rounds_now(&crew);
+    let rounds: Vec<u32> = fired.iter().zip(fired_at_start).map(|(a, b)| a - b).collect();
+    let went = (end[0] - start[0]).hypot(end[2] - start[2]);
+    println!("CREW {{\"query\":\"{query}\",\"class\":\"{class}\",\"seats\":{:?},\"metres\":{went:.1},\"topSpeed\":{top:.2},\"bar\":{bar:?},\"lowestEnergy\":{lowest:.1},\"ticksBoosting\":{boosted},\"roundsBySeat\":{rounds:?},\"samples\":{samples},\"placedWithin3m\":{placed:?},\"bothSeatsShown\":{both_seats:?},\"lowestEnergyShown\":{shown_low:?}}}", held(&crew));
+    assert!(went > 20., "the driver drove it: {went:.1} m");
+    assert!(boosted > 60 && lowest < bar.unwrap_or(0.), "it boosted on the driver's hold: {boosted} ticks, lowest {lowest}");
+    assert!(rounds[1] > 0 && rounds[0] == 0, "the gunner's trigger fired the gunner's weapon only: {rounds:?}");
+    for i in 0..2 {
+        assert!(placed[i] + 1 >= samples && both_seats[i] + 1 >= samples, "client {i} was shown the hull and both seats: {placed:?} {both_seats:?} of {samples}");
+        assert!(shown_low[i] < bar.unwrap_or(0.), "client {i} was shown the hull's energy fall: {shown_low:?}");
+    }
+}

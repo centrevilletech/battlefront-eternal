@@ -48,6 +48,9 @@ pub struct Env {
     pub max_fly_height: f64,
     /// The controller whose seat this is (the walker's replan reaches it).
     pub controller: Option<Obj>,
+    /// Whether that controller heads for an objective (its OBJECTIVE state): a 2005 bot boosts its hover or
+    /// walker then, as the 2005 unit controller does in its state 3.
+    pub objective: bool,
 }
 
 /// steerState(unit): the control's bag, made whole the
@@ -523,6 +526,9 @@ pub fn seat_analogs<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
         }
         k if k == kind::WALKER => walker_input(w, unit, request, aim, dt, env, &mut full),
         _ => stationary_input(w, unit, aim, dt, &mut full),
+    }
+    if env.objective && w.uses_swbf2() && (unit.kind == kind::HOVER || unit.kind == kind::WALKER) {
+        full.boost = true;
     }
     w.write_vehicle_intent(unit.obj, super::world::SeatIntent {
         up: if full.up != 0.0 && !full.up.is_nan() { 1.0 } else { 0.0 },

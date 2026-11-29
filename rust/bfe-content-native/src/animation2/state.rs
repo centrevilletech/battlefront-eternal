@@ -1308,12 +1308,13 @@ impl Tables {
         } else {
             s.phase_time.unwrap_or(s.elapsed)
         };
+        // The dive plays at its authored speed: the movement window ends three
+        // quarters into it (0.75 x (N - 1) / 30 s), on the rise, and the exit blend
+        // takes the body from there (stock rifleman: dive to crouch ~0.73 s, to
+        // standing ~0.9 s; stretching the whole clip into the window made it ~1.5x fast).
         if m == Motion::Roll {
-            if let (Some(window), Some(id)) = (
-                s.roll_seconds.filter(|t| t.is_finite() && *t > 0.),
-                motion.base.or(motion.lower).or(motion.upper),
-            ) {
-                motion_time = (motion_time / window).clamp(0., 1.) * c.clips[id].duration();
+            if let Some(id) = motion.base.or(motion.lower).or(motion.upper) {
+                motion_time = motion_time.clamp(0., c.clips[id].duration());
             }
         }
         let combo = s

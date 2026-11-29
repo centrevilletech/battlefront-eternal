@@ -791,17 +791,14 @@ fn displayed_hip_turns_are_bounded_through_starts_stops_and_reversals() {
 }
 
 #[test]
-fn a_dive_reaches_its_last_frame_in_the_published_window() {
+fn a_dive_plays_at_its_authored_speed_through_the_published_window() {
     let (c, _) = stride_fixture(1.);
     let clip = c.animation.named_clip("umber_test_diveforward").unwrap();
     let duration = c.animation.clips[clip].duration();
+    // The movement window closes before the clip ends; the dive is not squeezed into it.
     let window = 0.37;
-    for (elapsed, fraction) in [
-        (0., 0.),
-        (window * 0.5, 0.5),
-        (window, 1.),
-        (window * 2., 1.),
-    ] {
+    assert!(duration > window);
+    for elapsed in [0., window * 0.5, window, duration, duration * 2.] {
         let state = State {
             roll: Some(Direction::Left),
             roll_seconds: Some(window),
@@ -811,7 +808,7 @@ fn a_dive_reaches_its_last_frame_in_the_published_window() {
         };
         let pose = c.tables.sample(&c.animation, &state, 0.);
         assert_eq!(pose.motion.base, Some(clip));
-        assert_eq!(pose.motion_time, fraction * duration);
+        assert_eq!(pose.motion_time, elapsed.min(duration), "at {elapsed}");
         assert!(pose.action.is_none());
     }
 }
@@ -823,7 +820,9 @@ fn a_completed_dive_blends_out_from_its_endpoint_between_ticks() {
     class.tables =
         Tables::new(&class.animation, &def, &settings, &bfe_content::Value::Null).unwrap();
     let shoe = class.animation.rig.joint("shoe").unwrap();
-    let window = 0.37;
+    // A dive completes when its window lasts the whole clip: the dive plays at its own speed.
+    let clip = class.animation.named_clip("umber_test_diveforward").unwrap();
+    let window = class.animation.clips[clip].duration();
     let dive = State {
         tick: 8,
         roll: Some(Direction::Forward),

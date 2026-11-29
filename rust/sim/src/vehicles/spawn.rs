@@ -221,6 +221,12 @@ impl Hull {
             wheel.previous = 0.0;
         }
         self.health = self.max_health;
+        // A 2005 ground hull comes back with a full bar.
+        if let Some(boost) = self.boost {
+            self.energy = boost.bar;
+            self.boosting = false;
+            self.energy_spent = false;
+        }
         w.enable_body(self.body, true);
         self.alive = true;
         self.visible = true;

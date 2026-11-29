@@ -498,6 +498,7 @@ impl GpuResources {
         if matches!(s.pixels, Pixels::Released(_)) {
             return Err("image pixels were released after upload".into());
         }
+        let _hitch = crate::hitch::span(if s.desc.render_target { "target allocation" } else { "texture upload" });
         let d = &s.desc;
         let sampling = &p.sampling;
         let gl = &self.gl;

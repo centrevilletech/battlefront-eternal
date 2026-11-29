@@ -314,6 +314,9 @@ struct MountHud {
     // the 2005 screens name an empty seat by it.
     seat_keys: Vec<String>,
     has_energy: bool,
+    // A 2005 ground hull's boost bar (its class's EnergyBar), 0 without a boost: the vehicle record's
+    // power field carries the hull's energy against it.
+    energy_bar: f64,
 }
 struct RemoteHud {
     def_id: usize,
@@ -658,6 +661,7 @@ impl Prepared {
                 seats,
                 seat_keys,
                 has_energy,
+                energy_bar: vehicle.record.get("boost").and_then(|b| b.get("bar")).and_then(bfe_content::Value::as_f64).unwrap_or(0.),
             });
         }
         let buildings = bfe_sim::world::admit::rows::props::live_sources(&content.content.battle);
@@ -688,6 +692,7 @@ impl Prepared {
                 seats: vec![],
                 seat_keys: vec![],
                 has_energy: false,
+                energy_bar: 0.,
             });
             // Where the turret stands and how big its model is, for the
             // reticle's target search.
@@ -1099,6 +1104,9 @@ impl Hud {
         let pilot_flight = lease.2 == 0 && receiver.own.flight.is_some();
         let boost = if pilot_flight {
             Some((receiver.own.flight_power / 100.).clamp(0., 1.))
+        } else if let Some(bar) = mount.map(|m| m.energy_bar).filter(|bar| *bar > 0.) {
+            // A 2005 ground hull's boost energy, which its vehicle record carries in the power field.
+            Some((row[r::POWER] / bar).clamp(0., 1.))
         } else if mount.is_some_and(|m| m.has_energy) {
             Some(1.)
         } else {
@@ -2640,7 +2648,7 @@ mod heading_tests {
     #[test]
     fn ground_seat_uses_the_vehicle_quaternion_heading_as_it_turns() {
         use super::{k, r, Holder, Receiver};
-        let hud = empty_hud();
+        let mut hud = empty_hud();
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.own.alive = true;
         receiver.own.id = 1.;
@@ -2670,6 +2678,21 @@ mod heading_tests {
             assert!((seat.yaw - yaw).abs() < 1e-9, "yaw {yaw}: got {}", seat.yaw);
             assert_eq!(seat.holders[0], Some(Holder::Own));
         }
+
+        // A 2005 ground hull with a boost shows its energy against its class's bar; one without shows none.
+        hud.mounts.push(super::MountHud { kind: k::VEHICLE as f64, source: 0, health: 1000., icon: 0, target_icon: 0, seats: vec![], seat_keys: vec![],
+            has_energy: true, energy_bar: 50. });
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::VEHICLE as f64;
+        row[r::ID] = 7.;
+        row[r::GENERATION] = 2.;
+        row[r::SEAT_COUNT] = 2.;
+        row[r::POWER] = 20.;
+        receiver.insert_fact(k::VEHICLE, row);
+        assert_eq!(hud.ground_seat(&receiver).and_then(|s| s.boost), Some(0.4));
+        hud.mounts[0].energy_bar = 0.;
+        hud.mounts[0].has_energy = false;
+        assert_eq!(hud.ground_seat(&receiver).and_then(|s| s.boost), None);
 
         // Turret and on-foot return None.
         receiver.own.mount_kind = k::TURRET;

@@ -154,7 +154,32 @@ pub struct Input {
     pub right: f64,
     pub turn: f64,
     pub brake: bool,
+    /// The driver asks to boost (a 2005 ground hull with a boost of its class).
+    pub boost: bool,
+    /// The request is a bot's, which a hover takes whatever its stick (the 2005 unit controller's).
+    pub boost_free: bool,
 }
+
+/// A 2005 ground hull's boost as its class gives it (the content's
+/// `boost` record): the speed it boosts to, a hover's acceleration while it
+/// does (a walker has none of its own), and its energy: the bar, the balance
+/// a spent bar must refill to before the hull boosts again, and what boosting
+/// spends and the bar refills a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Boost {
+    pub speed: f64,
+    pub acceleration: Option<f64>,
+    pub bar: f64,
+    pub threshold: f64,
+    pub drain: f64,
+    pub restore: f64,
+}
+
+/// A hover keeps boosting while its forward stick is held at least this far.
+const BOOST_STICK: f64 = 0.9;
+/// A walker boosts walking forward with its stick pushed at least 0.9 of the way
+/// (the squared length the walker reads).
+const BOOST_STICK_SQUARED: f64 = 0.81;
 
 #[derive(Clone, Debug, Default)]
 pub struct Hull {
@@ -192,6 +217,13 @@ pub struct Hull {
     pub water_depth: f64,
     pub hover_class: Option<HoverClass>,
     pub legs: Option<Legs>,
+    /// A 2005 ground hull's boost (its class's), its energy, whether it boosts
+    /// this tick and whether its bar is spent (it boosts again only once the
+    /// bar has refilled to the class's threshold).
+    pub boost: Option<Boost>,
+    pub energy: f64,
+    pub boosting: bool,
+    pub energy_spent: bool,
     pub body: BodyId,
     /// Its class's dying animation's length (`fx.dying.span || 0`).
     pub dying_span: f64,
@@ -304,6 +336,15 @@ impl Hull {
         self.forward_input += (or_zero(input.forward) - self.forward_input) * response;
         self.right_input += (or_zero(input.right) - self.right_input) * response;
         let driving = (self.seat_index == 0 || self.crewed(0)) && !input.brake;
+        if let Some(boost) = self.boost {
+            let forward = or_zero(input.forward);
+            let pushed = if self.walking {
+                forward > 0.0 && forward * forward + or_zero(input.right) * or_zero(input.right) > BOOST_STICK_SQUARED
+            } else {
+                forward >= BOOST_STICK || input.boost_free
+            };
+            self.boost_step(&boost, driving && input.boost && pushed, dt);
+        }
         if !self.walking {
             // A hover: its physics, then the collision pass (its wall
             // spheres, then its springs), then its springs' forces.
@@ -427,6 +468,39 @@ impl Hull {
         // A turret's arc turns with the hull under it.
         if self.driver && self.seat_index != 0 {
             self.clamp_aim(self.seat_index);
+        }
+    }
+
+    /// One step of a 2005 ground hull's boost energy, as the hover and walker
+    /// do it each frame: asked to boost (`wanted`), it spends drain x dt and
+    /// boosts, unless its bar is spent; a spend that goes below empty spends the
+    /// bar (it still boosts that step) and leaves it at empty. Not boosting, the
+    /// bar refills restore x dt, and a spent bar is ready again once it reaches
+    /// the class's threshold; it never fills past the bar.
+    pub fn boost_step(&mut self, boost: &Boost, wanted: bool, dt: f64) {
+        if wanted && boost.speed > 0.0 {
+            let spend = boost.drain * dt;
+            if !(spend > 0.0) {
+                self.boosting = true;
+                return;
+            }
+            if !self.energy_spent {
+                self.energy -= spend;
+                if self.energy < 0.0 {
+                    self.energy_spent = true;
+                    self.energy = 0.0;
+                }
+                self.boosting = true;
+                return;
+            }
+        }
+        self.boosting = false;
+        self.energy += boost.restore * dt;
+        if boost.threshold <= self.energy {
+            self.energy_spent = false;
+            if boost.bar < self.energy {
+                self.energy = boost.bar;
+            }
         }
     }
 
@@ -613,4 +687,53 @@ pub fn apply_axis_angle(v: &mut Vector3, axis: &Vector3, angle: f64) {
     let mut q = Quaternion::default();
     q.set_from_axis_angle(axis, angle);
     v.apply_quaternion(&q);
+}
+
+#[cfg(test)]
+mod boost_tests {
+    use super::{Boost, Hull};
+
+    fn invented() -> Boost {
+        Boost { speed: 23.0, acceleration: Some(77.0), bar: 40.0, threshold: 15.0, drain: 16.0, restore: 6.0 }
+    }
+
+    #[test]
+    fn a_boost_spends_its_bar_and_a_spent_bar_waits_for_its_threshold() {
+        let b = invented();
+        let mut hull = Hull { boost: Some(b), energy: 40.0, ..Hull::default() };
+        // Half-second steps spend 8 of the 40: the fifth leaves it at exactly empty and the sixth, going below,
+        // spends the bar yet still boosts.
+        let mut steps = 0;
+        while !hull.energy_spent {
+            hull.boost_step(&b, true, 0.5);
+            assert!(hull.boosting);
+            steps += 1;
+        }
+        assert_eq!((steps, hull.energy), (6, 0.0));
+        // Spent, it does not boost however long it is asked to, and refills 3 a step until the threshold.
+        for refilled in [3.0, 6.0, 9.0, 12.0] {
+            hull.boost_step(&b, true, 0.5);
+            assert!(!hull.boosting && hull.energy_spent);
+            assert_eq!(hull.energy, refilled);
+        }
+        hull.boost_step(&b, true, 0.5);
+        assert!(!hull.boosting && !hull.energy_spent && hull.energy == 15.0);
+        hull.boost_step(&b, true, 0.5);
+        assert!(hull.boosting && hull.energy == 7.0);
+        // Not asked, it refills and never past the bar.
+        for _ in 0..40 {
+            hull.boost_step(&b, false, 0.5);
+        }
+        assert!(!hull.boosting && hull.energy == 40.0);
+    }
+
+    #[test]
+    fn a_boost_that_costs_nothing_never_runs_out() {
+        let b = Boost { drain: 0.0, ..invented() };
+        let mut hull = Hull { boost: Some(b), energy: 1.0, ..Hull::default() };
+        for _ in 0..100 {
+            hull.boost_step(&b, true, 0.5);
+        }
+        assert!(hull.boosting && hull.energy == 1.0);
+    }
 }

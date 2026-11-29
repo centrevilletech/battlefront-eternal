@@ -60,6 +60,25 @@ class EffectBindings(unittest.TestCase):
         self.assertEqual(placed[0]["effect"], "wisp")
         self.assertEqual(placed[0]["matrix"][12:15], [2, 11.25, 5])
         self.assertEqual(missing, [("lamp", "wisp", "Foot")])
+        self.assertNotIn("repeat", placed[0], "an effect attached without a pause plays once")
+
+    def test_an_attached_effect_keeps_its_pause_before_it_plays_again(self):
+        props = [("GeometryName", "Spindle"), ("AttachEffect", "glimmer"), ("AttachToHardPoint", "Tip 7.5"),
+                 ("AttachEffect", "drizzle"), ("AttachToHardPoint", "Tip"), ("AttachEffect", "fizz"),
+                 ("AttachToHardPoint", "Tip soon")]
+        placed, _ = fx.placements(
+            [{"class": "Lamp", "name": "east", "props": [], "xfrm": (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)}],
+            {"lamp": props}, {"spindle": {"names": ["tip"], "model": [list(IDENTITY)]}})
+        self.assertEqual([(p["effect"], p["hardpoint"], p.get("repeat")) for p in placed],
+                         [("glimmer", "Tip", 7.5), ("drizzle", "Tip", None), ("fizz", "Tip", None)])
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            pack = {"version": fx.PACK_VERSION, "hdr": None, "bloomFromLevel": True, **{k: {} for k in
+                    ("effects", "models", "textures", "bindings", "mounts", "links", "rounds", "beams")}}
+            (out / "effects.json").write_text(json.dumps(pack))
+            self.assertFalse(fx.pack_current(out), "a pack from before the pauses were kept is prepared again")
+            (out / "effects.json").write_text(json.dumps({**pack, "attachRepeat": True}))
+            self.assertTrue(fx.pack_current(out))
 
     def test_mounted_round_inherits_its_visual_settings(self):
         catalog = {"entc": {}, "expc": {}, "wpnc": {"spout": odf("spout", "cannon", ("OrdnanceName", "pip"))},
@@ -77,7 +96,7 @@ class EffectBindings(unittest.TestCase):
             self.assertEqual(fx.glow_textures({"ordc/a": {"base": base}}), {fx.GLOW_TEXTURE})
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
-            pack = {"version": fx.PACK_VERSION, "hdr": None, "bloomFromLevel": True, **{k: {} for k in
+            pack = {"version": fx.PACK_VERSION, "hdr": None, "bloomFromLevel": True, "attachRepeat": True, **{k: {} for k in
                     ("effects", "models", "textures", "bindings", "mounts", "links", "beams")},
                     "rounds": {"ordc/a": {"base": "beam"}}, "missing": {"textures": []}}
             (out / "effects.json").write_text(json.dumps(pack))
@@ -158,7 +177,7 @@ class EffectBindings(unittest.TestCase):
     def test_a_pack_without_the_world_bloom_is_prepared_again(self):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
-            pack = {"version": fx.PACK_VERSION, **{k: {} for k in
+            pack = {"version": fx.PACK_VERSION, "attachRepeat": True, **{k: {} for k in
                     ("effects", "models", "textures", "bindings", "mounts", "links", "rounds", "beams")}}
             (out / "effects.json").write_text(json.dumps(pack))
             self.assertFalse(fx.pack_current(out))
@@ -265,13 +284,29 @@ class EffectBindings(unittest.TestCase):
             with redirect_stdout(StringIO()), redirect_stderr(errors):
                 fx.write_pack(None, Path(tmp), "pond", {"script": "wind", "calls": []})
             pack = json.loads((Path(tmp) / "maps/pond/effects/wind/effects.json").read_bytes())
-        self.assertEqual(list(pack["effects"]), ["fine"])
+        # Fields nothing reads that nest too deep cost the effect only those fields.
+        self.assertEqual(sorted(pack["effects"]), ["extension", "fine"])
+        self.assertNotIn("extension", pack["extensions"])
+        self.assertIn("unused fields of effect extension", errors.getvalue())
         reasons = {row["resource"]: row["reason"] for row in pack["missing"]["invalid"]}
+        self.assertNotIn("extension", reasons)
         for name, why in (("hundred", "scope nesting"), ("fourhundred", "scope nesting"),
-                          ("extension", "prepared effect nesting"), ("overrun", "truncated DATA"),
-                          ("wide", "value count 255")):
+                          ("overrun", "truncated DATA"), ("wide", "value count 255")):
             self.assertIn(why, reasons[name])
             self.assertIn(name, errors.getvalue())
+
+    def test_a_pack_that_refused_an_effect_for_its_unused_fields_is_prepared_again(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            pack = {"version": fx.PACK_VERSION, "hdr": None, "bloomFromLevel": True, "attachRepeat": True, "rounds": {}, **{k: {} for k in
+                    ("effects", "models", "textures", "bindings", "mounts", "links", "beams")}}
+            refused = {**pack, "missing": {"invalid": [{"resource": "coil", "reason": "ValueError: prepared effect nesting exceeds 32"}]}}
+            (out / "effects.json").write_text(json.dumps(refused))
+            self.assertFalse(fx.pack_current(out))
+            # A refusal the current preparation makes itself is not prepared again at every start.
+            deep = {**pack, "missing": {"invalid": [{"resource": "coil", "reason": "ValueError: prepared emitter nesting exceeds 32"}]}}
+            (out / "effects.json").write_text(json.dumps(deep))
+            self.assertTrue(fx.pack_current(out))
 
     def test_cyclic_class_contributes_no_effects(self):
         catalog = {"ordc": {"twist": odf("twist", "twist", ("TrailEffect", "loop")),

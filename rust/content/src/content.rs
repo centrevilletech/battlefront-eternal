@@ -240,6 +240,85 @@ pub fn craft_rigs(battle: &Battle, side: &str, rigs: &Value, buf: &[u8], index: 
     Ok(out)
 }
 
+/// The lowest point of each 2005 craft model of a side at its bind pose
+/// (`craftrigs.json` and its vertex buffer, eight floats a vertex, each part in
+/// the space of its bone), by lower-case model name. The 2005 game rests a
+/// parked flyer whose class gives no LandedHeight of its own with the bottom of
+/// its model's box on the deck: this is that bottom.
+pub fn craft_model_floors(rigs: &Value, buf: &[u8]) -> Result<Vec<(String, f64)>, String> {
+    let floats = f32s(buf).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    let Some(models) = rigs.get("models").and_then(Value::as_object) else {
+        return Ok(out);
+    };
+    for (name, model) in models.entries() {
+        let bones: &[Value] = model.get("bones").and_then(Value::as_array).unwrap_or(&[]);
+        let local = |b: &Value| -> [f64; 16] {
+            let mut m = [0.0; 16];
+            m[0] = 1.0; m[5] = 1.0; m[10] = 1.0; m[15] = 1.0;
+            if let Some(values) = b.get("local").and_then(Value::as_array).filter(|v| v.len() == 16) {
+                for (k, v) in values.iter().enumerate() {
+                    m[k] = v.as_f64().unwrap_or(m[k]);
+                }
+            }
+            m
+        };
+        // Each bone's bind matrix in the model's space, parents first (a parent
+        // listed after its child, or missing, counts as the model's root).
+        let mut world: Vec<Option<[f64; 16]>> = vec![None; bones.len()];
+        for _ in 0..bones.len() {
+            for i in 0..bones.len() {
+                if world[i].is_some() {
+                    continue;
+                }
+                let parent = bones[i].get("parent").and_then(Value::as_f64).filter(|p| *p >= 0.0).map(|p| p as usize);
+                world[i] = match parent.filter(|&p| p < bones.len() && p != i) {
+                    None => Some(local(&bones[i])),
+                    Some(p) => world[p].map(|w| mul4(&w, &local(&bones[i]))),
+                };
+            }
+        }
+        let names: Vec<String> = bones
+            .iter()
+            .map(|b| b.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase())
+            .collect();
+        let mut floor = f64::INFINITY;
+        for part in model.get("parts").and_then(Value::as_array).unwrap_or(&[]) {
+            let bone = part.get("bone").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let matrix = names.iter().position(|n| *n == bone).and_then(|i| world[i]);
+            let start = part.get("vertexOffset").and_then(Value::as_f64).unwrap_or(-1.0);
+            let count = part.get("vertexCount").and_then(Value::as_f64).unwrap_or(0.0);
+            if start < 0.0 || count <= 0.0 {
+                continue;
+            }
+            let (start, count) = (start as usize / 4, count as usize);
+            for v in 0..count {
+                let Some(p) = floats.get(start + v * 8..start + v * 8 + 3) else {
+                    return Err(format!("craft model '{name}': vertex {v} outside the buffer"));
+                };
+                let (x, y, z) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+                let height = match matrix {
+                    Some(m) => m[1] * x + m[5] * y + m[9] * z + m[13],
+                    None => y,
+                };
+                floor = floor.min(height);
+            }
+        }
+        if floor.is_finite() {
+            out.push((name.to_ascii_lowercase(), floor));
+        }
+    }
+    Ok(out)
+}
+
+/// `a * b` for column-major 4 x 4 matrices.
+fn mul4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    std::array::from_fn(|i| {
+        let (row, col) = (i % 4, i / 4);
+        (0..4).map(|k| a[row + 4 * k] * b[k + 4 * col]).sum()
+    })
+}
+
 fn floats(bytes: &[u8]) -> Result<Rc<[f32]>, String> {
     Ok(Rc::from(f32s(bytes).map_err(|e| e.to_string())?))
 }
@@ -785,6 +864,25 @@ impl Content {
 #[cfg(test)]
 mod craft_rig_tests {
     use super::*;
+
+    // An invented craft: a root, a strut bone 1.5 m below it (a child listed
+    // before its parent), and a part on each: the floor is the strut part's
+    // lowest vertex in the model's space.
+    #[test]
+    fn a_craft_models_floor_is_its_lowest_vertex_at_bind_pose() {
+        let rigs = crate::json::parse_bytes(br#"{"models":{"Sled":{"bones":[
+            {"name":"strut","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,-1.5,0,1]},
+            {"name":"Root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],
+            "parts":[{"bone":"root","vertexOffset":0,"vertexCount":1},{"bone":"STRUT","vertexOffset":32,"vertexCount":2}]}}}"#).unwrap();
+        let vertices: [[f32; 8]; 3] = [[0.0, -0.4, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [2.0, -0.25, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]];
+        let buf: Vec<u8> = vertices.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        let floors = craft_model_floors(&rigs, &buf).unwrap();
+        assert_eq!(floors.len(), 1);
+        assert_eq!(floors[0].0, "sled");
+        assert!((floors[0].1 - -1.75).abs() < 1e-6, "{}", floors[0].1);
+        // A part reaching past the buffer is an error, not a silent floor.
+        assert!(craft_model_floors(&rigs, &buf[..64]).is_err());
+    }
 
     fn part(texture: &str) -> crate::models::Part {
         crate::models::Part {

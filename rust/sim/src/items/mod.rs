@@ -818,7 +818,7 @@ mod tests {
         fn waver(&mut self) -> f64 { unimplemented!() }
         fn spin(&mut self) -> f64 { unimplemented!() }
         fn explosion(&mut self, _def: &Field, _position: Vec3, _owner: OrdnanceOwner) { unimplemented!() }
-        fn hit(&mut self, _body: Ref<Body>, _def: DefArg, _owner: OrdnanceOwner, _direction: Vec3) { unimplemented!() }
+        fn hit(&mut self, _body: Ref<Body>, _def: DefArg, _owner: OrdnanceOwner, _direction: Vec3, _point: Vec3) { unimplemented!() }
         fn hit_unit(&mut self, _unit: Ref<Unit>, _def: DefArg, _point: Point, _owner: OrdnanceOwner, _part: Nullable<HitPart>, _direction: Vec3) { unimplemented!() }
         fn projectile(&mut self, _shot: Shot, _kind: ShotKind) { unimplemented!() }
         fn launch(&mut self, _bolt: Ref<Bolt>, _tick: Nullable<f64>) { unimplemented!() }

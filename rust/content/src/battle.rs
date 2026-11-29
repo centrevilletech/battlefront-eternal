@@ -239,6 +239,10 @@ pub struct Swbf2Battle {
     pub common_anim_banks: Value,
     pub common_anim_bin: Rc<[u8]>,
     pub side_anim_banks: Vec<(String, Value, Rc<[u8]>)>,
+    /// Each side's craft models' lowest points at bind pose, by lower-case model
+    /// name (`sides/<side>/craftrigs.json`; none for a copy prepared without it):
+    /// where a parked flyer without a LandedHeight of its own rests.
+    pub craft_model_floors: Vec<(String, f64)>,
     /// Ordered animation bank names per `"<side>/<class>"` (common first, then
     /// unit-specific side banks so overrides win).
     pub unit_anim_banks: Vec<(String, Vec<String>)>,
@@ -666,6 +670,7 @@ impl Battle {
 
         let mut raw_sides: Vec<SideFiles> = Vec::new();
         let mut side_anim_banks: Vec<(String, Value, Rc<[u8]>)> = Vec::new();
+        let mut craft_model_floors: Vec<(String, f64)> = Vec::new();
         let mut unit_anim_banks: Vec<(String, Vec<String>)> = Vec::new();
         let mut unit_clip_names: Vec<(String, HashMap<String, Vec<String>>)> = Vec::new();
         let mut roster = RosterReport {
@@ -790,6 +795,13 @@ impl Battle {
             let units_file = Value::Object(Rc::new(units_file_obj));
 
             side_anim_banks.push((sname.clone(), s_anim_json, s_anim_bin));
+            let rigs_path = format!("{dir}/craftrigs.json");
+            if let Some(rigs) = f.optional_json_strict(&rigs_path)? {
+                let buf = f.bin(&format!("{dir}/craftrigs.bin"))?;
+                craft_model_floors.extend(
+                    crate::content::craft_model_floors(&rigs, &buf).map_err(|e| format!("{rigs_path}: {e}"))?,
+                );
+            }
             raw_sides.push(SideFiles {
                 name: sname.clone(),
                 dir,
@@ -974,6 +986,7 @@ impl Battle {
             common_anim_banks: common_anim_banks.clone(),
             common_anim_bin: common_anim_bin.clone(),
             side_anim_banks,
+            craft_model_floors,
             unit_anim_banks,
             unit_clip_names,
             roster,

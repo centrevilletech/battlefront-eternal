@@ -207,7 +207,7 @@ pub enum ShellTransition {
     /// User decision on the 3-button hosted server close dialog (`0` = KeepRunning,
     /// `1` = StopAndQuit, `2` = Cancel).
     HostCloseDecision(usize),
-    /// Close the application (`EXIT TO WINDOWS` confirmed).
+    /// Close the application (`EXIT TO <system>` confirmed).
     Exit,
     /// `EXPORT CONTENT` or `IMPORT CONTENT` on the main menu.
     ContentTransfer(bfe_shell::screens::TransferKind),

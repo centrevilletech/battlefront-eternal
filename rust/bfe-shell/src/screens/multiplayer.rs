@@ -925,7 +925,7 @@ impl ShellApp {
                     self.popup = None;
                     self.sound_queue.push("shell_menu_accept");
                 }
-                // Confirming `YES` on `EXIT TO WINDOWS?` plays `"shell_menu_exit"`
+                // Confirming `YES` on `EXIT TO <system>?` plays `"shell_menu_exit"`
                 // and emits `ShellAction::ExitToWindows`; `NO` plays `"shell_menu_cancel"`.
                 PopupState::ConfirmExit { selected_yes, .. } => {
                     self.popup = None;
@@ -980,7 +980,7 @@ impl ShellApp {
             }
             // `MAIN MENU`: opens `Singleplayer`, `Multiplayer`, `Options`, or
             // `Profile`, shows the desktop notice for content transfer, or
-            // opens the `EXIT TO WINDOWS?` confirmation popup.
+            // opens the `EXIT TO <system>?` confirmation popup.
             ScreenId::Main => {
                 let rows = self.rows_for(screen);
                 let idx = self.selected_row_index(screen);
@@ -1035,11 +1035,11 @@ impl ShellApp {
                             self.add_game(family);
                         }
                     }
-                    // `EXIT TO WINDOWS` opens the `YES`/`NO` confirmation dialog.
+                    // `EXIT TO <system>` opens the `YES`/`NO` confirmation dialog.
                     "quit" => {
                         self.sound_queue.push("shell_menu_enter");
                         self.popup = Some(PopupState::ConfirmExit {
-                            message: "EXIT TO WINDOWS?".to_string(),
+                            message: bfe_battle_ui::system_name::exit_question(),
                             selected_yes: false,
                         });
                     }

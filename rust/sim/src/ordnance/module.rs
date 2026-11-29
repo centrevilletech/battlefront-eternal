@@ -763,11 +763,11 @@ impl World for JsWorld<'_, '_> {
         import_explosion(&BlastArgs { def_tag, def, position, owner });
     }
 
-    fn hit(&mut self, body: Ref<Body>, def: DefArg, owner: OrdnanceOwner, direction: Vec3) {
+    fn hit(&mut self, body: Ref<Body>, def: DefArg, owner: OrdnanceOwner, direction: Vec3, point: Vec3) {
         if crate::units::f3::active_in(&self.w.units) {
             let packet = crate::units::f3_props::hit_policy_in(self.w, def);
             crate::combat::live::hit_body_packet_in(self.w, body, packet, owner,
-                Some(three::Vector3::new(direction[0], direction[1], direction[2])),
+                Some(three::Vector3::new(direction[0], direction[1], direction[2])), Some(three::Vector3::new(point[0], point[1], point[2])),
                 self.recon.as_mut().expect("native world services").reborrow());
             return;
         }

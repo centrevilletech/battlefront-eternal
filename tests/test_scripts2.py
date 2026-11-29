@@ -45,7 +45,7 @@ def write_effect_pack(directory, map_id="loom", mission="loomc_spin"):
     pack = directory / "maps" / map_id / "effects" / mission / "effects.json"
     pack.parent.mkdir(parents=True, exist_ok=True)
     tables = {k: {} for k in ("effects", "models", "textures", "bindings", "mounts", "links", "rounds", "beams")}
-    pack.write_text(json.dumps({"version": PACK_VERSION, **tables, "hdr": None, "bloomFromLevel": True}))
+    pack.write_text(json.dumps({"version": PACK_VERSION, **tables, "hdr": None, "bloomFromLevel": True, "attachRepeat": True}))
     return True
 
 

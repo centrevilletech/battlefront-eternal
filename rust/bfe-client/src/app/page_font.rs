@@ -69,4 +69,60 @@ mod tests {
         assert!(pixels.iter().any(|&a| a > 0));
         assert!(font.glyphs[&0x2026].advance > 0.);
     }
+
+    // A label's width as the page button lays it out (theme.slint, button.slint): glyph advances
+    // with kerning, the look's letter spacing per glyph, and the button's side padding.
+    fn button_width(font: &fontdue::Font, text: &str, size: f32, tracking: f32) -> f32 {
+        let chars: Vec<char> = text.chars().collect();
+        let mut width = 0.;
+        for (i, &c) in chars.iter().enumerate() {
+            width += font.metrics(c, size).advance_width + size * tracking;
+            if let Some(&next) = chars.get(i + 1) {
+                width += font.horizontal_kern(c, next, size).unwrap_or(0.);
+            }
+        }
+        width + 2. * 1.4 * size
+    }
+
+    // Every exit row ("EXIT TO ENDEAVOUROS" is the longest) fits the main and pause menus' column
+    // in every look at every window size: the column grows to its widest row up to 86vw - 16px.
+    // A name that could not would be shown as LINUX instead.
+    #[test]
+    fn every_exit_label_fits_the_menu_column_at_every_size() {
+        let load = |bytes: &[u8]| fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap();
+        let w700 = load(include_bytes!("../../assets/fonts/saira-700.ttf"));
+        let w800 = load(include_bytes!("../../assets/fonts/saira-800.ttf"));
+        let w800n = load(include_bytes!("../../assets/fonts/saira-800-normal.ttf"));
+        let sizes: [(f32, f32); 11] = [
+            (640., 360.), (640., 480.), (800., 600.), (1024., 768.), (1280., 720.), (1280., 1024.),
+            (1366., 768.), (1920., 1080.), (2560., 1080.), (2560., 1440.), (3840., 2160.),
+        ];
+        let mut widest = (0., String::new());
+        for name in bfe_battle_ui::system_name::all_names() {
+            let label = format!("EXIT TO {name}");
+            for (vw, vh) in sizes {
+                let column = 0.86 * vw - 16.;
+                let bf2_size = (2.2 * vh / 100.).clamp(15., 23.);
+                let bf2_label = bfe_ui::format_label(&label, false);
+                let looks = [
+                    ("bf1", button_width(&w700, &label, 16., 0.16)),
+                    ("eternal", button_width(&w700, &label, 16., 0.24)),
+                    ("bf2", button_width(&w800, &bf2_label, bf2_size, 0.02)),
+                    ("bf2", button_width(&w800n, &bf2_label, bf2_size, 0.02)),
+                ];
+                for (look, width) in looks {
+                    assert!(width <= column, "{label} in {look} at {vw}x{vh}: {width} > {column}");
+                    if width > widest.0 {
+                        widest = (width, format!("{label} {look} {vw}x{vh}"));
+                    }
+                }
+            }
+        }
+        eprintln!("widest exit row: {:.1}px ({})", widest.0, widest.1);
+        // The main menu already shows PROFILE MANAGEMENT in the same column: for scale.
+        eprintln!(
+            "PROFILE MANAGEMENT, eternal look: {:.1}px",
+            button_width(&w700, "PROFILE MANAGEMENT", 16., 0.24)
+        );
+    }
 }

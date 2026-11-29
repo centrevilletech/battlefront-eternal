@@ -130,6 +130,11 @@ fn joint_motion(found: &bfe_content::content::CraftRig, joint: &str) -> Option<J
                 node.copy_quaternion(&rig.bind_q[i]);
                 node.position = rig.bind_p[i];
             }
+            // The root keeps its bind position, as the drawn craft's does
+            // (flight_view `CraftRig::pose_at`).
+            if i == root {
+                node.position = rig.bind_p[i];
+            }
         }
         rig.tree.update_matrix_world(rig.root, true);
         let mut moved = rig.tree.node(id).matrix_world;

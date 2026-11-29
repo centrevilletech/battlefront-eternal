@@ -346,6 +346,14 @@ impl Root {
         }
     }
 
+    /// A 2005 ground hull's boost energy, whether it boosts and whether its bar is spent, by its place in
+    /// the store; None for a hull without a boost. An observation for tests and tools.
+    pub fn vehicle_boost(&self, hull: u32) -> Option<(f64, bool, bool)> {
+        let (_, v) = self.sim.store.vehicle.iter().find(|(r, _)| r.slot == hull)?;
+        if v.flying { return None; }
+        Some((v.power?, v.boosting == Some(true), v.boost_exhausted == Some(true)))
+    }
+
     /// Every living vehicle with a seat held: its place in the store, its class name, its speed, the
     /// stick inputs its pilot gave (forward, right) and whether it sleeps. An observation for tests and
     /// tools; nothing in a battle reads it.

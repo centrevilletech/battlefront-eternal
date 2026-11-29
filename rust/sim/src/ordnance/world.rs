@@ -236,7 +236,8 @@ pub trait World {
     fn waver(&mut self) -> f64;
     fn spin(&mut self) -> f64;
     fn explosion(&mut self, def: &Field, position: Vec3, owner: OrdnanceOwner);
-    fn hit(&mut self, body: Ref<Body>, def: DefArg, owner: OrdnanceOwner, direction: Vec3);
+    /// A round struck a body at `point`, travelling along `direction`.
+    fn hit(&mut self, body: Ref<Body>, def: DefArg, owner: OrdnanceOwner, direction: Vec3, point: Vec3);
     fn hit_unit(&mut self, unit: Ref<Unit>, def: DefArg, point: Point, owner: OrdnanceOwner, part: Nullable<HitPart>, direction: Vec3);
     fn projectile(&mut self, shot: Shot, kind: ShotKind);
     fn launch(&mut self, bolt: Ref<Bolt>, tick: Nullable<f64>);

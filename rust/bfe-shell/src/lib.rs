@@ -1,7 +1,7 @@
 #![deny(warnings, clippy::all)]
 
 //! Front-end shell menus (`MAIN MENU`, `SINGLEPLAYER`, `INSTANT ACTION`,
-//! `OPTIONS`, `PROFILE MANAGEMENT`, `MULTIPLAYER`, `EXIT TO WINDOWS`), click gate,
+//! `OPTIONS`, `PROFILE MANAGEMENT`, `MULTIPLAYER`, `EXIT TO <system>`), click gate,
 //! screen media transitions, shell audio/music, loading timeline, and launch state.
 //! Ports `src/shell/*.js`, and `src/mission.js` to native Rust.
 

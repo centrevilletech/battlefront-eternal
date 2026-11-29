@@ -98,3 +98,5 @@ mod space_doors;
 pub(crate) mod ground_doors;
 #[cfg(test)]
 mod swbf2_guns_census;
+#[cfg(test)]
+mod swbf2_ordnance_census;

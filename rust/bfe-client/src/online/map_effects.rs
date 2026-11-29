@@ -24,6 +24,10 @@ struct Instance {
     volume: Option<super::steam::Volume>,
     // A fountain's slot and pool levels, for the Enhanced jets.
     fountain: Option<super::fountains::Fountain>,
+    // Seconds after it ends before it plays again (0: once), and the
+    // seconds it has rested so far.
+    repeat: f64,
+    rested: f64,
 }
 
 /// EnvironmentWakes: the last eight places the player moved through near a
@@ -120,6 +124,8 @@ impl MapEffects {
                 center: [position[0], position[1] + 8., position[2]],
                 handle: None,
                 warmup: warmups.get(group).copied().unwrap_or(0.),
+                repeat: item.repeat,
+                rested: 0.,
             });
         }
         // `Math.max(90, lighting.fade.value.y)`: the near scene's end.
@@ -133,8 +139,11 @@ impl MapEffects {
             .flatten()
             .filter_map(|name| if name == "destruction-blast" { Some((name.clone(), usize::MAX)) } else { names.iter().find(|(n, _)| n == name).cloned() })
             .collect();
-        if wanted.is_some() {
+        if let Some(wanted) = &wanted {
             eprintln!("fx-map placed={} of {} reach={}", instances.len(), content.environment_instances.len(), end.max(90.));
+            for name in wanted.iter().filter(|name| *name != "destruction-blast" && !names.iter().any(|(n, _)| n == *name)) {
+                eprintln!("fx-map unknown effect {name}");
+            }
         }
         Self { instances, reach: end.max(90.), camera: None, enhanced: true, jets: false, volumes: Vec::with_capacity(32), fountains: Vec::with_capacity(8), started: 0, visible: 0, show, show_next: 0, show_clock: 0., show_handle: None, blasts: Vec::new(), wakes: Wakes::new(), report: wanted.map(|_| 0.) }
     }
@@ -253,6 +262,17 @@ impl MapEffects {
                 (false, Some(handle)) => {
                     effects.kill(handle);
                     i.handle = None;
+                    i.rested = 0.;
+                }
+                (true, Some(handle)) if i.repeat > 0. && !effects.playing(handle) => {
+                    i.rested += dt;
+                    if i.rested >= i.repeat {
+                        i.rested = 0.;
+                        i.handle = effects.start_turned(i.group, i.position, [0.; 3], i.turn, at as u32 + 1);
+                        if i.handle.is_some() {
+                            self.started += 1;
+                        }
+                    }
                 }
                 _ => {}
             }

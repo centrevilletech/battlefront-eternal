@@ -52,9 +52,19 @@ fn axes(v: &Hull) -> Axes {
 fn drive(v: &mut Hull, h: &HoverClass, forward: &Vector3, right: &Vector3, up_y: f64, fwd: f64, side: f64, brake: bool, dt: f64) {
     let throttle = max(abs(fwd), abs(side));
     let grip = max(up_y, 0.0) * v.support * dt;
-    let rate = lerp(v.deceleration, v.acceleration, throttle) * (if brake { 2.0 } else { 1.0 }) * grip;
+    // A 2005 hover boosting forward runs toward its BoostSpeed at its BoostAcceleration.
+    let boost = v.boost.filter(|_| v.boosting && fwd >= 0.0);
+    let rate = match boost {
+        Some(b) => b.acceleration.unwrap_or(0.0),
+        None => lerp(v.deceleration, v.acceleration, throttle) * (if brake { 2.0 } else { 1.0 }),
+    } * grip;
     let traction = h.traction * grip;
-    let along = (if fwd >= 0.0 { v.speed } else { v.reverse_speed }) * fwd - v.velocity.dot(forward);
+    let top = match boost {
+        Some(b) => b.speed,
+        None if fwd >= 0.0 => v.speed,
+        None => v.reverse_speed,
+    };
+    let along = top * fwd - v.velocity.dot(forward);
     v.velocity.add_scaled_vector(forward, clamp(along, -rate, rate));
     // +x is the hull's left: strafing right moves it along -x.
     let across = -v.strafe_speed * side - v.velocity.dot(right);
@@ -332,4 +342,33 @@ pub fn rest_height(h: &HoverClass) -> f64 {
         }
     }
     (low + high) / 2.0
+}
+
+#[cfg(test)]
+mod boost_tests {
+    use super::{drive, Hull, HoverClass};
+    use crate::vehicles::hull::Boost;
+    use three::Vector3;
+
+    #[test]
+    fn a_boosting_hover_runs_toward_its_boost_speed_at_its_boost_acceleration() {
+        let forward = Vector3::new(0.0, 0.0, 1.0);
+        let right = Vector3::new(1.0, 0.0, 0.0);
+        let class = HoverClass { traction: 10.0, ..HoverClass::default() };
+        let boost = Boost { speed: 20.0, acceleration: Some(100.0), bar: 50.0, threshold: 20.0, drain: 20.0, restore: 7.5 };
+        let mut hull = Hull { speed: 9.0, reverse_speed: 7.0, acceleration: 7.0, deceleration: 5.5, support: 1.0, boost: Some(boost), ..Hull::default() };
+        drive(&mut hull, &class, &forward, &right, 1.0, 1.0, 0.0, false, 0.1);
+        assert!((hull.velocity.z - 0.7).abs() < 1e-12, "cruise: Acceleration 7 for 0.1 s");
+        hull.velocity = Vector3::new(0.0, 0.0, 0.0);
+        hull.boosting = true;
+        drive(&mut hull, &class, &forward, &right, 1.0, 1.0, 0.0, false, 0.1);
+        assert!((hull.velocity.z - 10.0).abs() < 1e-12, "boost: BoostAcceleration 100 for 0.1 s");
+        for _ in 0..10 {
+            drive(&mut hull, &class, &forward, &right, 1.0, 1.0, 0.0, false, 0.1);
+        }
+        assert!((hull.velocity.z - 20.0).abs() < 1e-12, "boost: held at BoostSpeed");
+        // Reversing never boosts.
+        drive(&mut hull, &class, &forward, &right, 1.0, -1.0, 0.0, false, 0.1);
+        assert!((hull.velocity.z - (20.0 - 0.7)).abs() < 1e-9);
+    }
 }

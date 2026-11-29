@@ -77,7 +77,8 @@ pub fn flights(w: &mut World, players: &Players) {
     for i in 0..w.sim.store.vehicles.vehicles.len() {
         let hull = w.sim.store.vehicles.vehicles[i];
         let Some(v) = w.sim.store.vehicle.get(hull) else { continue };
-        if !v.flying { continue; }
+        // A 2005 ground hull's driver keys carry his boost request (seat_keys); a 2004 ground hull has none.
+        if !v.flying && w.movement.family() != bfe_family::GameFamily::Swbf2 { continue; }
         let pilot = v.seats.first().and_then(|s| s.lease).and_then(|l| w.sim.store.seat_lease.get(l)).and_then(|l| l.unit);
         let keys = pilot.and_then(|u| {
             if w.sim.store.unit.get(u)?.network_human != Some(true) { return None; }

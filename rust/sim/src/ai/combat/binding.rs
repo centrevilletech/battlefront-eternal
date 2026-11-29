@@ -21,6 +21,24 @@ use super::perception::{
 use super::weapons_ai::{consume_fire, def_at, rebuild_protected_humans, selected_weapon, sensor_range, Shared};
 use super::world::{Curves, Obj, Ref, World};
 
+/// One step of a 2005 bot's own aim-error sphere: its direction is the error
+/// the bot puts on its aim at any target, its radius the error other bots put
+/// on their aim at it. Both aims step it (the Classic one and the Enhanced
+/// one), so an Enhanced bot misses as the game's bots do.
+pub(crate) fn step_own_aim_miss<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, dt: f64) {
+    let vel = w.unit_velocity(unit).unwrap_or_default();
+    let (kind, max_speed) = w.unit_weapon_motion(unit);
+    let radius = super::perception::bound_radius(w, unit);
+    let opp_skill = w.opposing_team_skill(w.unit_scalars(unit).team);
+    let is_vehicle = !matches!(kind, 0.0 | 1.0 | 3.0);
+    let rz = (w.uniform_a() - 0.5) * 2.0;
+    let ry = (w.uniform_a() - 0.5) * 2.0;
+    let rx = (w.uniform_a() - 0.5) * 2.0;
+    let motion_flags = w.unit_evasion_flags(unit);
+    let p = w.ctl_mut(controller).perception.as_mut().unwrap();
+    p.miss.step(dt, &vel, max_speed, radius, kind, is_vehicle, opp_skill, (rx, ry, rz), motion_flags);
+}
+
 /// The combat services' battle state.
 #[derive(Clone, Debug, Default)]
 pub struct CombatAi {
@@ -256,17 +274,7 @@ impl CombatAi {
             return None;
         }
         if w.uses_swbf2() {
-            let vel = w.unit_velocity(unit).unwrap_or_default();
-            let (kind, max_speed) = w.unit_weapon_motion(unit);
-            let radius = super::perception::bound_radius(w, unit);
-            let opp_skill = w.opposing_team_skill(w.unit_scalars(unit).team);
-            let is_vehicle = !matches!(kind, 0.0 | 1.0 | 3.0);
-            let rz = (w.uniform_a() - 0.5) * 2.0;
-            let ry = (w.uniform_a() - 0.5) * 2.0;
-            let rx = (w.uniform_a() - 0.5) * 2.0;
-            let motion_flags = w.unit_evasion_flags(unit);
-            let p = w.ctl_mut(controller).perception.as_mut().unwrap();
-            p.miss.step(dt, &vel, max_speed, radius, kind, is_vehicle, opp_skill, (rx, ry, rz), motion_flags);
+            step_own_aim_miss(w, controller, unit, dt);
         }
         let desired = w.forward(unit);
         let curves = curves_of(w, controller, unit);

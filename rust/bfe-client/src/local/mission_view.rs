@@ -437,6 +437,7 @@ pub(crate) struct History {
     previous_lock: Option<(LifeId, u32, LockedPose)>,
     local_life: Option<LifeId>,
     hit_cursor: u32,
+    strike_cursor: u32,
     delivered: u32,
     sequence: u32,
     sampled: bool,
@@ -468,6 +469,7 @@ impl History {
             previous_lock: None,
             local_life: None,
             hit_cursor: 0,
+            strike_cursor: 0,
             delivered: 0,
             sequence: 0,
             sampled: false,
@@ -595,6 +597,16 @@ impl History {
                 }
             }
             self.hit_cursor = contacts.latest;
+        }
+        // A round of his that took health from a 2005 hull marks the reticle as the authority's damage record does
+        // online: critical on one of its class's weak spots.
+        if let (Some(strikes), Some(local)) = (world.hull_strikes(), self.local_life) {
+            for strike in strikes.since(self.strike_cursor) {
+                if strike.source == Some(local) {
+                    out.hit_marker = Some((strike.tick, strike.critical));
+                }
+            }
+            self.strike_cursor = strikes.latest;
         }
         if let Some((hit_tick, critical)) = out.hit_marker {
             let max_ticks = if critical { 90 } else { 30 };

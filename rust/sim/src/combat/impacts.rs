@@ -196,6 +196,15 @@ pub fn team_damage(owner_team: f64, owner_human: bool, team: f64, human: bool, f
     }
 }
 
+/// Whether a round that struck a soldier's head counts as a head shot (three
+/// times the damage, the head effect and the head shot credit). The 2004 game
+/// counts every one. The 2005 game counts a player's, and a bot's only on its
+/// hardest difficulty: on Easy and Normal a bot's round on the head deals what it
+/// deals to the body, with no effect and no credit.
+pub fn head_counts(family: bfe_family::GameFamily, owner_human: bool, hard: bool) -> bool {
+    family != bfe_family::GameFamily::Swbf2 || owner_human || hard
+}
+
 /// Game.onHitUnit: the head effect precedes friendly-fire rejection,
 /// and headshot credit reads the previous attacker before this hit changes it.
 /// Damage info keeps the untyped amount and the point thirty units behind it.
@@ -320,4 +329,23 @@ pub fn fan_out<W: BlastWorld + ?Sized>(world: &mut W, packet: &BlastPacket, at: 
     world.blast_items(packet, at);
     world.blast_props(packet, at, owner);
     world.blast_recon(packet, at);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::head_counts;
+    use bfe_family::GameFamily;
+
+    #[test]
+    fn a_bots_head_shot_counts_in_the_2005_game_only_on_the_hardest_difficulty() {
+        // The 2004 game: every head hit counts, whoever fired.
+        for (human, hard) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(head_counts(GameFamily::Swbf1, human, hard));
+        }
+        // The 2005 game: a player's round always; a bot's only on Hard.
+        assert!(head_counts(GameFamily::Swbf2, true, false));
+        assert!(head_counts(GameFamily::Swbf2, true, true));
+        assert!(head_counts(GameFamily::Swbf2, false, true));
+        assert!(!head_counts(GameFamily::Swbf2, false, false));
+    }
 }

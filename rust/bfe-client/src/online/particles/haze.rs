@@ -298,10 +298,14 @@ impl Particles {
         self.haze.as_ref().is_some_and(|haze| haze.drawn)
     }
 
-    /// Whether the scene's colour image is half-float, which the haze's copy of it follows.
+    /// Whether the scene's colour image is half-float, which the haze's and the
+    /// blur particles' copies of it follow.
     pub(in crate::online) fn haze_scene_wide(&mut self, wide: bool) {
         if let Some(haze) = &mut self.haze {
             haze.wide = wide;
+        }
+        if let Some(refraction) = &mut self.refraction {
+            refraction.wide = wide;
         }
     }
 }

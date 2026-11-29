@@ -33,7 +33,10 @@ pub(super) fn release_delays(def: &Value) -> Result<Vec<f64>, String> {
 
 impl WeaponGpu {
     pub(super) fn checkpoint_phase(&self, w: &Weapon) -> Option<(usize, f64)> {
-        let (slot, elapsed) = if self.thrown && w.charging {
+        let (slot, elapsed) = if self.thrown && !self.charged && (w.charging || w.throw_time >= 0.) {
+            // A throw that cannot be held plays no clip: the hand rests on the idle.
+            return None;
+        } else if self.thrown && w.charging {
             (SLOT_CHARGE, w.held)
         } else if self.thrown && w.throw_time >= 0. {
             if w.released {

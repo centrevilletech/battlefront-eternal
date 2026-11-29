@@ -172,8 +172,10 @@ or on a server, can mix battles from both.
   systems, or fly into its hangar and fight on board. Bots fly too.
 - **Ground vehicles.** The 2005 game's hovers, walkers and ground flyers, with
   their seats, weapons and bot drivers ([vehicles](docs/vehicles.md)).
-  Walkers stand on their legs, each gun fires from its own muzzles, and
-  turrets aim within the limits their classes give.
+  Walkers stand on their legs, walk at their class speed and step sideways,
+  each gun fires from its own muzzles, and turrets aim within the limits
+  their classes give. Ground vehicles boost on their energy bar, and hulls
+  take extra damage on the weak spots their classes name.
 - **Its own rules and look.** A Battlefront II battle plays by that game's
   rules, with sprint and the forward roll on foot, and shows its own
   controls, loading screen, HUD, spawn screen and scoreboard. Officer and
