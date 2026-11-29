@@ -5,7 +5,7 @@
 
 ## Invariants check
 
-> If this PR intentionally changes any rule in [docs/invariants.md](docs/invariants.md) or moves any 2004 battle digest in `build/ci/released-battles.json`, state that here at the top for maintainer review.
+> If this PR intentionally changes any rule in `docs/invariants.md` or moves any 2004 battle digest in `build/ci/released-battles.json`, state that here at the top for maintainer review.
 
 - [ ] No invariant in `docs/invariants.md` is broken (or the exception is stated above).
 
