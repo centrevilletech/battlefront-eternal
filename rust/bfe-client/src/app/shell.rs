@@ -2216,8 +2216,8 @@ impl ShellHost {
                 .is_some_and(|row| row.id == "refresh");
         self.app
             .handle_key(key, false, false, false, &mut self.browser);
-        // The key that lifts the title gate is consumed: the main menu opens with PLAY NOW
-        // highlighted and acts on the next key only (one Enter never starts a battle).
+        // The key that lifts the title gate is consumed: the main menu opens with SINGLEPLAYER
+        // highlighted and acts on the next key only.
         if !matches!(prev_screen, ScreenId::Options | ScreenId::OptionsPage(_))
             && matches!(
                 self.app.current_screen(),

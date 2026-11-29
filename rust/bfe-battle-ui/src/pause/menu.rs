@@ -190,6 +190,9 @@ impl ConfirmKind {
     }
 }
 
+/// The pause OPTIONS sub-menu: GAME, VIDEO, AUDIO, CONTROL and CONTROLLER OPTIONS.
+pub const OPTION_ROWS: usize = 5;
+
 /// Active screen on top of the pause menu stack.
 ///
 /// Mirrors the `ScreenStack`: `Main` sits at the bottom of the stack,
@@ -793,16 +796,16 @@ impl PauseMenu {
                 }
                 _ => false,
             },
-            // Options sub-screen: Up/Down/W/S cycle the 4 option category buttons (`0..4`),
+            // Options sub-screen: Up/Down/W/S cycle the option category buttons (`0..OPTION_ROWS`),
             // and `Backspace` pops back to the main pause screen.
             Some(PauseScreenState::Options { focused_row }) => match code {
                 "ArrowUp" | "KeyW" => {
-                    *focused_row = (*focused_row + 3) % 4;
+                    *focused_row = (*focused_row + OPTION_ROWS - 1) % OPTION_ROWS;
                     self.sounds.push("shell_select_change");
                     true
                 }
                 "ArrowDown" | "KeyS" => {
-                    *focused_row = (*focused_row + 1) % 4;
+                    *focused_row = (*focused_row + 1) % OPTION_ROWS;
                     self.sounds.push("shell_select_change");
                     true
                 }

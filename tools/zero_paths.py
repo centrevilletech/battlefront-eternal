@@ -22,6 +22,78 @@ GAME = INSTALL.joinpath(*PROFILE.data_subpath)
 PUBLIC = Path(os.environ["BFE_CONTENT_DIR"]) if os.environ.get("BFE_CONTENT_DIR") else ROOT / "public"
 
 
+class Mapped:
+    """A game archive's bytes mapped from the file instead of read into memory: the parts the tools
+    read are paged in from the file's cache (shared between processes that read the same archive)
+    and nothing is copied. The 2005 game's voice-over archive alone is 739 MB, which every map's
+    extraction used to hold. It answers what the tools ask of the bytes: slices and single bytes,
+    len, find/rfind, `in`, startswith, index, count, decode and ==, and lends its buffer to struct,
+    numpy and hashlib. Anything else fails loudly (mmap's own `in` would quietly say False)."""
+
+    __slots__ = ("_map",)
+
+    def __init__(self, mapping):
+        self._map = mapping
+
+    def __buffer__(self, flags):
+        return memoryview(self._map)
+
+    def __len__(self):
+        return len(self._map)
+
+    def __getitem__(self, key):
+        return self._map[key]
+
+    def __bytes__(self):
+        return self._map[:]
+
+    def find(self, sub, *span):
+        return self._map.find(bytes([sub]) if isinstance(sub, int) else sub, *span)
+
+    def rfind(self, sub, *span):
+        return self._map.rfind(bytes([sub]) if isinstance(sub, int) else sub, *span)
+
+    def __contains__(self, sub):
+        return self.find(sub) != -1
+
+    def index(self, sub, *span):
+        at = self.find(sub, *span)
+        if at < 0:
+            raise ValueError("subsection not found")
+        return at
+
+    def count(self, sub):
+        n, at = 0, self.find(sub)
+        while at >= 0:
+            n += 1
+            at = self.find(sub, at + max(1, len(sub)))
+        return n
+
+    def startswith(self, prefix, start=0):
+        return any(self._map[start:start + len(p)] == p for p in (prefix if isinstance(prefix, tuple) else (prefix,)))
+
+    def decode(self, *args, **kwargs):
+        return self._map[:].decode(*args, **kwargs)
+
+    def __eq__(self, other):
+        return bytes(self) == bytes(other)
+
+    __hash__ = None
+
+
+def read_archive(path):
+    """path's bytes as a Mapped archive (an empty file as b""); on a Python without the buffer hook
+    (before 3.12) read whole, as before."""
+    import sys
+    if sys.version_info < (3, 12):
+        return Path(path).read_bytes()
+    import mmap
+    with open(path, "rb") as handle:
+        if os.fstat(handle.fileno()).st_size == 0:
+            return b""
+        return Mapped(mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ))
+
+
 def write_text_lf(path, text):
     """Write prepared text (JSON) with LF bytes on every platform: default
     text mode would translate newlines to CRLF on Windows, and a Windows

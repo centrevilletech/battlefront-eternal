@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The pose sampler of src/anim.js for world and presentation hosts: the weighted blending
 //! of animation clips into a pose (`Pose.add`), and the finals a pose
 //! applies to its bones (`Pose.apply`: each touched bone's normalized

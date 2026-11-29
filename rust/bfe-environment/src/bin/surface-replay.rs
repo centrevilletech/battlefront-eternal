@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Replay the packed surface frames emitted by tools/surface-replay.mjs.
 //! Captures contain numeric fixtures, collision query replies and final output
 //! bits. No renderer, page object or map format is needed by this native host.

@@ -788,7 +788,7 @@ fn create_save_temp(dir: &Path, file_name: &str, seq: &AtomicU32) -> io::Result<
 
 /// Writes `bytes` to `<dir>/<file_name>.<pid>.<seq>.tmp` and renames it over
 /// `<dir>/<file_name>`. Removes the temporary file if either step fails.
-pub(crate) fn write_atomic(
+pub fn write_atomic(
     dir: &Path,
     file_name: &str,
     bytes: &[u8],

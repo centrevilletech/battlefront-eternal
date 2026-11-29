@@ -5028,10 +5028,11 @@ fn an_arc_the_survey_cannot_walk_is_walked_to_a_point_drawn_inside_the_next_hub_
 }
 
 #[test]
-fn a_soldier_sliding_nearer_his_waypoint_but_never_nearer_his_goal_is_stuck_after_five_seconds() {
+fn a_soldier_sliding_without_getting_nearer_the_node_he_heads_for_is_stuck_after_five_seconds() {
     // The route runs A (0, 0, 0) -> B (20, 0, 30) -> C (40, 0, 0). A soldier sliding along a wall at
-    // 0.7 m/s comes slowly nearer B, his next waypoint, and leaves 2 m behind him every few seconds,
-    // yet gets no nearer C, his goal: the game's follower calls him stuck after five seconds.
+    // 0.7 m/s leaves 2 m behind him every few seconds, yet gets no nearer B, the node he heads for:
+    // the game's follower (which measures to that node, not to his goal) calls him stuck after five
+    // seconds.
     let data = json::parse_bytes(
         br#"{"schema":2,"plan":{
             "hubs":[{"position":[0,0,0],"radius":3},{"position":[20,0,30],"radius":3},{"position":[40,0,0],"radius":3}],
@@ -5058,7 +5059,10 @@ fn a_soldier_sliding_nearer_his_waypoint_but_never_nearer_his_goal_is_stuck_afte
     let mut failed_at = None;
     for step in 1..=40u32 {
         world.time += 0.25;
-        unit.position = Vec3::new(10., 0., 0.175 * f64::from(step));
+        // Straight away from B, along the line from B through (10, 0, 0): the ways round the
+        // follower plans from where he stands bring him no nearer either.
+        let away = 0.175 * f64::from(step);
+        unit.position = Vec3::new(10. - 0.316_227_766 * away, 0., -0.948_683_298 * away);
         nav.swbf2.as_mut().unwrap().begin_tick(step * 15);
         nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1. / 60.);
         if h.failed {
@@ -5066,7 +5070,7 @@ fn a_soldier_sliding_nearer_his_waypoint_but_never_nearer_his_goal_is_stuck_afte
             break;
         }
     }
-    let step = failed_at.expect("sliding without getting nearer the goal ends the walk");
+    let step = failed_at.expect("sliding without getting nearer the node ends the walk");
     assert!((20..=23).contains(&step), "after about five seconds: step {step}");
     assert_eq!(nav.control_status(h.control, Some(&unit)), 1.0, "and reports stuck at once, for the recovery");
 }
@@ -5704,4 +5708,180 @@ fn a_goal_with_no_floor_in_its_column_is_walked_to_as_the_game_attaches_it() {
     let refused = nav.swbf2.as_ref().unwrap().refusals.0[super::RouteRefusal::NoTargetFloor as usize];
     assert_eq!(refused, 0, "a goal with no floor under it is not refused");
     assert!(!helper.failed && helper.cursor.is_some(), "the walk is planned through the hubs");
+}
+
+/// Four hubs round a hover barrier at x = 40 (z from -30 to 40): hover arcs go round its north end
+/// (0,0 -> 0,60 -> 80,60 -> 80,0), and a soldiers' arc runs straight across from (0,0) to (80,0).
+/// `more` adds barriers.
+fn hull_ring_nav(more: &str) -> MapNavigation {
+    let text = format!(
+        r#"{{"schema":2,"plan":{{
+            "hubs":[{{"position":[0,0,0],"radius":8}},{{"position":[0,0,60],"radius":8}},
+                    {{"position":[80,0,60],"radius":8}},{{"position":[80,0,0],"radius":8}}],
+            "arcs":[{{"start":0,"end":1,"filterFlags":2}},{{"start":1,"end":2,"filterFlags":2}},
+                    {{"start":2,"end":3,"filterFlags":2}},{{"start":0,"end":3,"filterFlags":1}}]
+        }},"barriers":[
+            {{"sourceIndex":0,"name":"wall","enabled":true,
+             "xfrm":[1,0,0,0,1,0,0,0,-1,40,0,-5],"size":[1,5,35],"flags":2}}{more}
+        ]}}"#
+    );
+    let data = json::parse_bytes(text.as_bytes()).unwrap();
+    MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap()
+}
+
+/// A hover of 2 m radius and 8 m/s forward speed (its path follower's arrival circle is 4 m).
+fn make_hover(pos: Vec3, size: f64) -> NavUnit {
+    let mut unit = NavUnit::new(1, kind::HOVER, pos);
+    unit.generation = Some(1.0);
+    unit.nav_radius = Some(2.0);
+    unit.class_def = Some(ClassDef { ai_size_type: SizeType::Number(size), forward_speed: Some(8.0), ..ClassDef::default() });
+    unit
+}
+
+#[test]
+fn a_hull_heads_for_the_next_hub_of_its_own_sizes_route_and_goes_straight_within_fifty_metres() {
+    // The game plans a hull's walk on the routing table of its own size once the place is 50 m off,
+    // and goes straight below that.
+    let mut nav = hull_ring_nav("");
+    let place = Vec3::new(80., 0., 0.);
+    let mut hub = None;
+    let aim = |nav: &mut MapNavigation, x: f64, z: f64, hub: &mut Option<u32>| {
+        let a = nav.hull_aim(&make_hover(Vec3::new(x, 0., z), 2.), place, hub);
+        (a.x.round(), a.z.round())
+    };
+    assert_eq!(aim(&mut nav, 0., 0., &mut hub), (0., 60.), "round the barrier on its own size's arcs, not the soldiers'");
+    assert_eq!(aim(&mut nav, 0., 40., &mut hub), (0., 60.), "on to the hub it heads for");
+    assert_eq!(aim(&mut nav, 0., 57., &mut hub), (80., 60.), "inside that hub's disc: the next one");
+    assert_eq!(aim(&mut nav, 80., 60., &mut hub), (80., 0.));
+    assert_eq!(hub, Some(3));
+    assert_eq!(aim(&mut nav, 80., 45., &mut hub), (80., 0.), "within 50 m: straight to the place");
+    assert_eq!(hub, None);
+    // A size with no routing table (the flyers') goes straight.
+    let flyer = nav.hull_aim(&make_hover(Vec3::new(0., 0., 0.), 32.), place, &mut hub);
+    assert_eq!((flyer.x, flyer.z), (80., 0.));
+}
+
+#[test]
+fn a_hull_far_from_its_place_drives_round_a_barrier_leg_after_leg() {
+    let mut nav = hull_ring_nav("");
+    let mut world = TestWorld::new(31);
+    let mut unit = make_hover(Vec3::new(0., 0., 0.), 2.);
+    let goal = Vec3::new(80., 0., 0.);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    assert!(!h.failed, "the walk goes on");
+    let crosses_wall = |a: Vec3, b: Vec3| {
+        let (lo, hi) = (v8math::min(a.x, b.x), v8math::max(a.x, b.x));
+        lo <= 41. && hi >= 39. && v8math::min(a.z, b.z) <= 40. && v8math::max(a.z, b.z) >= -30.
+    };
+    let dt = 1.0 / 60.0;
+    let (mut legs, mut last_end, mut max_z) = (0, None, 0.0f64);
+    for _ in 0..(60 * 60) {
+        let end = nav.swbf2.as_ref().unwrap().legs[h.control].map(|l| l.end);
+        legs += usize::from(end.is_some() && end != last_end);
+        last_end = end;
+        world.time += dt;
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, dt);
+        assert!(!h.failed, "no leg fails on the way, at {:?}", unit.position);
+        if nav.swbf2_ground_arrived(&h) {
+            break;
+        }
+        let _ = nav.swbf2_navigation_input(h.control, &mut unit, dt, None, true, &mut world);
+        let target = nav.controls[h.control].request.steering_target;
+        let (dx, dz) = (target.x - unit.position.x, target.z - unit.position.z);
+        let len = v8math::hypot(dx, dz);
+        if len > 1e-4 {
+            let step = v8math::min(8.0 * dt, len);
+            let next = Vec3::new(unit.position.x + dx / len * step, 0., unit.position.z + dz / len * step);
+            assert!(!crosses_wall(unit.position, next), "the hover drives round the barrier, not through it");
+            unit.position = next;
+            max_z = v8math::max(max_z, unit.position.z);
+        }
+    }
+    assert!(nav.swbf2_ground_arrived(&h), "the hover reaches its place, at {:?}", unit.position);
+    assert!(max_z > 50.0, "by the north end of the barrier: {max_z}");
+    assert!(legs >= 3, "a leg at a time: {legs}");
+}
+
+#[test]
+fn a_hulls_place_inside_a_barrier_margin_is_pushed_out_and_planned() {
+    // The game pushes a walk's goal out of the barriers. A hover post east of the last hub puts the
+    // place, inside that hub's disc, within the post's margin for a 2 m hull.
+    let mut nav = hull_ring_nav(
+        r#",{"sourceIndex":1,"name":"post","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,89,0,0],"size":[1,5,1],"flags":2}"#,
+    );
+    let mut world = TestWorld::new(32);
+    let mut unit = make_hover(Vec3::new(0., 0., 0.), 2.);
+    let place = Vec3::new(87., 0., 0.);
+    assert!(!nav.common.barriers.point_clear(place, 2., 2).0, "the place is inside the post's margin");
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, place, GotoMode::Route);
+    let leg = nav.swbf2.as_ref().unwrap().legs[h.control].expect("a first leg");
+    assert!(!h.failed && !leg.local, "planned on the corridors, not left to steer leg by leg: {:?}", leg.end);
+}
+
+#[test]
+fn a_hull_goes_round_the_corner_of_a_barrier_across_its_way() {
+    // The game's follower takes a move a barrier obstructs round that barrier. A hover barrier
+    // (x 9..11, z -5..5) stands square across the way from (0, 0, 0) to (30, 0, 0); there is no
+    // planning graph.
+    let data = json::parse_bytes(
+        br#"{"schema":2,"barriers":[
+            {"sourceIndex":0,"name":"block","enabled":true,
+             "xfrm":[1,0,0,0,1,0,0,0,-1,10,0,0],"size":[1,5,5],"flags":2}
+        ]}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(33);
+    let mut unit = make_hover(Vec3::new(0., 0., 0.), 2.);
+    let place = Vec3::new(30., 0., 0.);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, place, GotoMode::Route);
+    let leg = nav.swbf2.as_ref().unwrap().legs[h.control].expect("a first leg");
+    assert!(!h.failed && leg.end.z.abs() > 5.0, "toward a corner of the barrier: {:?}", leg.end);
+    let inside = |p: Vec3| (9.0..=11.0).contains(&p.x) && p.z.abs() <= 5.0;
+    let dt = 1.0 / 60.0;
+    for _ in 0..(30 * 60) {
+        world.time += dt;
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, dt);
+        assert!(!h.failed, "no leg fails on the way, at {:?}", unit.position);
+        if nav.swbf2_ground_arrived(&h) {
+            break;
+        }
+        let _ = nav.swbf2_navigation_input(h.control, &mut unit, dt, None, true, &mut world);
+        let target = nav.controls[h.control].request.steering_target;
+        let (dx, dz) = (target.x - unit.position.x, target.z - unit.position.z);
+        let len = v8math::hypot(dx, dz);
+        if len > 1e-4 {
+            let step = v8math::min(8.0 * dt, len);
+            unit.position = Vec3::new(unit.position.x + dx / len * step, 0., unit.position.z + dz / len * step);
+            assert!(!inside(unit.position), "round the barrier, not through it: {:?}", unit.position);
+        }
+    }
+    assert!(nav.swbf2_ground_arrived(&h), "the hover reaches its place, at {:?}", unit.position);
+}
+
+#[test]
+fn a_soldier_touching_a_wall_ahead_keeps_steering_at_his_node_and_does_not_swing() {
+    // The game's path follower steers straight at the node it heads for. A soldier walking to (10, 0, 0) touches a
+    // wall almost straight ahead on every other tick, its contact tilting a hair to one side or the other: the 2004
+    // follower stepped 5 m aside along the wall, picking the side anew each time, and swung him to and fro.
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(41);
+    let mut unit = make_soldier(1, Vec3::new(0., 0., 0.), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Straight);
+    assert!(!h.failed && nav.control_following(h.control));
+    for tick in 0..12 {
+        let side = if tick % 4 < 2 { 0.02 } else { -0.02 };
+        if tick % 2 == 0 {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, side));
+        }
+        world.time += 1. / 60.;
+        let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
+        let target = nav.controls[h.control].request.steering_target;
+        assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "tick {tick}: steering at the node, not aside: {target:?}");
+    }
 }

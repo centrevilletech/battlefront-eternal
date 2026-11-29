@@ -28,7 +28,7 @@ import zero_addon
 import zero_language
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, PUBLIC, write_text_lf  # noqa: E402
+from zero_paths import GAME, PUBLIC, read_archive, write_text_lf  # noqa: E402
 FOUNTAIN = 'nab2_prop_fountain'
 MAX_ATTACHED = 30
 
@@ -53,8 +53,8 @@ def attachments(props):
 
 
 def export(name):
-    data = zero_addon.map_archive(name, GAME).read_bytes()
-    common = zero_language.common_archive(GAME).read_bytes()
+    data = read_archive(zero_addon.map_archive(name, GAME))
+    common = read_archive(zero_language.common_archive(GAME))
     models, skeletons = {}, {}
     for archive in (data, common):
         collect_models(archive, models, skeletons)

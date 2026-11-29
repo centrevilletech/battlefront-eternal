@@ -14,6 +14,9 @@ pub const INTERFACE: usize = 7;
 pub const NONE: usize = usize::MAX;
 pub const SILENT: u64 = u64::MAX;
 pub const CAPACITY: usize = 512;
+/// The `y` of a placement that marks a 2D voice for the 2005 linear stereo
+/// law (the audio crate's `mixer::FLAT_2D`; a unit direction never has it).
+pub const PLACE_2D: f64 = 2.0;
 
 #[derive(Clone, Copy, Default)]
 pub struct Sample {
@@ -210,6 +213,8 @@ pub struct Engine {
     pub now: f64, pub wall_now: f64, pub sample_rate: f64, pub light: bool, pub hrtf: bool, pub binaural: bool, pub lfe: bool,
     pub doppler_factor: f64,
     pub swbf2_voice_scoring: bool,
+    /// A whole-mix level the 2005 battle sets for its Enhanced stage (1 elsewhere): every bus ends in it.
+    pub mix_trim: f64,
     order: [usize; CAPACITY], order_len: usize, serial: u64,
     slots: [usize; 64], free_slots: usize, releases: [(usize, f64); 64], release_len: usize,
 }
@@ -271,6 +276,7 @@ impl Engine {
             now: 0.0, wall_now: 0.0, sample_rate: 48000.0, light: false, hrtf: false, binaural: false, lfe: false,
             doppler_factor: 1.0,
             swbf2_voice_scoring: false,
+            mix_trim: 1.0,
             order: [0; CAPACITY], order_len: 0, serial: 0,
             slots: std::array::from_fn(|i| 63 - i), free_slots: 64, releases: [(NONE, 0.0); 64], release_len: 0 }
     }
@@ -280,7 +286,7 @@ impl Engine {
             let Some(bus) = self.buses.get(key) else { break; };
             gain *= bus.gain * bus.duck * bus.fade_level; key = bus.parent;
         }
-        gain
+        gain * self.mix_trim
     }
     /// ports AudioEngine.play for plain effects. Gate and sample selection
     /// precede culling and stealing; rejected requests still consume them.
@@ -557,8 +563,11 @@ impl Engine {
             else if v.level_target.set(level, self.now, 0.015) { self.commands.extend_from_slice(&[render::GAIN as f64, slot, level, 0.015, self.now]); }
         }
         if v.rate_target.set(rate, self.now, 0.015) { self.commands.extend_from_slice(&[render::RATE as f64, slot, rate, 0.015, self.now]); }
-        let pan = if self.enhanced { sound.pan } else { 0.0 };
-        let direction = if v.mode3d { v.local } else { let a = pan.clamp(-1.0, 1.0) * std::f64::consts::FRAC_PI_2; [v8math::sin(a), 0.0, -v8math::cos(a)] };
+        // 2005 Classic on stereo speakers is mixed by the game's own linear law (mixer LINEAR): a 2D voice goes
+        // out as [Pan, PLACE_2D, 0] and plays full on the side it leans to, its Pan as the game reads it.
+        let flat = !v.mode3d && self.swbf2_voice_scoring && !self.enhanced && self.channels == 2 && !self.hrtf && !self.binaural;
+        let pan = if self.enhanced || flat { sound.pan } else { 0.0 };
+        let direction = if v.mode3d { v.local } else if flat { [pan.clamp(-1.0, 1.0), PLACE_2D, 0.0] } else { let a = pan.clamp(-1.0, 1.0) * std::f64::consts::FRAC_PI_2; [v8math::sin(a), 0.0, -v8math::cos(a)] };
         if self.light { self.commands.extend_from_slice(&[render::PLACE as f64, slot, direction[0], direction[1], direction[2], level, self.now]); return; }
         if self.hrtf && (v.mode3d || !self.enhanced) {
             let distance = v.span.max(1.0);

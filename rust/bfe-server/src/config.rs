@@ -272,6 +272,8 @@ pub struct ServerConfig {
     pub record_replays: bool,
     /// Resolved by the operator when loading this configuration.
     pub replay_directory: Option<PathBuf>,
+    /// Allow optional controller reticle slowdown for this server's matches.
+    pub pad_aim_assist: bool,
     /// UDP game port and `/info` HTTP port (`config.gamePort ?? 18451`).
     pub game_port: Option<u16>,
     /// Optional bind address for the UDP game port and `/info` HTTP listener (`config.bind ?? null`).
@@ -341,6 +343,7 @@ impl Default for ServerConfig {
             world_spectators: false,
             record_replays: false,
             replay_directory: None,
+            pad_aim_assist: false,
             game_port: None,
             bind: None,
             discovery: true,
@@ -479,6 +482,9 @@ impl ServerConfig {
         if let Some(b) = flag("showNames", &mut bad) {
             cfg.show_names = b;
         }
+        if let Some(b) = flag("padAimAssist", &mut bad) {
+            cfg.pad_aim_assist = b;
+        }
         cfg.ai_difficulty = match text("aiDifficulty", &mut bad) {
             Some(tier) if matches!(tier.as_str(), "easy" | "medium" | "hard") => Some(tier),
             Some(tier) => {
@@ -552,6 +558,7 @@ impl ServerConfig {
             "worldSpectators",
             "recordReplays",
             "showNames",
+            "padAimAssist",
             "aiDifficulty",
             "aiUnitsPerTeam",
             "password",
@@ -643,6 +650,9 @@ impl ServerConfig {
         }
         if !self.show_names {
             map.insert("showNames".to_string(), Value::Bool(false));
+        }
+        if self.pad_aim_assist {
+            map.insert("padAimAssist".to_string(), Value::Bool(true));
         }
         if let Some(tier) = &self.ai_difficulty {
             map.insert("aiDifficulty".to_string(), Value::String(tier.clone()));
@@ -837,6 +847,7 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     let mode = field("map").filter(|map| map.starts_with("swbf2/")).map(|_| field("mode").unwrap_or("con"));
     let rules = config.mode_rules;
     let mut out = query.to_string();
+    if config.pad_aim_assist { out.push_str("&padAimAssist=1"); }
     if let Some(tier) = config.ai_difficulty.as_deref().filter(|tier| *tier != "medium") {
         out.push_str("&tier=");
         out.push_str(tier);
@@ -1283,6 +1294,17 @@ mod tests {
     // Min Players to Start and Show Player Names: read from config.json with their ranges, kept
     // on save, and absent at the game's start values (0, on), so an unchanged file is unchanged;
     // Show Player Names off is the session flag in the server's reply, absent when on.
+    #[test]
+    fn controller_slowdown_is_an_explicit_match_setting_for_both_games() {
+        let on = ServerConfig::from_json_value(&json!({"padAimAssist": true})).unwrap();
+        assert_eq!(on.to_json_value()["padAimAssist"], true);
+        assert!(ServerConfig::from_json_value(&json!({"padAimAssist": "yes"})).is_err());
+        for query in ["?map=nab2", "?map=swbf2/kas2&mode=con"] {
+            assert_eq!(with_ai_settings(query, &on), format!("{query}&padAimAssist=1"));
+            assert_eq!(with_ai_settings(query, &ServerConfig::default()), query);
+        }
+    }
+
     #[test]
     fn min_players_and_show_names_are_read_kept_and_told() {
         let config = ServerConfig::from_json_value(&json!({"minPlayers": 4, "showNames": false})).unwrap();

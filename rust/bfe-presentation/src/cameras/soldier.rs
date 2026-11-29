@@ -87,6 +87,8 @@ pub struct Soldier {
     pub near_clearance: bool,
     /// 2005 soldiers: the followed TrackCenter, trailing the soldier's at the game's MoveTension.
     pub tracked: V,
+    /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
+    pub lens: super::lens::Lens,
     clear_slots: [f64; 5],
     clear_slot: u8,
     clear_smooth: f64,
@@ -186,7 +188,7 @@ impl Soldier {
         };
         let want = 2.0 * M::atan(M::tan(base / 2.0) / input.zoom);
         self.fov += (want - self.fov) * (1.0 - M::exp(-25.0 * dt));
-        cam.fov = 2.0 * M::atan(M::tan(self.fov / 2.0) / cam.aspect) * (180.0 / PI);
+        cam.fov = self.lens.vertical::<M>(self.fov, cam.aspect, cam.aspect, super::lens::Group::Foot);
         if input.first {
             cam.q = euler::<M>(input.pitch, input.yaw + PI, 0.0, false);
             cam.p = input

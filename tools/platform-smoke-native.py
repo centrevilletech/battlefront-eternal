@@ -12,6 +12,32 @@ import sys
 import tempfile
 
 
+def seed_profile(directory, content):
+    # The player profile and interface values share one file. Unknown keys and
+    # distinctive whitespace reveal normalization by a load/save cycle.
+    records = {
+        "player-settings.json": {
+            "complete": True, "profileName": "Smoke", "privacyNoticeAccepted": True,
+            "values": {"menuTheme": "eternal", "textureCompression": False}, "futureProfileKey": [3, 1],
+        },
+        "desktop-settings.json": {"contentDir": str(content), "futureDesktopKey": {"keep": True}},
+    }
+    expected = {}
+    for name, record in records.items():
+        path = directory / name
+        path.write_bytes((json.dumps(record, indent=3) + "\n\n").encode())
+        # Also catch a byte-identical rewrite, even on a coarse filesystem.
+        os.utime(path, (1_600_000_000, 1_600_000_000))
+        expected[path] = (path.read_bytes(), path.stat().st_mtime_ns)
+    return expected
+
+
+def check_profile(expected):
+    for path, original in expected.items():
+        if (path.read_bytes(), path.stat().st_mtime_ns) != original:
+            raise RuntimeError(f"starting and quitting without changes rewrote {path.name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-bin", required=True)
@@ -36,10 +62,7 @@ def main():
         fixture.write_synthetic_content(content)
         profile = root / "profile"
         profile.mkdir()
-        (profile / "player-settings.json").write_text(json.dumps({
-            "complete": True, "profileName": "Smoke", "privacyNoticeAccepted": True,
-            "values": {"menuTheme": "eternal", "textureCompression": False},
-        }), encoding="utf-8")
+        original_profile = seed_profile(profile, content)
         env = dict(os.environ, BFE_USER_DATA_DIR=str(profile), XDG_CONFIG_HOME=str(root),
                    LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2")
         command = [str(client), "--content-dir", str(content), "--no-audio", "--skip-update-check",
@@ -70,6 +93,7 @@ def main():
             # xvfb-run sends the app's stderr to stdout: show the end of both.
             tail = "\n".join((stdout + stderr).decode(errors="replace").splitlines()[-15:])
             raise RuntimeError(f"release app failed ({process.returncode}):\n{tail}")
+        check_profile(original_profile)
         summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
         # macOS draws with its own OpenGL (Apple's software renderer on a hosted runner); elsewhere the
         # smoke must have run on Mesa's llvmpipe.

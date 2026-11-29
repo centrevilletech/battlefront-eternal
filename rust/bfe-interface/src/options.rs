@@ -177,6 +177,8 @@ pub enum SliderFormat {
     ScaleX,
     /// `format: (v) => v.toFixed(1)`.
     OneDecimal,
+    /// Whole degrees (`81`).
+    Degrees,
 }
 
 impl SliderFormat {
@@ -186,6 +188,7 @@ impl SliderFormat {
             Self::Percent => format!("{}%", (v * 100.0).round() as i64),
             Self::ScaleX => format!("{v:.2}X"),
             Self::OneDecimal => format!("{v:.1}"),
+            Self::Degrees => format!("{v:.0}"),
         }
     }
 }
@@ -623,7 +626,7 @@ impl OptionSpec {
 }
 
 /// All 57 option specifications in exact `src/menus/options.js` order.
-pub const OPTIONS: [OptionSpec; 61] = [
+pub const OPTIONS: [OptionSpec; 66] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -788,6 +791,57 @@ pub const OPTIONS: [OptionSpec; 61] = [
         ApplyMode::Live,
         None,
         &CHOICES_DISPLAY_MODE,
+    ),
+    // 14c. `fieldOfView`: the degrees a 16:9 window shows across a soldier's chase view (`65..120`).
+    // Default: `81`, both games' 4:3 view keeping its height on a wider window; 65 is the
+    // picture both games show on a 16:9 window. First person and zoom follow by the same factor.
+    OptionSpec::slider(
+        "fieldOfView",
+        "video",
+        "FIELD OF VIEW",
+        None,
+        ApplyMode::Live,
+        None,
+        65.0,
+        120.0,
+        1.0,
+        SliderFormat::Degrees,
+    ),
+    // 14d. `vehicleFieldOfView`: a scale on every ground vehicle seat's and turret's own angle.
+    OptionSpec::slider(
+        "vehicleFieldOfView",
+        "video",
+        "VEHICLE FIELD OF VIEW",
+        None,
+        ApplyMode::Live,
+        None,
+        0.75,
+        1.5,
+        0.05,
+        SliderFormat::Percent,
+    ),
+    // 14e. `flightFieldOfView`: a scale on every flying craft's own angle, cockpit and chase.
+    OptionSpec::slider(
+        "flightFieldOfView",
+        "video",
+        "STARFIGHTER FIELD OF VIEW",
+        None,
+        ApplyMode::Live,
+        None,
+        0.75,
+        1.5,
+        0.05,
+        SliderFormat::Percent,
+    ),
+    // 14f. `weaponFieldOfView`: first-person weapon and arms follow the on-foot field of view.
+    // Default: `false`, they keep the class's own angle, so the gun neither stretches nor shrinks.
+    OptionSpec::toggle(
+        "weaponFieldOfView",
+        "video",
+        "WEAPON FOLLOWS FIELD OF VIEW",
+        None,
+        ApplyMode::Live,
+        None,
     ),
     // 15. `frameLimit`: frame pacing cap (`0` display refresh, `30`, `60`, `120`, `144`, `240` FPS).
     // Default: `"0"` (`DISPLAY`); caps frame presentation rate or follows display refresh.
@@ -1123,6 +1177,21 @@ pub const OPTIONS: [OptionSpec; 61] = [
         None,
         &CHOICES_CLASSIC,
     ),
+    // `rocketEffects`: 2005 rockets, missiles, torpedoes and bombs and their explosions
+    // (`classic` vs. `enhanced`). Enhanced on the Balanced and High Quality presets, Classic
+    // on Minimum and Performance. Enhanced gives a round a hot bright core and a tight glow
+    // in its own colour, an exhaust flame and a smoke trail that lingers (a Space torpedo
+    // or bomb a glowing orb with a trail), and its explosion a flash, sparks, lingering
+    // smoke and a brief light. Shown in 2005 battles only.
+    OptionSpec::choice(
+        "rocketEffects",
+        "video",
+        "ROCKETS",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_CLASSIC,
+    ),
     // `saberEffects`: 2005 lightsaber glow and swing trails (`classic` vs. `enhanced`).
     // Classic on every preset is the game's look. Enhanced tints the glow with the
     // blade's colour and lengthens the swing trail; the blade keeps the game's width.
@@ -1343,7 +1412,7 @@ pub const OPTIONS: [OptionSpec; 61] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 61] = [
+pub const OPTION_KEYS: [&str; 66] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1362,6 +1431,10 @@ pub const OPTION_KEYS: [&str; 61] = [
     // 14..26: Video quality preset, frame pacing, upscaling, shadows, textures, water, and distance.
     "performancePreset",
     "displayMode",
+    "fieldOfView",
+    "vehicleFieldOfView",
+    "flightFieldOfView",
+    "weaponFieldOfView",
     "frameLimit",
     "dynamicResolution",
     "renderScale",
@@ -1393,6 +1466,7 @@ pub const OPTION_KEYS: [&str; 61] = [
     "sniperEffects",
     "jetpackEffects",
     "exhaustEffects",
+    "rocketEffects",
     "saberEffects",
     "droidekaEffects",
     "destructionEffects",
@@ -1496,6 +1570,10 @@ pub fn option_note(
             _ => "",
         }
         .to_string(),
+        "fieldOfView" => "DEGREES ACROSS A 16:9 SCREEN. 81 IS THE GAME VIEW, WIDER ON WIDE SCREENS".to_string(),
+        "vehicleFieldOfView" => "100%: EACH VEHICLE AND TURRET AS THE GAME HAS IT".to_string(),
+        "flightFieldOfView" => "100%: EACH STARFIGHTER AS THE GAME HAS IT".to_string(),
+        "weaponFieldOfView" => "OFF: YOUR WEAPON KEEPS ITS OWN SIZE IN FIRST PERSON".to_string(),
         _ => String::new(),
     };
     if !custom.is_empty() {
@@ -1625,7 +1703,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 63);
+        assert_eq!(DEFAULTS.len(), 68);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

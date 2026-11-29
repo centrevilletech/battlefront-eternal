@@ -140,8 +140,16 @@ pub trait Swbf2GotoWorld: GotoWorld {
 fn craft(unit: &NavUnit) -> bool {
     unit.kind == super::super::units::kind::HOVER || unit.kind == super::super::units::kind::WALKER
 }
-/// How far ahead a craft with no corridor steers at a time (metres).
+/// How far ahead a hull steers at a time (metres).
 const CRAFT_LEG: f64 = 20.0;
+/// From how far off (XZ, metres) the game plans a walk on the planning graph rather than going straight.
+const HULL_GRAPH_RANGE: f64 = 50.0;
+
+/// How near a hull comes to a point before it counts as there: the path follower's arrival circle
+/// for it, at least a metre.
+fn hull_reach(unit: &NavUnit) -> f64 {
+    v8math::max(super::super::executor::near_radius(unit), 1.)
+}
 
 fn out_of_reach(h: &mut Swbf2GroundGoto, place: &mut u8, found: bool) {
     if !found && !h.budget.waiting && h.tried <= *place {
@@ -154,9 +162,11 @@ fn out_of_reach(h: &mut Swbf2GroundGoto, place: &mut u8, found: bool) {
 /// two metres of one spot.
 const STALL_SECONDS: f64 = 3.;
 const STALL_RADIUS: f64 = 2.;
-/// It also calls him stuck after five seconds without coming nearer the walk's
-/// goal than he has been, unless he is within the stall radius of it.
+/// It also calls him stuck after five seconds without coming nearer the node he
+/// heads for than he has been.
 const NO_GAIN_SECONDS: f64 = 5.;
+/// Within this of the node he heads for (on the flat) the follower judges nothing.
+const NODE_NEAR: f64 = 0.2;
 /// A stranded control reports stuck past five seconds (six for a droideka).
 const STUCK_NOW: f64 = 6.5;
 /// Draws of a point inside a hub's disc before the walk keeps the hub's surveyed point.
@@ -314,6 +324,12 @@ pub struct Swbf2GroundGoto {
     /// approaches around it) already found out of reach, so that a plan that
     /// waits for a later tick goes on with the next.
     tried: u8,
+    /// A hull drives a leg of its own (see `hull_leg`): when the leg is done the walk goes on.
+    hull_leg: bool,
+    /// The hub of its route the hull heads for (see `hull_aim`).
+    hull_hub: Option<u32>,
+    /// The leg under way was planned again, or round an obstacle, from where the soldier stood.
+    rerouted: bool,
 }
 
 impl Swbf2GroundGoto {
@@ -344,6 +360,9 @@ impl Swbf2GroundGoto {
             aim_target: None,
             deferred: false,
             tried: 0,
+            hull_leg: false,
+            hull_hub: None,
+            rerouted: false,
         }
     }
 }
@@ -461,20 +480,12 @@ impl super::super::route::MapNavigation {
         world: &mut dyn Swbf2GotoWorld,
     ) -> Intent {
         self.control_attach(control, Some(unit));
-        let pre_parapet = self
-            .swbf2
-            .as_ref()
-            .and_then(|s| s.legs.get(control))
-            .and_then(|l| *l)
-            .is_some_and(|l| {
-                l.local
-                    && l.movement == super::walk::PARAPET_DROP
-                    && unit.position.y > l.end.y + 0.75
-            });
-        if pre_parapet {
-            if let Some(s) = unit.soldier.as_mut() {
-                s.avoidance = Some(Vec3::default());
-            }
+        // The game's path follower steers straight at the node it heads for: it has no sidestep along a wall
+        // the soldier touches, which the 2004 follower takes from the mover's contacts. Touching a wall that
+        // lies almost straight ahead, that sidestep picked its side anew every few ticks and swung the soldier
+        // to and fro.
+        if let Some(s) = unit.soldier.as_mut().filter(|s| s.avoidance.is_some()) {
+            s.avoidance = Some(Vec3::default());
         }
         self.swbf2_control_update(control, dt, unit, world);
         let (request, hold) = {
@@ -813,6 +824,8 @@ impl super::super::route::MapNavigation {
         self.control_attach(h.control, Some(unit));
         h.deferred = false;
         h.tried = 0;
+        h.hull_leg = false;
+        h.hull_hub = None;
         h.failed = false;
         h.arrived = false;
         h.requested = point;
@@ -870,18 +883,8 @@ impl super::super::route::MapNavigation {
             return;
         }
         if craft(unit) && !waiting {
-            // No corridor of its size reaches the place: the craft steers toward it, within the
-            // barriers, a leg at a time.
-            let (dx, dz) = (h.requested.x - unit.position.x, h.requested.z - unit.position.z);
-            let fraction = (CRAFT_LEG / v8math::hypot(dx, dz).max(0.01)).min(1.);
-            let step = Vec3::new(unit.position.x + dx * fraction, h.requested.y, unit.position.z + dz * fraction);
-            if self.local_segment(h, unit, world, unit.position, step) == Placed::Waiting {
-                self.fail_walk(h, unit);
-                return;
-            }
-            h.failed = true;
-            h.cursor = None;
-            self.control_strand(h.control, true, Some(unit));
+            // No corridor reaches the place: the hull drives its own size's hub route.
+            self.hull_leg(h, unit, world, before);
             return;
         }
         let trapped = !waiting && !exhausted && self.barrier_trapped_route(start, h.requested, unit);
@@ -922,6 +925,91 @@ impl super::super::route::MapNavigation {
                     )
             })
         })
+    }
+
+    /// Where a hull heads next for its place. The game plans a hull's walk on the routing table of
+    /// its own size once the place is [`HULL_GRAPH_RANGE`] or more away, and goes straight below
+    /// that: the next hub of that route it has not reached yet (the route goes on from the hub it
+    /// last headed for), else the place itself (also when its size has no table or no route there).
+    pub(super) fn hull_aim(&mut self, unit: &NavUnit, to: Vec3, hub_ahead: &mut Option<u32>) -> Vec3 {
+        let at = unit.position;
+        let ahead = hub_ahead.take();
+        if h2(at.x, at.z, to.x, to.z) < HULL_GRAPH_RANGE * HULL_GRAPH_RANGE {
+            return to;
+        }
+        let mask = traversal_mask(unit);
+        let reach = hull_reach(unit);
+        let Some(graph) = self.swbf2.as_mut().and_then(|s| s.graph.as_mut()) else { return to };
+        if graph.table(mask) < 0 {
+            return to;
+        }
+        let from = match ahead {
+            Some(hub) => Some(hub as usize),
+            None => graph.nearest_hub(at, mask, None, |_, _| true),
+        };
+        let (Some(from), Some(goal)) = (from, graph.nearest_hub(to, mask, None, |_, _| true)) else {
+            return to;
+        };
+        match graph.first_hub_ahead(from, goal, mask, at, reach) {
+            Some(Some(hub)) => {
+                *hub_ahead = u32::try_from(hub).ok();
+                let p = graph.hubs[hub].pos();
+                Vec3::new(p.x, to.y, p.z)
+            }
+            _ => to,
+        }
+    }
+
+    /// A hull's next leg toward its next aim (see [`Self::hull_aim`]), at most [`CRAFT_LEG`]
+    /// ahead within the barriers. The walk goes on from leg to leg until the hull is at the place.
+    fn hull_leg(
+        &mut self,
+        h: &mut Swbf2GroundGoto,
+        unit: &mut NavUnit,
+        world: &mut dyn Swbf2GotoWorld,
+        before: Option<Waiting>,
+    ) {
+        let at = unit.position;
+        let mut aim = self.hull_aim(unit, h.requested, &mut h.hull_hub);
+        // A move a barrier obstructs goes round it: toward the clear corner of that barrier that
+        // makes the shorter way.
+        let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
+        if let (true, Some(barrier), _) = self.common.barriers.nearest(at, aim, radius, mask, None) {
+            let (mut left, mut right) = (aim, aim);
+            let found = super::super::barriers::detour(&self.common.barriers.list[barrier], at, aim, radius, &mut left, &mut right);
+            let mut best: Option<(f64, Vec3)> = None;
+            for (bit, corner) in [(1, left), (2, right)] {
+                if found & bit == 0
+                    || !self.common.barriers.point_clear(corner, radius, mask).0
+                    || self.common.barriers.segment_blocked(at, corner, radius, mask, None)
+                {
+                    continue;
+                }
+                let way = v8math::sqrt(h2(at.x, at.z, corner.x, corner.z)) + v8math::sqrt(h2(corner.x, corner.z, aim.x, aim.z));
+                if best.is_none_or(|(b, _)| way < b) {
+                    best = Some((way, corner));
+                }
+            }
+            if let Some((_, corner)) = best {
+                aim = corner;
+            }
+        }
+        let (dx, dz) = (aim.x - at.x, aim.z - at.z);
+        let span = v8math::hypot(dx, dz).max(0.01);
+        // No shorter than the hull's own arrival circle, which would end the leg where it starts.
+        let length = if h2(aim.x, aim.z, h.requested.x, h.requested.z) > 0.01 { v8math::max(span, hull_reach(unit) + 1.) } else { span };
+        let fraction = v8math::min(CRAFT_LEG, length) / span;
+        let step = Vec3::new(at.x + dx * fraction, h.requested.y, at.z + dz * fraction);
+        match self.local_segment(h, unit, world, unit.position, step) {
+            Placed::Leg => h.hull_leg = true,
+            Placed::Waiting => {
+                if !self.wait_walk(h, before, unit.position, ProbeKind::Step) {
+                    self.fail_walk(h, unit);
+                }
+            }
+            // The walk has failed already.
+            Placed::Failed => {}
+        }
     }
 
     /// Keep the order's place among the waiting. False once it has waited
@@ -977,6 +1065,8 @@ impl super::super::route::MapNavigation {
     /// The walk ended with the soldier's life or at a seat.
     pub(crate) fn swbf2_ground_abandon(&mut self, h: &mut Swbf2GroundGoto) {
         h.waiting = None;
+        h.hull_leg = false;
+        h.hull_hub = None;
         h.deferred = false;
         h.last_tick_time = None;
         if let Some(leg) = self.swbf2.as_mut().unwrap().legs.get_mut(h.control) {
@@ -987,6 +1077,8 @@ impl super::super::route::MapNavigation {
     /// Release an external walk's order paths, waiting state, and control.
     pub(crate) fn swbf2_ground_cancel(&mut self, h: &mut Swbf2GroundGoto) {
         self.drop_order(h.control);
+        h.hull_leg = false;
+        h.hull_hub = None;
         h.deferred = false;
         h.target = None;
         h.cursor = None;
@@ -1100,10 +1192,10 @@ impl super::super::route::MapNavigation {
         };
         h.budget.objective = !tactical && (area.is_some() || world.objective_area(unit, point));
         // The game pushes a route's goal out of the barriers on the flat; an
-        // objective walk's goal is pushed out here.
+        // objective walk's goal, and a hull's, is pushed out here.
         let mut point = point;
         let mut start = start;
-        if h.budget.objective {
+        if h.budget.objective || craft(unit) {
             let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
             if !self.common.barriers.point_clear(point, radius, mask).0 {
                 self.common.barriers.correct(&mut point, radius, mask);
@@ -1767,8 +1859,27 @@ impl super::super::route::MapNavigation {
         control.stranded_for = control.stranded_for.max(STUCK_NOW);
     }
 
+    /// The walk is at its place: on to the order's next point, or done.
+    fn walk_arrived(&mut self, h: &mut Swbf2GroundGoto, unit: &mut NavUnit, world: &mut dyn Swbf2GotoWorld) {
+        let state = self.swbf2.as_mut().unwrap();
+        state.legs[h.control] = None;
+        if let Some((path, index)) = state.orders[h.control] {
+            if let Some(next) = self.common.store.paths[path].nodes.get(index) {
+                let next = Vec3::new(next.x, next.y, next.z);
+                state.orders[h.control] = Some((path, index + 1));
+                self.begin_walk(h, unit, world, next);
+                return;
+            }
+            self.drop_order(h.control);
+        }
+        h.cursor = None;
+        h.arrived = true;
+    }
+
     fn fail_walk(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit) {
         self.drop_order(h.control);
+        h.hull_leg = false;
+        h.hull_hub = None;
         h.waiting = None;
         h.deferred = false;
         h.failed = true;
@@ -1811,15 +1922,21 @@ impl super::super::route::MapNavigation {
         let in_passage = c.in_passage;
         if c.count == 0 {
             if c.at_goal {
-                if (unit.position.y - h.destination.y).abs() < 0.55
+                // A hull's follower ends its walk at the hull's own arrival circle, at the height it
+                // rides, and the soldier's probe would meet the hull's own body.
+                let hull = craft(unit);
+                let reach = if hull { hull_reach(unit) } else { 1. };
+                if (hull || (unit.position.y - h.destination.y).abs() < 0.55)
                     && h2(
                         unit.position.x,
                         unit.position.z,
                         h.destination.x,
                         h.destination.z,
-                    ) <= 1.
+                    ) <= reach * reach
                 {
-                    let arrival = if state.take_execution_check() {
+                    let arrival = if hull {
+                        Some(true)
+                    } else if state.take_execution_check() {
                         world.try_crosses(feet, h.destination, unit, 0, ProbeKind::Leg)
                     } else {
                         None
@@ -1835,18 +1952,7 @@ impl super::super::route::MapNavigation {
                         }
                         Some(true) => {}
                     }
-                    state.legs[h.control] = None;
-                    if let Some((path, index)) = state.orders[h.control] {
-                        if let Some(next) = self.common.store.paths[path].nodes.get(index) {
-                            let next = Vec3::new(next.x, next.y, next.z);
-                            state.orders[h.control] = Some((path, index + 1));
-                            self.begin_walk(h, unit, world, next);
-                            return true;
-                        }
-                        self.drop_order(h.control);
-                    }
-                    h.cursor = None;
-                    h.arrived = true;
+                    self.walk_arrived(h, unit, world);
                 } else {
                     self.fail_walk(h, unit);
                 }
@@ -2468,6 +2574,7 @@ impl super::super::route::MapNavigation {
     ) {
         if h.mode == GotoMode::Route && h.replans < 2 && !h.budget.spent() {
             h.replans += 1;
+            h.rerouted = true;
             self.begin_walk(h, unit, world, h.requested);
         } else {
             self.fail_walk(h, unit);
@@ -2568,36 +2675,55 @@ impl super::super::route::MapNavigation {
                 }
             }
         }
-        // A soldier that turns or steps to and fro without leaving the spot is
-        // stuck as one that stands: the game's follower measures two metres.
-        if d2(h.progress_origin, unit.position) > STALL_RADIUS * STALL_RADIUS {
-            h.progress_origin = unit.position;
-            h.stationary = 0.;
-        } else if h.mode == GotoMode::Route {
-            h.stationary += elapsed;
-            if h.stationary >= STALL_SECONDS {
-                self.stuck_walk(h, unit);
-                return;
-            }
-        }
-        // A soldier sliding along a wall may leave the spot and still get no
-        // nearer his goal (a soldier following another's moves is not judged).
-        if h.mode == GotoMode::Route && h.target.is_none() {
-            let to_goal = d2(unit.position, h.destination);
-            if d2(h.best_for, h.destination) > 0.01 {
-                h.best_for = h.destination;
-                h.best_to_goal = f64::INFINITY;
-            }
-            if to_goal < h.best_to_goal {
-                h.best_to_goal = to_goal;
-                h.no_gain = 0.;
-            } else if to_goal > STALL_RADIUS * STALL_RADIUS {
-                h.no_gain += elapsed;
-                if h.no_gain >= NO_GAIN_SECONDS {
+        // The game's follower judges a walk against the node it heads for (the end of the leg under
+        // way), and only while it is NODE_NEAR or more from it on the flat.
+        let node = self.swbf2.as_ref().unwrap().legs[h.control].map_or(h.destination, |l| l.end);
+        if h2(unit.position.x, unit.position.z, node.x, node.z) >= NODE_NEAR * NODE_NEAR {
+            // A soldier that turns or steps to and fro without leaving the spot is
+            // stuck as one that stands: the game's follower measures two metres.
+            if d2(h.progress_origin, unit.position) > STALL_RADIUS * STALL_RADIUS {
+                h.progress_origin = unit.position;
+                h.stationary = 0.;
+            } else if h.mode == GotoMode::Route {
+                h.stationary += elapsed;
+                if h.stationary >= STALL_SECONDS {
                     self.stuck_walk(h, unit);
                     return;
                 }
             }
+            // A soldier sliding along a wall may leave the spot and still get no
+            // nearer the node (a soldier following another's moves is not judged).
+            if h.mode == GotoMode::Route && h.target.is_none() {
+                let to_node = d2(unit.position, node);
+                if d2(h.best_for, node) > 0.01 {
+                    h.best_for = node;
+                    // A way round planned from where he stands is no progress: the clock runs on.
+                    h.best_to_goal = if h.rerouted { to_node } else { f64::INFINITY };
+                }
+                h.rerouted = false;
+                if to_node < h.best_to_goal {
+                    h.best_to_goal = to_node;
+                    h.no_gain = 0.;
+                } else {
+                    h.no_gain += elapsed;
+                    if h.no_gain >= NO_GAIN_SECONDS {
+                        self.stuck_walk(h, unit);
+                        return;
+                    }
+                }
+            }
+        }
+        if h.hull_leg && self.controls[h.control].executor.is_none() {
+            // The hull's leg is done: it is at the place, or it drives the next leg.
+            h.hull_leg = false;
+            h.cursor = None;
+            let reach = hull_reach(unit);
+            if h2(unit.position.x, unit.position.z, h.requested.x, h.requested.z) <= reach * reach {
+                self.walk_arrived(h, unit, world);
+            } else {
+                self.continue_walk(h, unit, world);
+            }
+            return;
         }
         let Some(cursor) = &mut h.cursor else { return };
         if self.controls[h.control].executor.is_none() || !cursor.placed {
@@ -2670,6 +2796,7 @@ impl super::super::route::MapNavigation {
                         cursor.pending[cursor.count + 1] = mid;
                         cursor.count += 2;
                         cursor.recovery_attempts += 1;
+                        h.rerouted = true;
                         self.common.control_stop(h.control, Some(unit));
                         self.advance_walk(h, unit, world, AdvanceMode::Exact);
                     } else if cursor.idle >= 2.5 {
@@ -2689,6 +2816,8 @@ impl super::super::route::MapNavigation {
         _: &mut dyn Swbf2GotoWorld,
     ) {
         self.drop_order(h.control);
+        h.hull_leg = false;
+        h.hull_hub = None;
         h.deferred = false;
         h.target = None;
         h.cursor = None;

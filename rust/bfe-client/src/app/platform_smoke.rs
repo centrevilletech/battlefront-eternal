@@ -70,8 +70,7 @@ impl Smoke {
             return Err(format!("platform smoke timed out before the main menu (still on {:?})", shell.app.current_screen()));
         }
         match shell.app.current_screen() {
-            // Lift the gate itself, as the battle script does: a key there also opens the main menu's first
-            // item (SINGLEPLAYER), and this smoke draws the main menu.
+            // Lift the gate itself, as the battle script does, so this smoke draws the main menu.
             ScreenId::Gate => shell.app.unlock_gate(),
             ScreenId::Main => {
                 self.menu_frames += 1;

@@ -1,0 +1,7 @@
+# Layout only: `cargo xtask same-tokens` proves a formatting commit changed no
+# token, so rustfmt may not reorder imports or modules, drop parentheses or merge
+# derive attributes. Every other setting is rustfmt's default.
+reorder_imports = false
+reorder_modules = false
+remove_nested_parens = false
+merge_derives = false

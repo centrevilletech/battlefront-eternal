@@ -28,29 +28,36 @@ CACHE = ROOT / "toolchain" / ".downloads"
 
 PYTHON = {"version": "3.13.16", "release": "20261009"}
 KTX = "4.4.2"
-# The macOS FFmpeg builds are static, signed and notarized; each build has its
-# own folder name on the download site.
-FFMPEG_MAC = {"x64": "1789931006_9.0.2", "arm64": "1789931890_9.0.2"}
+# FFmpeg is the project's own build (build/toolchain/ffmpeg.py: LGPL, libopus and libsoxr only),
+# published by .github/workflows/toolchain.yml as the release ffmpeg.json names, one archive per
+# target, whose checksums `ffmpeg.py pin` writes into ffmpeg.json once the release exists.
+FFMPEG = json.loads((ROOT / "build" / "toolchain" / "ffmpeg.json").read_text(encoding="utf-8"))
 # Some download sites refuse urllib's default client name.
 USER_AGENT = "battlefront-eternal-toolchain"
+
+
+def ffmpeg_url(key: str) -> str:
+    return (f"https://github.com/{FFMPEG['repository']}/releases/download/{FFMPEG['release']}/"
+            f"{FFMPEG['name']}-{key}.tar.xz")
+
 
 TARGETS = {
     "linux-x64": {
         "python": "x86_64-unknown-linux-gnu",
         "wheels": ["manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64"],
-        "ffmpeg": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz",
+        "ffmpeg": ffmpeg_url("linux-x64"),
         "ktx": f"https://github.com/KhronosGroup/KTX-Software/releases/download/v{KTX}/KTX-Software-{KTX}-Linux-x86_64.tar.bz2",
     },
     "linux-arm64": {
         "python": "aarch64-unknown-linux-gnu",
         "wheels": ["manylinux_2_28_aarch64", "manylinux_2_17_aarch64", "manylinux2014_aarch64"],
-        "ffmpeg": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linuxarm64-gpl-8.1.tar.xz",
+        "ffmpeg": ffmpeg_url("linux-arm64"),
         "ktx": f"https://github.com/KhronosGroup/KTX-Software/releases/download/v{KTX}/KTX-Software-{KTX}-Linux-arm64.tar.bz2",
     },
     "win-x64": {
         "python": "x86_64-pc-windows-msvc",
         "wheels": ["win_amd64"],
-        "ffmpeg": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip",
+        "ffmpeg": ffmpeg_url("win-x64"),
         "ktx": f"https://github.com/KhronosGroup/KTX-Software/releases/download/v{KTX}/KTX-Software-{KTX}-Windows-x64.exe",
     },
     "mac-x64": {
@@ -63,7 +70,7 @@ TARGETS = {
             "macosx_13_0_x86_64",
             "macosx_14_0_x86_64",
         ],
-        "ffmpeg": f"https://ffmpeg.martin-riedl.de/download/macos/amd64/{FFMPEG_MAC['x64']}/ffmpeg.zip",
+        "ffmpeg": ffmpeg_url("mac-x64"),
         "ktx": f"https://github.com/KhronosGroup/KTX-Software/releases/download/v{KTX}/KTX-Software-{KTX}-Darwin-x86_64.pkg",
     },
     "mac-arm64": {
@@ -75,19 +82,19 @@ TARGETS = {
             "macosx_14_0_arm64",
             "macosx_15_0_arm64",
         ],
-        "ffmpeg": f"https://ffmpeg.martin-riedl.de/download/macos/arm64/{FFMPEG_MAC['arm64']}/ffmpeg.zip",
+        "ffmpeg": ffmpeg_url("mac-arm64"),
         "ktx": f"https://github.com/KhronosGroup/KTX-Software/releases/download/v{KTX}/KTX-Software-{KTX}-Darwin-arm64.pkg",
     },
 }
 
 
-# Every Python and KTX-Software download is checked against a digest written here, as its
-# publisher states it (python-build-standalone's SHA256SUMS, the digest GitHub lists for
-# each KTX-Software file), and the Python packages against the hashes in
-# toolchain-requirements.txt (Linux, Windows) and macos/toolchain-requirements.txt, so a
-# build ships the same files until someone changes a pin on purpose; a Mac build's files are
-# also signed with the developer's certificate. A new version needs its new digests. The
-# Linux and Windows FFmpeg (BtbN's latest build) is not pinned yet.
+# Every download is checked against a digest written here, as its publisher states it
+# (python-build-standalone's SHA256SUMS, the digest GitHub lists for each KTX-Software file,
+# the toolchain release's SHA256SUMS through ffmpeg.json), and the Python packages against
+# the hashes in toolchain-requirements.txt (Linux, Windows) and
+# macos/toolchain-requirements.txt, so a build ships the same files until someone changes a
+# pin on purpose; a Mac build's files are also signed with the developer's certificate. A new
+# version needs its new digests.
 REQUIREMENTS = Path(__file__).resolve().parent / "toolchain-requirements.txt"
 MAC_REQUIREMENTS = Path(__file__).resolve().parent / "macos" / "toolchain-requirements.txt"
 PYTHON_ARCHIVE = "https://github.com/astral-sh/python-build-standalone/releases/download/20261009/cpython-3.13.16%2B20261009-{}-install_only_stripped.tar.gz"
@@ -99,13 +106,12 @@ SHA256 = {
     PYTHON_ARCHIVE.format("x86_64-unknown-linux-gnu"): "24801ea31c7d406d559a17e2226325c723d50c56900b9c0da7b62adaae2affc9",
     PYTHON_ARCHIVE.format("aarch64-unknown-linux-gnu"): "52c6993abd6ac687cceb787ecee83b166271bc06ad80ac9cac82c5d28d3c00bc",
     PYTHON_ARCHIVE.format("x86_64-pc-windows-msvc"): "3a7adfb69e3ff02a41ed38ac637808532b438ab3c8619af46ca5dbec5c1f5190",
-    "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip": "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
-    "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip": "7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4",
     KTX_FILE.format("Darwin-arm64.pkg"): "500bd8f9d63358c3f3a0d83b724c8574436a72c37dc0e4bad90ec1ca38032c3c",
     KTX_FILE.format("Darwin-x86_64.pkg"): "efecc685ab891a6e119a9fdc8cbe038e135f9a367eb2f5d8a059553f947f1fea",
     KTX_FILE.format("Linux-x86_64.tar.bz2"): "a8781bad05f9624edbf910b7f258cd0a4ba7d3e63b49ecc0a0ab440bf6a0a245",
     KTX_FILE.format("Linux-arm64.tar.bz2"): "60382e7b842177b8048bd58ccdc770383f8ef65b94452a25d3afdb55f2405c5a",
     KTX_FILE.format("Windows-x64.exe"): "1f323b0fec19794f5e6c0425a61d4b1da396872a10be862d105f4f4b2d2957fe",
+    **{ffmpeg_url(key): pinned["sha256"] for key, pinned in FFMPEG.get("binaries", {}).items()},
 }
 
 
@@ -152,7 +158,7 @@ def host_key() -> tuple[str, str]:
 
 def download(url: str, attempts: int = 6, require_digest: bool = False) -> Path:
     """Fetch `url` into the cache. A URL with a pinned digest only ever yields that file;
-    `require_digest` refuses a URL that has none (every download but the Linux and Windows FFmpeg)."""
+    `require_digest` refuses a URL that has none (every download of this script asks for that)."""
     expected = SHA256.get(url)
     if expected is None and require_digest:
         raise DigestMismatch(f"{url}: no SHA-256 is pinned for it in {Path(__file__).name}")
@@ -305,13 +311,16 @@ def fetch_python(target: dict, out: Path) -> None:
 
 
 def fetch_ffmpeg(target: dict, out: Path, key: str) -> None:
-    archive = download(target["ffmpeg"], require_digest=is_mac(target))
+    if target["ffmpeg"] not in SHA256:
+        raise DigestMismatch(f"build/toolchain/ffmpeg.json pins no {FFMPEG['release']} build for {key}: publish the "
+                             "release (.github/workflows/toolchain.yml), then run build/toolchain/ffmpeg.py pin")
+    archive = download(target["ffmpeg"], require_digest=True)
     work = scratch(f"ffmpeg-{key}")
     unpack(archive, work)
     exe = "ffmpeg.exe" if key.startswith("win") else "ffmpeg"
-    found = find_file(work, exe)
-    if not found:
-        raise RuntimeError(f"no {exe} in {target['ffmpeg']}")
+    found = work / f"{FFMPEG['name']}-{key}" / "bin" / exe
+    if not found.is_file():
+        raise RuntimeError(f"no bin/{exe} in {target['ffmpeg']}")
     bin_dir = out / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     dst = bin_dir / exe
@@ -377,7 +386,9 @@ def fetch_target(key: str) -> None:
     except Exception as err:
         print(f"warning: KTX-Software unavailable for {key}: {err}", file=sys.stderr)
     (out / "toolchain.json").write_text(
-        json.dumps({"python": PYTHON, "ktx": KTX, "ffmpeg": target["ffmpeg"]}, indent=2) + "\n",
+        json.dumps({"python": PYTHON, "ktx": KTX, "ffmpeg": {"release": FFMPEG["release"], "name": FFMPEG["name"],
+                                                             "url": target["ffmpeg"], "sha256": SHA256[target["ffmpeg"]]}},
+                   indent=2) + "\n",
         encoding="utf-8",
     )
     print(f"toolchain {key} ready in {out.relative_to(ROOT)}")

@@ -359,8 +359,16 @@ impl Output {
             self.bed_gains[slot][c] = [gains[0] as f32, gains[1] as f32];
             // Placed stream directions arrive in the client parameter batch.
             if !self.streams[slot].spatial {
-                self.mixer
-                    .take(&[id as f32, x as f32, 0.0, z as f32, if self.binaural { 0.2 } else { 0.0 }, 0.0], true);
+                // The 2005 software mixer plays a mono bed lane as a 2D voice (full on both sides) and
+                // sends lane i to output i, so on two speakers a four-lane bed's rear pair is not heard.
+                if self.mixer.law() == crate::mixer::LINEAR && channels == 1 {
+                    self.mixer.take(&[id as f32, 0.0, crate::mixer::FLAT_2D, 0.0, 0.0, 0.0], true);
+                } else if self.mixer.law() == crate::mixer::LINEAR && c >= 2 {
+                    self.mixer.take(&[id as f32, 0.0, crate::mixer::NO_SPEAKER, 0.0, 0.0, 0.0], true);
+                } else {
+                    self.mixer
+                        .take(&[id as f32, x as f32, 0.0, z as f32, if self.binaural { 0.2 } else { 0.0 }, 0.0], true);
+                }
             }
             self.mixer.start(id);
             if let Some(db) = &self.hrtf_database {

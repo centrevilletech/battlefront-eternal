@@ -7,11 +7,12 @@ each battle's original mix exactly or as a spatial sound stage up to 7.1.4
 and on headphones. Instant Action against bots and online battles on
 dedicated servers, on Windows, Linux (x64 and ARM64) and macOS.
 
-> **Battlefront II is open for testing.** This release opens Battlefront II
-> (2005) to players: 87 of the 2005 game's 89 Instant Action missions, heroes, vehicles, Space battles and
-> online play. It is a testing preview. Weapons, Space flight, sound and bots
-> are still being tuned against the 2005 game, and reports of anything that
-> does not match it are very welcome ([how to report](CONTRIBUTING.md)).
+> **Battlefront II is playable.** 87 of the 2005 game's 89 Instant Action
+> missions on all 24 maps, with heroes, vehicles, Space battles and online
+> play. The two held back are Polis Massa's Conquest in both eras; the
+> [known gaps](#known-gaps-in-battlefront-ii) are listed below. Reports of
+> anything that does not match the 2005 game are very welcome
+> ([how to report](CONTRIBUTING.md)).
 
 You bring the games: no original game files are included in this repository
 or distributed with the app. On first launch the app finds your copies and
@@ -158,7 +159,7 @@ or on a server, can mix battles from both.
   [Bink decoder](https://github.com/centrevilletech/bink-decoder); nothing is
   converted when the game is prepared.
 
-### Star Wars: Battlefront II (2005): testing preview
+### Star Wars: Battlefront II (2005)
 
 - **87 of 89 missions on 24 maps.** Every map of the 2005 game, ground and Space,
   in Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space
@@ -211,22 +212,23 @@ or on a server, can mix battles from both.
 | Space Tatooine | | Space Assault, 1-flag CTF |
 | Space Yavin | | Space Assault, 1-flag CTF |
 
-### Not there yet in Battlefront II
+### Known gaps in Battlefront II
 
-- **Two missions are unavailable.** Polis Massa Conquest loads in both eras,
-  but neither side gains a command post or loses reinforcements in a five-minute
-  bot battle. Two-flag CTF is playable in both eras.
-- **Known differences.** Some mission sounds are still missing. Bots still
-  stand around on some Conquest maps: in a short bot battle on Mustafar they
-  spent about 57% of their time standing still, and about 50% on Jabba's
-  Palace.
-- **Two-flag CTF.** Players can capture flags on every map offering this
-  mode. In hour-long bot battles, neither team captured a flag on Geonosis
-  (Clone Wars), Mustafar (Galactic Civil War), Mygeeto (both eras) or
-  Polis Massa (Clone Wars).
-- **Capital ship rooms.** The shield generator's glass tank is brighter
-  than in the 2005 game.
-- **Galactic Conquest, the campaign and split screen** are planned.
+- **Two missions are held back.** Polis Massa Conquest loads in both eras,
+  but neither side gains a command post or loses reinforcements in a
+  five-minute bot battle, so the app does not offer it. Polis Massa's two-flag
+  CTF plays in both eras.
+- **Bots.** Bots still stand around on some Conquest maps: in a short bot
+  battle on Mustafar they spent about 57% of their time standing still, and
+  about 50% on Jabba's Palace. In hour-long bot battles of two-flag CTF,
+  neither team captured a flag on Geonosis (Clone Wars), Mustafar (Galactic
+  Civil War), Mygeeto (both eras) or Polis Massa (Clone Wars); players can
+  capture flags on every map offering the mode.
+- **Sound and look.** Some mission sounds are still missing. The shield
+  generator's glass tank in the capital ship rooms is brighter than in the
+  2005 game.
+- **Not in the app.** Galactic Conquest, the campaign and split screen
+  ([Planned](#planned)).
 
 ### In both games
 
@@ -236,6 +238,27 @@ or on a server, can mix battles from both.
   effects, bloom, upscaling and four quality presets (Minimum, Performance,
   Balanced and High Quality). On first launch the app measures the graphics
   card and picks a starting preset.
+- **Field of view.** Wide screens see more at the sides by default: the view
+  keeps the game's 4:3 picture height, so a 16:9 or 21:9 window shows the
+  whole 4:3 picture with more of the battlefield to the left and right, and
+  a 4:3 window shows exactly the original picture. **Options > Video** sets
+  FIELD OF VIEW (65 to 120 degrees across a 16:9 screen, 81 by default; 65
+  gives the older, closer widescreen picture), VEHICLE FIELD OF VIEW and
+  STARFIGHTER FIELD OF VIEW (75% to 150% of each vehicle's, turret's and
+  starfighter's own view) and WEAPON FOLLOWS FIELD OF VIEW (off by default,
+  so your first-person weapon keeps its size).
+- **Controllers.** Xbox-style and PlayStation controllers work in the menus
+  and in battle, with a default layout for each game after its console
+  controls ([controller layouts](docs/controllers.md)). **Options >
+  Controller Options**, from the main menu or the pause menu, sets the stick
+  dead zone, look sensitivity, response curve and acceleration, invert look,
+  vibration and aim assist, and **Button Layout** rebinds any button per game
+  and seat. The menus' hints, the spawn screen and Battlefront II's control
+  hints show the controller's buttons while you use it. Aim assist helps in
+  Instant Action; online it only slows the view over a target, and only on
+  servers that allow it. So far controllers have been tried with a virtual
+  Xbox controller on Linux; real controllers on Windows, macOS and the Steam
+  Deck have not been tried yet.
 - **Fixed 60 Hz gameplay.** Every battle, offline or online, runs on a fixed
   60 Hz simulation tick, whatever the frame rate. The picture is drawn on its
   own schedule, at the display's refresh rate or a frame limit from 30 to 240
@@ -283,7 +306,10 @@ additions as options, each one CLASSIC or ENHANCED in the menus:
   battles draw that game's own Light Bloom, with a setting to turn it off.
   Their Engine Exhaust option draws Enhanced craft exhaust with a hot core,
   a plume that grows with speed and heat haze that bends the scene behind
-  it; it starts on Enhanced on the Balanced and High Quality presets.
+  it; it starts on Enhanced on the Balanced and High Quality presets. Their
+  Rockets option gives rockets, missiles, torpedoes and bombs a hot core,
+  glow, exhaust flame and lingering smoke trail, and their explosions a
+  flash, sparks, smoke and a brief light, on the same presets.
   Lightsabers are drawn at the 2005 game's blade width and glow, with an
   Enhanced look you can choose.
 - **Menus.** The front end can look like Battlefront (2004), Battlefront II
@@ -446,7 +472,7 @@ and building the packages.
 - [Battlefront II (2005): design and work plan](docs/battlefront-ii.md), [mission scripts](docs/scripts.md), [hero powers](docs/powers.md) and [melee](docs/melee.md)
 - [Rendering](docs/rendering.md), [render performance](docs/render-performance.md) and [audio](docs/audio.md)
 - [Classic AI](docs/ai.md) and [Enhanced AI](docs/ai-enhanced.md)
-- [Vehicles](docs/vehicles.md), [menus](docs/menus.md) and the [HUD](docs/hud.md)
+- [Vehicles](docs/vehicles.md), [menus](docs/menus.md), the [HUD](docs/hud.md) and [controller layouts](docs/controllers.md)
 - [Game file formats](docs/formats.md), the [feature audit](docs/feature-audit.md) and the [parity page](docs/parity.md) with its [harness](docs/parity-harness.md)
 
 ## Planned
@@ -496,6 +522,16 @@ Battlefront Eternal is free software, licensed under the GNU General Public
 License, version 3 only (GPL-3.0-only). See [LICENSE](LICENSE). Third-party
 components and their licenses are listed in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+The desktop packages also carry the separate programs that prepare your game
+files: a standalone Python with its modules, KTX-Software, and FFmpeg. The
+FFmpeg in them is built by this project with only what the preparation tools
+need. It is licensed under the LGPL 2.1 or later, with libopus (BSD) and
+libsoxr (LGPL) inside, and its complete source and build script are published
+on the
+[toolchain release](https://github.com/centrevilletech/battlefront-eternal/releases/tag/toolchain-1).
+Every download in those packages is pinned to a checksum, so a release ships the
+same tools until someone changes them on purpose.
 
 ## Acknowledgments
 

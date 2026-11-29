@@ -13,6 +13,17 @@ pub const PANPOT: u32 = 0;
 pub const VBAP: u32 = 1;
 pub const ALSOFT: u32 = 2;
 pub const AMBI3: u32 = 3;
+/// The 2005 game's own stereo software mixer: a 3D voice pans linearly
+/// (left 1 - p, right p, p = (1 + x) / 2: half each at the centre); a 2D
+/// voice, sent as [pan, FLAT_2D, 0], plays at full gain on the side it
+/// leans to and 1 - |pan| on the other (full on both at the centre).
+pub const LINEAR: u32 = 4;
+/// The `y` that marks a 2D voice for `LINEAR` (a unit direction never has it).
+pub const FLAT_2D: f32 = 2.0;
+/// The `y` that marks a recorded lane `LINEAR` has no speaker for: the game's
+/// stream mixer sends lane i to output i, so on two speakers the rear pair of
+/// a four-lane bed is not heard.
+pub const NO_SPEAKER: f32 = 3.0;
 
 /// One speaker of a layout: azimuth and elevation in degrees, or none
 /// (the LFE). Azimuth is positive to the left,.
@@ -114,6 +125,10 @@ impl Mixer {
     }
 
     /// A new layout (the worklet's "layout" message, and construction).
+    /// The panning law in force.
+    pub fn law(&self) -> u32 {
+        self.law
+    }
     pub fn set_layout(&mut self, law: u32, decoder: Option<Decoder>, speakers: &[Speaker]) {
         self.law = law;
         self.decoder = decoder;
@@ -253,6 +268,27 @@ impl Mixer {
         let base = slot * 5;
         let (mut x, mut y, mut z) = (self.params[base] as f64, self.params[base + 1] as f64, self.params[base + 2] as f64);
         let spread = js_min(js_max(self.params[base + 3] as f64, 0.0), 1.0);
+        if self.law == LINEAR {
+            out.fill(0.0);
+            let (left, right) = if y as f32 == NO_SPEAKER {
+                (0.0, 0.0)
+            } else if y as f32 == FLAT_2D {
+                let pan = js_max(-1.0, js_min(1.0, x));
+                if pan <= 0.0 { (1.0, 1.0 + pan) } else { (1.0 - pan, 1.0) }
+            } else {
+                let len = (x * x + y * y + z * z).sqrt();
+                let side = if len < 1e-6 { 0.0 } else { x / len };
+                let p = js_max(0.0, js_min(1.0, 0.5 + 0.5 * side * (1.0 - spread)));
+                (1.0 - p, p)
+            };
+            if let Some(slot) = out.get_mut(0) {
+                *slot = left as f32;
+            }
+            if let Some(slot) = out.get_mut(1) {
+                *slot = right as f32;
+            }
+            return;
+        }
         let len = (x * x + y * y + z * z).sqrt();
         out.fill(0.0);
         if len < 1e-6 {

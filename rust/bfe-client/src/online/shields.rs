@@ -104,6 +104,18 @@ pub struct Shields {
     pub flared: u64,
     pub draws: u64,
 }
+/// Where a shield weapon puts its bubble over the body (ShieldBubble.facts: `offset?.[0] ?? 0`,
+/// `?.[1] ?? 1`, `?.[2] ?? 0`). The 2004 side files give ShieldOffset as a list of numbers; a
+/// 2005 class gives it as its text ("0.0 1.0 0.125"), read the same way.
+fn shield_offset(shield: &Value) -> [f64; 3] {
+    let at = |i: usize| match shield.get("ShieldOffset") {
+        Some(Value::Array(list)) => list.get(i).and_then(Value::as_f64),
+        Some(Value::String(text)) => text.split_whitespace().nth(i).and_then(|word| word.parse().ok()).filter(|v: &f64| v.is_finite()),
+        _ => None,
+    };
+    [at(0).unwrap_or(0.), at(1).unwrap_or(1.), at(2).unwrap_or(0.)]
+}
+
 /// Every Shield effect's texture, for the particle owner to load with its own.
 pub fn textures(content: &BattleContent) -> Vec<String> {
     looks(content).into_iter().filter_map(|(_, look)| look.get("Texture").and_then(Value::as_str).map(str::to_string)).collect()
@@ -233,11 +245,8 @@ impl Shields {
                     list.len() - 1
                 }
             };
-            let offset = shield.get("ShieldOffset").and_then(Value::as_array);
-            // ShieldBubble.facts: `offset?.[0] ?? 0`, `?.[1] ?? 1`, `?.[2] ?? 0`.
-            let axis = |i: usize, fallback: f64| offset.and_then(|o| o.get(i)).and_then(Value::as_f64).unwrap_or(fallback);
             classes[id as usize] = Some(Class {
-                offset: [axis(0, 0.), axis(1, 1.), axis(2, 0.)],
+                offset: shield_offset(shield),
                 radius: number(shield, "ShieldRadius"),
                 max: number(shield, "MaxShield").unwrap_or(0.),
                 look,
@@ -437,5 +446,26 @@ impl Shields {
         bridge.r.effects.input[render::IN_DRAWS] = draws as f64;
         self.drawn += 1;
         self.draws += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn weapon(text: &str) -> Value {
+        bfe_content::json::parse(text).unwrap()
+    }
+
+    // An invented shield weapon's offset, as a 2004 side file lists it and as a 2005 class
+    // writes it, and with parts missing.
+    #[test]
+    fn a_shield_offset_reads_from_a_list_or_from_text() {
+        assert_eq!(shield_offset(&weapon(r#"{"ShieldOffset": [0.5, 1.5, -0.25]}"#)), [0.5, 1.5, -0.25]);
+        assert_eq!(shield_offset(&weapon(r#"{"ShieldOffset": "0.0 1.0 0.125"}"#)), [0.0, 1.0, 0.125]);
+        assert_eq!(shield_offset(&weapon(r#"{"ShieldOffset": " 0.2   0.9 "}"#)), [0.2, 0.9, 0.0]);
+        assert_eq!(shield_offset(&weapon(r#"{"ShieldOffset": [0.3]}"#)), [0.3, 1.0, 0.0]);
+        assert_eq!(shield_offset(&weapon(r#"{"ShieldOffset": "x 2"}"#)), [0.0, 2.0, 0.0]);
+        assert_eq!(shield_offset(&weapon(r#"{}"#)), [0.0, 1.0, 0.0]);
     }
 }

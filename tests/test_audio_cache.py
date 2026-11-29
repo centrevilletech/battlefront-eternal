@@ -73,6 +73,53 @@ class AudioCacheTest(unittest.TestCase):
             subprocess.run([*tool, '--repair-streams'], env=env, check=True)
             self.assertTrue(all(p.stat().st_mtime_ns == t for p, t in stamps.items()))
 
+    def test_the_service_makes_each_battle_as_a_run_of_its_own_does(self):
+        import threading
+        sid = '0x12345678'
+        made = {}
+        with tempfile.TemporaryDirectory() as directory:
+            for way in ('alone', 'served'):
+                root = Path(directory) / way
+                audio = root / 'audio'
+                for level, label in [('yarn', 'mvt_foley'), ('spindle', 'thread_fire')]:
+                    bank = audio / level
+                    bank.mkdir(parents=True)
+                    (bank / 'bank.bin').write_bytes(struct.pack('<1024h', *([1000, 500, -700, -300] * 256)))
+                    (bank / 'sound.json').write_text(json.dumps({
+                        'map': level, 'samples': {sid: [0, 1024, 24000]}, 'names': {'sound': label},
+                        'objects': [{'type': 'SoundProperties', 'Name': 'sound', 'SampleList': [[sid]]}]}))
+                env = dict(os.environ, BFE_FAMILY='swbf1', BFE_CONTENT_DIR=str(root))
+                tool = [sys.executable, enhance_audio.__file__]
+                if way == 'alone':
+                    for name in ('yarn', 'spindle'):
+                        subprocess.run([*tool, name, '--jobs', '2'], env=env, check=True, capture_output=True, timeout=300)
+                else:
+                    # One battle at a time with standard input left open, as the preparation hands them
+                    # over: the workers start while the service is waiting for the next.
+                    service = subprocess.Popen([*tool, '--serve', '--jobs', '2'], env=env, stdin=subprocess.PIPE,
+                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                    watchdog = threading.Timer(300, service.kill)
+                    watchdog.start()
+                    ends = []
+                    try:
+                        for name in ('yarn', 'spindle'):
+                            service.stdin.write(json.dumps({'battle': name, 'session': None}) + '\n')
+                            service.stdin.flush()
+                            for line in service.stdout:
+                                event = json.loads(line[2:]) if line.startswith('@@') else {}
+                                if event.get('event') == 'battle':
+                                    ends.append((event['battle'], event['ok']))
+                                    break
+                        service.stdin.close()
+                        self.assertEqual(service.wait(60), 0)
+                    finally:
+                        watchdog.cancel()
+                        service.kill()
+                    self.assertEqual(ends, [('yarn', True), ('spindle', True)])
+                made[way] = {name: json.loads((audio / 'enhanced' / name / 'manifest.json').read_bytes())
+                             for name in ('yarn', 'spindle')}
+        self.assertEqual(made['served'], made['alone'])
+
     def test_concurrent_shared_record_writers(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'shared.json'

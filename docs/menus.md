@@ -86,6 +86,13 @@ gone through and gives the top one the input.
   (`gButton_CurSizeAdd`). A list's selection frame pulses 1 → 0.5 → 1 once a
   second.
 
+A connected game controller can operate the menus. Use the directional pad or left stick to
+move focus, the bottom face button to choose and the right face button to go back. For a
+control without directional focus, move the right stick to point and press the bottom face
+button to click. In a text field, use left and right to pick a character, up and down to
+switch character groups, the bottom button to type, the left button to erase and Start to
+finish. Native operating-system file dialogs use the system's input controls.
+
 **Input.** `MenuInput` takes the window's keys, the pointer (a captured
 mouse moves the drawn pointer by how far it moves) and the wheel, and turns
 them into focus moves, value steps, slider drags and widget actions on the
@@ -359,8 +366,8 @@ table. DONE and the 30 s idle still go on to the next battle.
   game settings in the original's page layouts. The VIDEO page has more
   rows than the original's 16, so it scrolls, with a list's scroll bar.
   RESET TO DEFAULTS stands where the original's AUTO DETECT was; the
-  CONTROL page has no GAMEPAD CONTROL (the port has no gamepad input), and
-  the AUDIO page none of the original's EAX logo or mixer rows.
+  pressing Start on the CONTROL page opens controller settings. The AUDIO
+  page omits the original's EAX logo and mixer rows.
 - **In a battle** the GAME page keeps FRIENDLY FIRE and INSTANT ACTION
   HEROES (the original hides them there); the ones that wait for a new
   battle say so, and RESTART MISSION brings them in.

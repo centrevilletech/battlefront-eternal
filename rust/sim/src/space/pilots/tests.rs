@@ -1341,7 +1341,7 @@ fn bomber_profile() -> SpaceFlightProfile {
         max_range: 285.0,
         velocity: 215.0,
         life_span: 9.3,
-        gravity: 6.1,
+        gravity: 9.8 * 5.0,
         max_damage: 2470.0,
         shot_delay: 0.13,
         ..Default::default()

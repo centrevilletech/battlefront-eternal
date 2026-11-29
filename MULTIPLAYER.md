@@ -20,7 +20,7 @@ Planned, not built yet: SteamCMD game acquisition and server-data bundles for
 dedicated servers, TURN over TCP or TLS for networks
 that block UDP, and custom maps and mods.
 
-Battlefront II (2005) battles are open to players for testing: a server's
+Battlefront II (2005) battles play online: a server's
 playlist can mix Battlefront (2004) and Battlefront II (2005) battles, and a
 server or a player can have either game or both. A dedicated server can prepare either installation or both. It can also play
 2005 battles from the app's prepared `swbf2/.content` folder

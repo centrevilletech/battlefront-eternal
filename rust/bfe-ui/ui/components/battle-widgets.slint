@@ -538,7 +538,7 @@ export component BattleSwapControl inherits Rectangle {
         }
 
         Text {
-            text: "OR CLICK TO SWITCH TEAM";
+            text: Theme.controller-confirm != "" ? "D-PAD TO SWITCH TEAM" : "OR CLICK TO SWITCH TEAM";
             font-family: Theme.font-family;
             font-size: root.hint-size;
             font-weight: 800;
@@ -796,7 +796,7 @@ export component BattleTurntableArea inherits Rectangle {
             x: 1px + 0.8 * parent.f + parent.icon + 0.6 * parent.f;
             y: 0px;
             height: 100%;
-            text: "DRAG TO TURN";
+            text: Theme.controller-confirm != "" ? Theme.controller-confirm + " + R STICK" : "DRAG TO TURN";
             font-family: Theme.font-family;
             font-size: parent.f;
             font-weight: 800;
@@ -1016,7 +1016,7 @@ export component BattleSpawnButton inherits Rectangle {
             key-lbl := Text {
                 width: 100%;
                 height: 100%;
-                text: "ENTER";
+                text: Theme.controller-confirm != "" ? Theme.controller-confirm : "ENTER";
                 font-family: Theme.font-family;
                 font-size: root.key-size;
                 font-weight: 700;

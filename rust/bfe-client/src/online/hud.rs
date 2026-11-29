@@ -1074,6 +1074,10 @@ fn heading(own: &super::receiver::Own, piloting: bool, view_yaw: f64) -> f64 {
     }
 }
 impl Hud {
+    pub(crate) fn controller_enemy(&self) -> Option<(super::hud_target::Hovered, [f64; 3])> {
+        let enemy = self.hover_target.filter(|e| e.relation == 2. && e.health > 0.)?;
+        Some((enemy, self.targets.point(enemy.key)?))
+    }
     /// A 2005 weapon's loadout and the trigger it answers to, by definition.
     /// The seat of a ground hull the player holds, as the 2005 screens draw it:
     /// none on foot, in a turret, or while the hull's record has not come.

@@ -262,7 +262,7 @@ pub(super) fn update_visible_capacities(shell: &mut ShellHost) {
     let Some(base) = shell.options_ctrl.stack.screens.iter_mut().rfind(|s| !shows_as_modal(s)) else {
         return;
     };
-    let is_controls = base.id == "options-controls";
+    let is_controls = base.id == "options-controls" || base.id == bfe_interface::option_pages::PAD_BUTTONS_PAGE;
     let mut top_rows = 0usize;
     for widget in &mut base.widgets {
         if let Widget::Options(opts) = widget {
@@ -366,8 +366,15 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
     let top_idx = screens.len().saturating_sub(1);
     let base_active = base_idx == top_idx;
 
-    // AUDIO DETAILS is laid out as the audio page.
-    model.set_subscreen(if base.id == "options-audio-panel" { "options-audio" } else { base.id.as_str() }.into());
+    // AUDIO DETAILS is laid out as the audio page, CONTROLLER OPTIONS as the game page and
+    // CONTROLLER BUTTONS as the controls page.
+    let laid_out = match base.id.as_str() {
+        "options-audio-panel" => "options-audio",
+        bfe_interface::option_pages::PAD_SETTINGS_PAGE => "options-game",
+        bfe_interface::option_pages::PAD_BUTTONS_PAGE => "options-controls",
+        id => id,
+    };
+    model.set_subscreen(laid_out.into());
     model.set_dim_behind(base.dim_behind);
 
     let mut title = String::from("OPTIONS");

@@ -457,8 +457,11 @@ impl MapCamera {
 
     /// A class's horizontal angle describes a 4:3 viewport. Zoom has already
     /// been applied by the camera. Keep vertical coverage when the window widens.
-    pub(crate) fn fit_first_person_lens(&mut self, nominal: f64, authored: f64) {
-        let scale = (4.0 / 3.0) / self.aspect() * (nominal * 0.5).tan() / (authored * 0.5).tan();
+    /// `widened`: the camera's lens already kept the 4:3 picture's height (the
+    /// player's lens, `lens.rs`), so only the arms' own angle replaces the class's.
+    pub(crate) fn fit_first_person_lens(&mut self, nominal: f64, authored: f64, widened: bool) {
+        let shape = if widened { 1.0 } else { (4.0 / 3.0) / self.aspect() };
+        let scale = shape * (nominal * 0.5).tan() / (authored * 0.5).tan();
         self.view.values[0] *= scale;
         self.view.values[5] *= scale;
     }
@@ -478,9 +481,36 @@ mod tests {
                 let mut camera = MapCamera::new([0.0; 3], [width, 720]).unwrap();
                 camera.view.values[0] = zoom / (nominal / 2.0).tan();
                 camera.view.values[5] = camera.view.values[0] * f64::from(width) / 720.;
-                camera.fit_first_person_lens(nominal, authored);
+                camera.fit_first_person_lens(nominal, authored, false);
                 assert!((camera.view.values[5] - expected_vertical).abs() < 1e-12);
                 assert!((camera.aspect() - f64::from(width) / 720.).abs() < 1e-12);
+            }
+        }
+    }
+
+    // Through the player's lens the camera already keeps the 4:3 height on a
+    // wide window and the width on a narrow one: the fit only swaps the class's
+    // angle for the arms' own, at any zoom and any on-foot scale.
+    #[test]
+    fn through_the_players_lens_the_fit_keeps_its_shape_and_scale() {
+        use bfe_presentation::cameras::{lens::{Group, Lens}, math::V8};
+        let authored = 63.0_f64.to_radians();
+        let nominal = 78.0_f64.to_radians();
+        for scale in [1.0, 1.25] {
+            let lens = Lens::player(scale, 1.0, 1.0);
+            for zoom in [1.0, 3.75] {
+                for width in [900, 960, 1280, 1811] {
+                    let aspect = f64::from(width) / 720.;
+                    let zoomed = |angle: f64| 2.0 * ((angle / 2.0).tan() / zoom).atan();
+                    let vertical = lens.vertical::<V8>(zoomed(nominal), aspect, aspect, Group::Foot);
+                    let mut camera = MapCamera::new([0.0; 3], [width, 720]).unwrap();
+                    camera.view.values[5] = 1. / (vertical * std::f64::consts::PI / 360.).tan();
+                    camera.view.values[0] = camera.view.values[5] / aspect;
+                    camera.fit_first_person_lens(nominal, authored, true);
+                    let want = lens.half_tan((zoomed(authored) / 2.0).tan(), aspect, aspect, Group::Foot);
+                    assert!((1. / camera.view.values[5] - want).abs() < 1e-12);
+                    assert!((camera.aspect() - aspect).abs() < 1e-12);
+                }
             }
         }
     }

@@ -177,6 +177,9 @@ pub struct PerformancePreset {
     pub jetpack_effects: &'static str,
     /// Craft engine exhaust (`exhaustEffects`: `"classic"` or `"enhanced"`).
     pub exhaust_effects: &'static str,
+    /// 2005 rockets, missiles, torpedoes and bombs in flight and their explosions
+    /// (`rocketEffects`: `"classic"` or `"enhanced"`).
+    pub rocket_effects: &'static str,
     /// 2005 lightsaber glow and swing trails (`saberEffects`: `"classic"` or `"enhanced"`).
     pub saber_effects: &'static str,
     /// Water splashes and steam (`environmentEffects`: `"classic"` or `"enhanced"`).
@@ -221,6 +224,7 @@ impl PerformancePreset {
             "destructionEffects" => SettingValue::Text(self.destruction_effects.to_string()),
             "jetpackEffects" => SettingValue::Text(self.jetpack_effects.to_string()),
             "exhaustEffects" => SettingValue::Text(self.exhaust_effects.to_string()),
+            "rocketEffects" => SettingValue::Text(self.rocket_effects.to_string()),
             "saberEffects" => SettingValue::Text(self.saber_effects.to_string()),
             "environmentEffects" => SettingValue::Text(self.environment_effects.to_string()),
             "rainEffects" => SettingValue::Text(self.rain_effects.to_string()),
@@ -261,6 +265,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         destruction_effects: "classic",
         jetpack_effects: "classic",
         exhaust_effects: "classic",
+        rocket_effects: "classic",
         saber_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
@@ -294,6 +299,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         destruction_effects: "classic",
         jetpack_effects: "classic",
         exhaust_effects: "classic",
+        rocket_effects: "classic",
         saber_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
@@ -325,6 +331,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         destruction_effects: "enhanced",
         jetpack_effects: "enhanced",
         exhaust_effects: "enhanced",
+        rocket_effects: "enhanced",
         saber_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
@@ -356,6 +363,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         destruction_effects: "enhanced",
         jetpack_effects: "enhanced",
         exhaust_effects: "enhanced",
+        rocket_effects: "enhanced",
         saber_effects: "classic",
         environment_effects: "enhanced",
         rain_effects: "enhanced",
@@ -380,7 +388,7 @@ pub fn performance_preset(id: &str) -> Option<&'static PerformancePreset> {
 /// Modifying any key in this list while `performancePreset` is set to a named
 /// preset (`minimum`, `performance`, `balanced`, `quality`) flips `performancePreset`
 /// back to `"custom"`.
-pub const PRESET_KEYS: [&str; 28] = [
+pub const PRESET_KEYS: [&str; 29] = [
     // Resolution scaling, upscaling, antialiasing, shadows, and texture filtering.
     "renderScale",
     "upscaler",
@@ -402,6 +410,7 @@ pub const PRESET_KEYS: [&str; 28] = [
     "destructionEffects",
     "jetpackEffects",
     "exhaustEffects",
+    "rocketEffects",
     "saberEffects",
     "environmentEffects",
     "rainEffects",
@@ -494,9 +503,23 @@ impl SettingDefault {
 /// All 60 keys and defaults from `DEFAULTS`, in exact source order.
 /// Settings of the 2005 game a complete record writes only once the player changes them, so a
 /// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 2] = ["bloomSwbf2", "saberEffects"];
+pub const UNWRITTEN_AT_DEFAULT: [&str; 6] = [
+    "bloomSwbf2",
+    "saberEffects",
+    "fieldOfView",
+    "vehicleFieldOfView",
+    "flightFieldOfView",
+    "weaponFieldOfView",
+];
 
-pub const DEFAULTS: [SettingDefault; 63] = [
+/// 2005 looks a profile takes from its video preset until the player chooses one, and
+/// writes only once they differ from the preset's (engine exhaust, rockets).
+pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
+
+/// The field of view settings, which a profile writes only once the player changes them.
+pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
+
+pub const DEFAULTS: [SettingDefault; 68] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -549,6 +572,8 @@ pub const DEFAULTS: [SettingDefault; 63] = [
     // 22. Jetpack thruster plumes and lighting (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("jetpackEffects", "enhanced"),
     SettingDefault::s("exhaustEffects", "enhanced"),
+    // 2005 rockets, missiles, torpedoes and bombs and their explosions (`"classic"` vs. `"enhanced"`).
+    SettingDefault::s("rocketEffects", "enhanced"),
     SettingDefault::s("saberEffects", "classic"),
     // 23. Water splashes, mist, and steam emitters (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("environmentEffects", "enhanced"),
@@ -566,6 +591,15 @@ pub const DEFAULTS: [SettingDefault; 63] = [
     SettingDefault::s("terrainDetail", "enhanced"),
     // 30. Post-death camera (`"classic"` framing vs. `"enhanced"` kill-shot replay).
     SettingDefault::s("deathCamera", "enhanced"),
+    // 30b. On-foot field of view: the degrees a 16:9 window shows across a soldier's chase view
+    // (`65..120`; 81 is both games' 4:3 view keeping its height on a wider window).
+    SettingDefault::n("fieldOfView", 81.0),
+    // 30c. Vehicle and turret views: a scale on each vehicle's own angle (`0.75..1.5`).
+    SettingDefault::n("vehicleFieldOfView", 1.0),
+    // 30d. Starfighter views: a scale on each craft's own angle (`0.75..1.5`).
+    SettingDefault::n("flightFieldOfView", 1.0),
+    // 30e. First-person weapon and arms follow the on-foot field of view (off: their own angle).
+    SettingDefault::b("weaponFieldOfView", false),
     // Starfighter steering tuning, cockpit camera preference, and custom key binding maps.
     // 31. Starfighter steering sensitivity multiplier (`0.2..3.0`).
     SettingDefault::n("flightSensitivity", 1.0),
@@ -1023,10 +1057,13 @@ impl Settings {
                 }
             }
         }
-        // A profile saved without an engine exhaust choice takes its saved video preset's.
-        if !settings.saved.contains_key("exhaustEffects") {
-            let exhaust = settings.preset_exhaust();
-            settings.values.insert("exhaustEffects".into(), exhaust.into());
+        // A profile saved without an engine exhaust or rockets choice takes its saved video
+        // preset's.
+        for key in PRESET_FOLLOWERS {
+            if !settings.saved.contains_key(key) {
+                let value = settings.preset_choice(key);
+                settings.values.insert(key.into(), value.into());
+            }
         }
         // `physicsRate` is fixed at 60 Hz.
         settings
@@ -1035,15 +1072,16 @@ impl Settings {
         settings
     }
 
-    /// The engine exhaust a profile has while the player has not chosen one: its
-    /// video preset's (Classic on Minimum and Performance, Enhanced on Balanced and
-    /// High Quality). With custom video settings, which is also how a new profile
-    /// starts on a graphics chip measured fast enough, it follows the profile's
-    /// jetpack effects: every preset gives the two the same value, so a profile
-    /// changed by hand from a low preset stays on Classic.
-    fn preset_exhaust(&self) -> &'static str {
+    /// The engine exhaust or rockets look (`key`, one of [`PRESET_FOLLOWERS`]) a profile
+    /// has while the player has not chosen one: its video preset's (Classic on Minimum
+    /// and Performance, Enhanced on Balanced and High Quality). With custom video
+    /// settings, which is also how a new profile starts on a graphics chip measured fast
+    /// enough, it follows the profile's jetpack effects: every preset gives them the
+    /// same value, so a profile changed by hand from a low preset stays on Classic.
+    fn preset_choice(&self, key: &str) -> &'static str {
         let text = |key: &str| self.values.get(key).and_then(SettingValue::as_str);
         match text("performancePreset").and_then(performance_preset) {
+            Some(preset) if key == "rocketEffects" => preset.rocket_effects,
             Some(preset) => preset.exhaust_effects,
             None if text("jetpackEffects") == Some("classic") => "classic",
             None => "enhanced",
@@ -1099,9 +1137,10 @@ impl Settings {
                     if UNWRITTEN_AT_DEFAULT.contains(&entry.key) && default_for(entry.key).is_some_and(|d| v.same_value(&d.to_setting_value())) {
                         continue;
                     }
-                    // Engine exhaust is written only once it differs from the preset's, so a
-                    // released profile keeps its bytes and stays on what its preset gives.
-                    if entry.key == "exhaustEffects" && v.as_str() == Some(self.preset_exhaust()) {
+                    // Engine exhaust and rockets are written only once they differ from the
+                    // preset's, so a released profile keeps its bytes and stays on what its
+                    // preset gives.
+                    if PRESET_FOLLOWERS.contains(&entry.key) && v.as_str() == Some(self.preset_choice(entry.key)) {
                         continue;
                     }
                     values.insert(entry.key.to_string(), v.to_json());
@@ -1401,6 +1440,44 @@ impl Settings {
 mod tests {
     use super::*;
 
+    // A profile at the field of view defaults keeps the released bytes; a changed
+    // one is written, read back, and dropped from the file again at its default.
+    #[test]
+    fn field_of_view_settings_write_nothing_at_default_and_round_trip() {
+        let bytes = |s: &Settings| serde_json::to_string(&s.to_desktop_snapshot()).unwrap();
+        let released = r#"{"complete":true,"values":{"aiMode":"classic","shadows":"low","fieldOfVew":90}}"#;
+        let loaded = Settings::from_json_str(released);
+        let mut reset = loaded.clone();
+        reset.reset_keys(FIELD_OF_VIEW_KEYS);
+        assert_eq!(bytes(&loaded), bytes(&reset));
+        for key in FIELD_OF_VIEW_KEYS {
+            assert!(!loaded.to_desktop_snapshot().values.contains_key(key));
+            assert!(!Settings::new().to_desktop_snapshot().values.contains_key(key));
+        }
+        // An unknown key (here a misspelt one) is ignored, as every unknown key is.
+        assert!(!loaded.to_desktop_snapshot().values.contains_key("fieldOfVew"));
+
+        let mut s = Settings::new();
+        s.set("fieldOfView", 95.0);
+        s.set("vehicleFieldOfView", 1.25);
+        s.set("flightFieldOfView", 0.8);
+        s.set("weaponFieldOfView", true);
+        let back = Settings::from_json_str(&bytes(&s));
+        assert_eq!(back.get_f64("fieldOfView"), 95.0);
+        assert_eq!(back.get_f64("vehicleFieldOfView"), 1.25);
+        assert_eq!(back.get_f64("flightFieldOfView"), 0.8);
+        assert!(back.get_bool("weaponFieldOfView"));
+        s.set("fieldOfView", 81.0);
+        s.set("weaponFieldOfView", false);
+        let written = s.to_desktop_snapshot().values;
+        assert!(!written.contains_key("fieldOfView") && !written.contains_key("weaponFieldOfView"));
+        assert!(written.contains_key("vehicleFieldOfView"));
+        // A value of the wrong kind keeps the default.
+        let odd = Settings::from_json_str(r#"{"complete":true,"values":{"fieldOfView":"wide","weaponFieldOfView":1}}"#);
+        assert_eq!(odd.get_f64("fieldOfView"), 81.0);
+        assert!(!odd.get_bool("weaponFieldOfView"));
+    }
+
     #[test]
     fn released_profiles_inherit_exhaust_from_their_saved_preset() {
         // A profile saved before the choice existed: Classic on the Minimum and Performance
@@ -1447,6 +1524,39 @@ mod tests {
         assert_eq!(store.to_desktop_snapshot().values["exhaustEffects"], "classic");
     }
 
+    // Rockets follow the same rule as engine exhaust: Classic on Minimum and Performance,
+    // Enhanced on Balanced, High Quality and a new profile, nothing written until the player
+    // chooses, and a released profile's file keeps its bytes.
+    #[test]
+    fn rockets_follow_the_saved_preset_and_are_written_only_when_chosen() {
+        for (preset, expected) in [("minimum", "classic"), ("performance", "classic"),
+                                   ("balanced", "enhanced"), ("quality", "enhanced"), ("custom", "enhanced")] {
+            let raw = serde_json::json!({"complete": true, "values": {"performancePreset": preset}});
+            let store = Settings::from_json_str(&raw.to_string());
+            assert_eq!(store.get_string("rocketEffects"), expected, "{preset}");
+            assert!(!store.to_desktop_snapshot().values.contains_key("rocketEffects"), "{preset}");
+            if preset != "custom" {
+                let mut fresh = Settings::new();
+                fresh.set("performancePreset", preset);
+                assert_eq!(fresh.get_string("rocketEffects"), expected, "{preset}");
+                assert!(!fresh.to_desktop_snapshot().values.contains_key("rocketEffects"), "{preset}");
+            }
+        }
+        for preset in ["minimum", "performance", "balanced", "quality"] {
+            let preset = performance_preset(preset).unwrap();
+            assert_eq!(preset.rocket_effects, preset.jetpack_effects);
+        }
+        let low = r#"{"complete":true,"values":{"performancePreset":"custom","jetpackEffects":"classic"}}"#;
+        assert_eq!(Settings::from_json_str(low).get_string("rocketEffects"), "classic");
+        let chosen = r#"{"complete":true,"values":{"performancePreset":"performance","rocketEffects":"enhanced"}}"#;
+        let store = Settings::from_json_str(chosen);
+        assert_eq!(store.get_string("rocketEffects"), "enhanced");
+        assert_eq!(store.to_desktop_snapshot().values["rocketEffects"], "enhanced");
+        let mut changed = Settings::from_json_str(r#"{"complete":true,"values":{"performancePreset":"quality"}}"#);
+        changed.set("rocketEffects", "classic");
+        assert_eq!(changed.to_desktop_snapshot().values["rocketEffects"], "classic");
+    }
+
     #[test]
     fn light_bloom_starts_on_and_no_quality_preset_turns_it_off() {
         // The 2005 game starts with Light Bloom on on every computer that runs it.
@@ -1482,7 +1592,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 63);
+        assert_eq!(DEFAULTS.len(), 68);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");
@@ -1514,7 +1624,7 @@ mod tests {
 
         // The presets set the same 26 keys as the client build's, adaptive resolution among them and
         // sharpening and the death camera not.
-        assert_eq!(PRESET_KEYS.len(), 28);
+        assert_eq!(PRESET_KEYS.len(), 29);
         assert_eq!(s.get_string("dynamicResolution"), "0");
         s.set("performancePreset", "minimum");
         assert_eq!(s.get_string("dynamicResolution"), "30");

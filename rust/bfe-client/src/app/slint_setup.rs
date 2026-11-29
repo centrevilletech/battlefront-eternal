@@ -314,58 +314,59 @@ impl StandaloneWindowApp {
     }
 
     pub(super) fn handle_setup_window_event(&mut self, event: &WindowEvent) -> bool {
-        if !matches!(self.state, AppState::StartupLoader(_)) {
-            return false;
-        }
         if let WindowEvent::KeyboardInput { event, .. } = event {
             if event.state == ElementState::Pressed && !event.repeat {
-                match &mut self.state {
-                    AppState::StartupLoader(StartupContentState::Transfer(work)) => {
-                        if matches!(
-                            &event.logical_key,
-                            Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Space)
-                        ) {
-                            work.cancel();
+                return self.setup_key(&event.logical_key, self.modifiers.shift_key());
+            }
+        }
+        false
+    }
+
+    pub(super) fn setup_key(&mut self, key: &Key, shift: bool) -> bool {
+        match &mut self.state {
+            AppState::StartupLoader(StartupContentState::Transfer(work)) => {
+                if matches!(
+                    key,
+                    Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Space)
+                ) {
+                    work.cancel();
+                    return true;
+                }
+            }
+            AppState::StartupLoader(StartupContentState::FirstRun(model)) => {
+                match key {
+                    Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                        let index = model.focus.unwrap_or(model.cursor);
+                        self.first_run_action(index);
+                        return true;
+                    }
+                    Key::Named(NamedKey::Tab) => {
+                        model.move_focus(shift);
+                        return true;
+                    }
+                    Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown) => {
+                        model.move_focus(false);
+                        return true;
+                    }
+                    Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) => {
+                        model.move_focus(true);
+                        return true;
+                    }
+                    Key::Named(NamedKey::Escape) => {
+                        // Escape goes back one step: to the menu, on a card that offers it.
+                        if let Some(index) = model.escape_action() {
+                            self.first_run_action(index);
                             return true;
                         }
-                    }
-                    AppState::StartupLoader(StartupContentState::FirstRun(model)) => {
-                        let shift = self.modifiers.shift_key();
-                        match &event.logical_key {
-                            Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                                let index = model.focus.unwrap_or(model.cursor);
-                                self.first_run_action(index);
-                                return true;
-                            }
-                            Key::Named(NamedKey::Tab) => {
-                                model.move_focus(shift);
-                                return true;
-                            }
-                            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown) => {
-                                model.move_focus(false);
-                                return true;
-                            }
-                            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) => {
-                                model.move_focus(true);
-                                return true;
-                            }
-                            Key::Named(NamedKey::Escape) => {
-                                // Escape goes back one step: to the menu, on a card that offers it.
-                                if let Some(index) = model.escape_action() {
-                                    self.first_run_action(index);
-                                    return true;
-                                }
-                                model.message = None;
-                                model.cursor = 0;
-                                model.focus = None;
-                                return true;
-                            }
-                            _ => {}
-                        }
+                        model.message = None;
+                        model.cursor = 0;
+                        model.focus = None;
+                        return true;
                     }
                     _ => {}
                 }
             }
+            _ => {}
         }
         false
     }

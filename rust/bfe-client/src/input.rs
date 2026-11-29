@@ -985,5 +985,6 @@ impl Input {
     }
 }
 
+pub mod controller;
 mod battle;
 pub use battle::{BattleCommands, BattleInput, Swbf2Actions};

@@ -37,6 +37,8 @@ pub struct Screens {
     pub takeoff_key: String,
     /// The player's Accept and Decline keys as the 2005 game captions them (the hero offer names them).
     pub hero_keys: [String; 2],
+    /// The control hints worded for the game pad in use, by hint slot; empty with keyboard and mouse.
+    pub pad_hints: Vec<String>,
     pub style: Style,
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
@@ -55,6 +57,7 @@ impl Screens {
             menu: Menu::default(),
             takeoff_key: String::new(),
             hero_keys: Default::default(),
+            pad_hints: Vec::new(),
             style: Style::for_theme(theme),
             omitted_quads: 0,
             areas: Areas(Vec::with_capacity(256)),
@@ -103,6 +106,7 @@ impl Screens {
                 fraction,
                 &self.takeoff_key,
                 &self.hero_keys,
+                &self.pad_hints,
                 &mut self.playing,
             ),
         }

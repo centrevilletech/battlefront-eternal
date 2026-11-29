@@ -261,12 +261,18 @@ class RunTests(unittest.TestCase):
         self.out = Path(self.temp.name) / "out"
         self.failing = set()  # steps whose tool fails
         self.ran = []
+        self.planned = []  # the battles each --plan-streams run named
         self.events = []
         for name, value in (("GAME", self.install.game), ("PUBLIC", self.out), ("run_tool", self.tool), ("emit", self.emit),
                             ("ffmpeg_ok", lambda: True), ("ktx_ok", lambda: True), ("has_modules", lambda *_: True)):
             patcher = mock.patch.object(prepare, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # A battle handed to the Enhanced sound service runs the invented tool instead.
+        patcher = mock.patch.object(prepare.SoundStage, "_hand_over",
+                                    lambda stage, sublevel, session: (self.tool("enhance_audio.py", sublevel), None))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         before = os.environ.get("BFE_SKIP_ADDONS")
         self.addCleanup(lambda: os.environ.pop("BFE_SKIP_ADDONS", None) if before is None else os.environ.update(BFE_SKIP_ADDONS=before))
 
@@ -280,6 +286,10 @@ class RunTests(unittest.TestCase):
         """What each tool writes that later steps read: the catalog, an
         army's units, a map's world."""
         args = [str(arg) for arg in args]
+        if script == "enhance_audio.py" and args[:1] == ["--plan-streams"]:
+            # The shared streams' treatments, planned once before the battles' sound: not a step.
+            self.planned.append(args[1:args.index("--stream-session")])
+            return prepare.Ran(True)
         key = ("side:" + args[3] if args[:2] == ["--only", "side"] else "common" if args[:2] == ["--only", "common"]
                else "map:" + args[0] if script == "extract.py" else "audio:" + args[0] if script == "enhance_audio.py"
                else "catalog" if args == ["--catalog"] else script)
@@ -300,6 +310,7 @@ class RunTests(unittest.TestCase):
     def run_main(self, *flags):
         self.events.clear()
         self.ran.clear()
+        self.planned.clear()
         with mock.patch.object(sys, "argv", ["prepare.py", "--jobs", "4", *flags]):
             code = prepare.main()
         return code, json.loads((self.out / ".prepare.json").read_text())
@@ -364,6 +375,8 @@ class RunTests(unittest.TestCase):
                          {"audio:geo1cw": "off", "audio:abc1cw": "off", "audio:bad1cw": "off"})
         _, state = self.run_main()
         self.assertEqual(sorted(self.ran), ["audio:abc1cw", "audio:bad1cw", "audio:geo1cw"], "only the sound runs")
+        self.assertEqual([sorted(battles) for battles in self.planned], [["abc1cw", "bad1cw", "geo1cw"]],
+                         "the shared streams planned once, over every battle")
         self.assertEqual(state["extras"], {"enhancedSound": True, "soundSteps": 0})
         self.assertEqual(state["complete"], True)
         # Turned off once the folder has it: it still has it.

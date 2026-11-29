@@ -20,12 +20,18 @@ use std::marker::PhantomData;
 
 // The pass's values (f64): the depth texture drawn into, the one copied from
 // first (below 0: none, the map is cleared), the map's size (square), how many
-// draws, then the draws.
+// draws, a second depth texture plus one (0: none) that takes the same moving
+// casters again over a cleared map (the 2005 game's unit shadows, which its
+// baked surfaces receive without the world's own baked shade), then the draws.
 pub const S_TARGET: usize = 0;
 pub const S_FROM: usize = 1;
 pub const S_SIZE: usize = 2;
 pub const S_DRAWS: usize = 3;
-pub const S_FIRST: usize = 4;
+pub const S_UNIT: usize = 4;
+pub const S_FIRST: usize = 5;
+// A unit map is its cascade map's size divided by this: soldiers and vehicles are all it holds, so half
+// the texels keep their shadows sharp at a quarter of the fill (a Space battle's large ships cost the most).
+pub const UNIT_MAP_DIVISOR: usize = 2;
 // A draw: program, geometry, first index, how many (indices, or vertices
 // for a geometry without an index), side (0 front faces, 1 back, 2 both),
 // mirrored (1: its world matrix mirrors: front faces wind clockwise), how
@@ -88,8 +94,24 @@ impl<C: HasContext> ShadowPass<C> {
         self.command_limits.map_or(self.input.len(), |limits| S_FIRST + limits[usize::from(dynamic)] * DRAW) * 8
     }
 
-    // One cascade pass, as the client wrote it.
+    // One cascade pass, as the client wrote it, then its moving casters again
+    // into the unit map when it names one (a live pass's draws are all moving
+    // casters: the static ones go to the cache's pass).
     pub fn draw<M: MultiDraw>(&mut self, core: &mut Core<C, M>) -> Result<(), String> {
+        let (unit, draws) = (self.input[S_UNIT], self.input[S_DRAWS]);
+        self.draw_target(core)?;
+        if unit >= 1.0 {
+            self.input[S_TARGET] = unit - 1.0;
+            self.input[S_FROM] = -1.0;
+            self.input[S_DRAWS] = draws;
+            self.input[S_UNIT] = 0.0;
+            self.input[S_SIZE] = (self.input[S_SIZE] / UNIT_MAP_DIVISOR as f64).floor().max(1.0);
+            self.draw_target(core)?;
+        }
+        Ok(())
+    }
+
+    fn draw_target<M: MultiDraw>(&mut self, core: &mut Core<C, M>) -> Result<(), String> {
         let v = &self.input;
         let target = v[S_TARGET];
         if target < 0.0 {

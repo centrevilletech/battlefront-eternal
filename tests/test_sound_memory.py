@@ -1,7 +1,9 @@
 """The Enhanced sound stage stays within the memory a computer has free."""
 
 import importlib.util
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,64 +24,222 @@ GB = zero_memory.GB
 class Tally:
     """Counts the cost of the items running at once, and the most it reached."""
 
-    def __init__(self, cost):
-        self.cost, self.now, self.most, self.order = cost, 0, 0, []
+    def __init__(self, cost, pause=0.02):
+        self.cost, self.now, self.most, self.order, self.pause = cost, 0, 0, [], pause
         self.lock = threading.Lock()
+        self.times = {}
 
     def __call__(self, item):
         with self.lock:
             self.now += self.cost(item)
             self.most = max(self.most, self.now)
             self.order.append(item)
-        time.sleep(0.02)
+            started = time.monotonic()
+        time.sleep(item[1] if isinstance(item, tuple) else self.pause)
         with self.lock:
             self.now -= self.cost(item)
-        return item * 10
+            self.times[item] = (started, time.monotonic())
+        return item * 10 if isinstance(item, int) else item
 
 
-class RunWithinTests(unittest.TestCase):
-    def run_items(self, items, limit, free=lambda: None, keep=0, workers=4):
-        tally = Tally(lambda n: n)
-        results = {}
-        with ThreadPoolExecutor(workers) as pool:
-            zero_memory.run_within(pool, tally, items, lambda n: n * MB, limit * MB, results.__setitem__, most=workers,
-                                   free=free, keep=keep)
-        return tally, results
+class Group:
+    """A group of items for run_groups (a battle's sound): an item's cost is its number (or its
+    tuple's first) in MB, 1 MB for anything else."""
 
+    def __init__(self, items, work, again=lambda item, result: False, key=None):
+        self.items, self.work, self.again = list(items), work, again
+        self.results, self.finished = [], False
+        if key is not None:
+            self.key = key
+
+    def cost(self, item):
+        number = item[0] if isinstance(item, tuple) else item
+        return number * MB if isinstance(number, int) else MB
+
+    def task(self, item):
+        return self.work, item
+
+    def done(self, item, result):
+        if self.again(item, result):
+            return True
+        self.results.append(result)
+        return False
+
+    def finish(self):
+        self.finished = True
+
+
+def run_groups(groups, limit, *, free=lambda: None, keep=0, workers=4, later=()):
+    """The groups through a thread pool (later: groups that arrive on the following asks); (group,
+    error) as each ended."""
+    arriving = [list(groups), *[[group] for group in later]]
+    ended = []
+    with ThreadPoolExecutor(workers) as pool:
+        zero_memory.run_groups(pool, lambda block: arriving.pop(0) if arriving else None,
+                               lambda group, error: ended.append((group, error)), limit * MB, most=workers,
+                               free=free, keep=keep, poll=0.01)
+    return ended
+
+
+class RunGroupsTests(unittest.TestCase):
     def test_items_running_together_never_pass_the_limit(self):
         items = [900, 700, 600, 400, 300, 300, 200, 100, 100, 100]
-        tally, results = self.run_items(items, 1000)
+        tally = Tally(lambda n: n)
+        group = Group(items, tally)
+        self.assertEqual(run_groups([group], 1000), [(group, None)])
         self.assertLessEqual(tally.most, 1000)
-        self.assertEqual(results, {i: n * 10 for i, n in enumerate(items)})
+        self.assertEqual(sorted(group.results), sorted(n * 10 for n in items))
         self.assertEqual(tally.order[0], 900)
+        self.assertTrue(group.finished)
 
     def test_an_item_over_the_limit_runs_by_itself(self):
-        tally, results = self.run_items([3000, 50, 50], 1000)
-        self.assertEqual(len(results), 3)
+        tally = Tally(lambda n: n)
+        group = Group([3000, 50, 50], tally)
+        run_groups([group], 1000)
+        self.assertEqual(len(group.results), 3)
         self.assertEqual(tally.most, 3000)
 
     def test_items_start_in_their_order(self):
-        tally, _ = self.run_items([500, 500, 100, 100], 600, workers=1)
+        tally = Tally(lambda n: n)
+        run_groups([Group([500, 500, 100, 100], tally)], 600, workers=1)
         self.assertEqual(tally.order, [500, 500, 100, 100])
+
+    def test_small_items_run_beside_a_large_one_that_waits(self):
+        tally = Tally(lambda item: item[0])
+        long, large = (1000, 0.3), (1500, 0.05)
+        small = [(100, 0.02 + i / 1000) for i in range(3)]
+        group = Group([long, large, *small], tally)
+        run_groups([group], 2000, workers=4)
+        self.assertLessEqual(tally.most, 2000)
+        # The small ones started while the large one waited for the long one to end.
+        self.assertTrue(all(tally.times[item][0] < tally.times[long][1] for item in small))
+        self.assertGreaterEqual(tally.times[large][0], tally.times[long][1] - 0.01)
+
+    def test_an_item_waiting_for_memory_is_not_left_behind_the_queue(self):
+        tally = Tally(lambda item: item[0])
+        long, large = (1000, 0.3), (1500, 0.02)
+        small = [(100, 0.05 + i / 10000) for i in range(60)]
+        group = Group([long, large, *small], tally)
+        run_groups([group], 2000, workers=4)
+        self.assertLessEqual(tally.most, 2000)
+        # Only the room it leaves (500 MB) went to the small ones, so it started once the long one ended.
+        self.assertLess(tally.times[large][0], tally.times[long][1] + 0.1)
+        self.assertLess(tally.order.index(large), len(tally.order) - 30)
 
     def test_what_is_free_now_holds_the_next_item_back(self):
         # The limit would take three at once, but the computer has room for one more beside a reserve.
         free = mock.Mock(return_value=700 * MB)
-        tally, results = self.run_items([500, 500, 500], 2000, free=free, keep=300 * MB)
-        self.assertEqual(len(results), 3)
+        tally = Tally(lambda n: n)
+        group = Group([500, 500, 500], tally)
+        run_groups([group], 2000, free=free, keep=300 * MB)
+        self.assertEqual(len(group.results), 3)
         self.assertEqual(tally.most, 500)
         free.assert_called()
 
-    def test_a_failure_ends_the_run_after_the_running_items(self):
-        def boom(n):
+    def test_a_failing_item_fails_its_own_group_only(self):
+        def work(n):
             if n == 2:
-                raise MemoryError("worker lost")
+                raise ValueError("bad bank")
             return n
-        done = []
-        with ThreadPoolExecutor(1) as pool, self.assertRaises(MemoryError):
-            zero_memory.run_within(pool, boom, [1, 2, 3, 4], lambda n: MB, 10 * GB, lambda i, r: done.append(r),
-                                   free=lambda: None, keep=0, most=1)
-        self.assertEqual(done, [1])
+        failing, fine = Group([1, 2, 3], work), Group([4, 5], work)
+        ended = dict(run_groups([failing, fine], 10 * GB, workers=1))
+        self.assertIsInstance(ended[failing], ValueError)
+        self.assertFalse(failing.finished)
+        self.assertEqual(failing.results, [1])
+        self.assertIsNone(ended[fine])
+        self.assertEqual((fine.results, fine.finished), ([4, 5], True))
+
+    def test_the_next_groups_first_items_run_beside_the_last_ones_before(self):
+        tally = Tally(lambda item: item[0])
+        first = Group([(1, 0.3), (1, 0.01)], tally)
+        second = Group([(1, 0.02), (1, 0.03)], tally)
+        run_groups([first, second], 10 * GB, workers=2)
+        long_end = tally.times[(1, 0.3)][1]
+        self.assertLess(tally.times[(1, 0.02)][0], long_end, "the second group waited for the first one's tail")
+        self.assertTrue(first.finished and second.finished)
+
+    def test_groups_that_come_later_join_the_queue(self):
+        tally = Tally(lambda n: n)
+        early, late = Group([1, 2], tally), Group([3], tally)
+        ended = run_groups([early], GB, later=[late])
+        self.assertEqual([group for group, _ in ended], [early, late])
+        self.assertEqual(late.results, [30])
+
+    def test_a_group_ends_before_the_run_waits_for_the_next(self):
+        group = Group([1], lambda n: n)
+        ended, asks = [], []
+
+        def arrivals(block):
+            asks.append(block)
+            if len(asks) == 1:
+                return [group]
+            if block:
+                # Waiting for the next group (the preparation hands it over once this one ended).
+                self.assertEqual(ended, [group], "waited for the next group before ending the one in hand")
+                return None
+            return []
+        with ThreadPoolExecutor(1) as pool:
+            zero_memory.run_groups(pool, arrivals, lambda done, error: ended.append(done), GB, most=1,
+                                   free=lambda: None, keep=0, poll=0.01)
+        self.assertEqual(ended, [group])
+        self.assertIn(True, asks)
+
+    def test_a_group_with_nothing_left_to_make_ends_at_once(self):
+        empty = Group([], lambda n: n)
+        self.assertEqual(run_groups([empty], GB), [(empty, None)])
+        self.assertTrue(empty.finished)
+
+    def test_an_item_handed_back_runs_again_after_the_rest(self):
+        tries = {}
+
+        def again(item, result):
+            tries[item] = tries.get(item, 0) + 1
+            return item == "b" and tries[item] == 1
+        tally = Tally(lambda item: 1)
+        group = Group(["a", "b", "c"], tally, again)
+        run_groups([group], GB, workers=1)
+        self.assertEqual(tally.order, ["a", "b", "c", "b"])
+        self.assertEqual(group.results, ["a", "c", "b"])
+
+    def test_an_item_two_groups_share_is_made_once_for_both(self):
+        tally = Tally(lambda item: 1)
+        shared = lambda item: item if item.startswith("vo") else None  # noqa: E731
+        first = Group(["vo1", "music1"], tally, key=shared)
+        second = Group(["vo1", "music2"], tally, key=shared)
+        ended = run_groups([first, second], GB, workers=2)
+        self.assertEqual(sorted(tally.order), ["music1", "music2", "vo1"])
+        self.assertEqual(sorted(second.results), ["music2", "vo1"])
+        self.assertEqual({group for group, error in ended if error is None}, {first, second})
+
+    def test_a_shared_item_whose_group_failed_is_made_for_the_next(self):
+        def work(item):
+            if item == "bad":
+                raise ValueError("bad bank")
+            time.sleep(0.02)
+            return item
+        shared = lambda item: item if item.startswith("vo") else None  # noqa: E731
+        failing = Group(["bad", "vo1"], work, key=shared)
+        fine = Group(["vo1"], work, key=shared)
+        ended = dict(run_groups([failing, fine], GB, workers=1))
+        self.assertIsInstance(ended[failing], ValueError)
+        self.assertIsNone(ended[fine])
+        self.assertEqual(fine.results, ["vo1"])
+
+    def test_a_lost_worker_fails_every_group_in_hand(self):
+        from concurrent.futures.process import BrokenProcessPool
+
+        def work(n):
+            if n == 2:
+                raise BrokenProcessPool("a worker was terminated abruptly")
+            return n
+        one, two = Group([1, 2], work), Group([3], work)
+        ended = []
+        with ThreadPoolExecutor(1) as pool, self.assertRaises(BrokenProcessPool):
+            zero_memory.run_groups(pool, lambda block, given=[[one, two]]: given.pop() if given else None,
+                                   lambda group, error: ended.append((group, error)), GB, most=1, free=lambda: None,
+                                   keep=0)
+        self.assertEqual({group for group, _ in ended}, {one, two})
+        self.assertTrue(all(isinstance(error, BrokenProcessPool) for _, error in ended))
 
 
 class MemoryFactsTests(unittest.TestCase):
@@ -105,6 +265,23 @@ class MemoryFactsTests(unittest.TestCase):
         self.assertEqual(zero_memory.budget(free=3 * GB, total=4 * GB), 2 * GB)
         self.assertEqual(zero_memory.budget(free=1 * GB, total=8 * GB), 512 * MB)
 
+    def test_garbage_in_cycles_is_given_back(self):
+        import gc
+        import weakref
+
+        class Node:
+            pass
+        node = Node()
+        node.me = node  # a cycle only the collector frees
+        alive = weakref.ref(node)
+        del node
+        gc.disable()
+        try:
+            zero_memory.give_back()
+        finally:
+            gc.enable()
+        self.assertIsNone(alive())
+
     def test_the_width_reads_the_desktop_apps_choice(self):
         for value, width in (("0.5", 0.5), ("1", 1.0), ("3", 1.0), ("0", 1.0), ("-1", 1.0), ("half", 1.0)):
             with mock.patch.dict(os.environ, {"BFE_SOUND_WIDTH": value}):
@@ -116,61 +293,38 @@ class SoundPlanTests(unittest.TestCase):
         import prepare
         self.prepare = prepare
 
-    def test_a_16_gb_computer_runs_two_sound_steps_within_what_is_free(self):
-        at_once, workers, each = self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=1)
-        self.assertEqual((at_once, workers), (2, 4))
-        self.assertLessEqual(at_once * each, 11 * GB - 2 * GB)
+    def test_an_8_core_computer_plans_within_2_gb_however_much_is_free(self):
+        self.assertEqual(self.prepare.ceiling(8), 2 * GB)
+        self.assertEqual(self.prepare.ceiling(2), int(1.5 * GB))
+        # One service, all eight cores' workers, its items admitted within 2 GB.
+        self.assertEqual(self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=1, held=0), (8, 2 * GB))
 
-    def test_an_8_gb_computer_runs_one(self):
-        self.assertEqual(self.prepare.sound_plan(8, free=5 * GB, total=8 * GB, width=1)[0], 1)
+    def test_a_4_gb_computer_still_runs_the_sound(self):
+        workers, memory = self.prepare.sound_plan(4, free=int(2.2 * GB), total=4 * GB, width=1, held=0)
+        self.assertEqual(workers, 4)
+        self.assertLessEqual(memory, int(1.2 * GB))
 
-    def test_many_cores_do_not_raise_the_steps_past_the_memory(self):
-        at_once, _, each = self.prepare.sound_plan(24, free=13 * GB, total=16 * GB, width=1)
-        self.assertEqual(at_once, 3)
-        self.assertGreaterEqual(each, self.prepare.SOUND_STEP_FLOOR)
+    def test_what_is_held_beside_the_sound_comes_off_its_memory(self):
+        # The preparation's own memory and the sound process's: the ceiling holds for all of it.
+        self.assertEqual(self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=1, held=512 * MB),
+                         (8, int(1.5 * GB)))
+        self.assertGreater(self.prepare.zero_memory.own_private(fallback=0), 0)
+
+    def test_many_cores_plan_within_their_ceiling(self):
+        self.assertEqual(self.prepare.sound_plan(24, free=13 * GB, total=16 * GB, width=1, held=0), (24, 6 * GB))
 
     def test_a_narrower_width_halves_the_memory_and_the_workers(self):
-        full = self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=1)
-        half = self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=0.5)
-        self.assertEqual(half[1], 2)
-        self.assertLessEqual(half[0] * half[2], full[0] * full[2] // 2 + MB)
-        tiny = self.prepare.sound_plan(2, free=1 * GB, total=4 * GB, width=0.25)
-        self.assertEqual(tiny[:2], (1, 1))
+        self.assertEqual(self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=0.5, held=0), (4, GB))
+        self.assertEqual(self.prepare.sound_plan(2, free=1 * GB, total=4 * GB, width=0.25, held=0), (1, 256 * MB))
 
-    def test_a_sound_step_lost_to_memory_runs_again_narrower(self):
-        stage = self.prepare.SoundStage(8)
-        plan = mock.patch.object(self.prepare, "sound_plan", return_value=(2, 4, 4 * GB))
-        runs = [self.prepare.Ran(False, ["concurrent.futures.process.BrokenProcessPool: terminated abruptly"], 1),
-                self.prepare.Ran(True)]
-        with plan, mock.patch.object(self.prepare, "run_tool", side_effect=runs) as tool, \
-                mock.patch.object(self.prepare, "say"):
-            self.assertTrue(stage.run("loom", "--stream-session", "s"))
-        first, second = (call.args for call in tool.call_args_list)
-        self.assertEqual(first, ("enhance_audio.py", "loom", "--jobs", 4, "--memory-mb", 4096, "--stream-session", "s"))
-        self.assertEqual(second, ("enhance_audio.py", "loom", "--jobs", 2, "--memory-mb", 2048, "--stream-session", "s"))
-
-    def test_a_sound_step_failing_otherwise_is_not_run_again(self):
-        stage = self.prepare.SoundStage(8)
-        plan = mock.patch.object(self.prepare, "sound_plan", return_value=(2, 4, 4 * GB))
-        with plan, mock.patch.object(self.prepare, "run_tool", return_value=self.prepare.Ran(False, ["bad bank"], 1)) as tool:
-            self.assertFalse(stage.run("loom"))
-        tool.assert_called_once()
-
-    def test_the_plan_follows_the_memory_free_when_the_stage_is_idle(self):
-        stage = self.prepare.SoundStage(8)
-        plans = [(1, 4, 2 * GB), (2, 4, 4 * GB)]
-        with mock.patch.object(self.prepare, "sound_plan", side_effect=lambda jobs: plans[0]), \
-                mock.patch.object(self.prepare, "say"):
-            self.assertEqual(stage.at_once(), 1)
-            stage.running = 1  # a step runs: its plan stands whatever is free now
-            plans.pop(0)
-            self.assertEqual(stage.at_once(), 1)
-            stage.running = 0  # idle again: the stage widens with the memory given back
-            self.assertEqual(stage.at_once(), 2)
-
-    def test_a_killed_sound_step_counts_as_out_of_memory(self):
-        self.assertTrue(self.prepare.out_of_memory(self.prepare.Ran(False, [], -9)))
-        self.assertFalse(self.prepare.out_of_memory(self.prepare.Ran(False, ["no such bank"], 1)))
+    def test_extractions_side_by_side_follow_the_memory(self):
+        with mock.patch.object(self.prepare.zero_family, "is_swbf2", return_value=True):
+            self.assertEqual(self.prepare.extraction_workers(8, free=11 * GB, total=16 * GB), 5)
+            self.assertEqual(self.prepare.extraction_workers(4, free=int(2.2 * GB), total=4 * GB), 3)
+        with mock.patch.object(self.prepare.zero_family, "is_swbf2", return_value=False):
+            self.assertEqual(self.prepare.extraction_workers(8, free=11 * GB, total=16 * GB), 4)
+            self.assertEqual(self.prepare.extraction_workers(24, free=40 * GB, total=64 * GB), 6)
+            self.assertEqual(self.prepare.extraction_workers(1, free=GB, total=4 * GB), 1)
 
     def test_no_more_sound_steps_run_together_than_the_plan_allows(self):
         running, most, lock = [0], [0], threading.Lock()
@@ -207,6 +361,96 @@ class SoundPlanTests(unittest.TestCase):
             self.assertFalse(left.exists())
             self.assertTrue(kept.is_dir() and (root / ".locks" / "audio-index.lock").exists())
 
+
+# A stand-in for enhance_audio.py --serve, speaking its protocol: a battle named lost* loses the
+# service the first time (as a worker the system ended does), bad* fails, the rest are made.
+FAKE_SERVICE = r'''
+import json, os, sys
+marker = sys.argv[1]
+for line in sys.stdin:
+    battle = json.loads(line)["battle"]
+    print("@@" + json.dumps({"event": "progress", "battle": battle, "progress": 0.5}), flush=True)
+    if battle.startswith("lost") and not os.path.exists(marker):
+        open(marker, "w").close()
+        print("@@" + json.dumps({"event": "battle", "battle": battle, "ok": False,
+                                 "tail": ["concurrent.futures.process.BrokenProcessPool: terminated abruptly"]}), flush=True)
+        sys.exit(1)
+    ok = not battle.startswith("bad")
+    print(f"[{battle}] wrote it", flush=True)
+    print("@@" + json.dumps({"event": "battle", "battle": battle, "ok": ok, "tail": [] if ok else ["bad bank"]}), flush=True)
+'''
+
+
+class SoundStageTests(unittest.TestCase):
+    def setUp(self):
+        import prepare
+        self.prepare = prepare
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        marker = str(Path(directory.name) / "lost")
+        self.events = []
+        started = self.started = []
+
+        class Stage(prepare.SoundStage):
+            def start(self, workers, memory):
+                started.append((workers, memory))
+                return subprocess.Popen([sys.executable, "-c", FAKE_SERVICE, marker], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.stage = Stage(8)
+        for name, value in (("say", lambda line: None), ("emit", lambda kind, **fields: self.events.append(fields)),
+                            ("sound_plan", lambda jobs, **_: (8, 4 * GB))):
+            patcher = mock.patch.object(prepare, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self.end_service)
+
+    def end_service(self):
+        service = self.stage.service
+        if service is not None:
+            service.stdin.close()
+            service.wait(10)
+
+    def test_battles_go_through_one_service(self):
+        self.prepare.STEP.item = ("audio:loom1cw", "extra", "Enhancing sound: loom1cw", 6)
+        try:
+            self.assertTrue(self.stage.run("loom1cw", "--stream-session", "s"))
+        finally:
+            del self.prepare.STEP.item
+        self.assertTrue(self.stage.run("loom2cw"))
+        self.assertEqual(self.started, [(8, 4 * GB)])
+        self.assertIn({"key": "audio:loom1cw", "label": "Enhancing sound: loom1cw", "phase": "extra", "weight": 6,
+                       "status": "running", "progress": 0.5}, self.events)
+
+    def test_battles_handed_over_at_once_all_end(self):
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(self.stage.run, ["loom1cw", "loom2cw", "bad1cw"]))
+        self.assertEqual([bool(result) for result in results], [True, True, False])
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_battle_lost_to_memory_runs_again_narrower(self):
+        self.assertTrue(self.stage.run("lost1cw"))
+        self.assertEqual(self.started, [(8, 4 * GB), (4, 2 * GB)])
+
+    def test_a_battle_failing_otherwise_is_not_run_again(self):
+        result = self.stage.run("bad1cw")
+        self.assertFalse(result)
+        self.assertEqual(result.tail, ["bad bank"])
+        self.assertEqual(len(self.started), 1)
+
+    def test_an_idle_service_ends_and_the_next_plans_again(self):
+        self.stage.IDLE = 0.05
+        self.assertTrue(self.stage.run("loom1cw"))
+        deadline = time.time() + 5
+        while self.stage.service is not None and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(self.stage.service)
+        with mock.patch.object(self.prepare, "sound_plan", lambda jobs, **_: (8, 3 * GB)):
+            self.assertTrue(self.stage.run("loom2cw"))
+        self.assertEqual(self.started, [(8, 4 * GB), (8, 3 * GB)])
+
+    def test_a_killed_sound_service_counts_as_out_of_memory(self):
+        self.assertTrue(self.prepare.out_of_memory(self.prepare.Ran(False, [], -9)))
+        self.assertFalse(self.prepare.out_of_memory(self.prepare.Ran(False, ["no such bank"], 1)))
 
 @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
 class SameSoundTests(unittest.TestCase):
@@ -296,9 +540,96 @@ class SameSoundTests(unittest.TestCase):
         with mock.patch.object(self.audio, "is_swbf2", return_value=True):
             long = self.audio.segment_bytes(index, "long", "music")
             short = self.audio.segment_bytes(index, "short", "voice")
-        self.assertGreater(long, 2 * GB)
+        self.assertGreater(long, 829 * MB)  # what a 154 s track was measured to need
         self.assertLess(short, 300 * MB)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def hold_lock(root, stream, key, ready, release):
+    """In a process of its own (byte-range locks are per process): hold one segment's lock."""
+    import enhance_audio
+    with enhance_audio.segment_lock(Path(root), stream, key):
+        ready.set()
+        release.wait(20)
+
+
+class SharedWorkTests(unittest.TestCase):
+    @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
+    def test_a_segment_another_job_holds_is_not_waited_for(self):
+        import multiprocessing
+        import enhance_audio
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "audio" / "enhanced"
+            root.mkdir(parents=True)
+            ready, release = context.Event(), context.Event()
+            holder = context.Process(target=hold_lock, args=(str(root), "loom", "0xa1", ready, release))
+            holder.start()
+            try:
+                self.assertTrue(ready.wait(20))
+                raw = bytes(range(36)) * 16
+                args = ("loom", "0xa1", raw, 1, 1, 0, len(raw), 24000, "effects", False, str(root))
+                started = time.time()
+                self.assertEqual(enhance_audio.segment_job(args, wait=False), ("loom", "0xa1", None))
+                self.assertLess(time.time() - started, 5)
+            finally:
+                release.set()
+                holder.join(20)
+
+    @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
+    def test_shared_streams_take_the_first_battle_in_plan_order(self):
+        import enhance_audio
+        with tempfile.TemporaryDirectory() as directory:
+            public = Path(directory) / "audio"
+            for battle, loops in (("cor1cw", ["0x1"]), ("uta1cw", [])):
+                (public / battle).mkdir(parents=True)
+                (public / battle / "sound.json").write_text(json.dumps({"streams": ["cw_music", f"{battle}_amb"]}))
+            session = Path(directory) / "session"
+            session.mkdir()
+            kinds = {"cor1cw": {"cw_music": ("music", True)}, "uta1cw": {"cw_music": ("music", False)}}
+            with mock.patch.object(enhance_audio, "PUBLIC", public), \
+                    mock.patch.object(enhance_audio, "OUT", public / "enhanced"), \
+                    mock.patch.object(enhance_audio, "stream_kinds",
+                                      side_effect=lambda manifest: kinds[manifest["streams"][1][:6]]):
+                enhance_audio.plan_stream_settings(session, ["cor1cw", "uta1cw"])
+                # A later battle asking first still gets the planned treatment.
+                self.assertEqual(enhance_audio.shared_stream_settings(session, "cw_music", ("music", False)),
+                                 ("music", True))
+                self.assertEqual(enhance_audio.shared_stream_settings(session, "uta1cw_amb", ("voice", False)),
+                                 ("ambience", False))
+
+
+class CgroupLimitTests(unittest.TestCase):
+    def test_the_tightest_limit_itself_is_read_too(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "cgroup"
+            app = root / "app.scope"
+            app.mkdir(parents=True)
+            (app / "memory.max").write_text(f"{4 * GB}\n")
+            (app / "memory.current").write_text(f"{3 * GB}\n")
+            proc = Path(directory) / "self"
+            proc.write_text("0::/app.scope\n")
+            self.assertEqual(zero_memory._cgroup_room(proc, root, limits=True), 4 * GB)
+            self.assertEqual(zero_memory._cgroup_room(proc, root), GB)
+
+    def test_a_capped_app_keeps_a_reserve_of_its_own_size(self):
+        with mock.patch.object(zero_memory, "memory", return_value=(64 * GB, 40 * GB)), \
+                mock.patch.object(zero_memory, "_cgroup_room", return_value=4 * GB), \
+                mock.patch.object(zero_memory.sys, "platform", "linux"):
+            self.assertEqual(zero_memory.reserve(), GB)
+
+    def test_file_cache_under_a_limit_counts_as_room(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "cgroup"
+            app = root / "app.scope"
+            app.mkdir(parents=True)
+            (app / "memory.max").write_text(f"{4 * GB}\n")
+            (app / "memory.current").write_text(f"{3 * GB}\n")
+            (app / "memory.stat").write_text(f"anon {GB}\nfile {2 * GB}\nshmem {GB // 2}\n")
+            proc = Path(directory) / "self"
+            proc.write_text("0::/app.scope\n")
+            # 3 GB held, 1.5 GB of it file cache the system takes back: 2.5 GB of room.
+            self.assertEqual(zero_memory._cgroup_room(proc, root), int(2.5 * GB))

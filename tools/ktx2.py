@@ -368,6 +368,12 @@ def encode_optional(paths=None, **options):
     """encode() for the extractors, prefixing their indent. An extraction
     never fails over compression: a missing encoder or any error only warns."""
     log = options.pop("log", None) or (lambda line: print(f"  {line}", flush=True))
+    # An extraction running beside others takes its share of the cores (tools/prepare.py sets
+    # BFE_TEXTURE_JOBS): each texture is one encoder run with fixed settings, so the files are the
+    # same however many run at once.
+    shared = os.environ.get("BFE_TEXTURE_JOBS", "")
+    if "jobs" not in options and shared.isdigit() and int(shared) > 0:
+        options["jobs"] = int(shared)
     try:
         return encode(paths, log=log, **options)
     except Exception as error:  # noqa: BLE001 - the PNGs still work

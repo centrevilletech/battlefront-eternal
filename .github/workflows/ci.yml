@@ -206,7 +206,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: toolchain/.downloads
-          key: toolchain-mac-arm64-${{ hashFiles('build/native/fetch-toolchain.py') }}
+          key: toolchain-mac-arm64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
 
       - name: Fetch pinned content preparation toolchain (mac-arm64)
         run: python3 build/native/fetch-toolchain.py mac arm64
@@ -214,6 +214,10 @@ jobs:
       - name: Run macOS native lint, tests, and startup checks
         env:
           BFE_CI_PYTHON: toolchain/mac-arm64/python/bin/python3
+          # tests/test_ffmpeg_invocations.py runs every ffmpeg command of the tools against the
+          # ffmpeg the Mac package carries, and checks it is the LGPL build.
+          BFE_FFMPEG_DIR: ${{ github.workspace }}/toolchain/mac-arm64/bin
+          BFE_TOOLCHAIN_FFMPEG: "1"
         run: bash build/ci/macos.sh
 
       # The release profile's LTO link needs more memory than this runner has; the release
@@ -231,6 +235,26 @@ jobs:
           name: platform-smoke-macos-arm64
           path: platform-smoke-macos-arm64/
           if-no-files-found: warn
+
+  # Not a required check. It rehearses the one formatting commit on every change
+  # (build/ci/format.sh) so the tooling keeps working until that commit lands: rustfmt,
+  # generated files kept as generated, and the same tokens in every formatted file.
+  format-rehearsal:
+    name: Formatting rehearsal (not required)
+    if: ${{ inputs.package_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: bash build/ci/install-rust.sh
+
+      - name: Format, then check tokens and generated files
+        run: bash build/ci/format.sh
 
   renderer-smoke-native:
     name: Native Software-GL Renderer Smoke

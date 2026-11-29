@@ -6,7 +6,7 @@ Verdicts: **equal** (within one part in ten thousand; a time less than one 60 Hz
 
 Battles read for the 2004 game: `bes1:rep`, `bes1:all`, `bes2:rep`, `bes2:all`, `end1:all`, `geo1:rep`, `hot1:all`, `kam1:rep`, `kas1:rep`, `kas1:all`, `kas2:rep`, `kas2:all`, `nab1:rep`, `nab1:all`, `nab2:rep`, `nab2:all`, `rhn1:rep`, `rhn1:all`, `rhn2:rep`, `rhn2:all`, `tat1:rep`, `tat1:all`, `tat2:rep`, `tat2:all`, `tat3:rep`, `tat3:all`, `yav1:rep`, `yav1:all`, `yav2:rep`, `yav2:all`.
 
-Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `cor1:gcw:ctf`, `dag1:cw:con`, `dag1:gcw:con`, `dea1:cw:con`, `dea1:cw:1flag`, `dea1:gcw:con`, `dea1:gcw:1flag`, `end1:gcw:con`, `end1:gcw:1flag`, `end1:gcw:hunt`, `fel1:cw:con`, `fel1:cw:1flag`, `fel1:gcw:con`, `fel1:gcw:1flag`, `geo1:cw:con`, `geo1:cw:hunt`, `geo1:cw:xl`, `hot1:gcw:con`, `hot1:gcw:1flag`, `hot1:gcw:xl`, `kam1:cw:con`, `kam1:cw:1flag`, `kam1:gcw:con`, `kam1:gcw:1flag`, `kas2:cw:con`, `kas2:cw:hunt`, `kas2:gcw:con`, `kas2:gcw:ctf`, `mus1:cw:con`, `mus1:cw:ctf`, `mus1:gcw:con`, `myg1:cw:con`, `myg1:gcw:con`, `nab2:cw:con`, `nab2:cw:ctf`, `nab2:cw:hunt`, `nab2:gcw:con`, `nab2:gcw:ctf`, `pol1:gcw:ctf`, `spa1:gcw:1flag`, `spa1:gcw:ass`, `spa3:cw:1flag`, `spa3:cw:ass`, `spa6:cw:1flag`, `spa6:cw:ass`, `spa7:cw:1flag`, `spa7:cw:ass`, `spa8:gcw:1flag`, `spa8:gcw:ass`, `spa9:gcw:1flag`, `spa9:gcw:ass`, `tan1:cw:con`, `tan1:cw:1flag`, `tan1:gcw:con`, `tan1:gcw:1flag`, `tat2:cw:con`, `tat2:cw:ctf`, `tat2:gcw:con`, `tat2:gcw:ctf`, `tat2:gcw:hunt`, `tat2:gcw:eli`, `tat3:cw:con`, `tat3:cw:1flag`, `tat3:gcw:con`, `tat3:gcw:1flag`, `uta1:cw:con`, `uta1:cw:1flag`, `uta1:gcw:con`, `uta1:gcw:1flag`, `yav1:cw:con`, `yav1:cw:1flag`, `yav1:gcw:con`, `yav1:gcw:1flag`.
+Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `cor1:gcw:ctf`, `dag1:cw:con`, `dag1:cw:ctf`, `dag1:gcw:con`, `dag1:gcw:ctf`, `dea1:cw:con`, `dea1:cw:1flag`, `dea1:gcw:con`, `dea1:gcw:1flag`, `end1:gcw:con`, `end1:gcw:1flag`, `end1:gcw:hunt`, `fel1:cw:con`, `fel1:cw:1flag`, `fel1:gcw:con`, `fel1:gcw:1flag`, `geo1:cw:con`, `geo1:cw:ctf`, `geo1:cw:hunt`, `geo1:cw:xl`, `hot1:gcw:con`, `hot1:gcw:1flag`, `hot1:gcw:hunt`, `hot1:gcw:xl`, `kam1:cw:con`, `kam1:cw:1flag`, `kam1:gcw:con`, `kam1:gcw:1flag`, `kas2:cw:con`, `kas2:cw:ctf`, `kas2:cw:hunt`, `kas2:cw:xl`, `kas2:gcw:con`, `kas2:gcw:ctf`, `kas2:gcw:xl`, `mus1:cw:con`, `mus1:cw:ctf`, `mus1:gcw:con`, `mus1:gcw:ctf`, `myg1:cw:con`, `myg1:cw:ctf`, `myg1:gcw:con`, `myg1:gcw:ctf`, `nab2:cw:con`, `nab2:cw:ctf`, `nab2:cw:hunt`, `nab2:gcw:con`, `nab2:gcw:ctf`, `pol1:cw:ctf`, `pol1:gcw:ctf`, `spa1:gcw:1flag`, `spa1:gcw:ass`, `spa3:cw:1flag`, `spa3:cw:ass`, `spa6:cw:1flag`, `spa6:cw:ass`, `spa7:cw:1flag`, `spa7:cw:ass`, `spa8:gcw:1flag`, `spa8:gcw:ass`, `spa9:gcw:1flag`, `spa9:gcw:ass`, `tan1:cw:con`, `tan1:cw:1flag`, `tan1:gcw:con`, `tan1:gcw:1flag`, `tat2:cw:con`, `tat2:cw:ctf`, `tat2:gcw:con`, `tat2:gcw:ctf`, `tat2:gcw:hunt`, `tat2:gcw:eli`, `tat3:cw:con`, `tat3:cw:1flag`, `tat3:gcw:con`, `tat3:gcw:1flag`, `uta1:cw:con`, `uta1:cw:1flag`, `uta1:gcw:con`, `uta1:gcw:1flag`, `yav1:cw:con`, `yav1:cw:1flag`, `yav1:gcw:con`, `yav1:gcw:1flag`.
 
 ## Totals
 
@@ -22,19 +22,19 @@ Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `c
 | 2004 | Mode rules | 312 | 296 | 0 | 0 | 16 | 100.0% |
 | 2004 | Vehicles | 607 | 438 | 27 | 44 | 98 | 86.1% |
 | 2004 | Weapons | 4303 | 2545 | 6 | 0 | 1752 | 99.8% |
-| 2005 | **all** | 16369 | 11241 | 89 | 103 | 4936 | 98.3% |
+| 2005 | **all** | 16544 | 11411 | 89 | 103 | 4941 | 98.3% |
 | 2005 | Blasts | 270 | 228 | 0 | 0 | 42 | 100.0% |
 | 2005 | Ground turrets | 954 | 781 | 29 | 0 | 144 | 96.4% |
-| 2005 | melee | 138 | 127 | 0 | 0 | 11 | 100.0% |
+| 2005 | melee | 151 | 140 | 0 | 0 | 11 | 100.0% |
 | 2005 | Mounted turrets | 1318 | 212 | 9 | 0 | 1097 | 95.9% |
-| 2005 | Soldier movement | 3026 | 2772 | 0 | 0 | 254 | 100.0% |
+| 2005 | Soldier movement | 3060 | 2805 | 0 | 0 | 255 | 100.0% |
 | 2005 | Rounds | 923 | 613 | 8 | 0 | 302 | 98.7% |
-| 2005 | Vehicle pads | 324 | 324 | 0 | 0 | 0 | 100.0% |
-| 2005 | Command posts | 612 | 594 | 0 | 0 | 18 | 100.0% |
+| 2005 | Vehicle pads | 376 | 376 | 0 | 0 | 0 | 100.0% |
+| 2005 | Command posts | 654 | 636 | 0 | 0 | 18 | 100.0% |
 | 2005 | Vehicle seats | 301 | 214 | 32 | 0 | 55 | 87.0% |
-| 2005 | Unit classes | 1070 | 583 | 0 | 0 | 487 | 100.0% |
+| 2005 | Unit classes | 1082 | 591 | 0 | 0 | 491 | 100.0% |
 | 2005 | Space craft | 160 | 107 | 0 | 0 | 53 | 100.0% |
-| 2005 | Mode rules | 152 | 152 | 0 | 0 | 0 | 100.0% |
+| 2005 | Mode rules | 174 | 174 | 0 | 0 | 0 | 100.0% |
 | 2005 | Space turrets | 1380 | 1380 | 0 | 0 | 0 | 100.0% |
 | 2005 | Vehicles | 530 | 362 | 11 | 103 | 54 | 76.1% |
 | 2005 | Weapons | 5211 | 2792 | 0 | 0 | 2419 | 100.0% |
@@ -393,7 +393,7 @@ The data states nothing for these fields, so the code's default applies. Each de
 | 2005 | Soldier movement | `ControlSpeed tumble turn` | 0.1 | last row, else class default | 5 |
 | 2005 | Soldier movement | `EnergyBar` | 100 | last value, else class default | 5 |
 | 2005 | Soldier movement | `EnergyCostJump` | 10 | last value, else class default | 5 |
-| 2005 | Soldier movement | `EnergyCostJumpSprint` | 30 | last value, else class default | 89 |
+| 2005 | Soldier movement | `EnergyCostJumpSprint` | 30 | last value, else class default | 90 |
 | 2005 | Soldier movement | `EnergyCostRoll` | 10 | last value, else class default | 5 |
 | 2005 | Soldier movement | `EnergyDrainSprint` | 20 | last value, else class default | 5 |
 | 2005 | Soldier movement | `EnergyMinSprint` | 20 | last value, else class default | 5 |
@@ -445,10 +445,10 @@ The data states nothing for these fields, so the code's default applies. Each de
 | 2005 | Vehicle seats | `TurnRate` | 2 | seat TurnRate, else body | 1 |
 | 2005 | Vehicle seats | `YawLimitMax` | 180 | degrees, else 180 | 1 |
 | 2005 | Vehicle seats | `YawLimitMin` | -180 | degrees, else -180 | 1 |
-| 2005 | Unit classes | `JetFuelCost` | 0.2 | x ?? 0.2 | 71 |
-| 2005 | Unit classes | `JetFuelInitialCost` | 0 | x ?? 0 | 71 |
-| 2005 | Unit classes | `JetFuelMinBorder` | 0.1 | x ?? 0.1 | 71 |
-| 2005 | Unit classes | `JetFuelRechargeRate` | 0 | x ?? 0 | 71 |
+| 2005 | Unit classes | `JetFuelCost` | 0.2 | x ?? 0.2 | 72 |
+| 2005 | Unit classes | `JetFuelInitialCost` | 0 | x ?? 0 | 72 |
+| 2005 | Unit classes | `JetFuelMinBorder` | 0.1 | x ?? 0.1 | 72 |
+| 2005 | Unit classes | `JetFuelRechargeRate` | 0 | x ?? 0 | 72 |
 | 2005 | Unit classes | `JetJump` | 7 | x ?? 7 | 71 |
 | 2005 | Unit classes | `JetPush` | 14 | x ?? 14 | 71 |
 | 2005 | Unit classes | `NoEnterVehicles` | 0 | x != 0 | 61 |
@@ -560,4 +560,4 @@ What the data alone cannot give, measured twice: by a scripted soldier in our si
 | 2005 | `tat2` | roll cost (%) | 20.833 | 20.85 | 0.25 | equal | share of a full energy bar spent by the roll | pixels the energy bar lost at the roll, of its full width |
 | 2005 | `tat2` | empty to full (s) | none | 8.03 | 0.05 | not measured |  | frames from the empty energy bar to the full one, keys released |
 
-<!-- harness digest: a3a055df -->
+<!-- harness digest: 73182097 -->

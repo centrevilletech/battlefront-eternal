@@ -564,8 +564,8 @@ impl AppSettingsStore {
         let desktop_store = SettingsStore::new(&paths.settings_file);
         let desktop = desktop_store.load();
         let saved_games = desktop.extra.get("games").cloned();
-        let (player, interface, migrated) = Self::load_player_file(&paths.player_settings_file);
-        let mut store = Self {
+        let (player, interface) = Self::load_player_file(&paths.player_settings_file);
+        Self {
             paths,
             desktop_store,
             desktop,
@@ -573,21 +573,13 @@ impl AppSettingsStore {
             interface,
             player,
             player_writer: None,
-        };
-        // Persist the revision once so choosing 0.5 after upgrading stays a
-        // deliberate preference. A read-only file still uses the corrected value.
-        if migrated {
-            if let Err(error) = store.save_player() {
-                eprintln!("could not save migrated player settings: {error}");
-            }
         }
-        store
     }
 
     /// Reads `player-settings.json` and reconstructs both [`PersistedPlayerSettings`]
     /// and [`bfe_interface::Settings`].
-    fn load_player_file(path: &Path) -> (PersistedPlayerSettings, InterfaceSettings, bool) {
-        let (player, mut interface, migrated) = Self::load_released_player_file(path);
+    fn load_player_file(path: &Path) -> (PersistedPlayerSettings, InterfaceSettings) {
+        let (player, mut interface) = Self::load_released_player_file(path);
         if player.swbf2_controls_version.as_ref().and_then(Value::as_u64) == Some(1) {
             for context in ControlContext::ALL {
                 let value = match context {
@@ -604,23 +596,23 @@ impl AppSettingsStore {
                 }
             }
         }
-        (player, interface, migrated)
+        (player, interface)
     }
 
-    fn load_released_player_file(path: &Path) -> (PersistedPlayerSettings, InterfaceSettings, bool) {
+    fn load_released_player_file(path: &Path) -> (PersistedPlayerSettings, InterfaceSettings) {
         let Ok(bytes) = fs::read(path) else {
             let mut interface = InterfaceSettings::new();
             let player = PersistedPlayerSettings::default();
             PersistedPlayerSettings::apply_shell_to_interface(&player.shell, &mut interface);
             interface.fresh = true;
-            return (player, interface, false);
+            return (player, interface);
         };
         let Ok((mut parsed, native_record, native_profile)) = Self::parse_player_record(&bytes) else {
             let mut interface = InterfaceSettings::new();
             let player = PersistedPlayerSettings::default();
             PersistedPlayerSettings::apply_shell_to_interface(&player.shell, &mut interface);
             interface.fresh = true;
-            return (player, interface, false);
+            return (player, interface);
         };
         // Settings files written by earlier releases share the complete/values
         // record. Only files carrying an old native shell projection can
@@ -649,11 +641,12 @@ impl AppSettingsStore {
         }
         // Version 2: the Minimum preset's view distance became SHORT. A player still on Minimum gets it; a
         // player who set a view distance by hand is on "custom" and keeps theirs.
-        let minimum_view = parsed.native_settings_version < 2 && Self::adopt_minimum_view(&mut parsed.values);
+        if parsed.native_settings_version < 2 {
+            Self::adopt_minimum_view(&mut parsed.values);
+        }
         if parsed.native_settings_version < NATIVE_SETTINGS_VERSION {
             parsed.native_settings_version = NATIVE_SETTINGS_VERSION;
         }
-        let migrated = migrated || minimum_view;
         // Rehydrate `InterfaceSettings` from `parsed.values` when present, or seed from `parsed.shell`.
         let mut interface = if !parsed.values.is_empty() {
             let snapshot = DesktopSettingsSnapshot {
@@ -692,7 +685,7 @@ impl AppSettingsStore {
                 &parsed.shell,
             ));
         interface.fresh = fresh;
-        (parsed, interface, migrated)
+        (parsed, interface)
     }
 
     fn parse_player_record(bytes: &[u8]) -> serde_json::Result<(PersistedPlayerSettings, bool, bool)> {
@@ -703,13 +696,12 @@ impl AppSettingsStore {
     }
 
     /// Version 2's change to a saved record: on the Minimum preset with the old Minimum view distance, SHORT.
-    fn adopt_minimum_view(values: &mut Map<String, Value>) -> bool {
+    fn adopt_minimum_view(values: &mut Map<String, Value>) {
         let minimum = values.get("performancePreset").and_then(Value::as_str) == Some("minimum");
         let old = values.get("viewDistance").and_then(Value::as_str).is_none_or(|v| v == "original");
         if minimum && old {
             values.insert("viewDistance".into(), Value::from("short"));
         }
-        minimum && old
     }
 
     /// The first run's quality preset: Minimum for a pre-Ivy Bridge Intel GPU (as the
@@ -726,10 +718,12 @@ impl AppSettingsStore {
         } else if !gpu.is_old_intel {
             if let Some(preset) = fill_ms_per_mpix.and_then(measured_preset) {
                 self.interface.set("performancePreset", preset);
-            } else if cfg!(target_os = "macos") {
+            } else if cfg!(target_os = "macos") || apple_gpu(renderer) {
                 // A Mac's own display has two to three times the pixels of a common PC monitor and an
                 // integrated GPU to fill them: a first start there keeps 60 frames a second by drawing
                 // the scene smaller when it has to (an iMac's 4480x2520 at full size draws about 40).
+                // The same Apple GPU under Linux has the same panel to fill: an M4 draws a 2005 battle
+                // at 2560x1600 in 10 ms, so an M1 there takes about 20 and falls under 60.
                 self.interface.set("dynamicResolution", "60");
             }
         }
@@ -739,8 +733,10 @@ impl AppSettingsStore {
         self.player.shell = PersistedPlayerSettings::extract_shell_from_interface(&self.interface, &self.player.shell);
         // The preset applies whether or not it can be saved: a user folder that cannot be written
         // is said on the first screen in plain words, not as an error that stops the program.
-        if let Err(error) = self.save_player() {
-            eprintln!("first-run graphics preset not saved: {error}");
+        if matches!(self.paths.player_settings_file.try_exists(), Ok(false)) {
+            if let Err(error) = self.save_player() {
+                eprintln!("first-run graphics preset not saved: {error}");
+            }
         }
         Ok(())
     }
@@ -827,6 +823,21 @@ impl AppSettingsStore {
         Ok(true)
     }
 
+    // A profile without IA choices starts from Options. Compare these same
+    // defaults when checking for edits, without allocating on a menu frame.
+    fn initial_ia_settings(&self) -> impl Iterator<Item = (&'static str, i32)> {
+        let text = |key| self.interface.overrides.get(key).or_else(|| self.interface.values.get(key))
+            .and_then(SettingValue::as_str);
+        [
+            (text("aiDifficulty") == Some("hard")).then_some(("aiDifficulty", 1)),
+            match text("aiMode") {
+                Some("off") => Some(("aiUnits", 0)),
+                Some("classic") => Some(("aiType", 1)),
+                _ => None,
+            },
+        ].into_iter().flatten()
+    }
+
     /// Applies persisted player settings into a newly constructed [`ShellApp`].
     pub fn apply_to_shell_app(&self, app: &mut ShellApp) {
         app.profile.name = self.player.profile_name.clone();
@@ -837,21 +848,7 @@ impl AppSettingsStore {
         }
         app.ia_random = self.player.ia_random;
         app.ia_setup.settings = if self.player.ia_settings.is_empty() {
-            // First visit: Instant Action starts from the Options screen's AI.
-            let mut first = BTreeMap::new();
-            match self.interface.get_string("aiMode").as_str() {
-                "off" => {
-                    first.insert("aiUnits".to_string(), 0);
-                }
-                "classic" => {
-                    first.insert("aiType".to_string(), 1);
-                }
-                _ => {}
-            }
-            if self.interface.get_string("aiDifficulty") == "hard" {
-                first.insert("aiDifficulty".to_string(), 1);
-            }
-            first
+            self.initial_ia_settings().map(|(k, v)| (k.to_owned(), v)).collect()
         } else {
             self.player.ia_settings.clone()
         };
@@ -862,14 +859,23 @@ impl AppSettingsStore {
 
     /// Captures changes made in [`ShellApp`] and persists them to disk if dirty.
     pub fn capture_from_shell_app(&mut self, app: &ShellApp) -> Result<bool, String> {
+        use bfe_shell::screens::HostConfig;
+        static DEFAULT_HOST: std::sync::LazyLock<HostConfig> = std::sync::LazyLock::new(HostConfig::default);
+        let same_ia = if self.player.ia_settings.is_empty() {
+            let settings = &app.ia_setup.settings;
+            self.initial_ia_settings().count() == settings.len()
+                && self.initial_ia_settings().all(|(k, v)| settings.get(k) == Some(&v))
+        } else {
+            self.player.ia_settings == app.ia_setup.settings
+        };
         let notice_accepted = !app.mp_needs_notice;
         let changed = self.player.profile_name != app.profile.name
             || self.player.privacy_notice_accepted != notice_accepted
             || self.player.shell != app.settings
             || self.player.ia_playlist != app.ia_entries
             || self.player.ia_random != app.ia_random
-            || self.player.ia_settings != app.ia_setup.settings
-            || self.player.host.as_ref() != Some(&app.host_config);
+            || !same_ia
+            || self.player.host.as_ref().unwrap_or(&DEFAULT_HOST) != &app.host_config;
         if !changed {
             return Ok(false);
         }
@@ -983,6 +989,13 @@ impl AppSettingsStore {
 /// pixels, `gpu_probe`) starts at. Measured: Radeon 890M 0.063, Radeon R5 (A8-6410
 /// laptop, Default 19-25 fps at 1600x900) 1.66; GPUs two to three times slower than
 /// that one (Sandy Bridge's HD 2000/3000) land above 2.5 and start at Minimum.
+/// An Apple GPU (M1 and later) by its renderer name, on macOS or under Linux, where the Asahi
+/// driver names it "Apple M1 (G13G B1)" (older versions "AGX ...").
+fn apple_gpu(renderer: &str) -> bool {
+    let renderer = renderer.trim();
+    renderer.starts_with("Apple M") || renderer.starts_with("AGX")
+}
+
 pub fn measured_preset(fill_ms_per_mpix: f64) -> Option<&'static str> {
     if !fill_ms_per_mpix.is_finite() { return None; }
     if fill_ms_per_mpix > 2.5 { Some("minimum") } else if fill_ms_per_mpix > 0.4 { Some("performance") } else { None }
@@ -1071,6 +1084,43 @@ mod tests {
         app.host_config.server_name = "Changed".into();
         assert!(legacy.capture_from_shell_app(&app).unwrap());
         assert!(!written(&paths).contains("hunter2") && !written(&paths).contains("serverPasswords"));
+    }
+
+    /// docs/invariants.md rule 9: starting and quitting without a change writes nothing, even for a
+    /// file an older build wrote (its migrations apply in memory); the next change saves all of it.
+    #[test]
+    fn a_launch_without_changes_leaves_the_player_file_untouched_until_an_edit() {
+        let paths = test_paths();
+        let mut old = PersistedPlayerSettings {
+            native_settings_version: 1,
+            profile_name: "Amber".into(),
+            ..PersistedPlayerSettings::default()
+        };
+        old.values.insert("performancePreset".into(), Value::from("minimum"));
+        old.values.insert("viewDistance".into(), Value::from("original"));
+        let mut record = serde_json::to_value(old).unwrap();
+        record["futureKey"] = serde_json::json!([3, 1]);
+        // Unusual spacing shows any rewrite, even one that keeps the same values.
+        let bytes = (serde_json::to_string(&record).unwrap().replace(',', ",  ") + "\n\n").into_bytes();
+        fs::write(&paths.player_settings_file, &bytes).unwrap();
+        let before = fs::metadata(&paths.player_settings_file).unwrap().modified().unwrap();
+        let mut store = AppSettingsStore::load(paths.clone());
+        assert_eq!(store.interface.get_string("viewDistance"), "short", "the migration applies in memory");
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        store.apply_to_shell_app(&mut app);
+        assert!(!store.capture_from_shell_app(&app).unwrap(), "nothing changed");
+        assert_eq!(fs::read(&paths.player_settings_file).unwrap(), bytes);
+        assert_eq!(fs::metadata(&paths.player_settings_file).unwrap().modified().unwrap(), before);
+        assert!(!paths.settings_file.exists(), "no desktop settings file appears");
+
+        app.profile.name = "Birch".into();
+        assert!(store.capture_from_shell_app(&app).unwrap());
+        let saved: Value = serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
+        assert_eq!(saved["profileName"], "Birch");
+        assert_ne!(saved["values"]["viewDistance"], "original", "the change saves the migrated record");
+        assert_eq!(saved["nativeSettingsVersion"], NATIVE_SETTINGS_VERSION);
+        assert_eq!(AppSettingsStore::load(paths.clone()).interface.get_string("viewDistance"), "short");
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 
     #[test]
@@ -1211,6 +1261,24 @@ mod tests {
     }
 
     #[test]
+    fn a_first_start_on_an_apple_gpu_keeps_sixty_frames_under_linux_too() {
+        for (renderer, vendor, fill, expected) in [
+            ("Apple M1 (G13G B1)", "Asahi", None, "60"),
+            ("AGX G13G", "Asahi", None, "60"),
+            ("Apple M2 Pro", "Apple", None, "60"),
+            // A measured slow fill rate picks its preset instead, as on any GPU.
+            ("Apple M1 (G13G B1)", "Asahi", Some(1.66), "30"),
+            ("AMD Radeon 890M Graphics (radeonsi, gfx1150)", "AMD", None, if cfg!(target_os = "macos") { "60" } else { "0" }),
+        ] {
+            let paths = test_paths();
+            let mut store = AppSettingsStore::load(paths.clone());
+            store.adopt_gpu_preset(renderer, vendor, fill).unwrap();
+            assert_eq!(store.interface.get_string("dynamicResolution"), expected, "{renderer} {fill:?}");
+            fs::remove_dir_all(paths.user_data_dir).unwrap();
+        }
+    }
+
+    #[test]
     fn minimum_players_get_the_short_view_and_hand_set_distances_stay() {
         for (preset, saved, expected) in [("minimum", "original", "short"), ("custom", "original", "original"), ("minimum", "far", "far"), ("balanced", "original", "original")] {
             let paths = test_paths();
@@ -1221,9 +1289,9 @@ mod tests {
             fs::write(&paths.player_settings_file, serde_json::to_vec(&old).unwrap()).unwrap();
             let store = AppSettingsStore::load(paths.clone());
             assert_eq!(store.interface.get_string("viewDistance"), expected, "{preset} {saved}");
-            // A changed record is saved once, so the menus show the preset's own value.
+            // The menus use the new default immediately. Only an edit writes it.
             let written: Value = serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
-            assert_eq!(written["values"]["viewDistance"], expected);
+            assert_eq!(written["values"]["viewDistance"], saved);
             fs::remove_dir_all(paths.user_data_dir).unwrap();
         }
     }
@@ -1274,8 +1342,7 @@ mod tests {
             assert_eq!(store.player.pause_kv["mouseSensitivity"], "5.00");
             let saved: Value =
                 serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
-            assert_eq!(saved["nativeSettingsVersion"], 2);
-            assert_eq!(saved["values"]["mouseSensitivity"], 5.);
+            assert_eq!(saved, record);
             // A subsequent intentional minimum slider value must survive reload.
             store.player.shell.mouse_sensitivity = 0.5;
             store.save_player().unwrap();

@@ -47,7 +47,7 @@ impl Cameras {
                     .and_then(|&id| self.first_fovs.get(id))
                     .copied()
                     .unwrap_or(fov);
-                camera.fit_first_person_lens(nominal, fov);
+                camera.fit_first_person_lens(nominal, fov, self.lens.widen);
             }
         }
         if drawn.held_camera.is_none() {

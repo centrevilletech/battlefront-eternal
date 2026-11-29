@@ -24,55 +24,9 @@ RUST_BACKTRACE=1 cargo test --manifest-path "${manifest}" --locked \
   -p sim --test arm64_determinism \
   -- --nocapture
 
-base_test_crates=(
-  sim
-  bfe-render
-  bfe-presentation
-  bfe-pose
-  content
-  v8math
-  jsrt
-  three
-  audio
-  audio-decode
-  basis-transcode
-  bfe-environment
-  audio-control
-  bfe-client
-  bfe-content-native
-  bfe-transport
-  bfe-online
-)
-
-wave_crates=(
-  sim-gen
-  bfe-script
-  bfe-ui
-  bfe-interface
-  bfe-shell
-  bfe-video
-  bfe-battle-ui
-  bfe-desktop
-  bfe-server
-  bfe-family
-  bfe-storage
-  xtask
-  bfe-parity
-)
-
-test_pkg_args=()
-for crate in "${base_test_crates[@]}"; do
-  test_pkg_args+=(-p "${crate}")
-done
-for crate in "${wave_crates[@]}"; do
-  if [[ -f "rust/${crate}/Cargo.toml" ]]; then
-    test_pkg_args+=(-p "${crate}")
-  fi
-done
-
 echo "==> Running workspace native crate tests on $(uname -m) (--no-fail-fast, RUST_BACKTRACE=1, --nocapture)"
 RUST_BACKTRACE=1 cargo test --manifest-path "${manifest}" --locked --no-fail-fast \
-  "${test_pkg_args[@]}" -- --nocapture
+  --workspace -- --nocapture
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
 # release as well (exceptional arithmetic, the differential corpus, hostile bounds).

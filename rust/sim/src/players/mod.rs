@@ -10,3 +10,5 @@ pub mod commands;
 pub mod step;
 pub mod rows;
 pub mod module;
+#[cfg(test)]
+mod pad_claims_tests;

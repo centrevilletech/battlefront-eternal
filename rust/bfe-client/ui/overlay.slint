@@ -112,6 +112,12 @@ export component GameUi inherits Window {
     in property <string> spectator-right-heading;
     in property <string> spectator-left-rows;
     in property <string> spectator-right-rows;
+    in property <string> pad-hint;
+    in property <string> pad-settings;
+    in property <string> pad-panel-title: "Controller settings";
+    in property <bool> pad-cursor;
+    in property <length> pad-x;
+    in property <length> pad-y;
     in property <bool> proof-controls: false;
     in property <bool> gameplay: false;
     in-out property <string> draft;
@@ -256,7 +262,7 @@ export component GameUi inherits Window {
         if root.shows("gate"): GateScreen {
             z: root.depth("gate");
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            prompt-text: root.prompt-text;
+            prompt-text: root.pad-hint != "" ? root.pad-hint : root.prompt-text;
             prompt-opacity: root.prompt-opacity;
             use-underlay: true;
             unlocked => { if (root.active-screen == "gate") { root.gate-unlocked(); } }
@@ -484,4 +490,35 @@ export component GameUi inherits Window {
         }
         Text { x: 12px; y: 142px; text: "Input stays in this window"; color: #c1c8d0; font-size: 12px; }
     }
+    if root.pad-settings != "" && root.render-pass != 1: Rectangle {
+        background: #111926f8;
+        x: parent.width * 0.14; y: parent.height * 0.1;
+        width: parent.width * 0.72; height: parent.height * 0.8;
+        VerticalLayout {
+            padding: 22px;
+            Text { text: root.pad-panel-title; color: #ffc56a; font-size: root.height * 0.042; }
+            Text { text: root.pad-settings; color: white; font-size: root.height * 0.033; overflow: elide; wrap: word-wrap; }
+        }
+    }
+    if root.pad-hint != "" && !(root.shows("gate")) && root.render-pass != 1: Rectangle {
+        height: max(19px, root.height * 0.029);
+        width: min(hint.preferred-width + 16px, root.width);
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height;
+        background: #10151de8;
+        hint := Text {
+            text: root.pad-hint;
+            color: #f3f5f8;
+            font-size: parent.height * 0.72;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.pad-cursor && root.render-pass != 1: Rectangle {
+        x: root.pad-x - 5px; y: root.pad-y - 5px;
+        width: 11px; height: 11px;
+        border-radius: 6px; border-width: 2px; border-color: #fff;
+        background: #15202caa;
+    }
+
 }

@@ -126,10 +126,10 @@ fn options_page(shell: &ShellHost) -> Option<(&'static str, usize)> {
     let base = screens.iter().rposition(|s| !super::slint_options::shows_as_modal(s))?;
     let key = match screens[base].id.as_str() {
         "options" => "options",
-        "options-game" => "options:game",
+        "options-game" | bfe_interface::option_pages::PAD_SETTINGS_PAGE => "options:game",
         "options-video" => "options:video",
         "options-audio" | "options-audio-panel" => "options:audio",
-        "options-controls" => "options:controls",
+        "options-controls" | bfe_interface::option_pages::PAD_BUTTONS_PAGE => "options:controls",
         "options-integrations" => "options:integrations",
         _ => "options:page",
     };

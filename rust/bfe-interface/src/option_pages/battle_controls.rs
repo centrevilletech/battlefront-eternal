@@ -12,6 +12,9 @@ pub enum CapturePointer {
 
 impl OptionsController {
     pub fn open_page(&mut self, page: &str) {
+        if self.open_pad_page(page) {
+            return;
+        }
         if page == "controls" && self.game_selector {
             self.stack.push(self.controls_screen());
         } else {
@@ -171,6 +174,9 @@ impl OptionsController {
     }
 
     pub fn apply_event(&mut self, event: MenuInputEvent) {
+        if self.pad_event(&event) {
+            return;
+        }
         if !self.game_selector {
             return self.apply_released_event(event);
         }

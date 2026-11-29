@@ -11,7 +11,10 @@ use crate::online::{
 };
 use audio_control::swbf2::zero_hash;
 use bfe_content::Value;
-use bfe_content_native::BattleContent;
+use bfe_content_native::{
+    effects::enhanced_ordnance::{BLAST as ENHANCED_BLAST, TRAIL as ENHANCED_TRAIL},
+    BattleContent,
+};
 use bfe_sim::space::{
     combat::EmittingBody,
     observations::{Contact, Round},
@@ -24,8 +27,15 @@ struct Weapon {
     tracer: Option<RoundClass>,
     flash: Option<usize>,
     trails: Vec<usize>,
+    /// With Enhanced rockets: the trails its rounds fly with instead (the bomb's glowing
+    /// orb), and the extras its explosion plays with its own.
+    enhanced_trails: Vec<usize>,
+    enhanced_blast: Option<usize>,
     /// The class hash of a round drawn as a mounted body.
     mount: Option<u32>,
+    /// The combat style of a round class that names its own model (GeometryName): the round
+    /// is drawn as that model where it flies.
+    model: Option<usize>,
     impact: [Option<usize>; 3],
     explosion: Option<usize>,
     expire_explosion: Option<usize>,
@@ -93,6 +103,8 @@ pub(crate) struct SpaceEffects {
     beam_anchors: Vec<BeamAnchor>,
     last: Option<u32>,
     counts: Counts,
+    /// The rocketEffects setting, as the combat frame last said.
+    enhanced: bool,
     trace: Option<std::io::BufWriter<std::fs::File>>,
 }
 
@@ -404,6 +416,27 @@ impl SpaceEffects {
             let class = first(fields, "ExplosionExpire")?;
             fx.binding(class, "Effect", 0)
         };
+        let defs = content.defs()?;
+        // The style the battle's combat drawing admitted for a round class, when that
+        // class names a model it could load.
+        let model = |round: &str| {
+            let class = round.strip_prefix("ordc/")?;
+            let id = defs.registry.combat.iter().position(|(_, def)| {
+                def.get("class").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case(class))
+            })?;
+            let style = combat.definitions.get(id + 1).copied().flatten()?;
+            combat.styles.get(style)?.model.as_ref().map(|_| style)
+        };
+        // Enhanced rockets: the groups made, when the pack was read, from a round's own trail
+        // and explosion effects (enhanced_ordnance.rs), found by their names.
+        let enhanced = |prefix: &str, name: &str| {
+            let wanted = format!("{prefix}{name}");
+            combat.effect_names.iter().find(|(n, _)| n.eq_ignore_ascii_case(&wanted)).map(|(_, group)| *group)
+        };
+        let named = |owner: &str, property: &str| -> Vec<String> {
+            let list = pack.get("bindings").and_then(|b| b.get(owner)).and_then(|v| v.get(property));
+            list.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+        };
         let mut weapons = BTreeMap::new();
         let mut destruction = BTreeMap::new();
         for (key, fields) in links.entries() {
@@ -433,6 +466,15 @@ impl SpaceEffects {
                 Some(bfe_content::zero_hash::fnv1a(class))
             });
             let impact = fx.binding(round, "ImpactEffect", 0);
+            let enhanced_trails = ["OrdnanceEffect", "TrailEffect"]
+                .iter()
+                .flat_map(|property| named(round, property))
+                .filter_map(|trail| enhanced(ENHANCED_TRAIL, &trail))
+                .collect();
+            let enhanced_blast = links
+                .get(round)
+                .and_then(|fields| first(fields, "ExplosionDestruct").or_else(|| first(fields, "ExplosionName")))
+                .and_then(|class| named(class, "Effect").first().and_then(|effect| enhanced(ENHANCED_BLAST, effect)));
             weapons.insert(
                 zero_hash(name),
                 Weapon {
@@ -440,6 +482,9 @@ impl SpaceEffects {
                     tracer: fx.secondary_round(key, 0),
                     flash: fx.binding(key, "MuzzleFlashEffect", 0),
                     trails,
+                    enhanced_trails,
+                    enhanced_blast,
+                    model: mount.is_none().then(|| model(round)).flatten(),
                     mount,
                     impact: [
                         impact,
@@ -453,6 +498,7 @@ impl SpaceEffects {
         }
         let limit = bfe_sim::space::combat::MAX_SPACE_PROJECTILES;
         fx.rounds.reserve_live(limit);
+        combat.space_models.reserve(limit);
         let trace = std::env::var_os("BFE_DEV_SWBF2_FX_TRACE")
             .map(std::fs::File::create)
             .transpose()
@@ -469,6 +515,7 @@ impl SpaceEffects {
             beam_anchors: Vec::with_capacity(limit),
             last: None,
             counts: Counts::default(),
+            enhanced: false,
             trace,
         }))
     }
@@ -594,6 +641,8 @@ impl SpaceEffects {
                 w.expire_explosion,
                 r.contact.map(|hit| (hit, w.strike(&hit))),
             );
+            // Enhanced rockets: the explosion's extras over its own.
+            let extra = w.enhanced_blast.filter(|_| self.enhanced);
             if r.born > win_start && r.born <= frame.tick {
                 if let Some(round) = linear {
                     if sink.observe_shot(Shot {
@@ -669,6 +718,9 @@ impl SpaceEffects {
                 if let Some(group) = blast_group {
                     sink.observe_burst(burst(group));
                     self.counts.blasts = self.counts.blasts.saturating_add(1);
+                    if let Some(group) = extra.filter(|_| explosion.is_some()) {
+                        sink.observe_burst(burst(group));
+                    }
                 }
             } else if !r.active && r.blast {
                 if let Some(group) = expire_explosion.or(weapon_explosion) {
@@ -781,6 +833,7 @@ impl SpaceEffects {
         let Some((frame, alpha)) = history.sample(shown) else {
             return;
         };
+        self.enhanced = combat.enhanced_rockets;
         let fx = combat.mission_effects.as_mut().unwrap();
         for fixed in history.after(self.last_hull_tick, frame.tick) {
             self.fleet_step(fixed, fx);
@@ -792,32 +845,99 @@ impl SpaceEffects {
             self.events(new, combat);
             self.last = Some(new.tick);
         }
+        if self.last != previous {
+            use std::io::Write;
+            if let Some(out) = &mut self.trace {
+                let fx = combat.mission_effects.as_ref().unwrap();
+                let c = &self.counts;
+                let [thrust, contrails, hull_smoke, system_smoke] = fx.mounts.active_emitters();
+                let _ = writeln!(
+                    out,
+                    "{},{},{},{},{},{},{},{},{},{},{},{thrust},{contrails},{hull_smoke},{system_smoke},{},{}",
+                    frame.tick,
+                    c.bolts,
+                    c.rockets,
+                    c.impacts,
+                    c.blasts,
+                    c.deaths,
+                    self.trails.len(),
+                    self.rocket_lives.len() + self.hull_lives.iter().flatten().count(),
+                    fx.bursts,
+                    fx.refused,
+                    combat.total_blasters,
+                    c.tracers,
+                    combat.space_models.len()
+                );
+            }
+        }
+    }
+    /// The frame's rounds as drawn: the model a round class names, and the trails the
+    /// rounds carry (a bomb's glow, a torpedo's flare), started with their round, moved with
+    /// it each frame and stopped once it is gone. The trails are commands to the battle's
+    /// effects player, so this runs once the combat frame has opened the frame's command
+    /// batch: issued before, they were cleared unread and the rounds flew with no trail at all.
+    pub(crate) fn round_views(&mut self, history: &History, shown: f64, combat: &mut Combat) {
+        combat.space_models.clear();
+        self.enhanced = combat.enhanced_rockets;
+        let Some((frame, alpha)) = history.sample(shown) else {
+            return;
+        };
+        self.round_models(&frame.rounds, alpha, &mut combat.space_models);
+        self.round_trails(&frame.rounds, alpha, &mut combat.effects);
+    }
+    /// Each round of a class with a model, where this frame draws it, turned along its flight.
+    fn round_models(&self, rounds: &[(usize, Round)], alpha: f64, out: &mut Vec<(usize, [f64; 16])>) {
+        for (_, r) in rounds {
+            if !r.active && alpha >= 1. {
+                continue;
+            }
+            let Some(style) = self.weapons.get(&r.weapon).and_then(|w| w.model) else {
+                continue;
+            };
+            if out.len() == out.capacity() {
+                break;
+            }
+            let [x, y, z, w] = rotation(r.velocity);
+            let mut matrix = three::Matrix4::default();
+            matrix.compose(
+                &Vector3::new(
+                    r.previous[0] + alpha * (r.position[0] - r.previous[0]),
+                    r.previous[1] + alpha * (r.position[1] - r.previous[1]),
+                    r.previous[2] + alpha * (r.position[2] - r.previous[2]),
+                ),
+                &Quaternion::new(x, y, z, w),
+                &Vector3::new(1., 1., 1.),
+            );
+            out.push((style, matrix.elements));
+        }
+    }
+    fn round_trails(&mut self, rounds: &[(usize, Round)], alpha: f64, effects: &mut crate::online::effects::Spawner) {
         for trail in &mut self.trails {
             trail.seen = false;
         }
-        for (_, r) in &frame.rounds {
+        for (_, r) in rounds {
             if !r.active && alpha >= 1. {
                 continue;
             }
             let Some(w) = self.weapons.get(&r.weapon) else {
                 continue;
             };
-            if w.trails.is_empty() {
+            // Enhanced rockets fly with their Enhanced trails where the round has them.
+            let trails = if self.enhanced && !w.enhanced_trails.is_empty() { &w.enhanced_trails } else { &w.trails };
+            if trails.is_empty() {
                 continue;
             }
             let position =
                 std::array::from_fn(|i| r.previous[i] + alpha * (r.position[i] - r.previous[i]));
             let turn = rotation(r.velocity);
-            for &group in &w.trails {
+            for &group in trails {
                 if let Some(t) = self.trails.iter_mut().find(|t| {
-                    t.serial == r.serial && t.group == group && combat.effects.playing(t.handle)
+                    t.serial == r.serial && t.group == group && effects.playing(t.handle)
                 }) {
                     t.seen = true;
-                    combat
-                        .effects
-                        .sync(t.handle, position, Some(turn), Some(r.velocity));
+                    effects.sync(t.handle, position, Some(turn), Some(r.velocity));
                 } else if self.trails.len() < self.trails.capacity() {
-                    if let Some(handle) = combat.effects.start_turned(
+                    if let Some(handle) = effects.start_turned(
                         group,
                         position,
                         r.velocity,
@@ -836,34 +956,10 @@ impl SpaceEffects {
         }
         self.trails.retain(|t| {
             if !t.seen {
-                combat.effects.stop(t.handle);
+                effects.stop(t.handle);
             }
             t.seen
         });
-        if self.last != previous {
-            use std::io::Write;
-            if let Some(out) = &mut self.trace {
-                let fx = combat.mission_effects.as_ref().unwrap();
-                let c = &self.counts;
-                let [thrust, contrails, hull_smoke, system_smoke] = fx.mounts.active_emitters();
-                let _ = writeln!(
-                    out,
-                    "{},{},{},{},{},{},{},{},{},{},{},{thrust},{contrails},{hull_smoke},{system_smoke},{}",
-                    frame.tick,
-                    c.bolts,
-                    c.rockets,
-                    c.impacts,
-                    c.blasts,
-                    c.deaths,
-                    self.trails.len(),
-                    self.rocket_lives.len() + self.hull_lives.iter().flatten().count(),
-                    fx.bursts,
-                    fx.refused,
-                    combat.total_blasters,
-                    c.tracers
-                );
-            }
-        }
     }
     fn harness_for_beam(weapon_hash: u32, range: f64, life: f64, capacity: usize) -> (Self, RoundsSink) {
         let (rounds, round_class) = Rounds::for_beam_harness(range, life, capacity);
@@ -875,7 +971,10 @@ impl SpaceEffects {
                 tracer: None,
                 flash: None,
                 trails: Vec::new(),
+                enhanced_trails: Vec::new(),
+                enhanced_blast: None,
                 mount: None,
+                model: None,
                 impact: [None; 3],
                 explosion: None,
                 expire_explosion: None,
@@ -893,6 +992,7 @@ impl SpaceEffects {
                 beam_anchors: Vec::with_capacity(capacity),
                 last: None,
                 counts: Counts::default(),
+                enhanced: false,
                 trace: None,
             },
             RoundsSink {
@@ -1077,6 +1177,122 @@ impl SpaceBeamHarness {
 mod tests {
     use super::*;
 
+    // An invented bomb class with a model (style 5), a gun class without one: the bomb is
+    // drawn halfway between its snapshots as this frame shows it, its model's +Z along its
+    // flight; the bolt is not; a bomb gone at the newer snapshot is not drawn either.
+    #[test]
+    fn a_round_of_a_class_with_a_model_is_drawn_where_the_frame_puts_it_turned_along_its_flight() {
+        let (mut space, _) = SpaceEffects::harness_for_beam(91, 175., 0.25, 4);
+        let bomb = Weapon {
+            linear: None,
+            tracer: None,
+            flash: None,
+            trails: Vec::new(),
+            enhanced_trails: Vec::new(),
+            enhanced_blast: None,
+            mount: None,
+            model: Some(5),
+            impact: [None; 3],
+            explosion: None,
+            expire_explosion: None,
+        };
+        space.weapons.insert(92, bomb);
+        let bomb_round = Round { serial: 1, weapon: 92, active: true, previous: [10., 2., 0.], position: [10., 2., 4.], velocity: [175., 0., 0.], ..Default::default() };
+        let bolt_round = Round { serial: 2, weapon: 91, active: true, previous: [0.; 3], position: [0., 0., 9.], velocity: [0., 0., 500.], ..Default::default() };
+        let gone = Round { serial: 3, weapon: 92, active: false, previous: [0.; 3], position: [1.; 3], velocity: [0., 0., 175.], ..Default::default() };
+        let mut out = Vec::with_capacity(8);
+        space.round_models(&[(0, bomb_round), (1, bolt_round), (2, gone)], 0.5, &mut out);
+        space.round_models(&[(2, gone)], 1., &mut out);
+        assert_eq!(out.len(), 2, "the bomb, and the ended bomb only while the frame is between its snapshots");
+        let (style, m) = out[0];
+        assert_eq!(style, 5);
+        assert_eq!([m[12], m[13], m[14]], [10., 2., 2.], "halfway along, where the frame draws it");
+        let forward = [m[8], m[9], m[10]];
+        assert!((forward[0] - 1.).abs() < 1e-9 && forward[1].abs() < 1e-9 && forward[2].abs() < 1e-9, "turned along its flight: {forward:?}");
+        let mut full = Vec::new();
+        space.round_models(&[(0, bomb_round)], 0.5, &mut full);
+        assert!(full.is_empty(), "no room: nothing drawn, nothing grown");
+    }
+
+    // A round whose class has its own trail (group 1) and an Enhanced one (group 2): with
+    // Enhanced rockets it flies with the Enhanced trail alone, with Classic with its own.
+    #[test]
+    fn enhanced_rockets_fly_a_round_with_its_enhanced_trail_instead_of_its_own() {
+        use bfe_presentation::layout::{effect as eo, frame as f, header as h};
+        let played = |enhanced: bool| -> Vec<f64> {
+            let mut content: serde_json::Value =
+                serde_json::from_str(include_str!("../../../../../../tests/fixtures/presentation.json")).unwrap();
+            content["groups"] = serde_json::json!([[], [0], [0]]);
+            let limits = bfe_presentation::Limits { effects: 8, emitters: 8, particles: 64, commands: 16, events: 256 };
+            let mut player = crate::online::effects::Spawner::new(bfe_presentation::Presentation::new(serde_json::from_value(content).unwrap(), limits));
+            let (mut space, _) = SpaceEffects::harness_for_beam(91, 175., 0.25, 4);
+            let weapon = space.weapons.get_mut(&91).unwrap();
+            (weapon.linear, weapon.trails, weapon.enhanced_trails) = (None, vec![1], vec![2]);
+            space.trails = Vec::with_capacity(4);
+            space.enhanced = enhanced;
+            let input = &mut player.owner.input;
+            input[f::VERSION] = bfe_presentation::layout::VERSION as f64;
+            input[f::PRESENT] = 1.;
+            input[f::DT] = 1. / 60.;
+            input[f::COMMANDS] = 0.;
+            let round = Round { serial: 7, weapon: 91, active: true, previous: [0., 0., 4.], position: [0., 0., 5.], velocity: [0., 0., 60.], ..Default::default() };
+            space.round_trails(&[(0, round)], 1., &mut player);
+            player.frame();
+            let owner = &player.owner;
+            owner.effect_output.chunks_exact(eo::STRIDE).take(owner.header[h::EFFECTS] as usize).map(|r| r[eo::CONTENT]).collect()
+        };
+        assert_eq!(played(true), [2.]);
+        assert_eq!(played(false), [1.]);
+    }
+
+    // A round carrying a trail (an invented one-emitter glow) and the battle's effects
+    // player. The combat frame opens the player's command batch; a trail issued before
+    // that is cleared unread and never plays, one issued after it plays and draws.
+    #[test]
+    fn a_rounds_trail_issued_after_the_batch_opens_plays_and_draws() {
+        use bfe_presentation::layout::{effect as eo, frame as f, header as h};
+        let lit = |issue_after_opening: bool| -> (usize, f64) {
+            let mut content: serde_json::Value =
+                serde_json::from_str(include_str!("../../../../../../tests/fixtures/presentation.json")).unwrap();
+            content["definitions"][0]["burstDelay"] = serde_json::json!([0.01, 0.01]);
+            content["definitions"][0]["maxParticles"] = serde_json::json!([-1, -1]);
+            let limits = bfe_presentation::Limits { effects: 8, emitters: 8, particles: 256, commands: 16, events: 1024 };
+            let mut player = crate::online::effects::Spawner::new(bfe_presentation::Presentation::new(serde_json::from_value(content).unwrap(), limits));
+            let (mut space, _) = SpaceEffects::harness_for_beam(91, 175., 0.25, 4);
+            let weapon = space.weapons.get_mut(&91).unwrap();
+            (weapon.linear, weapon.trails) = (None, vec![1]);
+            space.trails = Vec::with_capacity(4);
+            let open = |player: &mut crate::online::effects::Spawner| {
+                let input = &mut player.owner.input;
+                input[f::VERSION] = bfe_presentation::layout::VERSION as f64;
+                input[f::PRESENT] = 1.;
+                input[f::DT] = 1. / 60.;
+                input[f::COMMANDS] = 0.;
+            };
+            let (mut effects, mut particles) = (0, 0.);
+            for step in 0..6 {
+                let z = 5. + step as f64;
+                let round = Round { serial: 7, weapon: 91, active: true, previous: [0., 0., z - 1.], position: [0., 0., z], velocity: [0., 0., 60.], ..Default::default() };
+                if issue_after_opening {
+                    open(&mut player);
+                    space.round_trails(&[(0, round)], 1., &mut player);
+                } else {
+                    space.round_trails(&[(0, round)], 1., &mut player);
+                    open(&mut player);
+                }
+                player.frame();
+                let owner = &player.owner;
+                effects = owner.effect_output.chunks_exact(eo::STRIDE).take(owner.header[h::EFFECTS] as usize).filter(|r| r[eo::CONTENT] == 1.).count();
+                particles = owner.header[h::PARTICLES];
+            }
+            (effects, particles)
+        };
+        let (effects, particles) = lit(true);
+        assert_eq!(effects, 1, "the trail plays");
+        assert!(particles > 0., "and draws its particles");
+        assert_eq!(lit(false), (0, 0.), "issued before the batch opened, it never reached the player");
+    }
+
     // A craft 2 m along between its snapshots, drawn a quarter of the way: its
     // exhausts ride the drawn quarter, not the newer snapshot; the own craft
     // rides its predicted matrix.
@@ -1146,7 +1362,10 @@ mod tests {
             tracer: None,
             flash: None,
             trails: Vec::new(),
+            enhanced_trails: Vec::new(),
+            enhanced_blast: None,
             mount: None,
+            model: None,
             impact: [Some(3), Some(4), None],
             explosion: Some(9),
             expire_explosion: None,

@@ -303,9 +303,7 @@ pub fn props(
             return Err("placed prop admission capacity".into());
         }
         let mesh = content
-            .models
-            .iter()
-            .find(|m| m.name == format!("{}/{}", part.model, part.source))
+            .placed_mesh(&part.model, part.source)
             .ok_or("missing placed model resource")?;
         let material = &mesh.material;
         // Only the map's own props are baked: hosts that admit their models here (vehicles, turrets, animated
@@ -483,9 +481,7 @@ pub fn props_swbf2(
             return Err("placed prop admission capacity".into());
         }
         let mesh = content
-            .models
-            .iter()
-            .find(|m| m.name == format!("{}/{}", part.model, part.source))
+            .placed_mesh(&part.model, part.source)
             .ok_or("missing placed model resource")?;
         let material = &mesh.material;
         let surface = material.extended.as_ref().ok_or("missing extended model surface")?;

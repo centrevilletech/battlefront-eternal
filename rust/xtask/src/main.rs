@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 // Command-line entry point for `cargo xtask`:
 //   - `cargo xtask schema`
 //   - `cargo xtask shaders`
@@ -8,6 +10,7 @@
 //   - `cargo xtask audio-schema`
 //   - `cargo xtask audio-codec-schema`
 //   - `cargo xtask build` / `check`
+//   - `cargo xtask source-counts`, `same-tokens` (file paths on standard input)
 //
 // Passing `--check` to any generator subcommand (or invoking `cargo xtask check`)
 // verifies that every generated Rust and JSON artifact on disk is
@@ -18,6 +21,8 @@ mod build;
 mod layouts;
 mod shaders;
 mod schema_outputs;
+mod same_tokens;
+mod source_counts;
 
 pub use sim_gen::{json, schema_eval, sim_schema};
 
@@ -44,6 +49,8 @@ fn main() {
     let check = rest.iter().any(|a| a == "--check");
 
     let res = match sub {
+        "source-counts" => source_counts::run(&root),
+        "same-tokens" => same_tokens::run(&root),
         "schema" | "sim-schema" => schema_outputs::run_sim_schema(&root, check),
         "shaders" | "render-shaders" => shaders::render_shaders(&root, check),
         "presentation-schema" => layouts::presentation_schema(&root, check),

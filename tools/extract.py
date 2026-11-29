@@ -75,7 +75,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The game as Steam installs it, copied whole: data/game/install holds
 # GameData (the game program, and Data/_LVL_PC with the archives) and Manuals.
 # BFE_GAME_DIR reads an installation in place instead (tools/zero_paths.py).
-from zero_paths import GAME, resolve, shared_lock, write_text_lf  # noqa: E402
+from zero_paths import GAME, read_archive, resolve, shared_lock, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 
@@ -118,7 +118,7 @@ def first_person_archive(name):
 
 def shared_archives():
     """Archives every map can draw models and textures from."""
-    return [path.read_bytes() for path in zero_family.profile().shared_archive_paths(GAME) if path.exists()]
+    return [read_archive(path) for path in zero_family.profile().shared_archive_paths(GAME) if path.exists()]
 
 
 # Material bits a mesh keeps (the rest only matter to the original loader).
@@ -148,7 +148,7 @@ class Bucket:
         self.colored = bool(key[5])
         self.bumped = bool(key[1])
         self.verts = array.array("f")
-        self.indices = []
+        self.indices = array.array("I")
         self.count = 0
 
     @property
@@ -207,6 +207,9 @@ def save_mesh_buffers(buckets, extra=()):
         record.update(getattr(bucket, "extra", {}))
         verts.extend(bucket.verts)
         indices.extend(bucket.indices)
+        # Packed: the bucket's own copy goes, so the map's geometry is not held twice.
+        bucket.verts = array.array("f")
+        bucket.indices = array.array("I")
         meshes.append(record)
     return verts, indices, meshes
 
@@ -344,9 +347,9 @@ def write_collision(archives, instances, terrain, out, skeletons=None, soldier_s
         model = collision_model(kind, classes, meshes, shapes)
         place_collision(model, matrix, meshes, shapes, skeletons.get(model.lower()), soldier_shapes.get(kind.lower()), polys,
                         excluded.get(kind.lower(), ()))
-    (out / "collision.bin").write_bytes(polys["pos"].tobytes())
-    (out / "collision_index.bin").write_bytes(polys["idx"].tobytes())
-    (out / "collision_poly.bin").write_bytes(polys["poly"].tobytes())
+    (out / "collision.bin").write_bytes(memoryview(polys["pos"]))
+    (out / "collision_index.bin").write_bytes(memoryview(polys["idx"]))
+    (out / "collision_poly.bin").write_bytes(memoryview(polys["poly"]))
     print(f"  collision polygons {polys['count']} tris {len(polys['idx']) // 3}", flush=True)
 
     ground = {"pos": array.array("f"), "idx": array.array("I"), "poly": array.array("I"), "count": 0}
@@ -1295,9 +1298,9 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
         flying |= {m.lower() for m in meshes_used}
     folded = {name.lower(): parts for name, parts in models.items()}
     extras = write_meshes(folded, sorted(n for n in flying if folded.get(n)), out, "props_extras")
-    (out / "props_collision.bin").write_bytes(polys["pos"].tobytes())
-    (out / "props_collision_index.bin").write_bytes(polys["idx"].tobytes())
-    (out / "props_collision_poly.bin").write_bytes(polys["poly"].tobytes())
+    (out / "props_collision.bin").write_bytes(memoryview(polys["pos"]))
+    (out / "props_collision_index.bin").write_bytes(memoryview(polys["idx"]))
+    (out / "props_collision_poly.bin").write_bytes(memoryview(polys["poly"]))
     animations = {model: meta for model, meta in animations.items() if meta}
     if animations:
         (out / "props_anims.bin").write_bytes(anim_floats.tobytes())
@@ -1320,7 +1323,7 @@ def extract_map(name, shared, sides):
     sides = [sides] if isinstance(sides, str) else list(sides)
     out = PUBLIC / "maps" / name
     out.mkdir(parents=True, exist_ok=True)
-    data = map_archive(name).read_bytes()
+    data = read_archive(map_archive(name))
     print(f"map {name}...", flush=True)
     weather = parse_weather(configs(data, b"fx__"))
 
@@ -1387,7 +1390,7 @@ def extract_map(name, shared, sides):
     for fielded in [s for s in sides if s not in mission_sides_of(name)] + mission_sides_of(name):
         if not unresolved or not side_archive(fielded).exists():
             continue
-        side_data = side_archive(fielded).read_bytes()
+        side_data = read_archive(side_archive(fielded))
         if not any(kind.encode("latin1", "replace") in side_data for kind in unresolved):
             continue
         side_classes = entity_classes(side_data)
@@ -1514,8 +1517,8 @@ def extract_map(name, shared, sides):
             extra.append(dome)
 
     verts, indices, meshes = save_mesh_buffers(buckets, extra)
-    (out / "geom.bin").write_bytes(verts.tobytes())
-    (out / "index.bin").write_bytes(indices.tobytes())
+    (out / "geom.bin").write_bytes(memoryview(verts))
+    (out / "index.bin").write_bytes(memoryview(indices))
 
     print("  collision...", flush=True)
     soldier_shapes = {c: set(class_props(cls, "SoldierCollision")) for c, cls in classes.items() if class_props(cls, "SoldierCollision")}
@@ -1722,8 +1725,8 @@ def write_actor(models, skeletons, model_name, out, swbf2=False):
     actor = {"stride": 36, "bones": bones, "parts": parts, "attach": "hp_weapons"}
     out.mkdir(parents=True, exist_ok=True)
     write_text_lf(out / f"{model_name}.json", json.dumps(actor))
-    (out / f"{model_name}.bin").write_bytes(verts.tobytes())
-    (out / f"{model_name}_index.bin").write_bytes(indices.tobytes())
+    (out / f"{model_name}.bin").write_bytes(memoryview(verts))
+    (out / f"{model_name}_index.bin").write_bytes(memoryview(indices))
     print(f"  body {model_name}: bones={len(bones)} vertices={sum(p['vertexCount'] for p in parts)}", flush=True)
     return actor
 
@@ -1843,7 +1846,7 @@ def archive_classes(side):
     and was extracted with no unit at all before)."""
     if side not in ARCHIVE_CLASSES:
         archive = side_archive(side)
-        ARCHIVE_CLASSES[side] = frozenset(entity_classes(archive.read_bytes())) if archive.exists() else frozenset()
+        ARCHIVE_CLASSES[side] = frozenset(entity_classes(read_archive(archive))) if archive.exists() else frozenset()
     return ARCHIVE_CLASSES[side]
 
 
@@ -1857,7 +1860,7 @@ def extract_side(side, units, shared):
     out.mkdir(parents=True, exist_ok=True)
     for stale in ("actor.json", "actor.bin", "actor_index.bin", "firstperson.json", "firstperson.bin", "firstperson_index.bin"):
         (out / stale).unlink(missing_ok=True)
-    data = side_archive(side).read_bytes()
+    data = read_archive(side_archive(side))
     print(f"side {side}...", flush=True)
     models = {}
     skeletons = {}
@@ -2178,8 +2181,8 @@ def write_meshes(models, names, out, file, local=False, swbf2=False):
                 "bone": part.get("bone"),
                 **({"scroll": part["material"]["scroll"]} if part["material"].get("scroll") else {}),
             })
-    (out / f"{file}.bin").write_bytes(verts.tobytes())
-    (out / f"{file}_index.bin").write_bytes(indices.tobytes())
+    (out / f"{file}.bin").write_bytes(memoryview(verts))
+    (out / f"{file}_index.bin").write_bytes(memoryview(indices))
     return records
 
 
@@ -2321,7 +2324,7 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     effects the shared archives lack."""
     out = PUBLIC / "common"
     out.mkdir(parents=True, exist_ok=True)
-    common = common_archive().read_bytes()
+    common = read_archive(common_archive())
     print("common...", flush=True)
     map_paths = catalog_map_archives() if maps is None else list(maps)
     bones, fp_bones, gathered = gathered_sides()
@@ -2375,7 +2378,7 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
 
     # The HUD's fonts and text, from core.lvl.
     core = resolve(GAME, "core.lvl")
-    core_data = core.read_bytes() if core.exists() else b""
+    core_data = read_archive(core) if core.exists() else b""
     fonts, pages = collect_fonts(core_data)
     fonts = {name: font for name, font in fonts.items() if name in HUD_FONTS}
     for font in fonts.values():

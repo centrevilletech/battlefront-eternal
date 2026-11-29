@@ -24,6 +24,8 @@ pub struct Shadows {
     frame_ms: f64,
     slow: bool,
     caches: Vec<u32>,
+    // The 2005 moving casters' own maps for the nearest cascades (empty for 2004).
+    units: Vec<u32>,
     caster_bounds: [Option<[f64; 4]>; 4],
     casters: bfe_render::native_casters::Casters,
     active_region: Option<usize>,
@@ -36,11 +38,18 @@ impl Shadows {
         max_groups: usize,
         count: usize,
         size: usize,
+        swbf2: bool,
     ) -> Result<Self, String> {
         let mut maps = vec![0; count];
         let mut caches = vec![0; count];
+        // The 2005 game's unit shadows fall on its baked surfaces too: the
+        // moving casters alone, for the two nearest cascades.
+        let mut units = vec![0; if swbf2 { count.min(bfe_render::core::UNIT_SHADOW_MAPS) } else { 0 }];
         let mut samples = Vec::new();
-        for map in maps.iter_mut().chain(caches.iter_mut()) {
+        let unit_size = (size / bfe_render::shadow::UNIT_MAP_DIVISOR).max(1);
+        let sized = maps.iter_mut().chain(caches.iter_mut()).map(|map| (map, size))
+            .chain(units.iter_mut().map(|map| (map, unit_size)));
+        for (map, size) in sized {
             crate::loading_work::frame().await;
             bridge.r.core.state.reset();
             // Graphics.shadowTarget uses unsigned depth with comparison
@@ -69,6 +78,7 @@ impl Shadows {
         }
         let casters = bfe_render::native_casters::Casters::new(&mut bridge.r.core, &skins, bones)?;
         bridge.set_shadow_maps(&maps);
+        bridge.r.core.set_unit_maps(&units);
         let input = &mut bridge.r.cameras.input;
         // Graphics.applyShadows' high preset and CSM light-space range.
         input[I::CASCADE_COUNT] = count as f64;
@@ -85,13 +95,14 @@ impl Shadows {
         eprintln!("native shadows: cascades={count} size={size} comparison=LEQUAL");
         Ok(Self {
             maps, samples, size, frame_ms: 0., slow: false,
-            caches, caster_bounds: [None; 4],
+            caches, units, caster_bounds: [None; 4],
             casters,
             active_region: None,
         })
     }
     pub fn dispose(self,bridge:&mut Bridge,resources:&mut Resources)->Result<(),String>{
         bridge.set_shadow_maps(&[]);
+        bridge.r.core.set_unit_maps(&[]);
         for(texture,sample)in self.samples{bridge.r.core.forget_texture(texture);resources.dispose_sample(sample)?;}
         bridge.r.cameras.input[I::CASCADE_COUNT]=0.;Ok(())
     }
@@ -176,6 +187,7 @@ impl Shadows {
             let input = &mut bridge.r.shadow.input;
             input[S::S_TARGET] = self.caches[cascade] as f64;
             input[S::S_FROM] = -1.;
+            input[S::S_UNIT] = 0.;
             input[S::S_SIZE] = size as f64;
             let mut count = 0;
             for (id, record) in bridge.r.shadow.statics.records.iter().enumerate() {
@@ -204,6 +216,7 @@ impl Shadows {
             // moving casters. FramePlan retains its last-cascade cadence.
             bridge.r.shadow.input[S::S_TARGET] = self.maps[cascade] as f64;
             bridge.r.shadow.input[S::S_FROM] = self.caches[cascade] as f64;
+            bridge.r.shadow.input[S::S_UNIT] = self.units.get(cascade).map_or(0., |&map| f64::from(map) + 1.);
             let caster_timer=bridge.r.core.profile.clock();
             let shadow_view = &bridge.r.shadow.static_view;
             let bounds = self.casters.publish(
@@ -231,6 +244,7 @@ impl Shadows {
             bridge.r.frames.meta[live_role * M::LEN + M::BOUND] = 1.;
             bridge.r.frames.meta[live_role * M::LEN + M::KIND] = K::SHADOW as f64;
             bridge.frame_publish_frame(live_role as u32);
+            bridge.r.shadow.input[S::S_UNIT] = 0.;
         }
         bridge.r.frames.plan.facts[F::SHADOW_COUNT] = count as f64;
         bridge.camera_shadow_shader_frame();

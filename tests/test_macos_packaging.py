@@ -139,18 +139,32 @@ class SealedBundleTest(unittest.TestCase):
 
 
 class ToolchainPinsTest(unittest.TestCase):
-    def test_every_macos_download_has_a_pinned_digest(self):
-        for key in ('mac-arm64', 'mac-x64'):
-            target = fetch_toolchain.TARGETS[key]
-            self.assertTrue(fetch_toolchain.is_mac(target))
-            for url in (fetch_toolchain.python_url(target['python']), target['ffmpeg'], target['ktx']):
-                self.assertRegex(fetch_toolchain.SHA256.get(url, ''), r'^[0-9a-f]{64}$', url)
+    def test_every_download_has_a_pinned_digest(self):
+        pinned_ffmpeg = bool(fetch_toolchain.FFMPEG.get('binaries'))
+        for key, target in fetch_toolchain.TARGETS.items():
+            urls = [fetch_toolchain.python_url(target['python']), target['ktx']] + ([target['ffmpeg']] if pinned_ffmpeg else [])
+            for url in urls:
+                self.assertRegex(fetch_toolchain.SHA256.get(url, ''), r'^[0-9a-f]{64}$', f'{key}: {url}')
+        self.assertTrue(fetch_toolchain.is_mac(fetch_toolchain.TARGETS['mac-arm64']))
         self.assertFalse(fetch_toolchain.is_mac(fetch_toolchain.TARGETS['linux-x64']))
 
-    def test_every_python_and_ktx_download_has_a_pinned_digest(self):
+    def test_ffmpeg_comes_from_the_toolchain_release_by_checksum(self):
+        pins = fetch_toolchain.FFMPEG
+        self.assertRegex(pins['release'], r'^toolchain-[1-9][0-9]*$', 'never a preview-N tag: those are game releases')
         for key, target in fetch_toolchain.TARGETS.items():
-            for url in (fetch_toolchain.python_url(target['python']), target['ktx']):
-                self.assertRegex(fetch_toolchain.SHA256.get(url, ''), r'^[0-9a-f]{64}$', f'{key}: {url}')
+            self.assertEqual(target['ffmpeg'], f"https://github.com/{pins['repository']}/releases/download/"
+                                               f"{pins['release']}/{pins['name']}-{key}.tar.xz")
+        if pins.get('binaries'):
+            self.assertEqual(set(pins['binaries']), set(fetch_toolchain.TARGETS))
+            return
+        # Before `build/toolchain/ffmpeg.py pin` has written the release's checksums, a package
+        # build stops at once, before anything is downloaded.
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.object(fetch_toolchain.urllib.request, 'urlopen') as urlopen:
+            with self.assertRaises(fetch_toolchain.DigestMismatch) as refused:
+                fetch_toolchain.fetch_ffmpeg(fetch_toolchain.TARGETS['linux-x64'], Path(temporary), 'linux-x64')
+            urlopen.assert_not_called()
+        self.assertIn('ffmpeg.py pin', str(refused.exception))
 
     def test_a_download_is_only_ever_the_pinned_file(self):
         with tempfile.TemporaryDirectory() as temporary:

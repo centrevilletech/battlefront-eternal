@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Battlefront Eternal 2D/3D-tilted interface kit, menu framework, classic theme,
 //! options schema, and persistent settings (`src/interface/`, `src/menus/`).
 

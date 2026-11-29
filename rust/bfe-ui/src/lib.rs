@@ -1,6 +1,12 @@
+#![deny(unsafe_code)]
 //! Shared compiled page components. Screens bind their existing Rust models
 //! to this library rather than selecting independent native widget styles.
-slint::include_modules!();
+// Slint generates native item vtables for the compiled page components.
+#[allow(unsafe_code)]
+mod compiled {
+    slint::include_modules!();
+}
+pub use compiled::*;
 
 /// Install the shared casing and audio hooks on a window importing Theme.
 /// The game passes its existing menu sound player; the gallery records calls.

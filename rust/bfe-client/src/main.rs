@@ -16,6 +16,10 @@ fn main() {
         }
         return;
     }
+    // Controllers are found by watching /dev/input, so no libudev is needed (rust/libudev-none).
+    // Set before the client starts any thread.
+    #[cfg(target_os = "linux")]
+    std::env::set_var("GILRS_DISABLE_UDEV", "1");
     bfe_client::app::run(true);
 }
 

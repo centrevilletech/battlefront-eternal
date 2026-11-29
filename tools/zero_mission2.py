@@ -293,8 +293,8 @@ def read_record(path):
 
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
-    from prepare import (Ran, SoundStage, audio_jobs, clear_stream_sessions, emit, ffmpeg_ok, has_modules, run_steps,
-                         run_tool, step, stream_session, why)
+    from prepare import (Ran, SoundStage, clear_stream_sessions, emit, ffmpeg_ok, has_modules, run_steps,
+                         run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
     from zero_scripts2 import script_chain, script_index
@@ -427,7 +427,11 @@ def prepare_opening(args, *, initializing=False):
                     return False
                 return sound_stage.run(b, "--stream-session", directory)
             steps.append(step(key, "extra", f"Enhancing sound: {bank}", 6, available, enhance,
-                              after=("map:",), cores=audio_jobs(args.jobs), group=("sound", sound_stage.at_once)))
+                              after=("map:",), cores=sound_step_cores(args.jobs), group=("sound", sound_stage.at_once)))
+        # The shared streams' treatments, decided in this order before the first sound step (one
+        # battle plays its era's music once where the others loop it).
+        sound_stage.battles = list(sounds)
+        sound_stage.session = directory
         sizes = step_sizes(GAME, manifests_by_map)
         emit("plan", total=sum(s[3] for s in steps), steps=[
             dict(key=k, phase=p, label=l, weight=w, available=a, size=sizes.get(k, 0)) for k,p,l,w,a,*_ in steps])
@@ -582,7 +586,7 @@ def prepare_opening(args, *, initializing=False):
                         return Staged(Ran(False, [str(error)]), here.work)
                 return (*item[:5], run, *item[6:])
 
-            run_steps([in_workspace(s) for s in core], args.jobs, step_ended, workers=2)
+            run_steps([in_workspace(s) for s in core], args.jobs, step_ended)
         if all(state.done(s[0]) for s in steps if s[1] == "core"):
             # Every step's shared files are in: list them all, and remove those this preparation wrote
             # before that no step needs now.

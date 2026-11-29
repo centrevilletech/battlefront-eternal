@@ -33,6 +33,7 @@ mod gpu_probe;
 mod host_check;
 mod host_watch;
 mod first_run;
+mod gamepad;
 pub mod games;
 mod pace;
 pub(crate) mod instant;
@@ -410,6 +411,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     // A scripted run and a measurement draw every frame they can.
     let unpaced = std::env::var_os("BFE_FRAME_UNPACED").is_some() || opts.script.is_some();
     let headless_audio = audio_device.is_none().then(|| HeadlessAudio::start(audio_router.clone(), audio_status.clone()));
+    let pad = gamepad::Pad::new(&settings.paths.user_data, &settings.player.profile_name);
     let mut app = StandaloneWindowApp {
         platform_smoke,
         folder_dialog: None,
@@ -441,6 +443,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         surface: None,
         context: None,
         gl: None,
+        pad,
         focused: true,
         hidden: false,
         pointer_locked: false,
@@ -589,6 +592,7 @@ struct StandaloneWindowApp {
     /// `glow` function pointer table bound to the current GL context.
     gl: Option<glow::Context>,
     /// Whether the OS window currently has input focus.
+    pad: gamepad::Pad,
     focused: bool,
     /// Whether the compositor says the window cannot be seen (minimized or
     /// covered): the client's `document.hidden`, which suspends a local battle.
@@ -858,7 +862,9 @@ impl StandaloneWindowApp {
     fn choose_content_folder(&mut self) {
         if self.folder_dialog.is_none() {
             self.dialog_use = DialogUse::Folder;
-            self.folder_dialog = Some(folder_dialog::choose());
+            if !self.choose_with_pad(gamepad::Purpose::Folder, None, String::new()) {
+                self.folder_dialog = Some(folder_dialog::choose());
+            }
         }
     }
 
@@ -908,7 +914,9 @@ impl StandaloneWindowApp {
                 &folder,
                 bfe_family::GameFamily::Swbf2.is_available(),
             );
-            self.folder_dialog = Some(folder_dialog::warning(reason, folder));
+            if !self.choose_with_pad(gamepad::Purpose::Folder, Some(folder.clone()), reason.clone()) {
+                self.folder_dialog = Some(folder_dialog::warning(reason, folder));
+            }
         }
     }
 
@@ -965,7 +973,9 @@ impl StandaloneWindowApp {
                 // The content in use stays what MAIN MENU returns to if this import fails.
                 let content = model.transfer.as_ref().and_then(|t| t.content.clone());
                 self.dialog_use = DialogUse::Import(content);
-                self.folder_dialog = Some(folder_dialog::import_file());
+                if !self.choose_with_pad(gamepad::Purpose::Import, None, String::new()) {
+                    self.folder_dialog = Some(folder_dialog::import_file());
+                }
             }
             Action::MainMenu => {
                 // Opened from the menu to add a game: back to the menu, nothing changed.
@@ -1500,6 +1510,7 @@ impl ApplicationHandler for StandaloneWindowApp {
     ) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if self.pointer_locked && self.focused {
+                if dx != 0. || dy != 0. { self.pad_keyboard_mouse(); }
                 if let AppState::Battle(battle) = &mut self.state {
                     if let Some(observer) = &mut battle.scene.spectator {
                         observer.motion(dx, dy);
@@ -1518,6 +1529,10 @@ impl ApplicationHandler for StandaloneWindowApp {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { is_synthetic: false, .. }) {
+            self.pad_keyboard_mouse();
+        }
         if let Some(shell) = self.shell.as_mut().filter(|shell| {
             shell.options_ctrl.capturing_swbf2_binding()
                 && control_capture::visible(&self.state, shell.is_interface_options_active())
@@ -1595,6 +1610,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 };
                 self.focused = focused;
                 if !focused {
+                    self.pad_keyboard_mouse();
                     if let AppState::Battle(battle) = &mut self.state {
                         battle.input.clear();
                         if let Some(observer) = &mut battle.scene.spectator { observer.release(); }
@@ -1977,6 +1993,7 @@ impl StandaloneWindowApp {
             }
         }
         let now = Instant::now();
+        self.poll_pad(event_loop, now);
         if let Some(progress) = self.sound_session.as_ref().and_then(|s| s.events.try_iter().last()) {
             if matches!(progress.status.as_str(), "done" | "failed" | "cancelled") {
                 self.sound_session = None;
@@ -2119,7 +2136,7 @@ impl StandaloneWindowApp {
             return;
         };
         if let Some(row) = battle.pause_menu.options_request.take() {
-            if let Some(page) = ["game", "video", "audio", "controls"].get(row) {
+            if let Some(page) = ["game", "video", "audio", "controls", "controller"].get(row) {
                 shell.open_battle_options(page, battle.authority.family(), battle.first_person(), settings);
                 battle.options_open = true;
             }
@@ -2308,7 +2325,9 @@ impl StandaloneWindowApp {
                     return;
                 }
                 self.dialog_use = DialogUse::Import(content);
-                self.folder_dialog = Some(folder_dialog::import_file());
+                if !self.choose_with_pad(gamepad::Purpose::Import, None, String::new()) {
+                    self.folder_dialog = Some(folder_dialog::import_file());
+                }
             }
             TransferKind::Export => {
                 let Some(content) = content else {
@@ -2333,7 +2352,9 @@ impl StandaloneWindowApp {
                     bfe_family::GameFamily::Swbf1
                 };
                 self.dialog_use = DialogUse::Export(content, vec![only]);
-                self.folder_dialog = Some(folder_dialog::export_file());
+                if !self.choose_with_pad(gamepad::Purpose::Export, None, String::new()) {
+                    self.folder_dialog = Some(folder_dialog::export_file());
+                }
             }
         }
     }

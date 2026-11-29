@@ -7,6 +7,7 @@ publish = false
 description = "Writes and checks the generated layouts, shader tables and the generator test schema's code."
 
 [dependencies]
+proc-macro2 = "1"
 sim-gen = { path = "../sim-gen" }
 serde_json = "1"
 sha2 = "0.10"

@@ -378,8 +378,8 @@ measured, else what this computer measured in its earlier preparations
 reference computer's measured pace scaled by the one-core speed and by how
 this run compares with it. The time left is the remaining steps run through the
 tools' own order: as many at once as there are cores, each kind's own limit,
-and the kinds each kind waits for (the 2005 tools run maps and armies two at a
-time on every computer). A 2005 map runs about twice as long while the effects
+and the kinds each kind waits for (both games' tools run maps and armies as
+many at once as their memory allows, at most six). A 2005 map runs about twice as long while the effects
 packs run beside it, so the simulation slows it while they run and a map
 measured beside them counts by its time alone. The 2005 tools report a finished
 step without its time, so the client times it from its start. A long step can say
@@ -537,26 +537,50 @@ Multiplayer is unaffected: the content fingerprint leaves sound out. To add
 it later, the loader's YOUR GAME CONTENT screen has ADD ENHANCED SOUND, which
 prepares only those steps from the copy the folder was prepared from.
 
-The Enhanced sound is also the hungriest part: one long stream (a battle's
-music with its 5.1 and 7.1 copies) needs about 2 GB while it is made. So the
-sound stage plans with the memory free (`tools/zero_memory.py`: the system's
-available memory, or the room under the app's own cgroup limit where that is
-less, less a reserve of 1 GB or an eighth of the computer's memory) and never
-with swap: how many sound steps run at once, their workers and each one's
-share come from it, planned again whenever a sound step starts with none
-running; each step starts an item only while the estimated memory of the
-items running and its own fit its share and the memory free still leaves the
-reserve, one item always running. A step the system ends for memory runs
-again at half the workers and memory, then a quarter, keeping what it
-finished. The stream session lives in the content folder's `.locks`, not
-the system's temporary folder (which is memory on many Linux systems). If
-the system ends the app itself during the sound stage (a memory daemon ends
-the whole app), the client finds the `sound-stage.json` it keeps while the
-stage runs in the user data folder and runs the stage at half that width
-next time (`BFE_SOUND_WIDTH`); after three such runs, or when only sound
-steps failed, it turns the Enhanced sound off, says so on the preparing
-screen, and the game plays the original sound until ADD ENHANCED SOUND.
-Which items run beside which changes nothing in what each one makes.
+The preparation's tools plan with at most a ceiling of private memory (256 MB
+a core, at least 1.5 GB: 2 GB on an 8-core computer), less when less is free
+(`tools/zero_memory.py`: the system's available memory, or the room under the
+app's own cgroup limit where that is less, less a reserve of 1 GB or an
+eighth of the computer's memory), never swap. The game's archives are mapped
+from their files rather than read into memory, the Enhanced sound's spectra
+are worked out a block of frames at a time (`tools/zero_stft.py`, the same
+numbers as whole spectra) and the surround layouts go to the encoder a few
+seconds at a time, so the longest item (a 191 s four-channel stream) needs
+about 1.1 GB and a map's extraction 300 to 650 MB.
+
+Maps and armies are extracted side by side as that memory allows (planned at
+500 MB a 2004 extraction and 350 MB a 2005 one, at most six), each with its
+share of texture encoders. The battles' Enhanced sound is made by one process
+for the whole stage (`enhance_audio.py --serve`): one pool of workers, a
+worker per core, within that memory less what is held beside it (the
+preparation's own memory, once the garbage its planning left is given back,
+and the sound process's own). Each sound step hands its battle over and waits
+for it, so a battle's progress, failure and resume stay its own; up to four
+battles are in its hands at once, so the next battles' first items run beside
+the last ones of the battle before. An item starts only while the estimated
+memory of the running items and its own fit and the memory free still leaves
+the reserve; one item always runs. While the first waiting item does not fit
+(a long stream beside another), later ones that do run beside it, within the
+room it will leave, so it starts as soon as the items before it end. A stream
+segment two battles share is made once, the second battle taking what the
+first makes, and a job moves on past an item another process is making and
+comes back to it at the end. The shared streams' treatments are decided once,
+in the plan's order, before any battle's sound starts, so the battles run in
+any order and side by side. The process ends a few seconds after its last
+battle, so its workers give their memory back. A battle the system ended for
+memory (a worker lost, the process killed) runs again in a new process at
+half the workers and memory, then a quarter, once the old one has ended,
+keeping what it finished. The
+stream session lives in the content folder's `.locks`, not the system's
+temporary folder (which is memory on many Linux systems). If the system ends
+the app itself during the sound stage (a memory daemon ends the whole app),
+the client finds the `sound-stage.json` it keeps while the stage runs in the
+user data folder and runs the stage at half that width next time
+(`BFE_SOUND_WIDTH`); after three such runs, or when only sound steps failed,
+it turns the Enhanced sound off, says so on the preparing screen, and the
+game plays the original sound until ADD ENHANCED SOUND. Which items run
+beside which changes nothing in what each one makes.
+
 
 When the copy to prepare from is a different one from the one the app's own
 `game-data` folder was prepared from (or the folder records none), what is
@@ -651,8 +675,8 @@ menus play without them.
 
 Steps run as soon as what they are after is done and the cores allow: the
 sides and maps several at once (one process each, as many as memory
-allows at about 0.6 GB each), a battle's sound enhancement beside the maps
-still extracting (each with half the cores).
+allows at about 0.5 GB each within the tools' memory ceiling), then the
+battles' sound enhancement as the memory allows.
 Shared work is done once: a side's units, what every side shares, and
 an era's voice-over and the sample bank in the Enhanced sound
 (`audio/enhanced/streams/` and `samples/`, hard-linked into each
@@ -860,20 +884,55 @@ menus applies the next time the loader opens.
 
 - CPython 3.13 from python-build-standalone, with Pillow, numpy, scipy,
   soundfile and soxr installed for the target by pip, test suites pruned;
-- a static ffmpeg (BtbN's GPL builds for Linux and Windows,
-  martin-riedl.de's signed builds for macOS, one named build each for Apple
-  silicon and Intel);
+- the project's own ffmpeg (below);
 - KTX-Software's `ktx` and its library.
 
-On macOS every download is checked against a SHA-256 written in the script,
-and the Python packages are installed with `pip --require-hashes` from
-`build/native/macos/toolchain-requirements.txt`, because what a Mac build
-fetches is signed with it as well as shipped. The Windows and Linux
-downloads are not pinned to digests yet.
+Every download is checked against a SHA-256 written in the script (or, for
+ffmpeg, in `build/toolchain/ffmpeg.json`), and the Python packages are
+installed with `pip --require-hashes` from
+`build/native/toolchain-requirements.txt` (Linux, Windows) and
+`build/native/macos/toolchain-requirements.txt`, so the packages ship the
+same tools release after release and an update downloads none of them again.
+A new version of any of them needs its new digests.
 
 `mac arm64` and `mac x64` both fetch and run. The programs themselves start
 on macOS 11 (Apple silicon) and 10.12 (Intel); the fetched tools need more
-(FFmpeg 12.0, the scipy wheel 12.3), so preparation needs macOS 12.3.
+(ffmpeg macOS 11, the scipy wheel 12.3), so preparation needs macOS 12.3.
+
+#### ffmpeg
+
+The tools run ffmpeg to write Ogg Opus and FLAC files and to resample with
+libsoxr (`tests/test_ffmpeg_invocations.py` runs each of their ffmpeg commands
+and fails when a tool gains one it does not run). The packages carry a build
+of exactly that: `build/toolchain/ffmpeg.py` builds `ffmpeg` and `ffprobe`
+from the sources pinned in `build/toolchain/ffmpeg.json` (FFmpeg, libopus,
+libsoxr), configured without `--enable-gpl` and `--enable-nonfree` (so
+LGPL-2.1-or-later), with nothing detected from the build machine and only the
+formats, codecs, filters and protocols the tools use. Linux x64, Linux ARM64
+and Windows x64 are built in the container of `build/toolchain/Dockerfile`
+(Ubuntu 22.04 by digest, packages from one day of the Ubuntu snapshot
+archive), and each rebuild is the same file; the Macs are built on macOS.
+About 3 MB each, where the downloaded builds were 66 to 175 MB.
+
+`.github/workflows/toolchain.yml`, run by hand, builds all five, runs every
+ffmpeg command of the tools against each on the oldest hosted systems the
+packages support, and on main publishes them as the GitHub release
+`ffmpeg.json` names (`toolchain-N`, never a `preview-N` tag) together with
+the source archive of each library, the build script and `SHA256SUMS`: the
+complete corresponding source of the published programs. To change a pin:
+edit `ffmpeg.json` (a new `release` name too), run the workflow on main with
+`publish=true`, then `python3 build/toolchain/ffmpeg.py pin` writes the
+published checksums into `ffmpeg.json` for `fetch-toolchain.py`; until then a
+package build stops at once. The release workflow copies the same source files
+onto every preview release.
+
+The pins are the sources the earlier packages' ffmpeg was built from, so the
+tools' files come out the same: FLAC and raw PCM byte for byte, Opus decoding
+to the same samples (a whole 2004 and 2005 preparation with Enhanced sound
+compared on Linux x64). The macOS packages used another build before (FFmpeg
+9.0.2, without libsoxr), so a Mac preparation after the change writes Opus
+files that decode a little differently and whooshes that differ by at most one
+step of 16 bits; files a player prepared before stay as they are.
 
 Without a toolchain (a plain checkout), the system `python3` runs the tools
 and steps whose dependencies are missing are skipped.
@@ -979,7 +1038,62 @@ Heroic's records.
 
 **Not done on macOS yet.** Aim uses the pointer movement macOS reports, which
 includes the system's pointer acceleration; unaccelerated mouse input is not
-implemented. There is no game controller support (on any platform).
+implemented.
+
+## Field of view
+
+Wide screens see more at the sides by default. Both games' cameras are drawn
+at the angle of their 4:3 picture and keep that picture's height on a wider
+window, so a 16:9 or 21:9 window shows the whole 4:3 picture with more of the
+battlefield to the left and right; a 4:3 window shows exactly the original
+picture. **Options > Video** holds four settings:
+
+- **FIELD OF VIEW**: the degrees a 16:9 screen shows across on foot, 65 to
+  120 (81 by default, the game's view at its 4:3 height). 65 gives the older,
+  closer widescreen picture. First person and zoom follow by the same factor.
+- **VEHICLE FIELD OF VIEW** and **STARFIGHTER FIELD OF VIEW**: 75% to 150% of
+  each vehicle seat's, turret's and starfighter's own angle (100% by default).
+  Battlefront II's starfighters already showed more at the sides on wide
+  screens, so at 100% they look as before.
+- **WEAPON FOLLOWS FIELD OF VIEW**: off by default, so your weapon and arms in
+  first person keep their class's own angle.
+
+A profile that never changes them stores none of them in
+`player-settings.json`.
+
+## Controllers
+
+Connect a controller before launch or during play. Xbox, PlayStation
+(DualShock 4, DualSense), Switch Pro and the Steam Deck's controls are named by
+their own buttons; other pads use the community controller database that
+ships with the client. Pads that Steam Input hands to games as a virtual pad
+are left to Steam. The directional pad moves menu focus, the bottom face button
+confirms, the right stick moves a pointer and Start pauses a battle. Text
+boxes take letters from the directional pad.
+
+Each game has its own default layout, after its console controls: for
+example, in Battlefront II the left stick click sprints (a ground vehicle
+boosts), the bottom face button brakes a vehicle and Back shows the map on a
+tap and the scoreboard while held. **Options > Controller Options** sets the
+stick dead zone, look sensitivity, response curve and acceleration, invert
+look, vibration and aim assist, and **Button Layout** changes any button per
+game and seat: choose a row and press the new button (the two buttons swap).
+The default player saves changes in `controller-settings.json` in the user
+data directory; additional named players keep separate files under
+`controllers/`. Nothing is written until a setting changes. In Battlefront II
+the control hints name the controller's buttons while it is in use.
+
+Aim assist is on by default. In Instant Action it slows the right stick
+over a visible enemy on foot, gently follows the target while moving and
+bends a primary shot toward it within a small cone. Online it only slows the
+stick, and only on servers that allow it (`padAimAssist`, off by default).
+The mouse uses its normal look and shot direction in every mode. Vibration
+works on Linux and Windows. The default layouts of both games are drawn in
+[controllers.md](controllers.md).
+
+So far the controller support has been played with a virtual Xbox controller
+on Linux; real controllers on Windows, macOS and the Steam Deck have not been
+tried yet.
 
 ## Steam and Discord
 

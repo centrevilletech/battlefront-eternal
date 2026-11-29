@@ -14,7 +14,7 @@ import shutil
 from pathlib import Path
 
 from zero_hash import fnv1a
-from zero_paths import write_text_lf
+from zero_paths import read_archive, write_text_lf
 from zero_odf import NAMES, entity_classes, property_name
 from ucfb import nodes
 
@@ -615,7 +615,7 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
                          rounds, weapon_texture_dependencies, effects, effect, effect_textures,
                          localization, localize, GAME)
     shared = shared if shared is not None else shared_archives()
-    data = map_archive(map_name).read_bytes()
+    data = read_archive(map_archive(map_name))
     setup = setup if setup is not None else map_missions(map_name).get(mission)
     if setup is None:
         raise ValueError(f'{map_name} has no mission {mission}')
@@ -629,7 +629,7 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
     out = PUBLIC / 'maps' / map_name / Path(pack_file(mission)).parent
     out.mkdir(parents=True, exist_ok=True)
     wanted = {name for s in spawns for name in s['classes'].values()}
-    archives = [side_archive(f).read_bytes() for f in sorted({n.split('_')[0] for n in wanted}) if side_archive(f).exists()]
+    archives = [read_archive(side_archive(f)) for f in sorted({n.split('_')[0] for n in wanted}) if side_archive(f).exists()]
     archives += [data, *shared]
     classes, models, skeletons, textures = {}, {}, {}, {}
     for archive in archives:

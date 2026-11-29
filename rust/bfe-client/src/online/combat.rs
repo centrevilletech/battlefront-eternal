@@ -9,7 +9,11 @@ use super::{
     receiver::Receiver,
 };
 use crate::{render_bridge::Bridge, resources::Resources};
-use bfe_content_native::{loader::authored_json, BattleContent};
+use bfe_content_native::{
+    effects::enhanced_ordnance::{BLAST as ENHANCED_BLAST, TRAIL as ENHANCED_TRAIL},
+    loader::authored_json,
+    BattleContent,
+};
 use bfe_presentation::{
     network_layout::{net_kind as wk, net_record as wire},
     ordnance::{style, Ordnance},
@@ -114,6 +118,10 @@ struct Style {
     explosion: [Option<usize>; 2],
     // The effect a round of it trails as it flies (TrailEffect).
     trail: Option<usize>,
+    // With Enhanced rockets: the trail a 2005 missile flies with instead of its own, and
+    // the extras a 2005 explosion plays with its own.
+    enhanced_trail: Option<usize>,
+    enhanced_blast: Option<usize>,
     // A class with a FadeOutTime (the sniper rifles): its tracer's authored
     // colour (`LaserGlowColor || LightColor`, 0 to 255) and how far a round
     // can reach (Velocity times LifeSpan).
@@ -197,6 +205,9 @@ pub struct Combat {
     /// The boltEffects and sniperEffects settings: Enhanced unless "classic".
     pub enhanced_bolts: bool,
     pub enhanced_sniper: bool,
+    /// The rocketEffects setting (2005 battles only): rounds with an Enhanced trail fly with it
+    /// instead of their own, and their explosions add the Enhanced blast.
+    pub enhanced_rockets: bool,
     // BlasterBatch: the renderer batch of the Enhanced bolts' capsules,
     // where its planes sit in the effect data, and this frame's count.
     blasters: u32,
@@ -241,6 +252,9 @@ pub struct Combat {
     pub map_effects: super::map_effects::MapEffects,
     /// The hulls' thrust, damage and death effects.
     pub hull_fx: super::hull_effects::HullEffects,
+    /// This frame's Space rounds drawn as the model their class names (a bomb's thermal
+    /// detonator, a torpedo's missile): the round class's style and its world matrix.
+    space_models: Vec<(usize, [f64; 16])>,
 }
 struct Flame {
     unit: (u32, u32),
@@ -498,10 +512,27 @@ impl Combat {
             .map(|name| name.and_then(effect));
             let name = def.get("GeometryName").and_then(bfe_content::Value::as_str).unwrap_or("");
             let trail = def.get("TrailEffect").and_then(bfe_content::Value::as_str).and_then(effect);
+            // Enhanced rockets (2005): a missile's trail and an explosion's extras, made from
+            // the class's own trail and explosion effects when the pack was read.
+            let enhanced = |prefix: &str, key: &str| {
+                let wanted = format!("{prefix}{}", def.get(key).and_then(bfe_content::Value::as_str)?);
+                effect_names.iter().find(|(n, _)| n.eq_ignore_ascii_case(&wanted)).map(|(_, id)| *id)
+            };
+            let enhanced_trail = (swbf2 && base == "missile").then(|| enhanced(ENHANCED_TRAIL, "TrailEffect")).flatten();
+            let enhanced_blast = (swbf2 && base == "explosion").then(|| enhanced(ENHANCED_BLAST, "Effect")).flatten();
             let fade_out_ticks = if base == "beam" { number(def, "FadeOutTime").max(0.) * 60. } else { 0. };
             let rail = (!(swbf2 && base == "beam") && number(def, "FadeOutTime") > 0.)
                 .then(|| (rail_color(def), number(def, "Velocity") * number(def, "LifeSpan")));
-            styles.push(Style { model: Model::new(content, bridge, textures, name, shadow_cascades)?, impact, explosion, trail, rail, fade_out_ticks });
+            styles.push(Style {
+                model: Model::new(content, bridge, textures, name, shadow_cascades)?,
+                impact,
+                explosion,
+                trail,
+                enhanced_trail,
+                enhanced_blast,
+                rail,
+                fade_out_ticks,
+            });
         }
         // PredictedShots.fire: only a bolt flies straight enough to draw
         // ahead of the world.
@@ -630,6 +661,7 @@ impl Combat {
             pending: Vec::with_capacity(2048),
             enhanced_bolts: true,
             enhanced_sniper: true,
+            enhanced_rockets: false,
             blasters,
             blasters_at,
             blaster_count: 0,
@@ -657,6 +689,7 @@ impl Combat {
             destruction,
             droid_explosions,
             hull_fx: super::hull_effects::HullEffects::new(),
+            space_models: Vec::new(),
         })
     }
     // Effects.play for a one-shot: its handle is never used again. A missing
@@ -1167,6 +1200,11 @@ impl Combat {
                 }
                 let quiet = self.destruction.enhanced && self.droid_explosions.contains(&definition);
                 self.defer(if quiet { None } else { group }, position, id, stamp, false);
+                // Enhanced rockets: the explosion's extras over its own (flash, sparks, smoke).
+                let extra = self.definitions.get(definition).copied().flatten().and_then(|style| self.styles[style].enhanced_blast);
+                if self.enhanced_rockets && !quiet {
+                    self.defer(extra, position, id, stamp, false);
+                }
             } else if schema == 6 || schema == 7 {
                 let valid = if schema == 6 { bytes.len() == 82 } else { bytes.len() == 4 };
                 if !valid {
@@ -1248,7 +1286,9 @@ impl Combat {
                     // sample puts it, moving and turned as it is. The owner
                     // then says where the trail is each frame.
                     if fresh && bytes[8] as u32 != nt::BEAM {
-                        if let Some(group) = self.styles[style].trail {
+                        let look = &self.styles[style];
+                        let trail = if self.enhanced_rockets { look.enhanced_trail.or(look.trail) } else { look.trail };
+                        if let Some(group) = trail {
                             let position = std::array::from_fn(|i| x[n::POSITION + i]);
                             let velocity = std::array::from_fn(|i| x[n::VELOCITY + i]);
                             let turn = std::array::from_fn(|i| x[n::QUATERNION + i]);
@@ -1951,6 +1991,7 @@ impl Combat {
     }
     pub fn record_budget(&self) -> usize {
         self.net.iter().filter(|n| n.active && n.shown).filter_map(|n| self.styles[n.style].model.as_ref()).map(|m| m.rows.len()).sum::<usize>()
+            + self.space_models.iter().filter_map(|(style, _)| self.styles[*style].model.as_ref()).map(|m| m.rows.len()).sum::<usize>()
             + self.debris.record_budget()
             + self.destruction.record_budget()
     }
@@ -1960,6 +2001,11 @@ impl Combat {
                 if let Some(model) = self.styles.get(net.style).and_then(|s| s.model.as_ref()) {
                     (records, bones) = model.append(bridge, &net.matrix, records, bones);
                 }
+            }
+        }
+        for (style, matrix) in &self.space_models {
+            if let Some(model) = self.styles[*style].model.as_ref() {
+                (records, bones) = model.append(bridge, matrix, records, bones);
             }
         }
         let (records, bones) = self.debris.append(bridge, records, bones);

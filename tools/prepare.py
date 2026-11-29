@@ -78,6 +78,7 @@ import errno
 import importlib.util
 import json
 import os
+import queue
 import re
 import shutil
 import struct
@@ -232,6 +233,8 @@ class Ran:
 
 # The step (see step()) the running thread works on, set by run_steps.
 STEP = threading.local()
+# The texture encoders each extraction may run: its share of the cores (run_steps sets it).
+TEXTURE_SHARE = [1]
 
 
 def progress_of(line):
@@ -255,6 +258,9 @@ def run_tool(script, *args, prefix="", env=None):
     item = getattr(STEP, "item", None)
     if item:
         env = dict(os.environ if env is None else env, BFE_STEP_PROGRESS="1")
+        if batch_of(item[0]) or item[0].startswith("effects:"):
+            # Extractions and effects packs side by side share the cores for their texture encoders.
+            env["BFE_TEXTURE_JOBS"] = str(TEXTURE_SHARE[0])
     child = subprocess.Popen(command, cwd=TOOLS.parent, env=env, stdin=subprocess.DEVNULL if client_lock_requested() else None,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -278,26 +284,6 @@ def why(result):
         if not line.startswith(("Traceback", 'File "', "^", "~")):
             return line.replace(str(GAME.parents[2]) + os.sep, "")[:300]
     return "It stopped with an error. The preparation log has the details."
-
-
-def memory():
-    """(total, available) bytes, or (None, None) where /proc/meminfo isn't."""
-    try:
-        info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
-        return int(info["MemTotal"].split()[0]) * 1024, int(info["MemAvailable"].split()[0]) * 1024
-    except (OSError, KeyError, ValueError):
-        return None, None
-
-
-def map_workers(jobs, per_gb=0.6, most=6, least=2, mem=None):
-    """Processes to run at once: one per core asked for and per_gb of memory
-    each (an extraction's measured need is 250 to 440 MB; 0.6 GB leaves
-    room), at most most and at least least (jobs permitting), since two
-    always fit and running short of memory swaps, which stalls the whole
-    desktop."""
-    total, available = memory() if mem is None else mem
-    by_memory = int(max(available or 0, (total or 8 << 30) * 0.4) // (per_gb * (1 << 30))) if total else 4
-    return max(min(least, jobs), min(jobs, by_memory, most))
 
 
 def mission_sides(*, game=None):
@@ -464,6 +450,20 @@ def remove_map(map_id):
     return True
 
 
+# The private memory one extraction (a map or an army) is planned to need with its archives mapped:
+# about the largest measured (2004 maps 268-639 MB, 2005 maps up to 321 MB, armies 243 MB).
+EXTRACTION_MB = {"swbf1": 500, "swbf2": 350}
+
+
+def extraction_workers(jobs, free=None, total=None):
+    """Extractions side by side: as many as the cores allow, at most six, that the tools' memory
+    (tool_budget: what is free, at most the ceiling) holds at EXTRACTION_MB each; at least two,
+    jobs permitting. The 2005 game's extractions ran two at a time on every computer before (when
+    each held its archives, up to 2.3 GB)."""
+    per = EXTRACTION_MB["swbf2" if zero_family.is_swbf2() else "swbf1"] * zero_memory.MB
+    return max(min(2, jobs), min(jobs, tool_budget(jobs, free, total) // per, 6))
+
+
 def step(key, phase, label, weight, available, action, after=(), cores=1, maps=(), group=None):
     """A step: (key, phase, label, weight, available, action, needs), needs
     being the keys (or key prefixes ending in ":") it runs after, the
@@ -480,75 +480,222 @@ def needs(item):
 
 
 def audio_jobs(jobs):
-    """Workers one sound step runs: a few sound steps share the cores."""
+    """Encoders the texture step runs: a share of the cores."""
     return max(2, min(4, jobs // 2))
 
 
-# The least memory one sound step is given: its longest stream (a battle's music with its surround
-# copies, about 2.2 GB) and a small item beside it.
-SOUND_STEP_FLOOR = 3 * zero_memory.GB
+# Battles in the Enhanced sound process's hands at once (SoundStage): enough that while some are in
+# their last long items, the short ones of the others keep its workers busy.
+SOUND_QUEUED = 4
 
 
-def sound_plan(jobs, free=None, total=None, width=None):
-    """How the sound steps share the computer: (steps at once, workers each, bytes each). As many
-    at once as the cores allow (audio_jobs each) and the memory free less the reserve holds at
-    SOUND_STEP_FLOOR each, never fewer than one; the desktop app's width (BFE_SOUND_WIDTH, after
-    a preparation it could not finish) scales the memory and the workers down."""
+def sound_step_cores(jobs):
+    """The cores a sound step counts: the sound process's workers, shared by the battles in its
+    hands (as many battles as the cores allow, at most SOUND_QUEUED)."""
+    return max(1, jobs // SOUND_QUEUED)
+
+
+
+def ceiling(jobs):
+    """The most private memory the preparation's tools plan with at once, however much more is free:
+    256 MB a core, at least 1.5 GB (an 8-core computer: 2 GB). Light enough to leave the computer
+    usable; the work is laid out so that the cores still have enough to do within it."""
+    return max(1536, 256 * jobs) * zero_memory.MB
+
+
+def tool_budget(jobs, free=None, total=None):
+    """What the tools may plan with: the memory free less the reserve, at most the ceiling."""
+    return min(zero_memory.budget(free, total), ceiling(jobs))
+
+
+# The sound process's own memory beside its items (its interpreter and libraries, the battles in hand).
+SOUND_SERVICE_MB = 160
+
+
+def sound_plan(jobs, free=None, total=None, width=None, held=None):
+    """The Enhanced sound service's share of the computer: (workers, bytes): a worker per core and
+    the tools' memory (tool_budget) less what is held beside its items (held: this process's own
+    private memory and the service's own, SOUND_SERVICE_MB), both scaled down by the desktop app's
+    width (BFE_SOUND_WIDTH, after a preparation it could not finish). Its largest item (a 191 s
+    four-channel stream, about 1.1 GB since the sound is shaped a block of frames at a time) runs
+    even where that is less."""
     width = zero_memory.width() if width is None else width
-    room = int(zero_memory.budget(free, total) * width)
-    workers = audio_jobs(jobs)
-    at_once = max(1, min(jobs // workers, room // SOUND_STEP_FLOOR))
-    workers = max(1, min(workers, round(workers * width)))
-    return at_once, workers, max(256 * zero_memory.MB, room // at_once)
+    if held is None:
+        held = zero_memory.own_private() + SOUND_SERVICE_MB * zero_memory.MB
+    room = max(256 * zero_memory.MB, int((tool_budget(jobs, free, total) - held) * width))
+    return max(1, round(jobs * width)), room
 
 
 class SoundStage:
-    """The sound stage's plan (sound_plan), worked out when a sound step starts with no other
-    running (the first one after the maps and armies, whose memory is given back by then, and any
-    later one that finds the stage idle), so the stage narrows or widens with what the computer
-    has free. While others run the plan stands. Each step's tool also checks the memory free
-    before every item it starts."""
+    """The battles' Enhanced sound, made by one enhance_audio.py --serve process for the whole stage:
+    one pool of workers within the tools' memory (sound_plan, worked out when the service starts,
+    with the first battle after the maps and armies, whose memory is given back by then). Each sound
+    step hands its battle over and waits for it, so a battle's progress, failure and resume stay its
+    own step's; the service takes each battle's items as it comes, so the next battle's first items
+    run beside the last ones of the battle before, and no step has processes of its own. QUEUED
+    battles are in the service's hands at once. It ends after IDLE seconds with none, so its workers
+    give their memory back. A battle the system ended for memory (a worker lost, the service killed,
+    out of memory) is tried again in a new service at half the workers and memory, then a quarter,
+    once the old one has ended: what it finished stays done."""
 
-    def __init__(self, jobs):
+    QUEUED = SOUND_QUEUED
+    IDLE = 3.0
+
+    def __init__(self, jobs, battles=(), session=None):
         self.jobs = jobs
-        self.plan = None
-        self.running = 0
         self.lock = threading.Lock()
+        # The battles in the plan's order and the stream session: their shared streams' treatments
+        # are decided once, in that order, before the first battle's sound starts (plan_streams).
+        self.battles = list(battles)
+        self.session = session
+        self.planned = threading.Lock()
+        self.streams_planned = False
+        self.service = None
+        self.finished = set()  # services whose output has ended
+        self.waiting = {}  # battle -> (the service it was handed to, the queue of its progress and end)
+        self.share = 1  # 2, then 4, after the system ended a service for memory
+        self.halved = None  # the service the share was last halved for
+        self.idle = None
 
-    def _plan(self, fresh=False):
-        with self.lock:
-            if self.plan is None or fresh and self.running == 0:
-                plan = sound_plan(self.jobs)
-                if plan != self.plan:
-                    at_once, workers, each = plan
-                    free = zero_memory.available()
-                    say(f"Enhanced sound: {at_once} at once, {workers} workers and {each // zero_memory.MB} MB each"
-                        + (f" ({free // zero_memory.MB} MB free)" if free is not None else ""))
-                self.plan = plan
-            return self.plan
+    def plan_streams(self):
+        """enhance_audio.py --plan-streams, once: so the battles may start in any order."""
+        with self.planned:
+            if not self.streams_planned and self.session and self.battles:
+                run_tool("enhance_audio.py", "--plan-streams", *self.battles, "--stream-session", self.session)
+            self.streams_planned = True
 
     def at_once(self):
-        return self._plan(fresh=True)[0]
+        """The sound steps that run at once: the battles in the service's hands."""
+        return self.QUEUED
 
-    def run(self, sublevel, *extra):
-        """enhance_audio.py for one battle. A run the system ended for memory (killed by a signal, a
-        worker lost, out of memory) is tried again at half the workers and memory, then a quarter:
-        what it finished stays done."""
-        _, workers, each = self._plan(fresh=True)
+    def start(self, workers, memory):
+        """The service's process, reading battles on its standard input."""
+        command = [sys.executable, "-u", str(TOOLS / "enhance_audio.py"), "--serve", "--jobs", str(workers),
+                   "--memory-mb", str(memory // zero_memory.MB)]
+        say("$ " + " ".join(command[2:]))
+        return subprocess.Popen(command, cwd=TOOLS.parent, env=dict(os.environ, BFE_STEP_PROGRESS="1"),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace", bufsize=1)
+
+    def _service(self):
+        """The running service, started when there is none (called with the lock held)."""
+        if self.idle is not None:
+            self.idle.cancel()
+            self.idle = None
+        if self.service is None or self.service in self.finished or self.service.poll() is not None:
+            # What the planning left behind is given back first: the plan counts this process's own memory.
+            zero_memory.give_back()
+            workers, memory = sound_plan(self.jobs)
+            workers = max(1, workers // self.share)
+            memory = max(256 * zero_memory.MB, memory // self.share)
+            free = zero_memory.available()
+            say(f"Enhanced sound: {workers} workers within {memory // zero_memory.MB} MB"
+                + (f" ({free // zero_memory.MB} MB free)" if free is not None else ""))
+            self.service = self.start(workers, memory)
+            threading.Thread(target=self._read, args=(self.service,), daemon=True).start()
+        return self.service
+
+    def _read(self, service):
+        """The service's output: each battle's progress and end to the step waiting for it, the rest
+        to the log; when it ends, its end to every battle still in its hands."""
+        tail = deque(maxlen=12)
+        for line in service.stdout:
+            event = None
+            if line.startswith("@@"):
+                try:
+                    event = json.loads(line[2:])
+                except ValueError:
+                    event = None
+            if isinstance(event, dict) and "battle" in event:
+                with self.lock:
+                    owner, answers = self.waiting.get(str(event["battle"]), (None, None))
+                if owner is service:
+                    if event.get("event") == "battle":
+                        ok = bool(event.get("ok"))
+                        answers.put(("end", Ran(ok, event.get("tail") or [], 0 if ok else 1)))
+                    elif event.get("event") == "progress":
+                        answers.put(("progress", event.get("progress")))
+                continue
+            say(line.rstrip("\n"))
+            if line.strip():
+                tail.append(line.strip())
+        ended = Ran(False, list(tail) or ["The Enhanced sound stopped."], service.wait())
         with self.lock:
-            self.running += 1
+            self.finished.add(service)
+            if self.service is service:
+                self.service = None
+            lost = [answers for owner, answers in self.waiting.values() if owner is service]
+        for answers in lost:
+            answers.put(("end", ended))
+
+    def _end_when_idle(self, service):
+        with self.lock:
+            if self.waiting or self.service is not service:
+                return
+            self.service = None
         try:
-            result = None
-            for share in (1, 2, 4):
-                result = run_tool("enhance_audio.py", sublevel, "--jobs", max(1, workers // share),
-                                  "--memory-mb", max(256, each // share // zero_memory.MB), *extra)
-                if result or not out_of_memory(result):
-                    break
-                say(f"[{sublevel}] Enhanced sound ran out of memory: trying again with less at once")
-            return result
+            service.stdin.close()
+        except OSError:
+            pass
+
+    def _hand_over(self, sublevel, session):
+        """One battle through the service: (its Ran, the service)."""
+        answers = queue.Queue()
+        with self.lock:
+            service = self._service()
+            self.waiting[sublevel] = (service, answers)
+            try:
+                service.stdin.write(json.dumps({"battle": sublevel, "session": str(session) if session else None}) + "\n")
+                service.stdin.flush()
+            except (OSError, ValueError):
+                pass  # it ended meanwhile: its reader hands this battle its end
+        item = getattr(STEP, "item", None)
+        try:
+            while True:
+                kind, value = answers.get()
+                if kind == "end":
+                    return value, service
+                try:
+                    part = min(max(float(value), 0.), 1.)
+                except (TypeError, ValueError):
+                    continue
+                if item:
+                    emit("step", key=item[0], label=item[2], phase=item[1], weight=item[3], status="running",
+                         progress=round(part, 3))
         finally:
             with self.lock:
-                self.running -= 1
+                if self.waiting.get(sublevel, (None, None))[1] is answers:
+                    del self.waiting[sublevel]
+                if not self.waiting and self.service is service:
+                    self.idle = threading.Timer(self.IDLE, self._end_when_idle, (service,))
+                    self.idle.daemon = True
+                    self.idle.start()
+
+    def run(self, sublevel, *extra):
+        """One battle's Enhanced sound (extra: its --stream-session), a Ran."""
+        self.plan_streams()
+        session = extra[extra.index("--stream-session") + 1] if "--stream-session" in extra else None
+        result = None
+        for _ in range(3):
+            result, service = self._hand_over(sublevel, session)
+            if result or not out_of_memory(result):
+                break
+            with self.lock:
+                if self.halved is not service:
+                    self.halved = service
+                    self.share = min(4, self.share * 2)
+                retire = self.service is service
+                if retire:
+                    self.service = None
+            if retire:
+                try:
+                    service.stdin.close()
+                except OSError:
+                    pass
+            # The old service ends its other battles first: two never hold memory at once.
+            service.wait()
+            say(f"[{sublevel}] Enhanced sound ran out of memory: trying again with less at once")
+        return result
 
 
 def out_of_memory(result):
@@ -626,21 +773,22 @@ def plan(jobs, maps=None, locals_of=None, sublevels=None, add_on_maps=None, *, s
              lambda: run_tool("upscale_hud.py", "--common", PUBLIC / "common"), after=("shell",)),
     ]
     enhanced = has_modules("numpy", "scipy", "soundfile", "soxr") and ffmpeg_ok()
-    # An era's battles share their voice-over, made once by the first of
-    # them (tools/enhance_audio.py keeps it): the rest of the era follow it.
+    # An era's battles share their voice-over, made once by whichever reaches a segment first
+    # (tools/enhance_audio.py locks each segment, and a job moves on past one another is making).
+    # The shared streams' treatments are decided in the plan's order before any starts
+    # (SoundStage.plan_streams), so the battles run side by side from the start, as the memory
+    # and cores allow, instead of each era waiting for its first battle.
     stream_args = ("--stream-session", stream_session) if stream_session else ()
-    sound = SoundStage(jobs)
-    leaders = {}
+    order = [sublevel for map_id, _, _ in battles for sublevel in sublevels.get(map_id, [])]
+    sound = SoundStage(jobs, order, stream_session)
     for map_id, _, _ in battles:
         add_on = map_id in add_on_maps
         for sublevel in sublevels.get(map_id, []):
-            era = "gcw" if sublevel.endswith("gcw") else "cw" if sublevel.endswith("cw") else sublevel
-            after = ["catalog-update"] + ([leaders[era]] if era in leaders else [])
-            leaders.setdefault(era, f"audio:{sublevel}")
+            after = ["catalog-update"]
             steps.append(step(f"audio:{sublevel}", "extra", f"Enhancing sound: {sublevel}", 6, enhanced,
                               lambda sublevel=sublevel, map_id=map_id: LEFT_OUT if RUN.out(map_id)
                               else sound.run(sublevel, *stream_args),
-                              after=after, cores=audio_jobs(jobs), maps=(map_id,) if add_on else (),
+                              after=after, cores=sound_step_cores(jobs), maps=(map_id,) if add_on else (),
                               group=("sound", sound.at_once)))
     steps.append(step("textures", "extra", "Compressing textures", 8, ktx_ok(), lambda: run_tool("ktx2.py", "--jobs", audio_jobs(jobs)),
                       after=("map:", "side:", "common", "shell", "environment", "hud"), cores=audio_jobs(jobs)))
@@ -693,8 +841,9 @@ def run_steps(steps, jobs, finish, workers=None):
     """Runs the steps as their needs and the cores allow: a step starts
     once every step it is after has finished (done or failed), while the
     cores it keeps busy fit in jobs, and never more extractions at once than
-    memory allows (workers, by default map_workers). Ready steps start in
+    memory allows (workers, by default extraction_workers). Ready steps start in
     plan order. finish(step, ok, started) is called for each as it ends."""
+    zero_memory.give_back()  # the planning's garbage, before the steps plan with what is free
     pending = list(steps)
     unfinished = {item[0] for item in pending}
     running = {}
@@ -702,7 +851,10 @@ def run_steps(steps, jobs, finish, workers=None):
         while pending or running:
             used = sum(needs(item)["cores"] for item, _ in running.values())
             extractions = sum(1 for item, _ in running.values() if batch_of(item[0]))
-            limit = map_workers(jobs) if workers is None else workers
+            limit = extraction_workers(jobs) if workers is None else workers
+            # Twice the equal split: an extraction spends part of its time in Python, so encoders a little
+            # over the cores keep them busy (one each left a third of them idle).
+            TEXTURE_SHARE[0] = max(2, 2 * jobs // max(1, limit))
             for item in list(pending):
                 key, phase, label, weight, *_ = item
                 extra = needs(item)
@@ -902,7 +1054,7 @@ def plan_counts(report):
 def check_install(jobs):
     """--check: the installation's check (tools/prepare_check.py), with the
     size of the work (plan_counts) and the extractions that would run side
-    by side (map_workers)."""
+    by side (extraction_workers)."""
     from prepare_check import check
     report = check(GAME)
     if report["ok"] and "counts" not in report:
@@ -910,7 +1062,7 @@ def check_install(jobs):
             report["counts"] = plan_counts(report)
         except Exception as error:  # noqa: BLE001 - the estimate is optional
             say(f"counting the work: {error}")
-    report["workers"] = map_workers(jobs)
+    report["workers"] = extraction_workers(jobs)
     return report
 
 

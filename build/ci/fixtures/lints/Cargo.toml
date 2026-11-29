@@ -1,0 +1,4 @@
+# Planted violations for build/ci/test_lints.py. Not part of the game's workspace.
+[workspace]
+members = ["planted", "scoped", "clean"]
+resolver = "2"

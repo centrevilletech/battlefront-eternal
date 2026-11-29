@@ -6,7 +6,6 @@ use super::{
     ShellSettings, TransferKind,
 };
 use crate::{
-    data::ShellMap,
     launch::{BattleRequest, GameFamily, PlaylistEntry, DEFAULT_MODE},
     profile::{clean_player_name, has_profile, DEFAULT_PLAYER_NAME},
 };
@@ -815,42 +814,6 @@ impl ShellApp {
         }
     }
 
-    /// The battle PLAY NOW starts: a first battle of a game the player has
-    /// prepared. With the 2004 game, Naboo: Theed in its first era (the battle
-    /// the host form also opens on), else its first prepared map; else the 2005
-    /// game's first prepared mission. None when nothing is prepared.
-    pub fn play_now_entry(&self) -> Option<PlaylistEntry> {
-        let playable = |map: &&ShellMap| map.extracted != Some(false) && !Self::map_choices(map).is_empty();
-        let swbf1 = || self.data.maps.iter().filter(|m| m.family == GameFamily::Swbf1).filter(playable);
-        let map = swbf1().find(|m| m.id == "nab2").or_else(|| swbf1().next())
-            .or_else(|| self.data.maps.iter().filter(|m| m.family == GameFamily::Swbf2).find(playable))?;
-        let choice = Self::map_choices(map).into_iter().next()?;
-        let (era, mode) = choice.split_once(':').unwrap_or((choice.as_str(), DEFAULT_MODE));
-        Some(PlaylistEntry::with_family_and_mode(map.family, map.id.as_str(), Some(era), mode))
-    }
-
-    /// The battles PLAY NOW can start on `map`: its extracted eras (`"cw"`,
-    /// `"gcw"`); for a 2005 map, each prepared era and mode as `"<era>:<mode>"`.
-    fn map_choices(map: &ShellMap) -> Vec<String> {
-        if map.family == GameFamily::Swbf2 {
-            return map
-                .eras
-                .iter()
-                .filter(|(_, info)| info.is_extracted())
-                .flat_map(|(era, info)| info.modes.iter().map(move |mode| format!("{era}:{}", mode.code)))
-                .collect();
-        }
-        let playable = map.playable_eras();
-        if !playable.is_empty() {
-            return playable.into_iter().map(str::to_string).collect();
-        }
-        map.eras
-            .keys()
-            .filter(|e| *e == "cw" || *e == "gcw")
-            .cloned()
-            .collect()
-    }
-
     /// Launches the current Instant Action playlist if non-empty via
     /// [`BattleRequest::launch`], playing `"shell_menu_accept"` and storing
     /// `Some(ShellAction::LaunchBattle(req))` in `self.pending_action`.
@@ -986,17 +949,6 @@ impl ShellApp {
                 let idx = self.selected_row_index(screen);
                 let Some(row) = rows.get(idx) else { return };
                 match row.id.as_str() {
-                    "play" => {
-                        let request = self.play_now_entry().and_then(|entry| BattleRequest::launch(&[entry], false, || 0.).ok());
-                        match request {
-                            Some(mut request) => {
-                                request.ai = Some(self.ia_battle_ai());
-                                self.sound_queue.push("shell_menu_accept");
-                                self.pending_action = Some(ShellAction::LaunchBattle(request));
-                            }
-                            None => self.sound_queue.push("shell_menu_error"),
-                        }
-                    }
                     "sp" => {
                         self.sound_queue.push("shell_menu_enter");
                         self.push_screen(ScreenId::Singleplayer);

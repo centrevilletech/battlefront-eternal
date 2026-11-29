@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Native BFE-UDP/1 protocol. Sockets and server admission remain outside the
 //! packet owner; encrypted messages borrow fixed reservations until delivery.
 pub mod layout;

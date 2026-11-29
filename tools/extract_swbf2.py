@@ -39,7 +39,7 @@ from zero_model import (
     collect_models,
     swbf2_surface,
 )
-from zero_paths import GAME, PUBLIC, resolve, write_text_lf
+from zero_paths import GAME, PUBLIC, read_archive, resolve, write_text_lf
 from zero_saber import bladeless_edges, saber_hilts
 from zero_scripts2 import script_chain, script_index, write_if_changed
 import zero_swbf2
@@ -665,7 +665,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     out = PUBLIC / "maps" / name
     out.mkdir(parents=True, exist_ok=True)
     archive_path = map_archive(name)
-    data = archive_path.read_bytes()
+    data = read_archive(archive_path)
     print(f"map {name} (swbf2, {archive_path.name})...", flush=True)
 
     assets = merged_assets(manifests, name)
@@ -699,7 +699,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     for side in dict.fromkeys([*sides, "tur"]):
         path = side_archive(side)
         if path.exists():
-            side_data = path.read_bytes()
+            side_data = read_archive(path)
             requested = (placed_types - defined) | set(assets["sides"].get(side, ()))
             if requested:
                 sources.append((side_data, zero_swbf2.package_sections(side_data, requested)))
@@ -831,8 +831,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         for p in terrain["positions"]:
             t_pos.extend(p)
         t_idx.extend(terrain["indices"])
-        (out / "terrain_collision.bin").write_bytes(t_pos.tobytes())
-        (out / "terrain_collision_index.bin").write_bytes(t_idx.tobytes())
+        (out / "terrain_collision.bin").write_bytes(memoryview(t_pos))
+        (out / "terrain_collision_index.bin").write_bytes(memoryview(t_idx))
 
     sky_bounds = _empty_bounds()
     # Sky dome models
@@ -856,11 +856,11 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
             extra.append(dome)
 
     verts, indices, meshes = save_mesh_buffers(buckets, extra)
-    (out / "geom.bin").write_bytes(verts.tobytes())
-    (out / "index.bin").write_bytes(indices.tobytes())
-    (out / "collision.bin").write_bytes(base_polys["pos"].tobytes())
-    (out / "collision_index.bin").write_bytes(base_polys["idx"].tobytes())
-    (out / "collision_poly.bin").write_bytes(base_polys["poly"].tobytes())
+    (out / "geom.bin").write_bytes(memoryview(verts))
+    (out / "index.bin").write_bytes(memoryview(indices))
+    (out / "collision.bin").write_bytes(memoryview(base_polys["pos"]))
+    (out / "collision_index.bin").write_bytes(memoryview(base_polys["idx"]))
+    (out / "collision_poly.bin").write_bytes(memoryview(base_polys["poly"]))
     (out / "collision_mask.bin").write_bytes(base_polys.get("masks", b""))
 
     locl = zero_addon.localization(GAME, first=True)
@@ -913,8 +913,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         if l_meshes:
             ldir = layers_dir / folder
             ldir.mkdir(parents=True, exist_ok=True)
-            (ldir / "geom.bin").write_bytes(l_verts.tobytes())
-            (ldir / "index.bin").write_bytes(l_indices.tobytes())
+            (ldir / "geom.bin").write_bytes(memoryview(l_verts))
+            (ldir / "index.bin").write_bytes(memoryview(l_indices))
             l_geom_file = f"layers/{folder}/geom.bin"
             l_idx_file = f"layers/{folder}/index.bin"
             for m in l_meshes:
@@ -925,9 +925,9 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         if lpolys["idx"]:
             ldir = layers_dir / folder
             ldir.mkdir(parents=True, exist_ok=True)
-            (ldir / "collision.bin").write_bytes(lpolys["pos"].tobytes())
-            (ldir / "collision_index.bin").write_bytes(lpolys["idx"].tobytes())
-            (ldir / "collision_poly.bin").write_bytes(lpolys["poly"].tobytes())
+            (ldir / "collision.bin").write_bytes(memoryview(lpolys["pos"]))
+            (ldir / "collision_index.bin").write_bytes(memoryview(lpolys["idx"]))
+            (ldir / "collision_poly.bin").write_bytes(memoryview(lpolys["poly"]))
             (ldir / "collision_mask.bin").write_bytes(lpolys.get("masks", b""))
             l_coll_file = f"layers/{folder}/collision.bin"
 
@@ -1046,9 +1046,9 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                 p = prop_polys["pos"][3 * vertex:3 * vertex + 3]
                 _update_bounds(bounds, transform_point(obj["matrix"], p))
     if prop_polys["idx"]:
-        (out / "props_collision.bin").write_bytes(prop_polys["pos"].tobytes())
-        (out / "props_collision_index.bin").write_bytes(prop_polys["idx"].tobytes())
-        (out / "props_collision_poly.bin").write_bytes(prop_polys["poly"].tobytes())
+        (out / "props_collision.bin").write_bytes(memoryview(prop_polys["pos"]))
+        (out / "props_collision_index.bin").write_bytes(memoryview(prop_polys["idx"]))
+        (out / "props_collision_poly.bin").write_bytes(memoryview(prop_polys["poly"]))
         (out / "props_collision_mask.bin").write_bytes(prop_polys.get("masks", b""))
 
     # Full ODF class definitions for every class placed on the map (base + all layers)
@@ -1417,7 +1417,7 @@ def extract_side_swbf2(side, units, shared, manifest=None):
     out = PUBLIC / "sides" / side
     out.mkdir(parents=True, exist_ok=True)
     archive_path = side_archive(side)
-    data = archive_path.read_bytes()
+    data = read_archive(archive_path)
     print(f"side {side} (swbf2, {archive_path.name})...", flush=True)
 
     selected = list(dict.fromkeys(units or classes_from_manifest(manifest or {}, side)))
@@ -1685,7 +1685,7 @@ def extract_common_swbf2(shared):
     out = PUBLIC / "common"
     out.mkdir(parents=True, exist_ok=True)
     core_path = resolve(GAME, "core.lvl")
-    core_data = core_path.read_bytes() if core_path.exists() else b""
+    core_data = read_archive(core_path) if core_path.exists() else b""
     fonts, pages = collect_fonts(core_data) if core_data else ({}, {})
     textures = dict(pages)
     wanted = set(pages.keys())
@@ -1780,21 +1780,21 @@ def write_mission_audio(map_id, manifest, sides):
     if not manifest or not manifest.get("script"):
         raise ValueError("A recorded mission is required for audio")
     calls = [(c["name"], c["args"]) for c in manifest["calls"]]
-    data = map_archive(map_id).read_bytes()
+    data = read_archive(map_archive(map_id))
     assets = mission_assets(manifest, map_id)
     groups = zero_swbf2.world_sections(data, map_id, assets["layers"], keep_unnamed=True)
     active = [groups["base"], *zero_swbf2.requested_layers(groups["layers"], assets["layers"], map_id)]
     world_spans = [(b, e) for group in active for _, b, e in group["worlds"]]
-    armies = [side_archive(side).read_bytes() for side in sides]
+    armies = [read_archive(side_archive(side)) for side in sides]
     ingame_path = resolve(GAME, "ingame.lvl")
-    ingame = ingame_path.read_bytes()
+    ingame = read_archive(ingame_path)
     sources = [(data, [group["range"] for group in active])]
     sources.extend((army, zero_swbf2.package_sections(army, assets["sides"].get(side, [])))
                    for side, army in zip(sides, armies))
     sources.append((ingame, list(iter_all_archives(ingame))))
     for path in zero_family.profile("swbf2").shared_archive_paths(GAME):
         if path != ingame_path:
-            sources.append((path.read_bytes(), ()))
+            sources.append((read_archive(path), ()))
     result = write_audio(map_id, manifest["script"], calls, sides, data, armies, ingame,
                          class_sections=sources, world_spans=world_spans, mission_reader=zero_sound2.mission_audio,
                          config_reader=zero_sound2.config_objects, class_reader=zero_sound2.class_sounds)

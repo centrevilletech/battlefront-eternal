@@ -306,7 +306,13 @@ impl MissionEffects {
             mounts,
             rounds,
             fades,
-            blast_lights: blast_lights::BlastLights::new(&defs.registry.combat),
+            blast_lights: {
+                let mut lights = blast_lights::BlastLights::new(&defs.registry.combat);
+                lights.set_enhanced_blasts(combat.definitions.iter().enumerate().filter_map(|(definition, style)| {
+                    style.and_then(|style| combat.styles[style].enhanced_blast).map(|_| definition)
+                }));
+                lights
+            },
             powers,
             beams,
             dust,
@@ -490,6 +496,11 @@ impl MissionEffects {
     /// The exhaustEffects setting: Enhanced craft exhaust or the craft's own alone.
     pub(crate) fn set_enhanced_exhaust(&mut self, enhanced: bool) {
         self.mounts.enhanced = enhanced;
+    }
+    /// The rocketEffects setting: with Enhanced rockets an explosion with an Enhanced blast
+    /// and no light of its own flashes a brief one.
+    pub(crate) fn set_enhanced_rockets(&mut self, enhanced: bool) {
+        self.blast_lights.enhanced = enhanced;
     }
     pub(super) fn frame(
         &mut self,

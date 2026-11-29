@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native Linux CI gate: formatting check, per-crate clippy (-D warnings),
+# Native Linux CI gate: formatting check, repository policy, per-crate clippy (-D warnings),
 # workspace crate test suite, ALSA null-device audio smoke, CLI/server
 # startup smoke, and the Python tests of the preparation and packaging tools.
 set -euo pipefail
@@ -16,10 +16,8 @@ manifest="rust/Cargo.toml"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-line-tables-only}"
 
-# Flip these to 1 after the workspace hygiene pass formats and clears
-# lint warnings across the pre-existing crates.
+# Flip this to 1 after the one formatting commit (build/ci/format.sh).
 BFE_CI_STRICT_FMT="${BFE_CI_STRICT_FMT:-0}"
-BFE_CI_STRICT_CLIPPY="${BFE_CI_STRICT_CLIPPY:-0}"
 
 echo "==> Step 1: cargo fmt --check"
 if [[ "${BFE_CI_STRICT_FMT}" == "1" ]]; then
@@ -32,11 +30,20 @@ else
   fi
 fi
 
-# Crates that already pass clippy --all-targets --no-deps -- -D warnings cleanly
-# on the baseline branch.
+echo "==> Step 1b: repository policy (budgets, game files, released battle table)"
+bash build/ci/policy.sh
+
+# Crates that pass clippy --all-targets --no-deps -- -D warnings cleanly.
 strict_clippy_crates=(
   basis-transcode
   bfe-online
+  audio-decode
+  bfe-environment
+  bfe-pose
+  jsrt
+  three
+  v8math
+  bfe-transport
 )
 
 # New crates introduced across the native port lanes. Each is added to both the
@@ -57,6 +64,7 @@ wave_crates=(
   bfe-storage
   xtask
   bfe-parity
+  bfe-test-gate
 )
 
 present_wave_crates=()
@@ -67,22 +75,17 @@ for crate in "${wave_crates[@]}"; do
   fi
 done
 
+# Crates with existing findings: every finding is counted in build/ci/clippy-budget.json,
+# which can only shrink. A crate that reaches zero moves to the strict list.
 pre_hygiene_crates=(
   sim
   bfe-render
   bfe-presentation
-  bfe-pose
   content
-  v8math
-  jsrt
-  three
   audio
-  audio-decode
-  bfe-environment
   audio-control
   bfe-client
   bfe-content-native
-  bfe-transport
 )
 
 echo "==> Step 2: cargo clippy (-D warnings) on strict crate list: ${strict_clippy_crates[*]}"
@@ -100,17 +103,13 @@ echo "==> Battlefront II infantry determinism lint"
 cargo clippy --manifest-path "${manifest}" --locked -p sim --all-targets --no-deps \
   -- -D warnings -A clippy::all -A unused -A private_interfaces
 
-if [[ "${BFE_CI_STRICT_CLIPPY}" == "1" ]]; then
-  echo "==> Step 2b: cargo clippy (-D warnings) on remaining workspace crates"
-  extra_clippy_args=()
-  for crate in "${pre_hygiene_crates[@]}"; do
-    extra_clippy_args+=(-p "${crate}")
-  done
-  cargo clippy --manifest-path "${manifest}" --locked --all-targets --no-deps \
-    "${extra_clippy_args[@]}" -- -D warnings
-else
-  echo "Note: skipping blocking clippy on pre-hygiene crates (${pre_hygiene_crates[*]}); set BFE_CI_STRICT_CLIPPY=1 after hygiene pass."
-fi
+policy_base="$(bash build/ci/policy-base.sh)"
+echo "==> Step 2b: clippy budget of the remaining crates (build/ci/clippy-budget.json)"
+python3 build/ci/clippy_budget.py --base "${policy_base}" --strict "${strict_clippy_crates[*]}" \
+  "${pre_hygiene_crates[@]}"
+
+echo "==> Step 2c: determinism budget of the simulation (build/ci/determinism-budget.json)"
+python3 build/ci/determinism.py --base "${policy_base}"
 
 echo "==> Step 3: cargo test across native workspace crates"
 base_test_crates=(

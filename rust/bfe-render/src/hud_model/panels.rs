@@ -577,11 +577,21 @@ impl HudModel {
             _ => RETICLE,
         }
     }
+    // The original's radii are an angle's share of a 4:3 screen's field of view.
+    // A wider window keeps the 4:3 picture's height and shows more at the sides,
+    // so there the ring keeps its size in that 4:3 middle: a circle as large,
+    // against the scene, as on a 4:3 screen.
     fn radii(&self, angle: f64) -> (f64, f64) {
         let vfov = self.input[H::FOV] * PI / 180.;
-        let hfov = 2. * ((vfov / 2.).tan() * self.input[H::ASPECT]).atan();
+        let aspect = self.input[H::ASPECT];
+        let hfov = 2. * ((vfov / 2.).tan() * aspect).atan();
         let angle = angle.max(0.) * PI / 180.;
-        (1024. * angle / hfov, self.input[H::HEIGHT] * angle / (hfov * 0.75))
+        let wide = aspect > (4. / 3.) * (1. + 1e-9);
+        if !wide {
+            return (1024. * angle / hfov, self.input[H::HEIGHT] * angle / (hfov * 0.75));
+        }
+        let across = 2. * ((vfov / 2.).tan() * (4. / 3.)).atan();
+        (1024. * (4. / 3.) / aspect * angle / across, self.input[H::HEIGHT] * (4. / 3.) * angle / across)
     }
     // A seat's weapon with no reticle art: four ticks, 5 units long, as
     // far out as the weapon's spread reaches now; no lock cursor.

@@ -202,6 +202,20 @@ class NumpyAdpcmMatchesLoops(unittest.TestCase):
         self.assertEqual(fast(mono + b"\x00" * 10, 1), slow_mono)  # a trailing partial block is ignored
         self.assertEqual(list(fast(b"", 1)[0]), [])
 
+    def test_any_bytes_decode_as_the_loops_do(self):
+        # Random bytes reach every code, header step indexes past the table and samples at both clips.
+        import random
+        random.seed(11)
+        for channels in (1, 2, 4):
+            raw = bytes(random.getrandbits(8) for _ in range(zs.ADPCM_BLOCK * channels * 60))
+            saved = zs.np
+            zs.np = None
+            try:
+                slow = zs.decode_xbox_adpcm(raw, channels)
+            finally:
+                zs.np = saved
+            self.assertEqual(zs.decode_xbox_adpcm(raw, channels), slow)
+
 
 class ConfigScopes(unittest.TestCase):
     def test_a_second_scope_adds_to_the_entry_it_follows(self):

@@ -1044,6 +1044,23 @@ impl Swbf2Graph {
         Some((&self.scratch.route_hubs, &self.scratch.route_arcs))
     }
 
+    /// Plan the route from hub `from` to hub `to` for `mask` (no jet arcs) and give the first hub on
+    /// it that `point` has not reached (inside its 2D disc, or within `reach` of its centre):
+    /// `Some(None)` when it has reached every one, `None` when there is no route.
+    pub fn first_hub_ahead(&mut self, from: usize, to: usize, mask: u32, point: Vec3, reach: f64) -> Option<Option<usize>> {
+        self.plan_route(from, to, mask, false, None)?;
+        let mut i = 0;
+        while i < self.scratch.route_hubs.len() {
+            let hub = self.scratch.route_hubs[i] as usize;
+            let centre = self.hubs[hub].pos();
+            if !self.contains_hub_2d(hub, point) && h2(centre.x, centre.z, point.x, point.z) >= reach * reach {
+                return Some(Some(hub));
+            }
+            i += 1;
+        }
+        Some(None)
+    }
+
     fn shortest_first_arc(
         &mut self,
         from: usize,

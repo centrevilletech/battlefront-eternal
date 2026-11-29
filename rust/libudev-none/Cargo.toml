@@ -1,0 +1,11 @@
+[package]
+# Stands in for crates.io's libudev-sys through the workspace's [patch]: gilrs finds
+# controllers by watching /dev/input instead, so the client links no libudev.
+name = "libudev-sys"
+version = "0.1.4"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+path = "src/lib.rs"

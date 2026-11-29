@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! A gate that plays every game, for a test that hosts or joins a battle of
 //! either game. It is a value the test hands to what it starts (a server's
 //! configuration, a client's join), never a switch for the process. The

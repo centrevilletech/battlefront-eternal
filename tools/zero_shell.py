@@ -773,7 +773,8 @@ def interleave(channels):
     return out
 
 
-# What ffmpeg says when it was built without the soxr resampler, as the macOS builds the toolchain fetches are.
+# What ffmpeg says when it was built without the soxr resampler, as a system ffmpeg can be (the packages' own
+# build has it: build/toolchain/ffmpeg.py).
 FFMPEG_NO_SOXR = b"Requested resampling engine is unavailable"
 # Whether this ffmpeg has the soxr resampler, until it says it has not.
 FFMPEG_SOXR = True

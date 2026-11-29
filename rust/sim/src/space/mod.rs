@@ -5410,6 +5410,44 @@ pub(crate) mod tests {
         struck
     }
 
+    // An invented bomb (a shell of Gravity 2.5 at 175 m/s) dropped level and far from
+    // everything: after one second it has gone its own 175 m and fallen as a shell does,
+    // 9.8 times its Gravity, about 12 m; a shell naming no Gravity falls at 9.8.
+    #[test]
+    fn a_dropped_shell_falls_at_9_8_times_its_gravity() {
+        let parse = |props: &str| {
+            let text = format!(r#"{{"class":"test_bomb_gun","properties":[],"ordnance":{{"class":"test_bomb","base":"shell","properties":{props}}}}}"#);
+            super::flight::parse_space_weapon(&bfe_content::json::parse(&text).unwrap(), 0)
+        };
+        let bomb = parse(r#"[["Velocity","175.0"],["Gravity","2.5"],["LifeSpan","10.0"]]"#);
+        assert_eq!((bomb.ordnance_kind, bomb.gravity), (SpaceOrdnanceKind::BombShell, 9.8 * 2.5));
+        assert_eq!(parse(r#"[["Velocity","175.0"]]"#).gravity, 9.8);
+        // A bolt's or a missile's Gravity is never read: they do not fall.
+        for base in ["bolt", "missile"] {
+            let text = format!(r#"{{"class":"test_gun","properties":[],"ordnance":{{"class":"test_round","base":"{base}","properties":[["Velocity","350.0"],["Gravity","1.2"]]}}}}"#);
+            assert_eq!(super::flight::parse_space_weapon(&bfe_content::json::parse(&text).unwrap(), 0).gravity, 0.0, "{base}");
+        }
+        let mut w = round_scene(SpaceFlightProfile::default(), &[], false, |_| vec![]);
+        let start = [0.0, 500.0, -1000.0];
+        let round = SpaceProjectile {
+            kind: SpaceOrdnanceKind::BombShell,
+            position: start,
+            previous_position: start,
+            velocity: [bomb.velocity, 0.0, 0.0],
+            life_span: bomb.life_span,
+            gravity: bomb.gravity,
+            ..Default::default()
+        };
+        w.space_mut().unwrap().ordnance.spawn(SpaceProjectile { active: true, owner_team: 1, ..round });
+        for _ in 0..60 {
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+        }
+        let p = w.space().unwrap().ordnance.slots.iter().find(|p| p.active).expect("the bomb still flies").position;
+        let (gone, fallen) = (p[0] - start[0], start[1] - p[1]);
+        assert!((gone - 175.0).abs() < 1e-6, "{gone}");
+        assert!((fallen - 0.5 * 24.5).abs() < 0.3, "{fallen}");
+    }
+
     const TEST_BLAST: SpaceExplosionSpec = SpaceExplosionSpec {
         damage: 80.0, inner_radius: 4.0, outer_radius: 20.0, scales: [1.0, 1.0, 1.0, 1.0, 0.5], shield_scale: 1.0,
     };

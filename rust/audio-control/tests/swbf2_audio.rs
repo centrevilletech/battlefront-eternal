@@ -1725,3 +1725,33 @@ fn swbf2_enhanced_open_space_is_dry_and_shapes_by_curve_and_musical_occlusion() 
     assert!((occ_shape.cutoff - 4500.0).abs() < 1.0, "full occlusion cutoff should settle at 4500 Hz, got {}", occ_shape.cutoff);
     assert!((occ_shape.gain - 0.78).abs() < 1e-6, "full occlusion gain should be 0.78 (-2.1 dB), got {}", occ_shape.gain);
 }
+
+// The 2005 Classic mix on two speakers is the game's own linear stereo law: a 2D voice is sent marked
+// [Pan, PLACE_2D, 0] with its authored Pan (full gain on the side it leans to). The Enhanced stage keeps
+// its equal-power direction and its whole-mix level ends every bus; the 2004 family sends what it always
+// sent, with no trim.
+#[test]
+fn swbf2_classic_stereo_marks_2d_voices_for_the_linear_law_and_enhanced_trims_every_bus() {
+    use audio_control::engine::{Ask, PLACE_2D};
+    use audio_control::swbf2::SWBF2_ENHANCED_TRIM;
+    let cases = [(GameFamily::Swbf2, false, true, 1.0), (GameFamily::Swbf2, true, false, SWBF2_ENHANCED_TRIM), (GameFamily::Swbf1, false, false, 1.0)];
+    for (family, enhanced, marked, trim) in cases {
+        let mut rt = if family == GameFamily::Swbf2 { make_synth_swbf2() } else { Runtime::new_for_family(5, family) };
+        let sample = rt.phase.engine.samples.len();
+        rt.phase.engine.samples.push(Sample { render_id: sample, duration: 1.0, rate: 48000.0, scale: 1.0, available: true });
+        rt.phase.engine.enhanced_samples.push(None);
+        let mut row = plain_sound_row(0.6, false, false, 50.0);
+        row[sound::PAN] = -0.5;
+        let flat = rt.phase.engine.sounds.len();
+        rt.phase.engine.sounds.push(Sound::load(&row, vec![Entry { id: sample, weight: 1.0, interval: 0.0, dev: 0.0, next: f64::NEG_INFINITY }]));
+        init_frame(&mut rt, enhanced);
+        rt.phase.play(Ask::new(flat, 0));
+        let (mut sent, mut t) = (false, 0.0);
+        for _ in 0..3 {
+            t = step_n(&mut rt, 1, t);
+            sent |= rt.phase.engine.placements.chunks_exact(6).any(|p| p[2] == PLACE_2D && p[1] == -0.5 && p[3] == 0.0);
+        }
+        assert_eq!(sent, marked, "{family:?} enhanced={enhanced}: 2D voice marked for the linear law");
+        assert_eq!(rt.phase.engine.bus_gain(NONE), trim, "{family:?} enhanced={enhanced}: whole-mix level");
+    }
+}

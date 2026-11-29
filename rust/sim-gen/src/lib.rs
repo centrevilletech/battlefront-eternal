@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The simulation store's code generator. `sim`'s build script calls
 //! [`store_source`] to write the `gen` module into OUT_DIR; xtask uses the
 //! same model for the files it still checks in (the generator's test schema,

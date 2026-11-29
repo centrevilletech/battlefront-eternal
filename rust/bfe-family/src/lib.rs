@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The game a map, its rules and its interface belong to.
 //!
 //! Every map, mission, side and class id names its family: `swbf1/hot1` is Hoth

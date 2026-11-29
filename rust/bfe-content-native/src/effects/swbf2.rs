@@ -208,9 +208,12 @@ fn checked(library: &Value) -> Result<super::Effects, String> {
 }
 
 /// Appends the Enhanced exhaust's effect groups and mounts (enhanced_exhaust.rs)
-/// to the pack's own tables, keeping every authored entry where it is.
+/// and the Enhanced rockets' trails and blasts (enhanced_ordnance.rs) to the pack's
+/// own tables, keeping every authored entry where it is.
 fn add_enhanced_exhaust(pack: &mut Value) -> Result<(), String> {
-    let made = super::enhanced_exhaust::additions(&crate::loader::authored_json(pack));
+    let authored = crate::loader::authored_json(pack);
+    let mut made = super::enhanced_exhaust::additions(&authored);
+    made.effects.extend(super::enhanced_ordnance::additions(&authored));
     let read = |v: &serde_json::Value| bfe_content::json::parse(&v.to_string()).map_err(|e| e.to_string());
     let Value::Object(table) = pack else { return Ok(()) };
     let table = Rc::make_mut(table);

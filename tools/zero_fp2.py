@@ -38,7 +38,7 @@ from zero_hash import crc, fnv1a  # noqa: E402
 from zero_lua import mission_scripts  # noqa: E402
 from zero_model import collect_models  # noqa: E402
 from zero_outputs2 import component, relative_name
-from zero_paths import GAME, PUBLIC  # noqa: E402
+from zero_paths import GAME, PUBLIC, read_archive  # noqa: E402
 import zero_swbf2  # noqa: E402
 from zero_texture import SWBF2_DECODABLE, collect_textures, write_png  # noqa: E402
 
@@ -59,10 +59,11 @@ def read_resource(path, limit=512 << 20):
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError(f"{path.name}: file exceeds {limit} bytes or is not a regular file")
-        data = stream.read(info.st_size + 1)
-        if len(data) != info.st_size:
-            raise ValueError(f"{path.name}: file changed during preparation")
-        return data
+    # Mapped, not read: the parts the first-person step parses are paged in from the file's cache.
+    data = read_archive(path)
+    if len(data) != info.st_size:
+        raise ValueError(f"{path.name}: file changed during preparation")
+    return data
 
 
 def little_endian(values):

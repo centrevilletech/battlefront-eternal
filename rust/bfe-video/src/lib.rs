@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The front end's movies: the Bink files inside the player's own game archives, read in place and decoded
 //! on a worker thread by the bink-decoder crate. Nothing is converted or copied.
 pub mod archive;

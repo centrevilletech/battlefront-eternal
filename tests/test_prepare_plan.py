@@ -281,24 +281,17 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(after["hud"], ("shell",))
         self.assertEqual(after["audio:bes1cw"], ("catalog-update",))
         self.assertEqual(after["audio:bes1gcw"], ("catalog-update",))
-        self.assertEqual(after["audio:geo1cw"], ("catalog-update", "audio:bes1cw"))
+        # No battle waits for its era's first: shared streams' treatments are planned in this order up front.
+        self.assertEqual(after["audio:geo1cw"], ("catalog-update",))
         self.assertIn("map:", after["textures"])
         self.assertEqual(prepare.needs(steps[0])["cores"], 1)
         self.assertEqual({item[0]: prepare.needs(item)["cores"] for item in steps if item[0] in ("textures", "audio:bes1cw")},
-                         {"textures": 4, "audio:bes1cw": 4})
+                         {"textures": 4, "audio:bes1cw": 2})
         self.assertEqual(prepare.batch_of("side:rep"), "side")
         self.assertEqual(prepare.batch_of("map:bes1"), "map")
         for key in ("catalog", "common", "shell", "audio:bes1cw", "catalog-update"):
             self.assertIsNone(prepare.batch_of(key))
 
-    def test_workers_sized_by_memory_with_a_floor_of_two(self):
-        gb = 1 << 30
-        self.assertEqual(prepare.map_workers(8, mem=(16 * gb, 3.6 * gb)), 6)  # 6 by memory, at most 6
-        self.assertEqual(prepare.map_workers(8, mem=(4 * gb, 2 * gb)), 3)  # 2 GB free (and 40% of the total) at 0.6 each
-        self.assertEqual(prepare.map_workers(8, mem=(4 * gb, 0.2 * gb)), 2)  # floor
-        self.assertEqual(prepare.map_workers(1, mem=(4 * gb, 0.2 * gb)), 1)  # jobs permitting
-        self.assertEqual(prepare.map_workers(4, mem=(16 * gb, 8 * gb)), 4)
-        self.assertEqual(prepare.map_workers(8, mem=(None, None)), 4)
 
 
 class ImportMigrationTests(unittest.TestCase):

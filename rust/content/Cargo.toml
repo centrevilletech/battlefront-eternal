@@ -23,9 +23,3 @@ bfe-family = { path = "../bfe-family" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-# Only tests/collision.rs, which installs a world in the simulation module's
-# collision state (src/install.rs): the simulation module links this crate,
-# and a test-only link back is no cycle to cargo.
-sim = { path = "../sim" }

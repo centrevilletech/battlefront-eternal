@@ -618,13 +618,13 @@ component PauseMainBody inherits Rectangle {
 component PauseOptionsBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    property <length> rows-height: 4 * Theme.button-height + 3 * Theme.bfe-gap + 8px;
+    property <length> rows-height: 5 * Theme.button-height + 4 * Theme.bfe-gap + 8px;
     property <length> pad-top: 7 * Theme.vh;
     property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
     property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
     property <length> head-body-gap: 5 * Theme.vh;
 
-    m-popt := VerticalLayout { visible: false; x: 0px; y: 0px; for label in ["GAME OPTIONS", "VIDEO OPTIONS", "AUDIO OPTIONS", "CONTROL OPTIONS", "ONLINE OPTIONS"]: PageButton { label: label; } }
+    m-popt := VerticalLayout { visible: false; x: 0px; y: 0px; for label in ["GAME OPTIONS", "VIDEO OPTIONS", "AUDIO OPTIONS", "CONTROL OPTIONS", "CONTROLLER OPTIONS"]: PageButton { label: label; } }
 
     heading := PageTitle {
         x: (root.width - self.width) / 2;
@@ -644,6 +644,7 @@ component PauseOptionsBody inherits Rectangle {
             "VIDEO OPTIONS",
             "AUDIO OPTIONS",
             "CONTROL OPTIONS",
+            "CONTROLLER OPTIONS",
         ] : PageButton {
             width: parent.width;
             label: label;

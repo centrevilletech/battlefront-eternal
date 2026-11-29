@@ -689,6 +689,12 @@ fn swbf2_shadow_intensity(pack: &bfe_content::Value) -> Option<f64> {
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(0., 1.))
 }
+// Tells the 2005 baked surfaces whether the moving casters' maps are drawn
+// (bfeLightMeta.w): with shadows off they read nothing from them.
+fn unit_shadows_live(bridge: &mut Bridge, l2: &mut [f64; shader::LIGHT2_FLOATS], live: bool) {
+    l2[shader::LIGHT2_META + 3] = if live { 1. } else { 0. };
+    bridge.r.core.set_light2(l2);
+}
 fn frame_image(size: [i32; 2]) -> String {
     serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"renderTarget":true}).to_string()
 }
@@ -1215,9 +1221,7 @@ impl Scene {
             let mut prop_bumps = std::collections::HashMap::new();
             for part in &placed.parts {
                 let mesh = content
-                    .models
-                    .iter()
-                    .find(|m| m.name == format!("{}/{}", part.model, part.source))
+                    .placed_mesh(&part.model, part.source)
                     .ok_or("missing placed model resource")?;
                 let bump_name = mesh.material.extended.as_ref().and_then(|s| s.bump.as_deref());
                 if let Some(name) = bump_name.filter(|s| !s.is_empty()) {
@@ -1284,9 +1288,7 @@ impl Scene {
         }
         for part in &placed.parts {
             let mesh = content
-                .models
-                .iter()
-                .find(|m| m.name == format!("{}/{}", part.model, part.source))
+                .placed_mesh(&part.model, part.source)
                 .ok_or("missing placed model resource")?;
             if let Some(id) = mesh.material.texture {
                 used[id] = true;
@@ -1977,10 +1979,13 @@ impl Scene {
             static_content.records.iter().map(|row| (row[bfe_render::instances::REC_GROUPS] as usize).clamp(1, 4)).sum()
         };
         let shadows = if want_shadows && shadow_count>0 {
-            Some(crate::shadows::Shadows::new(&mut bridge, &mut resources, bones,shadow_groups,shadow_count,shadow_size).await?)
+            Some(crate::shadows::Shadows::new(&mut bridge, &mut resources, bones,shadow_groups,shadow_count,shadow_size,is_swbf2).await?)
         } else {
             None
         };
+        if let Some(l2) = light2_data.as_mut() {
+            unit_shadows_live(&mut bridge, l2, shadows.is_some());
+        }
         if is_space && shadows.is_some() {
             bridge.r.cameras.input[bfe_render::cameras::layout::input::MAX_FAR] = 350.;
         }
@@ -2265,7 +2270,8 @@ impl Scene {
         self.bridge.effect_settings(count>0)?;
         self.bridge.r.foliage.configure_shadows(&mut self.bridge.r.core,count>0)?;
         self.bridge.static_world_settings(&self.features,&[0;L::FEATURES_LENGTH])?;
-        if count>0{self.shadows=Some(crate::loading_work::finish(crate::shadows::Shadows::new(&mut self.bridge,&mut self.resources,self.shadow_bones,self.shadow_groups,count,size))?);}
+        if count>0{self.shadows=Some(crate::loading_work::finish(crate::shadows::Shadows::new(&mut self.bridge,&mut self.resources,self.shadow_bones,self.shadow_groups,count,size,self.is_swbf2))?);}
+        if let Some(l2)=self.light2_data.as_mut(){unit_shadows_live(&mut self.bridge,l2,count>0);}
         self.bridge.r.world.sort(false);self.bridge.r.core.state.reset();Ok(())
     }
 
@@ -3019,9 +3025,12 @@ impl Scene {
                 // Graphics.render gives the view camera the drawn camera's own
                 // field of view and aspect each frame (near 0.3, far 10), so the
                 // arms narrow with the first-person lens instead of keeping 60 degrees.
+                // The player's on-foot field of view widens the scene only: the arms
+                // keep the class's own angle unless the player chose to scale them too.
                 let mut projection = Matrix4::default();
-                let top = 0.3 / view.values[5];
-                let right = 0.3 / view.values[0];
+                let arms = online.cameras.arms_scale;
+                let top = 0.3 / (view.values[5] * arms);
+                let right = 0.3 / (view.values[0] * arms);
                 projection.make_perspective(-right, right, top, -top, 0.3, 10., CoordinateSystem::WebGL);
                 projection.elements[8]=view.values[8];projection.elements[9]=view.values[9];
                 let source=&self.online;self.lamps.instances(&mut self.bridge.r.core,view_records,true,&mut |from,to|source.as_ref().is_none_or(|online|online.lamp_visible(from,to)));

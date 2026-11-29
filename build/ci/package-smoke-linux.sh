@@ -27,10 +27,13 @@ missing=$(ldd "$app/bfe-client" 2>/dev/null | grep 'not found')
 check "linked libraries" "$([ -z "$missing" ]; echo $?)" "${missing:-all found}"
 # Libraries the client opens at run time rather than links.
 absent=""
+# Read the cache once: with pipefail, `ldconfig -p | grep -q` fails whenever grep stops early
+# and ldconfig is killed writing the rest, which reported present libraries as absent.
+cache=$(ldconfig -p)
 for lib in libEGL.so.1 libGL.so.1 libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 \
            libxkbcommon.so.0 libxkbcommon-x11.so.0 libX11.so.6 libX11-xcb.so.1 libxcb.so.1 libXcursor.so.1 libXi.so.6 \
            libgtk-3.so.0; do
-  ldconfig -p | grep -qF "$lib (" || absent="$absent $lib"
+  grep -qF "$lib (" <<< "$cache" || absent="$absent $lib"
 done
 check "run-time libraries" "$([ -z "$absent" ]; echo $?)" "${absent:-all present}"
 check "version" 0 "$(cat "$app/resources/bfe-release.json" | tr -d '\n ')"

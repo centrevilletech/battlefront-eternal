@@ -150,3 +150,34 @@ fn swbf2_ordnance_visual_census() {
     }
     assert!(loaded > 0, "no mission loaded");
 }
+
+/// The draw batch each particle definition of an effect gets in a mission (`CENSUS_EFFECT`, default the
+/// bombs' trail), mission by mission (`CENSUS_MISSIONS`).
+#[test]
+#[ignore]
+fn swbf2_effect_batches_census() {
+    let root = PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED names the prepared 2005 .content folder"));
+    let wanted = std::env::var("CENSUS_EFFECT").unwrap_or_else(|_| "com_sfx_protontorpedo".into());
+    for (map, era, mode) in missions(&root) {
+        let selection = MissionSelection { family: GameFamily::Swbf2, map: map.clone(), era: era.clone(), mode: mode.clone(), seed: 7 };
+        let options = Options { family: GameFamily::Swbf2, map: map.clone(), side: if era == "cw" { "rep" } else { "all" }.into(), mode: mode.clone(), seed: 7, ..Default::default() };
+        let Ok((_, journal)) = Prepared::developer_mission_in(Context::new(), &root, &options, &selection, MissionPreferences { bots_per_team: Some(0), ..Default::default() }) else { continue };
+        let Ok(mut content) = Loader::detect(&root).load_scripted_mission(&selection.map, &journal.resources.query, &journal.resources.mission_json) else { continue };
+        let Ok(prepared) = particles::Prepared::new(&mut content) else { continue };
+        let Some((_, library)) = content.effects.iter().find(|(n, _)| n == "battle") else { continue };
+        let Some(&(_, group)) = library.handles.iter().find(|(n, _)| *n == wanted) else {
+            println!("BATCH {map}:{era}:{mode} {wanted} absent");
+            continue;
+        };
+        let defs: Vec<usize> = library.descriptor["groups"][group].as_array().into_iter().flatten().filter_map(|d| d.as_f64()).map(|d| d as usize).collect();
+        for d in defs {
+            let def = &library.descriptor["definitions"][d];
+            println!(
+                "BATCH {map}:{era}:{mode} {wanted} def={d} name={} type={} blend={} texture={} gpu={} batch={:?} texture_loaded={}",
+                def["name"], def["geometry"]["type"], def["geometry"]["blend"], def["geometry"]["texture"], def["gpu"],
+                prepared.effect_batches.get(d).copied().flatten(),
+                def["geometry"]["texture"].as_str().is_some_and(|t| prepared.textures.contains_key(t))
+            );
+        }
+    }
+}
