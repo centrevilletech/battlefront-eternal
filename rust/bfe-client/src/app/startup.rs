@@ -1152,7 +1152,11 @@ mod tests {
             Some(saved_2004.clone()),
         ))
         .unwrap();
-        assert!(imported.starts_with(user_data.join("content-imports")));
+        // The import answers with the physical place, which on Windows may spell a parent
+        // folder by its long name where the temporary folder's path used the short one.
+        assert!(std::fs::canonicalize(&imported)
+            .unwrap()
+            .starts_with(std::fs::canonicalize(user_data.join("content-imports")).unwrap()));
         assert!(super::super::games::prepared_games(&imported, Some(&tools)).swbf2);
         assert_eq!(
             std::fs::read_to_string(&paths.settings_file).unwrap(),
