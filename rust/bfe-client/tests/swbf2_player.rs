@@ -256,6 +256,73 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
         log.push(format!("took off, climbed {climb:.1} m"));
     }
 
+    // BFE_PLAYER_MEASURE: the driver's numbers on the ground, one `MEASURE {json}` line. After two seconds settled in
+    // the seat: hold W 10 s (steady speed over the last second, the most reached, time to nine tenths of the steady
+    // speed), let go (distance and time to a stop), then W with the mouse hard over and W with D held, 6 s each (yaw
+    // rate and speed over the last 3 s, and the circle they make).
+    if std::env::var_os("BFE_PLAYER_MEASURE").is_some() && !hull_flies && first_seat == 0 {
+        for _ in 0..120 { tick!(0, 0, [0.0, 0.0]); }
+        let heading = || context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().map_or(0.0, |h| h.0);
+        let mut last = position();
+        let mut speeds = Vec::with_capacity(600);
+        for _ in 0..600 {
+            tick!(FORWARD, 0, [0.0, 0.0]);
+            let p = position();
+            speeds.push(flat(p, last) * 60.0);
+            last = p;
+        }
+        let top = speeds[540..].iter().sum::<f64>() / 60.0;
+        let most = speeds.iter().copied().fold(0.0_f64, f64::max);
+        let to_top = speeds.iter().position(|&s| s >= 0.9 * top).map_or(f64::NAN, |i| (i + 1) as f64 / 60.0);
+        let stop_from = last;
+        let mut stop_seconds = f64::NAN;
+        for t in 0..600 {
+            tick!(0, 0, [0.0, 0.0]);
+            let p = position();
+            let s = flat(p, last) * 60.0;
+            last = p;
+            if s < 0.2 {
+                stop_seconds = (t + 1) as f64 / 60.0;
+                break;
+            }
+        }
+        let stop_metres = flat(stop_from, last);
+        let mut circles = Vec::new();
+        // The driver's aim (seat 0's yaw) and how far one mouse count turns it, learnt from a short push.
+        let aim = || {
+            let mut a = 0.0;
+            context.owned(|w| w.vehicle_seats(hull_slot, |i, _, yaw, _, _, _, _, _| if i == 0 { a = yaw; })).unwrap();
+            a
+        };
+        let aim_before = aim();
+        for _ in 0..10 { tick!(0, 0, [20.0, 0.0]); }
+        let gain = turn(aim() - aim_before) / 200.0;
+        for (held, steer) in [(FORWARD, true), (FORWARD | RIGHT, false)] {
+            let (mut swept, mut path, mut yaw_last) = (0.0, 0.0, heading());
+            last = position();
+            for t in 0..360 {
+                // The mouse keeps the aim half a radian off the hull's heading, so the hull turns as fast as it may.
+                let x = if steer && gain.abs() > 1e-9 { (turn(heading() + 0.5 - aim()) / gain).clamp(-300.0, 300.0) } else { 0.0 };
+                tick!(held, 0, [x, 0.0]);
+                let (yaw, p) = (heading(), position());
+                if t >= 180 {
+                    swept += turn(yaw - yaw_last);
+                    path += flat(p, last);
+                }
+                yaw_last = yaw;
+                last = p;
+            }
+            let (yaw_rate, speed) = (swept / 3.0, path / 3.0);
+            let circle = if yaw_rate.abs() > 1e-3 { 2.0 * speed / yaw_rate.abs() } else { f64::NAN };
+            circles.push(format!("{{\"yawRate\":{yaw_rate:.3},\"speed\":{speed:.2},\"circleMetres\":{circle:.1}}}"));
+            for _ in 0..120 { tick!(0, 0, [0.0, 0.0]); }
+        }
+        println!("MEASURE {{\"case\":{},\"hull\":{hull_slot},\"topSpeed\":{top:.2},\"most\":{most:.2},\"secondsToNineTenths\":{to_top:.2},\"stopMetres\":{stop_metres:.2},\"stopSeconds\":{stop_seconds:.2},\"mouseTurn\":{},\"keyTurn\":{}}}",
+            quoted(&case), circles[0], circles[1]);
+        runtime.close();
+        return;
+    }
+
     // 3. every seat in turn: aim, then fire for 1.5 s on each trigger and see what the hull fired.
     let seat_count = context.owned(|w| { let mut n = 0; w.vehicle_seats(hull_slot, |_, _, _, _, _, _, _, _| n += 1); n }).unwrap();
     let mut rows = Vec::new();

@@ -165,6 +165,8 @@ pub enum PopupState {
 /// Action returned to the host application when a shell action completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellAction {
+    /// Open the desktop recording library.
+    OpenReplays,
     /// Launch a singleplayer/Instant Action battle (`BattleRequest`).
     LaunchBattle(BattleRequest),
     /// Launch or join a multiplayer session (`MultiplayerLaunch`).
@@ -309,7 +311,7 @@ pub(super) enum PendingMpAction {
     /// Resume hosting a local game once a profile callsign is saved.
     Host,
     /// Resume joining the selected [`ServerEntry`] once a profile callsign is saved.
-    Join(Box<ServerEntry>, MultiplayerKind),
+    Join(Box<ServerEntry>, MultiplayerKind, bool),
 }
 
 impl ShellApp {
@@ -517,6 +519,7 @@ impl ShellApp {
                     },
                     MenuRow::enabled("sp", "SINGLEPLAYER"),
                     MenuRow::enabled("mp", "MULTIPLAYER"),
+                    MenuRow::enabled("replays", "REPLAYS"),
                     MenuRow::enabled("options", "OPTIONS"),
                     MenuRow::enabled("profile", "PROFILE MANAGEMENT"),
                     MenuRow::enabled("export-content", "EXPORT CONTENT"),

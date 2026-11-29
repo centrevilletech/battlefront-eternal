@@ -50,6 +50,8 @@ struct WorldLoop {
     actual_port: u16,
     /// The host's Min Players to Start (0: at once).
     min_players: usize,
+    record_to: Option<std::path::PathBuf>,
+    show_names: bool,
 }
 
 /// The game's words to a player whose battle waits for more players.
@@ -81,7 +83,7 @@ impl StartHold {
         let playing: Vec<String> = u
             .peers
             .iter()
-            .filter(|(_, p)| p.sitting_out.is_none() && p.session.started)
+            .filter(|(_, p)| !p.watching && p.sitting_out.is_none() && p.session.started)
             .map(|(id, _)| id.clone())
             .collect();
         if playing.len() >= self.min {
@@ -197,7 +199,8 @@ impl Drop for BattleReadiness<'_> {
 
 fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
     let WorldLoop { udp_c, info_c, tick_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
-        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players } = state;
+        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, record_to, show_names } = state;
+    let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names));
     let mut hold = StartHold::new(min_players);
     let mut next_tick = Instant::now();
     let mut world_tick_failed = false;
@@ -243,7 +246,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             w.last_now_ms = w.last_now_ms.max(now_ms);
             for ev in events {
                 match ev {
-                    WorldPeerEvent::Joined { id, name, plan, .. } => {
+                    WorldPeerEvent::Joined { id, name, plan, spectator, .. } => {
                         // The battle is over and the next one is announced: the finished
                         // world has no spawn for a newcomer, so send it on to the next battle.
                         if let Some(next) = u.joiner_match_event() {
@@ -255,9 +258,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         match w.add_player(
                             &id,
                             &name,
-                            false,
-                            auto_spawn,
-                            !auto_assign_teams,
+                            spectator,
+                            auto_spawn && !spectator,
+                            !auto_assign_teams && !spectator,
                         ) {
                             Ok(player_welcome) => {
                                 w.set_plan(&id, plan);
@@ -329,7 +332,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                     WorldPeerEvent::Chat { id, text, team } => {
                         // A peer sitting the battle out speaks on the global channel only,
                         // to everyone who reads it.
-                        if let Some(peer) = u.peers.get(&id).filter(|p| p.sitting_out.is_some()) {
+                        if let Some(peer) = u.peers.get(&id).filter(|p| p.watching || p.sitting_out.is_some()) {
                             if team {
                                 continue;
                             }
@@ -356,7 +359,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                             .iter()
                             .filter(|(peer, state)| {
                                 state.session.started
-                                    && (!team || w.player_team(peer) == Some(sender_team))
+                                    && (!team || !state.watching && w.player_team(peer) == Some(sender_team))
                                     // Global chat also reaches peers sitting the battle out.
                                     || !team && state.sitting_out.is_some()
                             })
@@ -374,7 +377,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         w.handle_record(&id, kind, revision, &body, now_ms);
                     }
                     WorldPeerEvent::Input { id, bytes } => {
-                        w.handle_input(&id, &bytes, now_ms);
+                        if !w.handle_input(&id, &bytes, now_ms) {
+                            if let Some(peer) = u.peers.get_mut(&id) { peer.peer.drop_invalid_state(); }
+                        }
                     }
                     WorldPeerEvent::Resync { id } => {
                         w.handle_resync(&id, now_ms);
@@ -417,6 +422,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                     None
                 }
             };
+            if !waits { crate::replay::sample(w, &mut recording); }
             if let Some(pub_out) = publication {
                 // A player whose updates have failed for a second is told why and
                 // leaves; the battle goes on for everyone else.
@@ -480,7 +486,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 &server_name,
                 &content_for_tick,
                 &rotation,
-                u.peers.len(),
+                u.player_count(),
                 max_players,
                 &w.fingerprint,
                 &w.query,
@@ -499,7 +505,8 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
 
 fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
     let WorldLoop { udp_c, info_c, tick_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
-        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players } = state;
+        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, record_to, show_names } = state;
+    let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names));
     let mut hold = StartHold::new(min_players);
     let mut next_tick = Instant::now();
     let mut world_tick_failed = false;
@@ -541,7 +548,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             w.last_now_ms = w.last_now_ms.max(now_ms);
             for ev in events {
                 match ev {
-                    WorldPeerEvent::Joined { id, name, plan, .. } => {
+                    WorldPeerEvent::Joined { id, name, plan, spectator, .. } => {
                         if let Some(next) = u.joiner_match_event() {
                             u.send_events(&id, &next);
                             continue;
@@ -550,9 +557,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         match w.add_player(
                             &id,
                             &name,
-                            false,
-                            auto_spawn,
-                            !auto_assign_teams,
+                            spectator,
+                            auto_spawn && !spectator,
+                            !auto_assign_teams && !spectator,
                         ) {
                             Ok(player_welcome) => {
                                 w.set_plan(&id, plan);
@@ -615,7 +622,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         );
                     }
                     WorldPeerEvent::Chat { id, text, team } => {
-                        if let Some(peer) = u.peers.get(&id).filter(|p| p.sitting_out.is_some()) {
+                        if let Some(peer) = u.peers.get(&id).filter(|p| p.watching || p.sitting_out.is_some()) {
                             if team {
                                 continue;
                             }
@@ -640,7 +647,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                             .iter()
                             .filter(|(peer, state)| {
                                 state.session.started
-                                    && (!team || w.player_team(peer) == Some(sender_team))
+                                    && (!team || !state.watching && w.player_team(peer) == Some(sender_team))
                                     || !team && state.sitting_out.is_some()
                             })
                             .map(|(peer, _)| peer.clone())
@@ -657,7 +664,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         w.handle_record(&id, kind, revision, &body, now_ms);
                     }
                     WorldPeerEvent::Input { id, bytes } => {
-                        w.handle_input(&id, &bytes, now_ms);
+                        if !w.handle_input(&id, &bytes, now_ms) {
+                            if let Some(peer) = u.peers.get_mut(&id) { peer.peer.drop_invalid_state(); }
+                        }
                     }
                     WorldPeerEvent::Resync { id } => {
                         w.handle_resync(&id, now_ms);
@@ -700,6 +709,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                     None
                 }
             };
+            if !waits { crate::replay::sample(w, &mut recording); }
             if let Some(pub_out) = publication {
                 for (id, reason) in faults.note(&pub_out.faults, unix_ms) {
                     eprintln!("ending player {id}'s session: their updates failed for a second: {reason}");
@@ -751,7 +761,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 &server_name,
                 &content_for_tick,
                 &rotation,
-                u.peers.len(),
+                u.player_count(),
                 max_players,
                 &w.fingerprint,
                 &w.query,
@@ -908,6 +918,7 @@ impl LocalDedicatedServer {
             )
             .map(|mut udp| {
                 udp.password = config.password.clone();
+                udp.world_spectators = config.world_spectators;
                 udp
             })
         };
@@ -917,6 +928,7 @@ impl LocalDedicatedServer {
                 u.content = content_id.clone();
                 u.fingerprint = fp.clone();
                 u.password = config.password.clone();
+                u.world_spectators = config.world_spectators;
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
             }
@@ -997,6 +1009,8 @@ impl LocalDedicatedServer {
             max_players,
             actual_port,
             min_players: config.min_players as usize,
+            record_to: config.record_replays.then(||config.replay_directory.clone().unwrap_or_else(||crate::config::state_dir().join("replays"))),
+            show_names: config.show_names,
         };
         let running = Arc::clone(&ready);
         let tick_thread = thread::Builder::new().name("battle".into()).spawn(move || {
@@ -1136,6 +1150,7 @@ impl LocalDedicatedServer {
             )
             .map(|mut udp| {
                 udp.password = config.password.clone();
+                udp.world_spectators = config.world_spectators;
                 udp
             })
         };
@@ -1145,6 +1160,7 @@ impl LocalDedicatedServer {
                 u.content = content_id.clone();
                 u.fingerprint = fp.clone();
                 u.password = config.password.clone();
+                u.world_spectators = config.world_spectators;
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
             }
@@ -1239,6 +1255,8 @@ impl LocalDedicatedServer {
             max_players,
             actual_port,
             min_players: config.min_players as usize,
+            record_to: config.record_replays.then(||config.replay_directory.clone().unwrap_or_else(||crate::config::state_dir().join("replays"))),
+            show_names: config.show_names,
         }).map_err(|_| "battle stopped before its first tick".to_string())?;
 
         Ok(Self {

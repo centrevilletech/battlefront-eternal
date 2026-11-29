@@ -289,6 +289,9 @@ fn mission_producers(world: &World, players: usize) -> Vec<crate::wire::bounds::
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::CLASSES_FIELDS), m::CLASSES_BYTES),
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::LEAVING_FIELDS), m::LEAVING_BYTES),
         state(1, m::CLASS_ROOM_BYTES),
+        Producer { schema: m::SPECIALIST_SCHEMA, count: (1..=2).filter(|&team|
+            world.event_rules().is_some_and(|rules| rules.specialists(&world.sim.store, team).iter().any(Option::is_some))).count(),
+            largest: m::SPECIALIST_BYTES },
         state(m::OBJECTIVE_FIELDS, m::OBJECTIVES_BYTES), Producer { schema: m::SYSTEM_SCHEMA, count: m::SYSTEMS, largest: m::SYSTEM_BYTES },
         Producer { schema: m::FLAG_SCHEMA, count: 2 * m::FLAG_FIELDS, largest: m::FLAG_LOOK_BYTES },
         // One open offer a team at most.

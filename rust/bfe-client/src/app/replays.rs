@@ -1,0 +1,437 @@
+//! Opening a player recording uses the same world, publication receiver and spectator cameras as a live battle.
+use super::{battle::InstantAdmission, settings::AppSettingsStore};
+use crate::{
+    local::{tape::Track, thread::WorldThread},
+    scene::{Prepared, Scene, TextureOptions},
+};
+use bfe_content::{files::DirFiles, GameFamily};
+use bfe_shell::launch::BattleRequest;
+use bfe_sim::world::admit::{
+    mission::{MissionPreferences, MissionSelection},
+    Options,
+};
+use bfe_storage::replay::{Header, Recorder, Records, Source, Tape};
+use bfe_transport::layout::network_contract;
+use std::path::{Path, PathBuf};
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct LocalSetup {
+    pub options: Options,
+    pub mission: Option<(MissionSelection, MissionPreferences)>,
+    pub request: BattleRequest,
+    pub index: u32,
+    pub era: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub family: GameFamily,
+    pub map: String,
+    pub tick: u32,
+    pub quarters: u32,
+    pub paused: bool,
+}
+impl Target {
+    pub fn open(path: PathBuf, tick: u32) -> Result<Self, String> {
+        let tape = Tape::open(&path).map_err(|e| e.to_string())?;
+        let family = GameFamily::parse(&tape.header.family).ok_or("Unknown replay game.")?;
+        let map = tape.header.map;
+        if !valid_map(&map) {
+            return Err("Invalid replay map.".into());
+        }
+        Ok(Self {
+            path,
+            family,
+            map,
+            tick: tick.min(tape.duration),
+            quarters: 4,
+            paused: false,
+        })
+    }
+}
+
+pub struct Playback {
+    target: Target,
+    pub duration: u32,
+    keys: Vec<u32>,
+    pub quarters: u32,
+    pub paused: bool,
+    pub leave: bool,
+    local: Option<(PathBuf, crate::local::thread::AdmittedWorldInfo)>,
+    pub(super) seek: Option<super::replay_seek::Seek>,
+    pub(super) error: Option<String>,
+}
+impl Playback {
+    fn new(tape: &Tape, target: &Target) -> Self {
+        Self {
+            target: target.clone(),
+            duration: tape.duration,
+            keys: tape
+                .segments
+                .iter()
+                .filter(|s| s.key)
+                .map(|s| s.tick)
+                .collect(),
+            quarters: target.quarters,
+            paused: target.paused,
+            leave: false,
+            local: None,
+            seek: None,
+            error: None,
+        }
+    }
+
+    pub fn poll_seek(
+        &mut self,
+        world: &mut WorldThread,
+        shown: &mut Box<crate::online::receiver::Receiver>,
+        catching: &mut Option<Box<crate::online::receiver::Receiver>>,
+        now: &mut f64,
+    ) -> Result<bool, String> {
+        if let (Some(seek), Some((_, info))) = (&mut self.seek, &self.local) {
+            if let Some(fresh) = seek.poll(info, self.target.family, shown, catching, now)? {
+                *world = fresh;
+                self.seek = None;
+                world.playback_speed(if self.paused { 0 } else { self.quarters });
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    pub fn label(&self, tick: u32) -> String {
+        let clock = |ticks: u32| format!("{}:{:02}", ticks / 3600, ticks / 60 % 60);
+        let tick = self.seek.as_ref().map_or(tick, |s| s.tick);
+        let rate = if self.seek.is_some() {
+            "Seeking".into()
+        } else if tick >= self.duration {
+            "Finished".into()
+        } else if self.paused {
+            "Paused".into()
+        } else {
+            format!("{}x", self.quarters as f32 / 4.)
+        };
+        format!(
+            "Replay   {} / {}    {}",
+            clock(tick.min(self.duration)),
+            clock(self.duration),
+            rate
+        )
+    }
+    pub fn key(&mut self, key: &str, pressed: bool, world: &mut WorldThread) -> bool {
+        if !matches!(
+            key,
+            "KeyP" | "BracketLeft" | "BracketRight" | "PageUp" | "PageDown" | "F6"
+        ) {
+            return false;
+        }
+        if !pressed {
+            return true;
+        }
+        match key {
+            "F6" => self.leave = true,
+            "KeyP" => self.paused = !self.paused,
+            "BracketLeft" => self.quarters = (self.quarters / 2).max(1),
+            "BracketRight" => self.quarters = (self.quarters * 2).min(32),
+            _ => {
+                let tick = world.latest_tick() as u32;
+                let to = if key == "PageDown" {
+                    self.keys
+                        .iter()
+                        .copied()
+                        .find(|v| *v > tick)
+                        .unwrap_or(self.duration)
+                } else {
+                    self.keys
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|v| *v < tick.saturating_sub(1))
+                        .unwrap_or(0)
+                };
+                if let Some(stream) = &mut world.stream {
+                    stream.seek(to);
+                } else if let Some((root, _)) = &self.local {
+                    if self.seek.is_none() {
+                        match super::replay_seek::Seek::start(&self.target.path, root, to) {
+                            Ok(seek) => self.seek = Some(seek),
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                }
+            }
+        }
+        world.playback_speed(if self.paused || self.seek.is_some() {
+            0
+        } else {
+            self.quarters
+        });
+        true
+    }
+}
+pub(super) fn valid_map(map: &str) -> bool {
+    !map.is_empty()
+        && map.len() <= 96
+        && map.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+fn fingerprint(root: &Path, family: GameFamily, query: &str) -> Result<String, String> {
+    bfe_content_native::fingerprint::hash_for_family(
+        &DirFiles::from_resolved_root(root, family),
+        family,
+        query,
+    )
+}
+pub fn enabled(settings: &AppSettingsStore) -> bool {
+    settings.desktop.record_battles == Some(true)
+}
+pub fn record(admission: &InstantAdmission, root: &Path, dir: &Path) -> Result<(), String> {
+    let root = super::instant::content_root(root, admission.family);
+    let header = Header {
+        source: Source::InstantAction,
+        family: admission.family.as_str().into(),
+        map: admission.map_id.clone(),
+        query: admission.admitted.query.clone(),
+        simulation: network_contract::SIMULATION.into(),
+        protocol: network_contract::PROTOCOL as u32,
+        fingerprint: fingerprint(&root, admission.family, &admission.admitted.query)?,
+        tick_rate: 60,
+        setup: serde_json::to_value(&admission.setup).map_err(|e| e.to_string())?,
+    };
+    let mut writer = Recorder::create(dir, &header).map_err(|e| e.to_string())?;
+    writer.segment(0, true).map_err(|e| e.to_string())?;
+    eprintln!("Recording Instant Action to {}", writer.path.display());
+    admission.world.install_tape(Track::Record(writer));
+    Ok(())
+}
+
+pub fn open(
+    root: &Path,
+    target: Target,
+    textures: TextureOptions,
+    scene_ready: impl FnOnce(Result<Prepared, String>),
+) -> Result<InstantAdmission, String> {
+    let tape = Tape::open(&target.path).map_err(|e| e.to_string())?;
+    if tape.header.source != Source::InstantAction {
+        return open_stream(root, target, tape, textures, scene_ready);
+    }
+    if tape.header.simulation != network_contract::SIMULATION {
+        return Err(format!(
+            "This battle was recorded with {}. This build runs {}.",
+            tape.header.simulation,
+            network_contract::SIMULATION
+        ));
+    }
+    if tape.header.protocol != network_contract::PROTOCOL as u32 {
+        return Err("Unsupported replay publication format.".into());
+    }
+    let setup: LocalSetup =
+        serde_json::from_value(tape.header.setup.clone()).map_err(|e| e.to_string())?;
+    let family = target.family;
+    let map_id = target.map.clone();
+    if setup.options.family != family
+        || setup.options.map != map_id
+        || !valid_map(&map_id)
+        || setup
+            .mission
+            .as_ref()
+            .is_some_and(|(m, _)| m.family != family || m.map != map_id)
+    {
+        return Err("Replay admission does not name this battle.".into());
+    }
+    let root = super::instant::content_root(root, family);
+    let (world, admitted) = super::replay_seek::admit(&root, &setup)?;
+    if admitted.query != tape.header.query {
+        return Err("Replay admission differs from the recorded battle.".into());
+    }
+    if fingerprint(&root, family, &admitted.query)? != tape.header.fingerprint {
+        return Err("Prepared game content differs from this recording.".into());
+    }
+    let graphics = match admitted.mission_json.as_deref() {
+        Some(mission) => {
+            Scene::prepare_scripted(&root, &map_id, &admitted.query, mission, textures, true)
+        }
+        None => Scene::prepare_selected(&root, family, &map_id, &admitted.query, textures, true),
+    };
+    scene_ready(graphics);
+    let mut playback = Playback::new(&tape, &target);
+    playback.local = Some((root.to_path_buf(), admitted.clone()));
+    world.playback_speed(if target.paused { 0 } else { target.quarters });
+    world.fast_forward_to(target.tick);
+    world.install_tape(Track::Play(Records::new(tape)));
+    Ok(InstantAdmission {
+        request: setup.request.clone(),
+        playlist_index: setup.index as usize,
+        family,
+        map_id,
+        era: setup.era.clone(),
+        mode: setup.options.mode.clone(),
+        world,
+        admitted,
+        setup: Some(setup),
+        playback: Some(playback),
+    })
+}
+
+fn open_stream(
+    root: &Path,
+    target: Target,
+    tape: Tape,
+    textures: TextureOptions,
+    scene_ready: impl FnOnce(Result<Prepared, String>),
+) -> Result<InstantAdmission, String> {
+    if tape.header.protocol != network_contract::PROTOCOL as u32 {
+        return Err("Unsupported snapshot replay format.".into());
+    }
+    let setup: bfe_storage::replay::stream::Setup =
+        serde_json::from_value(tape.header.setup.clone()).map_err(|e| e.to_string())?;
+    if setup.scores_only {
+        return Err("This recording contains public scores only.".into());
+    }
+    let family = target.family;
+    if (family == GameFamily::Swbf2) != setup.table.is_some() {
+        return Err("The recording has no matching record table.".into());
+    }
+    let map = target.map.clone();
+    let original = tape.header.query.clone();
+    let query = match family {
+        GameFamily::Swbf1 => original.clone(),
+        GameFamily::Swbf2 => bfe_family::swbf2::content_query(&original, &map)
+            .ok_or("Invalid Battlefront II replay query.")?,
+    };
+    if bfe_content::mission::Query::parse(&query).get("map") != map {
+        return Err("The recording names a different map.".into());
+    }
+    let root = super::instant::content_root(root, family);
+    if fingerprint(&root, family, &query)? != tape.header.fingerprint {
+        return Err("Prepared game content differs from this recording.".into());
+    }
+    let scene = match family {
+        GameFamily::Swbf1 => Scene::prepare_online(&root, &query, textures),
+        GameFamily::Swbf2 => Scene::online_content_swbf2(&root, &map, &query, textures, None)
+            .and_then(|c| Scene::prepare_online_content(c, &map)),
+    };
+    scene_ready(scene);
+    let playback = Playback::new(&tape, &target);
+    let era = setup.era.clone();
+    let mode = setup.mode.clone();
+    let world = WorldThread::from_stream(crate::online::stream_player::Player::new(
+        tape,
+        setup,
+        target.tick,
+    )?);
+    let request = BattleRequest {
+        family,
+        map: map.clone(),
+        era: Some(era.clone()),
+        mode: mode.clone(),
+        mission: None,
+        side: None,
+        playlist: None,
+        ai: None,
+    };
+    let admitted = crate::local::thread::AdmittedWorldInfo {
+        space_counts: Default::default(),
+        wire_bounds: bfe_sim::wire::PositionBounds::LEGACY,
+        query: original,
+        mission_json: None,
+        registry: serde_json::Value::Null,
+        player_id: -1.,
+    };
+    Ok(InstantAdmission {
+        setup: None,
+        world,
+        playback: Some(playback),
+        request,
+        playlist_index: 0,
+        family,
+        map_id: map,
+        era,
+        mode,
+        admitted,
+    })
+}
+
+pub struct ScorePlayback {
+    rows: Records,
+    tick: f64,
+    speed: u32,
+    paused: bool,
+    pub board: Option<crate::online::lobby::Board>,
+}
+impl ScorePlayback {
+    pub fn open(path: &Path) -> Result<Option<Self>, String> {
+        let tape = Tape::open(path).map_err(|e| e.to_string())?;
+        if tape.header.source == Source::InstantAction || tape.header.setup["scores_only"] != true {
+            return Ok(None);
+        }
+        if tape.header.protocol != network_contract::PROTOCOL as u32 {
+            return Err("Unsupported score table format.".into());
+        }
+        Ok(Some(Self {
+            rows: Records::new(tape),
+            tick: 0.,
+            speed: 4,
+            paused: false,
+            board: None,
+        }))
+    }
+    pub fn advance(&mut self, dt: f64) -> Result<(), String> {
+        if !self.paused {
+            self.tick = (self.tick + dt.max(0.) * 15. * f64::from(self.speed))
+                .min(f64::from(self.rows.tape.duration));
+        }
+        while let Some((tick, kind)) = self.rows.peek().map_err(|e| e.to_string())? {
+            if f64::from(tick) > self.tick {
+                break;
+            }
+            if kind != bfe_storage::replay::stream::BOARD {
+                return Err("Unexpected data in a public score recording.".into());
+            }
+            let (_, _, payload) = self
+                .rows
+                .take()
+                .map_err(|e| e.to_string())?
+                .ok_or("Missing score table.")?;
+            self.board = Some(serde_json::from_slice(payload).map_err(|e| e.to_string())?);
+        }
+        Ok(())
+    }
+    pub fn key(&mut self, code: &str) -> bool {
+        match code {
+            "KeyP" => self.paused = !self.paused,
+            "BracketLeft" => self.speed = (self.speed / 2).max(1),
+            "BracketRight" => self.speed = (self.speed * 2).min(32),
+            "PageUp" | "PageDown" => {
+                let mut keys = self
+                    .rows
+                    .tape
+                    .segments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.key);
+                let to = if code == "PageUp" {
+                    keys.rfind(|(_, s)| f64::from(s.tick) < self.tick - 1.)
+                } else {
+                    keys.find(|(_, s)| f64::from(s.tick) > self.tick)
+                };
+                if let Some((index, s)) = to {
+                    self.tick = s.tick.into();
+                    self.rows.restart(index);
+                }
+            }
+            "Escape" | "F6" => return true,
+            _ => {}
+        }
+        false
+    }
+    pub fn label(&self) -> String {
+        let tick = self.tick as u32;
+        let duration = self.rows.tape.duration;
+        let status = if self.paused {
+            "Paused".into()
+        } else {
+            format!("{}x", f64::from(self.speed) / 4.)
+        };
+        format!("Replay  {}:{:02} / {}:{:02}   {status}     P: pause    [ / ]: speed    Page Up / Down: seek    Esc: leave",tick/3600,tick/60%60,duration/3600,duration/60%60)
+    }
+}

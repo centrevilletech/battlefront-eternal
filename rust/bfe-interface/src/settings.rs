@@ -177,6 +177,8 @@ pub struct PerformancePreset {
     pub jetpack_effects: &'static str,
     /// Craft engine exhaust (`exhaustEffects`: `"classic"` or `"enhanced"`).
     pub exhaust_effects: &'static str,
+    /// 2005 lightsaber glow and swing trails (`saberEffects`: `"classic"` or `"enhanced"`).
+    pub saber_effects: &'static str,
     /// Water splashes and steam (`environmentEffects`: `"classic"` or `"enhanced"`).
     pub environment_effects: &'static str,
     /// Weather rain streaks (`rainEffects`: `"classic"` or `"enhanced"`).
@@ -219,6 +221,7 @@ impl PerformancePreset {
             "destructionEffects" => SettingValue::Text(self.destruction_effects.to_string()),
             "jetpackEffects" => SettingValue::Text(self.jetpack_effects.to_string()),
             "exhaustEffects" => SettingValue::Text(self.exhaust_effects.to_string()),
+            "saberEffects" => SettingValue::Text(self.saber_effects.to_string()),
             "environmentEffects" => SettingValue::Text(self.environment_effects.to_string()),
             "rainEffects" => SettingValue::Text(self.rain_effects.to_string()),
             "oceanEffects" => SettingValue::Text(self.ocean_effects.to_string()),
@@ -258,6 +261,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         destruction_effects: "classic",
         jetpack_effects: "classic",
         exhaust_effects: "classic",
+        saber_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
         ocean_effects: "classic",
@@ -290,6 +294,7 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         destruction_effects: "classic",
         jetpack_effects: "classic",
         exhaust_effects: "classic",
+        saber_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
         ocean_effects: "classic",
@@ -319,7 +324,8 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         droideka_effects: "enhanced",
         destruction_effects: "enhanced",
         jetpack_effects: "enhanced",
-        exhaust_effects: "classic",
+        exhaust_effects: "enhanced",
+        saber_effects: "classic",
         environment_effects: "classic",
         rain_effects: "classic",
         ocean_effects: "classic",
@@ -349,7 +355,8 @@ pub const PERFORMANCE_PRESETS: [PerformancePreset; 4] = [
         droideka_effects: "enhanced",
         destruction_effects: "enhanced",
         jetpack_effects: "enhanced",
-        exhaust_effects: "classic",
+        exhaust_effects: "enhanced",
+        saber_effects: "classic",
         environment_effects: "enhanced",
         rain_effects: "enhanced",
         ocean_effects: "enhanced",
@@ -373,7 +380,7 @@ pub fn performance_preset(id: &str) -> Option<&'static PerformancePreset> {
 /// Modifying any key in this list while `performancePreset` is set to a named
 /// preset (`minimum`, `performance`, `balanced`, `quality`) flips `performancePreset`
 /// back to `"custom"`.
-pub const PRESET_KEYS: [&str; 27] = [
+pub const PRESET_KEYS: [&str; 28] = [
     // Resolution scaling, upscaling, antialiasing, shadows, and texture filtering.
     "renderScale",
     "upscaler",
@@ -395,6 +402,7 @@ pub const PRESET_KEYS: [&str; 27] = [
     "destructionEffects",
     "jetpackEffects",
     "exhaustEffects",
+    "saberEffects",
     "environmentEffects",
     "rainEffects",
     "oceanEffects",
@@ -486,9 +494,9 @@ impl SettingDefault {
 /// All 60 keys and defaults from `DEFAULTS`, in exact source order.
 /// Settings of the 2005 game a complete record writes only once the player changes them, so a
 /// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 2] = ["bloomSwbf2", "exhaustEffects"];
+pub const UNWRITTEN_AT_DEFAULT: [&str; 2] = ["bloomSwbf2", "saberEffects"];
 
-pub const DEFAULTS: [SettingDefault; 62] = [
+pub const DEFAULTS: [SettingDefault; 63] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -540,7 +548,8 @@ pub const DEFAULTS: [SettingDefault; 62] = [
     SettingDefault::s("destructionEffects", "enhanced"),
     // 22. Jetpack thruster plumes and lighting (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("jetpackEffects", "enhanced"),
-    SettingDefault::s("exhaustEffects", "classic"),
+    SettingDefault::s("exhaustEffects", "enhanced"),
+    SettingDefault::s("saberEffects", "classic"),
     // 23. Water splashes, mist, and steam emitters (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("environmentEffects", "enhanced"),
     // 24. Weather rain streaks and surface ripples (`"classic"` vs. `"enhanced"`).
@@ -1014,11 +1023,31 @@ impl Settings {
                 }
             }
         }
+        // A profile saved without an engine exhaust choice takes its saved video preset's.
+        if !settings.saved.contains_key("exhaustEffects") {
+            let exhaust = settings.preset_exhaust();
+            settings.values.insert("exhaustEffects".into(), exhaust.into());
+        }
         // `physicsRate` is fixed at 60 Hz.
         settings
             .values
             .insert("physicsRate".to_string(), SettingValue::from("60"));
         settings
+    }
+
+    /// The engine exhaust a profile has while the player has not chosen one: its
+    /// video preset's (Classic on Minimum and Performance, Enhanced on Balanced and
+    /// High Quality). With custom video settings, which is also how a new profile
+    /// starts on a graphics chip measured fast enough, it follows the profile's
+    /// jetpack effects: every preset gives the two the same value, so a profile
+    /// changed by hand from a low preset stays on Classic.
+    fn preset_exhaust(&self) -> &'static str {
+        let text = |key: &str| self.values.get(key).and_then(SettingValue::as_str);
+        match text("performancePreset").and_then(performance_preset) {
+            Some(preset) => preset.exhaust_effects,
+            None if text("jetpackEffects") == Some("classic") => "classic",
+            None => "enhanced",
+        }
     }
 
     /// Loads [`Settings`] from a JSON file on disk (either `{ "complete": ..., "values": { ... } }`
@@ -1068,6 +1097,11 @@ impl Settings {
             for entry in DEFAULTS {
                 if let Some(v) = self.values.get(entry.key) {
                     if UNWRITTEN_AT_DEFAULT.contains(&entry.key) && default_for(entry.key).is_some_and(|d| v.same_value(&d.to_setting_value())) {
+                        continue;
+                    }
+                    // Engine exhaust is written only once it differs from the preset's, so a
+                    // released profile keeps its bytes and stays on what its preset gives.
+                    if entry.key == "exhaustEffects" && v.as_str() == Some(self.preset_exhaust()) {
                         continue;
                     }
                     values.insert(entry.key.to_string(), v.to_json());
@@ -1369,19 +1403,48 @@ mod tests {
 
     #[test]
     fn released_profiles_inherit_exhaust_from_their_saved_preset() {
-        for preset in ["minimum", "performance", "balanced", "quality", "custom"] {
+        // A profile saved before the choice existed: Classic on the Minimum and Performance
+        // presets (they are never moved up), Enhanced on Balanced and High Quality and with the
+        // custom video settings a new profile starts with. Nothing is written for it, so the
+        // file keeps its bytes.
+        for (preset, expected) in [("minimum", "classic"), ("performance", "classic"),
+                                   ("balanced", "enhanced"), ("quality", "enhanced"), ("custom", "enhanced")] {
             let raw = serde_json::json!({"complete": true, "values": {"performancePreset": preset}});
             let store = Settings::from_json_str(&raw.to_string());
-            assert_eq!(store.get_string("exhaustEffects"), "classic");
-            assert!(!store.to_desktop_snapshot().values.contains_key("exhaustEffects"));
-            let mut fresh = Settings::new();
-            fresh.set("performancePreset", preset);
-            assert_eq!(fresh.get_string("exhaustEffects"), "classic");
+            assert_eq!(store.get_string("exhaustEffects"), expected, "{preset}");
+            assert!(!store.to_desktop_snapshot().values.contains_key("exhaustEffects"), "{preset}");
+            if preset != "custom" {
+                let mut fresh = Settings::new();
+                fresh.set("performancePreset", preset);
+                assert_eq!(fresh.get_string("exhaustEffects"), expected, "{preset}");
+                assert!(!fresh.to_desktop_snapshot().values.contains_key("exhaustEffects"), "{preset}");
+            }
         }
-        let explicit = r#"{"complete":true,"values":{"performancePreset":"minimum","exhaustEffects":"enhanced"}}"#;
-        let store = Settings::from_json_str(explicit);
-        assert_eq!(store.get_string("exhaustEffects"), "enhanced");
-        assert_eq!(store.to_desktop_snapshot().values["exhaustEffects"], "enhanced");
+        // A new profile starts Enhanced and writes nothing for it.
+        assert_eq!(Settings::new().get_string("exhaustEffects"), "enhanced");
+        assert!(!Settings::new().to_desktop_snapshot().values.contains_key("exhaustEffects"));
+        // Custom video settings follow the profile's jetpack effects, which every preset sets as
+        // it sets the engine exhaust: a profile changed by hand from a low preset stays on
+        // Classic, and still nothing is written for it.
+        for preset in ["minimum", "performance", "balanced", "quality"] {
+            let preset = performance_preset(preset).unwrap();
+            assert_eq!(preset.exhaust_effects, preset.jetpack_effects);
+        }
+        let low = r#"{"complete":true,"values":{"performancePreset":"custom","jetpackEffects":"classic"}}"#;
+        let store = Settings::from_json_str(low);
+        assert_eq!(store.get_string("exhaustEffects"), "classic");
+        assert!(!store.to_desktop_snapshot().values.contains_key("exhaustEffects"));
+        // The player's own choice is kept and written, on any preset.
+        for preset in ["minimum", "performance"] {
+            let explicit = serde_json::json!({"complete": true, "values": {"performancePreset": preset, "exhaustEffects": "enhanced"}});
+            let store = Settings::from_json_str(&explicit.to_string());
+            assert_eq!(store.get_string("exhaustEffects"), "enhanced", "{preset}");
+            assert_eq!(store.to_desktop_snapshot().values["exhaustEffects"], "enhanced", "{preset}");
+        }
+        let classic = r#"{"complete":true,"values":{"performancePreset":"quality","exhaustEffects":"classic"}}"#;
+        let store = Settings::from_json_str(classic);
+        assert_eq!(store.get_string("exhaustEffects"), "classic");
+        assert_eq!(store.to_desktop_snapshot().values["exhaustEffects"], "classic");
     }
 
     #[test]
@@ -1419,7 +1482,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 62);
+        assert_eq!(DEFAULTS.len(), 63);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");
@@ -1451,7 +1514,7 @@ mod tests {
 
         // The presets set the same 26 keys as the client build's, adaptive resolution among them and
         // sharpening and the death camera not.
-        assert_eq!(PRESET_KEYS.len(), 27);
+        assert_eq!(PRESET_KEYS.len(), 28);
         assert_eq!(s.get_string("dynamicResolution"), "0");
         s.set("performancePreset", "minimum");
         assert_eq!(s.get_string("dynamicResolution"), "30");

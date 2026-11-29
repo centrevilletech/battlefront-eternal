@@ -577,6 +577,7 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
             ServerConfig::default()
         }
     };
+    config.replay_directory=Some(directory.join("replays"));
     for bad in config.apply_env(|name| std::env::var(name).ok()) {
         eprintln!("bfeserver: ignoring unusable environment value {bad}");
     }
@@ -806,8 +807,57 @@ fn check_saved_content(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The allocator setting the server runs under: glibc gives threads their own malloc
+/// arenas, and every battle is built on a new battle thread, so a finished battle's freed
+/// memory stayed resident in an arena the next battle did not use (hundreds of MB at each
+/// battle change while players were connected). Two arenas serve the server's few threads.
+/// None when the setting, or another arena limit, is already in place, or when this
+/// process is already the one restart.
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+fn arena_tunables(existing: Option<&str>, restarted: bool) -> Option<String> {
+    if restarted {
+        return None;
+    }
+    match existing {
+        Some(text) if text.contains("glibc.malloc.arena_max") => None,
+        Some(text) if !text.is_empty() => Some(format!("{text}:glibc.malloc.arena_max=2")),
+        _ => Some("glibc.malloc.arena_max=2".to_string()),
+    }
+}
+
+/// Set on the one restart. The loader can drop GLIBC_TUNABLES from the environment (a
+/// program started with file capabilities or set-id runs in its secure mode), so the
+/// restart is recognised by this mark rather than by the setting surviving.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const ARENA_RESTART_MARK: &str = "BFE_SERVER_ARENA_RESTART";
+
+/// glibc reads its tunables only at start: run this program again, once, with them.
+/// If the server cannot run itself again it carries on without the limit.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_allocator_arenas() {
+    use std::os::unix::process::CommandExt;
+    let restarted = std::env::var_os(ARENA_RESTART_MARK).is_some();
+    let Some(tunables) = arena_tunables(std::env::var("GLIBC_TUNABLES").ok().as_deref(), restarted) else {
+        return;
+    };
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let mut args = std::env::args_os();
+    let name = args.next().unwrap_or_else(|| program.clone().into_os_string());
+    let error = std::process::Command::new(&program)
+        .arg0(name)
+        .args(args)
+        .env("GLIBC_TUNABLES", tunables)
+        .env(ARENA_RESTART_MARK, "1")
+        .exec();
+    eprintln!("bfeserver: running without the allocator arena limit: {error}");
+}
+
 /// CLI entry point: parses the flags in `bfe_server::cli::USAGE` and dispatches.
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    limit_allocator_arenas();
     let cli = match cli::parse(std::env::args().skip(1)) {
         Ok(cli) => cli,
         Err(err) => {
@@ -901,6 +951,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_arena_limit_joins_other_allocator_settings_once() {
+        assert_eq!(arena_tunables(None, false).as_deref(), Some("glibc.malloc.arena_max=2"));
+        assert_eq!(arena_tunables(Some(""), false).as_deref(), Some("glibc.malloc.arena_max=2"));
+        assert_eq!(
+            arena_tunables(Some("glibc.malloc.tcache_count=4"), false).as_deref(),
+            Some("glibc.malloc.tcache_count=4:glibc.malloc.arena_max=2")
+        );
+        // After the restart, or when the operator chose a limit, nothing changes.
+        assert_eq!(arena_tunables(Some("glibc.malloc.arena_max=2"), false), None);
+        assert_eq!(arena_tunables(Some("glibc.malloc.arena_max=6:glibc.malloc.tcache_count=4"), false), None);
+        // The restarted program stops even when the loader removed the setting it was given.
+        assert_eq!(arena_tunables(None, true), None);
+        assert_eq!(arena_tunables(Some("glibc.malloc.tcache_count=4"), true), None);
+    }
 
     #[test]
     fn start_up_problems_read_in_plain_words() {

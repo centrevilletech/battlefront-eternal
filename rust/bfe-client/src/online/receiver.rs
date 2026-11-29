@@ -161,6 +161,18 @@ struct Message<'a> {
     #[serde(default)]
     results: Results,
 }
+fn read_server_message(bytes: &[u8]) -> Result<Message<'_>, &'static str> {
+    if bytes.len() > 262144 { return Err("server message exceeds bounds"); }
+    let m: Message = serde_json::from_slice(bytes).map_err(|_| "invalid server message")?;
+    let counter = |value: Option<f64>| value.is_none_or(|v| (0.0..=f64::from(u32::MAX)).contains(&v) && v.fract() == 0.);
+    let valid = match m.kind {
+        "welcome" => counter(m.epoch) && counter(m.tick) && (m.player_id == Some(-1.) || counter(m.player_id)),
+        "input-ack" => [m.epoch, m.generation, m.ack, m.ack_tick, m.server_tick, m.dropped].into_iter().all(counter),
+        "entity-edge-results" => counter(m.epoch) && counter(m.generation),
+        _ => true,
+    };
+    if valid { Ok(m) } else { Err("invalid server message counter") }
+}
 /// A 2005 welcome's `flightCeiling`: a JSON number that is a finite IEEE
 /// binary32 (magnitude at most 3.4028234663852886e38) widened exactly, as a
 /// mission script supplies it; none when absent or anything else.
@@ -241,6 +253,7 @@ fn install_display(
     Ok(())
 }
 pub struct Receiver {
+    pub(crate) recording: Option<super::recording::Recording>,
     pub(crate) space: Option<crate::local::space::History>,
     pub(crate) mission_view: Option<Box<crate::local::mission_view::Observation>>,
     pub(crate) mission_score: Option<bfe_sim::battle::script::MissionScore>,
@@ -253,6 +266,8 @@ pub struct Receiver {
     pub control_family: bfe_family::GameFamily,
     pub space_online: Option<Box<super::space_receiver::OnlineSpace>>,
     pub(crate) doors: crate::local::door_frames::DoorFrames,
+    /// An online 2005 battle on the ground: its doors, stepped from the soldiers held here.
+    pub(crate) ground_doors: Option<Box<super::ground_doors::GroundDoors>>,
     pub chat: bfe_battle_ui::ChatLog,
     flight: bfe_sim::prediction::corrections::FlightState,
     pub next_match: Option<super::rotation::NextMatch>,
@@ -331,6 +346,7 @@ pub struct Receiver {
     early_count: usize,
 }
 impl Receiver {
+    pub(crate) fn replay_bounds(&self)->PositionBounds { self.bounds }
     pub(crate) fn enable_local_infantry_view(&mut self) {
         self.infantry_view = Some(super::own_view::LocalInfantry::new());
     }
@@ -345,6 +361,7 @@ impl Receiver {
         let mut session = Session::new();
         session.reserve_receive();
         Self {
+            recording: None,
             infantry: None,
             space: None,
             mission_view: None,
@@ -381,6 +398,7 @@ impl Receiver {
             spectator: false,
             epoch: 1.,
             doors: Default::default(),
+            ground_doors: None,
             space_online: None,
             latest: 0.,
             complete: false,
@@ -415,9 +433,12 @@ impl Receiver {
         }
     }
     pub fn message(&mut self, text: bool, bytes: &[u8], now: f64) {
-        if self.fault.is_some() {
-            return;
-        }
+        if self.fault.is_some() { return; }
+        self.receive_message(text, bytes, now);
+        if self.fault.is_some() { self.refused = self.refused.saturating_add(1); }
+    }
+
+    fn receive_message(&mut self, text: bool, bytes: &[u8], now: f64) {
         if text {
             self.text(bytes, now);
             // State and reliable bootstrap have independent transport order.
@@ -428,7 +449,7 @@ impl Receiver {
                     let early = self.early[self.early_at];
                     self.early_at = (self.early_at + 1) % self.early.len();
                     self.early_count -= 1;
-                    self.message(false, &early.bytes[..early.length], early.now);
+                    self.receive_message(false, &early.bytes[..early.length], early.now);
                 }
             }
             return;
@@ -443,7 +464,7 @@ impl Receiver {
             if self.early_count == self.early.len() {
                 self.early_at = (self.early_at + 64) % self.early.len();
                 self.early_count -= 64;
-                self.refused += 64;
+                self.refused = self.refused.saturating_add(64);
             }
             let at = (self.early_at + self.early_count) % self.early.len();
             self.early[at].bytes[..bytes.len()].copy_from_slice(bytes);
@@ -459,6 +480,14 @@ impl Receiver {
         } else {
             self.swbf2_state(bytes, now);
         }
+        if let Some(recording) = &mut self.recording {
+            if self.fault.is_none() {
+                if let Err(error) = recording.sample(&self.network.borrow()) {
+                    eprintln!("Replay recording stopped: {error}");
+                    self.recording = None;
+                }
+            }
+        }
     }
     fn released_state(&mut self, bytes: &[u8], now: f64) {
         // Session.receive is the same decoder used by SnapshotClient. Its
@@ -470,7 +499,7 @@ impl Receiver {
         }
         // Count delivered datagrams separately from valid publications:
         // duplicate or incomplete parts may contribute no changed records.
-        self.packets += 1;
+        self.packets = self.packets.saturating_add(1);
         if owner.header[h::VALID] == 0. {
             return;
         }
@@ -485,6 +514,7 @@ impl Receiver {
             self.estimator.reset();
             self.clock.reset();
             self.doors.clear();
+            if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
             self.publications.reset();
             self.roster.reset();
         }
@@ -715,7 +745,7 @@ impl Receiver {
                     }
                 }
                 self.corrected_sequence = owner.header[h::ACK_INPUT];
-                self.corrections += 1;
+                self.corrections = self.corrections.saturating_add(1);
                 continue;
             }
             if kind == k::TOMBSTONE {
@@ -742,7 +772,7 @@ impl Receiver {
                 index
             } else {
                 let Some(index) = self.free.pop() else {
-                    self.refused += 1;
+                    self.refused = self.refused.saturating_add(1);
                     continue;
                 };
                 self.indices.insert((kind, id), index);
@@ -793,7 +823,7 @@ impl Receiver {
             self.fault = Some(e);
             return;
         }
-        self.packets += 1;
+        self.packets = self.packets.saturating_add(1);
         if owner.header[h::VALID] == 0. {
             return;
         }
@@ -1114,7 +1144,7 @@ impl Receiver {
                     }
                 }
                 self.corrected_sequence = owner.header[h::ACK_INPUT];
-                self.corrections += 1;
+                self.corrections = self.corrections.saturating_add(1);
                 if head.body_schema != bfe_sim::wire::space::OWN_BODY_SCHEMA {
                     if let Some(space) = self.space_online.as_mut() {
                         space.clear_own();
@@ -1145,7 +1175,7 @@ impl Receiver {
                 index
             } else {
                 let Some(index) = self.free.pop() else {
-                    self.refused += 1;
+                    self.refused = self.refused.saturating_add(1);
                     continue;
                 };
                 self.indices.insert((kind, id), index);
@@ -1184,6 +1214,18 @@ impl Receiver {
             if let (Some(space), Some(history)) = (self.space_online.as_mut(), self.space.as_mut()) {
                 space.publish_snapshot(tick as u32, self.own.team, self.mission.as_deref(), history);
             }
+            if let Some(doors) = self.ground_doors.as_mut() {
+                // The soldiers held here and the player's own, as `active` lists them.
+                let own = (self.corrections != 0
+                    && !self.own.removed
+                    && self.indices.get(&(k::SOLDIER, self.own.id as u32)).is_none()
+                    && self.indices.get(&(k::DROIDEKA, self.own.id as u32)).is_none())
+                    .then_some(&self.own_fact);
+                let rows = self.indices.values().map(|&index| &self.facts[index]).chain(own);
+                if let Some(states) = doors.step(tick, rows) {
+                    self.doors.publish(tick, states);
+                }
+            }
         }
     }
     // Reliable bootstrap is cold. Repeated input receipts instead borrow
@@ -1196,13 +1238,9 @@ impl Receiver {
         }
     }
     fn released_text(&mut self, bytes: &[u8], now: f64) {
-        if bytes.len() > 262144 {
-            self.fault = Some("server message exceeds bounds");
-            return;
-        }
-        let Ok(m) = serde_json::from_slice::<Message>(bytes) else {
-            self.fault = Some("invalid server message");
-            return;
+        let m = match read_server_message(bytes) {
+            Ok(message) => message,
+            Err(reason) => { self.fault = Some(reason); return; }
         };
         match m.kind {
             "chat" => {
@@ -1230,6 +1268,7 @@ impl Receiver {
                     return;
                 }
                 wanted["contentEpoch"] = epoch.into();
+                if let Some(save)=&mut self.recording {save.registry(&wanted); }
                 if value["registry"] != wanted {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
@@ -1285,12 +1324,9 @@ impl Receiver {
             }
             "match" => {
                 // A refused announcement also ends the one it replaces: nothing pending stays.
-                match super::rotation::NextMatch::new(m.query.unwrap_or_default(), m.delay_ms, now) {
-                    Ok(next) => self.next_match = Some(next),
-                    Err(error) => {
-                        self.next_match = None;
-                        self.fault = Some(error);
-                    }
+                if let Err(error) = super::rotation::NextMatch::announce(&mut self.next_match, m.query.unwrap_or_default(), m.delay_ms, now) {
+                    self.next_match = None;
+                    self.fault = Some(error);
                 }
             }
             "ping" => {
@@ -1311,13 +1347,9 @@ impl Receiver {
         }
     }
     fn swbf2_text(&mut self, bytes: &[u8], now: f64) {
-        if bytes.len() > 262144 {
-            self.fault = Some("server message exceeds bounds");
-            return;
-        }
-        let Ok(m) = serde_json::from_slice::<Message>(bytes) else {
-            self.fault = Some("invalid server message");
-            return;
+        let m = match read_server_message(bytes) {
+            Ok(message) => message,
+            Err(reason) => { self.fault = Some(reason); return; }
         };
         match m.kind {
             "chat" => {
@@ -1343,6 +1375,7 @@ impl Receiver {
                     return;
                 }
                 wanted["contentEpoch"] = epoch.into();
+                if let Some(save)=&mut self.recording {save.registry(&wanted); }
                 if value["registry"] != wanted {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
@@ -1362,6 +1395,7 @@ impl Receiver {
                             Ok(Some((revisions::REGISTRY, body))) if self.mission.is_none() => {
                                 match mission::Roster::read(body, |id| self.registered("classes", id).is_some()) {
                                     Ok(roster) => {
+                                        if let Some(save)=&mut self.recording {save.roster(&roster);}
                                         self.mission = Some(Box::new(super::mission::Mission::new(&roster, |id| self.registered("classes", id))));
                                     }
                                     Err(error) => { self.fault = Some(error); return; }
@@ -1453,12 +1487,9 @@ impl Receiver {
                 }
             }
             "match" => {
-                match super::rotation::NextMatch::new(m.query.unwrap_or_default(), m.delay_ms, now) {
-                    Ok(next) => self.next_match = Some(next),
-                    Err(error) => {
-                        self.next_match = None;
-                        self.fault = Some(error);
-                    }
+                if let Err(error) = super::rotation::NextMatch::announce(&mut self.next_match, m.query.unwrap_or_default(), m.delay_ms, now) {
+                    self.next_match = None;
+                    self.fault = Some(error);
                 }
             }
             "ping" => {
@@ -1640,6 +1671,164 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn server_messages_are_bounded_in_both_games() {
+        use bfe_sim::wire::revisions::Plan;
+        let mut bytes = vec![0; l::PAYLOAD + 1];
+        for (i, byte) in bytes.iter_mut().enumerate() { *byte = (i % 251) as u8; }
+        for second in [false, true] {
+            let mut receiver = Receiver::new(serde_json::json!({"contentEpoch":1}));
+            if second { receiver.swbf2_plan = Some(Plan { kinds: Vec::new() }); }
+            receiver.message(true, br#"{"type":"entity-registry","registry":{"contentEpoch":1}}"#, 0.);
+            receiver.message(true, br#"{"type":"welcome","playerId":1,"tick":1,"epoch":1,"flightCeiling":100}"#, 0.);
+            assert!(receiver.welcomed);
+            for length in 0..=bytes.len() {
+                receiver.message(false, &bytes[..length], 1.);
+                assert!(receiver.fault.take().is_some(), "extent {length}");
+            }
+            for invalid in [
+                br#"{"type":"input-ack","ack":4294967296}"#.as_slice(),
+                br#"{"type":"entity-edge-results","generation":-2}"#,
+                br#"{"type":"welcome","tick":0.5}"#,
+            ] {
+                receiver.message(true, invalid, 2.);
+                assert_eq!(receiver.fault.take(), Some("invalid server message counter"));
+            }
+            assert_eq!(usize::try_from(receiver.refused).unwrap(), bytes.len() + 4);
+            let own = own_datagram(3.);
+            for end in 0..own.len() {
+                receiver.message(false, &own[..end], 3.);
+                receiver.fault.take();
+                assert_eq!(receiver.corrections, 0, "incomplete own correction at {end}");
+            }
+            for text in [
+                b"[".repeat(512),
+                vec![b' '; 262145],
+                br#"{"type":"welcome","playerId":1e999}"#.to_vec(),
+                br#"{"type":"match","query":"match=bad"}"#.to_vec(),
+            ] {
+                receiver.message(true, &text, 3.);
+                assert!(receiver.fault.take().is_some());
+            }
+            receiver.message(true, br#"{"type":"ping","time":3}"#, 3.);
+            assert!(receiver.pong().is_some());
+            assert!(receiver.fault.is_none());
+        }
+    }
+
+
+    // A buggy or mismatched server's stream, seeded: valid server texts, own
+    // corrections and 2005 checkpoint parts, out of order, repeated, truncated,
+    // with flipped bytes, extreme numbers or random bytes. Every message is
+    // read or refused; a refusal leaves a message for the disconnect notice
+    // and the receiver ignores the rest of that connection.
+    #[test]
+    fn a_seeded_server_stream_is_read_or_refused_in_both_games() {
+        use bfe_sim::wire::checkpoint::{split, Anchor, Identity};
+        use bfe_sim::wire::revisions::{Plan, Use, COMBAT, INPUT, SIT_OUT, SOLDIER};
+        struct Rng(u32);
+        impl Rng {
+            fn next(&mut self) -> u32 { let mut x = self.0; x ^= x << 13; x ^= x >> 17; x ^= x << 5; self.0 = x; x }
+            fn below(&mut self, n: u32) -> u32 { self.next() % n }
+        }
+        let texts: Vec<Vec<u8>> = [
+            r#"{"type":"entity-registry","registry":{"contentEpoch":1}}"#,
+            r#"{"type":"welcome","playerId":7,"tick":1,"epoch":1,"flightCeiling":100}"#,
+            r#"{"type":"ping","time":3}"#,
+            r#"{"type":"chat","sender":"Server","text":"hello there","team":false}"#,
+            r#"{"type":"input-ack","epoch":1,"generation":1,"ack":5,"ackTick":4,"serverTick":6,"dropped":0}"#,
+            r#"{"type":"entity-edge-results","epoch":1,"generation":1,"received":[1,2,3],"results":[]}"#,
+            r#"{"type":"gameplay-events","records":[{"kind":"combat","id":7,"generation":1,"tick":5,"schema":3,"payload":"AAAAAAAA"}]}"#,
+            r#"{"type":"match","query":"map=nab2&side=rep&match=0123456789abcdef0123456789abcdef","delayMs":5000}"#,
+            r#"{"type":"gameplay-error","message":"the battle is full"}"#,
+            r#"{"type":"record","kind":31,"revision":1,"body":{}}"#,
+        ].iter().map(|t| t.as_bytes().to_vec()).collect();
+        let numbers = ["1e999", "-1", "0.5", "4294967296", "-0", "1e308", "\"7\"", "null", "[]", "{}", "18446744073709551616"];
+        let mut parts = Vec::new();
+        for (tick, length) in [(6, 1500), (9, 40), (3, 3000)] {
+            let mut more = Vec::new();
+            split(Identity { anchor: Anchor { epoch: 1, tick, subject: 7, life: 1 }, kind: COMBAT, revision: 1 }, &vec![5; length], &mut more).unwrap();
+            parts.extend(more);
+        }
+        let owns: Vec<Vec<u8>> = [6., 3., 9., 9., 12.].into_iter().map(own_datagram).collect();
+        let plan = || Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (SIT_OUT, Use::Revision(1)), (COMBAT, Use::Revision(1))] };
+        for second in [false, true] {
+            let mut r = Rng(if second { 0x2005_5eed } else { 0x2004_5eed });
+            let (mut read, mut refused, mut streams) = (0, 0, 0);
+            let mut slowest = std::time::Duration::ZERO;
+            let mut reasons = std::collections::BTreeMap::<String, u32>::new();
+            while read + refused < 6000 {
+                streams += 1;
+                let mut receiver = Receiver::new(serde_json::json!({"contentEpoch":1}));
+                if second { receiver.swbf2_plan = Some(plan()); }
+                if r.below(10) < 7 {
+                    receiver.message(true, &texts[0], 0.);
+                    receiver.message(true, &texts[1], 0.);
+                    assert!(receiver.welcomed && receiver.fault.is_none());
+                }
+                let mut now = 1.;
+                for _ in 0..64 {
+                    now += f64::from(r.below(40));
+                    // Mostly what a server sends, so a stream reaches deep state; some of it
+                    // damaged; rarely out-of-order protocol messages and random bytes.
+                    let pick = r.below(100);
+                    let (text, mut bytes) = match pick {
+                        // A 2004 battle's server never sends checkpoint parts: they stay rare there.
+                        0..=87 => match r.below(if second { 3 } else { 2 }) {
+                            0 => (true, texts[2 + r.below(5) as usize].clone()),
+                            1 => (false, owns[r.below(owns.len() as u32) as usize].clone()),
+                            _ => (false, parts[r.below(parts.len() as u32) as usize].clone()),
+                        },
+                        88..=93 => (true, texts[[0, 1, 7, 8, 9][r.below(5) as usize]].clone()),
+                        94 => (false, parts[r.below(parts.len() as u32) as usize].clone()),
+                        95 | 96 => (false, [b"BNS1".as_slice(), b"BNO1", b"BNC1", b"BNA1"][r.below(4) as usize].iter().copied()
+                            .chain((0..r.below(1300)).map(|_| r.next() as u8)).collect()),
+                        _ => (r.below(2) == 0, (0..r.below(600)).map(|_| r.next() as u8).collect()),
+                    };
+                    if (80..88).contains(&pick) {
+                        match r.below(4) {
+                            0 => { let keep = r.below(bytes.len() as u32 + 1) as usize; bytes.truncate(keep); }
+                            1 if !bytes.is_empty() => {
+                                for _ in 0..1 + r.below(6) { let at = r.below(bytes.len() as u32) as usize; bytes[at] ^= 1 << r.below(8); }
+                            }
+                            2 if text => {
+                                // A counter or field holding what no server writes.
+                                let text = String::from_utf8_lossy(&bytes).into_owned();
+                                let digits: Vec<_> = text.match_indices(|c: char| c.is_ascii_digit()).map(|(at, _)| at).collect();
+                                if let Some(&at) = digits.get(r.below(digits.len().max(1) as u32) as usize) {
+                                    let end = text[at..].find(|c: char| !c.is_ascii_digit() && c != '.').map_or(text.len(), |n| at + n);
+                                    bytes = format!("{}{}{}", &text[..at], numbers[r.below(numbers.len() as u32) as usize], &text[end..]).into_bytes();
+                                }
+                            }
+                            _ if text => bytes = format!(r#"{{"type":"welcome","x":{}}}"#, "[".repeat(r.below(300) as usize)).into_bytes(),
+                            _ => {}
+                        }
+                    }
+                    let started = std::time::Instant::now();
+                    receiver.message(text, &bytes, now);
+                    slowest = slowest.max(started.elapsed());
+                    if let Some(message) = receiver.error() {
+                        assert!(!message.is_empty());
+                        refused += 1;
+                        *reasons.entry(message).or_default() += 1;
+                        // The connection is over: later messages change nothing.
+                        let before = receiver.refused;
+                        receiver.message(true, &texts[2], now);
+                        receiver.message(false, &owns[0], now);
+                        assert_eq!(receiver.refused, before);
+                        break;
+                    }
+                    read += 1;
+                }
+            }
+            eprintln!("server stream ({}): {streams} connections, {read} read, {refused} refused, slowest message {slowest:?}",
+                if second { "2005" } else { "2004" });
+            let mut reasons: Vec<_> = reasons.into_iter().collect();
+            reasons.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            eprintln!("  most common refusals: {:?}", &reasons[..reasons.len().min(8)]);
+            assert!(read > 4000 && refused > 200, "read {read}, refused {refused}");
+        }
+    }
 
     // Show Player Names comes in the welcome only when the host turned it off; every other
     // welcome, a released server's among them, leaves the names on.

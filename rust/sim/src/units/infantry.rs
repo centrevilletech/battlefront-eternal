@@ -846,13 +846,7 @@ impl TurnPredictor {
                 }
         };
         if sprinting {
-            let time = v8math::min(
-                self.movement.sprint_time.unwrap_or(0.0) + dt,
-                eff_tuning.sprint_accelerate_time,
-            );
-            self.movement.sprint_time = Some(time);
-            self.movement
-                .charge(eff_tuning.energy_drain_sprint * dt, &eff_tuning);
+            self.movement.advance_sprint(dt, &eff_tuning);
         } else {
             self.movement.sprint_time = None;
             if !energy_override && self.grounded && self.air.is_none() {
@@ -1508,6 +1502,19 @@ impl Infantry {
                 Display { melee: self.melee_pose(slot, tick), cast, choked, tumble },
             );
         }
+    }
+
+    /// Every carried melee weapon once, by its class name hash, with the edge
+    /// sizes and scales its strikes use and its thrown blade's numbers (the
+    /// parity tables read them; nothing changes).
+    pub(crate) fn parity_melee(&self) -> Vec<(u32, WeaponMeleeSpec, Option<(u32, combo::SaberThrowDef)>)> {
+        let mut out: Vec<(u32, WeaponMeleeSpec, Option<(u32, combo::SaberThrowDef)>)> = Vec::new();
+        for w in self.weapons.iter().flatten() {
+            if !out.iter().any(|(hash, _, _)| *hash == w.weapon) {
+                out.push((w.weapon, w.spec, w.offhand.as_ref().map(|t| (t.weapon, *t.def.as_def()))));
+            }
+        }
+        out
     }
 
     /// The primary melee weapon class hash of the soldier in `slot` for `generation`, if any.

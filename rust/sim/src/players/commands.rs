@@ -74,6 +74,7 @@ pub fn suicide(w: &mut World, unit: Ref<Unit>) {
     if u.combat.dead { return; }
     let change = F3Change { key: F3UnitKey::of(unit, u), action: F3Action::Damage, value: f64::INFINITY, on_shield: f64::INFINITY,
         attacker: Attacker::Null, ..Default::default() };
+    crate::battle::rules::hero_award::voluntary_respawn(w, unit);
     change.put(crate::units::f3::command_row_in(&mut w.units), &mut Vec::new());
     crate::units::f3::f3_command_in(w);
 }

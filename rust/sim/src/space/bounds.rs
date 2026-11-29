@@ -944,6 +944,18 @@ mod tests {
         assert!(static_hit([2., 1., 0.]) && static_hit([9., 5., 0.004]) && static_hit([10.005, 3., 0.]));
         assert!(!static_hit([0., 3., -2.]), "the wall admits flyers");
         assert!(!static_hit([5., 3., 0.5]) && !static_hit([10.5, 3., 0.]) && !static_hit([5., 6.5, 0.]));
+        use bfe_content::{bvh::{build, Positions}, install::CollisionKernel};
+        let mut owner = crate::collision::CollisionOwner::new();
+        let geometry = build(Positions::F32(&collision.positions), &collision.indices);
+        let positions = owner.positions(&collision.positions);
+        let tree = owner.tree(positions, &collision.indices, &geometry);
+        let world = owner.world_new(tree, -1, -1);
+        let len = 5f64.sqrt();
+        let (_, hit, distance) = crate::space::flight::cast_flyer_ray(
+            [2., 2., 2.], [-1. / len, 0., -2. / len], 10., -1, &bounds, &mut owner, world as usize,
+        ).expect("the opaque wall behind the membrane");
+        assert!(hit.px.abs() < 1e-5 && (hit.pz + 2.).abs() < 1e-5);
+        assert!((distance - 2. * len).abs() < 1e-5);
         assert!(!bounds.is_forcefield_hit(7, [2., 1., 0.], [0., 0., 1.]), "only the static world's triangles");
         assert!(SpaceBounds::from_world_json(&Value::Null).flyer_clear.is_empty());
     }

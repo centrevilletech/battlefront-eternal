@@ -178,6 +178,7 @@ pub struct EndpointCounters {
     /// Truncated, unparseable, or unknown-type datagrams.
     /// Socket send errors reported by the outer I/O loop.
     /// Handshake `INITIATION` packets that passed rate limiting.
+    /// Sessions closed because the peer stopped acknowledging reliable data.
     pub received: u64,
     pub sent: u64,
     pub unknown_session: u64,
@@ -186,6 +187,7 @@ pub struct EndpointCounters {
     pub malformed: u64,
     pub send_errors: u64,
     pub initiations: u64,
+    pub stalled: u32,
 }
 
 /// Per-client session state owned by `ServerEndpoint` (`src/net/endpoint.js`
@@ -266,7 +268,7 @@ impl<S: ServerSink> Sink for ConnSink<'_, S> {
     // Increments the endpoint-wide `sent` packet counter and forwards the sealed
     // datagram slice to the outer `ServerSink` implementation.
     fn packet(&mut self, bytes: &[u8], path: SocketAddr) {
-        self.counters.sent += 1;
+        self.counters.sent = self.counters.sent.saturating_add(1);
         self.inner.send_packet(bytes, path);
     }
 
@@ -400,7 +402,7 @@ impl ServerEndpoint {
         bucket.at = now;
         if bucket.tokens < 1.0 {
             self.buckets.push_back(bucket);
-            self.counters.rate_limited += 1;
+            self.counters.rate_limited = self.counters.rate_limited.saturating_add(1);
             return false;
         }
         bucket.tokens -= 1.0;
@@ -457,11 +459,11 @@ impl ServerEndpoint {
         // Ignore empty datagrams or oversized frames exceeding standard Ethernet UDP payload;
         // canonicalize IPv4-mapped IPv6 addresses before rate-limiting or routing.
         if packet.is_empty() || packet.len() > 1500 {
-            self.counters.malformed += 1;
+            self.counters.malformed = self.counters.malformed.saturating_add(1);
             return;
         }
         let from = normalize_socket_addr(from);
-        self.counters.received += 1;
+        self.counters.received = self.counters.received.saturating_add(1);
         // Demultiplex RFC 8489 STUN responses on the shared UDP socket (used for
         // reflexive address discovery); ignore incoming STUN requests on the game port.
         if stun::is_stun(packet) {
@@ -470,7 +472,7 @@ impl ServerEndpoint {
                     sink.on_stun_response(&msg, from);
                 }
             } else {
-                self.counters.malformed += 1;
+                self.counters.malformed = self.counters.malformed.saturating_add(1);
             }
             return;
         }
@@ -479,7 +481,7 @@ impl ServerEndpoint {
         let kind = packet[0] as usize;
         if kind == packet::DATA || kind == packet::DATA_PHASE {
             if packet.len() < d::BYTES + lim::TAG + 1 || packet.len() > lim::MAX_DATAGRAM {
-                self.counters.malformed += 1;
+                self.counters.malformed = self.counters.malformed.saturating_add(1);
                 return;
             }
             let Ok(recv_bytes) = packet[d::RECEIVER..d::RECEIVER + 4].try_into() else {
@@ -487,7 +489,7 @@ impl ServerEndpoint {
             };
             let session_id = u32::from_le_bytes(recv_bytes);
             let Some(session) = self.sessions.get_mut(&session_id) else {
-                self.counters.unknown_session += 1;
+                self.counters.unknown_session = self.counters.unknown_session.saturating_add(1);
                 return;
             };
             // Snapshot path and close state before handing the packet to `Connection::receive`
@@ -521,7 +523,7 @@ impl ServerEndpoint {
         // Client handshake initiation: must be padded to at least `lim::INITIATION_BYTES` (1,200).
         if kind == packet::INITIATION {
             if packet.len() < lim::INITIATION_BYTES {
-                self.counters.malformed += 1;
+                self.counters.malformed = self.counters.malformed.saturating_add(1);
                 return;
             }
             self.handle_initiation(packet, from, now, sink);
@@ -530,7 +532,7 @@ impl ServerEndpoint {
         // Final client handshake confirmation carrying the client's signed identity and hello.
         if kind == packet::CONFIRM {
             if packet.len() < conf::BYTES + crate::layout::proof::BYTES + lim::TAG {
-                self.counters.malformed += 1;
+                self.counters.malformed = self.counters.malformed.saturating_add(1);
                 return;
             }
             self.handle_confirm(packet, from, now, sink);
@@ -541,7 +543,7 @@ impl ServerEndpoint {
         if kind == packet::PUNCH {
             return;
         }
-        self.counters.malformed += 1;
+        self.counters.malformed = self.counters.malformed.saturating_add(1);
     }
 
     // Validates rate limits, injects `transport: { probing: 1 }` into the server hello
@@ -556,7 +558,7 @@ impl ServerEndpoint {
         if !self.allow_handshake(from, now) {
             return;
         }
-        self.counters.initiations += 1;
+        self.counters.initiations = self.counters.initiations.saturating_add(1);
         let require_retry = self.under_load(now);
         let source = direct_source_key(self.local_port, from);
         let prefix = address_prefix(from.ip());
@@ -576,10 +578,10 @@ impl ServerEndpoint {
             now,
             |id| existing_sessions.contains_key(&id),
         ) {
-            self.counters.sent += 1;
+            self.counters.sent = self.counters.sent.saturating_add(1);
             sink.send_packet(&reply, from);
         } else {
-            self.counters.malformed += 1;
+            self.counters.malformed = self.counters.malformed.saturating_add(1);
         }
     }
 
@@ -600,20 +602,20 @@ impl ServerEndpoint {
             // If the pending entry was already consumed, check whether this is a duplicate
             // `CONFIRM` for a live session and re-queue `HANDSHAKE_DONE` if the bytes match.
             let Some(sess_bytes) = packet.get(conf::SESSION..).and_then(|field| field.first_chunk::<4>()) else {
-                self.counters.malformed += 1;
+                self.counters.malformed = self.counters.malformed.saturating_add(1);
                 return;
             };
             let session_id = u32::from_le_bytes(*sess_bytes);
             let Some(session) = self.sessions.get_mut(&session_id) else {
-                self.counters.unknown_session += 1;
+                self.counters.unknown_session = self.counters.unknown_session.saturating_add(1);
                 return;
             };
             if session.confirm_bytes != packet {
-                self.counters.malformed += 1;
+                self.counters.malformed = self.counters.malformed.saturating_add(1);
                 return;
             }
             if session.connection.closed.is_some() {
-                self.counters.stray_replies += 1;
+                self.counters.stray_replies = self.counters.stray_replies.saturating_add(1);
                 return;
             }
             session.connection.confirm_handshake();
@@ -723,6 +725,9 @@ impl ServerEndpoint {
                 return;
             }
             session.notified_close = true;
+            if !closed.remote && closed.reason() == b"reliable data not acknowledged" {
+                self.counters.stalled = self.counters.stalled.saturating_add(1);
+            }
             self.live = self.live.saturating_sub(1);
             if self.draining >= MAX_DRAINING {
                 true
@@ -850,7 +855,7 @@ impl ServerEndpoint {
                 let Some(item) = self.punches.remove(idx) else {
                     break;
                 };
-                self.counters.sent += 1;
+                self.counters.sent = self.counters.sent.saturating_add(1);
                 sink.send_packet(&punch_pkt, item.target);
             } else {
                 idx += 1;
@@ -1057,6 +1062,12 @@ mod tests {
         }
         assert!(server.counters.malformed > 0);
         assert!(server.counters.unknown_session > 0);
+        server.counters.malformed = !0;
+        server.counters.received = !0;
+        server.receive(&[], from, 2001., &mut sink);
+        server.receive(&[0], from, 2002., &mut sink);
+        assert_eq!(server.counters.malformed, !0);
+        assert_eq!(server.counters.received, !0);
         assert!(sink.sessions.is_empty());
         assert!(sink.messages.is_empty());
     }

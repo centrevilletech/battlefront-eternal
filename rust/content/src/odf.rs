@@ -22,6 +22,21 @@ pub fn fnv(name: &str) -> String {
     format!("{h:08x}")
 }
 
+/// The spelling used by the 2005 class readers. Prepared packs may have
+/// decoded the same property hash with a different capitalization.
+pub fn swbf2_key(key: &str) -> &str {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<HashMap<u32, &'static str>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        include_str!("../../../tools/swbf2-property-names.txt")
+            .split_ascii_whitespace()
+            .map(|name| (crate::zero_hash::fnv1a(name), name))
+            .collect()
+    });
+    names.get(&crate::zero_hash::fnv1a(key)).copied().filter(|name| name.eq_ignore_ascii_case(key)).unwrap_or(key)
+}
+
 fn nullish(v: Option<&Value>) -> bool {
     matches!(v, None | Some(Value::Null))
 }

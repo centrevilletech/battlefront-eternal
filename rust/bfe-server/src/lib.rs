@@ -27,6 +27,7 @@ pub mod inbound;
 pub mod lan;
 pub mod lobby;
 pub mod local_server;
+mod replay;
 pub mod master_client;
 pub mod net_metrics;
 pub mod network_contract;

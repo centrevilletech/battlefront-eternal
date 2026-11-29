@@ -1,0 +1,23 @@
+[package]
+name = "bfe-parity"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Measures the engine against the original games: the value the player's own game data states beside the value the running simulation uses, and the generated parity page (docs/parity.md)."
+
+# The library joins and renders, and needs no game data (its tests run on
+# invented records). The `bfe-parity` binary sets battles up from a prepared content
+# folder and reads the live world through the simulation's `parity` module.
+[lib]
+name = "bfe_parity"
+
+[[bin]]
+name = "bfe-parity"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sim = { path = "../sim" }
+content = { path = "../content" }
+bfe-family = { path = "../bfe-family" }

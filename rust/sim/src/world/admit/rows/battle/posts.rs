@@ -123,6 +123,12 @@ pub fn posts(cx: &mut Cx, interns: &mut Call) -> Result<Vec<Post>, AdmitError> {
         };
         let ai = post_ai(desc, index, position, &records, world.get("spawns"));
         let (building, radius) = attached_building(cx, &name).unzip();
+        let (neutralize_time, capture_time) = if cx.battle.family == bfe_family::GameFamily::Swbf2 {
+            (desc.get("neutralizeTime").and_then(Value::as_f64).unwrap_or(neutralize_time),
+             desc.get("captureTime").and_then(Value::as_f64).unwrap_or(capture_time))
+        } else {
+            (neutralize_time, capture_time)
+        };
         out.push(Post { name: cx.intern(interns, &name), label: label.map(|l| cx.intern(interns, &l)), team: to_number(desc.get("team")),
             neutralize_time, capture_time, position,
             capture: desc.get("capture").filter(|v| v.truthy()).map(built).transpose()?,

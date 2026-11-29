@@ -9,6 +9,10 @@ use v8math::{cos, sin};
 use super::controllers::DONE;
 /// A 2005 soldier's walk straight to the seat's reach, after a planned route to it failed.
 const STRAIGHT: f64 = 4.0;
+/// How far above a 2005 hull's origin its boarder's route ends. A walker
+/// standing on its legs keeps its origin a tenth of a metre into the ground
+/// under its feet, and a 2005 route only finds a floor below its goal.
+const SWBF2_BOARD_GOAL_RISE: f64 = 0.5;
 use super::service::VehicleServices;
 use super::world::{kind, HintView, Obj, Ref, World};
 
@@ -110,7 +114,10 @@ impl BoardAgent {
                 return;
             }
             if w.has_helper(cx.agent) {
-                let at = w.unit(vehicle.unwrap()).position;
+                let mut at = w.unit(vehicle.unwrap()).position;
+                if w.uses_swbf2() {
+                    at.y += SWBF2_BOARD_GOAL_RISE;
+                }
                 w.helper_goto(cx.agent, &at, false);
             }
         } else if fsm.state() == STRAIGHT {

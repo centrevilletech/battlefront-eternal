@@ -3478,7 +3478,9 @@ fn native_reliable_edges_spawn_suicide_and_respawn_on_the_assigned_team() {
         bytes
     };
     assert!(!body(&host).alive);
-    host.handle_input("human", &packet(1, 1, welcome.generation, true), 1000.);
+    let spawn = packet(1, 1, welcome.generation, true);
+    assert!(!host.handle_input("human", &spawn[..spawn.len() - 1], 1000.));
+    assert!(host.handle_input("human", &spawn, 1000.));
     host.step(1017., 1_700_000_001_017).unwrap();
     let spawned = body(&host);
     assert!(spawned.alive);

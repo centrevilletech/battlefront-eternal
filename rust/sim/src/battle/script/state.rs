@@ -54,6 +54,8 @@ pub const DEFAULT_ASSAULT_SCORE_LIMIT: u32 = 180;
 pub use DEFAULT_ASSAULT_SCORE_LIMIT as PROVISIONAL_ASSAULT_SCORE_LIMIT;
 /// Provisional Instant Action fallback for Hunt score limits when unconfigured.
 pub const PROVISIONAL_HUNT_SCORE_LIMIT: u32 = 50;
+/// The 2005 game's own Hunt time limit, in seconds (five minutes), when a session sets none.
+pub const DEFAULT_HUNT_MAX_TIME_LIMIT: u32 = 300;
 /// Provisional Instant Action fallback for XL/Uber score limits when unconfigured.
 pub const PROVISIONAL_UBER_SCORE_LIMIT: u32 = 400;
 /// Capture limit returned by `ScriptCB_GetCTFCaptureLimit` when unconfigured.
@@ -181,6 +183,7 @@ pub struct ScriptRulesConfig {
     /// Explicit score target returned by `ScriptCB_GetHuntScoreLimit()`.
     pub hunt_score_limit: Option<u32>,
     /// Explicit time limit in seconds returned by `ScriptCB_GetHuntMaxTimeLimit()`.
+    /// When `None`, [`DEFAULT_HUNT_MAX_TIME_LIMIT`].
     pub hunt_max_time_limit: Option<u32>,
     /// Explicit score target returned by `ScriptCB_GetUberScoreLimit()`.
     pub uber_score_limit: Option<u32>,
@@ -261,7 +264,7 @@ impl ScriptRulesConfig {
     }
 
     pub fn effective_hunt_max_time_limit(&self) -> u32 {
-        self.hunt_max_time_limit.unwrap_or(0)
+        self.hunt_max_time_limit.unwrap_or(DEFAULT_HUNT_MAX_TIME_LIMIT)
     }
 
     pub fn effective_uber_score_limit(&self) -> u32 {
@@ -290,6 +293,8 @@ impl ScriptRulesConfig {
 pub struct UnitClassSetup {
     pub class_name: String,
     pub min_units: i32,
+    /// The admitted unit definition's personal match point requirement.
+    pub points_to_unlock: i32,
     pub max_units: Option<i32>,
 }
 

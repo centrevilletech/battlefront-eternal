@@ -69,6 +69,8 @@ pub fn jetpack(record: &Value) -> Result<Option<Jetpack>, String> {
 
 /// The `ControlSpeed` rows of the 2005 game's soldier class before it reads a
 /// class (forward, strafe, turn): the row a class that names none moves by.
+/// Source: data `ControlSpeed`: the rows the 2005 game's soldier class holds
+/// before it reads a class's own.
 pub const DEFAULT_CONTROL_SPEEDS: [(&str, [f64; 3]); 7] = [
     ("stand", [1.0, 1.0, 1.0]),
     ("crouch", [0.7, 0.6, 1.0]),
@@ -78,26 +80,45 @@ pub const DEFAULT_CONTROL_SPEEDS: [(&str, [f64; 3]); 7] = [
     ("roll", [0.02, 0.02, 0.6]),
     ("tumble", [0.0, 0.0, 0.1]),
 ];
-/// The 2005 soldier class's `SprintAccelerateTime` before it reads a class.
+/// The seconds a sprint takes to reach its full speed.
+/// Source: data `SprintAccelerateTime`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_SPRINT_ACCELERATE_TIME: f64 = 0.5;
-/// Its energy numbers: capacity (`EnergyBar`), the balance a sprint waits for
-/// after exhaustion (`EnergyMinSprint`), moving and idle recovery
-/// (`EnergyRestore`, `EnergyRestoreIdle`), the sprint's drain and the costs
-/// of a jump and a roll.
+/// The energy capacity.
+/// Source: data `EnergyBar`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_BAR: f64 = 100.0;
+/// The balance a sprint waits for after the energy ran out.
+/// Source: data `EnergyMinSprint`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_MIN_SPRINT: f64 = 20.0;
+/// The energy recovered per second while moving.
+/// Source: data `EnergyRestore`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_RESTORE: f64 = 10.0;
+/// The energy recovered per second while standing still.
+/// Source: data `EnergyRestoreIdle`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_RESTORE_IDLE: f64 = 15.0;
+/// The energy a sprint drains per second.
+/// Source: data `EnergyDrainSprint`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_DRAIN_SPRINT: f64 = 20.0;
+/// The energy a jump costs.
+/// Source: data `EnergyCostJump`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_COST_JUMP: f64 = 10.0;
+/// The energy a roll costs.
+/// Source: data `EnergyCostRoll`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_COST_ROLL: f64 = 10.0;
 /// What a jump out of a sprint costs at least; no stock class names its own.
+/// Source: data `EnergyCostJumpSprint`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ENERGY_COST_JUMP_SPRINT: f64 = 30.0;
 /// The take-off speed of its jump is 8 m/s: the `JumpHeight` that gives it
 /// under the soldier's gravity of 18 m/s per second.
+/// Source: data `JumpHeight`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_JUMP_HEIGHT: f64 = 16.0 / 9.0;
+/// The share of the run speed a jump carries forward.
+/// Source: data `JumpForwardSpeedFactor`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_JUMP_FORWARD_SPEED_FACTOR: f64 = 1.3;
+/// The share of the strafe speed a jump carries sideways.
+/// Source: data `JumpStrafeSpeedFactor`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_JUMP_STRAFE_SPEED_FACTOR: f64 = 1.0;
+/// The share of the run speed a roll moves at.
+/// Source: data `RollSpeedFactor`: the 2005 soldier class's value before it reads a class.
 pub const DEFAULT_ROLL_SPEED_FACTOR: f64 = 1.7;
 
 /// A class's `ControlSpeed` row for one posture, read as the game reads its

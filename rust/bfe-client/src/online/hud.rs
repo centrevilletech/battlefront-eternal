@@ -343,6 +343,7 @@ pub struct Prepared {
     shield_max: Vec<f64>,
     shield_icon: u32,
     buildings: Vec<(f64, u32)>,
+    pub(crate) building_classes: Vec<(String, u8)>,
     repair_icon: u32,
     loadouts: Vec<super::mission::Loadout>,
     infantry_weapons: usize,
@@ -391,6 +392,7 @@ pub struct Hud {
     pub reticle_visible: bool,
     pub reticle_relation: f64,
     pub hover_target: Option<super::hud_target::Hovered>,
+    pub(crate) aimed_building: Option<usize>,
     feed: super::hud_feed::Feed,
     team_names: [String; 8],
     // The reticle's target: each admitted weapon's reticle facts, the two
@@ -415,6 +417,7 @@ pub struct Hud {
     // Each placed prop's maximum health and health icon, and the icon of a
     // repair target that has none of its own.
     buildings: Vec<(f64, u32)>,
+    pub(crate) building_classes: Vec<(String, u8)>,
     repair_icon: u32,
 }
 impl Prepared {
@@ -459,6 +462,7 @@ impl Prepared {
             shield_max: vec![],
             shield_icon: 0,
             buildings: vec![],
+            building_classes: Vec::new(),
             repair_icon: 0,
             loadouts: vec![],
             infantry_weapons: defs.weapons.len(),
@@ -709,6 +713,9 @@ impl Prepared {
         // its own HealthTexture, 0 for none.
         result.repair_icon = asset("hud_active_repair_icon", &mut result)?;
         result.buildings = vec![(f64::INFINITY, 0); buildings.len()];
+        if content.family == bfe_family::GameFamily::Swbf2 {
+            result.building_classes.resize_with(buildings.len(), Default::default);
+        }
         for prop in &defs.props {
             let Some(building) = buildings.iter().position(|source| *source == prop.index) else {
                 continue;
@@ -716,6 +723,9 @@ impl Prepared {
             let settings = prop.record.get("settings").unwrap_or(&prop.record);
             let icon = asset(settings.get("HealthTexture").and_then(bfe_content::Value::as_str).unwrap_or(""), &mut result)?;
             result.buildings[building] = (bfe_content::odf::num(settings.get("MaxHealth"), f64::INFINITY), icon);
+            if let (Some(label), Some(class)) = (result.building_classes.get_mut(building), prop.class) {
+                *label = (defs.names.text(class).to_owned(), bfe_content::odf::num(prop.record.get("team"), 0.) as u8);
+            }
         }
         // A droideka's shield is its weapon of base "shield": the bar is
         // the shield over that weapon's MaxShield (Droideka).
@@ -807,7 +817,7 @@ impl Prepared {
             if family == bfe_family::GameFamily::Swbf2 {
                 result.loadouts.push(super::mission::Loadout::of(weapon));
             }
-            let cooked = bfe_sim::world::admit::rows::combat::vehicle_missile_definition(weapon).map_err(|e| e.to_string())?;
+            let cooked = bfe_sim::world::admit::rows::combat::vehicle_weapon_for_family(family, weapon).map_err(|e| e.to_string())?;
             let weapon = &cooked;
             let d = authored_json(weapon);
             let mut row = [0.; W::WORDS];
@@ -1014,6 +1024,7 @@ impl Prepared {
             reticle_visible: true,
             reticle_relation: 4.,
             hover_target: None,
+            aimed_building: None,
             feed: super::hud_feed::Feed::new(self.feed),
             team_names: self.team_names,
             targets: super::hud_target::Targets::new(self.target_classes, self.turrets),
@@ -1030,6 +1041,7 @@ impl Prepared {
             shield_max: self.shield_max,
             shield_icon: self.shield_icon,
             buildings: self.buildings,
+            building_classes: self.building_classes,
             repair_icon: self.repair_icon,
         };
         let bindings = bfe_interface::default_flight_bindings();
@@ -1149,6 +1161,26 @@ impl Hud {
         let id = self.post_meta.iter().find(|post| post.name == name)?.id;
         let post = self.posts.iter().find(|post| post.id == id)?;
         Some((post.row[P::TEAM], post.row[P::TOWARD], post.row[P::PROGRESS], post.row[P::NEUTRALIZE], &post.counts[..post.count]))
+    }
+    /// The capture icon for a soldier of `team` standing at `at` (drawCapture): of the post whose
+    /// capture region holds him (the last one listed, as the HUD's own pass picks it) while his team
+    /// does not hold it, the share of the icon drawn grey from its top, the team whose colour fills
+    /// the rest (0: grey) and, while another team also stands in a neutral post, that team.
+    pub fn capture_gauge(&self, team: u8, at: [f64; 3]) -> Option<(f64, u8, Option<u8>)> {
+        let post = self.posts.iter().rev().find(|post| post.holds(at))?;
+        let owner = post.row[P::TEAM];
+        if owner == f64::from(team) {
+            return None;
+        }
+        if owner != 0. {
+            return Some((post.row[P::NEUTRALIZE].clamp(0., 1.), owner as u8, None));
+        }
+        let toward = post.row[P::TOWARD];
+        let contested = (post.row[P::CONTESTED] != 0.)
+            .then(|| post.counts[..post.count].iter().find(|c| c[PC::TEAM] != toward && c[PC::COUNT] > 0.))
+            .flatten()
+            .map(|c| c[PC::TEAM] as u8);
+        Some(((1. - post.row[P::PROGRESS]).clamp(0., 1.), toward as u8, contested))
     }
     /// Every post as its last summary gave it, for the bench's telemetry:
     /// name, owner, active, the team it turns toward, capture and neutralize
@@ -1874,9 +1906,45 @@ impl Hud {
         resolve_scope_texture(&weapon.scope_name, weapon.sniper_scope)
     }
 
-    pub fn max_health_of(&self, class_id: usize) -> f64 {
-        self.max_health.get(class_id).copied().unwrap_or(300.)
+    /// Current health of a building seen in Space, including a frigate which has no
+    /// turret record. Registered systems can have a mission-assigned health scale. While a
+    /// system's shield is up the panel gives the shield instead, as the 2005 game does.
+    pub(crate) fn building_target(&self, frame: &crate::local::space::Frame, building: usize) -> Option<BuildingTarget> {
+        let (team, health, max, shield) = match frame.system(building) {
+            Some(system) if system.alive => {
+                let up = system.shield > 0. && system.max_shield > 0. && system.max_shield.is_finite();
+                (system.team, system.health, system.max_health, up.then_some((system.shield.min(system.max_shield), system.max_shield)))
+            }
+            Some(_) => return None,
+            None => (self.building_classes.get(building)?.1, self.feed.building_health(building)?, self.buildings.get(building)?.0, None),
+        };
+        let id = super::hud_feed::BUILDING_STATE_ID.checked_add(u32::try_from(building).ok()?)?;
+        if !(health.is_finite() && health > 0. && max.is_finite() && max > 0.) {
+            return None;
+        }
+        let (value, maximum) = shield.unwrap_or((health, max));
+        Some(BuildingTarget { id, team, value: value as f32, maximum: maximum as f32, shielded: shield.is_some() })
     }
+
+    pub fn target_max_health(&self, kind: u32, source: usize) -> Option<f64> {
+        let max = if kind == k::TURRET {
+            self.buildings.get(source)?.0
+        } else {
+            self.class_health(source)
+        };
+        (max.is_finite() && max > 0.).then_some(max)
+    }
+}
+
+/// What the target panel shows of a building in Space: its identity and team, and its health,
+/// or its shield while that is up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BuildingTarget {
+    pub id: u32,
+    pub team: u8,
+    pub value: f32,
+    pub maximum: f32,
+    pub shielded: bool,
 }
 
 fn resolve_scope_texture(scope_name: &str, sniper_scope: bool) -> Option<&str> {
@@ -2439,9 +2507,77 @@ mod heading_tests {
     }
 
     #[test]
-    fn ground_seat_uses_the_vehicle_quaternion_heading_as_it_turns() {
-        use super::{k, r, Holder, Hud, Receiver};
-        let hud = Hud {
+    fn the_capture_icon_shows_the_post_the_soldier_stands_in_while_his_team_does_not_hold_it() {
+        use super::{Post, P, PC};
+        let mut hud = empty_hud();
+        let capture = bfe_content::json::parse(r#"{"type":"box","center":[0,0,0],"size":[4,4,4]}"#).unwrap();
+        let mut row = [0.; P::WORDS];
+        row[P::ACTIVE] = 1.;
+        row[P::TEAM] = 2.;
+        row[P::NEUTRALIZE] = 0.25;
+        hud.posts.push(Post { id: 1, row, label: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
+            counts: [[0.; PC::WORDS]; 8], count: 0, building: false, seen: None, mobile: None });
+        let inside = [0.5, 0.5, 0.5];
+        // An enemy post drains its owner's colour as he neutralises it; outside it, or in his own post, nothing.
+        assert_eq!(hud.capture_gauge(1, inside), Some((0.25, 2, None)));
+        assert_eq!(hud.capture_gauge(1, [9., 0., 0.]), None);
+        assert_eq!(hud.capture_gauge(2, inside), None);
+        // A neutral post fills from the bottom in the colour of the team taking it.
+        let post = &mut hud.posts[0];
+        post.row[P::TEAM] = 0.;
+        post.row[P::TOWARD] = 1.;
+        post.row[P::PROGRESS] = 0.75;
+        assert_eq!(hud.capture_gauge(1, inside), Some((0.25, 1, None)));
+        // Another team in it too: that team, for the flashing part.
+        let post = &mut hud.posts[0];
+        post.row[P::CONTESTED] = 1.;
+        post.count = 2;
+        post.counts[0][PC::TEAM] = 1.;
+        post.counts[0][PC::COUNT] = 1.;
+        post.counts[1][PC::TEAM] = 2.;
+        post.counts[1][PC::COUNT] = 3.;
+        assert_eq!(hud.capture_gauge(1, inside), Some((0.25, 1, Some(2))));
+        // A destroyed post shows none.
+        hud.posts[0].row[P::ACTIVE] = 0.;
+        assert_eq!(hud.capture_gauge(1, inside), None);
+    }
+
+    #[test]
+    fn hover_health_uses_the_placed_guns_damage_scale() {
+        let mut hud = empty_hud();
+        hud.max_health = vec![63., 320.];
+        hud.buildings = vec![(f64::INFINITY, 0), (18., 0)];
+        assert_eq!(hud.target_max_health(super::k::TURRET, 1), Some(18.));
+        assert_eq!(hud.target_max_health(super::k::VEHICLE, 1), Some(320.));
+        assert_eq!(hud.target_max_health(super::k::TURRET, 0), None);
+        assert_eq!(hud.target_max_health(super::k::TURRET, 2), None);
+    }
+
+    #[test]
+    fn a_visible_system_uses_its_current_owner_and_mission_health() {
+        use crate::local::space::{Frame, System};
+        let mut hud = empty_hud();
+        hud.buildings = vec![(700., 0)];
+        hud.building_classes = vec![("relay".to_owned(), 2)];
+        let mut frame = Frame::default();
+        assert!(hud.building_target(&frame, 0).is_none());
+        frame.systems.push(System {
+            building: 0, generation: 4, team: 1, alive: true, health: 12., max_health: 24.,
+            shield: 0., max_shield: 0.,
+        });
+        let id = super::super::hud_feed::BUILDING_STATE_ID;
+        assert_eq!(hud.building_target(&frame, 0), Some(super::BuildingTarget { id, team: 1, value: 12., maximum: 24., shielded: false }));
+        // With its shield up the panel gives the shield, not the hull.
+        (frame.systems[0].shield, frame.systems[0].max_shield) = (5., 40.);
+        assert_eq!(hud.building_target(&frame, 0), Some(super::BuildingTarget { id, team: 1, value: 5., maximum: 40., shielded: true }));
+        frame.systems[0].shield = 0.;
+        assert!(!hud.building_target(&frame, 0).unwrap().shielded);
+        frame.systems[0].alive = false;
+        assert!(hud.building_target(&frame, 0).is_none());
+    }
+
+    fn empty_hud() -> super::Hud {
+        super::Hud {
             loadouts: Vec::new(),
             weapons: Vec::new(),
             mounts: Vec::new(),
@@ -2479,6 +2615,7 @@ mod heading_tests {
             reticle_visible: false,
             reticle_relation: 0.,
             hover_target: None,
+            aimed_building: None,
             feed: super::super::hud_feed::Feed::new(super::super::hud_feed::Tables::default()),
             team_names: Default::default(),
             targets: super::super::hud_target::Targets::new(Vec::new(), Vec::new()),
@@ -2495,8 +2632,15 @@ mod heading_tests {
             shield_max: Vec::new(),
             shield_icon: 0,
             buildings: Vec::new(),
+            building_classes: Vec::new(),
             repair_icon: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn ground_seat_uses_the_vehicle_quaternion_heading_as_it_turns() {
+        use super::{k, r, Holder, Receiver};
+        let hud = empty_hud();
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.own.alive = true;
         receiver.own.id = 1.;

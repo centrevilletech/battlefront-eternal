@@ -528,9 +528,13 @@ impl PageBattle {
             dt,
         );
         let scale = if self.walker { 0.9 } else { 1. };
+        let locked = port.mission.specialist(model.team, model.class_index).is_some()
+            && !port.rosters[usize::from(model.team == 2)].get(model.class_index).is_some_and(|entry| entry.eligible);
         let walker = scene.online.as_ref().is_some_and(|units| units.has_walker_model(class));
+        let saber_enhanced = scene.saber_enhanced;
         if let Some(characters) = scene.characters.as_mut().filter(|_| !walker) {
             // The 2005 soldier stage uses the same model and attachments as the battle.
+            characters.set_saber_enhanced(saber_enhanced);
             let records = characters.preview(
                 &mut scene.bridge,
                 class,
@@ -541,7 +545,7 @@ impl PageBattle {
                 look.index,
                 self.building,
             );
-            scene.draw_deployment_figure(records)?;
+            scene.draw_deployment_figure(records, locked)?;
         } else if let Some(online) = &mut scene.online {
             let records = online.preview(
                 &mut scene.bridge,
@@ -553,12 +557,7 @@ impl PageBattle {
                 look.index,
                 self.building,
             );
-            scene.bridge.r.core.state.reset();
-            scene
-                .bridge
-                .r
-                .interface
-                .draw(&mut scene.bridge.r.core, records);
+            scene.draw_deployment_figure(records..records, locked)?;
         }
         self.pins.clear();
         for (index, post) in port.posts.iter().enumerate() {

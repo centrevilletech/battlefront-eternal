@@ -182,10 +182,18 @@ class EnhancedStreamsTests(unittest.TestCase):
             self.assertEqual((root / "encodes").read_text().splitlines(), ["encode"])
 
     def test_interrupted_encoder_preserves_published_stream(self):
-        def fail(cmd, **kwargs):
-            Path(cmd[-1]).write_bytes(b"unfinished")
-            raise subprocess.CalledProcessError(1, cmd)
-        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.run", fail):
+        class Fail:
+            """An encoder that writes part of its file and stops with an error."""
+            def __init__(self, cmd, **kwargs):
+                Path(cmd[-1]).write_bytes(b"unfinished")
+                self.stdin = open(os.devnull, "wb")
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                self.stdin.close()
+            def wait(self):
+                return 1
+        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", Fail):
             dest = Path(directory) / "pulse.opus"
             for previous in (None, b"previous audio"):
                 if previous is not None:

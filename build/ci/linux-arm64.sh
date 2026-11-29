@@ -57,6 +57,7 @@ wave_crates=(
   bfe-family
   bfe-storage
   xtask
+  bfe-parity
 )
 
 test_pkg_args=()

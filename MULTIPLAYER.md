@@ -1337,9 +1337,30 @@ and clear descriptions of each server's moderation.
   namespaced pack IDs, dependency/version manifests and compatibility checks
   now. Permissions, sandboxing and any opt-in download/distribution flow need
   a later design; automatic downloads are out of scope until then.
-- **Spectators/replays:** the missing-content spectator lobby is part of the
-  design. The timing of 3D spectator cameras and downloadable match replays is
-  open; they stay in planned follow-up unless prioritized.
+- Players can choose Spectate from either deployment screen. Dedicated servers
+  offer the public scores by default. An operator can allow both-team cameras
+  with `"worldSpectators": true` in the server configuration. F6 returns a
+  spectator to play. Left and Right cycle living soldiers and vehicles, F
+  switches to free flight, and M opens the battlefield map.
+- Open **Replays** in the main menu to browse saved battles or turn on
+  recording. Selecting a battle plays it. The library lists recordings from
+  both games in the client user-data folder's `replays/` directory. A
+  dedicated server saves to `replays/` in its state directory when its
+  configuration contains `"recordReplays": true`. Copy a completed
+  `.bfereplay` file into a client's folder to list it there.
+- The command line also accepts `bfe-client --record` and
+  `bfe-client --replay FILE`. P pauses, the bracket keys adjust speed from
+  one quarter to eight times normal, Page Up and Page Down jump between
+  five-second keyframes, and F6 leaves playback. Both games use the spectator
+  cameras. A restricted spectator records and plays only the public scoreboard.
+- Instant Action saves the inputs consumed by the world. Playback checks
+  the simulation revision, prepared content and periodic publication digests.
+  A local seek displays the saved camera image while the simulation advances
+  to that tick in the background. Resuming motion further into a long local
+  tape can take longer.
+  An online recording saves public snapshots and battle events. It can play
+  across simulation revisions with compatible publication records and
+  matching content.
 
 ## Open work
 
@@ -1410,5 +1431,5 @@ Each of these answers a question before the design leans on it:
 | 64-player qualification | Full battles on separate machines meet the tick, bandwidth and delivered-state-age gates |
 | macOS | Signed, notarized builds that self-update |
 | More of Battlefront II | The 2005 maps and modes the README lists as not there yet, and spectator transitions between families |
-| Follow-up | Custom maps/mods, and advanced spectator cameras and replays (timing open); each gets its own implementation and validation plan |
+| Follow-up | Custom maps/mods and downloadable server replays; each gets its own implementation and validation plan |
 | Later consideration | Voice, optional account linking, any global stats proposal; no launch dependency |

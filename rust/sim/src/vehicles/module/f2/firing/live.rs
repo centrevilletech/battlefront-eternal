@@ -60,6 +60,13 @@ pub(crate) struct State {
     emitters: Vec<Option<Emitter>>, weapons: Slab<Mounted>, crafts: Vec<Option<Craft>>, cables: Vec<Cable>,
     phase: [f64; FfPhase::WORDS], supply_result: Calls, output: Block, cable_output: Block, published: Vec<FfHullOut>, locked: StrId, attached: StrId, snapped: StrId, retow: StrId, tripped: StrId, empty: StrId, class_names: [StrId; 4],
 }
+impl State {
+    pub(crate) fn parity_seat_weapon_ammo(&self, slot: usize, seat: usize, weapon: usize) -> Option<f64> {
+        let r = *self.crafts.get(slot)?.as_ref()?.seats.get(seat)?.get(weapon)?;
+        let reserve = self.weapons.get(r)?.state.reserve;
+        Some(if reserve.is_finite() { reserve + 1.0 } else { 0.0 })
+    }
+}
 fn firing_state<'a>(firing: &'a mut Option<State>, strings: &mut crate::store::Strings) -> &'a mut State {
     { firing.get_or_insert_with(|| State { emitters: Vec::with_capacity(1024), weapons: Slab::with_capacity(512), crafts: Vec::with_capacity(128),
         cables: Vec::with_capacity(128), phase: [0.0; FfPhase::WORDS], supply_result: Calls::default(), output: Block::default(), cable_output: Block::default(), published: Vec::with_capacity(128), locked: strings.intern_str("Locked"), attached: strings.intern_str("attached"), snapped: strings.intern_str("snapped"), retow: strings.intern_str("retow"), tripped: strings.intern_str("tripped"), empty: strings.intern_str(""), class_names: FlightClass::NAMES.map(|n| strings.intern_str(n)) }) }

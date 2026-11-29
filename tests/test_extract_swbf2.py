@@ -112,6 +112,16 @@ class PlanningChoiceTests(unittest.TestCase):
 
 
 class ExtractSwbf2Tests(unittest.TestCase):
+    def test_class_properties_fold_names_and_keep_ordered_weapon_slots(self):
+        from extract_swbf2 import _loadout_swbf2, _prop, _prop_dict
+
+        pairs = [("OrdnanceName", "old_round"), ("ORDNANCENAME", "new_round"),
+                 ("weaponNAME2", "invented_launcher"), ("WEAPONCHANNEL2", "1")]
+        self.assertEqual(_prop({"props": pairs}, "ordnancename"), "new_round")
+        self.assertEqual(_prop_dict({"props": pairs})["OrdnanceName"], "new_round")
+        slots = _loadout_swbf2(pairs, soldier=True)
+        self.assertEqual([(slot["weapon"], slot["channel"]) for slot in slots], [("invented_launcher", 1)])
+
     def test_a_post_bleeds_ten_for_each_army_unless_its_class_or_itself_says_otherwise(self):
         from extract_swbf2 import _post_bleed
         from zero_hash import fnv1a

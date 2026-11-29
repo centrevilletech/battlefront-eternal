@@ -46,6 +46,8 @@ pub struct Prepared {
     pub light: crate::online::unit_light::UnitLight,
     pub models: Vec<Model>,
     pub chairs: Vec<super::rider::ChairSeat>,
+    /// Shared lightsaber outer halo texture (`lightsabreglow`) when present in prepared content.
+    pub saber_glow: Option<usize>,
 }
 // Repeated weapon properties follow blade order. A single property is a
 // weapon-wide default; a missing per-blade override leaves other blades intact.
@@ -563,7 +565,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                                     b,
                                     "width",
                                     blade_property(&raw, "LightSaberWidth", blade_number),
-                                    0.06,
+                                    super::saber::DEFAULT_WIDTH,
                                 )?,
                             },
                             turn_on_time: dimension(
@@ -656,7 +658,16 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
         .transpose()?;
     let light = crate::online::unit_light::UnitLight::new(world, lumi);
     let chairs = super::rider::chair_seats(c);
-    Ok(Some(Prepared { models, light, chairs }))
+    let saber_glow = c
+        .content
+        .battle
+        .sides
+        .iter()
+        .find_map(|side| texture_path_in_side(side, "lightsabreglow"))
+        .or_else(|| c.texture_paths.get("lightsabreglow").cloned())
+        .map(|path| c.textures.load(&path))
+        .transpose()?;
+    Ok(Some(Prepared { models, light, chairs, saber_glow }))
 }
 
 #[cfg(test)]

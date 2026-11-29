@@ -13,6 +13,8 @@ pub mod lobby_client;
 pub mod match2005;
 pub mod mission;
 pub mod receiver;
+pub mod recording;
+pub mod stream_player;
 pub mod selection;
 pub mod sitout;
 pub mod replay;
@@ -93,5 +95,6 @@ pub mod buildings;
 pub mod animated_props;
 
 mod space_doors;
+pub(crate) mod ground_doors;
 #[cfg(test)]
 mod swbf2_guns_census;

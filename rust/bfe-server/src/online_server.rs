@@ -246,7 +246,7 @@ impl OnlineServer {
         let (players, udp_port) = self
             .udp
             .as_ref()
-            .and_then(|u| u.lock().ok().map(|g| (g.players().len(), Some(g.port()))))
+            .and_then(|u| u.lock().ok().map(|g| (g.player_count(), Some(g.port()))))
             .unwrap_or((0, None));
         let max_players = self.config.max_players.unwrap_or(64);
         let port = udp_port.or(self.config.game_port).unwrap_or(18451);

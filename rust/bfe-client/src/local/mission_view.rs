@@ -302,6 +302,7 @@ pub struct Observation {
     pub(crate) deploying: bool,
     /// Per team, per admitted class (in `admission` order): whether a human could take it now.
     pub(crate) class_room: [Vec<bool>; 2],
+    pub(crate) specialists: [bfe_sim::battle::spawning::Specialists; 2],
     pub(crate) timer: Option<(Label, u32)>,
     pub(crate) bodies: Vec<Body>,
     /// Every other player's name point (an online battle's; none in Instant Action).
@@ -362,6 +363,7 @@ impl Observation {
             deploy_ready: false,
             deploying: false,
             class_room: [Vec::with_capacity(32), Vec::with_capacity(32)],
+            specialists: Default::default(),
             wave: None,
             timer: None,
             map_hidden: false,
@@ -402,6 +404,7 @@ impl Observation {
         out.timer = self.timer;
         out.deploy_ready = self.deploy_ready;
         out.deploying = self.deploying;
+        out.specialists = self.specialists;
         for (to, from) in out.class_room.iter_mut().zip(&self.class_room) {
             to.clone_from(from);
         }
@@ -506,6 +509,7 @@ impl History {
         out.deploying = world.local_deployment_chosen();
         out.wave = world.local_spawn_due(tick);
         let admission = out.admission.clone();
+        out.specialists = [1, 2].map(|team| world.mission_specialists(team));
         for (team, room) in out.class_room.iter_mut().enumerate() {
             room.clear();
             room.extend(admission.teams[team].classes.iter().map(|class| {

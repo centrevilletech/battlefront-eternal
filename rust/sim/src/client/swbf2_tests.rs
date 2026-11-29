@@ -17,7 +17,7 @@ use bfe_content::{
 use bfe_family::GameFamily;
 
 const DT: f64 = 1.0 / 60.0;
-const TICKS: usize = 160;
+const TICKS: usize = 205;
 
 // Invented class numbers chosen to exercise ramps, drains and rolls quickly.
 fn tuning() -> Tuning {
@@ -67,12 +67,12 @@ fn class() -> Soldier {
 // press roll on an empty bar, then stand still.
 fn command(tick: usize) -> (MoveInput, Actions) {
     let strafe = (64..72).contains(&tick);
-    let idle = (130..140).contains(&tick);
+    let idle = (171..181).contains(&tick);
     let forward = if strafe || idle { 0.0 } else { 1.0 };
     let right = if strafe { -1.0 } else { 0.0 };
     let input = MoveInput { forward, right, turn: if tick % 7 == 0 { 0.4 } else { 0.0 }, ..MoveInput::default() };
-    let sprint = (5..30).contains(&tick) || (96..140).contains(&tick);
-    (input, Actions { sprint, roll: [34, 52, 66, 125].contains(&tick), ai: false })
+    let sprint = (5..30).contains(&tick) || (96..181).contains(&tick);
+    (input, Actions { sprint, roll: [34, 52, 66, 166].contains(&tick), ai: false })
 }
 
 struct Step0 { soldier: Soldier, state: State, bytes: Vec<u8> }

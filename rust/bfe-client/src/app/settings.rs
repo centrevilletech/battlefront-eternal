@@ -940,6 +940,7 @@ impl AppSettingsStore {
             None
         };
         let patch = SettingsPatch {
+            record_battles: self.desktop.record_battles,
             enhanced_sound: self.desktop.enhanced_sound,
             content_dir: Some(
                 self.desktop

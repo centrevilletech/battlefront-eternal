@@ -30,7 +30,7 @@ pub struct TurretGeometry {
 /// buildRig and Turret's constructor from the placed instance and model.
 /// This does not apply Turret.present: attachTurrets receives the bind rig,
 /// even when a drum is authored with a half-turn of its own.
-pub fn turret_geometry(instance: &Value, model: &Value, index: usize) -> Result<TurretGeometry, AdmitError> {
+pub fn turret_geometry(instance: &Value, model: &Value, index: usize, swbf2: bool) -> Result<TurretGeometry, AdmitError> {
     let settings = instance.get("settings").ok_or_else(|| error("turret has no settings"))?;
     let records = model.get("bones").and_then(Value::as_array).ok_or_else(|| error("turret has no bones"))?;
     let placement = matrix(instance.get("matrix"))?;
@@ -87,6 +87,10 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize) -> Result<
     let wrap = yaw.is_some_and(|p| p[0] > 0. && p[0] <= std::f64::consts::PI && p[1] >= std::f64::consts::PI && p[1] < 2.*std::f64::consts::PI);
     let yaw_limits = yaw.filter(|p| wrap || p[0] > -std::f64::consts::PI + 1e-4 && p[1] < std::f64::consts::PI - 1e-4);
     let gun_pitch = pair("AimerPitchLimits", [-45.*DEG, 45.*DEG]);
+    // The 2005 gun turns only where both its aimer's limits and its seat's view limits allow; the 2004
+    // gun anywhere either allows.
+    let gun_pitch_limits = if swbf2 { swbf2_gun_pitch(gun_pitch, pitch_limits) }
+        else { [v8math::min(gun_pitch[0], pitch_limits[0]), v8math::max(gun_pitch[1], pitch_limits[1])] };
     // EyePointOffset seeds center in authored property order. scanVector is
     // intentionally permissive for the dish turret's malformed eye string.
     let (mut eye, mut center, mut offset) = ([0.;3], [0.;3], [0.;3]);
@@ -98,7 +102,7 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize) -> Result<
     let num = |name, fallback| odf::num(key(name), fallback);
     let authored = PtSettings { facing: v8math::atan2(placement[8], placement[10]),
         position: [placement[12], placement[13], placement[14]], matrix: placement, pitch_limits, yaw_limits, wrap_yaw: wrap,
-        gun_pitch_limits: [v8math::min(gun_pitch[0], pitch_limits[0]), v8math::max(gun_pitch[1], pitch_limits[1])],
+        gun_pitch_limits,
         gun_yaw_limits: pair("AimerYawLimits", [-30.*DEG,30.*DEG]), turn_rate: num("MaxTurnSpeed",2.), filter: num("TurnFilter",10.),
         gun_pitch_rate: num("AimerPitchRate",1.), gun_yaw_rate: num("AimerYawRate",2.), yaw_factor: num("YawTurnFactor",1.), pitch_factor: num("PitchTurnFactor",1.),
         camera_eye: eye, camera_center: center, camera_offset: offset, camera_tilt: num("TiltValue",0.)*DEG,
@@ -111,6 +115,27 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize) -> Result<
     let rider = anim.map(|v| Rider { clip: Some(format!("human_{}", odf::to_text(Some(v)).to_lowercase())), anim: None,
         nine_pose: key("Pilot9Pose").is_some_and(Value::truthy) });
     Ok(TurretGeometry { settings: authored, state, rider, shootable: num("2b60e217",1.) != 0. })
+}
+
+/// A 2005 mounted gun's pitch range (up-positive radians): its aimer's
+/// AimerPitchLimits within its seat's PitchLimits (already turned
+/// up-positive), else the aimer's own where the two do not meet.
+pub fn swbf2_gun_pitch(aimer: [f64; 2], view: [f64; 2]) -> [f64; 2] {
+    let (low, high) = (v8math::max(aimer[0], view[0]), v8math::min(aimer[1], view[1]));
+    if low <= high { [low, high] } else { aimer }
+}
+
+#[cfg(test)]
+mod gun_pitch_tests {
+    use super::{swbf2_gun_pitch, DEG};
+
+    #[test]
+    fn a_2005_gun_turns_where_its_aimer_and_its_seat_both_allow() {
+        // Seat -10 60 down-positive is -60..10 up; aimer -30..20: the gun turns -30..10.
+        assert_eq!(swbf2_gun_pitch([-30. * DEG, 20. * DEG], [-60. * DEG, 10. * DEG]), [-30. * DEG, 10. * DEG]);
+        // Ranges that do not meet leave the aimer's own.
+        assert_eq!(swbf2_gun_pitch([20. * DEG, 40. * DEG], [-50. * DEG, 10. * DEG]), [20. * DEG, 40. * DEG]);
+    }
 }
 
 /// F2Seats.attachTurrets' identities and the Building.sphere observation at

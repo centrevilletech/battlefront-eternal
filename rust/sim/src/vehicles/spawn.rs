@@ -40,6 +40,7 @@ pub fn footprints_overlap(a_center: &Vector3, a_size: &Vector3, ma: &[f64; 16], 
 /// its respawn time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlotDesc {
+    pub name: String,
     pub matrix: [f64; 16],
     pub post: Option<String>,
     /// `slot.desc.team`, as a number where it is one (None where unset).
@@ -56,6 +57,7 @@ pub struct SlotDesc {
 impl SlotDesc {
     /// A pad from the content's record.
     pub fn of(desc: &Value) -> SlotDesc {
+        let name = desc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let matrix = desc.get("matrix").and_then(Value::as_array).map(|m| std::array::from_fn(|i| m.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN))).unwrap_or([f64::NAN; 16]);
         let classes = match desc.get("classes") {
             // The content keeps an object's keys in JavaScript's order.
@@ -63,6 +65,7 @@ impl SlotDesc {
             _ => Vec::new(),
         };
         SlotDesc {
+            name,
             matrix,
             post: desc.get("post").filter(|p| p.truthy()).and_then(Value::as_str).map(str::to_string),
             team: desc.get("team").and_then(Value::as_f64),

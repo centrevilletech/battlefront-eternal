@@ -196,6 +196,7 @@ fn shuffle(list: &mut [String]) {
 /// Transition requested by the front-end shell.
 #[derive(Clone, Debug)]
 pub enum ShellTransition {
+    PlayReplay(std::path::PathBuf),
     /// Enter an Instant Action battle (`BattleRequest` with optional playlist).
     StartInstantAction(BattleRequest),
     /// Start a local hosted `bfeserver` via `HostController::start(&HostOptions)`
@@ -631,6 +632,7 @@ fn planet_overlay(kind: LoadingScreenKind, planet: &str, word: &str) -> Option<(
 }
 
 pub struct ShellHost {
+    pub(super) replay_browser: Option<super::replay_browser::Browser>,
     /// The front end's movies for 2004 (`swbf1`), in the player's own game archives.
     pub(super) movie_library: bfe_shell::movies::MovieLibrary,
     pub movies: bfe_shell::movies::MoviePlayer,
@@ -815,6 +817,7 @@ impl ShellHost {
         let blur = super::page_blur::PageBlur::new(&core.gl, size)?;
         core.state.reset();
         let mut host = Self {
+            replay_browser: None,
             movie_library: Default::default(),
             movies: Default::default(),
             right_movies: Default::default(),
@@ -2050,6 +2053,9 @@ impl ShellHost {
 
         if let Some(action) = self.app.take_action() {
             match action {
+                ShellAction::OpenReplays => {
+                    self.replay_browser = Some(super::replay_browser::Browser::open(settings,self.content_dir.clone()));
+                }
                 ShellAction::LaunchBattle(req) => {
                     return Some(ShellTransition::StartInstantAction(req));
                 }
@@ -2106,6 +2112,13 @@ impl ShellHost {
         settings: &mut AppSettingsStore,
         audio_router: &SharedAudioRouter,
     ) -> Option<ShellTransition> {
+        if self.app.popup.is_none() {
+            if let Some(browser) = &mut self.replay_browser {
+                let (leave, transition) = browser.key(key, settings);
+                if leave { self.replay_browser = None; }
+                return transition;
+            }
+        }
         if std::env::var_os("BFE_MENU_INPUT_TRACE").is_some() {
             eprintln!("[menu input] {:?} key={key:?}", self.app.current_screen());
         }
@@ -2248,6 +2261,7 @@ impl ShellHost {
     }
 
     pub fn handle_cursor_move(&mut self, x_px: f64, y_px: f64) {
+        if self.replay_browser.is_some() { return; }
         if self.page_active() {
             match self.page.hit(x_px, y_px) {
                 Some(bfe_shell::page::Hit::Look(i)) => self.page.dropdown_cursor = i,
@@ -2313,6 +2327,7 @@ impl ShellHost {
         settings: &mut AppSettingsStore,
         audio_router: &SharedAudioRouter,
     ) -> Option<ShellTransition> {
+        if self.replay_browser.is_some() && self.app.popup.is_none() { return None; }
         if !self.page.input_matches(&self.app) {
             return self.flush_events(settings, audio_router);
         }
@@ -2484,6 +2499,7 @@ impl ShellHost {
     }
 
     pub fn handle_wheel(&mut self, _x_px: f64, _y_px: f64, dy: f64, settings: &mut AppSettingsStore) {
+        if self.replay_browser.is_some() { return; }
         if self.is_interface_options_active() {
             let event = self
                 .options_ctrl

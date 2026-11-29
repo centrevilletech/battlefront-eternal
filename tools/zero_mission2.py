@@ -293,7 +293,8 @@ def read_record(path):
 
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
-    from prepare import Ran, audio_jobs, emit, ffmpeg_ok, has_modules, run_steps, run_tool, step, why
+    from prepare import (Ran, SoundStage, audio_jobs, clear_stream_sessions, emit, ffmpeg_ok, has_modules, run_steps,
+                         run_tool, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
     from zero_scripts2 import script_chain, script_index
@@ -318,6 +319,7 @@ def prepare_opening(args, *, initializing=False):
         else:
             path.unlink()
     products.clear_workspaces(PUBLIC)
+    clear_stream_sessions(PUBLIC)
     clean_temporaries(PUBLIC / "audio/enhanced")
     version = state.data.get("swbf2Version")
     if rebuilding_old or state.data.get("family") != "swbf2" or type(version) is not int or not 0 < version <= PREPARED_VERSION:
@@ -338,7 +340,8 @@ def prepare_opening(args, *, initializing=False):
         state.save(complete=False, failed=["missions"], failures=[{"id": "missions", "error": str(error)}])
         emit("error", message=str(error))
         return 1
-    with tempfile.TemporaryDirectory() as directory:
+    sound_stage = SoundStage(args.jobs)
+    with stream_session(PUBLIC) as directory:
         sides = {}
         sounds = {}
         inputs = {}
@@ -422,9 +425,9 @@ def prepare_opening(args, *, initializing=False):
             def enhance(b=bank):
                 if any(not state.done(world) for world in sounds[b]):
                     return False
-                return run_tool("enhance_audio.py", b, "--jobs", audio_jobs(args.jobs), "--stream-session", directory)
+                return sound_stage.run(b, "--stream-session", directory)
             steps.append(step(key, "extra", f"Enhancing sound: {bank}", 6, available, enhance,
-                              after=("map:",), cores=audio_jobs(args.jobs)))
+                              after=("map:",), cores=audio_jobs(args.jobs), group=("sound", sound_stage.at_once)))
         sizes = step_sizes(GAME, manifests_by_map)
         emit("plan", total=sum(s[3] for s in steps), steps=[
             dict(key=k, phase=p, label=l, weight=w, available=a, size=sizes.get(k, 0)) for k,p,l,w,a,*_ in steps])

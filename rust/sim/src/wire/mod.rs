@@ -5,6 +5,7 @@ pub mod owner;
 pub mod buffered;
 pub(crate) mod module;
 pub mod records;
+pub mod recording;
 pub mod bounds;
 pub use bfe_presentation::network::position::PositionBounds;
 pub mod ring;

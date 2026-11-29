@@ -37,6 +37,10 @@ pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
             // The display host has a screen-copy material. Keep the particle on the CPU quad path.
             geometry["blend"] = "refraction".into();
         }
+        if geometry["blend"] == "blur" && geometry["haze"].is_array() {
+            // Heat haze (the Enhanced exhaust's hot air) bends the same screen copy.
+            geometry["blend"] = "haze".into();
+        }
         if geometry["type"] == "streak" {
             // Adjacent samples define the strip even when both particle velocities are zero.
             geometry["type"] = "trail".into();

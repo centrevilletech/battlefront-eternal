@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-31`. Preview 391 used protocol 4 and
-`bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-32`. Preview 393 used protocol 5 and
+`bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. The 2005 game is open for testing.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-31` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-32` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -932,7 +932,8 @@ in a release build.
 
 The client and server ship together on protocol 5. The additional Battlefront II
 records carry flag state, hero offers and melee contacts. Simulation
-`bfe-sim-31` includes the changed Battlefront II navigation. Older release
+`bfe-sim-32` includes the changed Battlefront II navigation, command post
+times, vehicle values, doors, bots and specialist unlocks. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 
@@ -968,3 +969,21 @@ which refuses a binary that contains the marker.
 The version source is `rust/sim/schema/transport-layout.json`. Change it there,
 then rebuild the derived files with `rust/xtask/`; `build/ci/check-generated.sh`
 verifies them.
+
+## Spectator slots
+
+Servers advertise an optional `spectators` field in discovery for both games.
+The values are `scores` and `world`. A missing or unknown value leaves the
+ordinary join available. A spectator requests the advertised view in the
+sealed client hello with `"spectate":"scores"` or `"spectate":"world"`.
+A scores join offers the existing sit-out role, using the ordinary match
+token and record negotiation in a 2005 battle. A world join must receive a
+spectator welcome before it starts. Ordinary hellos and the required wire,
+simulation and record revisions for both games stay the same.
+
+Eight spectator slots share the server's authentication and address limits.
+They have no team and do not count towards the player limit or minimum to start.
+By default they receive the lobby score table and public chat. Setting
+`"worldSpectators":true` in the server config permits a camera over both
+teams. That camera receives snapshots and can acknowledge them, with no
+character, input mailbox, team channel or authority over the match.

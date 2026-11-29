@@ -192,6 +192,8 @@ pub enum StartupContentState {
         started_at: Instant,
         /// The games this run prepares: the one running, the ones done and the ones after it.
         queue: super::first_run::PrepQueue,
+        /// The record that the Enhanced sound stage runs, which only a run the system ends leaves.
+        sound: super::sound_stage::Mark,
     },
     /// A checked content export is staged without blocking the window.
     /// An import or export running on a worker thread (`transfer`).
@@ -413,15 +415,34 @@ impl StartupContentState {
     /// Starts preparing `queue.running` from `game_dir` into `target_dir`; the games in
     /// `queue.next` follow it, each when the one before is complete.
     pub fn start_games(
-        queue: super::first_run::PrepQueue,
+        mut queue: super::first_run::PrepQueue,
         game_dir: &Path,
         target_dir: &Path,
         store: &mut AppSettingsStore,
     ) -> Result<Self, String> {
+        use super::sound_stage::{self, Next};
         let family = queue.running;
+        // After a sound stage the system ended, the stage runs narrower; at the floor the
+        // Enhanced sound is left out for now and the game plays the Classic sound.
+        let mut width = 1.;
+        if store.desktop.enhanced_sound != Some(false) {
+            match sound_stage::next(&store.paths.user_data) {
+                Next::Width(w) => width = w,
+                Next::LeaveOut => {
+                    eprintln!("Enhanced sound left out for now: the system ended the last three sound stages");
+                    store.desktop.enhanced_sound = Some(false);
+                    queue.sound_left_out = true;
+                }
+            }
+        }
+        let mut options = super::first_run::options_for(family, game_dir, target_dir, store, false);
+        if width < 1. {
+            eprintln!("Enhanced sound stage at {width} of its width after a run the system ended");
+            options.env.insert(sound_stage::WIDTH_ENV.into(), width.to_string());
+        }
         // Spawn the background preparation pipeline and record its initial snapshot.
         let session = PrepareSession::start_with_timings(
-            super::first_run::options_for(family, game_dir, target_dir, store, false),
+            options,
             Some(store.paths.timings_file.clone()),
             Some(store.paths.prepare_log_file.clone()),
         )?;
@@ -442,6 +463,7 @@ impl StartupContentState {
             target_dir: target_dir.to_path_buf(),
             started_at: Instant::now(),
             queue,
+            sound: sound_stage::Mark::new(&store.paths.user_data, width),
         })
     }
 
@@ -544,6 +566,7 @@ impl StartupContentState {
             latest,
             target_dir,
             queue,
+            sound,
             ..
         } = self
         else {
@@ -555,6 +578,9 @@ impl StartupContentState {
         while let Ok(snap) = session.events.try_recv() {
             *latest = snap;
             changed = true;
+        }
+        if changed {
+            sound.started(&latest.steps);
         }
         // The time left the screen shows moves steadily from frame to frame.
         let now = Instant::now();
@@ -582,6 +608,8 @@ impl StartupContentState {
         if !changed || !(latest.complete || latest.status == "failed" || latest.status == "cancelled") {
             return None;
         }
+        // Ended with this client watching: the sound stage's record goes.
+        sound.finish();
         let family = queue.running;
         // What this run measured paces the next preparation on this computer, whatever its end.
         super::pace::learn(&mut queue.book, latest, family);
@@ -642,6 +670,27 @@ impl StartupContentState {
             return Some(ready);
         }
 
+        // Only its Enhanced sound steps failed (the tools already tried them narrower): the game
+        // plays with the Classic sound for now, and the Enhanced sound can be added later.
+        if latest.status != "cancelled" && latest.enhanced_sound && super::sound_stage::only_sound_failed(&latest.steps) {
+            if let Some(game) = latest.game.as_ref().map(PathBuf::from) {
+                eprintln!("Enhanced sound left out for now: only its steps failed");
+                store.desktop.enhanced_sound = Some(false);
+                let target = target_dir.clone();
+                let mut queue = std::mem::take(queue);
+                queue.sound_left_out = true;
+                queue.resumed = true;
+                queue.shown_left = None;
+                match Self::start_games(queue, &game, &target, store) {
+                    Ok(state) => *self = state,
+                    Err(error) => {
+                        let setup = super::first_run::Setup::failure(plain_failure(&error), Some(game), Vec::new());
+                        *self = Self::FirstRun(Box::new(setup));
+                    }
+                }
+                return None;
+            }
+        }
         // Surface preparation failures or cancellations on the loader screen.
         let msg = super::first_run::failure_message_for(target_dir, family, latest);
         let game = latest.game.as_ref().map(PathBuf::from);
@@ -990,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn client_2004_import_declines_swbf2_archive_and_keeps_settings_unchanged() {
+    fn client_import_takes_a_2005_archive_of_its_generation_and_keeps_settings_unchanged() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1077,26 +1126,38 @@ mod tests {
         )
         .unwrap();
 
-        // Client's 2004 import must decline the 2005 archive and leave settings untouched.
-        let mut work = crate::app::first_run::TransferWork::start_import(
-            archive,
-            &store,
-            Some(saved_2004.clone()),
-        );
-        let outcome = loop {
+        // The client imports 2005 archives now. Tools of another 2005 generation (this build's
+        // own) refuse this one before anything is written; tools of its generation take it.
+        // Either way the work itself leaves the saved settings alone.
+        let wait = |mut work: crate::app::first_run::TransferWork| loop {
             if let Some(done) = work.poll() {
                 break done;
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        assert!(
-            outcome.is_err(),
-            "2004 client import must decline a 2005 archive"
-        );
+        let refused = wait(crate::app::first_run::TransferWork::start_import(
+            archive.clone(),
+            &store,
+            Some(saved_2004.clone()),
+        ))
+        .unwrap_err();
+        assert!(refused.contains("another version"), "{refused}");
+        assert!(!user_data.join("content-imports").read_dir().is_ok_and(|mut d| d.any(|e| e
+            .is_ok_and(|e| e.file_name().to_string_lossy().starts_with("content-")))));
+        let mut with_tools = paths.clone();
+        with_tools.project_root = root.clone();
+        let imported = wait(crate::app::first_run::TransferWork::start_import(
+            archive,
+            &AppSettingsStore::load(with_tools),
+            Some(saved_2004.clone()),
+        ))
+        .unwrap();
+        assert!(imported.starts_with(user_data.join("content-imports")));
+        assert!(super::super::games::prepared_games(&imported, Some(&tools)).swbf2);
         assert_eq!(
             std::fs::read_to_string(&paths.settings_file).unwrap(),
             initial_bytes,
-            "declined 2005 archive must never repoint or modify saved 2004 settings"
+            "an import's work never repoints or modifies saved settings"
         );
 
         // A saved library also wins over a different 2004 library found on this computer.

@@ -106,6 +106,13 @@ pub fn prepared_games(content_root: &Path, tools_dir: Option<&Path>) -> Prepared
     PreparedGames { swbf1, swbf2 }
 }
 
+/// The preparation tools' folder whose `content-version.json` the startup check reads, or
+/// none for the versions this build carries.
+pub fn tools_dir(store: &super::settings::AppSettingsStore) -> Option<std::path::PathBuf> {
+    Some(store.paths.project_root.join("tools"))
+        .filter(|dir| dir.join("content-version.json").is_file())
+}
+
 /// The name a player knows a game by, with its year.
 pub fn game_name(family: GameFamily) -> &'static str {
     match family {

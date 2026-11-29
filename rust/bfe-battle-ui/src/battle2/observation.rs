@@ -93,6 +93,8 @@ impl<'a> BattleView<'a> {
             hero_offer: None,
             names: &[],
             enter_prompt: None,
+            capture: None,
+            tooltip: None,
         }
     }
 }

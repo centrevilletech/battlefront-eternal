@@ -26,6 +26,7 @@ pub mod core;
 pub mod animated;
 pub mod debris;
 pub mod fleet_posts;
+pub mod ground_doors;
 pub mod held_bodies;
 pub mod human;
 pub mod human_owned;

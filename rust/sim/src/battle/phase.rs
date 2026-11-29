@@ -164,13 +164,13 @@ pub fn update_battle_with_scratch<W: PhaseWorld + ?Sized>(
         world.mobile_event(s, &event);
     }
     if ai {
-        if let Some(waves) = rules.mission_waves() { if dt > 0.0 { waves.advance(s); } }
+        if let Some((waves, _)) = rules.mission_waves() { if dt > 0.0 { waves.advance(s); } }
         else { spawning::clock(s, dt, world); }
     }
     rules.tick(s, dt, strings, &stats_active, world);
     step_flags(dt, s, world, scratch, rules);
     if ai {
-        if let Some(waves) = rules.mission_waves() { if dt > 0.0 { waves.update(s, strings, world, random, &mut scratch.spawning); } }
+        if let Some((waves, scores)) = rules.mission_waves() { if dt > 0.0 { waves.update(s, strings, world, random, &mut scratch.spawning, scores); } }
         else { spawning::update_characters_with_scratch(s, dt, strings, world, random, &mut scratch.spawning); }
     }
 }

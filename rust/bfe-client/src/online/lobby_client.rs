@@ -5,7 +5,6 @@
 //! when the player has that battle's content.
 use super::{lobby::Lobby, match2005::{self, Expected, Joined}};
 use bfe_transport::{connection::Lane, endpoint::Endpoint};
-use std::time::Duration;
 
 pub struct LobbyClient {
     pub endpoint: Box<Endpoint>,
@@ -109,9 +108,11 @@ impl LobbyClient {
                 self.lobby.admit(joined.plan.clone());
                 self.joined = Some(joined);
                 for (text, bytes, now) in self.held.drain() { self.lobby.message(text, &bytes, now)?; }
-            } else if self.endpoint.now() - self.connecting_at >= Duration::from_secs(30).as_millis() as f64 {
-                return Err(self.endpoint.waiting_reason().unwrap_or_else(|| "battle connection timed out".into()));
             }
+        }
+        let admitted = self.joined.is_some() && (self.lobby.notice.is_some() || self.lobby.next.is_some());
+        if super::client::join_timed_out(self.connecting_at, self.endpoint.now(), admitted) {
+            return Err(self.endpoint.waiting_reason().unwrap_or_else(|| "battle connection timed out waiting for admission".into()));
         }
         // The server drops a peer it has not started after three minutes of
         // silence: its pings are answered in the same pump that read them.

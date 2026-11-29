@@ -297,6 +297,12 @@ fn engine_burns(state: bfe_sim::space::flight::SpaceFlightState) -> bool {
     state != bfe_sim::space::flight::SpaceFlightState::Landed
 }
 
+/// The Enhanced idle shimmer: a craft resting on a deck with its pilot aboard
+/// has its engines warm.
+fn engine_idles(state: bfe_sim::space::flight::SpaceFlightState, piloted: bool) -> bool {
+    piloted && state == bfe_sim::space::flight::SpaceFlightState::Landed
+}
+
 /// How far down the Enhanced deck effect looks for a surface under a craft.
 pub(crate) const DECK_REACH: f64 = 12.;
 
@@ -527,7 +533,7 @@ impl SpaceEffects {
             };
             // The fleet draws the rig at this lift (local::flight_view, push_drawn).
             let lift = 1.0 - (h.previous.gear + alpha * (h.current.gear - h.previous.gear));
-            fx.ship_drawn(body, shown, engine_burns(h.state), deck, lifting, ground, lift, (h.health / h.max_health).clamp(0., 1.));
+            fx.ship_drawn(body, shown, engine_burns(h.state), deck, lifting, ground, lift, engine_idles(h.state, h.piloted), (h.health / h.max_health).clamp(0., 1.));
         }
         for (slot, r) in &frame.rounds {
             let Some(class) = self.weapons.get(&r.weapon).and_then(|w| w.mount).filter(|_| r.active) else {
@@ -549,7 +555,7 @@ impl SpaceEffects {
                 rotation: rotation(r.velocity),
                 velocity: r.velocity,
             };
-            fx.ship_drawn(body, shown, true, 0., false, f64::INFINITY, 1., 1.);
+            fx.ship_drawn(body, shown, true, 0., false, f64::INFINITY, 1., false, 1.);
         }
     }
 
@@ -1123,6 +1129,14 @@ mod tests {
         use bfe_sim::space::flight::SpaceFlightState as S;
         assert!(!super::engine_burns(S::Landed));
         assert!([S::TakingOff, S::Flying, S::Landing].into_iter().all(super::engine_burns));
+    }
+
+    #[test]
+    fn an_engine_idles_only_at_rest_with_its_pilot_aboard() {
+        use bfe_sim::space::flight::SpaceFlightState as S;
+        assert!(super::engine_idles(S::Landed, true));
+        assert!(!super::engine_idles(S::Landed, false));
+        assert!([S::TakingOff, S::Flying, S::Landing].into_iter().all(|state| !super::engine_idles(state, true)));
     }
 
     #[test]

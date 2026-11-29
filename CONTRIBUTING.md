@@ -18,6 +18,21 @@ Bug reports, fixes, tests and documentation are all welcome.
   pull request you agree that your contribution is licensed under the same
   terms, and you confirm you have the right to license it that way.
 
+## Read these first
+
+Before you change code, read two short pages:
+
+- [docs/crate-map.md](docs/crate-map.md): what each crate and tool owns, what
+  it may depend on, and where to make the most common changes.
+- [docs/invariants.md](docs/invariants.md): the rules no change may break
+  (the fixed 60 Hz simulation, determinism across machines, the server owning
+  the battle, wire versions, the released 2004 game, no game files, no
+  `unsafe` or new 64-bit integers, no allocation on hot paths, saved files,
+  Classic and Enhanced), with the test or check that enforces each one.
+
+A pull request that has to break one of the invariants says so at the top of
+its description; that is the maintainer's decision.
+
 ## Getting set up
 
 [docs/development.md](docs/development.md) covers setup, preparing data
@@ -29,6 +44,8 @@ need data prepared from your own Steam or GOG copy of the game they use.
 
 - Keep a pull request to one change, and add a test where you can.
 - Run `cargo xtask check` and `cargo test --locked` in `rust/` before opening it.
+- Run the checks [docs/invariants.md](docs/invariants.md) names for the parts
+  you touched.
 - Say what changed and how you checked it, including which maps you tried.
 - In player-facing text, say what works today separately from what is
   planned, and don't use em dashes.

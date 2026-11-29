@@ -293,8 +293,24 @@ impl Source {
         let identity = connection.unit.and_then(|r| store.unit.get(r).map(|u| (r.slot as f64, u.generation))).unwrap_or((0., 0.));
         let index = self.eligibility(w,tick,epoch,team)?; let eligibility = &self.eligibility[index];
         let connection = crate::battle::f4_connections::wire_view_in(w.battle,store,&handle).ok_or("own spectator correction not implemented")?;
+        // The team cache holds shared capacity. Each connection's own menu also reflects its match points.
+        let mut personal_classes = [0.; crate::battle::spawning::CLASS_CAPACITY];
+        let classes = if let Some((rules, waves)) = crate::battle::f4_tail::event_rules_in(w.battle)
+            .and_then(|rules| Some((rules, rules.waves.as_ref()?))).filter(|(_, waves)| waves.tracks_match_points) {
+            let mut count = 0;
+            for &name in crate::battle::f4_tail::wire_roster_in(w.battle, index).iter().take(personal_classes.len()) {
+                let id = self.capture.class_id(name);
+                if eligibility.classes.contains(&id) && waves.can_choose(store, index, name, character, rules.personal_points()) {
+                    personal_classes[count] = id;
+                    count += 1;
+                }
+            }
+            &personal_classes[..count]
+        } else {
+            &eligibility.classes
+        };
         self.summaries.own(tick, epoch, store, &self.capture, character, super::store_summaries::Spawn {
-            connection, identity, team, slot, posts: &eligibility.posts, classes: &eligibility.classes,
+            connection, identity, team, slot, posts: &eligibility.posts, classes,
             pending: foreign.pending.then_some((foreign.pending_class, foreign.pending_post)),
             auto: foreign.auto.then_some((foreign.auto_team, foreign.auto_class, foreign.auto_post)),
         }, &mut self.own_stagger)
@@ -672,7 +688,7 @@ impl Source {
             // too, and its mission's and space's with what they describe.
             let complete: &[f64] = &[6., 7., 8., 9., 10., f64::from(crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA),
                 f64::from(super::mission::STATE_SCHEMA), f64::from(super::mission::SYSTEM_SCHEMA), f64::from(super::mission::FLAG_SCHEMA),
-                f64::from(super::mission::HERO_OFFER_SCHEMA),
+                f64::from(super::mission::HERO_OFFER_SCHEMA), f64::from(super::mission::SPECIALIST_SCHEMA),
                 f64::from(super::space::FIGHTER_SCHEMA), f64::from(super::space::FRIGATES_SCHEMA),
                 f64::from(super::space::ORDNANCE_SCHEMA), f64::from(super::space::PROPS_SCHEMA),
                 super::melee::SCHEMA, super::thrown::SCHEMA];

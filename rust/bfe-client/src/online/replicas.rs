@@ -2009,6 +2009,16 @@ impl Replicas {
     pub fn soft_particles(&self) -> bool {
         self.soft
     }
+    /// Whether the frame being prepared draws heat haze, which reads the
+    /// frame's depth copy whatever the softParticles setting.
+    pub fn haze_drawn(&self) -> bool {
+        self.combat.particles.haze_drawn()
+    }
+    /// Whether the scene's colour image is half-float: the heat haze's copy
+    /// of the scene is made the same kind.
+    pub fn set_scene_wide(&mut self, wide: bool) {
+        self.combat.particles.haze_scene_wide(wide);
+    }
     // ShieldBubble.facts for a slot's droideka, from its drawn body.
     fn shield_facts(&self, slot: usize) -> super::shields::Facts {
         let slot = &self.slots[slot];
@@ -2062,6 +2072,7 @@ impl Replicas {
         if let Some(material) = &mut self.combat.particles.refraction {
             material.frame(screen, gpu, bridge);
         }
+        self.combat.particles.haze_frame(camera, screen, gpu, bridge);
         self.present_weather_shared(dt, eye, camera, screen, gpu, bridge);
     }
     fn present_weather_shared(&mut self, dt: f64, eye: [f64; 3], camera: &[f64], screen: [i32; 2], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
@@ -2406,6 +2417,12 @@ impl Replicas {
     pub fn lamp_visible(&self,from:[f64;3],to:[f64;3])->bool{
         let d=std::array::from_fn::<_,3,_>(|i|to[i]-from[i]);let length=d.iter().map(|v|v*v).sum::<f64>().sqrt();if length<0.4{return true;}
         let ray=bfe_sim::collision::Ray{ox:from[0],oy:from[1],oz:from[2],dx:d[0]/length,dy:d[1]/length,dz:d[2]/length};self.collision.borrow_mut().ray_hit(self.world,ray,(length-0.35).max(0.),-1).is_none()
+    }
+    /// The live ship parts (guns and buildings, which a Space mission's capital
+    /// ship sections and frigates are) after `records`, for the far scene.
+    pub fn append_ship_parts(&self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
+        let (records, bones) = self.turrets.append(bridge, records, bones);
+        self.buildings.append(bridge, records, bones)
     }
     pub fn append(&mut self, bridge: &mut Bridge, mut records: usize, mut bones: usize) -> (usize, usize) {
         // Drawing clips at the renderer's existing record and bone budgets.

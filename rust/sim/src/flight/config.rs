@@ -251,6 +251,15 @@ pub struct Config {
 }
 
 impl Config {
+    /// A ground-map flyer's boost target in its own game's flight model.
+    pub fn for_family(def: &Value, family: bfe_family::GameFamily) -> Config {
+        let mut config = Self::of(def);
+        if family == bfe_family::GameFamily::Swbf2 {
+            config.boost_speed = num(setting(def.get("settings"), "BoostSpeed"), config.max_speed);
+        }
+        config
+    }
+
     /// flightConfig(def, kind)'s own keys: flightSpeeds(def),
     /// flightHandling(def), then `{ boostSpeed: speeds.maxSpeed }`.
     pub fn of(def: &Value) -> Config {
@@ -299,5 +308,18 @@ pub fn throttle_for(c: &Config, speed: f64) -> f64 {
         max(-1.0, min(1.0, (speed - c.cruise_speed) / span))
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod boost_tests {
+    use super::*;
+    use bfe_family::GameFamily;
+
+    #[test]
+    fn ground_flyer_boost_uses_its_body_speed_in_2005() {
+        let def = bfe_content::json::parse_bytes(br#"{"settings":{"MaxSpeed":"43","BoostSpeed":"81"}}"#).unwrap();
+        assert_eq!(Config::for_family(&def, GameFamily::Swbf2).boost_speed, 81.0);
+        assert_eq!(Config::for_family(&def, GameFamily::Swbf1).boost_speed, 43.0);
     }
 }

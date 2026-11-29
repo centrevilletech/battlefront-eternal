@@ -101,11 +101,7 @@ impl Cone {
     /// Damage dealt to each struck target out of `count`: the charged amount
     /// is shared among them but never falls below the uncharged `Damage`.
     pub fn damage_per_target(&self, charge: f64, count: usize) -> f64 {
-        let charged = self.damage + (self.max_damage - self.damage) * charge;
-        if count == 0 {
-            return charged;
-        }
-        v8math::max(charged / count as f64, self.damage)
+        crate::combat::defs::emitter_damage(self.damage, self.max_damage, charge, count)
     }
 }
 
@@ -240,7 +236,7 @@ impl Reader<'_> {
     }
 
     fn number(&self, record: &Value, key: &str, default: Option<f64>) -> Result<f64, PowerDefError> {
-        let Some(value) = record.get(key) else {
+        let Some(value) = record.swbf2_field(key) else {
             return default.ok_or_else(|| self.error("missing a required number"));
         };
         let parsed = match value {
@@ -256,7 +252,7 @@ impl Reader<'_> {
     }
 
     fn word<'v>(&self, record: &'v Value, key: &str) -> Option<&'v str> {
-        record.get(key).and_then(Value::as_str).map(str::trim)
+        record.swbf2_field(key).and_then(Value::as_str).map(str::trim)
     }
 
     fn ticks(&self, record: &Value, key: &str) -> Result<u32, PowerDefError> {

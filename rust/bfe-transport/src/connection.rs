@@ -5,6 +5,8 @@ use std::net::SocketAddr;
 use crate::{Error,Result,crypto::{self,Aead},handshake::Keys,codec::{Reader,Writer,Ranges,Replay},streams::{SendStream,ReceiveStream,Span},state::{FragmentPart,Fragments,Queue}};
 use crate::layout::{data as d,frame as f,packet as p,limits as l,close_code as close,stream as stream_id};
 const PLAIN:usize=l::MAX_DATAGRAM-d::BYTES-l::TAG;
+// How long reliable data may wait for any acknowledgement while the peer keeps sending.
+const STALL_MS:f64=30_000.;
 // Recent loss is tracked in 21 rolling 50 ms buckets covering a 1000 ms window,
 // matching connection.js LOSS_WINDOW / LOSS_BUCKET_MS / LOSS_BUCKETS.
 const LOSS_WINDOW_MS: f64 = 1000.0;
@@ -62,7 +64,7 @@ pub struct Connection{
     pub rtt:f64,pub rtt_var:f64,pub latest_rtt:f64,pub min_rtt:f64,has_rtt:bool,pub window:usize,threshold:usize,recovery:f64,reorder:u32,time_threshold:f64,
     control:[[u8;9];l::MAX_CONTROL_FRAMES],control_count:usize,ping:bool,handshake_done:bool,pub handshake_confirmed:bool,
     pub path:SocketAddr,challenge:Option<Challenge>,last_challenge:f64,probe_tokens:f64,probe_at:f64,
-    last_received:f64,last_sent:f64,pending_close:Option<Closed>,pub closed:Option<Closed>,close_at:f64,last_echo:f64,
+    last_received:f64,last_sent:f64,pending_close:Option<Closed>,pub closed:Option<Closed>,close_at:f64,last_echo:f64,ack_progress:f64,
     loss_bucket_id: [i64; LOSS_BUCKETS],
     loss_bucket_lost: [u32; LOSS_BUCKETS],
     loss_bucket_total: [u32; LOSS_BUCKETS],
@@ -79,7 +81,7 @@ impl Connection{
             largest_at:f64::NEG_INFINITY,ack_needed:false,ack_deadline:f64::INFINITY,largest_acked:None,loss_time:f64::INFINITY,pto_count:0,
             rtt,rtt_var:rtt/2.,latest_rtt:rtt,min_rtt:f64::INFINITY,has_rtt:false,window:32*l::MAX_DATAGRAM,threshold:usize::MAX,recovery:f64::NEG_INFINITY,reorder:3,time_threshold:9./8.,
             control:[[0;9];l::MAX_CONTROL_FRAMES],control_count:0,ping:false,handshake_done:false,handshake_confirmed:false,path,challenge:None,last_challenge:f64::NEG_INFINITY,probe_tokens:64.,probe_at:now,
-            last_received:now,last_sent:now,pending_close:None,closed:None,close_at:f64::NEG_INFINITY,last_echo:f64::NEG_INFINITY,
+            last_received:now,last_sent:now,pending_close:None,closed:None,close_at:f64::NEG_INFINITY,last_echo:f64::NEG_INFINITY,ack_progress:now,
             loss_bucket_id: [-1; LOSS_BUCKETS],
             loss_bucket_lost: [0; LOSS_BUCKETS],
             loss_bucket_total: [0; LOSS_BUCKETS],
@@ -168,7 +170,7 @@ impl Connection{
         let Ok(recv_bytes) = packet[d::RECEIVER..d::RECEIVER+4].try_into() else { return false; };
         if u32::from_le_bytes(recv_bytes)!=self.local{return false;}
         let Ok(num_bytes) = packet[d::NUMBER..d::NUMBER+4].try_into() else { return false; };
-        let number=u32::from_le_bytes(num_bytes);if self.replay.seen(number){self.stats.duplicates+=1;return false;}
+        let number=u32::from_le_bytes(num_bytes);if self.replay.seen(number){self.stats.duplicates=self.stats.duplicates.saturating_add(1);return false;}
         let phase=if packet[d::TYPE]as usize==p::DATA_PHASE{1}else{0};let n=packet.len()-d::BYTES-l::TAG;
         let mut clear=[0;PLAIN];clear[..n].copy_from_slice(&packet[d::BYTES..d::BYTES+n]);let tag=&packet[d::BYTES+n..];let header=&packet[..d::BYTES];let mut rotated=false;
         // Previous-phase stragglers are legitimate below phase_start. Recopy
@@ -180,7 +182,7 @@ impl Connection{
                 rotated=self.next.as_ref().is_some_and(|a|a.open(header,number,&mut clear[..n],tag));rotated
             }
         };
-        if !authentic{self.stats.auth_failures+=1;return false;}
+        if !authentic{self.stats.auth_failures=self.stats.auth_failures.saturating_add(1);return false;}
         if rotated{if let Some(next)=self.next.take(){self.previous=Some(std::mem::replace(&mut self.receive,next));self.receive_phase=phase;self.phase_start=number;}}
         // ACK history may be shorter than replay history. Trimming its old
         // ranges never permits a replay that the bitmap has already consumed.
@@ -189,7 +191,7 @@ impl Connection{
         if newest{self.largest_at=now;}
         if self.received.len()>l::MAX_RECEIVED_RANGES{let before=self.received.rows()[self.received.len()-l::MAX_ACK_RANGES][0];self.received.trim(before);}
         self.received.trim(self.replay.largest.unwrap_or(0).saturating_sub(l::REPLAY_WINDOW as u32-1)as u64);
-        self.stats.received+=1;self.stats.received_bytes+=packet.len()as u64;self.last_received=now;
+        self.stats.received=self.stats.received.saturating_add(1);self.stats.received_bytes=self.stats.received_bytes.saturating_add(packet.len() as _);self.last_received=now;
         match self.frames(&clear[..n],path,now,sink){
             Ok(probing)=>if newest&&!probing&&path!=self.path{self.challenge_path(path,now,sink);},
             Err(error)=>self.close(close::PROTOCOL as u64,error.0.as_bytes()),
@@ -210,9 +212,9 @@ impl Connection{
                 // Reject duplicate or future ACKs before their table walk. An
                 // authenticated peer still cannot make receive work unbounded.
                 f::ACK=>{if acked{return Err(Error("repeated ack frame"));}let ack=Ack::read(&mut r)?;if ack.largest>=self.number as u64{return Err(Error("ack of an unsent packet"));}acked=true;self.ack(&ack,now)?;},
-                f::DATAGRAM=>{let text=r.byte()?&1!=0;let n=r.varint()?;let bytes=r.wide_span(n)?;sink.message(Lane::State,text,bytes);self.stats.datagrams_received+=1;elicit=elicit.max(1);},
+                f::DATAGRAM=>{let text=r.byte()?&1!=0;let n=r.varint()?;let bytes=r.wide_span(n)?;sink.message(Lane::State,text,bytes);self.stats.datagrams_received=self.stats.datagrams_received.saturating_add(1);elicit=elicit.max(1);},
                 f::FRAGMENT=>{let text=r.byte()?&1!=0;let id=r.varint()?;let index=r.byte()?as usize;let count=r.byte()?as usize;let n=r.varint()?;let bytes=r.wide_span(n)?;
-                    if self.fragments.receive(FragmentPart{id,index,count,text,bytes},now,&mut|text,bytes|sink.message(Lane::State,text,bytes))?{self.stats.datagrams_received+=1;}elicit=elicit.max(1);},
+                    if self.fragments.receive(FragmentPart{id,index,count,text,bytes},now,&mut|text,bytes|sink.message(Lane::State,text,bytes))?{self.stats.datagrams_received=self.stats.datagrams_received.saturating_add(1);}elicit=elicit.max(1);},
                 // Each ordered lane has its own delivery cursor. Loss on bulk
                 // cannot hold an event that fits the shared congestion window.
                 f::STREAM=>{let id=r.byte()?;let at=r.varint()?;let n=r.varint()?;let bytes=r.wide_span(n)?;
@@ -257,9 +259,9 @@ impl Connection{
     // Remember a bounded loss history for spurious-loss adaptation. Stream
     // ranges, rather than packet ciphertext, are what recovery retransmits.
     fn loss(&mut self,number:u32,now:f64)->Result<Option<Meta>>{
-        let Some(meta)=self.forget(number)else{return Ok(None);};self.lost_history[self.lost_head]=Some((number,now));self.lost_head=(self.lost_head+1)%self.lost_history.len();self.stats.lost+=1;
+        let Some(meta)=self.forget(number)else{return Ok(None);};self.lost_history[self.lost_head]=Some((number,now));self.lost_head=(self.lost_head+1)%self.lost_history.len();self.stats.lost=self.stats.lost.saturating_add(1);
         if meta.state > 0 {
-            self.stats.datagram_packets_lost += 1;
+            self.stats.datagram_packets_lost=self.stats.datagram_packets_lost.saturating_add(1);
             self.loss_sample(now, true);
         }
         for row in &meta.streams[..meta.count]{self.tx[row.lane].loss(row.span)?;}Ok(Some(meta))
@@ -269,7 +271,7 @@ impl Connection{
     // An ACK releases delivered byte ranges independently from packet order.
     // The largest newly ACKed eliciting packet supplies the RTT sample.
     fn ack(&mut self,ack:&Ack,now:f64)->Result<()>{
-        for row in &mut self.lost_history{if let Some((n,at))=*row{if now-at>2000.{*row=None;}else if ack.has(n as u64){*row=None;self.stats.spurious+=1;self.reorder=(self.reorder+1).min(16);self.time_threshold=(self.time_threshold+0.125).min(2.);}}}
+        for row in &mut self.lost_history{if let Some((n,at))=*row{if now-at>2000.{*row=None;}else if ack.has(n.into()){*row=None;self.stats.spurious=self.stats.spurious.saturating_add(1);self.reorder=(self.reorder+1).min(16);self.time_threshold=(self.time_threshold+0.125).min(2.);}}}
         let mut newly=false;let mut largest_time=None;let mut stream_bytes=0;
         for number in self.floor..self.number{
             if number as u64>ack.largest{break;}
@@ -278,12 +280,13 @@ impl Connection{
             if number as u64==ack.largest&&(meta.reliable||meta.state>0){largest_time=Some(meta.at);}
             for row in &meta.streams[..meta.count]{self.tx[row.lane].ack(row.span)?;stream_bytes+=row.span.length;}
             if meta.state > 0 {
-                self.stats.datagram_packets_acked += 1;
+                self.stats.datagram_packets_acked=self.stats.datagram_packets_acked.saturating_add(1);
                 self.loss_sample(now, false);
             }
         }
         self.trim_sent();if !newly{return Ok(());}self.largest_acked=Some(self.largest_acked.map_or(ack.largest as u32,|n|n.max(ack.largest as u32)));
         if let Some(time)=largest_time{self.rtt_sample(now-time,ack.delay.min(40.));}
+        if stream_bytes>0{self.ack_progress=now;}
         if stream_bytes>0{let gain=if self.window<self.threshold{stream_bytes}else{(l::MAX_DATAGRAM*stream_bytes/self.window).max(1)};self.window=(self.window+gain).min(l::MAX_STREAM_BUFFER);}
         self.pto_count=0;self.detect_loss(now)
     }
@@ -312,8 +315,12 @@ impl Connection{
     pub fn poll(&mut self,now:f64,sink:&mut impl Sink)->Result<()>{
         if self.closed.is_some(){return Ok(());}
         if now-self.last_received>=l::IDLE_MS as f64{self.close(close::IDLE as u64,b"idle timeout");}
+        // A peer that still sends but no longer acknowledges reliable data is dropped once that
+        // data has waited STALL_MS without progress, as a full send ring would drop it later.
+        if self.tx.iter().all(|s|s.written==s.base){self.ack_progress=now;}
+        else if now-self.ack_progress>=STALL_MS{self.close(close::PROTOCOL as u64,b"reliable data not acknowledged");}
         if now>=self.loss_time{self.detect_loss(now)?;}
-        if now>=self.pto_deadline(){self.pto_count+=1;self.stats.probes+=1;let mut found=false;
+        if now>=self.pto_deadline(){self.pto_count=self.pto_count.saturating_add(1);self.stats.probes=self.stats.probes.saturating_add(1);let mut found=false;
             for n in self.floor..self.number{let meta=self.sent[n as usize%self.sent.len()];if meta.active&&meta.number==n&&meta.count>0{for row in &meta.streams[..meta.count]{self.tx[row.lane].loss(row.span)?;}found=true;break;}}
             if !found{self.ping=true;}}
         if now-self.last_sent>=l::KEEPALIVE_MS as f64{self.ping=true;}self.flush(now,sink)
@@ -343,11 +350,11 @@ impl Connection{
                 meta.reliable = true;
             }
             if self.ping&&w.remaining()>0{w.byte(f::PING as u8)?;self.ping=false;meta.reliable=true;}
-            while w.remaining()>4{let Some(done)=self.state.frame(&mut w)?else{break;};meta.state+=1;if done{self.stats.datagrams_sent+=1;}}
+            while w.remaining()>4{let Some(done)=self.state.frame(&mut w)?else{break;};meta.state+=1;if done{self.stats.datagrams_sent=self.stats.datagrams_sent.saturating_add(1);}}
             let mut pending=0;
             for lane in 0..2{if w.remaining()<=16{break;}let available=self.window.saturating_sub(self.stream_flight+pending);
                 if let Some(span)=self.tx[lane].take(w.remaining()-12,available)?{w.byte(f::STREAM as u8)?;w.byte([stream_id::EVENTS,stream_id::BULK][lane]as u8)?;w.varint(span.offset)?;w.varint(span.length as u64)?;self.tx[lane].copy(span,&mut w)?;
-                    meta.streams[meta.count]=SentSpan{lane,span};meta.count+=1;meta.reliable=true;pending+=span.length;if span.retransmit{self.stats.retransmitted+=span.length as u64;}}}
+                    meta.streams[meta.count]=SentSpan{lane,span};meta.count+=1;meta.reliable=true;pending+=span.length;if span.retransmit{self.stats.retransmitted=self.stats.retransmitted.saturating_add(span.length as _);}}}
             let n=w.at;
             // A full-sized fragment may need an ACK-only packet first. Never
             // truncate its bytes or change its advertised fragment count to fit.
@@ -369,11 +376,7 @@ impl Connection{
         packet[d::BYTES..d::BYTES+bytes.len()].copy_from_slice(bytes);let (header,tail)=packet.split_at_mut(d::BYTES);let tag=self.send.seal(header,n,&mut tail[..bytes.len()])?;tail[bytes.len()..bytes.len()+l::TAG].copy_from_slice(&tag);
         let slot=n as usize%self.sent.len();if self.sent[slot].active{self.loss(self.sent[slot].number,now)?;}
         if meta.reliable||meta.state>0{meta.active=true;meta.number=n;meta.at=now;self.sent[slot]=meta;if meta.reliable{self.reliable+=1;self.last_reliable=now;}for row in &meta.streams[..meta.count]{self.stream_flight+=row.span.length;}}
-        self.floor=self.floor.max(self.number.saturating_sub(l::MAX_SENT_PACKETS as u32));self.trim_sent();self.last_sent=now;self.stats.sent+=1;self.stats.sent_bytes+=(d::BYTES+bytes.len()+l::TAG)as u64;
+        self.floor=self.floor.max(self.number.saturating_sub(l::MAX_SENT_PACKETS as u32));self.trim_sent();self.last_sent=now;self.stats.sent=self.stats.sent.saturating_add(1);self.stats.sent_bytes=self.stats.sent_bytes.saturating_add((d::BYTES+bytes.len()+l::TAG) as _);
         sink.packet(&packet[..d::BYTES+bytes.len()+l::TAG],path);Ok(())
     }
-    // Short counters exercise key changes in synthetic interoperability
-    // fixtures; the device build always uses the generated protocol interval.
-    #[cfg(test)]
-    pub(crate) fn fixture_key_interval(&mut self,n:u32){self.key_interval=n.max(1);}
 }

@@ -185,6 +185,18 @@ pub fn materialize_odf_properties(pairs: &[(String, String)]) -> Object {
     Object::from_written(written)
 }
 
+/// A 2005 mounted turret's fire points when it names more than one (one per
+/// barrel, fired in turn): the placement's own list where it gives any, else
+/// the class's. None where there is at most one, which the settings keep.
+pub fn turret_fire_points(class: &[(String, String)], instance: &[(String, String)]) -> Option<Value> {
+    let points = |pairs: &[(String, String)]| -> Vec<Value> {
+        pairs.iter().filter(|(k, v)| k.eq_ignore_ascii_case("FirePointName") && !v.is_empty()).map(|(_, v)| Value::str(v)).collect()
+    };
+    let own = points(instance);
+    let list = if own.is_empty() { points(class) } else { own };
+    (list.len() > 1).then(|| Value::Array(Rc::new(list)))
+}
+
 /// Extracts `[[key, value], ...]` pairs from a 2005 `"properties"` JSON array.
 pub fn read_property_pairs(value: Option<&Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -200,9 +212,33 @@ pub fn read_property_pairs(value: Option<&Value>) -> Vec<(String, String)> {
             Some(Value::Bool(b)) => b.to_string(),
             _ => continue,
         };
-        out.push((k.to_string(), v));
+        out.push((crate::odf::swbf2_key(k).to_string(), v));
     }
     out
+}
+
+/// A 2005 post has two independent timers. Its class gives the defaults
+/// and a placed instance may override either one.
+fn post_times(post: &mut Object, tables: [Option<&Object>; 2]) {
+    let class = post.get("class").and_then(Value::as_str).and_then(|name| {
+        tables.into_iter().flatten().find_map(|classes| {
+            classes.get(name).or_else(|| classes.entries().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
+        })
+    });
+    for (key, raw) in read_property_pairs(class.and_then(|c| c.get("properties")))
+        .into_iter().chain(read_property_pairs(post.get("properties")))
+    {
+        let field = match key.as_str() {
+            "CaptureTime" => "captureTime",
+            "NeutralizeTime" => "neutralizeTime",
+            _ => continue,
+        };
+        if let Ok(time) = raw.trim().parse::<f64>() {
+            if time.is_finite() && time >= 0.0 {
+                post.set(Rc::from(field), Value::Number(time));
+            }
+        }
+    }
 }
 
 fn read_json(files: &dyn Files, path: &str) -> Result<Value, String> {
@@ -1452,8 +1488,14 @@ impl MapAdmission {
                 merged_pairs.extend(read_property_pairs(crec.get("properties")));
             }
             let inst_pairs = read_property_pairs(raw.get("properties"));
+            let class_pairs = merged_pairs.len();
             merged_pairs.extend(inst_pairs.clone());
-            let settings_obj = materialize_odf_properties(&merged_pairs);
+            let mut settings_obj = materialize_odf_properties(&merged_pairs);
+            if base == "armedbuilding" {
+                if let Some(points) = turret_fire_points(&merged_pairs[..class_pairs], &inst_pairs) {
+                    settings_obj.set(Rc::from("FirePointName"), points);
+                }
+            }
             let settings = Value::Object(Rc::new(settings_obj.clone()));
 
             let prop_ci = |wanted: &str| -> Option<String> {
@@ -1728,6 +1770,7 @@ impl MapAdmission {
                 .as_object()
                 .ok_or_else(|| format!("{map_json_path}.commandPosts[{cp_idx}]: expected JSON object"))?
                 .clone();
+            post_times(&mut cp_obj, [class_defs, map_classes.as_ref().and_then(|m| m.get("entc")).and_then(Value::as_object)]);
             let cp_name = cp_obj.get("name").and_then(Value::as_str).unwrap_or("(unnamed)").to_string();
             if let Some(m) = cp_obj.get("matrix").filter(|v| !v.is_null()) {
                 read_matrix16_strict(
@@ -1960,6 +2003,30 @@ mod tests {
 
     fn u32_bytes(xs: &[u32]) -> Vec<u8> {
         xs.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn a_turret_with_two_barrels_keeps_both_fire_points_in_order() {
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let class = pairs(&[("AimerNodeName", "aimer_x"), ("FirePointName", "hp_fire1"), ("NextBarrel", "-"), ("FirePointName", "hp_fire2")]);
+        let names = |v: Option<Value>| -> Option<Vec<String>> {
+            v.and_then(|v| v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()))
+        };
+        assert_eq!(names(turret_fire_points(&class, &[])), Some(vec!["hp_fire1".to_string(), "hp_fire2".to_string()]));
+        // A placement that names its own fire point replaces the class's barrels.
+        assert!(turret_fire_points(&class, &pairs(&[("FirePointName", "hp_solo")])).is_none());
+        assert!(turret_fire_points(&pairs(&[("FirePointName", "hp_fire")]), &[]).is_none());
+    }
+
+    #[test]
+    fn a_post_inherits_both_timers_and_can_override_one_at_placement() {
+        let classes = json::parse(r#"{"wide":{"properties":[["CaptureTime","7.5"],["NeutralizeTime","21"]]}}"#).unwrap();
+        let placed = json::parse(r#"{"class":"WIDE","properties":[["capturetime","4.25"]]}"#).unwrap();
+        let mut post = placed.as_object().unwrap().clone();
+        let other_classes = Object::new();
+        post_times(&mut post, [Some(&other_classes), classes.as_object()]);
+        assert_eq!(post.get("captureTime").and_then(Value::as_f64), Some(4.25));
+        assert_eq!(post.get("neutralizeTime").and_then(Value::as_f64), Some(21.0));
     }
 
     #[test]

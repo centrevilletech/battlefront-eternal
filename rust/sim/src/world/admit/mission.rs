@@ -73,7 +73,7 @@ impl AdmissionFiles<'_> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionSelection {
     pub family: GameFamily,
     pub map: String,
@@ -82,7 +82,7 @@ pub struct MissionSelection {
     pub seed: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionPreferences {
     pub assault_target: Option<u32>,
     pub bots_per_team: Option<u32>,
@@ -738,6 +738,14 @@ pub(super) fn prepare<T>(
         definitions: bfe_content::defs::Defs::build(&content).map_err(error)?,
         registry: bfe_content::registry::registry_content(&content),
     };
+    let defs = &resources.definitions;
+    for team in rules.host_mut().setup.teams.values_mut() {
+        for class in &mut team.classes {
+            if let Some(def) = defs.classes.iter().find(|c| defs.names.text(c.name) == class.class_name) {
+                class.points_to_unlock = def.points_to_unlock();
+            }
+        }
+    }
     let score_limit = match selection.mode.as_str() {
         "con" => None,
         "hunt" => Some(rules.host().config.effective_hunt_score_limit()),

@@ -1666,6 +1666,9 @@ impl GotoWorld for ExternalWorld<'_> {
 }
 
 impl Swbf2GotoWorld for ExternalWorld<'_> {
+    fn attaches_floorless_goals(&self) -> bool {
+        self.w.space.is_none()
+    }
     fn crosses(&mut self, a: Vec3, b: Vec3, _unit: &NavUnit, m: u8) -> bool {
         super::live::crosses(self.w, a, b, m)
     }
@@ -1793,6 +1796,27 @@ impl Swbf2GotoWorld for World<'_> {
         if m==0 {self.env.try_line_of_walk(self.w,a,b,kind)} else {super::live::try_crosses(self.w,a,b,m,kind)}
     }
     fn observe_navigation(&mut self, nav:&mut crate::ai::nav::route::MapNavigation)->bool {super::live::observe_navigation(self.w,nav)}
+    fn attaches_floorless_goals(&self) -> bool {
+        self.w.space.is_none()
+    }
+    fn objective_area(&self, unit: &NavUnit, point: Vec3) -> bool {
+        let store = &self.w.sim.store;
+        let post = (|| {
+            let binding = self.actors.get(Actor(unit.id).reference())?;
+            let character = store.character.get(binding.target.unit(store)?.character?)?;
+            let crate::gen::PostRef::Post(reference) = character.objective else { return None };
+            store.post.get(reference)
+        })();
+        let in_post = post.and_then(|post| post.capture.as_ref()).is_some_and(|c| {
+            (point.x - c.center[0]).abs() <= c.half[0] + 0.01 && (point.z - c.center[2]).abs() <= c.half[2] + 0.01
+        });
+        // A ground battle's flag, and the centre of a region the flag game uses, are the
+        // flag goals' objectives: their walks end there.
+        let near = |c: [f64; 3]| (point.x - c[0]).hypot(point.z - c[2]) <= 1.0;
+        in_post || crate::battle::f4_tail::event_rules_in(&self.w.battle).and_then(|rules| rules.ctf()).is_some_and(|ctf| {
+            !ctf.space && (ctf.flags.iter().any(|f| near(f.position)) || ctf.regions.iter().any(|r| near(r.centre)))
+        })
+    }
     fn objective_approach_radius(&self, unit: &NavUnit, point: Vec3) -> Option<f64> {
         let store = &self.w.sim.store;
         let binding = self.actors.get(Actor(unit.id).reference())?;

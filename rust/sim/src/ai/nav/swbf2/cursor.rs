@@ -23,6 +23,8 @@ pub struct Swbf2Cursor {
     pub(super) in_passage: bool,
     /// The leg under way walks a graph arc the survey found no walk on.
     pub(super) authored: bool,
+    /// The goal was attached by geometry alone: the last leg is walked untested.
+    pub(super) authored_exit: bool,
     /// A leg of this cursor has been given to the executor.
     pub(super) placed: bool,
     pub recovery_attempts: u8,
@@ -55,12 +57,14 @@ impl Swbf2Cursor {
             correcting: false,
             in_passage: false,
             authored: false,
+            authored_exit: false,
             placed: false,
         };
         if let Some(t) = trip.filter(|t| !t.direct) {
             cursor.here = t.start.node;
             cursor.goal = t.end.node;
             cursor.exit_bend = t.end.bend;
+            cursor.authored_exit = t.geometric_end && t.end.bend.points().is_empty();
             cursor.at_goal = false;
             // A mover already on the entrance (or directly over/under a
             // geometric start on another storey) can enter its corridor

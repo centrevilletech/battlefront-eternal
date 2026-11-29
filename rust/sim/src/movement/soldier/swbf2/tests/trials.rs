@@ -164,7 +164,7 @@ fn flat_ground_action_distances_and_held_sprint() {
         [9.62499, 9.62501],
         [3.75, 3.75 + DT],
         [13.33, 13.51],
-        [1.33, 1.38],
+        [1.33 + tuning().sprint_accelerate_time, 1.38 + tuning().sprint_accelerate_time],
         [11.3, 11.9],
     ];
     for ((name, value), range) in results.into_iter().zip(bounds) {

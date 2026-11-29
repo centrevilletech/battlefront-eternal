@@ -1,6 +1,6 @@
 //! Mounted observations extend the same mission view used for soldier, deployment and result screens.
-use crate::{local::space::{instruments::{ContactName, Label, Mount}, History, Pose}, scene::View};
-use bfe_battle_ui::battle2::{BattleView, Caption, Contact, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
+use crate::{local::space::{instruments::{ContactName, Label, Mount, Weapon}, History, Pose}, scene::View};
+use bfe_battle_ui::battle2::{BattleView, Caption, Contact, Flight, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use three::{Matrix4, Vector3};
 
@@ -33,11 +33,12 @@ impl Cockpit<'_> {
             Some(vehicle) => BattleView {
                 body: None,
                 vehicle: Some(vehicle),
-                target: self.target,
+                target: self.target.or(mission.target),
                 contacts: &self.contacts,
                 systems: if self.systems.is_empty() { mission.systems } else { &self.systems },
                 leaving: mission.leaving || self.leaving,
                 enter_prompt: None,
+                capture: None,
                 ..mission
             },
             None => BattleView {
@@ -130,29 +131,7 @@ impl FlightMap {
                     .as_ref()?,
             };
             let prev = old.weapons[channel].filter(|p| p.index == w.index);
-            let clip = w.clip.map(|(v, max)| {
-                gauge(prev.and_then(|p| p.clip).map_or(v, |(p, _)| p), v, max)
-            });
-            let heat = w.heat.map(|(v, max)| {
-                gauge(prev.and_then(|p| p.heat).map_or(v, |(p, _)| p), v, max)
-            });
-            let refire = w
-                .refire
-                .map(|v| gauge(prev.and_then(|p| p.refire).unwrap_or(v), v, 1.));
-            Some(Slot {
-                kind: SlotKind::Weapon,
-                name: caption(&equipment.label, catalog),
-                icon: &equipment.icon,
-                rounds: w.rounds,
-                reserve: None,
-                changed_at: frame.weapon_changed[channel],
-                ready_at: None,
-                charge: None,
-                clip,
-                heat,
-                overheated: w.overheated,
-                refire,
-            })
+            Some(craft_slot(w, prev, caption(&equipment.label, catalog), &equipment.icon, frame.weapon_changed[channel]))
         });
         let target = now.target.map(|t| {
             let prev = old
@@ -187,6 +166,8 @@ impl FlightMap {
                         current: c[i],
                     })
                 }),
+                shielded: false,
+                fading: None,
             }
         });
         let vehicle = Vehicle {
@@ -202,6 +183,13 @@ impl FlightMap {
             boost: (now.energy_max > 0.).then(|| gauge(old.energy, now.energy, now.energy_max)),
             slots,
             landing: now.can_land.then_some(Caption::Key("ifs.controls.General.Land_Takeoff")),
+            // A Space gun's chair does not fly.
+            flight: match (now.mount, now.flight_state) {
+                (Mount::Turret(_), _) => Flight::None,
+                (_, 0) => Flight::Landed,
+                (_, 2) => Flight::Flying,
+                _ => Flight::Lifting,
+            },
             ground: None,
         };
         Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), target, contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
@@ -260,6 +248,30 @@ fn caption<'a>(
     }
 }
 
+/// One weapon of the player's craft or Space gun as the screens draw it, its gauges eased
+/// from the previous frame's. A craft's guns reload their clips without end, so the count is
+/// the infinity mark, as the 2005 game draws every seat weapon; the clip shows in the
+/// reticle's rings.
+fn craft_slot<'a>(w: Weapon, prev: Option<Weapon>, name: Caption<'a>, icon: &'a str, changed_at: Option<u32>) -> Slot<'a> {
+    let clip = w.clip.map(|(v, max)| gauge(prev.and_then(|p| p.clip).map_or(v, |(p, _)| p), v, max));
+    let heat = w.heat.map(|(v, max)| gauge(prev.and_then(|p| p.heat).map_or(v, |(p, _)| p), v, max));
+    let refire = w.refire.map(|v| gauge(prev.and_then(|p| p.refire).unwrap_or(v), v, 1.));
+    Slot {
+        kind: SlotKind::Weapon,
+        name,
+        icon,
+        rounds: None,
+        reserve: None,
+        changed_at,
+        ready_at: None,
+        charge: None,
+        clip,
+        heat,
+        overheated: w.overheated,
+        refire,
+    }
+}
+
 fn gauge(previous: f32, current: f32, maximum: f32) -> Gauge {
     Gauge {
         value: Sample { previous, current },
@@ -306,6 +318,19 @@ mod tests {
         assert_eq!(found.keys().copied().collect::<Vec<_>>(), [4, 12]);
         assert!(radar_symbols(&root, "meadow", &classes, |_, _| unreachable!()).unwrap().is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // A launcher half way through a nine-round clip shows the infinity mark, not 4, and
+    // its clip gauge eases from the previous frame's count.
+    #[test]
+    fn a_craft_weapon_with_a_clip_shows_the_infinity_mark_and_keeps_its_clip_gauge() {
+        let weapon = |left: f32| Weapon { index: 3, clip: Some((left, 9.)), heat: None, overheated: false, refire: None };
+        let slot = craft_slot(weapon(4.), Some(weapon(5.)), Caption::Literal("Ion Lance"), "lance", Some(70));
+        assert_eq!(slot.rounds, None);
+        assert_eq!(slot.reserve, None);
+        let clip = slot.clip.expect("a clip gauge");
+        assert_eq!((clip.value.previous, clip.value.current, clip.maximum), (5., 4., 9.));
+        assert_eq!((slot.icon, slot.changed_at), ("lance", Some(70)));
     }
 
     #[test]

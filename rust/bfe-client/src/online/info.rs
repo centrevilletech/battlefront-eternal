@@ -5,11 +5,12 @@ use std::{io::Write,net::{TcpStream},path::{Path,PathBuf},time::{Duration,Instan
 use serde::Deserialize;
 use bfe_content::GameFamily;
 use bfe_transport::{crypto::{Identity,random},layout::network_contract as contract};
-use bfe_online::declared::Statements;
+use bfe_online::{browser::Spectators, declared::Statements};
 #[derive(Deserialize)]
 pub struct Server{
     pub id:String,pub protocol:usize,pub profile:String,pub simulation:String,pub content:String,pub query:String,
     #[serde(default)]pub name:String,
+    #[serde(default,deserialize_with="Spectators::read")] pub spectators:Spectators,
     /// Set while the battle is over and the next one is announced (the end table).
     #[serde(default)]pub next:Option<NextBattle>,
     /// The server asks joining players for a password (only JSON `true` locks; a released
@@ -194,12 +195,70 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         }
         assert!(crate::online::info::NEEDS_PASSWORD.contains("needs a password"), "the prompt's reader knows these words");
     }
+    // A server's /info reply, seeded: plain and chunked replies of a valid
+    // body, then truncated, bit-flipped, with chunk sizes no server writes,
+    // oversized headers, another status, another version or a malformed
+    // identity. Every reply is read or refused with a message.
+    #[test]
+    fn a_seeded_info_reply_is_read_or_refused() {
+        struct Rng(u32);
+        impl Rng {
+            fn next(&mut self) -> u32 { let mut x = self.0; x ^= x << 13; x ^= x >> 17; x ^= x << 5; self.0 = x; x }
+            fn below(&mut self, n: u32) -> u32 { self.next() % n }
+        }
+        let body = |id: &str, simulation: &str| format!(r#"{{"id":"{id}","protocol":{},"profile":"{}","simulation":"{simulation}","content":"c","query":"map=nab2&side=rep","name":"Test"}}"#,
+            super::contract::PROTOCOL, super::contract::PROFILE);
+        let good = "ab".repeat(32);
+        let bodies = [body(&good, super::contract::SIMULATION), body(&good, "bfe-sim-1"), body(&good, "bfe-sim-99999"),
+            body(&"ab".repeat(31), super::contract::SIMULATION), body(&"zz".repeat(32), super::contract::SIMULATION),
+            body(&format!("{}\u{e9}", "a".repeat(63)), super::contract::SIMULATION)];
+        let chunked = |body: &str, sizes: &[String]| {
+            let mut out = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            let mut at = 0;
+            for size in sizes {
+                let n = usize::from_str_radix(size.split(';').next().unwrap_or(""), 16).unwrap_or(3).min(body.len() - at);
+                out.extend(format!("{size}\r\n").bytes());
+                out.extend(&body.as_bytes()[at..at + n]);
+                out.extend(b"\r\n");
+                at += n;
+            }
+            out.extend(format!("{:x}\r\n", body.len() - at).bytes());
+            out.extend(&body.as_bytes()[at..]);
+            out.extend(b"\r\n0\r\n\r\n");
+            out
+        };
+        let mut r = Rng(0x1f0_5eed);
+        let (mut read, mut refused) = (0, 0);
+        for _ in 0..4000 {
+            let body = &bodies[if r.below(3) == 0 { r.below(bodies.len() as u32) as usize } else { 0 }];
+            let mut reply = match r.below(4) {
+                0 => format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes(),
+                1 => chunked(body, &[]),
+                2 => {
+                    let odd = ["5", "1;x=y", "ffffffffffffffffffff", "-1", "", "zz", "7fffffff", "10"];
+                    chunked(body, &[odd[r.below(odd.len() as u32) as usize].to_string(), "3".into()])
+                }
+                _ => format!("HTTP/1.1 {} X\r\n{}\r\n\r\n{body}", [200, 500, 301, 204][r.below(4) as usize],
+                    "X-Pad: a".repeat(1 + r.below(3000) as usize)).into_bytes(),
+            };
+            match r.below(5) {
+                0 => { let keep = r.below(reply.len() as u32 + 1) as usize; reply.truncate(keep); }
+                1 => for _ in 0..1 + r.below(6) { let at = r.below(reply.len() as u32) as usize; reply[at] ^= 1 << r.below(8); },
+                _ => {}
+            }
+            match super::response(&reply).and_then(|bytes| super::Server::parse(&bytes)).and_then(|server| server.validate()) {
+                Ok(()) => read += 1,
+                Err(message) => { assert!(!message.is_empty()); refused += 1; }
+            }
+        }
+        assert!(read > 500 && refused > 1000, "read {read}, refused {refused}");
+    }
     #[test]
     fn scripted_session_requires_its_explicit_family_map_and_mission() {
         let mut server = super::Server {
             id: String::new(), protocol: 0, profile: String::new(), simulation: String::new(),
             content: "advertised".into(), query: String::new(), name: String::new(), next: None,
-            password: false, statements: Default::default(),
+            spectators: Spectators::Unavailable, password: false, statements: Default::default(),
         };
         for query in ["?map=vale&mission=dawn", "?family=swbf2&mission=dawn", "?family=swbf2&map=vale",
             "?family=swbf1&family=swbf2&map=vale&mission=dawn"] {
@@ -367,12 +426,16 @@ pub fn identity(path:&Path)->Result<Identity,String>{
 // the match, as another address of the same server names the same battle. `gate` decides
 // whether a 2005 battle is played or sat out.
 pub fn prepare(address:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,expected:Option<&str>,gate:bfe_family::Gate)->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),PrepareError>{
+    prepare_for_role(address,root,path,name,password,expected,false,gate)
+}
+
+pub fn prepare_for_role(address:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,expected:Option<&str>,watch:bool,gate:bfe_family::Gate)->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),PrepareError>{
     let server=Server::read(address)?;
     if expected.is_some_and(|id|!id.eq_ignore_ascii_case(&server.id)){return Err("The server at the listed address is not the listed server. Refresh the list and try again.".to_string().into());}
     if let Some(words)=asks_first(&server,password){return Err(PrepareError::Refused(words.to_string()));}
     // The battle's game, and the next one's while it is announced, before any content.
     let mut selection=server.selection().map_err(PrepareError::Refused)?;
-    let hello=with_password(join_hello(root,&server,&mut selection,name,gate)?,password);
+    let hello=with_password(role_hello(root,&server,&mut selection,name,gate,watch)?,password);
     // A locked server says whether the typed password is right before anything loads.
     if server.password{check_password(address,path,&server,&hello)?;}
     let endpoint=Box::new(bfe_transport::endpoint::Endpoint::connect(address,identity(path)?,server.identity()?,&hello).map_err(|e|e.to_string())?);
@@ -425,10 +488,26 @@ pub fn plays_battle(root:&Path,family:GameFamily,map:&str,gate:bfe_family::Gate)
 /// The selection keeps the match a sitting-out join asks for, and a 2005
 /// match's for the check of the signed answer.
 pub fn join_hello(root:&Path,server:&Server,selection:&mut super::selection::Selection,name:&str,gate:bfe_family::Gate)->Result<Vec<u8>,String>{
+    role_hello(root, server, selection, name, gate, false)
+}
+
+fn role_hello(root: &Path, server: &Server, selection: &mut super::selection::Selection,
+    name: &str, gate: bfe_family::Gate, watch: bool) -> Result<Vec<u8>, String> {
+    if watch && server.spectators.unavailable() { return Err("This server does not offer spectator slots.".into()); }
+    let scores = watch && server.spectators == Spectators::Scores;
+    let hello = battle_hello(root, server, selection, name, gate, scores)?;
+    if !watch { return Ok(hello); }
+    let mut fields: serde_json::Value = serde_json::from_slice(&hello).map_err(|e|e.to_string())?;
+    fields["spectate"] = if scores || selection.sits_out() { "scores" } else { "world" }.into();
+    serde_json::to_vec(&fields).map_err(|e|e.to_string())
+}
+
+fn battle_hello(root: &Path, server: &Server, selection: &mut super::selection::Selection,
+    name: &str, gate: bfe_family::Gate, scores: bool) -> Result<Vec<u8>, String> {
     use bfe_family::GameFamily;
     let token=bfe_content::mission::Query::parse(&server.query).get("match").to_string();
     if selection.family==GameFamily::Swbf1{
-        if !selection.map.is_empty()&&!plays_battle(root,GameFamily::Swbf1,&selection.map,gate){
+        if scores || !selection.map.is_empty()&&!plays_battle(root,GameFamily::Swbf1,&selection.map,gate){
             selection.join=Some(super::match2005::Expected{mode:bfe_family::CONQUEST.into(),map:selection.map.clone(),token,content:None});
             return Ok(Server::sit_out_hello(name));
         }
@@ -440,7 +519,7 @@ pub fn join_hello(root:&Path,server:&Server,selection:&mut super::selection::Sel
     let folder=GameFamily::Swbf2.content_dir(root);
     // The digest offered is computed once, from files read once: the scene is
     // later loaded from those same bytes (`Selection::pinned`).
-    let content=match plays_battle(root,GameFamily::Swbf2,&selection.map,gate){
+    let content=match !scores && plays_battle(root,GameFamily::Swbf2,&selection.map,gate){
         true=>{
             let disk=bfe_content::files::DirFiles::from_resolved_root(&folder,GameFamily::Swbf2);
             let recorder=bfe_content::files::Recorder::new(&disk);
@@ -491,7 +570,7 @@ pub fn listed_server(master:&bfe_online::master::MasterClient,server_id:&str)->R
         stated:battle.family.clone(),mode:Some(battle.mode.clone())
     }).unwrap_or_default();
     let server=Server{id:listing.id.clone(),protocol:listing.protocol.unwrap_or(0) as usize,profile:contract::PROFILE.to_string(),simulation:listing.simulation.clone().unwrap_or_default(),
-        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,password:listing.password,statements};
+        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,spectators:listing.spectators,password:listing.password,statements};
     server.validate()?;Ok((server,listing))
 }
 // The battle a server's answer to our offer names ("battle"), and the next one while it is
@@ -647,6 +726,10 @@ fn listed_match_wait(stop:&std::sync::atomic::AtomicBool,version:&mut dyn FnMut(
 // `on_battle` hears the battle the server names (the next one while it is announced), for the
 // loading screen to show.
 pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,gate:bfe_family::Gate,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
+    prepare_listed_for_role(server_id,root,path,name,password,false,gate,on_battle)
+}
+
+pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,spectate:bool,gate:bfe_family::Gate,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
     use bfe_online::rendezvous::{self as rv,Candidate,Signalling};
     use std::net::{SocketAddr,UdpSocket};
     // The game identity first: it creates the key file in the game's format.
@@ -773,7 +856,7 @@ pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,password:Op
         }
         signalling.close();
     }).map_err(|e|e.to_string())?;
-    let hello=with_password(join_hello(root,&server,&mut selection,name,gate)?,password);
+    let hello=with_password(role_hello(root,&server,&mut selection,name,gate,spectate)?,password);
     let endpoint=bfe_transport::endpoint::Endpoint::rendezvous(sockets,transport,server.identity()?,&hello,
         bfe_transport::endpoint::Rendezvous{candidates,start:Some(start),alive}).map_err(|e|e.to_string())?;
     Ok((server,selection,Box::new(endpoint)))

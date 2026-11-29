@@ -25,6 +25,7 @@ mod portals;
 pub mod render_bridge;
 pub mod resources;
 pub mod scene;
+mod spectator;
 pub mod session;
 pub mod sound;
 mod static_scene;

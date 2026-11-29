@@ -3,6 +3,7 @@ mod art;
 mod flight;
 mod ground;
 mod launcher;
+mod linger;
 pub(in crate::app) use launcher::HeroRow;
 mod live;
 mod view;
@@ -238,7 +239,7 @@ mod device_tests {
             tick: 1, phase: Phase::Playing, mode: Mode::Other, player: 8, team: 4, map_name: Caption::Literal("Vale"),
             map_image: "", teams: [team, Team { id: 6, ..team }], body: None, vehicle: None,
             aim: bfe_battle_ui::battle2::Aim::default(), target: None, contacts: &[], systems: &[], events: &[],
-            objectives: &[], timers: &[], scores: &[], leaving: false, flags: &[], markers: &[], hero_offer: None, names: &[], enter_prompt: None,
+            objectives: &[], timers: &[], scores: &[], leaving: false, flags: &[], markers: &[], hero_offer: None, names: &[], enter_prompt: None, capture: None, tooltip: None,
         };
         let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
         receiver.own.mount_kind = net_kind::VEHICLE;
@@ -324,6 +325,8 @@ mod device_tests {
             hero_offer: None,
             names: &[],
             enter_prompt: None,
+            capture: None,
+            tooltip: None,
         };
         let key = InputTrigger::Key(KeyCode::Space);
         assert!(device_event(
@@ -406,8 +409,22 @@ impl Live {
             seated,
             |v| {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
+                // The control hints step once per battle tick, by what this tick's view asks of them.
+                let hints = bfe_battle_ui::battle2::tips::wanted(v, self.landable);
+                let steps = self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30));
+                for _ in 0..steps {
+                    self.tips.step(hints, 1. / 60.);
+                }
+                if steps > 0 {
+                    self.landable = v.vehicle.is_some_and(|seat| seat.landing.is_some());
+                }
+                self.tips_tick = Some(state.tick);
+                let tooltip = self.tips.strip();
+                // A target the reticle has just left keeps its panel while that fades.
+                let fading = self.target_memory.observe(v.target.as_ref(), state.tick, fraction);
+                let shown = bfe_battle_ui::battle2::BattleView { target: fading.or(v.target), tooltip, ..*v };
                 self.art
-                    .draw(&mut self.screens, batch, v, size.map(f64::from), fraction)
+                    .draw(&mut self.screens, batch, &shown, size.map(f64::from), fraction)
             },
         );
         true

@@ -257,7 +257,7 @@ impl Player {
                         | Action::FireSecondary2
                         | Action::Throw
                         | Action::Reload
-                ) && (speed > 1e-4 || s.air != super::state::Air::Ground)
+                ) && (speed > 1e-4 || s.air != super::state::Air::Ground || action.stood)
             }
         });
         // Gates every pitch of the body; the torso also needs a gun or an action that aims.

@@ -53,7 +53,7 @@ impl Prepared {
     }
 }
 
-type Present = fn(&mut Scene, &Receiver, &Replay, &History, &mut MapCamera, f64);
+type Present = fn(&mut Scene, &Receiver, &Replay, &History, &mut MapCamera, f64, f64);
 type Append = fn(&Admission, &Replicas, &mut Bridge) -> (usize, usize);
 
 pub(crate) struct Admission {

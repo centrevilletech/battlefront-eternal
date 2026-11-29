@@ -56,6 +56,7 @@ wave_crates=(
   bfe-family
   bfe-storage
   xtask
+  bfe-parity
 )
 
 present_wave_crates=()

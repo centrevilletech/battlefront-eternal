@@ -47,6 +47,9 @@ const FLAG_LOOK: u8 = 1;
 pub const HERO_OFFER_SCHEMA: u16 = field_schema(HERO_OFFER);
 /// A hero offer field at its largest: revision, slot, the tick it ends, the hero's name.
 pub const HERO_OFFER_BYTES: usize = 2 + 2 + 4 + 2 * (1 + MAX_TEXT);
+pub const SPECIALIST_SCHEMA: u16 = field_schema(super::revisions::SPECIALISTS);
+/// Revision, a roster mask and the points, living count and maximum of each present row.
+pub const SPECIALIST_BYTES: usize = 2 + 2 + 12 * crate::battle::spawning::CLASS_CAPACITY;
 
 /// The longest text a record carries (a localization key, a sound or a name).
 pub const MAX_TEXT: usize = 96;
@@ -619,6 +622,35 @@ pub fn read_hero_offer(body: &[u8]) -> Result<HeroOffer<'_>, &'static str> {
     Ok(offer)
 }
 
+/// The specialist rows of one team, in the order of its admitted classes.
+pub fn read_specialists(body: &[u8]) -> Result<crate::battle::spawning::Specialists, &'static str> {
+    use crate::battle::spawning::{Specialist, CLASS_CAPACITY};
+    let mut r = Reader(body);
+    let mask = r.u16()?;
+    if mask == 0 || mask >> CLASS_CAPACITY != 0 { return Err(INVALID); }
+    let mut rows = [None; CLASS_CAPACITY];
+    for (i, row) in rows.iter_mut().enumerate() {
+        if mask & (1 << i) == 0 { continue; }
+        let points = r.i32()?;
+        let alive = r.u32()?;
+        let maximum = r.i32()?;
+        if points <= 0 || maximum < -1 { return Err(INVALID); }
+        *row = Some(Specialist { points, alive, maximum: u32::try_from(maximum).ok() });
+    }
+    r.end()?;
+    Ok(rows)
+}
+
+pub fn write_specialists(rows: &crate::battle::spawning::Specialists, out: &mut Vec<u8>) {
+    let mask = rows.iter().enumerate().fold(0u16, |mask, (i, row)| mask | (u16::from(row.is_some()) << i));
+    out.extend(mask.to_le_bytes());
+    for row in rows.iter().flatten() {
+        out.extend(row.points.to_le_bytes());
+        out.extend(row.alive.to_le_bytes());
+        out.extend(row.maximum.map_or(-1, |max| max as i32).to_le_bytes());
+    }
+}
+
 /// Reads a system field's body, after its revision.
 pub fn read_system(body: &[u8]) -> Result<System<'_>, &'static str> {
     let mut r = Reader(body);
@@ -965,6 +997,10 @@ impl Bank {
         let mut available = [0u16; 2];
         for (team_idx, number) in [1i32, 2].into_iter().enumerate() {
             let Some(setup) = host.setup.teams.get(&number) else { continue };
+            let specialists = view.rules.specialists(&world.sim.store, number as usize);
+            if specialists.iter().any(Option::is_some) {
+                self.add(SPECIALIST_SCHEMA, team_idx as u32, 60., |out| write_specialists(&specialists, out));
+            }
             let n = setup.classes.len().min(crate::battle::spawning::CLASS_CAPACITY);
             count[team_idx] = n as u8;
             for (bit, class) in setup.classes.iter().take(n).enumerate() {

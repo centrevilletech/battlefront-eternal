@@ -407,6 +407,8 @@ pub struct Replay {
     life: [f64; 3],
     pub fleet: Box<super::hull_replay::Fleet>,
     pub space: Option<Box<super::space_receiver::SpacePredictor>>,
+    /// An online 2005 battle on the ground: its doors, handed to the receiver when it connects.
+    pub(crate) ground_doors: Option<Box<super::ground_doors::GroundDoors>>,
     props: super::props::Props,
     pub ticks: u64,
     weapon_at: usize,
@@ -422,6 +424,10 @@ pub struct Replay {
     shot_delays: Vec<f64>,
     walker_next: f64,
     walker_ahead: bool,
+    // A local 2005 battle's body, taken from the world's own ticks
+    // (`present_local_infantry`) rather than replayed here: nothing of the
+    // player's fires in this client, so the world's records are his shots.
+    followed: bool,
     // The droideka rounds shown ahead of the world.
     walker_guns: WalkerGuns,
     // The reason and life whose prediction last failed, logged once.
@@ -453,6 +459,22 @@ impl Replay {
     /// world's at its last correction, moved on by the rounds shown since.
     pub fn walker_next_gun(&self, r: &Receiver) -> f64 {
         self.walker_guns.peek(r.own.walker_gun, r.own.tick)
+    }
+
+    /// The first visible surface in the 2005 weapon's line of sight. A wall or another
+    /// collision body in front of the building prevents its identification.
+    pub(crate) fn aimed_building(&self, receiver: &Receiver, (from, dir): ([f64; 3], [f64; 3]), far: f64) -> Option<usize> {
+        let length = dir[0].hypot(dir[1]).hypot(dir[2]);
+        if !length.is_finite() || length <= f64::EPSILON {
+            return None;
+        }
+        let ignore = self.mounted_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
+        // A hangar membrane stops infantry rounds but leaves the ship beyond it visible.
+        let (body, _, _) = bfe_sim::space::flight::cast_flyer_ray(
+            from, dir.map(|v| v / length), far, ignore, &self.space.as_ref()?.meta.data.bounds,
+            &mut self.collision.borrow_mut(), self.world as usize,
+        )?;
+        self.props.building_for_body(u32::try_from(body).ok()?)
     }
 
     /// The mounted subject stays out of its camera and aiming rays.
@@ -519,6 +541,7 @@ impl Replay {
         }
         crate::loading_work::checkpoint().await;
         let mut props = super::props::Props::new(&mut collision.borrow_mut(), installed.world, &content.content)?;
+        let ground_doors = super::ground_doors::GroundDoors::admit(&content.content)?;
         crate::loading_work::checkpoint().await;
         let mut owner = Box::new(ClientPrediction::default());
         owner.configure_actor(&[0.]).map_err(str::to_string)?;
@@ -562,6 +585,7 @@ impl Replay {
             props.bind_space_buildings(space.building_instances());
         }
         Ok(Self {
+            ground_doors,
             props,
             fleet,
             space,
@@ -585,6 +609,7 @@ impl Replay {
             shot_delays: defs.weapons.iter().map(|weapon| weapon.record.get("ShotDelay").and_then(bfe_content::Value::as_f64).unwrap_or(0.) * 60.).collect(),
             walker_next: 0.,
             walker_ahead: false,
+            followed: false,
             walker_guns: WalkerGuns::new(),
             failed: None,
             flight_ceiling: None,
@@ -620,9 +645,10 @@ impl Replay {
     pub fn swbf2_state(&self) -> Option<&bfe_sim::movement::soldier::swbf2::State> { self.owner.swbf2_state() }
     /// The player's own shots are shown from this client's own firing (the
     /// replayed arsenal, or a droideka's held trigger), so the world's
-    /// record of each is not shown again.
+    /// record of each is not shown again. A body drawn from a local battle's
+    /// own ticks is not replayed: its shots are the world's records.
     pub fn ahead(&self) -> bool {
-        self.body.is_some() || self.walker_ahead
+        (self.body.is_some() && !self.followed) || self.walker_ahead
     }
     /// BFE_HUD_TRACE: each weapon's lock (target id, life, elapsed) as the
     /// server's last correction restored it, before this client replays.
@@ -677,6 +703,9 @@ impl Replay {
         self.body.as_ref().map(|_| (self.shown_tick, self.shown_tick - 1. + self.alpha))
     }
     pub(crate) fn present_local_infantry(&mut self, r: &Receiver, sender: &Sender) {
+        self.followed = true;
+        self.shots.clear();
+        self.walker_ahead = false;
         self.weapon_count = 0;
         if r.own.alive && r.checkpoint_length != 0 && r.own.remote.is_none() {
             let checkpoint = &r.checkpoint[..r.checkpoint_length];
@@ -711,6 +740,7 @@ impl Replay {
     /// the server: when it cannot run, the player plays on with the server's
     /// state, and the reason is logged once per reason and life.
     pub fn frame(&mut self, r: &Receiver, sender: &Sender) {
+        self.followed = false;
         let Err(reason) = self.predict(r, sender) else { return };
         self.body = None;
         self.displayed = None;

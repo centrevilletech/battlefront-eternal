@@ -60,7 +60,8 @@ fn property<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     let hashed = fnv(name);
     pairs
         .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name) || *key == hashed)
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name) || key.eq_ignore_ascii_case(&hashed))
         .map(|(_, value)| value.as_str())
 }
 
@@ -91,9 +92,13 @@ fn resolve(key: &str) -> String {
     if key.eq_ignore_ascii_case("4cbe283c") || key.eq_ignore_ascii_case("1cd9f762") {
         return "ControlSection".into();
     }
-    // The name of a walker's leg pair, whose key the files never spell.
-    if key.eq_ignore_ascii_case("2aea4add") {
+    // The name of a walker's leg pair: the files spell it WalkerLegPair, or keep only its hash.
+    if key.eq_ignore_ascii_case("2aea4add") || key.eq_ignore_ascii_case("WalkerLegPair") {
         return "LegPair".into();
+    }
+    // An aimer's fire point: some classes say FirePoint where the others say FirePointName.
+    if key.eq_ignore_ascii_case("0df83e75") || key.eq_ignore_ascii_case("FirePoint") {
+        return "FirePointName".into();
     }
     if key.len() == 8 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
         if let Some(name) = KNOWN.iter().find(|name| fnv(name).eq_ignore_ascii_case(key)) {
@@ -103,11 +108,6 @@ fn resolve(key: &str) -> String {
     KNOWN.iter().find(|name| name.eq_ignore_ascii_case(key)).map_or_else(|| key.to_string(), |name| (*name).into())
 }
 
-/// A seat's camera and aim keys, which each read anew: a section's later value replaces its earlier.
-const OVERWRITTEN: &[&str] = &[
-    "PitchLimits", "YawLimits", "EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue", "FirstPersonFOV",
-    "ThirdPersonFOV", "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "f2aa4a90",
-];
 const AIMER_KEYS: &[&str] =
     &["AimerPitchLimits", "AimerYawLimits", "AimerYawRate", "AimerPitchRate", "HierarchyLevel", "FireOutsideLimits"];
 const BARREL_KEYS: &[&str] = &["BarrelNodeName", "BarrelRecoil", "BarrelLength"];
@@ -216,10 +216,21 @@ fn seats(properties: &[(String, String)]) -> Vec<SeatRec> {
     let mut weapon: Option<usize> = None;
     let mut aimer: Option<(Owner, usize)> = None;
     let mut barrel: Option<usize> = None;
+    let mut hull_section = true;
     for (raw_key, value) in properties {
         let key = resolve(raw_key);
         if key.eq_ignore_ascii_case("ChunkSection") {
             break;
+        }
+        if key == "ControlSection" {
+            hull_section = value.eq_ignore_ascii_case("BODY");
+        }
+        // VehiclePosition divides riders, while the enclosing control section
+        // still owns the hull health until a new section starts.
+        if hull_section && key.eq_ignore_ascii_case("MaxHealth") {
+            if let Some(body) = seats.first_mut() {
+                body.settings.set(Rc::from("MaxHealth"), text(value));
+            }
         }
         if key == "ControlSection" && value == "BODY" && seats.last().is_some_and(|s| s.name == "BODY") {
             continue;
@@ -253,8 +264,23 @@ fn seats(properties: &[(String, String)]) -> Vec<SeatRec> {
         let seat = seats.last_mut().expect("a seat was pushed");
         match key.as_str() {
             "WeaponSection" => {
-                seat.weapons.push(WeaponRec::default());
-                weapon = Some(seat.weapons.len() - 1);
+                // The section's number is the weapon's place in the seat, from 1: a class may name its first
+                // weapon and only then open WeaponSection 1 to give that weapon its aimers.
+                let place = leading_number(value).filter(|n| (1.0..=MAX_WEAPON_SECTION).contains(n) && n.fract() == 0.0);
+                let at = match place {
+                    Some(n) => {
+                        let at = n as usize - 1;
+                        while seat.weapons.len() <= at {
+                            seat.weapons.push(WeaponRec::default());
+                        }
+                        at
+                    }
+                    None => {
+                        seat.weapons.push(WeaponRec::default());
+                        seat.weapons.len() - 1
+                    }
+                };
+                weapon = Some(at);
                 aimer = None;
                 barrel = None;
             }
@@ -299,12 +325,22 @@ fn seats(properties: &[(String, String)]) -> Vec<SeatRec> {
                     set_pair(&mut record.keys, k, value);
                 }
             }
-            k if OVERWRITTEN.contains(&k) => seat.settings.set(Rc::from(k), text(value)),
             k => {
-                if !seat.settings.has(k) {
-                    seat.settings.set(Rc::from(k), text(value));
+                // The hull pipeline reads whether a rider can be shot by the key's hash; the 2005 class files
+                // spell it out.
+                if k.eq_ignore_ascii_case("IsPilotExposed") {
+                    seat.settings.set(Rc::from(PILOT_EXPOSED), text(value));
                 }
+                seat.settings.set(Rc::from(k), text(value));
             }
+        }
+    }
+    for seat in &mut seats {
+        for aimer in seat.aimers.iter_mut().chain(seat.weapons.iter_mut().flat_map(|w| w.aimers.iter_mut())) {
+            aimer.own_unnamed_barrels();
+        }
+        for weapon in &mut seat.weapons {
+            gather_fire_points(&mut weapon.aimers);
         }
     }
     // A record that names no aimer node and no barrel aims nothing: its limits are the seat's.
@@ -333,6 +369,64 @@ fn seats(properties: &[(String, String)]) -> Vec<SeatRec> {
         }
     }
     seats
+}
+
+/// The most weapons a seat's sections number.
+const MAX_WEAPON_SECTION: f64 = 8.0;
+
+/// The hash of IsPilotExposed, the key the hull pipeline's rider reads.
+const PILOT_EXPOSED: &str = "2b60e217";
+
+impl AimerRec {
+    /// A barrel record that names neither a barrel node nor a fire point (only its recoil or length) is
+    /// the aimer's own barrel: it fires from the aimer's fire point, else from the aimer's node, and kicks
+    /// only by the recoil the class gives. Without an aimer node it is nothing.
+    fn own_unnamed_barrels(&mut self) {
+        let named = |b: &Vec<(String, String)>| b.iter().any(|(k, v)| (k == "BarrelNodeName" || k == "FirePointName") && !v.is_empty());
+        let mut owned = false;
+        let node = self.node.clone().filter(|n| !n.is_empty());
+        let fire_point = self.fire_point.clone();
+        self.barrels.retain_mut(|barrel| {
+            if named(barrel) {
+                return true;
+            }
+            let Some(node) = node.as_deref().filter(|_| !owned) else { return false };
+            owned = true;
+            set_pair(barrel, "BarrelNodeName", node);
+            if let Some(point) = fire_point.as_deref() {
+                set_pair(barrel, "FirePointName", point);
+            }
+            if !barrel.iter().any(|(k, _)| k == "BarrelRecoil") {
+                set_pair(barrel, "BarrelRecoil", "0");
+            }
+            true
+        });
+    }
+}
+
+/// An aimer record that names only a fire point, after an aimer that turns a node, is another muzzle of
+/// that aimer (a launcher's tubes): each becomes one of its barrels, after the aimer's own muzzle.
+fn gather_fire_points(aimers: &mut Vec<AimerRec>) {
+    let mut out: Vec<AimerRec> = Vec::with_capacity(aimers.len());
+    for aimer in aimers.drain(..) {
+        let only_point = aimer.node.is_none() && aimer.barrels.is_empty();
+        if let (true, Some(point), Some(last)) = (only_point, aimer.fire_point.as_deref(), out.last_mut().filter(|l| l.node.is_some())) {
+            if last.barrels.is_empty() {
+                let first = match last.fire_point.as_deref() {
+                    Some(own) => vec![("FirePointName".to_string(), own.to_string())],
+                    None => vec![
+                        ("BarrelNodeName".to_string(), last.node.clone().unwrap_or_default()),
+                        ("BarrelRecoil".to_string(), "0".to_string()),
+                    ],
+                };
+                last.barrels.push(first);
+            }
+            last.barrels.push(vec![("FirePointName".to_string(), point.to_string())]);
+            continue;
+        }
+        out.push(aimer);
+    }
+    *aimers = out;
 }
 
 fn set_pair(list: &mut Vec<(String, String)>, key: &str, value: &str) {
@@ -908,7 +1002,34 @@ mod tests {
     }
 
     #[test]
-    fn seats_take_the_earliest_value_of_a_setting_the_last_of_a_camera_key_and_keep_each_weapons_aimers() {
+    fn later_scalar_wins_within_its_control_section() {
+        let seats = seats(&pairs(&[
+            ("TurnRate", "2.3"), ("TurnRate", "3.7"),
+            ("ControlSection", "turret"), ("TurnRate", "0.9"),
+        ]));
+        assert_eq!(seats[0].settings.get("TurnRate").and_then(Value::as_str), Some("3.7"));
+        assert_eq!(seats[1].settings.get("TurnRate").and_then(Value::as_str), Some("0.9"));
+    }
+
+    #[test]
+    fn hull_health_after_an_implicit_second_rider_still_belongs_to_the_body() {
+        let seats = seats(&pairs(&[
+            ("VehiclePosition", "common.vehiclepositions.pilot"),
+            ("WeaponName", "invented_nose"),
+            ("VehiclePosition", "common.vehiclepositions.observer"),
+            ("MaxHealth", "4321"),
+            ("ControlSection", "TURRET"),
+            ("MaxHealth", "123"),
+            ("ChunkSection", "tail"),
+            ("MaxHealth", "17"),
+        ]));
+        assert_eq!(seats.len(), 3);
+        assert_eq!(seats[0].settings.get("MaxHealth").and_then(Value::as_str), Some("4321"));
+        assert_eq!(seats[2].settings.get("MaxHealth").and_then(Value::as_str), Some("123"));
+    }
+
+    #[test]
+    fn seats_keep_their_own_health_camera_keys_and_weapon_aimers() {
         let hash = fnv("AddSpringBody");
         let props = pairs(&[
             ("MaxHealth", "900"),
@@ -933,7 +1054,7 @@ mod tests {
         let seats = seats(&props);
         assert_eq!(seats.len(), 2);
         assert_eq!(seats[0].name, "BODY");
-        assert_eq!(seats[0].settings.get("MaxHealth").and_then(Value::as_str), Some("900"));
+        assert_eq!(seats[0].settings.get("MaxHealth").and_then(Value::as_str), Some("1000"));
         assert_eq!(seats[0].settings.get("PitchLimits").and_then(Value::as_str), Some("-5 20"));
         let gun = &seats[0].weapons[0];
         assert_eq!(gun.class.as_deref(), Some("zed_cannon"));
@@ -999,6 +1120,97 @@ mod tests {
         // A pair whose foot the model lacks gives no legs at all.
         assert!(leg_pairs(&pairs(&[("2aea4add", "back"), ("TerrainLeft", "p_missing"), ("TerrainRight", "p_right_pad")]), &model).is_none());
         assert!(leg_pairs(&pairs(&[("MaxSpeed", "5")]), &model).is_none());
+        // Most class files spell the pair's key out.
+        let spelled = leg_pairs(&pairs(&[("WalkerLegPair", "LEGS"), ("TerrainLeft", "p_left_pad"), ("TerrainRight", "p_right_pad")]), &model)
+            .expect("a pair named in plain text");
+        assert_eq!(spelled.get("pairs").unwrap().at(0).unwrap().get("name").and_then(Value::as_str), Some("LEGS"));
+    }
+
+    #[test]
+    fn a_weapon_sections_number_is_the_weapons_place_in_its_seat() {
+        let seats = seats(&pairs(&[
+            ("WeaponName", "zed_cannon"),
+            ("WeaponSection", "1"),
+            ("AimerNodeName", "left"),
+            ("NextAimer", "-"),
+            ("AimerNodeName", "right"),
+            ("WeaponSection", "2"),
+            ("AimerNodeName", "left"),
+            ("WeaponName", "zed_bomb"),
+            ("ControlSection", "TURRET1"),
+            ("WeaponSection", "1"),
+            ("WeaponName", "zed_tail"),
+        ]));
+        let shape: Vec<Vec<(Option<&str>, usize)>> =
+            seats.iter().map(|s| s.weapons.iter().map(|w| (w.class.as_deref(), w.aimers.len())).collect()).collect();
+        assert_eq!(shape, vec![vec![(Some("zed_cannon"), 2), (Some("zed_bomb"), 1)], vec![(Some("zed_tail"), 0)]]);
+    }
+
+    #[test]
+    fn a_barrel_that_names_no_node_is_the_aimers_own() {
+        let barrel_of = |props: &[(&str, &str)]| -> Vec<Vec<(String, String)>> {
+            let seats = seats(&pairs(props));
+            seats[0].weapons[0].aimers.iter().flat_map(|a| a.barrels.clone()).collect()
+        };
+        let text = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        // Only a recoil: the aimer's node is the muzzle and kicks by it.
+        assert_eq!(
+            barrel_of(&[("WeaponName", "zed_gun"), ("AimerNodeName", "hp_gun_l"), ("BarrelRecoil", "0.2")]),
+            vec![text(&[("BarrelRecoil", "0.2"), ("BarrelNodeName", "hp_gun_l")])]
+        );
+        // Only a length beside the aimer's own fire point: it fires from that point, with no invented kick.
+        assert_eq!(
+            barrel_of(&[("WeaponName", "zed_gun"), ("AimerNodeName", "gun"), ("FirePointName", "hp_fire"), ("BarrelLength", "2.0")]),
+            vec![text(&[("BarrelLength", "2.0"), ("BarrelNodeName", "gun"), ("FirePointName", "hp_fire"), ("BarrelRecoil", "0")])]
+        );
+        // A named barrel is left as it is.
+        assert_eq!(
+            barrel_of(&[("WeaponName", "zed_gun"), ("AimerNodeName", "turret"), ("BarrelNodeName", "barrel_a"), ("BarrelRecoil", "0.3")]),
+            vec![text(&[("BarrelNodeName", "barrel_a"), ("BarrelRecoil", "0.3")])]
+        );
+    }
+
+    #[test]
+    fn fire_points_named_after_an_aimer_are_more_of_its_muzzles() {
+        let seats = seats(&pairs(&[
+            ("WeaponName", "zed_missile"),
+            ("AimerNodeName", "aimer_rack"),
+            ("FirePointName", "hp_tube_1"),
+            ("NextAimer", "-"),
+            ("FirePointName", "hp_tube_2"),
+            ("NextAimer", "-"),
+            ("FirePointName", "hp_tube_3"),
+        ]));
+        let aimers = &seats[0].weapons[0].aimers;
+        assert_eq!(aimers.len(), 1);
+        let points: Vec<&str> = aimers[0]
+            .barrels
+            .iter()
+            .filter_map(|b| b.iter().find(|(k, _)| k == "FirePointName").map(|(_, v)| v.as_str()))
+            .collect();
+        assert_eq!(points, ["hp_tube_1", "hp_tube_2", "hp_tube_3"]);
+    }
+
+    #[test]
+    fn a_spelled_out_pilot_exposure_reaches_the_key_the_rider_reads() {
+        let seats = seats(&pairs(&[("PilotPosition", "hp_pilot"), ("IsPilotExposed", "0"), ("ControlSection", "TURRET"), ("2b60e217", "1")]));
+        assert_eq!(seats[0].settings.get(PILOT_EXPOSED).and_then(Value::as_str), Some("0"));
+        assert_eq!(seats[1].settings.get(PILOT_EXPOSED).and_then(Value::as_str), Some("1"));
+        assert_eq!(fnv("IsPilotExposed"), PILOT_EXPOSED);
+    }
+
+    #[test]
+    fn an_aimers_fire_point_counts_under_either_of_its_two_names() {
+        let seats = seats(&pairs(&[
+            ("WeaponName", "zed_cannon"),
+            ("AimerNodeName", "aimer_left"),
+            ("FirePoint", "hp_gun_1"),
+            ("NextAimer", "-"),
+            ("AimerNodeName", "aimer_right"),
+            ("0df83e75", "hp_gun_2"),
+        ]));
+        let points: Vec<Option<&str>> = seats[0].weapons[0].aimers.iter().map(|a| a.fire_point.as_deref()).collect();
+        assert_eq!(points, [Some("hp_gun_1"), Some("hp_gun_2")]);
     }
 
     #[test]

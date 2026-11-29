@@ -97,7 +97,7 @@ impl StateBudget {
 
     /// Counts `bytes` of state offered to this client.
     pub fn offer(&mut self, bytes: usize) {
-        self.offered_bytes += bytes as u64;
+        self.offered_bytes = self.offered_bytes.saturating_add(bytes as _);
     }
 
     /// Attempts to spend `bytes` (`1..=1100` MTU bound) from the token bucket at `now_ms`.
@@ -105,9 +105,9 @@ impl StateBudget {
         if !(1..=1100).contains(&bytes) {
             return false;
         }
-        self.offered_bytes += bytes as u64;
+        self.offered_bytes = self.offered_bytes.saturating_add(bytes as _);
         if self.available(now_ms) < bytes as f64 {
-            self.denied += 1;
+            self.denied = self.denied.saturating_add(1);
             return false;
         }
         self.tokens -= bytes as f64;
@@ -161,13 +161,19 @@ pub struct UdpPeerState {
     pub state_stale_drops: u64,
     /// Count of outgoing snapshots dropped because `state_budget` had insufficient tokens.
     pub state_budget_drops: u64,
-    /// Count of incoming `state` datagrams rejected by [`valid_incoming_state_payload`].
+    /// Count of incoming `state` datagrams rejected by [`valid_incoming_state_payload`]
+    /// or, after it, by the battle's complete input decoder.
     pub state_invalid_drops: u64,
     /// Last RTT sample recorded from `Connection.rtt`.
     pub last_rtt: Option<f64>,
 }
 
 impl UdpPeerState {
+    pub(crate) fn drop_invalid_state(&mut self) {
+        self.state_invalid_drops = self.state_invalid_drops.saturating_add(1);
+        self.metrics.record_drop("state");
+    }
+
     /// Constructs a new `UdpPeerState` for an admitted `BFE-UDP/1` session (`new UdpPeer`).
     pub fn new(
         id: String,
@@ -261,7 +267,7 @@ impl UdpPeerState {
             if !own {
                 if let Some(captured) = captured_at_unix_ms {
                     if unix_now_ms.saturating_sub(captured) > STATE_STALE_MS {
-                        self.state_stale_drops += 1;
+                        self.state_stale_drops = self.state_stale_drops.saturating_add(1);
                         self.metrics.record_drop("state");
                         return false;
                     }

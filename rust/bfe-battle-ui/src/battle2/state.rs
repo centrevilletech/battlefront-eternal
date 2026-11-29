@@ -187,11 +187,24 @@ pub struct Vehicle<'a> {
     pub speed: Gauge,
     pub boost: Option<Gauge>,
     pub slots: [Option<Slot<'a>>; 2],
-    /// Localized action text. The pilot's current key is supplied by the client.
+    /// A landing zone is in reach (landed, or flying over one): the take-off and landing hints.
     pub landing: Option<Caption<'a>>,
+    /// Where a craft is in its flight (none for a ground hull that does not fly).
+    #[serde(default)]
+    pub flight: Flight,
     /// A ground hull's seat (hover, tread or walker): none for a Space craft.
     #[serde(skip)]
     pub ground: Option<GroundSeat<'a>>,
+}
+
+/// A craft's flight as the hints follow it: on its pad, lifting off or setting down, or flying.
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Flight {
+    #[default]
+    None,
+    Landed,
+    Lifting,
+    Flying,
 }
 
 /// Who holds a seat, as the seating chart (`player1vehicleseating`) draws it.
@@ -240,6 +253,13 @@ pub struct Target<'a> {
     pub progress: Gauge,
     /// Projected left, top, right, bottom in viewport fractions. None behind the camera.
     pub bracket: Option<[Sample; 4]>,
+    /// The target's shield is up: the bar gives the shield, with the game's "Shield" line under it.
+    #[serde(default)]
+    pub shielded: bool,
+    /// None while the reticle holds the target; once it has left, the panel's opacity as it
+    /// fades out (1 to 0).
+    #[serde(default)]
+    pub fading: Option<f32>,
 }
 
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
@@ -468,6 +488,22 @@ pub struct BattleView<'a> {
     pub names: &'a [NameTag<'a>],
     /// The on-foot boarding tooltip when a vehicle or turret with a free seat is in reach.
     pub enter_prompt: Option<Caption<'a>>,
+    /// The capture icon of the command post the player stands in on foot while his team does not hold it.
+    pub capture: Option<Capture>,
+    /// The control hint on the tooltip strip (its slot in [`super::tips::DEFS`]) and its opacity.
+    pub tooltip: Option<(usize, f32)>,
+}
+
+/// The game's capture icon for the command post the player stands in on foot while his team does not
+/// hold it: the post picture grey from its top down to `share`, below that in `team`'s colour (0:
+/// grey). An owned post drains its owner's colour as it is neutralised; a neutral post fills from the
+/// bottom in the colour of the team taking it. While another team (`contested`) also stands in a
+/// neutral post, its colour takes the grey part every other half second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Capture {
+    pub share: f32,
+    pub team: u8,
+    pub contested: Option<u8>,
 }
 
 /// A player's name over the player's soldier, as the 2005 game draws it online while the host's

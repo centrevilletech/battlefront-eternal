@@ -2207,10 +2207,48 @@ impl NativeWorldHost {
         auto_spawn: bool,
         team_select: bool,
     ) -> Result<PlayerWelcome, String> {
+        if spectator { return self.add_observer(peer_id); }
         match self.family {
             GameFamily::Swbf1 => self.released_add_player(peer_id, name, spectator, auto_spawn, team_select),
             GameFamily::Swbf2 => self.swbf2_add_player(peer_id, name, spectator, auto_spawn, team_select),
         }
+    }
+
+    /// Subscribe to snapshots without reserving a team, a bot's place or an input mailbox.
+    fn add_observer(&mut self, peer_id: &str) -> Result<PlayerWelcome, String> {
+        if self.native_by_client.contains_key(peer_id) { return Err("already joined".into()); }
+        // Player ordinals affect team assignment. Give observers the far end of the link table.
+        let id = (1..=256).rev().find(|id| !self.client_by_native.contains_key(id))
+            .ok_or("no spectator link available")?;
+        if self.world_admitted {
+            let edges = match self.context.invoke_export("wire_edges_create", &AdmitCall::default())
+                .map_err(|e| e.to_string())? {
+                AdmitReturned::Scalar(handle) if handle > 0. => handle as u32,
+                _ => return Err("entity edges refused".into()),
+            };
+            self.reset_edges_host(edges, self.epoch as f64, 0.);
+            self.run_host_op(0, id, self.last_now_ms, 0.);
+            let bound = self.context.invoke_export("wire_publish_bind", &AdmitCall {
+                args: vec![self.publication_session as f64, id as f64, id as f64, edges as f64],
+                ..Default::default()
+            }).and_then(|_| self.context.world_network_observer(id, true));
+            if let Err(error) = bound {
+                self.run_host_op(1, id, 0., 0.);
+                let _ = self.context.invoke_export("wire_edges_drop", &AdmitCall {
+                    args: vec![edges as f64], ..Default::default()
+                });
+                return Err(error.to_string());
+            }
+            self.edges_by_native.insert(id, edges);
+        }
+        self.client_by_native.insert(id, peer_id.to_owned());
+        self.native_by_client.insert(peer_id.to_owned(), id);
+        let welcome = PlayerWelcome {
+            unit_id: 0, player_id: 0, generation: 0, team: 0, class_name: String::new(),
+            spectator: true, team_select: false, tick: self.tick,
+        };
+        self.player_welcomes.insert(peer_id.to_owned(), welcome.clone());
+        Ok(welcome)
     }
 
     // A 2004 battle's join, as released.
@@ -2602,6 +2640,9 @@ impl NativeWorldHost {
         if let Some(native_id) = self.native_by_client.remove(peer_id) {
             self.client_by_native.remove(&native_id);
             if self.world_admitted && self.host_handle != 0 {
+                if self.player_welcomes.get(peer_id).is_some_and(|welcome| welcome.spectator) {
+                    let _ = self.context.world_network_observer(native_id, false);
+                }
                 self.run_host_op(1, native_id, 0.0, 0.0);
                 if let Some(edges) = self.edges_by_native.remove(&native_id) {
                     let _ = self.context.world_host_client_leave(edges);
@@ -2797,13 +2838,14 @@ impl NativeWorldHost {
         }
     }
 
-    pub fn handle_input(&mut self, peer_id: &str, bytes: &[u8], now_ms: f64) {
+    /// Returns false when a state datagram fails the complete input decoder.
+    pub fn handle_input(&mut self, peer_id: &str, bytes: &[u8], now_ms: f64) -> bool {
         self.last_now_ms = self.last_now_ms.max(now_ms);
         let Some(&native_id) = self.native_by_client.get(peer_id) else {
-            return;
+            return true;
         };
         if !self.world_admitted {
-            return;
+            return true;
         }
         self.set_host_client_field(native_id, 6, self.last_now_ms);
 
@@ -2811,14 +2853,14 @@ impl NativeWorldHost {
         if bytes.len() == 10 {
             if let Ok((ack_epoch, ack_tick)) = decode_snapshot_ack_keepalive(bytes) {
                 self.run_host_op(4, native_id, ack_tick as f64, ack_epoch as f64);
-                return;
+                return true;
             }
         }
 
         // `BNI1` entity input packet (`decodeEntityInput`), with the battle's input tables
         // and, in a 2005 match, the client's plan.
         let Ok(decoded) = decode_entity_input_with_records(bytes, self.family, self.plans.get(peer_id)) else {
-            return;
+            return false;
         };
         let pilot_entries = decoded.pilot_entries();
         let pkt = &decoded.packet;
@@ -2826,7 +2868,7 @@ impl NativeWorldHost {
             self.run_host_op(4, native_id, ack_tick as f64, ack_epoch as f64);
         }
         if pkt.epoch != self.epoch {
-            return;
+            return true;
         }
 
         // Forward discrete gameplay edges (`pkt.edges`) into the client's `wire_edges` receiver
@@ -2985,6 +3027,7 @@ impl NativeWorldHost {
                 );
             }
         }
+        true
     }
 
     // Queues what the mission announced on this tick for its players.

@@ -18,6 +18,8 @@ pub const MODEL_UNIT: f64 = 0.2 * PLANE[1];
 /// 2 pixels between them, over five strings in three fonts).
 pub const TEXT_SCALE: f64 = 1.08 * PLANE[1] / 720.;
 pub const TEXT_SPACING: f64 = 2. * PLANE[1] / 720.;
+/// The most lines a word-breaking text with no box height may take.
+const MAX_TEXT_LINES: usize = 4;
 
 /// How a line of the game's HUD text is set: its font, horizontal alignment (0 left, 1 right,
 /// 2 centre), vertical alignment (0 top, 1 bottom, 2 centre), drop shadow, size against the
@@ -371,7 +373,9 @@ impl<'a> Painter<'a> {
     }
 
     /// Draw a text element as the game does: its own font at the game's size, placed by its
-    /// alignment inside its text box, with a drop shadow when the definition asks for one.
+    /// alignment inside its text box, with a drop shadow when the definition asks for one. A
+    /// text that breaks at words (`TextBreak Word`) and is longer than its box's width goes on
+    /// over further lines, the block placed by the vertical alignment in the box.
     pub fn game_text(
         &mut self,
         w: &bfe_render::hud_model2::Widget,
@@ -379,7 +383,31 @@ impl<'a> Painter<'a> {
         color: Color,
         args: Arguments<'_>,
     ) {
-        self.game_line(w, at, w.text_box, w.valign, color, args);
+        if !w.word_break || w.text_box[0] <= 0. {
+            self.game_line(w, at, w.text_box, w.valign, color, args);
+            return;
+        }
+        let setting = Setting {
+            font: &w.font,
+            align: w.align,
+            valign: w.valign,
+            shadow: w.shadow,
+            scale: 1.,
+            spacing: TEXT_SPACING,
+        };
+        let step = self.line_height(&w.font);
+        let [width, height] = w.text_box;
+        let most = if height > 0. { ((height / step).floor() as usize).max(1) } else { MAX_TEXT_LINES };
+        let rows = Rows { at, width, step, count: most };
+        let lines = self.wrapped_rows(setting, rows, args).max(1);
+        let block = lines as f64 * step;
+        let share = match w.valign {
+            1 => 1.,
+            2 => 0.5,
+            _ => 0.,
+        };
+        let top = if height > 0. { at[1] + (height - block) * share } else { at[1] - block * share };
+        self.set_wrapped(setting, Rows { at: [at[0], top], width, step, count: lines }, color, args);
     }
 
     /// One line in `w`'s font and style inside `text_box` with the given vertical alignment.

@@ -8,18 +8,34 @@ pub struct Span{pub offset:u64,pub length:usize,pub retransmit:bool}
 // peer-visible stream offsets retain their full monotonically increasing value.
 // Growing `ring.len()` lazily within the pre-reserved `MAX_STREAM_BUFFER` capacity
 // avoids faulting unused physical pages into RSS while keeping steady-state writes allocation-free.
-fn put_ring(ring:&mut Vec<u8>,offset:u64,bytes:&[u8]){
-    let at=offset as usize%lim::MAX_STREAM_BUFFER;let first=bytes.len().min(lim::MAX_STREAM_BUFFER-at);
+fn put_ring(ring:&mut Vec<u8>,offset:u64,bytes:&[u8]){put_at(ring,offset as usize%lim::MAX_STREAM_BUFFER,bytes)}
+fn put_at(ring:&mut Vec<u8>,at:usize,bytes:&[u8]){
+    let first=bytes.len().min(lim::MAX_STREAM_BUFFER-at);
     let end1=at+first;if ring.len()<end1{ring.resize(end1,0);}
     ring[at..end1].copy_from_slice(&bytes[..first]);
     let second=bytes.len()-first;
     if second>0{if ring.len()<second{ring.resize(second,0);}ring[..second].copy_from_slice(&bytes[first..]);}
 }
+// A send ring's write position walks the whole reservation even when little
+// is outstanding, faulting every page of it in over a long connection. Once
+// the position passes RESTART with at most half that unacknowledged, the
+// unacknowledged bytes move to the start and writing continues there.
+const RESTART:usize=256*1024;
 // Fixed-capacity send ring tracking written, sent, acknowledged, and lost byte ranges.
-pub struct SendStream{bytes:Vec<u8>,pub written:u64,pub sent:u64,pub base:u64,acked:Ranges,lost:Ranges,pub lost_bytes:usize}
+// `shift` maps absolute offsets to physical positions; offsets never change.
+pub struct SendStream{bytes:Vec<u8>,pub written:u64,pub sent:u64,pub base:u64,acked:Ranges,lost:Ranges,pub lost_bytes:usize,shift:u32}
 impl Default for SendStream{fn default()->Self{Self::new()}}
 impl SendStream{
-    pub fn new()->Self{Self{bytes:Vec::with_capacity(lim::MAX_STREAM_BUFFER),written:0,sent:0,base:0,acked:Ranges::new(lim::MAX_SENT_PACKETS*2),lost:Ranges::new(lim::MAX_SENT_PACKETS*2),lost_bytes:0}}
+    pub fn new()->Self{Self{bytes:Vec::with_capacity(lim::MAX_STREAM_BUFFER),written:0,sent:0,base:0,acked:Ranges::new(lim::MAX_SENT_PACKETS*2),lost:Ranges::new(lim::MAX_SENT_PACKETS*2),lost_bytes:0,shift:0}}
+    fn at(&self,offset:u64)->usize{(offset as usize%lim::MAX_STREAM_BUFFER+self.shift as usize)%lim::MAX_STREAM_BUFFER}
+    // The unacknowledged bytes lie unwrapped in [at(base), at(written)): the
+    // position is at least RESTART and at most RESTART/2 bytes are behind it.
+    fn restart(&mut self){
+        let outstanding=(self.written-self.base)as usize;
+        if self.at(self.written)<RESTART||outstanding>RESTART/2{return;}
+        let from=self.at(self.base);self.bytes.copy_within(from..from+outstanding,0);
+        self.shift=((lim::MAX_STREAM_BUFFER-self.base as usize%lim::MAX_STREAM_BUFFER)%lim::MAX_STREAM_BUFFER)as u32;
+    }
     pub fn pending(&self)->usize{(self.written-self.sent)as usize+self.lost_bytes}
     // Releases the stream ring once the owning connection has closed and entered draining.
     pub(crate) fn release_closed_buffers(&mut self){self.bytes=Vec::new();self.lost_bytes=0;}
@@ -29,8 +45,9 @@ impl SendStream{
         let mut header=[0;9];let mut w=Writer::new(&mut header);w.varint(bytes.len()as u64)?;w.byte(text as u8)?;let n=w.at;
         if bytes.len()>lim::MAX_MESSAGE||self.written-self.base+(n+bytes.len())as u64>lim::MAX_STREAM_BUFFER as u64{return Err(Error("reliable data not acknowledged"));}
         if self.written+(n+bytes.len())as u64>lim::MAX_SAFE_INTEGER{return Err(Error("stream offsets exhausted"));}
-        put_ring(&mut self.bytes,self.written,&header[..n]);self.written+=n as u64;
-        put_ring(&mut self.bytes,self.written,bytes);self.written+=bytes.len()as u64;Ok(())
+        self.restart();
+        let at=self.at(self.written);put_at(&mut self.bytes,at,&header[..n]);self.written+=n as u64;
+        let at=self.at(self.written);put_at(&mut self.bytes,at,bytes);self.written+=bytes.len()as u64;Ok(())
     }
     // Lost bytes have priority and do not wait for another window opening.
     // A piece only advances bookkeeping after its bounds have been checked.
@@ -47,7 +64,7 @@ impl SendStream{
     // from released space would disclose a newer message under an old offset.
     pub fn copy(&self,span:Span,out:&mut Writer<'_>)->Result<()>{
         if span.offset<self.base||span.offset+span.length as u64>self.written{return Err(Error("invalid stream span"));}
-        let at=span.offset as usize%lim::MAX_STREAM_BUFFER;let first=span.length.min(lim::MAX_STREAM_BUFFER-at);
+        let at=self.at(span.offset);let first=span.length.min(lim::MAX_STREAM_BUFFER-at);
         out.span(&self.bytes[at..at+first])?;out.span(&self.bytes[..span.length-first])
     }
     // A contiguous acknowledged prefix releases physical storage. Sparse
@@ -165,6 +182,27 @@ impl ReceiveStream{
     #[test]fn sender_retransmits_only_unacknowledged_ranges()->std::result::Result<(),Box<dyn std::error::Error>>{
         let mut tx=SendStream::new();tx.write(&[1;100],false)?;let a=tx.take(30,30)?.ok_or("expected span a")?;let b=tx.take(72,72)?.ok_or("expected span b")?;tx.ack(a)?;tx.loss(a)?;tx.loss(b)?;
         assert_eq!(tx.lost_bytes,72);let r=tx.take(20,0)?.ok_or("expected retransmit span")?;assert!(r.retransmit);assert_eq!(r.offset,b.offset);tx.ack(b)?;assert_eq!(tx.lost_bytes,0);Ok(())
+    }
+    // A connection whose peer keeps up touches a few hundred KiB of its send ring, not the whole
+    // reservation, and every span it sends or resends still carries the bytes written at its offset,
+    // including spans lost before a restart; a peer that falls behind keeps the ring walking.
+    #[test]fn a_send_ring_that_keeps_up_stays_near_its_start()->std::result::Result<(),Box<dyn std::error::Error>>{
+        let mut tx=SendStream::new();let mut wire=Vec::new();let mut out=vec![0;2048];let mut spans=Vec::new();
+        for n in 0..20000u32{
+            let payload:Vec<u8>=(0..n*7%900+1).map(|i|(i^n)as u8).collect();
+            let mut header=[0;9];let mut w=Writer::new(&mut header);w.varint(payload.len().try_into()?)?;w.byte((n%2)as u8)?;let k=w.at;
+            wire.extend_from_slice(&header[..k]);wire.extend_from_slice(&payload);tx.write(&payload,n%2==1)?;
+            while let Some(span)=tx.take(1200,1200)?{
+                let length={let mut w=Writer::new(&mut out);tx.copy(span,&mut w)?;w.at};
+                assert_eq!(&out[..length],&wire[span.offset as usize..span.offset as usize+span.length]);spans.push(span);
+            }
+            // Every fifth round's new spans are lost and resent in the next round.
+            for span in spans.drain(..){if n%5==0&&!span.retransmit{tx.loss(span)?;}else{tx.ack(span)?;}}
+        }
+        assert!(tx.bytes.len()<=RESTART+2048,"ring touched {} bytes",tx.bytes.len());
+        let mut slow=SendStream::new();
+        for _ in 0..600{slow.write(&[9;1000],false)?;while slow.take(1200,1200)?.is_some(){}}
+        assert!(slow.bytes.len()>RESTART);Ok(())
     }
     // Ensure offsets beyond MAX_STREAM_BUFFER and lengths above MAX_MESSAGE are rejected.
     #[test]fn malformed_stream_spans_and_messages_are_bounded()->std::result::Result<(),Box<dyn std::error::Error>>{

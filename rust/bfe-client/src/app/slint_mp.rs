@@ -254,6 +254,7 @@ pub(super) enum MpAction {
     Refresh,
     DirectConnect,
     JoinSelected,
+    SpectateSelected,
     Back,
     OpenSponsorUrl(String),
     HostNameEdited(String),
@@ -280,6 +281,7 @@ pub(super) enum MpAction {
     DirectAddressEdited(String),
     DirectPortEdited(String),
     DirectSubmit,
+    DirectSpectate,
     DirectCancel,
     /// Accept clicked with the notice version the dialog shows (`bridge.request('accept', notice.version)`).
     NoticeAccept(String),
@@ -391,6 +393,10 @@ impl SlintHost {
         }
         {
             let q = actions.clone();
+            mp.on_spectate_selected(move || q.borrow_mut().push(UiAction::Mp(MpAction::SpectateSelected)));
+        }
+        {
+            let q = actions.clone();
             mp.on_join_selected(move || {
                 q.borrow_mut().push(UiAction::Mp(MpAction::JoinSelected));
             });
@@ -473,6 +479,10 @@ impl SlintHost {
                 q.borrow_mut()
                     .push(UiAction::Mp(MpAction::DirectPortEdited(val.into())));
             });
+        }
+        {
+            let q = actions.clone();
+            mp.on_direct_spectate(move || q.borrow_mut().push(UiAction::Mp(MpAction::DirectSpectate)));
         }
         {
             let q = actions.clone();
@@ -1063,6 +1073,7 @@ impl SlintHost {
                 }
             }
 
+            mp.set_spectate_enabled(!selected.spectators.unavailable());
             mp.set_join_enabled(matches!(join, JoinFor::Now | JoinFor::SitsOut(_) | JoinFor::NeedsGame(_)));
             mp.set_join_label(match join {
                 JoinFor::NeedsGame(family) => add_game_label(family),
@@ -1071,6 +1082,7 @@ impl SlintHost {
         } else {
             mp.set_has_selected_server(false);
             mp.set_has_preview_image(false);
+            mp.set_spectate_enabled(false);
             mp.set_join_enabled(false);
             mp.set_join_label("JOIN".into());
         }
@@ -1344,6 +1356,7 @@ impl SlintHost {
             MpAction::DirectConnect => {
                 sh.browser_footer_action(2);
             }
+            MpAction::SpectateSelected => { sh.watch_selected(); }
             MpAction::JoinSelected => {
                 sh.browser_footer_action(3);
             }
@@ -1422,6 +1435,7 @@ impl SlintHost {
                 sh.app.direct_port_draft = digits;
                 sh.app.direct_field = 1;
             }
+            MpAction::DirectSpectate => sh.app.submit_direct(true),
             MpAction::DirectSubmit => {
                 sh.app.accept(&mut sh.browser);
             }

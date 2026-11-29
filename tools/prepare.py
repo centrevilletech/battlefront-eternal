@@ -93,6 +93,7 @@ from pathlib import Path
 import zero_addon
 import zero_family
 import zero_language
+import zero_memory
 from zero_addon import add_ons, missions
 from zero_paths import GAME, PUBLIC, install_dir, resolve, write_text_lf
 
@@ -463,21 +464,116 @@ def remove_map(map_id):
     return True
 
 
-def step(key, phase, label, weight, available, action, after=(), cores=1, maps=()):
+def step(key, phase, label, weight, available, action, after=(), cores=1, maps=(), group=None):
     """A step: (key, phase, label, weight, available, action, needs), needs
     being the keys (or key prefixes ending in ":") it runs after, the
-    cores it keeps busy, and the add-on maps it is for (its failure leaves
-    them out instead of failing the run)."""
-    return (key, phase, label, weight, available, action, {"after": tuple(after), "cores": cores, "maps": tuple(maps)})
+    cores it keeps busy, the add-on maps it is for (its failure leaves
+    them out instead of failing the run), and its group: (name, a function
+    giving how many of the group may run at once), asked when one of it is
+    ready to start."""
+    return (key, phase, label, weight, available, action,
+            {"after": tuple(after), "cores": cores, "maps": tuple(maps), "group": group})
 
 
 def needs(item):
-    return item[6] if len(item) > 6 else {"after": (), "cores": 1, "maps": ()}
+    return item[6] if len(item) > 6 else {"after": (), "cores": 1, "maps": (), "group": None}
 
 
 def audio_jobs(jobs):
     """Workers one sound step runs: a few sound steps share the cores."""
     return max(2, min(4, jobs // 2))
+
+
+# The least memory one sound step is given: its longest stream (a battle's music with its surround
+# copies, about 2.2 GB) and a small item beside it.
+SOUND_STEP_FLOOR = 3 * zero_memory.GB
+
+
+def sound_plan(jobs, free=None, total=None, width=None):
+    """How the sound steps share the computer: (steps at once, workers each, bytes each). As many
+    at once as the cores allow (audio_jobs each) and the memory free less the reserve holds at
+    SOUND_STEP_FLOOR each, never fewer than one; the desktop app's width (BFE_SOUND_WIDTH, after
+    a preparation it could not finish) scales the memory and the workers down."""
+    width = zero_memory.width() if width is None else width
+    room = int(zero_memory.budget(free, total) * width)
+    workers = audio_jobs(jobs)
+    at_once = max(1, min(jobs // workers, room // SOUND_STEP_FLOOR))
+    workers = max(1, min(workers, round(workers * width)))
+    return at_once, workers, max(256 * zero_memory.MB, room // at_once)
+
+
+class SoundStage:
+    """The sound stage's plan (sound_plan), worked out when a sound step starts with no other
+    running (the first one after the maps and armies, whose memory is given back by then, and any
+    later one that finds the stage idle), so the stage narrows or widens with what the computer
+    has free. While others run the plan stands. Each step's tool also checks the memory free
+    before every item it starts."""
+
+    def __init__(self, jobs):
+        self.jobs = jobs
+        self.plan = None
+        self.running = 0
+        self.lock = threading.Lock()
+
+    def _plan(self, fresh=False):
+        with self.lock:
+            if self.plan is None or fresh and self.running == 0:
+                plan = sound_plan(self.jobs)
+                if plan != self.plan:
+                    at_once, workers, each = plan
+                    free = zero_memory.available()
+                    say(f"Enhanced sound: {at_once} at once, {workers} workers and {each // zero_memory.MB} MB each"
+                        + (f" ({free // zero_memory.MB} MB free)" if free is not None else ""))
+                self.plan = plan
+            return self.plan
+
+    def at_once(self):
+        return self._plan(fresh=True)[0]
+
+    def run(self, sublevel, *extra):
+        """enhance_audio.py for one battle. A run the system ended for memory (killed by a signal, a
+        worker lost, out of memory) is tried again at half the workers and memory, then a quarter:
+        what it finished stays done."""
+        _, workers, each = self._plan(fresh=True)
+        with self.lock:
+            self.running += 1
+        try:
+            result = None
+            for share in (1, 2, 4):
+                result = run_tool("enhance_audio.py", sublevel, "--jobs", max(1, workers // share),
+                                  "--memory-mb", max(256, each // share // zero_memory.MB), *extra)
+                if result or not out_of_memory(result):
+                    break
+                say(f"[{sublevel}] Enhanced sound ran out of memory: trying again with less at once")
+            return result
+        finally:
+            with self.lock:
+                self.running -= 1
+
+
+def out_of_memory(result):
+    """Whether a failed tool run looks like the system ended it for memory."""
+    if (getattr(result, "returncode", None) or 0) < 0:
+        return True
+    return any(word in line for line in getattr(result, "tail", ()) or ()
+               for word in ("BrokenProcessPool", "MemoryError", "Cannot allocate memory", "terminated abruptly"))
+
+
+def clear_stream_sessions(root):
+    """Removes the stream sessions (.locks/streams-*) a stopped preparation left behind."""
+    locks = root / ".locks"
+    if locks.is_dir():
+        for path in locks.iterdir():
+            if path.name.startswith("streams-") and path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+
+
+def stream_session(root):
+    """A stream session's folder: under the content folder's own .locks, never the system's
+    temporary folder, which is memory on many Linux systems."""
+    locks = root / ".locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="streams-", dir=locks)
 
 
 def plan(jobs, maps=None, locals_of=None, sublevels=None, add_on_maps=None, *, stream_session=None):
@@ -533,6 +629,7 @@ def plan(jobs, maps=None, locals_of=None, sublevels=None, add_on_maps=None, *, s
     # An era's battles share their voice-over, made once by the first of
     # them (tools/enhance_audio.py keeps it): the rest of the era follow it.
     stream_args = ("--stream-session", stream_session) if stream_session else ()
+    sound = SoundStage(jobs)
     leaders = {}
     for map_id, _, _ in battles:
         add_on = map_id in add_on_maps
@@ -542,8 +639,9 @@ def plan(jobs, maps=None, locals_of=None, sublevels=None, add_on_maps=None, *, s
             leaders.setdefault(era, f"audio:{sublevel}")
             steps.append(step(f"audio:{sublevel}", "extra", f"Enhancing sound: {sublevel}", 6, enhanced,
                               lambda sublevel=sublevel, map_id=map_id: LEFT_OUT if RUN.out(map_id)
-                              else run_tool("enhance_audio.py", sublevel, "--jobs", audio_jobs(jobs), *stream_args),
-                              after=after, cores=audio_jobs(jobs), maps=(map_id,) if add_on else ()))
+                              else sound.run(sublevel, *stream_args),
+                              after=after, cores=audio_jobs(jobs), maps=(map_id,) if add_on else (),
+                              group=("sound", sound.at_once)))
     steps.append(step("textures", "extra", "Compressing textures", 8, ktx_ok(), lambda: run_tool("ktx2.py", "--jobs", audio_jobs(jobs)),
                       after=("map:", "side:", "common", "shell", "environment", "hud"), cores=audio_jobs(jobs)))
     return steps, bool(maps)
@@ -613,6 +711,10 @@ def run_steps(steps, jobs, finish, workers=None):
                 if running and used + extra["cores"] > jobs:
                     continue
                 if batch_of(key) and extractions >= limit:
+                    continue
+                group = extra.get("group")
+                if group and running and sum(1 for other, _ in running.values()
+                                             if (needs(other).get("group") or (None,))[0] == group[0]) >= group[1]():
                     continue
                 pending.remove(item)
                 used += extra["cores"]
@@ -1042,10 +1144,11 @@ def main():
         from zero_sound_health import clean_original_temporaries, clean_temporaries
         clean_original_temporaries(PUBLIC / "audio")
         clean_temporaries(PUBLIC / "audio/enhanced")
+        clear_stream_sessions(PUBLIC)
         if args.no_enhanced_sound:
             result = prepare_all(args)
         else:
-            with tempfile.TemporaryDirectory(prefix="bfe-streams-") as session:
+            with stream_session(PUBLIC) as session:
                 result = prepare_all(args, stream_session=session)
         return result
     finally:

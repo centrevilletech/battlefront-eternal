@@ -92,7 +92,7 @@ impl GameSessionState {
         self.last_refill_ms = now_ms;
         self.tokens = (self.tokens + dt * INPUT_RATE_PER_SECOND).min(INPUT_BURST);
         if self.tokens < 1.0 {
-            self.dropped_inputs += 1;
+            self.dropped_inputs = self.dropped_inputs.saturating_add(1);
             return false;
         }
         self.tokens -= 1.0;

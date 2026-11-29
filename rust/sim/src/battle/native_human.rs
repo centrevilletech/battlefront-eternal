@@ -96,6 +96,8 @@ impl HumanDriver for Driver {
             &mut super::f4_tail::Random(self.gameplay),
         );
         self.human.journal(&mut w.sim.events);
+        // A spectating exit applies to this tick's respawn command only.
+        w.battle.spectate_exit = false;
     }
 }
 use super::stats::WorldText as Text;
@@ -184,17 +186,24 @@ impl<F: Lifecycle> PlayerServices for World<'_, Actions<'_, '_, F, NoHuman>> {
             HsEvent::from(event).emit(&mut self.services.w.sim.events);
         }
         let unit = self.local.expect("native human viewpoint");
+        // Going to spectate ends this life without a death or a lost match point.
+        let spectating = std::mem::take(&mut self.services.w.battle.spectate_exit);
         with_store_in(self.services.w, s, |w| {
+            if !spectating {
+                super::rules::hero_award::voluntary_respawn(w, unit);
+            }
             crate::vehicles::module::f2::live_seats::leave_voluntary_in(
                 w,unit,
                 self.services.services.reborrow(),
             );
+            w.battle.quiet_exit = spectating.then_some(unit);
             crate::combat::live::damage_in(
                 w,unit,
                 f64::INFINITY,
                 Attacker::Null,
                 self.services.services.reborrow(),
             );
+            w.battle.quiet_exit = None;
         });
     }
     fn changed(&mut self, s: &Store, character: Option<Ref<Character>>) {
@@ -211,5 +220,13 @@ impl<F: Lifecycle> PlayerServices for World<'_, Actions<'_, '_, F, NoHuman>> {
             class_name: Some(class),
             ..Default::default()
         },self.services.services.reborrow());
+    }
+}
+
+impl Root {
+    /// Instant Action: the player leaves a living body to spectate. The next respawn command ends that life
+    /// without a death, a spent reinforcement or a match point. Network input has no way to set this.
+    pub fn spectate_on_next_respawn(&mut self) {
+        self.battle.spectate_exit = true;
     }
 }

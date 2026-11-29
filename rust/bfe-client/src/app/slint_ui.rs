@@ -287,6 +287,7 @@ pub(super) struct SlintHost {
     // The lists the screens repeat over live as long as the host does (slint_models.rs).
     rows: Rc<slint::VecModel<MenuRowItem>>,
     profile_rows: Rc<slint::VecModel<MenuRowItem>>,
+    replay_entries: Rc<slint::VecModel<ReplayEntryItem>>,
     steam_paragraphs: Rc<slint::VecModel<slint::SharedString>>,
     cursor_position: slint::LogicalPosition,
     pressed: u8,
@@ -328,6 +329,8 @@ impl SlintHost {
         .map_err(|e| e.to_string())?;
         let root = GameUi::new().map_err(|e| e.to_string())?;
         // Handed to the screens once; `sync_shell` only edits their rows afterwards.
+        let replay_entries = Rc::new(slint::VecModel::<ReplayEntryItem>::default());
+        root.set_replay_entries(slint::ModelRc::from(replay_entries.clone()));
         let rows = Rc::new(slint::VecModel::<MenuRowItem>::default());
         root.set_rows(slint::ModelRc::from(rows.clone()));
         let profile_rows = Rc::new(slint::VecModel::<MenuRowItem>::default());
@@ -505,6 +508,7 @@ impl SlintHost {
             motion,
             rows,
             profile_rows,
+            replay_entries,
             steam_paragraphs,
             cursor_position: slint::LogicalPosition::default(),
             pressed: 0,
@@ -572,6 +576,39 @@ impl SlintHost {
         super::slint_battle::drain_battle_actions(&self.battle_actions, battle, settings);
     }
 
+    pub fn sync_spectator_scores(&self, board: Option<&crate::online::lobby::Board>) {
+        let first = self.root.get_spectator_board_tick() < 0;
+        self.root.set_score_spectator(true);
+        if first { self.root.set_spectator_hint("[F6] Play     [Esc] Leave".into()); }
+        let Some(board) = board else {
+            if first {
+                self.root.set_spectator_left_heading("Waiting for scores".into());
+                self.root.set_spectator_right_heading("".into());
+                self.root.set_spectator_left_rows("".into());
+                self.root.set_spectator_right_rows("".into());
+            }
+            return;
+        };
+        if self.root.get_spectator_board_tick() == board.tick as i32 { return; }
+        self.root.set_spectator_board_tick(board.tick as i32);
+        let column = |index| {
+            let Some(team): Option<&crate::online::lobby::Team> = board.teams.get(index) else { return (String::new(), String::new()); };
+            use std::fmt::Write;
+            let heading = format!("{}    {}", team.label, team.score);
+            let mut rows = String::new();
+            for row in board.rows.iter().filter(|row| row.team == team.team) {
+                let _ = writeln!(rows, "{}    {} pts    {} K / {} D", row.name, row.points, row.kills, row.deaths);
+            }
+            (heading, rows)
+        };
+        let (heading, rows) = column(0);
+        self.root.set_spectator_left_heading(heading.into());
+        self.root.set_spectator_left_rows(rows.into());
+        let (heading, rows) = column(1);
+        self.root.set_spectator_right_heading(heading.into());
+        self.root.set_spectator_right_rows(rows.into());
+    }
+
     pub fn sync_shell(&mut self, shell: &mut ShellHost, visible: bool) {
         self.sync_shell_inner(shell, visible, false);
     }
@@ -582,6 +619,20 @@ impl SlintHost {
 
     fn sync_shell_inner(&mut self, shell: &mut ShellHost, visible: bool, rendered_frame: bool) {
         self.set_shell_visible(visible);
+        self.root.set_replays_open(visible && shell.replay_browser.is_some());
+        if let Some(browser) = shell.replay_browser.as_ref().filter(|_| visible) {
+            let rows = browser.shown().iter().map(|entry| ReplayEntryItem {
+                title: entry.title.as_str().into(), detail: entry.detail.as_str().into(),
+                duration: entry.duration.as_str().into(), available: entry.available,
+            }).collect::<Vec<_>>();
+            sync_rows(&self.replay_entries, &rows);
+            let (page,pages)=browser.pages();
+            self.root.set_replay_selected(browser.selected as i32);
+            self.root.set_replay_page(page as i32);
+            self.root.set_replay_pages(pages as i32);
+            self.root.set_replay_recording(browser.recording);
+            self.root.set_replay_note(browser.note.as_str().into());
+        }
         if let Some((started, last)) = &mut self.ui_trace {
             let now = ui_state(shell);
             if now != *last {
@@ -783,13 +834,21 @@ impl SlintHost {
                     shell.flush_events(settings, audio_router)
                 }
                 UiAction::RowSelected(index) => {
-                    let screen = shell.app.current_screen();
-                    shell.app.set_selected_row_index(screen, index);
+                    if let Some(browser)=&mut shell.replay_browser {
+                        browser.focus(index);
+                    } else {
+                        let screen = shell.app.current_screen();
+                        shell.app.set_selected_row_index(screen, index);
+                    }
                     shell.flush_events(settings, audio_router)
                 }
                 UiAction::RowActivated(index) => {
-                    let screen = shell.app.current_screen();
-                    shell.app.set_selected_row_index(screen, index);
+                    if let Some(browser)=&mut shell.replay_browser {
+                        browser.focus(index);
+                    } else {
+                        let screen = shell.app.current_screen();
+                        shell.app.set_selected_row_index(screen, index);
+                    }
                     shell.handle_key("Enter", settings, audio_router)
                 }
                 UiAction::BackActivated => shell.handle_key("Escape", settings, audio_router),

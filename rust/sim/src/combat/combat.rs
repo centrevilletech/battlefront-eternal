@@ -1337,7 +1337,8 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
     let weapon_level = c.weapons[i].level;
     let bolt = def.name.as_deref().is_some_and(|name| world.has_lightning_for(weapon_def, weapon_level, name));
     let lightning_name = def.name.as_deref().unwrap_or("");
-    let mut damage = def.damage + (def.max_damage - def.damage) * charge;
+    let shared_targets = if def.no_chaining { candidates.len() } else { 0 };
+    let mut damage = super::defs::emitter_damage(def.damage, def.max_damage, charge, shared_targets);
     let mut from = p;
     let mut dir = Vector3::default();
     let mut prev = 0.0;
@@ -1790,7 +1791,7 @@ mod tests {
         let mut scratch = ArcScratch::default();
         arc(&mut combat, &mut unit, &defs, &shot, &arc_def, &Edges::default(), &mut world, &mut scratch);
 
-        assert_eq!(world.hurts, vec![(0, 19.0), (1, 19.0)]);
+        assert_eq!(world.hurts, vec![(0, 11.0), (1, 11.0)]);
         assert_eq!(world.burns.len(), 2);
         assert_eq!(world.burns[0].1, 22.0);
         assert_eq!(world.burns[0].2, 2.5);
@@ -1798,6 +1799,13 @@ mod tests {
         assert_eq!(world.effects.len(), 1);
         assert_eq!(world.effects[0].0, "inv_cone_stream");
         assert_eq!(world.effects[0].2, Some(Vector3::new(0.0, 0.0, 1.0)));
+
+        let stronger = ArcDef { max_damage: 55.0, ..arc_def.clone() };
+        let mut partial = shot;
+        if let ShotKind::Round { charge, .. } = &mut partial.kind { *charge = 0.5; }
+        world.hurts.clear();
+        arc(&mut combat, &mut unit, &defs, &partial, &stronger, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(world.hurts, vec![(0, 16.5), (1, 16.5)]);
 
         // AffectFriends = false skips friendly targets; AffectEnemies = false skips enemy targets.
         let mut friend_only = arc_def.clone();

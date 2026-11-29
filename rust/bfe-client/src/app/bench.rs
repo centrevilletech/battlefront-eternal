@@ -603,6 +603,15 @@ impl Bench {
             write!(out, "[{},{rounds},{reserve},{:.3},{:.3}]", weapon.def.0, weapon.heat, weapon.reload_left)?;
         }
         out.write_all(b"]")?;
+        // The doors the client holds this tick (Space or a 2005 ground battle): instance and how open.
+        if let Some(doors) = receiver.doors.latest() {
+            out.write_all(br#","doors":["#)?;
+            for (index, door) in doors.iter().enumerate() {
+                if index != 0 { out.write_all(b",")?; }
+                write!(out, "[{},{:.3}]", door.instance, door.open_fraction)?;
+            }
+            out.write_all(b"]")?;
+        }
         out.write_all(br#","weaponLocks":["#)?;
         for (index, weapon) in replay.weapons().enumerate() {
             if index != 0 { out.write_all(b",")?; }

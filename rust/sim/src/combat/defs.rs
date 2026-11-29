@@ -330,6 +330,14 @@ pub struct ArcDef {
     pub smolder_effect: Option<Rc<str>>,
     pub aimer_effect: Option<Rc<str>>,
 }
+/// A 2005 emitter interpolates its two damage values at the shot's charge.
+/// A cone without chaining shares the result across its candidates, down to
+/// the uncharged damage per target. A chained strike takes the full amount.
+pub(crate) fn emitter_damage(damage: f64, max_damage: f64, charge: f64, shared_targets: usize) -> f64 {
+    let charged = damage + (max_damage - damage) * charge;
+    if shared_targets == 0 { charged } else { v8math::max(charged / shared_targets as f64, damage) }
+}
+
 impl ArcDef {
     fn read(def: &Js) -> Self {
         let flag = |key: &str, default: bool| {

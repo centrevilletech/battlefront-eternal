@@ -5,6 +5,37 @@ use bfe_content_native::BattleContent;
 use bfe_render::effects as render;
 use serde_json::json;
 use std::collections::BTreeMap;
+/// Blending a model's colour over the target by its alpha (enabled, add, add,
+/// source alpha, one minus source alpha; alpha one, one minus source alpha).
+const ALPHA_BLEND: [u32; 7] = [1, glow::FUNC_ADD, glow::FUNC_ADD, glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA];
+
+/// How an effect's model particle blends. A 2005 model whose material blends by
+/// alpha (the shield generator's glass tank) lays its texture over what is
+/// behind it by that alpha; every other model, and every 2004 one, glows
+/// additive (`glow`).
+fn model_blend(family: bfe_content::GameFamily, material: &bfe_content_native::loader::Blend, glow: [u32; 7]) -> [u32; 7] {
+    if matches!(family, bfe_content::GameFamily::Swbf2) && matches!(material, bfe_content_native::loader::Blend::Alpha) {
+        ALPHA_BLEND
+    } else {
+        glow
+    }
+}
+
+#[cfg(test)]
+mod model_blend_tests {
+    use bfe_content::GameFamily;
+    use bfe_content_native::loader::Blend;
+
+    #[test]
+    fn a_2005_glass_model_blends_by_alpha_and_other_models_glow() {
+        let glow = bfe_render::actor_effects::Policy::new(bfe_render::effect_layout::ACTOR_GLOW, false, false, -1, &Default::default()).unwrap().blend;
+        assert_eq!(super::model_blend(GameFamily::Swbf2, &Blend::Alpha, glow), super::ALPHA_BLEND);
+        assert_eq!(super::model_blend(GameFamily::Swbf2, &Blend::Additive, glow), glow);
+        assert_eq!(super::model_blend(GameFamily::Swbf1, &Blend::Alpha, glow), glow);
+        assert_ne!(glow, super::ALPHA_BLEND);
+    }
+}
+mod haze;
 mod refraction;
 mod trails;
 #[cfg(all(test, target_os = "linux"))]
@@ -137,9 +168,26 @@ impl Prepared {
     ) -> Result<Particles, String> {
         let materials = (content.content.battle.family == bfe_content::GameFamily::Swbf2)
             .then(|| refraction::materials(content, &self));
+        let hazes = (content.content.battle.family == bfe_content::GameFamily::Swbf2)
+            .then(|| haze::materials(content, &self));
         let mut particles = self.admit_shared(content, bridge, textures, resources)?;
         if let Some(materials) = materials.filter(|v| !v.is_empty()) {
             particles.refraction = Some(refraction::Refraction::new(&materials, &mut particles, textures, resources, bridge)?);
+        }
+        if let Some(hazes) = hazes.filter(|v| !v.is_empty()) {
+            let made = if haze::supported(bridge) {
+                haze::Haze::new(&hazes, &mut particles, textures, resources, bridge)
+            } else {
+                Err("this display has no half-float colour targets".to_string())
+            };
+            match made {
+                Ok(haze) => particles.haze = Some(haze),
+                // The hot air is then not drawn; nothing else of the battle depends on it.
+                Err(reason) => {
+                    eprintln!("Heat haze is left out: {reason}");
+                    haze::leave_out(&hazes, &mut particles);
+                }
+            }
         }
         if content.content.battle.family == bfe_content::GameFamily::Swbf2 {
             if let Some((_, library)) = content.effects.iter().find(|(name, _)| name == "battle") {
@@ -283,9 +331,10 @@ impl Prepared {
             if policy.defaults.len() != fields.length {
                 return Err("glow model values differ from the catalog".into());
             }
+            let blend = model_blend(content.content.battle.family, &first.material.blend, policy.blend);
             let mut parts = Vec::new();
             for mesh in meshes {
-                let model = bridge.fx_add_model(texture, &policy.blend, 1, glow::LEQUAL, &policy.values, &bounds(&mesh.geometry));
+                let model = bridge.fx_add_model(texture, &blend, 1, glow::LEQUAL, &policy.values, &bounds(&mesh.geometry));
                 for (key, side) in &policy.keys {
                     let program = bridge.add_owned_program(key)?;
                     let geometry = mesh.geometry.register(&mut bridge.r, key)?;
@@ -302,6 +351,7 @@ impl Prepared {
         bridge.fx_reserve(words as u32);
         Ok(Particles {
             refraction: None,
+            haze: None,
             trails: Vec::new(),
             batches,
             sequence: 0,
@@ -389,6 +439,8 @@ impl Batch {
 }
 pub struct Particles {
     pub(in crate::online) refraction: Option<refraction::Refraction>,
+    // The Enhanced exhaust's heat haze, when the battle's craft have it.
+    haze: Option<haze::Haze>,
     batches: Vec<Batch>,
     trails: Vec<bool>,
     sequence: u32,
@@ -903,6 +955,17 @@ mod batch_capacity_tests {
         assert!(refract_vs_glsl.contains("uniform vec2 blurSettings;"));
         assert!(refract_vs_glsl.contains("refractShift = offset * (2.0 * blurSettings.x);"));
         assert!(refract_fs_glsl.contains("uniform sampler2D sceneColor;"));
+
+        // The heat haze: its particles' stages, then the composite quad's.
+        let haze_vs = haze::haze_vertex(&cpu_vs).unwrap();
+        let haze_vs_glsl = lower_stage("haze/vs", &haze_vs, true, Kind::Effect, false);
+        let haze_fs_glsl = lower_stage("haze/fs", include_str!("particles/haze.frag"), false, Kind::Effect, false);
+        assert_stages_link("haze", &haze_vs_glsl, &haze_fs_glsl);
+        assert!(haze_fs_glsl.contains("uniform sampler2D sceneDepth;"));
+        let composite_vs_glsl = lower_stage("haze composite/vs", include_str!("particles/haze_composite.vert"), true, Kind::Effect, false);
+        let composite_fs_glsl = lower_stage("haze composite/fs", include_str!("particles/haze_composite.frag"), false, Kind::Effect, false);
+        assert_stages_link("haze composite", &composite_vs_glsl, &composite_fs_glsl);
+        assert!(composite_fs_glsl.contains("uniform sampler2D hazeField;"));
 
         for key in ["effects/particle-cpu", "effects/particle-analytic"] {
             let spec = bfe_render::programs::spec(key).unwrap();

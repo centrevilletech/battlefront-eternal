@@ -430,22 +430,45 @@ impl ButtonEventHistory {
     ) -> Option<f64> {
         let bit = button.bit();
         let in_range = |t| t >= start - TIME_EPS && t <= end + TIME_EPS;
-        let matches = |flags: u8| match mode {
-            ButtonMode::Press | ButtonMode::Down => flags & 3 == 0,
-            ButtonMode::Tap => flags & 3 == 1,
-            ButtonMode::Hold => flags & 3 == 2,
-            ButtonMode::HoldRelease => flags & 3 == 3,
-            ButtonMode::Release | ButtonMode::Up => flags & 1 != 0,
-            ButtonMode::DoublePress => flags == 4,
-            ButtonMode::DoubleTap => flags == 5,
-            ButtonMode::DoubleHold => flags == 6,
-            ButtonMode::DoubleHoldRelease => flags == 7,
+        // The game tests an event's flags against a mask of the mode's bits,
+        // so a mode that names no release also takes the release: Press takes
+        // a tap (a short press let go) and a click begun just before a window
+        // and let go inside it counts; Hold takes its release, DoublePress a
+        // double tap, DoubleHold its release. Here a release stands for its
+        // press only while that press is still waiting in the ring, so a press
+        // already used or refused does not act a second time on its release.
+        // (mask, value) pairs; NEVER matches no flags.
+        const NEVER: (u8, u8) = (0, 1);
+        let (exact, by_release): ((u8, u8), (u8, u8)) = match mode {
+            ButtonMode::Press => ((3, 0), (3, 1)),
+            ButtonMode::Down => ((3, 0), NEVER),
+            ButtonMode::Tap => ((3, 1), NEVER),
+            ButtonMode::Hold => ((3, 2), (3, 3)),
+            ButtonMode::HoldRelease => ((3, 3), NEVER),
+            ButtonMode::Release | ButtonMode::Up => ((1, 1), NEVER),
+            ButtonMode::DoublePress => ((7, 4), (7, 5)),
+            ButtonMode::DoubleTap => ((7, 5), NEVER),
+            ButtonMode::DoubleHold => ((7, 6), (7, 7)),
+            ButtonMode::DoubleHoldRelease => ((7, 7), NEVER),
         };
-        let event = self
-            .events()
+        let events = self.events();
+        let pending_press = |at: usize| {
+            events[..at]
+                .iter()
+                .rev()
+                .find(|p| p.button == button)
+                .is_some_and(|p| p.flags & 1 == 0)
+        };
+        let event = events
             .iter()
-            .find(|ev| ev.button == button && matches(ev.flags) && in_range(ev.event_time))
-            .map(|ev| ev.event_time);
+            .enumerate()
+            .find(|(at, ev)| {
+                ev.button == button
+                    && in_range(ev.event_time)
+                    && (ev.flags & exact.0 == exact.1
+                        || (ev.flags & by_release.0 == by_release.1 && pending_press(*at)))
+            })
+            .map(|(_, ev)| ev.event_time);
 
         // A level already in effect at the start of the window is also eligible.
         let since = self.changed_at[button as usize];

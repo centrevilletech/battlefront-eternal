@@ -96,33 +96,33 @@ impl NetMetrics {
     /// Records an inbound message or datagram of `bytes` length at `now_ms`.
     pub fn record_in(&mut self, bytes: usize, now_ms: u64) {
         let b = self.bucket(now_ms);
-        b.bytes_in += bytes as u64;
-        b.packets_in += 1;
-        self.total_bytes_in += bytes as u64;
-        self.total_packets_in += 1;
+        b.bytes_in = b.bytes_in.saturating_add(bytes as _);
+        b.packets_in = b.packets_in.saturating_add(1);
+        self.total_bytes_in = self.total_bytes_in.saturating_add(bytes as _);
+        self.total_packets_in = self.total_packets_in.saturating_add(1);
     }
 
     /// Records an outbound message or datagram of `bytes` length on `lane` (`"state"`, `"events"`, or `"bulk"`).
     pub fn record_out(&mut self, bytes: usize, lane: &str, now_ms: u64) {
         let b = self.bucket(now_ms);
-        b.bytes_out += bytes as u64;
-        b.packets_out += 1;
-        self.total_bytes_out += bytes as u64;
-        self.total_packets_out += 1;
+        b.bytes_out = b.bytes_out.saturating_add(bytes as _);
+        b.packets_out = b.packets_out.saturating_add(1);
+        self.total_bytes_out = self.total_bytes_out.saturating_add(bytes as _);
+        self.total_packets_out = self.total_packets_out.saturating_add(1);
         if lane == "state" {
-            self.state_queued += 1;
+            self.state_queued = self.state_queued.saturating_add(1);
         } else if lane == "events" {
-            self.events_queued += 1;
-            self.events_bytes += bytes as u64;
+            self.events_queued = self.events_queued.saturating_add(1);
+            self.events_bytes = self.events_bytes.saturating_add(bytes as _);
         }
     }
 
     /// Increments the drop counter for `lane` (`countNet`).
     pub fn record_drop(&mut self, lane: &str) {
         if lane == "state" {
-            self.state_dropped += 1;
+            self.state_dropped = self.state_dropped.saturating_add(1);
         } else if lane == "events" {
-            self.events_dropped += 1;
+            self.events_dropped = self.events_dropped.saturating_add(1);
         }
     }
 
@@ -155,10 +155,10 @@ impl NetMetrics {
         let mut packets_out = 0u64;
         for b in &self.buckets {
             if b.slot > 0 && cur_slot.saturating_sub(b.slot) < BUCKETS as u64 {
-                bytes_in += b.bytes_in;
-                bytes_out += b.bytes_out;
-                packets_in += b.packets_in;
-                packets_out += b.packets_out;
+                bytes_in = bytes_in.saturating_add(b.bytes_in);
+                bytes_out = bytes_out.saturating_add(b.bytes_out);
+                packets_in = packets_in.saturating_add(b.packets_in);
+                packets_out = packets_out.saturating_add(b.packets_out);
             }
         }
         let secs = (self.window_ms as f64) / 1000.0;

@@ -138,7 +138,7 @@ impl Fleet {
             if hull.flying {
                 hull.flight.init(
                     bfe_sim::flight::config::flight_class(name),
-                    bfe_sim::flight::Config::of(&class.record),
+                    bfe_sim::flight::Config::for_family(&class.record, content.content.battle.family),
                     &three::Quaternion::default(),
                 );
             }

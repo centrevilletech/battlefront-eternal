@@ -125,6 +125,8 @@ pub struct Widget {
     pub inherit: [f64; 3],
     /// Vertical text alignment (0 top, 1 bottom, 2 centre).
     pub valign: u32,
+    /// A line longer than the text box breaks at spaces onto further lines (`TextBreak Word`).
+    pub word_break: bool,
     /// The text is drawn with a drop shadow (`TextStyle Shadow`).
     pub shadow: bool,
     /// The screen edges this widget follows, from its top-level group (see [`pin`]).
@@ -457,6 +459,7 @@ impl Layout {
                 0.5 => 2,
                 _ => 0,
             },
+            word_break: node.word("TextBreak").eq_ignore_ascii_case("Word"),
             shadow: node.word("TextStyle").eq_ignore_ascii_case("Shadow"),
             pin,
             border: {

@@ -26,6 +26,8 @@ pub mod items;
 pub mod input;
 pub mod movement;
 pub mod ordnance;
+// Read-only: the numbers a set-up battle uses, for the parity harness.
+pub mod parity;
 pub mod players;
 pub mod pose;
 pub mod prediction;

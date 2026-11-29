@@ -319,3 +319,21 @@ fn a_hero_offer_goes_to_the_offered_humans_roster_slot_until_its_seconds_run_out
         HeroOffer { slot: 0, due: 1_000, hero: "Quarry Pilot", class: "quarry_pilot" }],
         "no name and no such place are left out");
 }
+
+#[test]
+fn specialist_rows_keep_mission_limits_and_reject_incomplete_records() {
+    use crate::battle::spawning::{Specialist, Specialists, CLASS_CAPACITY};
+    let mut rows = Specialists::default();
+    rows[4] = Some(Specialist { points: 8, alive: 1, maximum: Some(4) });
+    rows[5] = Some(Specialist { points: 12, alive: 2, maximum: None });
+    let mut body = Vec::new();
+    write_specialists(&rows, &mut body);
+    assert_eq!(read_specialists(&body), Ok(rows));
+    assert!(read_specialists(&body[..body.len() - 1]).is_err());
+    let mut trailing = body.clone();
+    trailing.push(0);
+    assert!(read_specialists(&trailing).is_err());
+    assert!(read_specialists(&(1u16 << CLASS_CAPACITY).to_le_bytes()).is_err());
+    body[2..6].copy_from_slice(&0i32.to_le_bytes());
+    assert!(read_specialists(&body).is_err());
+}

@@ -789,7 +789,7 @@ fn value_as_f64(v: &Value) -> f64 {
 }
 
 fn authored_property<'a>(def: &'a Value, name: &str) -> Option<&'a Value> {
-    def.get(name).or_else(||def.get("properties")?.as_array()?.iter().rev().find_map(|pair| {
+    def.swbf2_field(name).or_else(||def.get("properties")?.as_array()?.iter().rev().find_map(|pair| {
         pair.at(0)?.as_str()?.eq_ignore_ascii_case(name).then(||pair.at(1)).flatten()
     }))
 }
@@ -902,11 +902,7 @@ pub fn named_blast(ordnance: &Value, keys: &[&str]) -> SpaceExplosionSpec {
     let named = property_pairs(ordnance)
         .filter(|(key, _)| keys.iter().any(|k| key.eq_ignore_ascii_case(k)))
         .last();
-    let record = named.and_then(|(key, _)| {
-        ordnance.get(key).or_else(|| {
-            ordnance.as_object()?.entries().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
-        })
-    });
+    let record = named.and_then(|(key, _)| ordnance.swbf2_field(key));
     record.map(parse_explosion).unwrap_or_default()
 }
 
@@ -946,7 +942,7 @@ fn authored_kick<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a Value)>, shot
 }
 
 fn prop_f64(obj: &Value, key: &str, fallback: f64) -> f64 {
-    if let Some(v) = obj.get(key) {
+    if let Some(v) = obj.swbf2_field(key) {
         let n = value_as_f64(v);
         if n.is_finite() {
             return n;
@@ -1049,7 +1045,7 @@ fn chassis_prop_f64(def: &Value, key: &str, fallback: f64) -> f64 {
     if let Some(n) = found {
         return n;
     }
-    if let Some(v) = def.get(key) {
+    if let Some(v) = def.swbf2_field(key) {
         let n = value_as_f64(v);
         if n.is_finite() {
             return n;
@@ -1102,7 +1098,7 @@ fn chassis_prop_triple(def: &Value, key: &str, defaults: [f64; 3]) -> [f64; 3] {
     if let Some(parsed) = found {
         return parsed;
     }
-    if let Some(v) = def.get(key) {
+    if let Some(v) = def.swbf2_field(key) {
         if let Some(parsed) = parse_triple_value(v, defaults) {
             return parsed;
         }
@@ -1120,7 +1116,7 @@ fn chassis_prop_all_strs<'a>(def: &'a Value, key: &str) -> Vec<&'a str> {
         }
     });
     if out.is_empty() {
-        if let Some(s) = def.get(key).and_then(Value::as_str) {
+        if let Some(s) = def.swbf2_field(key).and_then(Value::as_str) {
             out.push(s);
         }
     }
@@ -1856,7 +1852,7 @@ fn speed_toward(speed: f64, target: f64, step: f64, in_region: bool) -> f64 {
 /// Casts a single ray stepping past up to 3 hangar forcefield slabs
 /// (`UseVCollForFlyers = 1`). Returns the first solid blocking hit, if any.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn cast_flyer_ray(
+pub fn cast_flyer_ray(
     origin: [f64; 3],
     dir: [f64; 3],
     max_dist: f64,
@@ -3235,6 +3231,14 @@ mod tests {
     use super::*;
     use crate::space::bounds::OrientedRegion;
     use bfe_content::json::parse;
+
+    #[test]
+    fn mixed_case_flat_properties_use_the_last_spelling() {
+        let craft = parse(r#"{"bOOsTsPEEd":"61","BoostSpeed":"74","unlistedSetting":2,"UNLISTEDSETTING":7}"#).unwrap();
+        assert_eq!(chassis_prop_f64(&craft, "BoostSpeed", 0.0), 74.0);
+        assert_eq!(prop_f64(&craft, "UnlistedSetting", 0.0), 7.0);
+        assert_eq!(authored_property(&craft, "unlistedsetting").and_then(Value::as_f64), Some(7.0));
+    }
 
     fn synthetic_world() -> (CollisionOwner, usize, SpaceBounds, Vec<u8>) {
         let mut coll = CollisionOwner::new();

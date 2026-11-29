@@ -9,7 +9,9 @@ use crate::{
 };
 use bfe_presentation::{aim::View as AimView, cameras::math::V8};
 use bfe_transport::{connection::Lane, endpoint::Endpoint, layout::close_code};
-use std::time::Duration;
+pub(super) fn join_timed_out(start: f64, now: f64, admitted: bool) -> bool {
+    !admitted && now - start >= 30_000.
+}
 /// How long after the next battle was due the client waits for it before giving up.
 const NEXT_BATTLE_PATIENCE_MS: f64 = 60_000.;
 /// Whether the announced next battle (due at `ready_at`) is so late that the server is gone.
@@ -22,6 +24,13 @@ fn an_end_table_waits_a_minute_for_the_next_battle_then_gives_up() {
     assert!(!next_battle_overdue(10_000., 10_000.));
     assert!(!next_battle_overdue(70_000., 10_000.));
     assert!(next_battle_overdue(70_001., 10_000.));
+}
+#[cfg(test)]
+#[test]
+fn a_join_has_a_deadline_until_game_admission() {
+    assert!(!join_timed_out(500., 30_499., false));
+    assert!(join_timed_out(500., 30_500., false));
+    assert!(!join_timed_out(500., 130_500., true));
 }
 mod bfe_server_reason {
     /// The refusal a server sends for a 2005 match that ended while joining.
@@ -48,6 +57,7 @@ pub struct Client {
     // The `HOST:PORT` that answered /info, and the battle query loaded from it.
     target: String,
     query: String,
+    pub watch_expected: bool,
     // Refused for content before the welcome: did the server change battle meanwhile?
     rejoin: Option<(super::rotation::Probe, f64, String)>,
     dt: f64,
@@ -101,7 +111,8 @@ impl Client {
     pub fn connect(endpoint: Box<Endpoint>, resources: &mut Replicas, camera: MapCamera, target: String, query: String) -> Result<Self, String> {
         let mut receiver = Box::new(Receiver::with_bounds(resources.descriptor.clone(), resources.wire_bounds));
         receiver.clock = super::clock::Clock::online();
-        let replay = Box::new(resources.replay.take().ok_or("native prediction resources already admitted")?);
+        let mut replay = Box::new(resources.replay.take().ok_or("native prediction resources already admitted")?);
+        receiver.ground_doors = replay.ground_doors.take();
         if let Some(space) = &replay.space {
             let meta = space.meta.clone();
             receiver.space = Some(crate::local::space::History::new(meta.counts));
@@ -118,6 +129,7 @@ impl Client {
         }
         let connecting_at = endpoint.now();
         Ok(Self {
+            watch_expected: false,
             receiver,
             replay,
             sender: Box::new({let mut sender=Sender::new(&resources.turns);sender.set_swbf2_models(resources.swbf2_turn_models.clone());sender.aim_scene=Some(resources.shot_aim.clone());sender}),
@@ -209,6 +221,7 @@ impl Client {
                 joined.plan.clone(), self.replay.swbf2_classes.clone())));
             self.sender.set_inputs(inputs);
             self.receiver.swbf2_plan = Some(joined.plan.clone());
+            if let Some(recording)=&mut self.receiver.recording { recording.records(joined.descriptor.records.text()); }
             join.joined = Some(joined);
             self.authenticated = true;
             for (text, bytes, now) in join.held.drain() { self.receiver.message(text, &bytes, now); }
@@ -287,8 +300,9 @@ impl Client {
             info::authenticated(&self.endpoint.server_hello)?;
             self.authenticated = true;
         }
-        if !self.authenticated && self.endpoint.now() - self.connecting_at >= Duration::from_secs(30).as_millis() as f64 {
-            return Err(self.endpoint.waiting_reason().unwrap_or_else(|| "battle connection timed out".into()));
+        let admitted = self.authenticated && (receiver.welcomed || receiver.next_match.is_some());
+        if join_timed_out(self.connecting_at, self.endpoint.now(), admitted) {
+            return Err(self.endpoint.waiting_reason().unwrap_or_else(|| "battle connection timed out waiting for admission".into()));
         }
         if let Some(error) = receiver.error() {
             return Err(error);
@@ -310,11 +324,25 @@ impl Client {
         }
         // NetworkSession calls start after welcome; authentication alone does
         // not subscribe a client to the server's snapshot publication owner.
+        if self.watch_expected && receiver.welcomed && !receiver.spectator {
+            return Err("This server did not grant the requested spectator slot.".into());
+        }
+        if receiver.registry && receiver.welcomed {
+            if let Some(record) = &mut receiver.recording {
+                if let Err(error) = record.begin(receiver.show_names) {
+                    eprintln!("Replay recording unavailable: {error}");
+                    receiver.recording = None;
+                }
+            }
+        }
         if receiver.welcomed && !self.started {
             self.started = self
                 .endpoint
                 .send(Lane::Events, true, br#"{"type":"call","id":1,"method":"start","args":{}}"#)
                 .map_err(|e| e.to_string())?;
+        }
+        if let Some(record)=&mut receiver.recording {
+            if let Err(error)=record.events(&receiver.publications){eprintln!("Replay recording stopped: {error}");receiver.recording=None;}
         }
         self.sender.feedback(receiver);
         receiver.clock.advance(self.dt).map_err(str::to_string)?;
@@ -374,7 +402,7 @@ impl Client {
     // Timed diagnostic output is cold: formatting never enters a frame.
     pub fn summary(&self) -> serde_json::Value {
         let own = self.receiver.own;
-        serde_json::json!({"frames":self.frames,"identity":self.endpoint.identity.iter().map(|b|format!("{b:02x}")).collect::<String>(),"welcomed":self.receiver.welcomed,"playerId":own.id,"generation":own.generation,"alive":own.alive,"position":own.position,"team":own.team,"yaw":own.yaw,"predictedYaw":self.sender.yaw,"packets":self.receiver.packets,"corrections":self.receiver.corrections,"sent":self.sender.sent,"fireEdges":self.sender.fire_edges,"refused":self.receiver.refused+self.sender.refused})
+        serde_json::json!({"frames":self.frames,"identity":self.endpoint.identity.iter().map(|b|format!("{b:02x}")).collect::<String>(),"welcomed":self.receiver.welcomed,"playerId":own.id,"generation":own.generation,"alive":own.alive,"position":own.position,"team":own.team,"yaw":own.yaw,"predictedYaw":self.sender.yaw,"packets":self.receiver.packets,"corrections":self.receiver.corrections,"sent":self.sender.sent,"fireEdges":self.sender.fire_edges,"refused":self.receiver.refused.saturating_add(self.sender.refused)})
     }
 }
 impl World for Client {
@@ -396,7 +424,7 @@ impl World for Client {
         Ok(())
     }
     fn present(&mut self, alpha: f64) -> &View {
-        self.frames += 1;
+        self.frames = self.frames.saturating_add(1);
         self.sender.preview(&self.receiver);
         self.sender.ease_walker_turn(&self.receiver, self.dt);
         self.replay.frame(&self.receiver, &self.sender);

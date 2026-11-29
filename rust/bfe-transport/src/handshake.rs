@@ -511,6 +511,10 @@ mod tests {
                 |_| false,
             )
             .ok_or("expected retry packet")?;
+        for end in 0..retry_pkt.len() {
+            assert_eq!(client.receive(&retry_pkt[..end]), Event::Ignore);
+            assert!(client.token().is_empty());
+        }
         assert_eq!(client.receive(&retry_pkt), Event::Retry);
         client.initiation(client.token(), &mut init_bytes)?;
         // Step 2: Re-sending `INITIATION` with the retry token produces a signed `RESPONSE`,
@@ -526,6 +530,10 @@ mod tests {
                 |_| false,
             )
             .ok_or("expected response packet")?;
+        for end in 0..resp_pkt.len() {
+            assert_eq!(client.receive(&resp_pkt[..end]), Event::Ignore);
+            assert!(client.confirm().is_empty());
+        }
         assert_eq!(client.receive(&resp_pkt), Event::Established);
         assert_eq!(client.receive(&resp_pkt), Event::Duplicate);
         // Step 3: Feeding the client's `CONFIRM` into the server completes the handshake

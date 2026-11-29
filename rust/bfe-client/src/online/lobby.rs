@@ -4,20 +4,20 @@
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason { MissingContent, ContentMismatch }
+pub enum Reason { MissingContent, ContentMismatch, Spectator }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SitOut { pub reason: Reason, pub match_token: String, pub mode: String }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Team { pub team: u8, pub label: String, pub score: i32, pub limit: u32 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Row { pub slot: u16, pub team: u8, pub name: String, pub kills: i32, pub deaths: u32, pub points: i32, pub human: bool, pub ping_ms: Option<u16> }
 
 /// One complete table; it replaces the previous one of its match.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Board { pub match_token: String, pub tick: u32, pub phase: u8, pub winner: u8, pub teams: Vec<Team>, pub rows: Vec<Row> }
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Board { #[serde(skip)] pub match_token: String, pub tick: u32, pub phase: u8, pub winner: u8, pub teams: Vec<Team>, pub rows: Vec<Row> }
 
 const INVALID: &str = "invalid lobby message";
 
@@ -39,6 +39,7 @@ fn text(value: &Value, bytes: usize) -> Result<String, &'static str> {
 pub fn sit_out(body: &Value) -> Result<SitOut, &'static str> {
     let object = body.as_object().filter(|o| o.len() == 3).ok_or(INVALID)?;
     let reason = match object.get("reason").and_then(Value::as_str) {
+        Some("spectator") => Reason::Spectator,
         Some("missing-content") => Reason::MissingContent,
         Some("content-mismatch") => Reason::ContentMismatch,
         _ => return Err(INVALID),
@@ -154,7 +155,7 @@ impl Lobby {
             Some("chat") => super::chat::receive(bytes, &mut self.chat, now)?,
             Some("match") => {
                 let query = message.get("query").and_then(Value::as_str).ok_or(INVALID)?.to_string();
-                self.next = Some(super::rotation::NextMatch::new(query, message.get("delayMs").and_then(Value::as_f64), now)?);
+                super::rotation::NextMatch::announce(&mut self.next, query, message.get("delayMs").and_then(Value::as_f64), now)?;
             }
             Some("entity-registry" | "welcome" | "gameplay-events" | "entity-edge-results" | "input-ack") => return Err(NOT_IN_BATTLE.into()),
             _ => {}

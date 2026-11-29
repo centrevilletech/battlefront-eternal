@@ -93,7 +93,11 @@ fn retire_before_phase(w: &mut Root) -> u32 {
 pub(crate) fn install_rules_for_test(w: &mut Root, mut rules: RuleSet) -> Option<()> { try_install(w, &mut rules) }
 
 pub(crate) fn event_rules_mut(w: &mut Root) -> Option<&mut super::rules::events::EventDriven> {
-    match &mut w.battle.tail.as_mut()?.owner.tail.rules {
+    event_rules_mut_in(&mut w.battle)
+}
+
+pub(crate) fn event_rules_mut_in(battle: &mut BattleOwner) -> Option<&mut super::rules::events::EventDriven> {
+    match &mut battle.tail.as_mut()?.owner.tail.rules {
         RuleSet::EventDriven(mode) => Some(mode),
         RuleSet::Conquest => None,
     }

@@ -31,8 +31,24 @@ fn text(w: &World, id: Option<crate::store::StrId>, bytes: usize) -> String {
 /// and every other team a roster row belongs to (the locals of a map), in team
 /// order, then at most 256 roster rows in roster order. A team's score is its
 /// reinforcement count for the two armies and zero for any other; a row of no
-/// team (0) belongs to none of them.
+/// team (0) belongs to none of them. A human Character no connected player
+/// controls has no row, as it has no team on the battle's own roster: the
+/// viewpoint a dedicated server holds for nobody, or the seat of a player who
+/// left.
 pub fn table(w: &World, tick: u32) -> LobbyTable {
+    let players = &w.input.players;
+    let mut controlled = Vec::with_capacity(players.order.len());
+    for player in players.order.iter().filter_map(|&key| players.pool.get(key)) {
+        if player.spectator || player.disconnected_at.is_some() { continue; }
+        let handle = player.character.as_ref();
+        if let Some(reference) = handle.and_then(|h| crate::battle::f4_core::find_character_ref(&w.battle, &w.sim.store, h)) {
+            controlled.push(reference);
+        }
+    }
+    table_of(w, tick, |reference| controlled.contains(&reference))
+}
+
+fn table_of(w: &World, tick: u32, controlled: impl Fn(crate::store::Ref<crate::gen::Character>) -> bool) -> LobbyTable {
     let store = &w.sim.store;
     let battle = &store.battle;
     let phase = if battle.over || battle.game_over || battle.finished { 2 } else if tick > 0 { 1 } else { 0 };
@@ -43,6 +59,7 @@ pub fn table(w: &World, tick: u32) -> LobbyTable {
     fielded[2] = true;
     for (slot, &reference) in battle.characters.iter().take(256).enumerate() {
         let Some(c) = store.character.get(reference) else { continue };
+        if c.human && !controlled(reference) { continue; }
         let team = if (0.0..=7.0).contains(&c.team) { c.team as u8 } else { 0 };
         fielded[usize::from(team)] = true;
         rows.push(LobbyRow { slot: slot as u16, team, name: text(w, c.name, 32), kills: clamp_i32(c.kills - 2.0 * c.team_kills),
@@ -97,6 +114,26 @@ mod tests {
         let table = super::table(&world, 0);
         assert_eq!(table.teams.iter().map(|t| (t.team, t.score)).collect::<Vec<_>>(), [(1, 0), (2, 0)]);
         assert!(table.rows.is_empty() && table.phase == 0 && table.winner == 0);
+    }
+
+    // Nobody controls the first human, so it has no row; the second human's
+    // player is connected, and a bot always has its row. Slots stay the
+    // roster's own.
+    #[test]
+    fn a_human_no_player_controls_has_no_row() {
+        let mut world = crate::world::owner::World::new();
+        let mut add = |name: &str, team: f64, human: bool| {
+            let name = Some(world.sim.strings.intern_str(name));
+            let reference = world.sim.store.character.insert(crate::gen::Character { team, human, name, ..Default::default() });
+            world.sim.store.battle.characters.push(reference);
+            reference
+        };
+        let (_vacant, joined, _bot) = (add("Seat", 2.0, true), add("Rin", 1.0, true), add("Bot", 2.0, false));
+        let table = super::table_of(&world, 90, |reference| reference == joined);
+        let rows: Vec<_> = table.rows.iter().map(|r| (r.slot, r.name.as_str(), r.human)).collect();
+        assert_eq!(rows, [(1, "Rin", true), (2, "Bot", false)]);
+        // With no connected player at all, only the bot remains.
+        assert_eq!(super::table(&world, 90).rows.iter().map(|r| r.slot).collect::<Vec<_>>(), [2]);
     }
 
     // As soon as a battle decides its loser (`over`), the two-second end hold

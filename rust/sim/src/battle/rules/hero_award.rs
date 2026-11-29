@@ -9,13 +9,14 @@
 //! declines it), and an offer still open after thirty seconds passes to the next choice.
 use crate::battle::rules::awards::Credit;
 use crate::battle::spawning::{self, TEAM_COUNT};
-use crate::gen::{Attacker, Character, Post, Unit};
+use crate::gen::{Attacker, Character, Unit};
+mod captures;
 use crate::store::{Ref, StrId};
 use crate::units::f3;
 use crate::world::owner::World;
 
 /// When a team's hero unlocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HeroUnlock {
     /// The team's best human's points reach this (a team of bots: its points together).
     Points(u32),
@@ -24,7 +25,7 @@ pub enum HeroUnlock {
 }
 
 /// Who is given an unlocked hero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HeroAssign {
     Best,
     Worst,
@@ -32,7 +33,7 @@ pub enum HeroAssign {
 }
 
 /// A battle's hero settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeroSettings {
     pub unlock: HeroUnlock,
     pub assign: HeroAssign,
@@ -80,18 +81,21 @@ struct Team {
 #[derive(Clone, Debug)]
 pub struct HeroAward {
     settings: HeroSettings,
+    /// This roster publishes native ground awards to the server's personal scoreboard.
+    specialist_scores: bool,
+    /// Space Assault already awards soldier kills on the mission scoreboard.
+    mission_scores_kills: bool,
     tick: u32,
     draw: u32,
     teams: [Team; TEAM_COUNT],
     /// Each member's points by the game's own table, while the award runs (heroes on).
     points: Vec<(Ref<Character>, i32)>,
-    /// Each command post's team when last seen, and the soldier who was alone in its region when it went neutral.
-    posts: Vec<(Ref<Post>, f64, Option<Ref<Character>>)>,
+    posts: captures::Captures,
 }
 
 impl HeroAward {
     pub fn new(settings: HeroSettings, seed: u32) -> Self {
-        Self { settings, tick: 0, draw: seed, teams: Default::default(), points: Vec::new(), posts: Vec::new() }
+        Self { settings, specialist_scores: false, mission_scores_kills: false, tick: 0, draw: seed, teams: Default::default(), points: Vec::new(), posts: Default::default() }
     }
 
     fn add_points(&mut self, character: Ref<Character>, points: i32) {
@@ -110,10 +114,8 @@ impl HeroAward {
     pub(crate) fn roster_changed(&mut self, who: Ref<Character>, kept_team: Option<usize>) {
         if kept_team.is_none() {
             self.points.retain(|(c, _)| *c != who);
-            for (_, _, capturer) in &mut self.posts {
-                if *capturer == Some(who) { *capturer = None; }
-            }
         }
+        self.posts.remove(who);
         for (i, team) in self.teams.iter_mut().enumerate() {
             if kept_team == Some(i) { continue; }
             team.declined.retain(|&c| c != who);
@@ -130,9 +132,7 @@ impl HeroAward {
     }
 }
 
-/// The points the game's own table gives a kill a soldier credited with: an enemy bot 1, an enemy human 2, a
-/// teammate -2, himself -1 (a hero's points do not grow; the kill's special cases, such as near a post, are not
-/// kept here).
+/// The ordinary awards for a soldier kill.
 pub(crate) fn kill_points(himself: bool, teammate: bool, victim_human: bool) -> i32 {
     match (himself, teammate, victim_human) {
         (true, _, _) => -1,
@@ -142,85 +142,45 @@ pub(crate) fn kill_points(himself: bool, teammate: bool, victim_human: bool) -> 
     }
 }
 
-/// The points for taking a post alone, as the stock game's own scoreboard shows them: one soldier who
-/// neutralizes an enemy post and then captures it, nobody else in its region at either moment, earns 5. Other
-/// takes (a post that was neutral, several soldiers, help from a teammate) earn nothing here yet.
-pub(crate) const POST_TAKEN_ALONE: i32 = 5;
-
-/// One post's change as the award sees it: `was` and `now` its team (0 neutral), `alone` the one soldier in its
-/// region and their team, `neutralizer` the soldier remembered from its neutralizing. The soldier to credit with
-/// taking it alone, if any.
-pub(crate) fn post_taken<T: Copy + PartialEq>(was: f64, now: f64, alone: Option<(T, f64)>, neutralizer: &mut Option<T>) -> Option<T> {
-    if was == now {
-        return None;
+fn post_kill(post: &crate::gen::Post, relation_to_victim: f64, scorer: i32, at: &three::Vector3) -> bool {
+    if !post.active || relation_to_victim > 0. {
+        return false;
     }
-    if now == 0.0 {
-        *neutralizer = alone.filter(|&(_, team)| team != was).map(|(who, _)| who);
-        return None;
-    }
-    let credit = match (was == 0.0, alone, *neutralizer) {
-        (true, Some((who, team)), Some(n)) if who == n && team == now => Some(who),
-        _ => None,
-    };
-    *neutralizer = None;
-    credit
+    let [x, y, z] = post.position;
+    at.distance_to_squared(&three::Vector3::new(x, y, z)) < 20. * 20.
+        || (relation_to_victim < 0. && post.team == f64::from(scorer) && crate::battle::posts::contains(post, at))
 }
 
-/// The one living soldier on foot inside a post's region and their team; none when nobody or several are.
-fn alone_in(w: &World, post: &Post) -> Option<(Ref<Character>, f64)> {
-    let s = &w.sim.store;
-    let mut found = None;
-    for &r in &s.spawning.characters {
-        let Some(c) = s.character.get(r) else { continue };
-        let Some(body) = c.unit.and_then(|u| s.unit.get(u)) else { continue };
-        if !body.alive || body.combat.dead || body.seat.is_some() {
-            continue;
-        }
-        let crate::gen::UnitBody::Soldier(soldier) = &body.soldier else { continue };
-        let at = three::Vector3::new(soldier.position[0], soldier.position[1], soldier.position[2]);
-        if !crate::battle::posts::contains(post, &at) {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some((r, c.team));
-    }
-    found
-}
-
-/// The posts' changes since the last tick, credited to a soldier who took one alone (not a hero: a hero's points
-/// do not grow).
-fn post_points(w: &World, award: &mut HeroAward) {
-    let s = &w.sim.store;
-    for &r in &s.command_posts.posts {
-        let Some(post) = s.post.get(r) else { continue };
-        let team = if post.team.is_nan() { 0.0 } else { post.team };
-        let Some(i) = award.posts.iter().position(|(p, _, _)| *p == r) else {
-            award.posts.push((r, team, None));
-            continue;
-        };
-        if award.posts[i].1 == team {
-            continue;
-        }
-        let alone = alone_in(w, post);
-        let (_, was, neutralizer) = &mut award.posts[i];
-        let credit = post_taken(*was, team, alone, neutralizer);
-        *was = team;
-        if let Some(who) = credit.filter(|&who| s.character.get(who).is_some_and(|c| c.hero != Some(true))) {
-            award.add_points(who, POST_TAKEN_ALONE);
-        }
-    }
-}
-
-/// A kill a character is credited with, counted while the award runs.
+/// The target's position at death determines whether the kill qualifies at a post.
 pub(crate) fn credited_kill(w: &mut World, credit: Credit, victim: Ref<Character>, victim_human: bool, victim_team: i32) {
     let Some(killer) = credit.character else { return };
     if w.sim.store.battle.over || w.sim.store.character.get(killer).is_none_or(|c| c.hero == Some(true)) {
         return;
     }
-    let Some(award) = w.battle.hero_award.as_mut() else { return };
-    award.add_points(killer, kill_points(killer == victim, credit.team == victim_team, victim_human));
+    let Some(award) = w.battle.hero_award.as_mut().filter(|a| !a.mission_scores_kills) else { return };
+    let store = &w.sim.store;
+    let relation = spawning::relation(&store.spawning, f64::from(credit.team), f64::from(victim_team));
+    let mut points = kill_points(killer == victim, credit.team == victim_team || relation > 0., victim_human);
+    if points == 1 && relation < 0. {
+        let at = store.character.get(victim).and_then(|c| store.unit.get(c.unit?)).map(Unit::position);
+        if at.is_some_and(|at| store.command_posts.posts.iter().filter_map(|&r| store.post.get(r)).any(|post| {
+            let owner_relation = spawning::relation(&store.spawning, f64::from(victim_team), post.team);
+            post_kill(post, owner_relation, credit.team, &at)
+        })) {
+            points = 2;
+        }
+    }
+    award.add_points(killer, points);
+}
+
+/// The respawn command ends this life without attributing a weapon kill.
+pub(crate) fn voluntary_respawn(w: &mut World, unit: Ref<Unit>) {
+    let Some(award) = w.battle.hero_award.as_mut().filter(|award| award.specialist_scores) else { return };
+    if w.sim.store.battle.over { return; }
+    let Some(who) = w.sim.store.unit.get(unit).filter(|body| body.alive && !body.combat.dead).and_then(|body| body.character) else { return };
+    if w.sim.store.character.get(who).is_some_and(|c| c.human && c.hero != Some(true)) {
+        award.add_points(who, -1);
+    }
 }
 
 /// A member of a team as the award weighs them.
@@ -264,22 +224,39 @@ pub(crate) fn choose<T: Copy>(assign: HeroAssign, members: &[Candidate<T>], draw
 /// hero rule's), with the settings the mission was admitted with.
 pub(crate) fn advance(w: &mut World) {
     if w.battle.hero_award.is_none() {
+        let tracks_points = w.event_rules().and_then(|rules| rules.waves.as_ref()).is_some_and(|waves| waves.tracks_match_points);
         let fielded = w.sim.store.spawning.heroes && w.sim.store.spawning.teams.iter().any(|t| t.classes.iter().any(|c| c.hero));
-        let Some((settings, seed)) = w.mission_state().map(|(rules, _)| {
+        let Some((settings, seed, space_awards)) = w.mission_state().map(|(rules, _)| {
             let host = rules.host();
-            (host.hero_settings.unwrap_or_default(), host.config.seed)
+            (host.hero_settings.unwrap_or_default(), host.config.seed, host.match_flags.space_assault_enabled)
         }) else { return };
-        if !fielded {
+        if !fielded && !tracks_points {
             return;
         }
-        w.battle.hero_award = Some(HeroAward::new(settings, seed));
+        let mut award = HeroAward::new(settings, seed);
+        award.specialist_scores = tracks_points;
+        award.mission_scores_kills = tracks_points && space_awards;
+        w.battle.hero_award = Some(award);
     }
     let Some(mut award) = w.battle.hero_award.take() else { return };
     if !w.sim.store.battle.over {
         award.tick = award.tick.saturating_add(1);
-        post_points(w, &mut award);
-        for t in 1..TEAM_COUNT {
-            step_team(w, &mut award, t);
+        let mut captures = std::mem::take(&mut award.posts);
+        captures.update(&w.sim.store, award.tick, |who, points| award.add_points(who, points));
+        award.posts = captures;
+        if award.specialist_scores {
+            if let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) {
+                for (who, delta) in award.points.drain(..) {
+                    if w.sim.store.character.get(who).is_some() {
+                        rules.credit_match_points(who, delta);
+                    }
+                }
+            }
+        }
+        if w.sim.store.spawning.heroes {
+            for t in 1..TEAM_COUNT {
+                step_team(w, &mut award, t);
+            }
         }
     }
     w.battle.hero_award = Some(award);
@@ -485,31 +462,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_soldier_who_takes_an_enemy_post_alone_earns_five_and_nobody_else_does() {
-        let mut neutralizer = None;
-        // Team 2's post: soldier 7 of team 1 alone neutralizes it, then alone captures it.
-        assert_eq!(post_taken(2.0, 0.0, Some((7, 1.0)), &mut neutralizer), None);
-        assert_eq!(post_taken(0.0, 1.0, Some((7, 1.0)), &mut neutralizer), Some(7));
-        assert_eq!(POST_TAKEN_ALONE, 5);
-        // Captured with a teammate beside them (nobody alone), or by another soldier: nothing.
-        let mut n = None;
-        post_taken(2.0, 0.0, Some((7, 1.0)), &mut n);
-        assert_eq!(post_taken(0.0, 1.0, None, &mut n), None);
-        let mut n = None;
-        post_taken(2.0, 0.0, Some((7, 1.0)), &mut n);
-        assert_eq!(post_taken(0.0, 1.0, Some((8, 1.0)), &mut n), None);
-        // A post that was neutral from the start, or its own team taking it back: nothing.
-        let mut n = None;
-        assert_eq!(post_taken(0.0, 1.0, Some((7, 1.0)), &mut n), None);
-        let mut n = None;
-        post_taken(1.0, 0.0, Some((9, 2.0)), &mut n);
-        assert_eq!(post_taken(0.0, 1.0, Some((10, 1.0)), &mut n), None);
-        // Several soldiers at the neutralizing: nothing remembered.
-        let mut n = None;
-        post_taken(2.0, 0.0, None, &mut n);
-        assert_eq!(n, None::<u32>);
+    fn an_enemy_kill_checks_the_victims_distance_and_the_defended_capture_region() {
+        use crate::gen::{Built, Post, RegionType};
+        use three::Vector3;
+        let mut post = Post {
+            active: true, team: 1., position: [0.; 3],
+            capture: Some(Built { r#type: RegionType::Sphere, radius: 35., ..Default::default() }),
+            ..Default::default()
+        };
+        let edge = Vector3::new(0., 20., 0.);
+        assert!(post_kill(&post, -1., 1, &edge));
+        assert!(!post_kill(&post, 0., 1, &edge));
+        assert!(!post_kill(&post, -1., 2, &edge));
+        let inside = Vector3::new(0., 19.9, 0.);
+        assert!(post_kill(&post, 0., 2, &inside));
+        assert!(!post_kill(&post, 1., 2, &inside));
+        post.active = false;
+        assert!(!post_kill(&post, -1., 1, &inside));
     }
-
 
     fn member(who: u8, human: bool, points: i32) -> Candidate<u8> {
         Candidate { who, human, points }
@@ -564,7 +534,6 @@ mod tests {
         let (old, other) = (Ref::new(1, 1), Ref::new(2, 1));
         award.add_points(old, 8);
         award.add_points(other, 3);
-        award.posts.push((Ref::new(7, 1), 0., Some(old)));
         award.teams[1] = Team { unlocked: true, holder: Some(old), fielded: true, ..Default::default() };
         award.teams[2].declined = vec![old, other];
         award.teams[2].fell_at = Some(90);
@@ -572,7 +541,7 @@ mod tests {
         let team = &award.teams[1];
         assert!(team.unlocked && team.fresh && !team.fielded);
         assert_eq!((team.holder, team.fell_at), (None, None));
-        assert_eq!((award.points(old), award.points(other), award.posts[0].2), (0, 3, None));
+        assert_eq!((award.points(old), award.points(other)), (0, 3));
         assert_eq!(award.teams[2].declined, [other]);
         assert_eq!(award.teams[2].fell_at, Some(90));
     }

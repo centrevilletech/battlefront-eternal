@@ -573,6 +573,28 @@ pub enum FamilyReading<'a> {
     Conflict(Owner<'a>, Owner<'a>),
 }
 
+/// Optional spectator capability in discovery replies for either game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spectators {
+    #[default]
+    Unavailable,
+    Scores,
+    World,
+}
+
+impl Spectators {
+    pub fn unavailable(&self) -> bool { *self == Self::Unavailable }
+
+    pub fn read<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(reader)?.as_str() {
+            Some("scores") => Self::Scores,
+            Some("world") => Self::World,
+            _ => Self::Unavailable,
+        })
+    }
+}
+
 impl FamilyReading<'_> {
     /// Whether this build can join the row's battle as far as its game goes.
     pub fn is_playable(&self) -> bool {
@@ -683,6 +705,9 @@ pub struct ServerEntry {
     /// other value, or none, is an open server). Never the password itself.
     #[serde(default, deserialize_with = "flag", skip_serializing_if = "std::ops::Not::not")]
     pub password: bool,
+    /// Views the host offers to authenticated spectators.
+    #[serde(default, skip_serializing_if = "Spectators::unavailable", deserialize_with = "Spectators::read")]
+    pub spectators: Spectators,
 }
 
 impl ServerEntry {

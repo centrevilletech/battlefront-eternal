@@ -543,6 +543,8 @@ fn groups_keep_their_size_and_follow_their_screen_edge_at_any_aspect() {
         lock: Lock::None,
         progress: full,
         bracket: None,
+        shielded: false,
+        fading: None,
     };
     view.target = Some(target);
     view.aim.visible = false;
@@ -626,6 +628,8 @@ fn a_bar_draws_its_backing_and_takes_the_team_colour_through_its_group_tint() {
         lock: Lock::None,
         progress: Gauge::default(),
         bracket: None,
+        shielded: false,
+        fading: None,
     });
     screens.draw(&mut surface, &view, [1024., 768.], 0.);
     let slabs: Vec<_> = surface.batch.draws.iter().filter(|d| d.texture == 941).collect();
@@ -649,6 +653,71 @@ fn a_bar_draws_its_backing_and_takes_the_team_colour_through_its_group_tint() {
     assert!((fill[1] - enemy[1]).abs() < 1e-3);
     assert!((fill[2] - enemy[2] * 0.2).abs() < 1e-3);
     assert!((fill[3] - 0.5).abs() < 1e-6);
+}
+
+// A target of no team, and a target the reticle has left, take the neutral colour; the left
+// one fades with every piece of its bar; a shielded one adds the line under the bar.
+#[test]
+fn a_lost_or_neutral_target_bar_is_neutral_and_a_lost_one_fades_and_a_shield_adds_its_line() {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"group","values":["panel"],"children":[
+            {"name":"position","values":[300,30]},
+            {"name":"BarBitmap","values":["back"],"children":[{"name":"Bitmap","values":["slab"]},{"name":"BitmapRect","values":[90,10]},
+                {"name":"ZOrder","values":[80]}]},
+            {"name":"BarBitmap","values":["fill"],"children":[{"name":"Bitmap","values":["slab"]},{"name":"BitmapRect","values":[80,4]},
+                {"name":"EventValue","values":["player1.weapon1.target.healthFraction"]}]},
+            {"name":"text","values":["below"],"children":[{"name":"EventText","values":["player1.weapon1.target.shieldName"]},
+                {"name":"TextFont","values":["gamefont_tiny"]},{"name":"position","values":[0,20]}]}
+        ]}]}"#
+        .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    let mut screens = Screens::new(catalog, "eternal");
+    let mut view = super::screens_tests::view();
+    view.aim.visible = false;
+    let other = view.team.wrapping_add(1);
+    let target = |team: u8, shielded: bool, fading: Option<f32>| Target {
+        subject: Subject::default(),
+        team,
+        name: Caption::Literal(""),
+        health: Some(Gauge { value: Sample::steady(1.), maximum: 2. }),
+        lock: Lock::None,
+        progress: Gauge::default(),
+        bracket: None,
+        shielded,
+        fading,
+    };
+    let mut draw = |t: Target<'static>| {
+        let mut surface = OwnedUiSurface::default();
+        surface.textures.extend([("slab".into(), 941)]);
+        for glyph in surface.fonts[0].glyphs.values_mut() {
+            glyph.page = 961;
+            glyph.advance = 6.;
+        }
+        view.target = Some(t);
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let slabs: Vec<usize> = surface.batch.draws.iter().filter(|d| d.texture == 941)
+            .flat_map(|d| d.first / 6..(d.first + d.count) / 6).collect();
+        let tints: Vec<[f32; 4]> = slabs.iter().map(|&q| std::array::from_fn(|i| surface.batch.tint[q * 16 + i])).collect();
+        let others = surface.batch.draws.iter().filter(|d| d.texture != 941).map(|d| d.count).sum::<usize>();
+        (tints, others)
+    };
+    let neutral = [192. / 255., 224. / 255., 224. / 255.];
+    let enemy = super::playing::team_color(false).map(|c| c as f32);
+    let (held, plain) = draw(target(other, false, None));
+    assert!((held[1][0] - enemy[0]).abs() < 1e-3 && (held[1][3] - 1.).abs() < 1e-6);
+    let (lost, _) = draw(target(other, false, Some(0.25)));
+    assert!((lost[1][0] - neutral[0]).abs() < 1e-3 && (lost[1][1] - neutral[1]).abs() < 1e-3);
+    assert!((lost[0][3] - 0.25 * held[0][3]).abs() < 1e-6 && (lost[1][3] - 0.25).abs() < 1e-6);
+    let (none, _) = draw(target(0, false, None));
+    assert!((none[1][2] - neutral[2]).abs() < 1e-3 && (none[1][3] - 1.).abs() < 1e-6);
+    let (_, shielded) = draw(target(other, true, None));
+    assert!(shielded > plain, "the shield line adds its glyphs");
+    let (gone, _) = draw(target(other, false, Some(0.)));
+    assert!(gone.is_empty());
 }
 
 #[test]
@@ -1005,8 +1074,10 @@ fn the_tooltip_strip_draws_its_box_background_in_nine_pieces_grown_by_the_border
             boost: None,
             slots: [None; 2],
             landing: Some(Caption::Literal("Zone")),
+            flight: Flight::None,
             ground: None,
         }),
+        tooltip: Some((super::tips::slot::TAKE_OFF, 1.)),
         ..super::screens_tests::view()
     };
     screens.draw(&mut surface, &view, [1024., 768.], 1.);
@@ -1479,6 +1550,7 @@ fn seat_view<'a>(seats: &'a [SeatRow<'a>], seat: Seat, seated_at: u32, boarded_a
         boost: None,
         slots: [None; 2],
         landing: None,
+        flight: Flight::None,
         ground: Some(GroundSeat { seats, seated_at, boarded_at, reticle: "" }),
     }
 }
@@ -1572,22 +1644,31 @@ fn the_chart_uses_its_fade_and_hold_times_from_taking_the_seat() {
 }
 
 #[test]
-fn the_seat_change_hint_shows_on_entering_a_hull_with_two_seats_not_a_one_seat_speeder() {
-    let glyphs = |seats: &[SeatRow<'_>], boarded_at: u32| {
-        let (mut screens, mut surface, mut view) = seated();
-        view.vehicle = Some(seat_view(seats, Seat::Pilot, 590, boarded_at));
-        screens.draw(&mut surface, &view, [1024., 768.], 0.);
-        // Glyphs of the synthetic fonts use page 1.
-        surface.batch.draws.iter().filter(|d| d.texture == 1).map(|d| d.count / 6).sum::<usize>()
+fn the_seat_change_hint_is_wanted_in_a_hull_with_two_seats_not_a_one_seat_speeder() {
+    let wanted = |seats: &[SeatRow<'_>], seat: Seat| {
+        let (_, _, mut view) = seated();
+        view.vehicle = Some(seat_view(seats, seat, 590, 590));
+        super::tips::wanted(&view, false).wanted & (1 << super::tips::slot::SWITCH_SEATS) != 0
     };
     let own = SeatRow { position: PILOT_POSITION, occupant: Occupant::Own, name: Caption::Literal("ref") };
     let empty = SeatRow { position: GUNNER_POSITION, occupant: Occupant::Empty, name: Caption::Literal("") };
-    let bike = glyphs(&[own], 590);
-    let tank = glyphs(&[own, empty], 590);
-    let tank_later = glyphs(&[own, empty], 300);
-    // "Switch" (6 glyphs, each with its shadow when the style asks) comes with the tank only.
-    assert!(tank >= bike + "Gunner".len() + "Switch".len(), "tank {tank}, bike {bike}");
-    assert_eq!(tank_later, tank - "Switch".len(), "the hint is the boarding's, not the seat's");
+    assert!(!wanted(&[own], Seat::Pilot), "a one-seat speeder");
+    assert!(wanted(&[own, empty], Seat::Pilot) && wanted(&[own, empty], Seat::Gunner));
+    // On its pad a craft's pilot wants the take-off hint, its gunner none; flying, the flight hints.
+    let (_, _, mut view) = seated();
+    let one = [own];
+    let craft = Vehicle { ground: None, flight: Flight::Landed, landing: Some(Caption::Literal("")), ..seat_view(&one, Seat::Pilot, 0, 0) };
+    view.vehicle = Some(craft);
+    assert_eq!(super::tips::wanted(&view, false).wanted, 1 << super::tips::slot::TAKE_OFF);
+    view.vehicle = Some(Vehicle { seat: Seat::Gunner, ..craft });
+    assert_eq!(super::tips::wanted(&view, false).wanted, 0);
+    view.vehicle = Some(Vehicle { flight: Flight::Flying, landing: None, ..craft });
+    let flying = super::tips::wanted(&view, false).wanted;
+    assert!(flying & (1 << super::tips::slot::STEER) != 0 && flying & (1 << super::tips::slot::LAND) == 0);
+    // Coming into a landing zone asks for the landing hint once.
+    view.vehicle = Some(Vehicle { flight: Flight::Flying, ..craft });
+    assert!(super::tips::wanted(&view, false).wanted & (1 << super::tips::slot::LAND) != 0);
+    assert!(super::tips::wanted(&view, true).wanted & (1 << super::tips::slot::LAND) == 0);
 }
 
 fn full_seated_catalog() -> (Catalog, OwnedUiSurface) {
@@ -1787,6 +1868,7 @@ fn every_seat_kind_and_on_foot_board_prompt_renders_across_all_three_themes() {
             ..seat_view(&seats, Seat::Pilot, 590, 590)
         });
         surface.batch.begin();
+        v.tooltip = Some((super::tips::slot::SWITCH_SEATS, 1.));
         screens.draw(&mut surface, &v, [1024., 768.], 0.);
         assert_eq!(drawn(&surface, 12), 1, "{theme}: primary vehicle weapon");
         assert_eq!(drawn(&surface, 13), 1, "{theme}: secondary vehicle weapon");
@@ -1829,6 +1911,7 @@ fn every_seat_kind_and_on_foot_board_prompt_renders_across_all_three_themes() {
             ..seat_view(&mount, Seat::Pilot, 590, 590)
         });
         surface.batch.begin();
+        v.tooltip = None;
         screens.draw(&mut surface, &v, [1024., 768.], 0.);
         assert_eq!(drawn(&surface, 10), 0, "{theme}: mount draws no weapon backdrop");
         assert_eq!(drawn(&surface, 25), 0, "{theme}: single-seat mount shows no switch hint");
@@ -1839,9 +1922,11 @@ fn every_seat_kind_and_on_foot_board_prompt_renders_across_all_three_themes() {
             boost: Some(Gauge { value: Sample::steady(0.6), maximum: 1. }),
             slots: [Some(slot("test_prong", None, None)), None],
             landing: Some(Caption::Key("ifs.controls.General.Land_Takeoff")),
+            flight: Flight::None,
             ..seat_view(&seats, Seat::Pilot, 590, 590)
         });
         surface.batch.begin();
+        v.tooltip = Some((super::tips::slot::TAKE_OFF, 1.));
         screens.draw(&mut surface, &v, [1024., 768.], 0.);
         assert_eq!(drawn(&surface, 25), 9, "{theme}: single tooltip strip, no overlap");
 
@@ -1859,6 +1944,7 @@ fn every_seat_kind_and_on_foot_board_prompt_renders_across_all_three_themes() {
             reticle: "",
         });
         foot.enter_prompt = Some(Caption::Key(super::ENTER_VEHICLE));
+        foot.tooltip = Some((super::tips::slot::ENTER_VEHICLE, 1.));
         surface.batch.begin();
         screens.draw(&mut surface, &foot, [1024., 768.], 0.);
         assert_eq!(drawn(&surface, 25), 9, "{theme}: on-foot board prompt border");
@@ -1883,6 +1969,7 @@ fn seated_hud_pins_edges_on_wide_screens_like_the_soldier_hud() {
         map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.) }),
         ..seat_view(&seats, Seat::Pilot, 590, 590)
     });
+    v.tooltip = Some((super::tips::slot::SWITCH_SEATS, 1.));
     let first_ndc_x = |s: &OwnedUiSurface, tex: u32| -> f32 {
         let d = s.batch.draws.iter().find(|d| d.texture == tex).expect("drawn");
         let q = d.first / 6;
@@ -1941,4 +2028,148 @@ fn the_scripts_markers_draw_on_the_small_map_in_their_colour_in_every_theme() {
         screens.draw(&mut surface, &base, [1024., 768.], 0.);
         assert!(!surface.batch.draws.iter().any(|d| d.texture == 908 && d.count > 0), "{look}: no marker, no picture");
     }
+}
+
+#[test]
+fn the_capture_icon_drains_the_owner_and_flashes_a_contesting_team_at_the_right_edge() {
+    let mut surface = OwnedUiSurface::default();
+    surface.textures.insert("hud_flag_timer".into(), 900);
+    let mut screens = Screens::new(Catalog::default(), "eternal");
+    let mut v = super::screens_tests::view();
+    v.body = Some(Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        blocking: false,
+        map: [Sample::steady(0.5); 2],
+        yaw: Sample::default(),
+        slots: [None; 2],
+        reticle: "",
+    });
+    let quads = |s: &OwnedUiSurface| -> Vec<usize> {
+        s.batch.draws.iter().filter(|d| d.texture == 900).flat_map(|d| d.first / 6..(d.first + d.count) / 6).collect()
+    };
+    let tint = |s: &OwnedUiSurface, q: usize| -> [f32; 3] { std::array::from_fn(|i| s.batch.tint[q * 16 + i]) };
+    let uv = |s: &OwnedUiSurface, q: usize| -> [f32; 4] {
+        let u = &s.batch.uv[q * 8..q * 8 + 8];
+        [u[0], u[1], u[6], u[7]]
+    };
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+    let red = [223. / 255., 32. / 255., 32. / 255.];
+    let blue = [1. / 255., 86. / 255., 213. / 255.];
+    let grey = [192. / 255.; 3];
+
+    // No post held against him: nothing.
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1024., 768.], 0.);
+    assert!(quads(&surface).is_empty());
+
+    // An enemy post (team 12) a quarter neutralised: grey over the top quarter, red below.
+    v.capture = Some(Capture { share: 0.25, team: 12, contested: None });
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1024., 768.], 0.);
+    let q = quads(&surface);
+    assert_eq!(q.len(), 2);
+    assert!(close(plane_corner(&surface, q[0], 0), [896.75, 350.75]), "{:?}", plane_corner(&surface, q[0], 0));
+    assert!(close(plane_corner(&surface, q[0], 3), [969.25, 368.875]), "{:?}", plane_corner(&surface, q[0], 3));
+    assert!(close(plane_corner(&surface, q[1], 3), [969.25, 423.25]), "{:?}", plane_corner(&surface, q[1], 3));
+    assert_eq!(uv(&surface, q[0]), [0., 0., 1., 0.25]);
+    assert_eq!(uv(&surface, q[1]), [0., 0.25, 1., 1.]);
+    assert_eq!(tint(&surface, q[0]), grey.map(|c| c as f32));
+    assert_eq!(tint(&surface, q[1]), red.map(|c| c as f32));
+
+    // A neutral post his team (7) is taking while team 12 stands in it too: the grey part takes
+    // team 12's colour every other half second.
+    v.capture = Some(Capture { share: 0.5, team: 7, contested: Some(12) });
+    for (tick, top) in [(9, grey), (30, red)] {
+        v.tick = tick;
+        surface.batch.begin();
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let q = quads(&surface);
+        assert_eq!(q.len(), 2);
+        assert_eq!(tint(&surface, q[0]), top.map(|c| c as f32), "tick {tick}");
+        assert_eq!(tint(&surface, q[1]), blue.map(|c| c as f32), "tick {tick}");
+    }
+
+    // Dead or seated: none.
+    v.body = None;
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1024., 768.], 0.);
+    assert!(quads(&surface).is_empty());
+}
+
+// A text that breaks at words goes on over a second line when it is wider than its box, the two
+// lines centred in the box as one block; a text that fits keeps its one line at the centre.
+#[test]
+fn a_word_breaking_text_wraps_inside_its_box_and_centres_the_block() {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"text","values":["strip"],"children":[
+            {"name":"position","values":[300,500]},{"name":"TextBox","values":[0.1,0.1]},
+            {"name":"TextBreak","values":["Word"]},{"name":"TextAlignment","values":["Center","Center"]},
+            {"name":"TextFont","values":["gamefont_tiny"]},{"name":"EventText","values":["player1.tooltips"]}]}]}"#
+            .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    let take_off = super::tips::DEFS[super::tips::slot::TAKE_OFF].text;
+    let steer = super::tips::DEFS[super::tips::slot::STEER].text;
+    catalog.push_language([(take_off, "aa"), (steer, "aaaa bbbb cccc dddd")]);
+    let mut screens = Screens::new(catalog, "eternal");
+    let rows = |screens: &mut Screens, slot: usize| {
+        let mut surface = OwnedUiSurface::default();
+        for glyph in surface.fonts[0].glyphs.values_mut() {
+            glyph.page = 971;
+            glyph.advance = 6.;
+        }
+        let v = BattleView { tooltip: Some((slot, 1.)), ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let mut tops: Vec<f32> = surface.batch.draws.iter().filter(|d| d.texture == 971)
+            .flat_map(|d| d.first / 6..(d.first + d.count) / 6)
+            .map(|q| plane_corner(&surface, q, 0)[1].round())
+            .collect();
+        tops.sort_by(f32::total_cmp);
+        tops.dedup();
+        tops
+    };
+    let one = rows(&mut screens, super::tips::slot::TAKE_OFF);
+    let two = rows(&mut screens, super::tips::slot::STEER);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert_eq!(two.len(), 2, "{two:?}");
+    // The two-line block is centred where the single line is.
+    let middle = (two[0] + two[1]) * 0.5;
+    assert!((middle - one[0]).abs() <= 1., "{two:?} around {one:?}");
+}
+
+// Every hint of the game's table fits the strip's glyph budget whole: none is cut.
+#[test]
+fn the_longest_hint_is_drawn_whole() {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"text","values":["strip"],"children":[
+            {"name":"position","values":[300,500]},{"name":"TextBox","values":[0.5,0.0875]},
+            {"name":"TextBreak","values":["Word"]},{"name":"TextFont","values":["gamefont_tiny"]},
+            {"name":"EventText","values":["player1.tooltips"]}]}]}"#
+            .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    // An invented sentence as long as the game's longest hint (over a hundred glyphs).
+    let long = "Wave the lantern twice: hold [K] and tap [L], or press [M] three times, then [N] to steady it again now.";
+    let steer = super::tips::DEFS[super::tips::slot::STEER].text;
+    catalog.push_language([(steer, long)]);
+    let mut screens = Screens::new(catalog, "eternal");
+    let mut surface = OwnedUiSurface::default();
+    for glyph in surface.fonts[0].glyphs.values_mut() {
+        glyph.page = 981;
+        glyph.advance = 4.;
+    }
+    let v = BattleView { tooltip: Some((super::tips::slot::STEER, 1.)), ..super::screens_tests::view() };
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1024., 768.], 0.);
+    let drawn: usize = surface.batch.draws.iter().filter(|d| d.texture == 981).map(|d| d.count / 6).sum();
+    // Every glyph, the test font drawing spaces too, but for a space at a line break.
+    assert!(drawn + 2 >= long.chars().count() && drawn <= long.chars().count(), "{drawn} of {}", long.chars().count());
 }

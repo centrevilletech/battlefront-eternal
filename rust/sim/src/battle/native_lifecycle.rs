@@ -248,7 +248,10 @@ pub(crate) fn died(w: &mut Root,
     let team = u.team;
     let mut mission_killer = None;
     let mut mission_victim = None;
-    if let Some(queue) = &mut w.battle.rule_events {
+    // A player going to spectate in Instant Action leaves the battle: no death event, death,
+    // reinforcement or credit is recorded for that body.
+    let quiet = w.battle.quiet_exit == Some(unit);
+    if let Some(queue) = w.battle.rule_events.as_mut().filter(|_| !quiet) {
         let s = &w.sim.store;
         let killer_team = match u.combat.last_attacker {
             Attacker::OwnerSnapshot(r) => s.owner_snapshot.get(r).map(|owner| owner.team),
@@ -302,8 +305,8 @@ pub(crate) fn died(w: &mut Root,
         }
         f4_core::mark_character_in(&mut w.battle, r);
     }
-    let credit = |w: &mut Root| f4_core::credit(w, character, killer, relation);
-    let spend_on_death = w.battle.death_tickets == super::rules::DeathTickets::Conquest;
+    let credit = |w: &mut Root| if !quiet { f4_core::credit(w, character, killer, relation) };
+    let spend_on_death = w.battle.death_tickets == super::rules::DeathTickets::Conquest && !quiet;
     let mut spend = |w: &mut Root| {
         if let Some(r) = character.filter(|_| classic) {
             let mut shell = Store::default();

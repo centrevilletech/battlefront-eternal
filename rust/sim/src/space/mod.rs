@@ -2141,9 +2141,7 @@ impl SpaceBattlefield {
                         dx * dx + dy * dy + dz * dz <= r2
                     })
                 };
-                let duration = door.opening_clip.as_ref().map_or(objects::PROVISIONAL_DOOR_TRAVEL_SECONDS, |clip|clip.duration);
-                let delta = if duration > 0. { dt / duration } else { 1. };
-                door.open_fraction = if want_open { v8math::min(1.0, door.open_fraction + delta) } else { v8math::max(0.0, door.open_fraction - delta) };
+                door.advance(want_open, dt);
                 if was_blocked != door.passage_blocked() {
                     door.sync_collision(
                         &mut world.collision,
