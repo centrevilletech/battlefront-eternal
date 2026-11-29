@@ -1,5 +1,6 @@
 {
   "about": "The pinned sources of the preparation tools' FFmpeg (build/toolchain/ffmpeg.py) and the release that publishes its builds. Changing anything here on purpose is what makes a new toolchain release: see docs/desktop.md, The toolchain.",
+  "repository": "centrevilletech/battlefront-eternal",
   "release": "toolchain-1",
   "name": "ffmpeg-8.1.4-g8524289d26",
   "sources": [

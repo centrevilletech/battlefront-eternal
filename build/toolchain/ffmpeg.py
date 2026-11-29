@@ -17,6 +17,10 @@ every one of the tools' ffmpeg commands against the result).
                                       source archive and this folder (the build script, its pins,
                                       the container), so the release holds the complete source of
                                       the programs it publishes
+  ffmpeg.py notes COMMIT              the release's description (licence, where the source is)
+  ffmpeg.py pin [SHA256SUMS]          after the release is published: its files' checksums into
+                                      ffmpeg.json ("binaries", "release_sources"), each checked
+                                      against a download, for the package builds
 
 TARGET is linux-x64, linux-arm64 or win-x64 (built in the container of ./Dockerfile, the last two
 cross-compiled) or mac-arm64, mac-x64 (built on macOS with the Xcode tools; mac-x64 is
@@ -53,13 +57,16 @@ TARGETS = {
     # libopus's configure adds -D_FORTIFY_SOURCE=2 unless the macro is already set, and MinGW's
     # fortified string functions live in libssp, one more library to link or ship: the macro is
     # set to 0 there (libopus's own flags, -g -O2, otherwise unchanged).
+    # The linker would write the time of the build into the programs: left out, so a rebuild is
+    # the same file.
     "win-x64": {"os": "mingw32", "arch": "x86_64", "host": "x86_64-w64-mingw32", "cc": "x86_64-w64-mingw32-gcc-win32",
-                "cross": "x86_64-w64-mingw32-", "exe": ".exe", "opus": ["CFLAGS=-g -O2 -D_FORTIFY_SOURCE=0"]},
-    # macOS 11 is the oldest the client starts on; the Intel build keeps the toolchain's old floor.
+                "cross": "x86_64-w64-mingw32-", "exe": ".exe", "opus": ["CFLAGS=-g -O2 -D_FORTIFY_SOURCE=0"],
+                "ldflags": "-Wl,--no-insert-timestamp"},
+    # macOS 11, the oldest the client starts on (the toolchain's Python modules need 12.3 anyway).
     "mac-arm64": {"os": "darwin", "arch": "aarch64", "host": "aarch64-apple-darwin", "cc": "clang", "exe": "",
                   "flags": ["-arch", "arm64", "-mmacosx-version-min=11.0"]},
     "mac-x64": {"os": "darwin", "arch": "x86_64", "host": "x86_64-apple-darwin", "cc": "clang", "exe": "",
-                "flags": ["-arch", "x86_64", "-mmacosx-version-min=10.13"]},
+                "flags": ["-arch", "x86_64", "-mmacosx-version-min=11.0"]},
 }
 
 # The fixed configure line (the folders and the target's own options are added to it). Each
@@ -249,6 +256,9 @@ def build(name: str, sources: Path, out: Path) -> None:
     env = {**os.environ, "LC_ALL": "C", "TZ": "UTC", "PKG_CONFIG_PATH": str(prefix / "lib" / "pkgconfig"),
            "PKG_CONFIG_LIBDIR": str(prefix / "lib" / "pkgconfig")}
     cc = " ".join([target["cc"], *flags])
+    if shutil.which("libtoolize") is None and shutil.which("glibtoolize"):
+        # Homebrew names GNU libtool's programs with a g, beside Apple's own libtool.
+        env["LIBTOOLIZE"] = "glibtoolize"
 
     log(f"libsoxr for {name}")
     soxr = unpack(found["soxr"], root)
@@ -258,12 +268,13 @@ def build(name: str, sources: Path, out: Path) -> None:
         f"set(CMAKE_SYSTEM_NAME {system})\n"
         f"set(CMAKE_SYSTEM_PROCESSOR {target['arch']})\n"
         f"set(CMAKE_C_COMPILER {target['cc']})\n"
-        + (f"set(CMAKE_OSX_ARCHITECTURES {flags[1]})\nset(CMAKE_OSX_DEPLOYMENT_TARGET {flags[2].split('=')[1]})\n"
-           if target["os"] == "darwin" else "")
         + (f"set(CMAKE_RC_COMPILER {cross}windres)\nset(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n" if cross else ""),
         encoding="utf-8")
+    # A Mac build's architecture and oldest macOS (CMake takes them as cache entries).
+    mac = [f"-DCMAKE_OSX_ARCHITECTURES={flags[1]}", f"-DCMAKE_OSX_DEPLOYMENT_TARGET={flags[2].split('=')[1]}"] \
+        if target["os"] == "darwin" else []
     run(["cmake", "-S", str(soxr), "-B", str(root / "soxr-build"), f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file}",
-         f"-DCMAKE_INSTALL_PREFIX={prefix}", *SOXR_CMAKE], env=env)
+         f"-DCMAKE_INSTALL_PREFIX={prefix}", *mac, *SOXR_CMAKE], env=env)
     run(["cmake", "--build", str(root / "soxr-build"), "-j", jobs], env=env)
     run(["cmake", "--install", str(root / "soxr-build")], env=env)
 
@@ -301,9 +312,13 @@ def build(name: str, sources: Path, out: Path) -> None:
         args.append("--enable-cross-compile")
     if cross:
         args += [f"--cross-prefix={cross}", f"--cc={target['cc']}"]
+    if target.get("ldflags"):
+        args.append(f"--extra-ldflags={target['ldflags']}")
     if flags:
         # The Mac builds: the architecture and the oldest macOS go to the compiler and the linker.
-        args += [f"--cc={cc}", f"--extra-ldflags={' '.join(flags)}"]
+        # FFmpeg's libavutil always links CoreFoundation, CoreVideo and CoreMedia on macOS; with
+        # VideoToolbox off nothing uses them, and the linker drops what nothing uses.
+        args += [f"--cc={cc}", f"--extra-ldflags={' '.join(flags)} -Wl,-dead_strip_dylibs"]
     configure = [*args, *CONFIGURE]
     run(["./configure", *configure], cwd=ffmpeg, env=env)
     run(["make", "-j", jobs], cwd=ffmpeg, env=env)
@@ -392,10 +407,86 @@ def bundle(sources: Path, dest: Path) -> None:
         print(f"{sha256_of(path)}  {path.name}")
 
 
+def release_url(file: str) -> str:
+    return f"https://github.com/{PINS['repository']}/releases/download/{PINS['release']}/{file}"
+
+
+def notes(commit: str) -> None:
+    """The toolchain release's description: what it is, the licence, where the source is."""
+    pins = {pin["name"]: pin for pin in PINS["sources"]}
+    lines = [
+        f"FFmpeg's `ffmpeg` and `ffprobe` for Battlefront Eternal's preparation tools, built by "
+        f"`.github/workflows/toolchain.yml` from commit {commit}.",
+        "",
+        "This is not a game release. The desktop packages take `ffmpeg` from here by checksum "
+        "(`build/native/fetch-toolchain.py`); players get it through the normal releases.",
+        "",
+        "## Licence",
+        "",
+        f"FFmpeg {pins['ffmpeg']['version']}, configured without `--enable-gpl` and without `--enable-nonfree`, is "
+        "licensed under the GNU Lesser General Public License version 2.1 or later. Linked into it: "
+        f"libopus {pins['opus']['version']} (BSD-3-Clause) and libsoxr {pins['soxr']['version']} "
+        "(LGPL-2.1-or-later). Each archive holds the two programs, the licence texts and `build-record.txt` "
+        "(the compilers, the configure line and the programs' checksums).",
+        "",
+        "## Complete corresponding source, attached to this release",
+        "",
+    ]
+    for pin in PINS["sources"]:
+        origin = f"`git archive` of {pin['git']} at {pin['commit']}" if "git" in pin else f"the release tarball {pin['url']}"
+        lines.append(f"- `{pin['file']}`: {pin['name']} {pin['version']}, {origin}")
+    lines += [
+        f"- `{PINS['name']}-build.tar.xz`: how they were built: `build/toolchain/` (`ffmpeg.py` with the configure "
+        "lines, `ffmpeg.json` with these pins, the `Dockerfile` of the Linux and Windows build container) and the workflow",
+        "",
+        "Checksums of every file: `SHA256SUMS`.",
+    ]
+    print("\n".join(lines))
+
+
+def pin(sums_file: Path | None) -> None:
+    """After a toolchain release is published: its files' SHA-256 into ffmpeg.json, each checked
+    against a download of the file, for fetch-toolchain.py and the release workflow."""
+    if sums_file is None:
+        sums_file = WORK / "SHA256SUMS"
+        sums_file.parent.mkdir(parents=True, exist_ok=True)
+        download(release_url("SHA256SUMS"), sums_file)
+    sums = {}
+    for line in sums_file.read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.strip().partition("  ")
+        if digest:
+            sums[name.lstrip("*")] = digest
+    binaries = {}
+    for target in TARGETS:
+        file = f"{PINS['name']}-{target}.tar.xz"
+        if file not in sums:
+            raise SystemExit(f"{PINS['release']} has no {file}")
+        binaries[target] = {"file": file, "sha256": sums[file]}
+    sources = {}
+    for name in [pin["file"] for pin in PINS["sources"]] + [f"{PINS['name']}-build.tar.xz"]:
+        if name not in sums:
+            raise SystemExit(f"{PINS['release']} has no {name}")
+        sources[name] = sums[name]
+    for name, digest in [*((entry["file"], entry["sha256"]) for entry in binaries.values()), *sources.items()]:
+        path = WORK / "pin" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        download(release_url(name), path)
+        if sha256_of(path) != digest:
+            raise SystemExit(f"{name}: the download is not the file SHA256SUMS lists")
+        print(f"{digest}  {name}")
+    text = (HERE / "ffmpeg.json").read_text(encoding="utf-8")
+    pins = json.loads(text)
+    pins["binaries"], pins["release_sources"] = binaries, sources
+    (HERE / "ffmpeg.json").write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
+    log(f"ffmpeg.json now pins {PINS['release']}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("fetch").add_argument("sources", type=Path)
+    sub.add_parser("notes").add_argument("commit")
+    sub.add_parser("pin").add_argument("sums", type=Path, nargs="?")
     for command in ("build", "pack"):
         one = sub.add_parser(command)
         one.add_argument("target", choices=sorted(TARGETS))
@@ -407,6 +498,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "fetch":
         fetch(args.sources.resolve())
+    elif args.command == "notes":
+        notes(args.commit)
+    elif args.command == "pin":
+        pin(args.sums.resolve() if args.sums else None)
     elif args.command == "build":
         build(args.target, args.first.resolve(), args.second.resolve())
     elif args.command == "pack":

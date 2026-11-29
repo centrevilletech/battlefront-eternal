@@ -1,0 +1,226 @@
+name: Toolchain
+
+# Builds the preparation tools' ffmpeg from the sources pinned in build/toolchain/ffmpeg.json
+# (build/toolchain/ffmpeg.py), checks every build with each ffmpeg command the tools run
+# (tests/test_ffmpeg_invocations.py) on the systems the packages support, and, when asked on
+# main, publishes the builds together with their complete source as the GitHub release that
+# ffmpeg.json names (toolchain-N). The desktop packages take ffmpeg from that release by
+# checksum (build/native/fetch-toolchain.py).
+#
+# A toolchain release is not a game release: its tag never starts with preview-, which is what
+# the release host publishes to players. It is made only when someone changes the pins on
+# purpose and runs this by hand:
+#   gh workflow run toolchain.yml --ref main -f publish=true
+# Only a run on main publishes (the release environment allows only main), and a tag that
+# exists already is never replaced. GitHub-hosted runners only; no secrets beyond this
+# workflow's own token.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create the toolchain release named in build/toolchain/ffmpeg.json"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toolchain
+  cancel-in-progress: false
+
+jobs:
+  sources:
+    name: Pinned sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the pinned sources, each checked by SHA-256
+        run: python3 build/toolchain/ffmpeg.py fetch sources
+
+      - name: The source files the release carries
+        run: python3 build/toolchain/ffmpeg.py bundle sources release-sources
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-sources
+          retention-days: 7
+          if-no-files-found: error
+          path: sources/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-release-sources
+          retention-days: 7
+          if-no-files-found: error
+          path: release-sources/*
+
+  linux-windows:
+    name: Build (Linux x64, Linux ARM64, Windows x64)
+    needs: sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: toolchain-sources
+          path: sources
+
+      - name: The pinned build container (build/toolchain/Dockerfile)
+        run: docker build -t bfe-ffmpeg-build build/toolchain
+
+      - name: Build, then pack each target
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=$(python3 -c 'import json; print(json.load(open("build/toolchain/ffmpeg.json"))["name"])')
+          mkdir -p out dist
+          for target in linux-x64 linux-arm64 win-x64; do
+            docker run --rm --user "$(id -u):$(id -g)" -e GITHUB_SHA -e BFE_BUILD_IMAGE="Dockerfile at $GITHUB_SHA" \
+              -v "$PWD:/src:ro" -v "$PWD/sources:/sources:ro" -v "$PWD/out:/out" -w /src bfe-ffmpeg-build \
+              python3 build/toolchain/ffmpeg.py build "$target" /sources "/out/$target"
+            python3 build/toolchain/ffmpeg.py pack "$target" "out/$target" "dist/$name-$target.tar.xz"
+            cat "out/$target/build-record.txt" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-linux-windows
+          retention-days: 7
+          if-no-files-found: error
+          path: dist/*
+
+  macos:
+    name: Build (macOS arm64 and x64)
+    needs: sources
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: toolchain-sources
+          path: sources
+
+      - name: Build tools (nasm for the Intel build's x86 code, autotools for libopus)
+        run: brew install nasm autoconf automake libtool pkgconf
+
+      - name: Build, then pack each target
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=$(python3 -c 'import json; print(json.load(open("build/toolchain/ffmpeg.json"))["name"])')
+          mkdir -p dist
+          for target in mac-arm64 mac-x64; do
+            python3 build/toolchain/ffmpeg.py build "$target" sources "out/$target"
+            python3 build/toolchain/ffmpeg.py pack "$target" "out/$target" "dist/$name-$target.tar.xz"
+            cat "out/$target/build-record.txt" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-macos
+          retention-days: 7
+          if-no-files-found: error
+          path: dist/*
+
+  test:
+    name: Check ${{ matrix.target }} on ${{ matrix.runner }}
+    needs: [linux-windows, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest systems the packages support where a hosted runner has them.
+          - { target: linux-x64, runner: ubuntu-22.04, artifact: toolchain-linux-windows }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, artifact: toolchain-linux-windows }
+          - { target: win-x64, runner: windows-latest, artifact: toolchain-linux-windows }
+          - { target: mac-arm64, runner: macos-15, artifact: toolchain-macos }
+          - { target: mac-x64, runner: macos-15-intel, artifact: toolchain-macos }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: The preparation toolchain's sound modules
+        run: python -m pip install --disable-pip-version-check numpy==2.5.3 scipy==1.18.1 soundfile==0.14.0 soxr==1.1.0
+
+      - name: Every ffmpeg command of the tools, against this build
+        shell: bash
+        run: |
+          python - "${{ matrix.target }}" <<'PY'
+          import json, os, subprocess, sys, tarfile
+          from pathlib import Path
+          target = sys.argv[1]
+          name = json.load(open("build/toolchain/ffmpeg.json"))["name"]
+          with tarfile.open(f"dist/{name}-{target}.tar.xz") as tar:
+              tar.extractall("unpacked", filter="data")
+          bin_dir = Path("unpacked", f"{name}-{target}", "bin").resolve()
+          subprocess.run([str(bin_dir / ("ffmpeg.exe" if target.startswith("win") else "ffmpeg")), "-hide_banner", "-version"], check=True)
+          env = {**os.environ, "BFE_FFMPEG_DIR": str(bin_dir), "BFE_TOOLCHAIN_FFMPEG": "1"}
+          sys.exit(subprocess.run([sys.executable, "-m", "unittest", "tests.test_ffmpeg_invocations", "-v"], env=env).returncode)
+          PY
+
+  publish:
+    name: Publish the toolchain release
+    needs: [sources, linux-windows, macos, test]
+    if: ${{ github.ref == 'refs/heads/main' && inputs.publish == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: toolchain-{release-sources,linux-windows,macos}
+          path: release
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(python3 -c 'import json; print(json.load(open("build/toolchain/ffmpeg.json"))["release"])')
+          case "$tag" in
+            toolchain-[1-9]*) ;;
+            *) echo "::error::ffmpeg.json names release '$tag'; a toolchain release is toolchain-N"; exit 1 ;;
+          esac
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$tag exists already: a new pin needs a new release name in build/toolchain/ffmpeg.json"
+            exit 1
+          fi
+          (cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          python3 build/toolchain/ffmpeg.py notes "$GITHUB_SHA" > notes.md
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "Preparation toolchain $tag" --notes-file notes.md
