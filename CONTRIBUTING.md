@@ -204,7 +204,7 @@ CI lives in `.github/workflows/ci.yml` and delegates to scripts under `build/ci/
 
 ### Policy and budget checks in detail
 
-All budget and policy scripts compare your tree against a base commit computed by `build/ci/policy-base.sh` (on a pull request, the PR base commit; locally, `HEAD^`, or pass `BFE_POLICY_BASE=origin/main` to compare your whole branch against `origin/main`). Budgets can only stay equal or shrink; CI fails on any increase.
+All budget and policy scripts compare your tree against a base commit computed by `build/ci/policy-base.sh` (on a pull request, the PR base commit; locally, `HEAD^`, or pass `BFE_POLICY_BASE=origin/main` to compare your whole branch against `origin/main`). Budgets can only stay equal or shrink; CI fails on any increase, and removing a legacy site also requires running `--lower` so the budget file stays exact.
 
 1. **Fast policy suite (no Rust test run needed):**
    ```bash
