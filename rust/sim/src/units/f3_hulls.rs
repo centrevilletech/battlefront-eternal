@@ -21,6 +21,44 @@ pub(super) struct Hulls {
     keys: Vec<StrId>,
     fact_versions: Vec<Option<u64>>,
     mission: Vec<MissionHull>,
+    strikes: HullStrikes,
+}
+
+/// A round that damaged a 2005 hull, as the hit mark reads it: the tick, the hull, the life that fired it and
+/// whether it landed on one of the class's weak spots (the game's critical hit).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HullStrike {
+    pub tick: u32,
+    pub hull: Ref<Vehicle>,
+    pub source: Option<crate::units::infantry::contact::LifeId>,
+    pub critical: bool,
+}
+
+/// The newest hull strikes, a bounded log each reader follows with its own cursor, as the soldiers' contacts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HullStrikes {
+    rows: [Option<HullStrike>; 16],
+    /// How many strikes the log has taken (it stops counting at the largest u32).
+    pub latest: u32,
+}
+
+impl HullStrikes {
+    pub fn since(&self, cursor: u32) -> impl Iterator<Item = HullStrike> + '_ {
+        let first = cursor.max(self.latest.saturating_sub(self.rows.len() as u32));
+        (first..self.latest).filter_map(|i| self.rows[i as usize % self.rows.len()])
+    }
+
+    fn push(&mut self, strike: HullStrike) {
+        self.rows[self.latest as usize % self.rows.len()] = Some(strike);
+        self.latest = self.latest.saturating_add(1);
+    }
+}
+
+impl crate::world::owner::World {
+    /// The rounds that damaged 2005 hulls lately (none in a 2004 battle).
+    pub fn hull_strikes(&self) -> Option<&HullStrikes> {
+        self.units.hulls.as_ref().map(|hulls| &hulls.strikes)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -222,7 +260,8 @@ pub(crate) fn mutate_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehic
 }
 /// Vehicles.struck accepts only the actual hull collision owner. A stale body
 /// reference must not redirect a projectile to a recycled vehicle slot.
-pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner, services: WorldServices<'_>) {
+pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner,
+    point: Option<Vector3>, services: WorldServices<'_>) {
     let Some(r) = world_ctx.units.hulls.get_or_insert_with(Hulls::default).bodies.get(body.slot as usize).copied().flatten() else { return };
     let Some(v) = world_ctx.sim.store.vehicle.get(r).filter(|v| v.body == body) else { return };
     // Vehicles.struck multiplies the authored health scale before friendly
@@ -230,7 +269,38 @@ pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Bo
     let typed = packet.scales[binding(world_ctx.units.hulls.get_or_insert_with(Hulls::default), r).health as usize];
     let (team, human, _) = crate::combat::live::owner_facts_in(&world_ctx.sim, &mut world_ctx.units, owner);
     let scale = crate::combat::impacts::team_damage(team, human, v.team.unwrap_or(0.0), false, f3::friendly_fire_in(&world_ctx.units));
-    mutate_in(world_ctx, r, packet.damage * typed * scale, Some(owner), services);
+    let spot = point.map_or(1.0, |point| weak_spot(world_ctx, v, &point));
+    let before = v.health;
+    mutate_in(world_ctx, r, packet.damage * typed * scale * spot, Some(owner), services);
+    if world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
+        strike_in(world_ctx, r, owner, before, spot > 1.0);
+    }
+}
+
+/// Logs a round that took health from a 2005 hull for the hit mark: critical when it struck a weak spot.
+fn strike_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, owner: OrdnanceOwner, before: f64, critical: bool) {
+    let Some(tick) = world_ctx.units.infantry.as_ref().map(|infantry| infantry.tick) else { return };
+    let took = match world_ctx.sim.store.vehicle.get(r) {
+        Some(v) => v.health < before,
+        None => false,
+    };
+    if !took {
+        return;
+    }
+    let source = crate::units::infantry::contact::source(world_ctx, owner);
+    world_ctx.units.hulls.get_or_insert_with(Hulls::default).strikes.push(HullStrike { tick, hull: r, source, critical });
+}
+
+/// The scale a round striking a 2005 hull at `point` deals by the weak spot it lands on (the class's HitLocation
+/// for that collision primitive), 1 off every spot and for a hull whose class names none.
+fn weak_spot(world_ctx: &crate::world::owner::World, v: &Vehicle, point: &Vector3) -> f64 {
+    let name = String::from_utf16_lossy(world_ctx.sim.strings.units(v.name));
+    let Some(class) = world_ctx.fleet.parity_class(&name).filter(|c| !c.hit_locations.is_empty()) else { return 1.0 };
+    let mut inverse = three::Matrix4 { elements: v.matrix };
+    inverse.invert();
+    let mut local = *point;
+    local.apply_matrix4(&inverse);
+    class.hit_locations.iter().find(|spot| spot.contains(&local)).map_or(1.0, |spot| spot.scale)
 }
 /// Vehicle.blastSphere keeps the authored model sphere, widened by the box.
 /// Its center follows the current matrix, including a destroyed walker's lean.
@@ -438,4 +508,30 @@ fn mission_hull_event(w:&crate::world::owner::World,vehicle:Ref<Vehicle>,transit
 pub(crate) fn mission_hull_spawn(w:&mut crate::world::owner::World,r:Ref<Vehicle>) {
     let event=mission_hull_event(w,r,SystemTransition::Respawn,OrdnanceOwner::Null);
     w.battle.rule_events.as_mut().unwrap().push(event);
+}
+
+#[cfg(test)]
+mod strike_tests {
+    use super::*;
+
+    // Invented strikes: the log keeps the newest sixteen, a reader's cursor skips what it has seen, and a reader that
+    // fell behind gets only what the log still holds.
+    #[test]
+    fn the_hull_strike_log_keeps_the_newest_strikes_for_each_reader() {
+        let mut log = HullStrikes::default();
+        let strike = |tick: u32| HullStrike { tick, hull: Ref::new(3, 1), source: None, critical: tick % 2 == 0 };
+        assert_eq!(log.since(0).count(), 0);
+        for tick in 1..=3 {
+            log.push(strike(tick));
+        }
+        assert_eq!(log.since(0).map(|s| s.tick).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(log.since(2).map(|s| (s.tick, s.critical)).collect::<Vec<_>>(), [(3, false)]);
+        for tick in 4..=20 {
+            log.push(strike(tick));
+        }
+        assert_eq!(log.latest, 20);
+        let held: Vec<u32> = log.since(1).map(|s| s.tick).collect();
+        assert_eq!(held, (5..=20).collect::<Vec<_>>());
+        assert_eq!(log.since(20).count(), 0);
+    }
 }

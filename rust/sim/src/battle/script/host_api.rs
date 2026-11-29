@@ -596,6 +596,7 @@ fn host_add_unit_class(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
     ctx.host_mut().team_setup_mut(team).classes.push(UnitClassSetup {
         class_name,
         min_units,
+        points_to_unlock: 0,
         max_units,
     });
     Ok(())

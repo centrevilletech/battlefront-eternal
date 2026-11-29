@@ -169,6 +169,19 @@ pub struct PersistedPlayerSettings {
     /// (an earlier build ignores the key).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "host_settings")]
     pub host: Option<bfe_shell::screens::HostConfig>,
+    /// Unknown top-level keys written by another build, preserved across saves so
+    /// an older build does not lose a newer build's settings and vice versa.
+    #[serde(flatten, deserialize_with = "extra_top_level_keys")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+fn extra_top_level_keys<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Value>, D::Error> {
+    let mut map: BTreeMap<String, Value> = bfe_storage::settings_json::map(deserializer)?;
+    // A remembered server password list an unreleased build wrote is never kept on disk.
+    map.remove("serverPasswords");
+    Ok(map)
 }
 
 // A saved host section an earlier or later build wrote in another shape is dropped,
@@ -210,6 +223,7 @@ impl Default for PersistedPlayerSettings {
             ia_random: false,
             ia_settings: BTreeMap::new(),
             host: None,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -940,6 +954,7 @@ impl AppSettingsStore {
             None
         };
         let patch = SettingsPatch {
+            record_battles: self.desktop.record_battles,
             enhanced_sound: self.desktop.enhanced_sound,
             content_dir: Some(
                 self.desktop
@@ -1056,6 +1071,80 @@ mod tests {
         app.host_config.server_name = "Changed".into();
         assert!(legacy.capture_from_shell_app(&app).unwrap());
         assert!(!written(&paths).contains("hunter2") && !written(&paths).contains("serverPasswords"));
+    }
+
+    #[test]
+    fn unknown_top_level_keys_survive_setting_saves() {
+        let paths = test_paths();
+        let initial = serde_json::json!({
+            "profileName": "Amber",
+            "nativeSettingsVersion": NATIVE_SETTINGS_VERSION,
+            "futureList": [3, 1],
+            "futureSection": {"mode": "beta", "enabled": true},
+            "olderFlag": "kept",
+            "futureNull": null,
+            "serverPasswords": {"s1": "hunter2"}
+        });
+        fs::write(
+            &paths.player_settings_file,
+            serde_json::to_vec_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        store.apply_to_shell_app(&mut app);
+        app.profile.name = "Birch".into();
+        app.settings.invert_y = true;
+        assert!(store.capture_from_shell_app(&app).unwrap());
+
+        let after_shell: Value =
+            serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
+        assert_eq!(after_shell["profileName"], "Birch");
+        assert_eq!(after_shell["futureList"], serde_json::json!([3, 1]));
+        assert_eq!(
+            after_shell["futureSection"],
+            serde_json::json!({"mode": "beta", "enabled": true})
+        );
+        assert_eq!(after_shell["olderFlag"], "kept");
+        assert_eq!(after_shell["futureNull"], Value::Null);
+        assert!(after_shell.get("serverPasswords").is_none());
+
+        let mut page = store.interface.clone();
+        page.set("viewDistance", "far");
+        assert!(store
+            .capture_from_interface_settings(&page, &mut app)
+            .unwrap());
+
+        let mut reloaded = AppSettingsStore::load(paths.clone());
+        assert_eq!(reloaded.player.profile_name, "Birch");
+        assert_eq!(reloaded.interface.get_string("viewDistance"), "far");
+        assert_eq!(
+            reloaded.player.extra.get("futureList"),
+            Some(&serde_json::json!([3, 1]))
+        );
+        assert_eq!(
+            reloaded.player.extra.get("futureSection"),
+            Some(&serde_json::json!({"mode": "beta", "enabled": true}))
+        );
+        assert_eq!(
+            reloaded.player.extra.get("olderFlag"),
+            Some(&Value::from("kept"))
+        );
+        assert_eq!(reloaded.player.extra.get("futureNull"), Some(&Value::Null));
+        assert!(!reloaded.player.extra.contains_key("serverPasswords"));
+
+        reloaded.save_player().unwrap();
+        let after_reload_save: Value =
+            serde_json::from_slice(&fs::read(&paths.player_settings_file).unwrap()).unwrap();
+        assert_eq!(after_reload_save["futureList"], serde_json::json!([3, 1]));
+        assert_eq!(
+            after_reload_save["futureSection"],
+            serde_json::json!({"mode": "beta", "enabled": true})
+        );
+        assert_eq!(after_reload_save["olderFlag"], "kept");
+        assert_eq!(after_reload_save["futureNull"], Value::Null);
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 
     #[test]

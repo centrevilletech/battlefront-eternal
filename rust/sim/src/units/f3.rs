@@ -2319,6 +2319,18 @@ pub(crate) fn settled_in(world_ctx: &mut crate::world::owner::World)->bool {
 pub(crate) fn output_words_in(units: &super::owner::Units)->u32 {units.state.as_ref().expect("prepared unit service").layout.output_words}
 pub(crate) fn publication_version_in(units: &super::owner::Units)->u32 {units.state.as_ref().expect("prepared unit service").layout.version}
 
+/// The weapon services and the hit and blast numbers rounds use, by
+/// definition, as the parity harness reads them (`crate::parity`).
+pub(crate) struct ParityTables<'a> {
+    pub services: &'a [Vec<std::rc::Rc<WeaponService>>],
+    pub hit_policies: &'a [Option<crate::combat::impacts::HitPacket>],
+    pub blasts: &'a [Option<u32>],
+}
+pub(crate) fn parity_tables_in(units: &super::owner::Units) -> Option<ParityTables<'_>> {
+    let s = units.state.as_ref()?;
+    Some(ParityTables { services: &s.services, hit_policies: &s.hit_policies, blasts: &s.blasts })
+}
+
 // Game.onExplode and recon share these detached, retained query resources.
 // A service callback receives the loan, never a mutable enclosing Units owner.
 struct ServiceLoan { recon: crate::recon::Authority, queries: crate::battle::live::Queries }

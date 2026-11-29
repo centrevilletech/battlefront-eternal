@@ -392,7 +392,10 @@ fn shared_objects_keep_independent_combat_and_ordnance_explosion_ids() {
 #[test]
 fn tank_guidance_keeps_field_order_types_and_distinct_construction_identity() {
     use bfe_sim::world::admit::rows::combat::vehicle_missile_definition;
-    let source=parse(r#"{"class":"rep_weap_hover_fightertank_missile","base":"cannon","ai":{"minRange":0.1,"barrageMin":"3","implicitRange":0,"action":false},"ordnance":{"base":"bullet","Velocity":-0},"child":{}}"#).unwrap();
+    let source=parse(r#"{"class":"rep_weap_hover_fightertank_missile","base":"cannon","LockOnRange":83,"LockTime":2.25,"ai":{"minRange":0.1,"barrageMin":"3","implicitRange":0,"action":false},"ordnance":{"base":"bullet","Velocity":-0},"child":{}}"#).unwrap();
+    let authored = bfe_sim::world::admit::rows::combat::vehicle_weapon_for_family(bfe_family::GameFamily::Swbf2, &source).unwrap();
+    assert!(authored.same(&source));
+    assert_eq!(authored.get("LockOnRange").and_then(Value::as_f64), Some(83.0));
     let a=vehicle_missile_definition(&source).unwrap();
     let b=vehicle_missile_definition(&source).unwrap();
     assert!(!a.same(&b));assert!(!a.same(&source));

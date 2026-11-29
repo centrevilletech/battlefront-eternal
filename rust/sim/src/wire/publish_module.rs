@@ -120,3 +120,23 @@ pub(crate) fn wire_publish_load_in(w: &mut crate::world::owner::World, session:u
 
 }
 
+
+impl crate::world::owner::World {
+    /// Borrow the normal public snapshot after publication, with a separate encoder
+    /// selection for the file. Recording never registers a recipient or changes ACKs.
+    pub fn record_shared_snapshot<T>(&mut self, session:u32, tick:u32, previous:Option<u32>, write: impl FnOnce(&[Vec<u8>])->T) -> Result<Option<T>, &'static str> {
+        let wire=self.wire.as_deref_mut().ok_or("Missing battle publication.")?;
+        let index=wire.publications.get(session as usize).ok_or("Missing battle publication.")?.runtime;
+        let runtime=wire.runtimes.get_mut(index).ok_or("Missing snapshot ring.")?;
+        let Some(image)=runtime.latest().filter(|s|s.tick==f64::from(tick)) else { return Ok(None); };
+        let (at,epoch)=(image.tick,image.epoch);
+        let interval=previous.map_or(3, |last|tick.saturating_sub(last).clamp(1,255));
+        Ok(Some(write(runtime.encode(at,epoch,f64::from(previous.unwrap_or(0)),f64::from(interval))?)))
+    }
+}
+
+impl crate::world::owner::World {
+    pub fn recorded_battle_events(&self, session:u32)->Option<&super::journal::Events>{
+        Some(&self.wire.as_ref()?.publications.get(session as usize)?.publisher.events)
+    }
+}

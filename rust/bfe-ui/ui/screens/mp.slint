@@ -85,6 +85,7 @@ export global MpModel {
     in property <string> info-sponsor-title: "";
     in property <string> info-sponsor-display-link: "";
     in property <string> info-sponsor-url: "";
+    in property <bool> spectate-enabled;
     in property <bool> join-enabled: false;
     // JOIN, or ADD BATTLEFRONT II for a server every battle of which needs a game not prepared.
     in property <string> join-label: "JOIN";
@@ -187,6 +188,7 @@ export global MpModel {
     callback refresh();
     callback direct-connect();
     callback join-selected();
+    callback spectate-selected();
     callback back();
     callback open-sponsor-url(string);
 
@@ -214,6 +216,7 @@ export global MpModel {
     callback direct-address-edited(string);
     callback direct-port-edited(string);
     callback direct-submit();
+    callback direct-spectate();
     callback direct-cancel();
 
     callback notice-accept(string);
@@ -949,8 +952,14 @@ export component MultiplayerScreen inherits Rectangle {
             }
         }
 
-        // Right: JOIN
-        PageButton {
+        if MpModel.spectate-enabled: PageButton {
+            x: join-button.x - self.width - Theme.footer-gap;
+            label: "WATCH";
+            variant: ButtonVariant.small;
+            disabled: MpModel.modal-open;
+            activated => { MpModel.spectate-selected(); }
+        }
+        join-button := PageButton {
             x: parent.width - self.width;
             y: 0px;
             label: MpModel.join-label;
@@ -1305,6 +1314,13 @@ export component DirectConnectModal inherits Rectangle {
                 variant: ButtonVariant.accept;
                 highlighted: MpModel.direct-focus == 2;
                 activated => { MpModel.direct-submit(); }
+            }
+
+            PageButton {
+                height: 43px;
+                label: "WATCH";
+                variant: ButtonVariant.dialog;
+                activated => { MpModel.direct-spectate(); }
             }
 
             PageButton {

@@ -29,7 +29,7 @@ pub fn host_matching(name: &str, port: u16, deadline: Instant,
     if name.is_empty() || name.len() > 255 || name.bytes().any(|b| b.is_ascii_control()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    ACTIVE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 8).then_some(n + 1))
+    ACTIVE.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 8).then_some(n + 1))
         .map_err(|_| io::ErrorKind::WouldBlock)?;
     let permit = Lookup;
     let name = name.to_owned();

@@ -86,6 +86,11 @@ pub(crate) fn resolve_character_ref(battle: &BattleOwner, store: &Store, handle:
     battle.core.as_ref().expect("battle owner initialized").resolve_character(store, handle)
 }
 
+/// The same lookup for a reader that may run before any battle was admitted.
+pub(crate) fn find_character_ref(battle: &BattleOwner, store: &Store, handle: &F4Handle) -> Option<Ref<Character>> {
+    battle.core.as_ref()?.resolve_character(store, handle)
+}
+
 pub(crate) fn resolve_character_in(battle: &mut BattleOwner, store:&Store,handle:&F4Handle)->Option<Ref<Character>> { state(battle).resolve_character(store, handle) }
 pub(crate) fn mark_character_in(battle: &mut BattleOwner, r:Ref<Character>){state(battle).core.mark(r);}
 pub(crate) fn credit(w: &mut Root, victim:Option<Ref<Character>>,killer:Option<Ref<Character>>,relation:f64){state(&mut w.battle).core.credit(&mut w.sim.store,victim,killer,relation);}

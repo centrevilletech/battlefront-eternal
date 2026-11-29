@@ -20,6 +20,7 @@ pub mod effect_resources;
 pub mod fountain_resources;
 pub mod pixel_math;
 pub mod far;
+pub mod hitch;
 pub mod foliage;
 pub mod static_cards;
 pub mod static_world;

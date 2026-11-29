@@ -45,7 +45,7 @@ const UNIT_STATE_SLOT: usize = 13;
 // each) and the weapon count; its text follows.
 const UNIT_STATE_REPAIR: usize = 20;
 // a building's state summary is 200000 plus its number.
-const BUILDING_STATE_ID: f64 = 200000.;
+pub(crate) const BUILDING_STATE_ID: u32 = 200_000;
 // humanName() for the client's own player without a name.
 const HUMAN_NAME: &str = "Player 1";
 // killMessage's last name fallback.
@@ -403,7 +403,7 @@ impl Feed {
             } else if kind == k::SUMMARY && schema == 7. {
                 // applyWorldPresentation: a building's health, by its number.
                 if let Ok(state) = serde_json::from_slice::<BuildingState>(bytes) {
-                    if field.row[r::ID] == BUILDING_STATE_ID + state.0 as f64 && state.0 < 65536 && !state.1.is_empty() {
+                    if field.row[r::ID] == f64::from(BUILDING_STATE_ID) + state.0 as f64 && state.0 < 65536 && !state.1.is_empty() {
                         if self.buildings.len() <= state.0 {
                             self.buildings.resize(state.0 + 1, f64::NAN);
                         }

@@ -10,7 +10,7 @@
 //   includes the 5 hidden PC debug/console/friends rows in the original Lua script) rather than
 //   the number of visible rows, while individual button bar widths (`row_bars`) step outward
 //   to the vertical midpoint and back in across the `n` visible rows.
-// - Every destructive choice (`RESPAWN`, `RESTART MISSION`, `QUIT`, `EXIT TO WINDOWS`) pushes a
+// - Every destructive choice (`RESPAWN`, `RESTART MISSION`, `QUIT`, `EXIT TO <system>`) pushes a
 //   `Confirm` popup with `focused_button = 1` (`NO`) focused by default (`focus = "no"` in
 //   `src/menus/popup.js`) so an accidental double-tap on `Enter` or `Space` never aborts a match.
 // - Pressing `Escape` to close the main pause menu sets `resume_on_release = true` and waits for
@@ -248,7 +248,7 @@ pub struct PauseRespawnConfig {
     pub available: bool,
 }
 
-/// Record of a client navigation triggered by `RESTART MISSION`, `QUIT`, or `EXIT TO WINDOWS` (`menu.leaving`).
+/// Record of a client navigation triggered by `RESTART MISSION`, `QUIT`, or `EXIT TO <system>` (`menu.leaving`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeavingRecord {
     pub url: String,
@@ -308,7 +308,7 @@ pub struct PauseMenu {
     pub respawn: Option<PauseRespawnConfig>,
     /// Controls whether `RESTART MISSION` reloads a URL, runs a custom host callback, or hides.
     pub restart_mode: PauseRestartMode,
-    /// Target URL navigated to when confirming `QUIT` or falling back from `EXIT TO WINDOWS`.
+    /// Target URL navigated to when confirming `QUIT` or falling back from `EXIT TO <system>`.
     pub main_menu_url: String,
     /// Whether the network `PLAYER LIST` row is included on the main pause screen.
     pub show_player_list: bool,
@@ -322,13 +322,13 @@ pub struct PauseMenu {
     pub options_request: Option<usize>,
     /// True while another screen in `setEscapeOwners` (spawn screen or scoreboard) owns `Escape`.
     pub escape_owner_open: bool,
-    /// Most recent navigation triggered by `RESTART MISSION`, `QUIT`, or `EXIT TO WINDOWS`.
+    /// Most recent navigation triggered by `RESTART MISSION`, `QUIT`, or `EXIT TO <system>`.
     pub leaving: Option<LeavingRecord>,
     /// Count of confirmed `RESPAWN` (suicide) actions executed.
     pub respawn_triggered: usize,
     /// Count of confirmed custom host `RESTART MISSION` actions executed.
     pub custom_restart_triggered: usize,
-    /// Count of confirmed `EXIT TO WINDOWS` `closeWindow()` calls executed.
+    /// Count of confirmed `EXIT TO <system>` `closeWindow()` calls executed.
     pub window_close_triggered: usize,
     /// Total number of times the pause menu has transitioned from closed to open.
     pub open_events: usize,
@@ -433,7 +433,7 @@ impl PauseMenu {
     /// Visible rows on the main pause screen (`visibleRows`).
     ///
     /// Builds the ordered row list (`RESUME GAME`, `OPTIONS`, `RESPAWN`, optional `RESTART MISSION`,
-    /// optional network `PLAYER LIST`, `QUIT`, `EXIT TO WINDOWS`) localized via `surface`.
+    /// optional network `PLAYER LIST`, `QUIT`, `EXIT TO <system>`) localized via `surface`.
     pub fn visible_rows(&self, surface: &dyn BattleUiSurface) -> Vec<(PauseRowId, String)> {
         let mut out = Vec::with_capacity(7);
         out.push((
@@ -486,12 +486,8 @@ impl PauseMenu {
             PauseRowId::Quit,
             surface.string("common.quit", "QUIT").to_string(),
         ));
-        out.push((
-            PauseRowId::Exit,
-            surface
-                .string("common.quit2windows", "EXIT TO WINDOWS")
-                .to_string(),
-        ));
+        // The system's own name, never the game's "EXIT TO WINDOWS" string.
+        out.push((PauseRowId::Exit, crate::system_name::exit_label().to_string()));
         out
     }
 
@@ -584,9 +580,7 @@ impl PauseMenu {
                     "LEAVING THE GAME NOW WILL END THIS SESSION. ARE YOU SURE YOU WANT TO LEAVE?",
                 )
                 .to_string(),
-            ConfirmKind::Exit => surface
-                .string("ifs.main.askquit", "REALLY EXIT TO WINDOWS?")
-                .to_string(),
+            ConfirmKind::Exit => crate::system_name::exit_really_question(),
         };
         self.popup_yes_intro.start(0.0);
         self.popup_no_intro.start(0.0);

@@ -8,6 +8,7 @@ struct Port {
     human: HumanSpawnFacts,
     rosters: [Vec<SpawnClassEntry>; 2],
     posts: Vec<SpawnPostEntry>,
+    inspect_locked: bool,
     wait: Option<f64>,
     places: bool,
     requested: Vec<SpawnRequest>,
@@ -38,6 +39,7 @@ impl Port {
                 eligible: true,
                 vehicles: Vec::new(),
             }],
+            inspect_locked: false,
             wait: None,
             places: false,
             requested: Vec::new(),
@@ -81,6 +83,9 @@ impl SpawnPort for Port {
             .get(index)
             .is_some_and(|c| c.eligible)
     }
+    fn class_inspectable(&self, team: u8, index: usize) -> bool {
+        self.inspect_locked || self.class_open(team, index)
+    }
     fn deploy_wait(&self) -> Option<f64> {
         self.wait
     }
@@ -107,6 +112,23 @@ fn a_missions_first_tab_advances_from_the_highlighted_post() {
     assert_eq!(model.post.as_deref(), Some("ridge"));
     assert!(model.cycle_post(&port));
     assert_eq!(model.post.as_deref(), Some("ford"));
+}
+
+#[test]
+fn a_locked_specialist_can_be_inspected_without_committing_a_spawn() {
+    let mut port = Port::new();
+    port.inspect_locked = true;
+    port.close(1, 1, false);
+    let mut model = opened(&port);
+    assert!(model.next_class(&port));
+    assert_eq!(model.class_index, 1);
+    assert!(!model.check_class(&port));
+    assert_eq!(model.class_name(&port).as_deref(), Some("lark"));
+    assert!(model.commit(&port).is_none());
+    assert!(model.previous_class(&port));
+    assert!(model.select_class(&port, 1));
+    port.close(1, 1, true);
+    assert_eq!(model.commit(&port).unwrap().class_name, "lark");
 }
 
 #[test]

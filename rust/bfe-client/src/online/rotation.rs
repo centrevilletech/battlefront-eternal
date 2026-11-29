@@ -21,10 +21,10 @@ impl NextMatch {
     // NetworkSession.receive clamps the server's delay and requires a fresh
     // match token. A malformed message never discards the displayed end table.
     pub fn new(query: String, delay: Option<f64>, now: f64) -> Result<Self, &'static str> {
+        if query.len() > 2048 { return Err("invalid next match"); }
         let params = bfe_content::mission::Query::parse(&query);
         let token = params.get("match");
-        if query.len() > 2048
-            || token.len() != 32
+        if token.len() != 32
             || !token
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -48,6 +48,16 @@ impl NextMatch {
             era: next.era,
             ready_at: now + delay,
         })
+    }
+
+    pub(super) fn announce(pending: &mut Option<Self>, query: String, delay: Option<f64>, now: f64) -> Result<(), &'static str> {
+        let mut next = Self::new(query, delay, now)?;
+        if let Some(previous) = pending {
+            // A later notice may shorten the wait but cannot keep renewing it.
+            next.ready_at = next.ready_at.min(previous.ready_at);
+        }
+        *pending = Some(next);
+        Ok(())
     }
 }
 /// What a probe found: whether the server named the battle asked about, or
@@ -146,6 +156,16 @@ impl Drop for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn later_announcements_do_not_extend_the_first_wait() {
+        let query = "?map=nab2&match=0123456789abcdef0123456789abcdef";
+        let mut pending = None;
+        NextMatch::announce(&mut pending, query.into(), Some(3000.), 10.).unwrap();
+        NextMatch::announce(&mut pending, query.into(), Some(3000.), 2000.).unwrap();
+        assert_eq!(pending.as_ref().unwrap().ready_at, 3010.);
+        NextMatch::announce(&mut pending, query.into(), Some(0.), 2500.).unwrap();
+        assert_eq!(pending.unwrap().ready_at, 2500.);
+    }
     #[test]
     fn readiness_ignores_the_previous_match() {
         use bfe_transport::layout::network_contract as contract;

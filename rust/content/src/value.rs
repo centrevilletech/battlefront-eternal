@@ -190,6 +190,11 @@ impl Value {
         }
     }
 
+    /// A flattened 2005 class property. Later spellings of the same name win.
+    pub fn swbf2_field(&self, key: &str) -> Option<&Value> {
+        self.as_object()?.entries.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case(key)).map(|(_, value)| value)
+    }
+
     /// `value[index]` for an array.
     pub fn at(&self, index: usize) -> Option<&Value> {
         match self {

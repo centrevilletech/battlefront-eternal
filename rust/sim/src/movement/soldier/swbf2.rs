@@ -532,6 +532,17 @@ impl State {
         true
     }
 
+    /// Sprint energy is spent only for the part of the step at full stride.
+    pub(crate) fn advance_sprint(&mut self, dt: f64, tuning: &Tuning) -> f64 {
+        let ramp = tuning.sprint_accelerate_time;
+        let elapsed = self.sprint_time.unwrap_or(0.0);
+        let accelerating = js_min(dt, js_max(0.0, ramp - elapsed));
+        let time = js_min(elapsed + dt, ramp);
+        self.sprint_time = Some(time);
+        self.charge(tuning.energy_drain_sprint * (dt - accelerating), tuning);
+        time
+    }
+
     /// Restore a positive amount and rearm the latch at the class threshold.
     pub fn recover(&mut self, amount: f64, tuning: &Tuning) {
         if !amount.is_finite() || amount <= 0.0 { return; }
@@ -788,9 +799,7 @@ impl Mover {
                    else { s.abs() < 0.577 * f && forward > 0.9 * self.max_speed }
         };
         let sprint_ramp = if sprinting {
-            let time = js_min(state.sprint_time.unwrap_or(0.0) + dt, tuning.sprint_accelerate_time);
-            state.sprint_time = Some(time);
-            state.charge(tuning.energy_drain_sprint * dt, tuning);
+            let time = state.advance_sprint(dt, tuning);
             if tuning.sprint_accelerate_time == 0.0 { 1.0 } else { time / tuning.sprint_accelerate_time }
         } else {
             state.sprint_time = None;

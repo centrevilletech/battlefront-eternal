@@ -109,6 +109,13 @@ pub struct Definition {
     pub geometry: Geometry,
     pub child: usize,
     pub gpu: bool,
+    /// The colour keys of a particle spawned in hue, saturation and value move
+    /// those three channels, and the colour turns to red, green and blue only when
+    /// it is drawn (the 2005 game's packs: a grey smoke whose value key brightens
+    /// it stays grey). Unset, the spawn colour turns to red, green and blue at
+    /// birth and the keys move those, as the released 2004 presentation does.
+    #[serde(default)]
+    pub hsv_keys: bool,
 }
 #[derive(Clone, Deserialize)]
 pub struct Content {
@@ -758,11 +765,14 @@ impl Presentation {
         for (i, v) in color.iter_mut().enumerate() {
             *v = rng.range(sp.color.channels[i]) / 255.0;
         }
-        if sp.color.hsv {
-            hsv(&mut color);
-        }
-        for (i, v) in color.iter_mut().enumerate() {
-            *v *= em.scale[i];
+        // Hue, saturation and value stay so until drawing when the keys move them.
+        if !def.hsv_keys {
+            if sp.color.hsv {
+                hsv(&mut color);
+            }
+            for (i, v) in color.iter_mut().enumerate() {
+                *v *= em.scale[i];
+            }
         }
         if sp.fade_in_time > 0.0 && birth - em.delay < sp.fade_in_time {
             color[3] *= (birth - em.delay) / sp.fade_in_time;
@@ -867,7 +877,13 @@ impl Presentation {
                 pos.add(&effect.position);
             }
             size = scalar_track(&def.transformer.size, age, size) * effect.scale;
-            color_track(&def.transformer.color, age, &mut color);
+            color_track(&def.transformer.color, age, &mut color, def.hsv_keys);
+            if def.hsv_keys {
+                hsv(&mut color);
+                for (v, scale) in color.iter_mut().zip(em.scale) {
+                    *v *= scale;
+                }
+            }
             if effect.tint != 1.0 {
                 for v in &mut color {
                     *v *= effect.tint;
@@ -1081,7 +1097,9 @@ fn scalar_track(keys: &[Key], age: f64, mut value: f64) -> f64 {
     }
     value
 }
-fn color_track(keys: &[Key], age: f64, c: &mut [f64; 4]) {
+// `hue_turns`: the first channel is a hue, which a move carries round the colour
+// circle (a blue moved back past red turns magenta) instead of stopping at an end.
+fn color_track(keys: &[Key], age: f64, c: &mut [f64; 4], hue_turns: bool) {
     let mut left = age;
     for key in keys {
         let span = key.lifetime;
@@ -1097,8 +1115,12 @@ fn color_track(keys: &[Key], age: f64, c: &mut [f64; 4]) {
             }
         } else if let Some(m) = key.r#move {
             let m = m.color();
+            let before = c[0];
             for i in 0..4 {
                 c[i] = (c[i] + (m[i] / 255.0) * f).clamp(0.0, 1.0);
+            }
+            if hue_turns {
+                c[0] = (before + (m[0] / 255.0) * f).rem_euclid(1.0);
             }
         }
         left -= span;

@@ -74,6 +74,7 @@ pub fn suicide(w: &mut World, unit: Ref<Unit>) {
     if u.combat.dead { return; }
     let change = F3Change { key: F3UnitKey::of(unit, u), action: F3Action::Damage, value: f64::INFINITY, on_shield: f64::INFINITY,
         attacker: Attacker::Null, ..Default::default() };
+    crate::battle::rules::hero_award::voluntary_respawn(w, unit);
     change.put(crate::units::f3::command_row_in(&mut w.units), &mut Vec::new());
     crate::units::f3::f3_command_in(w);
 }
@@ -138,8 +139,11 @@ fn seat_keys(w: &World, p: &mut Player, names: &super::owner::Names, hull: Ref<V
                 immelmann: b(keys.immelmann.truthy()), target_lock: b(keys.target_lock.truthy()),
                 response_curve: command.curve.unwrap_or(nan), no_assist: true, ..blank }
         }
+        // A 2005 driver boosts while his sprint is held: the client's gesture latch holds it down after a tap or a
+        // double-tapped forward, as the 2005 game latches its boost. A 2004 driver has no boost.
         Some(SeatControl::Drive) => FlightInput { forward: p.controls.axis(&names.forward[0], &names.forward[1]),
-            right: p.controls.axis(&names.right[0], &names.right[1]), turn: p.controls.axis(&names.turn[0], &names.turn[1]), ..blank },
+            right: p.controls.axis(&names.right[0], &names.right[1]), turn: p.controls.axis(&names.turn[0], &names.turn[1]),
+            boost: match names.swbf2.as_ref() { Some(extra) => f64::from(p.controls.has(extra.sprint)), None => nan }, ..blank },
         _ => blank,
     }
 }

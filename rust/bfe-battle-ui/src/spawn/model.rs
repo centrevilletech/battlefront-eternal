@@ -287,6 +287,10 @@ pub trait SpawnPort {
         let _ = (team, index);
         true
     }
+    /// Whether this class can be highlighted to inspect its figure and equipment.
+    fn class_inspectable(&self, team: u8, index: usize) -> bool {
+        self.class_open(team, index)
+    }
     /// Seconds the player still waits before a deployment is accepted (the
     /// 2005 game's personal respawn clock, of which it shows no number), or
     /// `None` when nothing waits.
@@ -508,7 +512,7 @@ impl SpawnModel {
             return false;
         }
         let roster = port.roster(self.team);
-        if index >= roster.len() || index == self.class_index || !port.class_open(self.team, index) {
+        if index >= roster.len() || index == self.class_index || !port.class_inspectable(self.team, index) {
             return false;
         }
         self.class_index = index;
@@ -544,14 +548,13 @@ impl SpawnModel {
         let step = if step == 0 { 1 } else { step };
         (0..n)
             .map(|k| (start + k * step) % n)
-            .find(|&i| port.class_open(self.team, i))
+            .find(|&i| port.class_inspectable(self.team, i))
             .unwrap_or(start)
     }
 
-    /// Moves the selection off a class that has closed while the screen is up
-    /// (a 2005 mission's class at its limit) to the next open one, wrapping.
+    /// Moves the selection when the current row can no longer be inspected.
     pub fn check_class(&mut self, port: &dyn SpawnPort) -> bool {
-        if self.state != SpawnState::Choosing || port.class_open(self.team, self.class_index) {
+        if self.state != SpawnState::Choosing || port.class_inspectable(self.team, self.class_index) {
             return false;
         }
         let n = port.roster_len(self.team);

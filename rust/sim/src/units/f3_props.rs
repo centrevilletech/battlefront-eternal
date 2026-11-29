@@ -1058,6 +1058,18 @@ pub(crate) fn restore_shield_after_rebuild(units: &mut super::owner::Units, inde
 pub(crate) fn set_mission_turret(units:&mut super::owner::Units,index:usize) {
     f3::props_in(units).entries[index].self_piloted=true;
 }
+/// Each admitted mounted turret's live health, respawn time, and autonomous flag (read-only parity).
+pub(crate) fn parity_turrets_in(units: &super::owner::Units) -> Vec<(u32, f64, f64, bool)> {
+    let Some(props) = f3::props_try(units) else { return Vec::new() };
+    props
+        .entries
+        .iter()
+        .filter_map(|e| match e.target {
+            RepairTarget::Turret(r) => Some((r.slot, e.settings.max_health, e.settings.respawn_time, e.self_piloted)),
+            _ => None,
+        })
+        .collect()
+}
 
 pub(crate) fn commit_live_trap(w:&mut crate::world::owner::World,store:&Store,index:usize,h:&F4Handle,trap:traps::Trap) {
     if w.battle.rule_events.as_ref().is_some_and(|q| q.mission_events()) {

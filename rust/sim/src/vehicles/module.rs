@@ -94,6 +94,8 @@ pub(crate) struct Fleet {
     seats: Option<f2::live_seats::State>,
     firing: Option<f2::firing::State>,
     riders: f2::riders::Riders,
+    /// Class name of each admitted mounted turret in `attach_turrets` order (read-only parity metadata).
+    pub(crate) turret_classes: Vec<String>,
 }
 impl Fleet {
     pub(crate) const fn new() -> Self {
@@ -125,6 +127,7 @@ impl Fleet {
             phase_locks: Vec::new(),
             scheduler: f2::Scheduler::new(), seats: None, firing: None,
             riders: f2::riders::Riders::new(),
+            turret_classes: Vec::new(),
         }
     }
 }
@@ -132,6 +135,24 @@ impl Fleet {
     /// Borrow the canonical crew owner while no detached seat solver is active.
     pub(crate) fn seats_owner(&mut self) -> &mut crate::vehicles::f2_seats::Seats {
         f2::live_seats::seats_owner(self)
+    }
+    pub(crate) fn parity_class(&self, name: &str) -> Option<&HullClass> {
+        self.classes.as_ref()?.get(name)
+    }
+    pub(crate) fn parity_pose(&self, slot: usize) -> Option<&HullPose> {
+        self.poses.get(slot)?.as_ref().map(|p| &p.pose)
+    }
+    pub(crate) fn parity_descs(&self) -> &[super::spawn::SlotDesc] {
+        self.scheduler.parity_descs()
+    }
+    pub(crate) fn parity_hull(&self, slot: usize) -> Option<(&Hull, &Config)> {
+        self.scheduler.parity_hull(slot)
+    }
+    pub(crate) fn parity_seats(&self) -> Option<&crate::vehicles::f2_seats::Seats> {
+        self.seats.as_ref().map(|_| f2::live_seats::seats_ref(self))
+    }
+    pub(crate) fn parity_seat_weapon_ammo(&self, slot: usize, seat: usize, weapon: usize) -> Option<f64> {
+        self.firing.as_ref()?.parity_seat_weapon_ammo(slot, seat, weapon)
     }
 }
 
@@ -455,7 +476,7 @@ pub(crate) fn read_flight_in(world_ctx: &mut crate::world::owner::World, hull: &
     let s = &mut world_ctx.sim;
     let v = s.store.vehicle.get(hull.id).expect("a hull the store holds");
     let (config, gear) = if f2::active_in(&world_ctx.fleet) { f2::flight_keys_for_in(&world_ctx.fleet, hull.id) } else {
-        Fleet::flight_keys(&mut world_ctx.fleet.flight_keys, &mut world_ctx.fleet.defs, &mut world_ctx.fleet.templates, &String::from_utf16_lossy(s.strings.units(v.name)))
+        Fleet::flight_keys(world_ctx.movement.family(), &mut world_ctx.fleet.flight_keys, &mut world_ctx.fleet.defs, &mut world_ctx.fleet.templates, &String::from_utf16_lossy(s.strings.units(v.name)))
     };
     hull.flight = Flight::from_store(v, &s.strings, config, gear).expect("registered hull flight");
 }
@@ -526,7 +547,7 @@ fn store_in(world_ctx: &mut crate::world::owner::World, hull: &Hull) {
 /// reads it, else an idle stick (a world drives no hull of its own player).
 fn input_of(hull: &Hull) -> Input {
     match hull.seats.first().and_then(|s| s.lease) {
-        Some(lease) if !lease.human => Input { forward: lease.forward, right: lease.right, turn: lease.turn, brake: lease.brake },
+        Some(lease) if !lease.human => Input { forward: lease.forward, right: lease.right, turn: lease.turn, brake: lease.brake, boost: false, boost_free: false },
         _ => Input::default(),
     }
 }
@@ -635,8 +656,17 @@ pub(crate) fn ground_in(world_ctx: &mut crate::world::owner::World, dt: f64, acc
         for (i, &r) in refs.iter().enumerate() {
             let v = world.world_ctx.sim.store.vehicle.get(r).expect("a hull the store holds");
             if v.alive && !v.flying {
+                // A 2005 ground hull's driver asks to boost: a bot through the lease's frozen input, a player
+                // through his driving keys (players::rows::flights).
+                let leased = v.seats.first().and_then(|s| s.lease)
+                    .and_then(|l| world.world_ctx.sim.store.seat_lease.get(l)).and_then(|l| l.input.boost) == Some(true);
+                let keyed = world.world_ctx.fleet.flight_inputs.get(r.slot as usize).and_then(Option::as_ref)
+                    .and_then(|(_, keys)| keys.as_ref()).is_some_and(|k| k.boost == 1.0);
+                let boost = leased || keyed;
                 let mut hull = load_in(world.world_ctx, r, i);
-                let input = input_of(&hull);
+                let mut input = input_of(&hull);
+                input.boost = boost && hull.boost.is_some() && hull.seats.first().and_then(|s| s.lease).is_some_and(|l| !l.human);
+                input.boost_free = input.boost && leased && !keyed;
                 hull.tick(&mut world, FIXED_STEP, &input);
                 store_in(world.world_ctx, &hull); recycle_hull_in(world.world_ctx, hull);
             }
@@ -1112,7 +1142,7 @@ impl Fleet {
         let (hull, extras) = super::build::build(&source, 0, Ref::default(), 0);
         Some((hull.pose?, extras.seat_turn_rates))
     }
-    fn flight_keys(flight_keys: &mut Option<HashMap<String, (Config, Option<GearClip>)>>, defs: &mut Option<HashMap<String, Value>>, templates: &mut Option<HashMap<String, VehicleTemplate>>, name: &str) -> (Config, Option<GearClip>) {
+    fn flight_keys(family: bfe_family::GameFamily, flight_keys: &mut Option<HashMap<String, (Config, Option<GearClip>)>>, defs: &mut Option<HashMap<String, Value>>, templates: &mut Option<HashMap<String, VehicleTemplate>>, name: &str) -> (Config, Option<GearClip>) {
         let keys = flight_keys.get_or_insert_with(HashMap::new);
         if let Some(k) = keys.get(name) {
             return k.clone();
@@ -1127,7 +1157,7 @@ impl Fleet {
             let root = desc.bones.iter().position(|b| b.name.eq_ignore_ascii_case("dummyroot")).map_or(-1, |i| i as i32);
             Some(GearClip { clip: std::rc::Rc::new(crate::rig::content::clip(c)), duration: c.duration, root })
         });
-        let k = (Config::of(def), gear);
+        let k = (Config::for_family(def, family), gear);
         keys.insert(name.to_string(), k.clone());
         k
     }

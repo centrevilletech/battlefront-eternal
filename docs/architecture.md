@@ -6,7 +6,11 @@ runs the shell menus, server browser, and battle UI overlays in Rust, steps
 Instant Action battles on a dedicated 60 Hz local world thread, and connects to
 `bfeserver` instances over `BFE-UDP/1`. `bfeserver` (`rust/bfe-server`) is the
 standalone native dedicated server binary, running the same simulation crate
-without a renderer or audio device.
+without a window, OpenGL context or audio device.
+
+[crate-map.md](crate-map.md) lists every crate, what it may depend on and
+where the dependency graph breaks the intended layering;
+[invariants.md](invariants.md) lists the rules no change may break.
 
 For building, testing and schema generation, see [development.md](development.md).
 
@@ -115,10 +119,11 @@ the untouched 2004 entry points:
   in authored property order, and applies last-key-wins `Damage`/`MaxDamage` on
   non-`emitterordnance` projectiles while keeping `emitterordnance` `Damage`
   and `MaxDamage` separate. Distance/time damage falloff (`DamageFinalDamage`,
-  `DamageTransitionDelay`, `DamageTransitionPeriod`) is not modeled yet. Until
-  mission Lua scripts drive team setup, `Battle::load_for_family` builds a
-  clearly marked stand-in team roster (`synthesized: true`, `standIn: true`)
-  with equal unit counts on both teams.
+  `DamageTransitionDelay`, `DamageTransitionPeriod`) is not modeled yet.
+  `Battle::load_for_family` still builds a marked stand-in team roster
+  (`synthesized: true`, `standIn: true`) with equal unit counts on both teams;
+  world admission (`rust/sim/src/world/admit/mission.rs`) drops it and builds
+  the teams from the mission script's setup.
   On the 2005 roster, players and bots start with the infantry weapons on
   trigger channels 0 and 1 that require no medal unlock. A missing channel
   defaults to primary. The prepared class retains its award slots for content
@@ -182,8 +187,10 @@ ordered events cross at completed boundaries; consumers keep retained storage.
 
 Battle admission selects a rule set by game family and mode. The authority
 runs it after the post updates and spawn clock, before character respawns.
-The admitted pair is currently `swbf1` and `conquest`. Conquest's post bleed,
-reinforcements and end sequence use the canonical battle rows.
+A 2004 battle has one native rule set, `swbf1` Conquest, whose post bleed,
+reinforcements and end sequence use the canonical battle rows. A 2005 battle
+runs event-driven rules: the mission scripts' rules prepared at admission, or
+a handler from a factory the host registered (`rust/sim/src/battle/rules.rs`).
 
 Event-driven rules can receive one ordered batch at that same authority
 slot. Delivery follows synchronous simulation order. A lethal blast from a

@@ -743,7 +743,7 @@ mod live {
         let struck: Vec<_> = log.since(0).filter(|e| e.weapon == storm && e.kind == world::PowerEventKind::Hit).map(|e| e.target).collect();
         assert_eq!(struck, vec![Some(victim); 4], "four cone casts at 48, 78, 108 and 138 strike the held soldier");
         let lost = 1000.0 - health(&a.w, victim);
-        assert!((lost - (131.0 * 1.5 + 4.0 * 40.0)).abs() < 1e-6, "the hold's 90 a second and every cast: {lost}");
+        assert!((lost - (131.0 * 1.5 + 4.0 * 70.0)).abs() < 1e-6, "the hold's 90 a second and every cast: {lost}");
     }
 
     #[test]
@@ -1354,7 +1354,7 @@ mod live {
     fn an_offence_aura_scales_the_damage_of_every_power_its_soldier_casts() {
         let plain = caster_hits(false);
         let rallied = caster_hits(true);
-        assert_eq!(plain[0], 40.0, "the uncharged cone");
+        assert_eq!(plain[0], 70.0, "a cannon without a charge timer strikes a lone target at full strength");
         assert!(plain.iter().all(|l| *l > 0.0), "each power hurts: {plain:?}");
         for (p, r) in plain.iter().zip(rallied) {
             assert!((r - 1.3 * p).abs() < 1e-9, "offence x1.3 on every power: {plain:?} -> {rallied:?}");

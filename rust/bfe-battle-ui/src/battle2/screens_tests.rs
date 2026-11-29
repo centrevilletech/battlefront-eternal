@@ -40,6 +40,8 @@ pub(super) fn view() -> BattleView<'static> {
         hero_offer: None,
         names: &[],
         enter_prompt: None,
+        capture: None,
+        tooltip: None,
     }
 }
 fn draws(s: &mut Screens, v: &BattleView<'_>, f: f32) -> (Vec<f32>, Vec<f32>) {
@@ -99,7 +101,7 @@ fn the_spawn_phase_leaves_the_screen_to_the_launcher_and_a_roster_release_return
 }
 
 #[test]
-fn a_landing_hint_draws_the_current_pilot_key_and_keeps_its_unbound_action() {
+fn a_take_off_hint_names_the_pilots_own_key_in_the_games_words() {
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
         br#"{"file":"1playerhud","entries":[{"name":"text","values":["hint"],"children":[
@@ -109,43 +111,23 @@ fn a_landing_hint_draws_the_current_pilot_key_and_keeps_its_unbound_action() {
         br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
     )
     .unwrap();
+    catalog.push_language([(super::tips::DEFS[super::tips::slot::TAKE_OFF].text, "Lift: [SPACE]")]);
     let mut screens = Screens::new(catalog, "bf1");
     let mut surface = OwnedUiSurface::default();
-    for (ch, page) in [(b'Q', 912), (b'J', 913), (b'Z', 914)] {
+    for (ch, page) in [(b'Q', 912), (b'J', 913), (b'S', 914)] {
         surface.fonts[1]
             .glyphs
             .get_mut(&u16::from(ch))
             .unwrap()
             .page = page;
     }
-    let pilot = Vehicle {
-        subject: Subject::default(),
-        seat: Seat::Pilot,
-        map_pose: None,
-        hull: Gauge::default(),
-        speed: Gauge::default(),
-        boost: None,
-        slots: [None; 2],
-        landing: Some(Caption::Literal("Zone")),
-        ground: None,
-    };
-    for (seat, key, expected) in [
-        (Seat::Pilot, "Q", [true, false, true]),
-        (Seat::Pilot, "J", [false, true, true]),
-        (Seat::Pilot, "", [false, false, true]),
-        (Seat::Gunner, "J", [false, false, false]),
-    ] {
-        let v = BattleView {
-            vehicle: Some(Vehicle { seat, ..pilot }),
-            ..view()
-        };
+    // The bound key in place of the game's; with none bound, the game's own words.
+    for (key, expected) in [("Q", [true, false, false]), ("J", [false, true, false]), ("", [false, false, true])] {
+        let v = BattleView { tooltip: Some((super::tips::slot::TAKE_OFF, 1.)), ..view() };
         screens.takeoff_key = key.to_owned();
         surface.batch.begin();
         screens.draw(&mut surface, &v, [1024., 768.], 1.);
-        assert_eq!(
-            [912, 913, 914].map(|id| surface.batch.draws.iter().any(|d| d.texture == id)),
-            expected
-        );
+        assert_eq!([912, 913, 914].map(|id| surface.batch.draws.iter().any(|d| d.texture == id)), expected, "{key}");
     }
 }
 
@@ -509,6 +491,8 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
         lock: Lock::Locked,
         progress: health,
         bracket: Some([0.35, 0.4, 0.6, 0.7].map(Sample::steady)),
+        shielded: false,
+        fading: None,
     });
     let scores: Vec<_> = (0..64)
         .map(|i| ScoreRow {
@@ -585,6 +569,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
             boost: Some(health),
             slots: [None, None],
             landing: Some(caption),
+            flight: Flight::None,
             ground: None,
         });
         surface.batch.begin();
@@ -602,17 +587,20 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
 fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
     let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"text","values":["count"],"children":[{"name":"EventText","values":["player1.weapon1.totalAmmoBullets"]}]},
         {"name":"group","values":["rack"],"children":[{"name":"position","values":[300,500]},
+            {"name":"Model3D","values":["player1weapon1backdrop"],"children":[{"name":"Mesh","values":["tray"]},{"name":"Scale","values":[0.25,0.25,0.25]}]},
             {"name":"Model3D","values":["player1weapon1mesh"],"children":[{"name":"EventMesh","values":["player1.weapon1.mesh"]},
                 {"name":"MeshInfo","values":["pen"],"children":[{"name":"position","values":[-40,30]},{"name":"Scale","values":[0.5,0.5,0.5]}]}]}]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[{"name":"TransformNameMesh","values":["badge"],"children":[{"name":"EventOutput","values":["player1.weapon1.mesh"]},{"name":"NameMesh","values":["Quill","pen"]}]}]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
     cat.meshes.insert("pen".into(), "mesh.pen".into());
     cat.bounds.insert("mesh.pen".into(), [-1., -0.25, 1.5, 0.5]);
+    cat.bounds.insert("tray".into(), [-2., -0.5, 0.75, 0.5]);
     let mut s = Screens::new(cat, "bf1");
     let mut surface = OwnedUiSurface::default();
     surface
         .textures
         .extend([("pen".into(), 721), ("mesh.pen".into(), 722)]);
+    surface.textures.insert("tray".into(), 720);
     surface.assets.resize(723, Default::default());
     surface.assets[722] = bfe_render::interface::Asset {
         texture: 722,
@@ -647,6 +635,11 @@ fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
         reticle: "",
     });
     s.draw(&mut surface, &v, [1024., 768.], 0.);
+    let backing = surface.batch.draws.iter().find(|draw| draw.texture == 720).unwrap();
+    let i = backing.first / 6 * 12;
+    let left = surface.batch.position[i].min(surface.batch.position[i + 6]) + 512.;
+    // The backing extends two model units left at quarter scale on the 768-line plane.
+    assert!((left - 220.).abs() < 0.01, "{left}");
     let first = surface
         .batch
         .draws
@@ -788,6 +781,7 @@ fn turret_seat_draws_heat_ring_symmetric_cooldown_arcs_and_overheat_notice() {
         boost: None,
         slots: [Some(base_slot), None],
         landing: None,
+        flight: Flight::None,
         ground: None,
     });
     screens.draw(&mut surface, &v, [1024., 768.], 0.5);
@@ -944,6 +938,7 @@ fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
         boost: None,
         slots: [Some(primary), Some(secondary)],
         landing: None,
+        flight: Flight::None,
         ground: None,
     });
     // Full clip: 10 clip segments, no primary refire, 3 of 5 secondary segments at 0.6.
@@ -1107,6 +1102,8 @@ fn on_foot_lock_draws_four_corner_bracket_without_missile_progress_bar() {
         lock: Lock::Locked,
         progress: Gauge::default(),
         bracket: Some([0.42, 0.36, 0.58, 0.64].map(Sample::steady)),
+        shielded: false,
+        fading: None,
     });
     surface.batch.begin();
     screens.draw(&mut surface, &v, [1280., 720.], 0.5);

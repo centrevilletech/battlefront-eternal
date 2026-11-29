@@ -27,7 +27,7 @@ use bfe_content::files::Files;
 
 /// What the battle is asked for: the setup builder's options (the battle
 /// URL and tools/world-hash.mjs's arguments) as the simulation needs them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     /// The game the battle belongs to: the 2004 game unless the battle's
     /// entry named the 2005 game. It selects the movement profile, the input
@@ -77,7 +77,7 @@ impl Default for Options {
 /// difficulty tier (easy 1, medium 2, hard 3), the battle size's unit scale
 /// in percent (full 100, reduced 75, small 50), and whether a hit from the
 /// victim's own team hurts (friendlyFire, on by default as in the 2004 game).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Bots {
     pub fielded: bool,
     pub tier: u8,

@@ -236,6 +236,15 @@ impl Native {
 }
 
 impl Engine for Native {
+    fn replay_image(&mut self, tick: u32, writer: &mut bfe_storage::replay::Recorder) -> Result<(), String> {
+        let recorded = self.context.value.owned(|world| {
+            world.record_shared_snapshot(self.handles.publication, tick, None, |parts| {
+                super::tape::write_image(writer, tick, parts)
+            })
+        }).map_err(|e| e.to_string())?.map_err(str::to_string)?;
+        if let Some(result) = recorded { result?; }
+        Ok(())
+    }
     fn mission_view(&mut self, tick: u32, dest: &mut Option<Box<super::mission_view::Observation>>) {
         if let Some(history) = self.mission_view.as_mut() {
             let _ = self.context.value.owned(|world| { history.sample(world,tick); history.current.copy_into(dest); });
@@ -289,6 +298,9 @@ impl Engine for Native {
         self.context.value.owned(|w| w.local_infantry_sample()).ok().flatten()
     }
 
+    fn spectate_exit(&mut self) -> Result<(), String> {
+        self.context.value.owned(|w| w.spectate_on_next_respawn()).map_err(|e| e.to_string())
+    }
     fn decline_hero_offer(&mut self, place: usize) -> Result<bool, String> {
         self.context.value.owned(|w| w.decline_hero_offer(place)).map_err(|e| e.to_string())
     }

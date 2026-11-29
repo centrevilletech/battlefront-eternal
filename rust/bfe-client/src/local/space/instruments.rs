@@ -203,7 +203,6 @@ impl MissionHud {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Weapon {
     pub index: usize,
-    pub rounds: Option<u32>,
     pub clip: Option<(f32, f32)>,
     pub heat: Option<(f32, f32)>,
     pub overheated: bool,
@@ -243,6 +242,8 @@ pub(crate) struct Cockpit {
     pub generation: u32,
     pub seat: u8,
     pub can_land: bool,
+    /// The craft's flight state (0 landed, 1 taking off, 2 flying, 3 landing).
+    pub flight_state: u8,
     pub team: u8,
     pub hull: f32,
     pub hull_max: f32,
@@ -283,7 +284,6 @@ fn fighter_weapon(index: usize, mount: &bfe_sim::space::SpaceSeatWeapon<'_>) -> 
     let has_clip = mount.spec.rounds_per_clip > 0;
     Weapon {
         index,
-        rounds: has_clip.then_some(mount.runtime.ammo_in_clip),
         clip: has_clip.then_some((
             mount.runtime.ammo_in_clip as f32,
             mount.spec.rounds_per_clip as f32,
@@ -333,6 +333,7 @@ pub(crate) struct CockpitInput<'a> {
     pub generation: u32,
     pub seat: u8,
     pub can_land: bool,
+    pub flight_state: u8,
     pub team: u8,
     pub profile_index: usize,
     pub profile: &'a SpaceFlightProfile,
@@ -364,7 +365,6 @@ impl Cockpit {
                 let has_clip = spec.rounds_per_clip > 0;
                 *channel = Some(Weapon {
                     index: w.index,
-                    rounds: has_clip.then_some(w.ammo_in_clip),
                     clip: has_clip.then_some((w.ammo_in_clip as f32, spec.rounds_per_clip as f32)),
                     heat: (spec.heat_per_shot > 0.).then_some((w.heat, 1.0)),
                     overheated: false,
@@ -404,6 +404,7 @@ impl Cockpit {
             generation: input.generation,
             seat: input.seat,
             can_land: input.can_land,
+            flight_state: input.flight_state,
             team: input.team,
             hull: input.hull,
             hull_max: input.hull_max,
@@ -438,6 +439,7 @@ impl Cockpit {
                 generation: snap.generation,
                 seat: 1,
                 can_land: false,
+                flight_state: 0,
                 team: snap.team as u8,
                 hull: snap.health as f32,
                 hull_max: snap.max_health as f32,
@@ -448,7 +450,6 @@ impl Cockpit {
                 weapons: [
                     Some(Weapon {
                         index: building_slot,
-                        rounds: None,
                         clip: None,
                         heat: uses_heat.then_some((turret.heat as f32, 1.0)),
                         overheated: turret.overheated,
@@ -542,6 +543,7 @@ impl Cockpit {
             slot: f.id,
             generation: f.generation,
             seat: seat.seat,
+            flight_state: f.state as u8,
             can_land: matches!(world.space_landing_permission(seat),
                 bfe_sim::space::flight::SpaceLandingPermission::Allowed { .. }),
             team: f.team as u8,
@@ -625,7 +627,6 @@ mod tests {
                 selected: true,
             },
         );
-        assert_eq!(half.rounds, Some(6));
         assert_eq!(half.clip, Some((6.0, 12.0)));
         assert_eq!(half.heat, None);
         assert_eq!(half.refire, None);
@@ -641,7 +642,6 @@ mod tests {
                 selected: true,
             },
         );
-        assert_eq!(reloading.rounds, Some(0));
         assert_eq!(reloading.clip, Some((0.0, 12.0)));
         assert_eq!(reloading.refire, Some(0.5));
 
@@ -664,7 +664,6 @@ mod tests {
                 selected: false,
             },
         );
-        assert_eq!(hot.rounds, None);
         assert_eq!(hot.clip, None);
         assert_eq!(hot.heat, Some((0.75, 1.0)));
         assert!(hot.overheated);

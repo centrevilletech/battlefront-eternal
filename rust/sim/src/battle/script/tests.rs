@@ -43,7 +43,7 @@ const FIXTURE_BUDGET_ABORT: &[u8] =
 const FIXTURE_API_CONTRACTS: &[u8] =
     include_bytes!("../../../tests/lua/10_api_contracts.luac");
 
-fn synthetic_world() -> Box<Root> {
+pub(crate) fn synthetic_world() -> Box<Root> {
     let mut w = Root::new();
     let positions = w.collision.positions_new(0, 0);
     let tree = w.collision.tree_new(positions, 0, 0);
@@ -130,7 +130,7 @@ fn prepare_tail(w: &mut Root) {
 }
 
 /// Missions with a scripted goal table also admit the AI before selecting their rules.
-fn prepare_mission_tail(w: &mut Root) {
+pub(crate) fn prepare_mission_tail(w: &mut Root) {
     prepare_tail(w);
     if w.ai.battle().is_none() {
         let nav = crate::ai::nav::Nav::empty(Default::default());
@@ -319,6 +319,41 @@ fn tdm_script_full_lifecycle_in_native_world() {
     assert!(!w.sim.store.battle.finished);
     tick_world(&mut w, END_SEQUENCE);
     assert!(w.sim.store.battle.finished);
+}
+
+// Leaving a living body to spectate in Instant Action ends it without a death: the character's death
+// count stays, the mission's scripts see no death and score nothing for it, and the next ordinary death
+// counts as before.
+#[test]
+fn leaving_to_spectate_counts_no_death_and_the_next_death_still_counts() {
+    let mut w = synthetic_world();
+    let (shooter_u, _) = spawn_soldier(&mut w, 1.0, true);
+    let (leaver_u, leaver_c) = spawn_soldier(&mut w, 2.0, true);
+    let chain = ScriptChain::new(
+        "01_arena_match",
+        vec![
+            ScriptChunk { name: "01_arena_match".to_string(), bytes: FIXTURE_ARENA_MATCH.into() },
+            ScriptChunk { name: "01_arena_roster".to_string(), bytes: FIXTURE_ARENA_ROSTER.into() },
+        ],
+    );
+    let mut cfg = ScriptRulesConfig::strict(99);
+    cfg.assault_num_bots = Some(12);
+    let (_, telemetry, _) = admit_test_script(&mut w, chain, cfg, "eli", Some(3), Vec::new());
+    let deaths = |w: &Root| w.sim.store.character.get(leaver_c).unwrap().deaths;
+
+    w.battle.quiet_exit = Some(leaver_u);
+    damage_kill_soldier(&mut w, leaver_u, Attacker::Unit(shooter_u));
+    w.battle.quiet_exit = None;
+    tick_world(&mut w, 1.0 / 60.0);
+    assert!(w.sim.store.unit.get(leaver_u).unwrap().combat.dead);
+    assert_eq!(deaths(&w), 0.0);
+    assert_eq!(telemetry.read().scores[2], 0);
+
+    revive_soldier(&mut w, leaver_u, leaver_c);
+    damage_kill_soldier(&mut w, leaver_u, Attacker::Unit(shooter_u));
+    tick_world(&mut w, 1.0 / 60.0);
+    assert_eq!(deaths(&w), 1.0);
+    assert_eq!(telemetry.read().scores[2], 1);
 }
 
 #[test]
@@ -1117,15 +1152,12 @@ fn a_network_capture_says_each_system_as_its_object_lives() {
 }
 
 #[test]
-fn a_network_capture_replicates_class_room_open_to_a_human() {
+fn a_network_capture_updates_specialist_counts_and_publishes_ground_points_once() {
     use crate::battle::spawning::{make_teams, mission::Waves};
     use crate::wire::mission::{read_state, Bank, ClassRoom, State, STATE_SCHEMA};
     let mut w = synthetic_world();
-    let chain = ScriptChain::new(
-        "08_identity_and_systems",
-        vec![ScriptChunk { name: "08_identity_and_systems".to_string(), bytes: FIXTURE_IDENTITY_SYSTEMS.into() }],
-    );
-    admit_test_script(&mut w, chain, ScriptRulesConfig::strict(301), "identity", None, Vec::new());
+    let chain = probe_chain("selection", FIXTURE_RNG_DET);
+    admit_test_script(&mut w, chain, ScriptRulesConfig::strict(301), "ass", None, Vec::new());
 
     let scout = w.sim.strings.intern_str("scout");
     let guard = w.sim.strings.intern_str("guard");
@@ -1139,12 +1171,12 @@ fn a_network_capture_replicates_class_room_open_to_a_human() {
     // Configure team setups and waves with max_units = 1 for scout and raider.
     let mut t1 = TeamSetup::new(1);
     t1.classes = [
-        UnitClassSetup { class_name: "scout".into(), min_units: 1, max_units: Some(1) },
-        UnitClassSetup { class_name: "guard".into(), min_units: 1, max_units: Some(2) },
+        UnitClassSetup { class_name: "scout".into(), min_units: 1, points_to_unlock: 0, max_units: Some(1) },
+        UnitClassSetup { class_name: "guard".into(), min_units: 1, points_to_unlock: 8, max_units: Some(2) },
     ]
     .to_vec();
     let mut t2 = TeamSetup::new(2);
-    t2.classes = vec![UnitClassSetup { class_name: "raider".into(), min_units: 1, max_units: Some(1) }];
+    t2.classes = vec![UnitClassSetup { class_name: "raider".into(), min_units: 1, points_to_unlock: 12, max_units: Some(1) }];
     let setups: std::collections::BTreeMap<i32, TeamSetup> = [(1, t1), (2, t2)].into();
     let waves = Waves::new(10.0, 0.5, true, &setups);
     if let Some(rules) = f4_tail::event_rules_mut(&mut w) {
@@ -1182,16 +1214,32 @@ fn a_network_capture_replicates_class_room_open_to_a_human() {
     let c2 = w.sim.store.character.insert(Character { team: 2.0, unit: Some(u2), ..Default::default() });
     w.sim.store.spawning.teams[2].characters.push(c2);
 
-    // A human may take any class his team lists, whatever its members hold
-    // (the 2005 game limits him only in a class with points to unlock, and no
-    // prepared class has any): the room stays open, and the field is not sent
-    // again.
+    // The free scout stays available at its quota. One occupied specialist place closes the raider.
     let (cr1, st1) = sample_room(&w, &mut bank);
-    assert_eq!(cr1, ClassRoom { count: [2, 1], available: [0b11, 0b1] });
-    assert_eq!(st1, st0);
+    assert_eq!(cr1, ClassRoom { count: [2, 1], available: [0b11, 0] });
+    assert_ne!(st1, st0);
+    let offer = bank.offers().iter().find(|o| o.schema == crate::wire::mission::SPECIALIST_SCHEMA && o.id == 1).unwrap();
+    let rows = crate::wire::mission::read_specialists(&offer.payload[2..]).unwrap();
+    assert_eq!(rows[0], Some(crate::battle::spawning::Specialist { points: 12, alive: 1, maximum: Some(1) }));
     w.sim.store.unit.get_mut(u2).unwrap().alive = false;
-    let (cr2, st2) = sample_room(&w, &mut bank);
-    assert_eq!((cr2, st2), (cr1, st1));
+    assert_eq!(sample_room(&w, &mut bank), (cr0, st0));
+
+    use crate::battle::rules::{awards::Credit, hero_award};
+    w.sim.store.spawning.heroes = false;
+    w.sim.store.character.get_mut(c1).unwrap().human = true;
+    w.sim.store.unit.get_mut(u1).unwrap().character = Some(c1);
+    hero_award::advance(&mut w);
+    for _ in 0..4 {
+        hero_award::credited_kill(&mut w, Credit { character: Some(c1), team: 1, human: true }, c2, true, 2);
+    }
+    hero_award::advance(&mut w);
+    hero_award::advance(&mut w);
+    let points = |w: &crate::world::owner::World| w.event_rules().unwrap().personal_points()
+        .iter().find(|row| row.character == c1).map(|row| row.points);
+    assert_eq!(points(&w), Some(8));
+    hero_award::voluntary_respawn(&mut w, u1);
+    hero_award::advance(&mut w);
+    assert_eq!(points(&w), Some(7));
 }
 
 // A human soldier on foot who goes outside the battlefield: the 2005 rule counts his 6.5 s down, the
@@ -1975,6 +2023,9 @@ fn configured_limits_override_provisional_defaults() {
     assert_eq!(default_cfg.assault_score_limit, None);
     assert_eq!(default_cfg.effective_assault_score_limit(None), 180);
     assert_eq!(default_cfg.effective_assault_score_limit(Some(42)), 42);
+    // Hunt has a clock of its own when the session sets none, so its mission shows the timer.
+    assert_eq!(default_cfg.effective_hunt_max_time_limit(), super::state::DEFAULT_HUNT_MAX_TIME_LIMIT);
+    assert!(default_cfg.effective_hunt_max_time_limit() > 0);
 
     let custom = ScriptRulesConfig {
         assault_score_limit: Some(15),

@@ -488,7 +488,7 @@ impl targeting::MeleeTargets for MeleeWorld<'_, '_> {
                     // for a hull/building, unlike its soldier hit packet.
                     crate::combat::live::hit_body_packet_in(self.w, body,
                         crate::combat::impacts::HitPacket::MELEE,
-                        crate::gen::OrdnanceOwner::Unit(self.owner), None,
+                        crate::gen::OrdnanceOwner::Unit(self.owner), None, None,
                         crate::units::f3::required_services!(&mut self.w.units; self.recon.as_mut(),()).reborrow());
                 }
             }

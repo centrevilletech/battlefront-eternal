@@ -151,12 +151,27 @@ fn sprint_from_rest_walks_to_speed_then_ramps_and_recovers_by_velocity() {
         near(rig.state.sprint_time.unwrap(), js_min(tick as f64 * DT, rig.tuning.sprint_accelerate_time));
     }
     near(rig.mover().velocity.z, 6.0 * rig.tuning.sprint.forward);
-    near(rig.state.energy, 44.0);
+    let remaining = rig.tuning.energy_capacity - (1.0 - rig.tuning.sprint_accelerate_time) * rig.tuning.energy_drain_sprint;
+    near(rig.state.energy, remaining);
     rig.tick(Input::default(), Actions::default());
-    near(rig.state.energy, 44.0 + rig.tuning.energy_restore * DT);
+    near(rig.state.energy, remaining + rig.tuning.energy_restore * DT);
     rig.mover().velocity = V3::ZERO;
     rig.tick(input, Actions::default());
-    near(rig.state.energy, 44.0 + (rig.tuning.energy_restore + rig.tuning.energy_restore_idle) * DT);
+    near(rig.state.energy, remaining + (rig.tuning.energy_restore + rig.tuning.energy_restore_idle) * DT);
+}
+
+#[test]
+fn a_step_spanning_full_stride_spends_only_its_remaining_time() {
+    let mut t = tuning();
+    t.sprint_accelerate_time = 0.375;
+    let mut state = State::new(&t);
+    state.advance_sprint(0.25, &t);
+    near(state.energy, t.energy_capacity);
+    state.advance_sprint(0.25, &t);
+    near(state.energy, t.energy_capacity - t.energy_drain_sprint * 0.125);
+    state.sprint_time = None;
+    state.advance_sprint(0.125, &t);
+    near(state.energy, t.energy_capacity - t.energy_drain_sprint * 0.125);
 }
 
 #[test]
@@ -164,6 +179,7 @@ fn exact_spend_and_overdraw_are_distinct_and_recovery_clears_exhaustion() {
     let mut rig = Rig::new(false);
     let forward = Input { forward: 1., ..Input::default() };
     let sprint = Actions { sprint: true, roll: false, ai: false };
+    rig.tuning.sprint_accelerate_time = 0.;
     rig.tuning.energy_drain_sprint = 15.;
     rig.state.energy = 15. * DT;
     rig.mover().velocity.z = 6.;
@@ -1137,6 +1153,7 @@ fn a_zero_recovery_rate_cannot_rearm_an_exhausted_soldier() {
 #[test]
 fn sprint_overdraw_ends_the_ramp_but_completes_the_paid_step() {
     let mut rig = Rig::new(false);
+    rig.state.sprint_time = Some(rig.tuning.sprint_accelerate_time);
     let input = Input { forward: 1., ..Input::default() };
     let held = Actions { sprint: true, ..Actions::default() };
     rig.state.energy = 0.;

@@ -24,6 +24,9 @@ pub mod cli;
 mod control_strings;
 mod control_capture;
 mod display_libraries;
+mod replays;
+mod replay_browser;
+mod replay_seek;
 mod loading;
 mod folder_dialog;
 mod gpu_probe;
@@ -42,6 +45,7 @@ mod slint_pictures;
 mod slint_setup;
 mod slint_ui;
 mod sound_repair;
+mod sound_stage;
 mod slint_options;
 mod slint_mp;
 pub mod script;
@@ -123,6 +127,7 @@ mod x11_pointer;
 /// Target battle to load during [`AppState::BattleLoading`].
 #[derive(Clone, Debug)]
 pub enum BattleLoadTarget {
+    Replay(replays::Target),
     /// Local Instant Action battle (`BattleRequest` and current index in its playlist rotation).
     InstantAction {
         /// Mission and playlist configuration selected on `ScreenId::InstantAction`.
@@ -141,6 +146,7 @@ impl BattleLoadTarget {
     /// Returns the map identifier (`"nab2"`, `"tat1"`, `"bes1"`, etc.) for the battle being loaded.
     pub fn map_id(&self) -> &str {
         match self {
+            Self::Replay(target) => &target.map,
             Self::InstantAction {
                 request,
                 playlist_index,
@@ -166,6 +172,7 @@ impl AppState {
         use bfe_family::GameFamily::Swbf2;
         match self {
             Self::BattleLoading { target, .. } => match target {
+                BattleLoadTarget::Replay(target) => target.family == Swbf2,
                 BattleLoadTarget::InstantAction { request, playlist_index } =>
                     request.battle_at(*playlist_index).family == Swbf2,
                 BattleLoadTarget::Online { launch } => launch.family == Swbf2,
@@ -237,6 +244,7 @@ pub enum AppState {
 /// before touching any display server or audio device, then runs [`run_standalone_game`].
 pub fn run(with_audio: bool) {
     let _ = frame_log::PROCESS_START.set(Instant::now());
+    bfe_render::hitch::init_from_env();
     keep_large_allocations_mapped();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(args) {
@@ -251,6 +259,8 @@ pub fn run(with_audio: bool) {
             std::process::exit(0);
         }
         Ok(CliDispatch::Standalone(opts)) => {
+            // The system the menus name on exit ("EXIT TO FEDORA"): its files read once, here.
+            let _ = bfe_battle_ui::system_name::system_name();
             // Launch the default standalone native game lifecycle.
             // Scripted and bench runs have nobody to click a dialog away.
             // Nor a start another version handed off to (BFE_LAUNCH_TOKEN): it waits for
@@ -307,6 +317,15 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     let mut settings = AppSettingsStore::load(paths);
     settings.enable_async_player_save();
     bfe_desktop::linux_integration::integrate_in_background();
+    // An import the last session did not finish (the window closed, the computer stopped) left
+    // its staging folder: it goes, in the background, so it never holds disk space for long.
+    let imports = settings.paths.user_data.join("content-imports");
+    std::thread::spawn(move || {
+        let removed = bfe_desktop::pack::clean_interrupted_imports(&imports);
+        if removed > 0 {
+            eprintln!("content import: removed {removed} unfinished import folder(s)");
+        }
+    });
 
     // 2. Bounded startup update handoff/check before opening the window (<= 1.5s timeout).
     if let UpdateCheckOutcome::UpdateAvailable { version, kind } =
@@ -395,6 +414,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         platform_smoke,
         folder_dialog: None,
         dialog_use: DialogUse::Folder,
+        score_replay: None,
         opts,
         settings,
         host_controller,
@@ -476,8 +496,8 @@ enum DialogUse {
     Folder,
     /// An archive to import; the content folder in use is carried along (none on a first run).
     Import(Option<PathBuf>),
-    /// Where to write the export of this content folder.
-    Export(PathBuf),
+    /// Where to write the export of these games of this content folder.
+    Export(PathBuf, Vec<bfe_family::GameFamily>),
 }
 
 /// Opens a web page in the player's browser.
@@ -521,6 +541,7 @@ struct StandaloneWindowApp {
     clipboard: Option<arboard::Clipboard>,
     /// Parsed command-line options (`--width`, `--height`, `--script`, `--server`, etc.).
     opts: StandaloneOptions,
+    score_replay: Option<replays::ScorePlayback>,
     /// Persistent desktop, `bfe-interface`, and player settings store.
     settings: AppSettingsStore,
     /// Thread-safe handle to `bfe_desktop::host::HostController` for local server hosting.
@@ -964,11 +985,26 @@ impl StandaloneWindowApp {
                 let Some(content) = model.transfer.as_ref().and_then(|t| t.content.clone()) else {
                     return;
                 };
-                self.state = AppState::StartupLoader(if content_is_current(&content) {
+                // Either game counts: an imported folder may hold the 2005 game alone.
+                let tools = games::tools_dir(&self.settings);
+                let plays = content_is_current(&content)
+                    || games::prepared_games(&content, tools.as_deref()).swbf2;
+                self.state = AppState::StartupLoader(if plays {
                     StartupContentState::Ready(content)
                 } else {
                     StartupContentState::FirstRun(Box::new(first_run::Setup::missing(true)))
                 });
+            }
+            Action::Export(choice) => {
+                let Some(content) = model.export_games.clone() else {
+                    return;
+                };
+                let games = match choice {
+                    Some(family) => vec![family],
+                    None => bfe_family::GameFamily::ALL.to_vec(),
+                };
+                self.dialog_use = DialogUse::Export(content, games);
+                self.folder_dialog = Some(folder_dialog::export_file());
             }
             Action::Search => {
                 self.state =
@@ -1465,7 +1501,11 @@ impl ApplicationHandler for StandaloneWindowApp {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if self.pointer_locked && self.focused {
                 if let AppState::Battle(battle) = &mut self.state {
-                    battle.input.motion(dx, dy);
+                    if let Some(observer) = &mut battle.scene.spectator {
+                        observer.motion(dx, dy);
+                    } else {
+                        battle.input.motion(dx, dy);
+                    }
                 }
             }
         }
@@ -1557,6 +1597,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 if !focused {
                     if let AppState::Battle(battle) = &mut self.state {
                         battle.input.clear();
+                        if let Some(observer) = &mut battle.scene.spectator { observer.release(); }
                         if !battle.spawn_ctrl.is_open()
                             && !battle.scoreboard_ctrl.model.is_open()
                             && !battle.pause_menu.is_open
@@ -1643,6 +1684,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.score_replay.is_some() { return; }
                 let down = state == ElementState::Pressed;
                 let [x, y] = self.interface_cursor();
                 if down && matches!(&self.state, AppState::Shell)
@@ -1694,6 +1736,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.score_replay.is_some() { return; }
                 let [x, y] = self.interface_cursor();
                 match &mut self.state {
                     AppState::Battle(battle) => {
@@ -1710,6 +1753,17 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 let down = event.state == ElementState::Pressed;
+                if let Some(board)=&mut self.score_replay {
+                    if down && !event.repeat {
+                        if let PhysicalKey::Code(code)=event.physical_key {
+                            if board.key(keycode_to_dom_code(code).unwrap_or("")) {
+                                self.score_replay=None;
+                                if let Some(ui)=&self.slint_ui {ui.root.set_score_spectator(false);ui.root.set_spectator_board_tick(-1);}
+                            }
+                        }
+                    }
+                    return;
+                }
                 if down && matches!(self.state, AppState::Shell) {
                     if let Some(ui) = &mut self.slint_ui {
                         ui.set_keyboard_nav(true);
@@ -1814,8 +1868,15 @@ impl ApplicationHandler for StandaloneWindowApp {
                         self.sync_pointer_lock();
                     }
                     // Escape leaves a battle sat out, back to the server list.
-                    AppState::SitOut { .. } => {
-                        if down && !event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
+                    AppState::SitOut { launch, .. } => {
+                        if launch.spectate && down && !event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::F6) {
+                            let mut launch = launch.clone();
+                            launch.spectate = false;
+                            if let Some(shell) = &mut self.shell { shell.prepare_map_loading(&launch.map, &self.audio_router); }
+                            self.state = AppState::BattleLoading {
+                                target: BattleLoadTarget::Online { launch }, frames_drawn: 0, work: Box::default(),
+                            };
+                        } else if down && !event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
                             self.leave_sit_out(None);
                         }
                     }
@@ -1907,6 +1968,14 @@ impl StandaloneWindowApp {
     /// step for a hidden window. In a battle the frameLimit setting may let
     /// the chance pass (frameBody).
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if self.score_replay.is_none() && !matches!(&self.state, AppState::SitOut { launch, .. } if launch.spectate) {
+            if let Some(ui) = &self.slint_ui {
+                if ui.root.get_score_spectator() {
+                    ui.root.set_score_spectator(false);
+                    ui.root.set_spectator_board_tick(-1);
+                }
+            }
+        }
         let now = Instant::now();
         if let Some(progress) = self.sound_session.as_ref().and_then(|s| s.events.try_iter().last()) {
             if matches!(progress.status.as_str(), "done" | "failed" | "cancelled") {
@@ -2069,6 +2138,11 @@ impl StandaloneWindowApp {
         }
     }
 
+    fn open_replay(&mut self, target: replays::Target) {
+        if let Some(shell) = &mut self.shell { shell.prepare_map_loading(&target.map, &self.audio_router); }
+        self.state = AppState::BattleLoading { target: BattleLoadTarget::Replay(target), frames_drawn: 0, work: Box::default() };
+    }
+
     /// Applies a [`ShellTransition`] emitted by [`ShellHost`] (`StartInstantAction`,
     /// `StartOnline`, `StartHost`, `HostCloseDecision`, or `Exit`).
     fn apply_shell_transition(
@@ -2080,6 +2154,19 @@ impl StandaloneWindowApp {
             return;
         };
         match transition {
+            ShellTransition::PlayReplay(path) => {
+                match replays::ScorePlayback::open(&path) {
+                    Ok(Some(board))=>{eprintln!("Watching recorded public scores");self.score_replay=Some(board);return;}
+                    Ok(None)=>{}
+                    Err(error)=>{if let Some(shell)=&mut self.shell {shell.app.popup=Some(bfe_shell::screens::PopupState::Notice{message:error});}return;}
+                }
+                match replays::Target::open(path, 0) {
+                    Ok(target) => self.open_replay(target),
+                    Err(error) => if let Some(shell) = &mut self.shell {
+                        shell.app.popup = Some(bfe_shell::screens::PopupState::Notice { message: error });
+                    },
+                }
+            }
             ShellTransition::StartInstantAction(request) => {
                 // The loading screen shows the battle the preparation will play
                 // (`BattleRequest::battle_at`); a game this build cannot play is refused
@@ -2227,7 +2314,25 @@ impl StandaloneWindowApp {
                 let Some(content) = content else {
                     return;
                 };
-                self.dialog_use = DialogUse::Export(content);
+                // Both games prepared: the player chooses both in one file or one of them first;
+                // BACK TO MENU leaves without a change.
+                let tools = games::tools_dir(&self.settings);
+                let prepared = games::prepared_games(&content, tools.as_deref());
+                if prepared.swbf1 && prepared.swbf2 {
+                    self.silence_menu_music();
+                    let mut setup = first_run::Setup::missing(false);
+                    setup.export_games = Some(content.clone());
+                    setup.back = Some(content);
+                    self.state =
+                        AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
+                    return;
+                }
+                let only = if prepared.swbf2 && !prepared.swbf1 {
+                    bfe_family::GameFamily::Swbf2
+                } else {
+                    bfe_family::GameFamily::Swbf1
+                };
+                self.dialog_use = DialogUse::Export(content, vec![only]);
                 self.folder_dialog = Some(folder_dialog::export_file());
             }
         }
@@ -2385,10 +2490,15 @@ impl StandaloneWindowApp {
                             )),
                         ));
                     }
-                    DialogUse::Export(content) => {
+                    DialogUse::Export(content, games) => {
                         self.silence_menu_music();
                         self.state = AppState::StartupLoader(StartupContentState::Transfer(
-                            Box::new(first_run::TransferWork::start_export(content, path)),
+                            Box::new(first_run::TransferWork::start_export(
+                                content,
+                                games,
+                                path,
+                                &self.settings,
+                            )),
                         ));
                     }
                 },
@@ -2399,7 +2509,7 @@ impl StandaloneWindowApp {
                         content,
                         error,
                     ),
-                    DialogUse::Export(content) => self.show_transfer_error(
+                    DialogUse::Export(content, _) => self.show_transfer_error(
                         bfe_shell::screens::TransferKind::Export,
                         Some(content),
                         error,
@@ -2587,11 +2697,23 @@ impl StandaloneWindowApp {
                             None
                         };
                         shell.prepare_frame(dt, &self.settings);
+                        let mut score_tape = false;
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell_frame(shell, true);
+                            if let Some(board)=&mut self.score_replay {
+                                match board.advance(dt) {
+                                    Ok(())=>{ui.sync_spectator_scores(board.board.as_ref());ui.root.set_spectator_hint(board.label().into());}
+                                    Err(error)=>{self.score_replay=None;ui.root.set_score_spectator(false);shell.app.popup=Some(bfe_shell::screens::PopupState::Notice{message:error});}
+                                }
+                                score_tape = true;
+                            }
                         }
                         if let Some(shell_t) = shell.draw_and_flush(&mut self.settings, &self.audio_router) {
                             t = t.or(Some(shell_t));
+                        }
+                        // A score tape shows over the menu and starts no screen change while it plays.
+                        if score_tape {
+                            t = None;
                         }
                         let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                         shell.frame_parts[0] = step_ms;
@@ -2639,6 +2761,7 @@ impl StandaloneWindowApp {
                             transition = gate.step_shell(shell, &mut self.settings)?;
                         }
                     }
+                    if let Some(path) = self.opts.replay.take() { transition = Some(ShellTransition::PlayReplay(path)); }
                     if let Some(bench) = &mut self.bench {
                         transition = bench.launch(self.shell.as_ref().map(|shell| &shell.core.gl)).or(transition);
                     }
@@ -2745,10 +2868,11 @@ impl StandaloneWindowApp {
                     };
                     let joined = match &*target {
                         BattleLoadTarget::Online { launch } => Some(launch.clone()),
-                        BattleLoadTarget::InstantAction { .. } => None,
+                        BattleLoadTarget::InstantAction { .. } | BattleLoadTarget::Replay(_) => None,
                     };
                     // The Instant Action battle being loaded: (game, map), for a refusal in words.
                     let planned = match &*target {
+                        BattleLoadTarget::Replay(target) => Some((target.family, target.map.clone())),
                         BattleLoadTarget::InstantAction { request, playlist_index } => {
                             let battle = request.battle_at(*playlist_index);
                             Some((battle.family, battle.map.to_string()))
@@ -2774,6 +2898,7 @@ impl StandaloneWindowApp {
                         &self.settings,
                         Arc::clone(&self.audio_router),
                         &self.opts.server_target,
+                        self.opts.record || replays::enabled(&self.settings),
                         pace,
                         move || unsafe {
                             glow::Context::from_loader_function_cstr(|name| {
@@ -2896,6 +3021,7 @@ impl StandaloneWindowApp {
                         shell.draw_battle_loading(dt);
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell(shell, false);
+                            if launch.spectate { ui.sync_spectator_scores(session.client.lobby.board.as_ref()); }
                         }
                         Some((shell.canvas.framebuffer, shell.size))
                     } else {
@@ -2953,6 +3079,7 @@ impl StandaloneWindowApp {
                         && self.slint_ui.as_ref().is_some_and(|ui| !ui.battle_overlay_visible());
                     battle.scene.set_direct(false);
                     let stepped = Instant::now();
+                    let hitch_step = bfe_render::hitch::span("battle step and draw");
                     let transition = match battle.step_and_draw(
                         elapsed_dt,
                         self.focused,
@@ -2970,6 +3097,8 @@ impl StandaloneWindowApp {
                             return Ok(());
                         }
                     };
+                    drop(hitch_step);
+                    let hitch_ui = bfe_render::hitch::span("interface sync");
                     if let Some(ui) = &mut self.slint_ui {
                         ui.drain_battle_actions(battle, &mut self.settings);
                     }
@@ -2982,6 +3111,7 @@ impl StandaloneWindowApp {
                     if let Some(ui) = &mut self.slint_ui {
                         ui.sync_battle(battle);
                     }
+                    drop(hitch_ui);
                     let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                     let fb = battle.scene.canvas.framebuffer;
                     let sz = battle.size;
@@ -2993,6 +3123,7 @@ impl StandaloneWindowApp {
                         battle.pause_page.modal = None;
                     }
                     let paused_kept = battle.pause_menu.is_open && battle.pause_page.kept.is_some();
+                    let hitch_tag = (battle.frames, battle.elapsed_s, battle.player_spawns);
                     let presented = Instant::now();
                     if battle.scene.direct {
                         battle.scene.resolution_presented(battle.pause_menu.is_open||!self.focused||self.hidden)?;
@@ -3039,8 +3170,14 @@ impl StandaloneWindowApp {
                             .swap_buffers(context)
                             .map_err(|e| format!("window presentation failed: {e}"))?;
                     } else {
+                        let _hitch = bfe_render::hitch::span("present blit");
                         self.blit_framebuffer_to_window(fb, sz)?;
                     }
+                    bfe_render::hitch::end_frame(
+                        now.elapsed().as_secs_f64() * 1000.,
+                        elapsed_dt * 1000.,
+                        format_args!("frame {} t={:.2}s spawns={}", hitch_tag.0, hitch_tag.1, hitch_tag.2),
+                    );
                     if paused_kept {
                         let present_ms = presented.elapsed().as_secs_f32() * 1000.;
                         bench::drawn_menu("pause", "pause", "", step_ms, present_ms);

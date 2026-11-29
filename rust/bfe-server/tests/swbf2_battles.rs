@@ -15,6 +15,62 @@ fn temp_dir(prefix: &str) -> PathBuf {
     dir
 }
 
+#[test]
+fn a_spectator_does_not_change_a_players_battle_or_take_a_team_slot() {
+    use bfe_family::GameFamily;
+    use bfe_sim::gen::WirePublicationLink;
+    let root = temp_dir("spectator");
+    common::invented_battle(&root);
+    let run = |watch: bool, recording: bool| {
+        let mut host = NativeWorldHost::load_for(&root, "?map=yard&side=rep&ai=off&seed=1&mode=duel&era=cw", 1, GameFamily::Swbf2, OPEN).unwrap();
+        let link = |id| WirePublicationLink { id, rtt: 0., ..Default::default() };
+        if watch {
+            let welcome = host.add_player("viewer", "Viewer", true, true, true).unwrap();
+            assert!(welcome.spectator && !welcome.team_select);
+            assert_eq!((welcome.unit_id, welcome.generation, welcome.team), (0, 0, 0));
+            assert_eq!(host.player_team("viewer"), None);
+            assert!(host.player_by_native.is_empty() && host.mailbox_by_native.is_empty());
+            host.links.push(link(host.native_by_client["viewer"]));
+            host.handle_start("viewer", 1000.);
+        }
+        let player = host.add_player("pilot", "Pilot", false, true, false).unwrap();
+        assert_eq!(host.native_by_client["pilot"], 1);
+        host.links.push(link(1));
+        host.handle_start("pilot", 1000.);
+        let mut saved = 0u32;
+        let mut seen = false;
+        let mut packets = Vec::new();
+        for step in 1..=96 {
+            if watch && step == 65 {
+                host.remove_player("viewer");
+                host.links.retain(|link| link.id == 1);
+            }
+            let now = 1000. + f64::from(step) * (1000. / 60.);
+            let frame=host.step(now, now as _).unwrap();
+            if recording {
+                let captured=host.context.owned(|world|world.record_shared_snapshot(host.admitted_handles.publication,host.tick,None,
+                    |parts| !parts.is_empty() && parts.iter().all(|p|p.starts_with(b"BNS1")))).unwrap().unwrap();
+                if captured==Some(true) {saved+=1;}
+            }
+            if let Some(frame) = frame {
+                for group in frame.shared {
+                    seen |= group.clients.iter().any(|id| id == "viewer");
+                    if group.clients.iter().any(|id| id == "pilot") { packets.extend(group.parts); }
+                }
+                packets.extend(frame.own_packets.into_iter().filter(|p| p.peer_id == "pilot").map(|p| p.bytes));
+            }
+        }
+        assert_eq!(saved>0,recording);
+        assert_eq!(seen, watch);
+        assert!(!packets.is_empty());
+        (player, packets)
+    };
+    let reference=run(false,false);
+    assert_eq!(reference,run(true,false));
+    assert_eq!(reference,run(false,true));
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// The world fields of one shared snapshot part: id, schema and full payload.
 fn snapshot_world_fields(part: &[u8]) -> Vec<(u32, u16, Vec<u8>)> {
     assert_eq!(&part[..4], b"BNS1");
@@ -156,7 +212,10 @@ fn a_2005_battle_sprints_and_rolls_through_the_server() {
     host.handle_start("human", now);
     host.handle_start("watcher", now);
     let spawn = [class.to_le_bytes(), 0u16.to_le_bytes()].concat();
-    host.handle_input("human", &input_packet(welcome.generation, host.tick + 1, &[], &[(1, 3, spawn)]), now);
+    let spawn = input_packet(welcome.generation, host.tick + 1, &[], &[(1, 3, spawn)]);
+    // A body the complete decoder refuses is reported, so the server counts it.
+    assert!(!host.handle_input("human", &spawn[..spawn.len() - 1], now));
+    assert!(host.handle_input("human", &spawn, now));
     let mut generation = None;
     for _ in 0..120 {
         now += tick_ms;

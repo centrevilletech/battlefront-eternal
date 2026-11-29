@@ -395,7 +395,9 @@ fn construct_vehicles(world: &mut World, cx: &mut Cx, data: &Value, kernel: usiz
         }
         world.sim.store.vehicles.slots[pad].vehicle = Some(made[index].hull);
         let def = classes.get(&name).ok_or_else(|| error(format!("vehicle class {name} is missing")))?;
-        hulls[index].spawn(&mut ColdWorld { world, kernel, locals: &locals }, team, &desc.matrix, def, &name);
+        let config = crate::flight::Config::for_family(def, cx.battle.family);
+        let class = if hulls[index].flying { crate::flight::config::flight_class(&name) } else { Default::default() };
+        hulls[index].spawn_prepared(&mut ColdWorld { world, kernel, locals: &locals }, team, &desc.matrix, class, config);
         // Vehicle.spawn draws only in a client (`system.page.spawned`); the
         // world's facade keeps no drawn flight frame (the module seeds its
         // own pose at veh_pull), so the native spawn's render is undone.
@@ -889,7 +891,7 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
         center.apply_matrix4(&Matrix4 { elements: placement });
         let body = cx.ids.prop_kernels.iter().find(|(i, look, _)| *i == *instance && *look == 0).map(|(_, _, kernel)| *kernel)
             .and_then(|kernel| cx.ids.bodies.iter().find(|(_, k)| *k == kernel).map(|(body, _)| *body));
-        let geometry = bodies::turret_geometry(desc, model, index)?;
+        let geometry = bodies::turret_geometry(desc, model, index, cx.battle.family == bfe_content::GameFamily::Swbf2)?;
         // F2Riders.ensureAll visits the stationary turrets after the fleet:
         // its holder, with the turret store's generation-one ref (kept
         // behind the hulls' holders by retain_holders).
@@ -899,6 +901,7 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
         let birth = bodies::turret_birth(geometry, binding, weapon, definition.as_ref())?;
         calls.push((Stage::Fleet, "f2_turret_adopt", units::call(crate::gen::F2TurretBirth::WORDS, |row, heap| birth.put(row, heap))));
         sequence::replay(world, Stage::Fleet, &calls, cx)?;
+        world.fleet.turret_classes.push(desc.get("class").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase());
         rows.calls.push((Stage::Fleet, std::mem::take(&mut calls)));
     }
     Ok(())

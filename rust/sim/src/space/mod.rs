@@ -813,6 +813,7 @@ fn parse_battle_profiles(
         .swbf2
         .as_ref()
         .and_then(|s| s.map_admission.map_classes.as_ref());
+    let floors = battle.swbf2.as_ref().map_or(&[][..], |s| s.craft_model_floors.as_slice());
     let mut profiles = Vec::new();
     for side in &battle.sides {
         if let Some(units_obj) = side.units.as_object() {
@@ -822,6 +823,9 @@ fn parse_battle_profiles(
                 }
                 if let Some(mut profile) = parse_flight_profile(&side.name, class_name, def) {
                     attach_vehicle_pack_to_profile(&mut profile, vehicle_pack, collision);
+                    let model = def.get("model").and_then(Value::as_str).unwrap_or("");
+                    let floor = floors.iter().find(|(m, _)| m.eq_ignore_ascii_case(model)).map(|&(_, f)| f);
+                    profile.landed_height = flight::class_landed_height(def, floor);
                     objects::attach_rocket_blasts(&mut profile.weapons, def, map_classes);
                     profiles.push(profile);
                 }
@@ -1164,7 +1168,7 @@ impl SpaceBattlefield {
                     pad,
                     pad.profile_index,
                     profile,
-                    pad.floor_y,
+                    pad.position[1],
                     None,
                     kernel_body,
                 );
@@ -2141,9 +2145,7 @@ impl SpaceBattlefield {
                         dx * dx + dy * dy + dz * dz <= r2
                     })
                 };
-                let duration = door.opening_clip.as_ref().map_or(objects::PROVISIONAL_DOOR_TRAVEL_SECONDS, |clip|clip.duration);
-                let delta = if duration > 0. { dt / duration } else { 1. };
-                door.open_fraction = if want_open { v8math::min(1.0, door.open_fraction + delta) } else { v8math::max(0.0, door.open_fraction - delta) };
+                door.advance(want_open, dt);
                 if was_blocked != door.passage_blocked() {
                     door.sync_collision(
                         &mut world.collision,
@@ -5032,7 +5034,7 @@ pub(crate) mod tests {
         let shoot = |w: &mut World, name, damage: f64| {
             let packet = crate::combat::impacts::HitPacket { damage, scales: [1.0, 1.0, 1.0, 0.35, 1.0], shield: 1.0 };
             f3::with_services_in(w, |w, services| {
-                crate::combat::live::hit_body_packet_in(w, name, packet, crate::gen::OrdnanceOwner::Unit(shooter), None, services.unwrap());
+                crate::combat::live::hit_body_packet_in(w, name, packet, crate::gen::OrdnanceOwner::Unit(shooter), None, None, services.unwrap());
             });
             assert!(w.space_step_tick(SPACE_FIXED_DT));
             let craft = &w.space().unwrap().fighters;

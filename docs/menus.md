@@ -303,7 +303,8 @@ On the 2004 page the released controls work as follows.
   (the client then also lets go of the keys held). Over the spawn screen
   and the scoreboard their own Esc opens it.
 - **What shows.** GAME PAUSED over RESUME GAME, OPTIONS, RESPAWN, RESTART
-  MISSION, QUIT and EXIT TO WINDOWS, turned 25 degrees at the safe area's
+  MISSION, QUIT and EXIT TO WINDOWS (the system's name, see below),
+  turned 25 degrees at the safe area's
   (0.6, 0.5), 20 units down; BACK at the bottom left. Nothing is dimmed.
   RESUME GAME is focused each time it opens. Online, RESTART MISSION is
   hidden and PLAYER LIST is shown.
@@ -330,7 +331,18 @@ On the 2004 page the released controls work as follows.
   | RESPAWN | `game.pause.suicide_prompt` | kills the soldier (when alive) and resumes |
   | RESTART MISSION | `ifs.pause.warn_restart` | the same playlist entry again from tick 0, with the options' current values |
   | QUIT | `ifs.pause.warn_host_quit` | the front end's main menu |
-  | EXIT TO WINDOWS | `ifs.main.askquit` | closes the game |
+  | EXIT TO WINDOWS | REALLY EXIT TO WINDOWS? (ours, not a game string) | closes the game |
+
+- **The exit row names the system** (`rust/bfe-battle-ui` `system_name`, the
+  one place the main menu, the pause menu and both questions take it from):
+  EXIT TO WINDOWS, EXIT TO MACOS and on Linux the distribution, from
+  os-release's `ID` alone (`/etc/os-release`, else `/usr/lib/os-release`,
+  read once at startup): EXIT TO UBUNTU, FEDORA, ARCH, MINT, OPENSUSE,
+  POP!_OS and the others in its table. `ID_LIKE` never renames a system to
+  its parent; an unknown `ID` is EXIT TO LINUX. Arch with the package-owned
+  `/usr/share/omarchy` is Omarchy. A Flatpak or Snap reads only the host's
+  `/run/host/os-release`, else LINUX. The Battlefront II look writes the
+  names in their makers' casing (macOS, openSUSE, Pop!_OS).
 
 - **RESUME** (the row, BACK or Esc) captures the mouse again and plays on.
   Esc on a nested options page goes back one page.

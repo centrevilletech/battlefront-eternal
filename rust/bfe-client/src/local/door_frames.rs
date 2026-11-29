@@ -44,6 +44,10 @@ impl DoorFrames {
         copy.extend_from_slice(states);
         self.frames.push_back((prev_tick, tick, copy));
     }
+    /// The newest tick's door states.
+    pub fn latest(&self) -> Option<&[SpaceDoorSnapshot]> {
+        self.frames.back().map(|(_, _, states)| states.as_slice())
+    }
     pub fn sample(&self, tick: f64) -> Option<(&[SpaceDoorSnapshot], f64)> {
         let (start, end, states) = self
             .frames

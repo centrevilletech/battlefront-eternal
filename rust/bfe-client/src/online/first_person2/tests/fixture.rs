@@ -158,6 +158,7 @@ pub(super) fn admitted() -> Views {
             channel,
             set: SET_TOOL,
             thrown: false,
+            charged: false,
             release_delays: Vec::new(),
             repair: false,
             no_fire_anim: false,

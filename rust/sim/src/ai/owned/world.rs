@@ -176,7 +176,8 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> World<'_,'_,C,M,S> {
                 mode:request.mode,lower:request.lower,upper:request.upper,..Default::default()};
             let helper_path=value.agent.as_ref().is_some_and(|agent|agent.helper.has_path_property());
             let env=Env {now:frame.time,has_path:value.nav_control.is_some_and(|control|control.has_executor)||helper_path,
-                status:value.executor_status(),min_fly_height:frame.settings.min_fly_height,max_fly_height:frame.settings.max_fly_height,controller:Some(key)};
+                status:value.executor_status(),min_fly_height:frame.settings.min_fly_height,max_fly_height:frame.settings.max_fly_height,controller:Some(key),
+                objective:value.fsm.state==crate::ai::control::controller::state::OBJECTIVE};
             let view=VehicleWorld::unit(frame,unit);
             // VehicleAI.analogs renews yielding contact holds immediately
             // before steering. A direct seat_analogs call alone misses them.

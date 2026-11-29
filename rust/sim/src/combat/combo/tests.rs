@@ -253,7 +253,7 @@ impl World for BoltTestWorld {
     fn explosion(&mut self, _: &Field, point: Vec3, owner: OrdnanceOwner) {
         self.explosions.push((point, owner));
     }
-    fn hit(&mut self, _: Ref<crate::gen::Body>, _: DefArg, _: OrdnanceOwner, _: Vec3) {}
+    fn hit(&mut self, _: Ref<crate::gen::Body>, _: DefArg, _: OrdnanceOwner, _: Vec3, _: Vec3) {}
     fn hit_unit(&mut self, unit: Ref<crate::gen::Unit>, _: DefArg, point: Point, owner: OrdnanceOwner, _: Nullable<HitPart>, _: Vec3) {
         self.hits.push((unit, owner, point.value()));
     }

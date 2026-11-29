@@ -144,6 +144,13 @@ impl MapCamera {
         self.view.values[10] = -(far + 0.3) / (far - 0.3);
         self.view.values[14] = -0.6 * far / (far - 0.3);
     }
+    pub(crate) fn place_observer(&mut self, eye: [f64; 3], inverse: &Matrix4) {
+        self.position = eye;
+        self.view.values[16..32].copy_from_slice(&inverse.elements);
+        let at = self.slots[1];
+        self.view.values[at..at + 3].copy_from_slice(&eye);
+    }
+
     pub fn subject_eye(&self) -> [f64; 3] {
         self.subject_eye
     }
@@ -469,9 +476,12 @@ impl FlightChart {
 }
 
 pub struct Scene {
+    pub(crate) spectator: Option<crate::spectator::Spectator>,
     /// Map-relative prepared chart used by the 2005 flight instruments.
     pub(crate) flight_chart: Option<FlightChart>,
     pub(crate) characters: Option<crate::characters::Characters>,
+    /// The saberEffects setting is Enhanced (2005 blades: tinted glow, longer trail).
+    pub(crate) saber_enhanced: bool,
     pub spawn_objectives: [Vec<String>;2],
     pub spawn_vehicles: std::collections::HashMap<String,[Vec<String>;2]>,
     pub menu_grid: Option<u32>,
@@ -1980,6 +1990,7 @@ impl Scene {
         }
         crate::loading_work::frame().await;
         let mut scene = Self {
+            spectator: None,
                 flight_chart,
                 water: water_host.take(),
                 water_data: water_fx,
@@ -1990,6 +2001,7 @@ impl Scene {
                 online,
                 infantry,
                 characters,
+                saber_enhanced: false,
                 bridge,
                 resources,
                 far_source,
@@ -2503,11 +2515,18 @@ impl Scene {
     pub fn present_network(&mut self, receiver:&crate::online::receiver::Receiver,
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
         camera:&mut MapCamera,dt:f64) {
-        (self.infantry.present)(self, receiver, replay, history, camera, dt);
+        self.present_network_timed(receiver, replay, history, camera, dt, dt);
+    }
+
+    /// A viewer can move the camera while the recorded battle's clock is paused.
+    pub(crate) fn present_network_timed(&mut self, receiver:&crate::online::receiver::Receiver,
+        replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
+        camera:&mut MapCamera,dt:f64, camera_dt:f64) {
+        (self.infantry.present)(self, receiver, replay, history, camera, dt, camera_dt);
     }
     fn present_classic(&mut self, receiver:&crate::online::receiver::Receiver,
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
-        camera:&mut MapCamera,dt:f64) {
+        camera:&mut MapCamera,dt:f64, camera_dt:f64) {
         let timer=self.bridge.r.core.profile.clock();
         if let Some(shadows) = &mut self.shadows { shadows.frame_time(dt); }
         if let Some(resources)=&mut self.online {
@@ -2547,6 +2566,7 @@ impl Scene {
             if let Some(characters) = &mut self.characters {
                 characters.set_hidden_crew(&[]);
                 characters.set_chair_riders(&[]);
+                characters.set_saber_enhanced(self.saber_enhanced);
             }
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 // Online: the predicted own craft or chair stands in for the
@@ -2590,9 +2610,14 @@ impl Scene {
             }
             // Fixed comparison views must select the same lights and effects
             // as their drawn camera, after the player's camera phase too.
-            let fixed = crate::app::bench::apply_camera(camera);
+            let fixed = if let Some(observer) = &mut self.spectator {
+                observer.present(receiver, resources, replay, camera, camera_dt);
+                true
+            } else {
+                crate::app::bench::apply_camera(camera)
+            };
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
-            resources.first_person.enabled = resources.cameras.eye_view && !piloting;
+            resources.first_person.enabled = resources.cameras.eye_view && !piloting && self.spectator.is_none();
             if let Some(characters) = &mut self.characters {
                 let scale = resources.shot_aim.borrow().classes.get(receiver.own.class)
                     .map_or(1., |class| class.scale);
@@ -2641,6 +2666,7 @@ impl Scene {
                 resources.present_arcs(receiver, replay, dt.min(8./60.), &world, &camera.snapshot().values[..16], self.size[1] as f64, None, &mut self.bridge);
             }
             resources.present_shields(dt.min(8./60.), camera.position, &camera.snapshot().values, self.render_size, self.depth_texture, &mut self.bridge);
+            resources.set_scene_wide(self.frame.as_ref().is_some_and(|frame| frame.wide));
             resources.present_weather(dt.min(8./60.), camera.position, &camera.snapshot().values, self.render_size, &mut self.resources, &mut self.bridge);
             resources.present_holograms(receiver, dt.min(8./60.), camera.position, &camera.snapshot().values, &world.elements, &mut self.bridge);
             self.bridge.r.core.profile.cpu("environment effects", effects_timer);
@@ -2753,7 +2779,7 @@ impl Scene {
         }
         // ParticleDepth: with soft particles on, the frame plan copies the
         // opaque scene's depth into the depth target before the first blend.
-        if self.temporal_motion.is_some()||self.online.as_ref().is_some_and(|online| online.soft_particles()) {
+        if self.temporal_motion.is_some()||self.online.as_ref().is_some_and(|online| online.soft_particles() || online.haze_drawn()) {
             let row = &mut self.bridge.r.frames.bindings[r::DEPTH * b::LEN..(r::DEPTH + 1) * b::LEN];
             row.fill(0.);
             row[b::TARGET] = self.depth_target as f64;
@@ -2866,7 +2892,7 @@ impl Scene {
         if self.is_space && matches!(component, Component::All | Component::Props) {
             // The far band holds every ship part reaching past where the near
             // scene starts to fade, so nothing thins out to an empty sky.
-            let far_records = self.static_content.select_range(
+            let mut far_records = self.static_content.select_range(
                 &mut self.bridge,
                 bfe_render::instances::MAX_RECORDS,
                 (self.near_band[0] - 30.).max(0.),
@@ -2874,7 +2900,21 @@ impl Scene {
                 false,
                 self.static_content.portals.is_active(),
             );
-            self.publish(r::FAR, k::FAR, far_records, 0, 0);
+            let mut far_bones = self.bridge.r.core.input[bfe_render::instances::IN_RECORDS..]
+                .chunks_exact(bfe_render::instances::REC_STRIDE)
+                .take(far_records)
+                .map(|row| (row[bfe_render::instances::REC_BONE_AT] + row[bfe_render::instances::REC_BONES]) as usize)
+                .max()
+                .unwrap_or(0);
+            // The ship sections, bridges, frigates and guns the mission can destroy are
+            // live buildings: they get their far copy too, so a hull the near scene
+            // fades out stays solid behind it.
+            if component == Component::All {
+                if let Some(online) = &self.online {
+                    (far_records, far_bones) = online.append_ship_parts(&mut self.bridge, far_records, far_bones);
+                }
+            }
+            self.publish(r::FAR, k::FAR, far_records, far_bones, 0);
         } else {
             self.publish(r::FAR, k::FAR, 0, 0, 0);
         }
@@ -3342,28 +3382,33 @@ impl Scene {
     /// Draw the sharp deployment figure, then add only the light its held blades
     /// scatter. The battle image is already on the canvas. Its resolved scene
     /// target and bloom targets are free until the next world frame.
-    pub(crate) fn draw_deployment_figure(&mut self, blades: std::ops::Range<usize>) -> Result<(), String> {
+    pub(crate) fn draw_deployment_figure(&mut self, blades: std::ops::Range<usize>, locked: bool) -> Result<(), String> {
         use bfe_render::{interface_resource_layout::{look, raw}, interface_scene::layout as row, post};
         let renderer = &mut self.bridge.r;
         renderer.core.state.reset();
         let frame = self.frame.as_ref().filter(|f| f.wide && self.bloom);
+        if locked {
+            // Keep each part's geometry and alpha mask, including the equipment and cloth.
+            for record in renderer.interface.input[..blades.start * row::STRIDE].chunks_exact_mut(row::STRIDE) {
+                for field in [look::COLOR, look::RIM, look::CUT_GLOW] {
+                    let at = row::VALUES + raw::LOOK + field;
+                    record[at..at + 3].fill(0.);
+                }
+            }
+            renderer.interface.draw(&mut renderer.core, blades.start);
+            return Ok(());
+        }
         let total = blades.end;
         let mask_end = total + blades.len();
         let Some(frame) = frame.filter(|_| !blades.is_empty() && mask_end <= row::MAX_DRAWS) else {
             renderer.interface.draw(&mut renderer.core, total);
             return Ok(());
         };
-        // Publication expands each raw descriptor in place. Retain a copy of
-        // just the emitters so the visible strip keeps its authored colour and
-        // the light-extraction pass gets the full blended emissive strength.
+        // Publication expands each raw descriptor in place. Retain a copy of the
+        // blade records so the HDR bloom pass reads the exact same shared emissive
+        // blade and halo strips drawn onto the stage canvas.
         let input = &mut renderer.interface.input;
         input.copy_within(blades.start * row::STRIDE..total * row::STRIDE, total * row::STRIDE);
-        for record in input[total * row::STRIDE..mask_end * row::STRIDE].chunks_exact_mut(row::STRIDE) {
-            let color = row::VALUES + raw::LOOK + look::COLOR;
-            for channel in &mut record[color..color + 3] {
-                *channel *= GLOW_2005;
-            }
-        }
         renderer.interface.draw(&mut renderer.core, total);
         let [w, h] = self.render_size;
         self.resources.bind(frame.target as i32, 0, 0, 0, 0, w, h, 0, 0, w, h, false)?;

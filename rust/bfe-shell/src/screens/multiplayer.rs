@@ -223,6 +223,8 @@ pub struct MultiplayerLaunch {
     /// never written anywhere with the launch.
     #[serde(skip)]
     pub password: Option<super::password::Secret>,
+    #[serde(skip)]
+    pub spectate: bool,
 }
 
 impl MultiplayerLaunch {
@@ -381,6 +383,7 @@ pub fn resolve_server_join(
         fallbacks,
         player_name: clean_player_name(player_name),
         refused,
+        spectate: false,
         password: None,
     }
 }
@@ -922,7 +925,7 @@ impl ShellApp {
                     self.popup = None;
                     self.sound_queue.push("shell_menu_accept");
                 }
-                // Confirming `YES` on `EXIT TO WINDOWS?` plays `"shell_menu_exit"`
+                // Confirming `YES` on `EXIT TO <system>?` plays `"shell_menu_exit"`
                 // and emits `ShellAction::ExitToWindows`; `NO` plays `"shell_menu_cancel"`.
                 PopupState::ConfirmExit { selected_yes, .. } => {
                     self.popup = None;
@@ -961,7 +964,7 @@ impl ShellApp {
                         PendingMpAction::Host => {
                             self.open_host_dialog();
                         }
-                        PendingMpAction::Join(server, kind) => self.launch_join(&server, kind),
+                        PendingMpAction::Join(server, kind, watch) => self.launch_join(&server, kind, watch),
                     }
                 }
             }
@@ -977,7 +980,7 @@ impl ShellApp {
             }
             // `MAIN MENU`: opens `Singleplayer`, `Multiplayer`, `Options`, or
             // `Profile`, shows the desktop notice for content transfer, or
-            // opens the `EXIT TO WINDOWS?` confirmation popup.
+            // opens the `EXIT TO <system>?` confirmation popup.
             ScreenId::Main => {
                 let rows = self.rows_for(screen);
                 let idx = self.selected_row_index(screen);
@@ -1001,6 +1004,10 @@ impl ShellApp {
                     "mp" => {
                         self.sound_queue.push("shell_menu_enter");
                         self.push_screen(ScreenId::Multiplayer);
+                    }
+                    "replays" => {
+                        self.sound_queue.push("shell_menu_enter");
+                        self.pending_action = Some(ShellAction::OpenReplays);
                     }
                     "options" => {
                         self.sound_queue.push("shell_menu_enter");
@@ -1028,11 +1035,11 @@ impl ShellApp {
                             self.add_game(family);
                         }
                     }
-                    // `EXIT TO WINDOWS` opens the `YES`/`NO` confirmation dialog.
+                    // `EXIT TO <system>` opens the `YES`/`NO` confirmation dialog.
                     "quit" => {
                         self.sound_queue.push("shell_menu_enter");
                         self.popup = Some(PopupState::ConfirmExit {
-                            message: "EXIT TO WINDOWS?".to_string(),
+                            message: bfe_battle_ui::system_name::exit_question(),
                             selected_yes: false,
                         });
                     }
@@ -1201,38 +1208,41 @@ impl ShellApp {
             }
             // `DirectConnect`: validates `direct_connect_draft` via `direct_connect_entry`
             // and joins over `LAN` (or shows an error notice popup if invalid).
-            ScreenId::DirectConnect => {
-                let address = self
-                    .direct_connect_draft
-                    .trim()
-                    .trim_start_matches('[')
-                    .trim_end_matches(']');
-                let target = if address.contains(':') {
-                    format!("[{address}]:{}", self.direct_port_draft)
-                } else {
-                    format!("{address}:{}", self.direct_port_draft)
-                };
-                match direct_connect_entry(&target) {
-                    Ok(server) => {
-                        self.stack.pop();
-                        self.rebuild_cached_rows();
-                        if !self.require_profile_for(PendingMpAction::Join(
-                            Box::new(server.clone()),
-                            MultiplayerKind::Lan,
-                        )) {
-                            return;
-                        }
-                        self.launch_join(&server, MultiplayerKind::Lan);
-                    }
-                    Err(msg) => {
-                        self.sound_queue.push("shell_menu_error");
-                        self.popup = Some(PopupState::Notice { message: msg });
-                    }
-                }
-            }
+            ScreenId::DirectConnect => self.submit_direct(false),
             // `HostDialog`: Enter starts the hosted session with the form's choices.
             ScreenId::HostDialog => self.execute_host(),
             ScreenId::Popup => {}
+        }
+    }
+
+    /// Submit the address and choose a role before opening the authenticated connection.
+    pub fn submit_direct(&mut self, watch: bool) {
+        let address = self
+            .direct_connect_draft
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let target = if address.contains(':') {
+            format!("[{address}]:{}", self.direct_port_draft)
+        } else {
+            format!("{address}:{}", self.direct_port_draft)
+        };
+        match direct_connect_entry(&target) {
+            Ok(server) => {
+                self.stack.pop();
+                self.rebuild_cached_rows();
+                if !self.require_profile_for(PendingMpAction::Join(
+                    Box::new(server.clone()),
+                    MultiplayerKind::Lan, watch,
+                )) {
+                    return;
+                }
+                self.launch_join(&server, MultiplayerKind::Lan, watch);
+            }
+            Err(msg) => {
+                self.sound_queue.push("shell_menu_error");
+                self.popup = Some(PopupState::Notice { message: msg });
+            }
         }
     }
 
@@ -1313,24 +1323,30 @@ impl ShellApp {
         kind: MultiplayerKind,
         browser: &mut dyn ServerBrowserService,
     ) {
+        self.join_browser_role(server, kind, browser, false);
+    }
+
+    pub fn join_browser_role(&mut self, server: ServerEntry, kind: MultiplayerKind,
+        browser: &mut dyn ServerBrowserService, watch: bool) {
         browser.select(Some(&server.id));
+        if watch && server.spectators.unavailable() { return; }
         // Every battle it plays needs a game this player has not prepared: JOIN
         // reads ADD BATTLEFRONT II and opens finding and preparing that game.
         if let JoinFor::NeedsGame(family) = join_for(&server, &ServerContract::current(), self.data.prepared_games()) {
-            self.add_game(family);
+            if !watch { self.add_game(family); return; }
+        }
+        if !self.require_profile_for(PendingMpAction::Join(Box::new(server.clone()), kind, watch)) {
             return;
         }
-        if !self.require_profile_for(PendingMpAction::Join(Box::new(server.clone()), kind)) {
-            return;
-        }
-        self.launch_join(&server, kind);
+        self.launch_join(&server, kind, watch);
     }
 
     /// Joins `server` once the player has a profile, after the password prompt
     /// when its entry says it asks for one (nothing is remembered: every join
     /// of a locked server asks).
-    fn launch_join(&mut self, server: &ServerEntry, kind: MultiplayerKind) {
-        let launch = resolve_server_join(server, kind, &self.profile.name);
+    fn launch_join(&mut self, server: &ServerEntry, kind: MultiplayerKind, watch: bool) {
+        let mut launch = resolve_server_join(server, kind, &self.profile.name);
+        launch.spectate = watch;
         if server.password {
             self.ask_password(launch, server.name.clone(), None);
             return;

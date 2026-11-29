@@ -1,6 +1,14 @@
 //! Team waves and personal readiness for a 2005 mission.
 use super::*;
 
+use crate::battle::rules::awards::PersonalScore;
+
+#[derive(Clone, Copy, Debug)]
+struct ClassLimit {
+    maximum: usize,
+    points: i32,
+}
+
 #[derive(Debug)]
 pub(crate) struct Waves {
     tick: u32,
@@ -9,7 +17,8 @@ pub(crate) struct Waves {
     stagger: u32,
     next_slot: [u32; TEAM_COUNT],
     network: bool,
-    class_limits: [Vec<usize>; TEAM_COUNT],
+    class_limits: [Vec<ClassLimit>; TEAM_COUNT],
+    pub(crate) tracks_match_points: bool,
 }
 
 impl Waves {
@@ -19,13 +28,16 @@ impl Waves {
         network: bool,
         teams: &std::collections::BTreeMap<i32, crate::battle::script::TeamSetup>,
     ) -> Self {
-        let class_limits = std::array::from_fn(|i| {
+        let class_limits: [Vec<ClassLimit>; TEAM_COUNT] = std::array::from_fn(|i| {
             teams
                 .get(&(i as i32))
                 .map(|t| {
                     t.classes
                         .iter()
-                        .map(|c| c.max_units.map_or(usize::MAX, |n| n.max(0) as usize))
+                        .map(|c| ClassLimit {
+                            maximum: c.max_units.map_or(usize::MAX, |n| n.max(0) as usize),
+                            points: c.points_to_unlock,
+                        })
                         .collect()
                 })
                 .unwrap_or_default()
@@ -37,6 +49,7 @@ impl Waves {
             stagger: ticks(stagger),
             next_slot: [0; TEAM_COUNT],
             network,
+            tracks_match_points: class_limits.iter().flatten().any(|c| c.points > 0),
             class_limits,
         }
     }
@@ -88,6 +101,7 @@ impl Waves {
         world: &mut W,
         random: &mut dyn ContextDraws<W>,
         scratch: &mut Scratch,
+        scores: &[PersonalScore],
     ) {
         for i in 0..s.spawning.characters.len() {
             let r = s.spawning.characters[i];
@@ -133,7 +147,8 @@ impl Waves {
                 .class_name
                 .and_then(|n| s.spawning.teams[t].classes.iter().position(|c| c.name == n));
             if human {
-                if chosen.is_none_or(|i| i >= CLASS_CAPACITY) {
+                if chosen.is_none_or(|i| i >= CLASS_CAPACITY || !self.can_deploy(s, t, i, r, scores)) {
+                    sp_mut(ch_mut(s, r)).ready = false;
                     continue;
                 }
             } else if chosen.is_none_or(|i| !(s.spawning.teams[t].classes[i].hero && ch(s, r).hero == Some(true))) {
@@ -192,13 +207,43 @@ fn player_held(c: &crate::gen::Character) -> bool {
 }
 
 impl Waves {
-    /// Whether a human may take the class now. The 2005 game limits a human
-    /// only in a class with points to unlock (then by those points and the
-    /// class's maximum); no prepared class carries any, so a human may take
-    /// every class the team lists, whatever the bots hold.
+    fn class_index(s: &Store, team: usize, class: StrId) -> Option<usize> {
+        s.spawning.teams.get(team)?.classes.iter().take(CLASS_CAPACITY).position(|c| c.name == class)
+    }
+
+    pub(crate) fn can_choose(&self, s: &Store, team: usize, class: StrId, who: Ref<Character>, scores: &[PersonalScore]) -> bool {
+        Self::class_index(s, team, class).is_some_and(|i| self.can_deploy(s, team, i, who, scores))
+    }
+
+    /// The stock human picker applies the mission maximum only to point-locked units.
     pub(crate) fn has_room(&self, s: &Store, team: usize, class: StrId) -> bool {
-        team < TEAM_COUNT
-            && s.spawning.teams[team].classes.iter().take(CLASS_CAPACITY).any(|k| k.name == class)
+        Self::class_index(s, team, class).is_some_and(|i| self.room_at(s, team, i))
+    }
+
+    fn room_at(&self, s: &Store, team: usize, i: usize) -> bool {
+        self.class_limits.get(team).and_then(|rows| rows.get(i)).is_none_or(|limit|
+            limit.points == 0 || limit.maximum == usize::MAX || alive_by_class(s, team)[i] < limit.maximum)
+    }
+
+    pub(crate) fn can_deploy(&self, s: &Store, team: usize, i: usize, who: Ref<Character>, scores: &[PersonalScore]) -> bool {
+        let cost = self.class_limits.get(team).and_then(|rows| rows.get(i)).map_or(0, |limit| limit.points);
+        cost == 0 || (scores.iter().find(|row| row.character == who).map_or(0, |row| row.points) >= cost && self.room_at(s, team, i))
+    }
+
+    pub(crate) fn specialists(&self, s: &Store, team: usize) -> Specialists {
+        let mut result = [None; CLASS_CAPACITY];
+        let Some(limits) = self.class_limits.get(team).filter(|rows| rows.iter().any(|c| c.points > 0)) else {
+            return result;
+        };
+        let counts = alive_by_class(s, team);
+        for (i, limit) in limits.iter().take(CLASS_CAPACITY).enumerate().filter(|(_, c)| c.points > 0) {
+            result[i] = Some(Specialist {
+                points: limit.points,
+                alive: counts[i] as u32,
+                maximum: if limit.maximum == usize::MAX { None } else { Some(limit.maximum as u32) },
+            });
+        }
+        result
     }
 
     /// The class a bot of team `t` takes, as the 2005 game picks one: going
@@ -227,7 +272,7 @@ impl Waves {
             let j = random.int_in(world, 0.0, k as f64) as usize;
             order.swap(k, j.min(k));
         }
-        let max = |i: usize| self.class_limits[t].get(i).copied().unwrap_or(usize::MAX);
+        let max = |i: usize| self.class_limits[t].get(i).map_or(usize::MAX, |limit| limit.maximum);
         let open = |i: usize| bot_may_take(roster.classes[i].hero, holds, alive[i], max(i));
         let order = &order[..n];
         order
@@ -376,13 +421,42 @@ mod tests {
         s.spawning.teams = make_teams(8.0);
         s.spawning.teams[1].classes = [scout, guard].map(|name| SpawnClass { name, target: 1.0, hero: false }).to_vec();
         let mut setup = TeamSetup::new(1);
-        setup.classes = [("scout", Some(1)), ("guard", None)].map(|(name, max_units)| UnitClassSetup { class_name: name.into(), min_units: 1, max_units }).to_vec();
+        setup.classes = [("scout", Some(1)), ("guard", None)].map(|(name, max_units)| UnitClassSetup { class_name: name.into(), min_units: 1, points_to_unlock: 0, max_units }).to_vec();
         let waves = Waves::new(10.0, 0.5, true, &[(1, setup)].into());
         let body = s.unit.insert(Unit { alive: true, class_name: scout, ..Default::default() });
         let member = s.character.insert(Character { team: 1.0, unit: Some(body), ..Default::default() });
         s.spawning.teams[1].characters.push(member);
         assert!(waves.has_room(&s, 1, scout) && waves.has_room(&s, 1, guard));
         assert!(!waves.has_room(&s, 1, other) && !waves.has_room(&s, 9, scout));
+    }
+
+    #[test]
+    fn a_specialist_rechecks_points_and_space_as_each_human_deploys() {
+        let (mut s, mut strings) = (Store::default(), Strings::default());
+        let class = strings.intern_str("specialist");
+        s.spawning.teams = make_teams(8.0);
+        s.spawning.teams[1].classes.push(SpawnClass { name: class, target: 1., hero: false });
+        let mut team = TeamSetup::new(1);
+        team.classes.push(UnitClassSetup { class_name: "specialist".into(), min_units: 1, points_to_unlock: 12, max_units: Some(2) });
+        let waves = Waves::new(10., 0.5, true, &[(1, team)].into());
+        let first = waiting(&mut s, 0., 0.);
+        let second = waiting(&mut s, 0., 0.);
+        s.spawning.teams[1].characters.extend([first, second]);
+        let bot_body = s.unit.insert(Unit { class_name: class, alive: true, ..Default::default() });
+        let bot = s.character.insert(Character { unit: Some(bot_body), team: 1., ..Default::default() });
+        s.spawning.teams[1].characters.push(bot);
+        assert!(!waves.can_deploy(&s, 1, 0, first, &[]));
+        for points in [-1, 0, 8, 11] {
+            assert!(!waves.can_deploy(&s, 1, 0, first, &[PersonalScore { character: first, points }]));
+        }
+        let scores = [first, second].map(|character| PersonalScore { character, points: 12 });
+        assert!(waves.can_deploy(&s, 1, 0, first, &scores));
+        assert!(waves.can_deploy(&s, 1, 0, second, &scores));
+        let first_body = s.unit.insert(Unit { class_name: class, alive: true, ..Default::default() });
+        s.character.get_mut(first).unwrap().unit = Some(first_body);
+        assert!(!waves.can_deploy(&s, 1, 0, second, &scores));
+        s.unit.get_mut(bot_body).unwrap().alive = false;
+        assert!(waves.can_deploy(&s, 1, 0, second, &scores));
     }
 
     #[test]

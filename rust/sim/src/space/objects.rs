@@ -447,6 +447,25 @@ impl SpaceDoor {
     /// The moving shutter clears the opening halfway through its clip.
     pub fn passage_blocked(&self) -> bool { self.locked || self.open_fraction < 0.5 }
 
+    /// Whether the door wants to open: a soldier on foot among `feet` stands
+    /// within its trigger's reach, and it is not locked.
+    pub fn wants_open(&self, feet: &[[f64; 3]]) -> bool {
+        let (point, r2) = (self.trigger_position, self.door_trigger_radius * self.door_trigger_radius);
+        !self.locked && feet.iter().any(|p| {
+            let (dx, dy, dz) = (p[0] - point[0], p[1] - point[1], p[2] - point[2]);
+            dx * dx + dy * dy + dz * dz <= r2
+        })
+    }
+
+    /// One fixed tick of the proximity rule: the door opens while `want_open`
+    /// over its opening clip's length (the provisional travel without one)
+    /// and closes the same way.
+    pub fn advance(&mut self, want_open: bool, dt: f64) {
+        let duration = self.opening_clip.as_ref().map_or(PROVISIONAL_DOOR_TRAVEL_SECONDS, |clip| clip.duration);
+        let delta = if duration > 0. { dt / duration } else { 1. };
+        self.open_fraction = if want_open { v8math::min(1.0, self.open_fraction + delta) } else { v8math::max(0.0, self.open_fraction - delta) };
+    }
+
     pub fn snapshot(&self) -> SpaceDoorSnapshot {
         SpaceDoorSnapshot {
             id: self.id,

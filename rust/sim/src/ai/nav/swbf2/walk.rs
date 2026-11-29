@@ -87,6 +87,13 @@ pub(super) struct SearchBudget {
     /// A check or a row ran out of this tick's shared work. The request keeps
     /// its credits and goes on in a later tick.
     pub waiting: bool,
+    /// The walk goes into the soldier's own objective area: its goal may be
+    /// attached by geometry alone when no checked attachment serves it.
+    pub objective: bool,
+    /// The goal has no floor anywhere in its column (a guard's place over the
+    /// sea beyond a wall): the game attaches a goal on the flat with no floor
+    /// test, so it is attached by geometry and walked to as given.
+    pub floorless: bool,
 }
 
 impl SearchBudget {
@@ -97,6 +104,8 @@ impl SearchBudget {
             drives: 16,
             entries: Self::ROW_ENTRIES,
             waiting: false,
+            objective: false,
+            floorless: false,
         }
     }
 
@@ -418,6 +427,8 @@ pub(super) struct Trip {
     /// The start was attached by geometry alone: its first leg is walked as
     /// the game walks it, without the walk pre-test.
     pub geometric: bool,
+    /// The goal was attached by geometry alone: so is its last leg.
+    pub geometric_end: bool,
     pub result: RouteQuery,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1228,6 +1239,23 @@ impl Floors {
                 out.join_groups();
             }
         }
+        // The game routes both ways along a planning arc not marked one-way. A
+        // plain walk the survey found only one way (a step it would not climb
+        // back) keeps its way back, walked as the game walks it.
+        for i in 0..out.edges.len() {
+            let e = out.edges[i];
+            let arc = &graph.arcs[e.arc];
+            if e.movement != 0 || e.authored || arc.one_way() || arc.jump() || arc.jet_jump() || arc.degenerate {
+                continue;
+            }
+            if out.edges.iter().any(|r| r.from == e.to && r.to == e.from) {
+                continue;
+            }
+            charge()?;
+            out.add(e.to, e.from, e.arc, None, 0)?;
+            out.edges.last_mut().unwrap().authored = true;
+        }
+        out.clear_edges.resize(out.edges.len(), Some(true));
         out.barrier_bands.resize(out.edges.len(), (0, 0));
         out.used.resize(count, false);
         out.approaches
@@ -1343,7 +1371,7 @@ impl Floors {
         let exits = self.groups_near(graph, to, slack[1], mask);
         // A start out of every reach attaches as the game attaches it.
         if entrances.iter().all(|g| *g == 0) {
-            for a in self.game_attach(graph, from, mask).into_iter().flatten().flatten() {
+            for a in self.game_attach(graph, from, mask, None).into_iter().flatten().flatten() {
                 let g = self.group[a.node];
                 entrances[g as usize / 64] |= 1 << (g % 64);
             }
@@ -2343,10 +2371,15 @@ impl Floors {
     /// that is not one-way, however far. Nothing tests a barrier, a floor or
     /// a walk. An arc offers both its ends; each end takes its floor level
     /// nearest in height to the point.
-    fn game_attach(&self, graph: &Swbf2Graph, p: Vec3, mask: u32) -> Option<Attachments> {
+    /// With `reach`, a hub's levels in those floor groups come first: the game's hub is one place, not
+    /// storeys, so a goal over a storey of its own is reached from the hub's storey the route reaches.
+    fn game_attach(&self, graph: &Swbf2Graph, p: Vec3, mask: u32, reach: Option<&dyn Fn(u32) -> bool>) -> Option<Attachments> {
+        let reached = |n: usize| reach.is_none_or(|within| within(self.group[n]));
         let node_of = |hub: usize| -> Option<usize> {
             self.by_hub.get(hub)?.clone().min_by(|&a, &b| {
-                (self.nodes[a].point.y - p.y).abs().total_cmp(&(self.nodes[b].point.y - p.y).abs())
+                (!reached(a), (self.nodes[a].point.y - p.y).abs())
+                    .partial_cmp(&(!reached(b), (self.nodes[b].point.y - p.y).abs()))
+                    .unwrap_or(std::cmp::Ordering::Equal)
             })
         };
         let make = |node: usize| Attachment { node, bend: Waypoints::NONE, length: length(p, self.nodes[node].point) };
@@ -2414,6 +2447,8 @@ impl Floors {
         initial: &mut Option<Attachments>,
         nearby: bool,
         target_slack: f64,
+        goal_by_geometry: bool,
+        floorless_goal: bool,
         probe: &mut impl PointProbe,
     ) -> Option<Trip> {
         if graph.arcs.len() > 4096 || self.edges.len() > 8192 {
@@ -2444,10 +2479,10 @@ impl Floors {
         // No start passes our walk and barrier checks: the game attaches a
         // route's start by geometry alone and lets the body walk to it.
         let geometric = starts.iter().all(Option::is_none);
-        let starts = if geometric { self.game_attach(graph, from, mask)? } else { starts };
+        let starts = if geometric { self.game_attach(graph, from, mask, None)? } else { starts };
         if starts.iter().all(Option::is_none)
             || !barriers.point_clear(to, radius, mask).0
-            || !probe.walk(to, to, 0)?
+            || !floorless_goal && !probe.walk(to, to, 0)?
         {
             return None;
         }
@@ -2467,6 +2502,15 @@ impl Floors {
             (self.nodes.len() <= 32 * 64).then_some(&start_groups),
             probe,
         );
+        // No goal of an objective walk passes our walk and barrier checks: the
+        // game attaches a route's goal by geometry alone, as its start.
+        let geometric_end = goal_by_geometry && ends.iter().all(Option::is_none);
+        let ends = if geometric_end {
+            let within = |g: u32| start_groups.get(g as usize / 64).is_some_and(|bits| bits & (1 << (g % 64)) != 0);
+            self.game_attach(graph, to, mask, Some(&within)).unwrap_or(ends)
+        } else {
+            ends
+        };
         let partial = self.clear_edges.contains(&None).then_some(&starts);
         let mut best: Option<Trip> = None;
         let mut walk_fn = |a, b, m| probe.walk(a, b, m);
@@ -2511,6 +2555,7 @@ impl Floors {
                         direct_arc,
                         first_edge: None,
                         geometric,
+                        geometric_end,
                         result: RouteQuery::found(length(from, to), row.hops[start.node].into()),
                     });
                 }
@@ -2521,8 +2566,52 @@ impl Floors {
                     direct_arc: None,
                     first_edge: (start.node != end.node).then(|| row.next[start.node]),
                     geometric,
+                    geometric_end,
                     result: RouteQuery::found(d, row.hops[start.node].into()),
                 });
+            }
+        }
+        // The game's hub is one place, not storeys: an objective goal whose
+        // attached storey the start cannot reach is reached on another storey
+        // of the hub it lies at, and walked to from there as the game walks it.
+        if best.is_none() && goal_by_geometry {
+            let key_of = |goal| Key { goal, mask, jet, radius: corridor_radius(radius).to_bits() };
+            let mut hubs = [usize::MAX; 3];
+            if let Some(found) = self.game_attach(graph, to, mask, None) {
+                for (slot, a) in found.iter().enumerate() {
+                    if let Some(a) = a {
+                        hubs[slot] = self.nodes[a.node].hub;
+                    }
+                }
+            }
+            for slot in 0..hubs.len() {
+                let hub = hubs[slot];
+                if hub == usize::MAX || hubs[..slot].contains(&hub) {
+                    continue;
+                }
+                for node in self.by_hub[hub].clone() {
+                    let Some(idx) = self.row_index(graph, barriers, key_of(node), &mut walk_fn, work, partial) else {
+                        return best;
+                    };
+                    let end = Attachment { node, bend: Waypoints::NONE, length: length(to, self.nodes[node].point) };
+                    for start in starts.into_iter().flatten() {
+                        let row = &self.rows[idx];
+                        let d = row.distance[start.node] + start.length + end.length;
+                        if !d.is_finite() || best.is_some_and(|t| t.result.distance <= d) {
+                            continue;
+                        }
+                        best = Some(Trip {
+                            start,
+                            end,
+                            direct: false,
+                            direct_arc: None,
+                            first_edge: (start.node != end.node).then(|| row.next[start.node]),
+                            geometric,
+                            geometric_end: true,
+                            result: RouteQuery::found(d, row.hops[start.node].into()),
+                        });
+                    }
+                }
             }
         }
         best

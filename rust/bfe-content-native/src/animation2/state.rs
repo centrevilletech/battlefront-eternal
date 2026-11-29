@@ -334,6 +334,9 @@ pub struct Row {
     pub full_body: bool,
     pub aims: bool,
     pub inherited_gait: bool,
+    /// An action of the standing stance resolved for a crouched soldier:
+    /// it is played over the upper body only.
+    pub stood: bool,
     pub turn: f64,
     pub aim_type: AimType,
 }
@@ -350,6 +353,7 @@ impl Default for Row {
             full_body: false,
             aims: false,
             inherited_gait: false,
+            stood: false,
             turn: 0.,
             aim_type: AimType::Torso,
         }
@@ -652,6 +656,12 @@ impl Tables {
                                 for id in [row.base, row.lower, row.upper] {
                                     record_name(id, form);
                                 }
+                                // A crouched throw borrows the standing clip (the human
+                                // banks have no crouch_shoot_secondary): it owns the
+                                // upper body only and the legs stay crouched.
+                                row.stood = posture
+                                    && form.starts_with("stand_")
+                                    && matches!(m, Motion::FireSecondary | Motion::FireSecondary2);
                                 if let Some(block) = config.get(form.as_str()) {
                                     tuning(&mut row, block);
                                 } else {
@@ -1298,12 +1308,13 @@ impl Tables {
         } else {
             s.phase_time.unwrap_or(s.elapsed)
         };
+        // The dive plays at its authored speed: the movement window ends three
+        // quarters into it (0.75 x (N - 1) / 30 s), on the rise, and the exit blend
+        // takes the body from there (stock rifleman: dive to crouch ~0.73 s, to
+        // standing ~0.9 s; stretching the whole clip into the window made it ~1.5x fast).
         if m == Motion::Roll {
-            if let (Some(window), Some(id)) = (
-                s.roll_seconds.filter(|t| t.is_finite() && *t > 0.),
-                motion.base.or(motion.lower).or(motion.upper),
-            ) {
-                motion_time = (motion_time / window).clamp(0., 1.) * c.clips[id].duration();
+            if let Some(id) = motion.base.or(motion.lower).or(motion.upper) {
+                motion_time = motion_time.clamp(0., c.clips[id].duration());
             }
         }
         let combo = s
@@ -1665,6 +1676,10 @@ pub(super) mod blend_tests {
         let gun_row = gun_sample.action.expect("gun secondary2 row");
         assert_eq!(gun_row.base, character.named_clip("cedar_tool_stand_shoot_secondary2"));
         assert!(gun_row.aims && gun_row.blend_in == 0.15 && gun_row.blend_out == 0.15);
+        // Borrowed from the standing stance while crouched: upper body only.
+        assert!(gun_row.stood);
+        let standing = tables.sample(&character, &State { crouch: false, ..gun_off }, 0.);
+        assert!(!standing.action.expect("standing secondary2 row").stood);
         assert!(tables.offhand_weapon(2) && tables.fire_anim(2) == 1 && tables.instant_anim(2));
         assert!(!tables.offhand_weapon(1));
         // Throw action resolves the combo machine's throwAnimations clip.

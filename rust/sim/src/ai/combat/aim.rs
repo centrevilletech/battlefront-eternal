@@ -806,4 +806,30 @@ mod tests {
         apply_aim_miss(&mut human_w, 10, 1, 2, &mut unchanged);
         assert_eq!(unchanged.x, 20.0);
     }
+
+    #[test]
+    fn the_enhanced_aim_steps_the_2005_aim_error_sphere_so_its_bots_miss_as_the_games_do() {
+        use super::super::world::{Ctl, UnitScalars};
+        let mut w = AimMissTestWorld {
+            shooter: UnitScalars { alive: true, ..Default::default() },
+            target: UnitScalars { alive: true, human: true, position: Vector3 { x: 20.0, y: 0.0, z: 0.0 }, ..Default::default() },
+            shooter_ctl: Ctl { unit: Some(1), perception: Some(Default::default()), ..Default::default() },
+            target_ctl: None,
+            human_radius: Some(2.0),
+        };
+        // A sphere that never stepped has no direction: the bot's aim carries no error at all.
+        let mut lead = Vector3 { x: 20.0, y: 0.0, z: 0.0 };
+        apply_aim_miss(&mut w, 10, 1, 2, &mut lead);
+        assert_eq!((lead.x, lead.y, lead.z), (20.0, 0.0, 0.0));
+        // One Enhanced aim step gives it a unit direction, so the human 20 m away is
+        // aimed at 2.0 x 1.5 = 3 m off, as the game's own bots aim.
+        let mut enhanced = super::super::enhanced::EnhancedCombat::new(2.0);
+        enhanced.update_aim(&mut w, &super::super::binding::CombatAi::default(), 10, 1.0 / 60.0);
+        let dir = w.shooter_ctl.perception.as_ref().unwrap().miss.dir;
+        assert!((dir.length() - 1.0).abs() < 1e-4, "stepped sphere direction {dir:?}");
+        let mut lead = Vector3 { x: 20.0, y: 0.0, z: 0.0 };
+        apply_aim_miss(&mut w, 10, 1, 2, &mut lead);
+        let off = lead.distance_to(&Vector3 { x: 20.0, y: 0.0, z: 0.0 });
+        assert!((off - 3.0).abs() < 1e-3, "aim error {off} m");
+    }
 }

@@ -62,6 +62,7 @@ import filecmp
 import hashlib
 import json
 import math
+import mmap
 import os
 import shutil
 import struct
@@ -92,7 +93,57 @@ except ImportError as error:  # pragma: no cover - optional dependencies
     sys.exit(2)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import zero_memory  # noqa: E402
 from zero_sound import decode_xbox_adpcm  # noqa: E402
+
+# What one item needs while it is made, from measured peaks (2005 streams, 29 Nov 2026): a
+# worker's own interpreter and libraries; the chain's arrays per second of each channel at 48 kHz
+# (a 191 s four-channel stream peaked at 1.9 GB); and a stereo music segment's surround copies
+# per second (a 154 s track at 2.2 GB). Each a little over what was measured.
+ITEM_MB = 160
+CHANNEL_SECOND_MB = 2.8
+UPMIX_SECOND_MB = 8.0
+
+
+def item_bytes(seconds, channels, music=False):
+    """The memory an item of `seconds` and `channels` is planned to need while it is made."""
+    mb = ITEM_MB + CHANNEL_SECOND_MB * channels * max(0., seconds)
+    if music and channels == 2:
+        mb += UPMIX_SECOND_MB * max(0., seconds)
+    return int(mb * zero_memory.MB)
+
+
+def segment_bytes(index, key, kind):
+    """item_bytes for a stream segment, from its stream's index."""
+    _, _, frames, rate = index["segments"][key]
+    count = max(1, index.get("substreams", 1))
+    seconds = (frames // count if is_swbf2() else frames) / rate if rate > 0 else 0.
+    return item_bytes(seconds, index["channels"] * count, kind == "music")
+
+
+class StreamFiles:
+    """The streams' .bin files, each mapped once when first asked for (a segment's bytes are a
+    slice of it); closed when done."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.open = {}
+
+    def __enter__(self):
+        return self
+
+    def __getitem__(self, name):
+        if name not in self.open:
+            with (self.folder / f"{name}.bin").open("rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                self.open[name] = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) if size else b""
+        return self.open[name]
+
+    def __exit__(self, *_):
+        for data in self.open.values():
+            if isinstance(data, mmap.mmap):
+                data.close()
+        self.open.clear()
 
 # --- kinds -------------------------------------------------------------------
 
@@ -604,6 +655,11 @@ def enhance(x, rate, kind, loop, *, extension=True):
 
 # --- music upmix -------------------------------------------------------------
 
+# The STFT bins upmix_parts works out the masks for at once: a block's
+# working arrays instead of a dozen spectra of the whole stream.
+UPMIX_BINS = 64
+
+
 def upmix(stereo, layout):
     """Stereo to 5.1 or 7.1 by primary/ambient extraction in the STFT domain
     (after Avendano and Jot 2004): per bin, the inter-channel coherence
@@ -613,6 +669,17 @@ def upmix(stereo, layout):
     part, decorrelated by delays, goes to the surrounds. The LFE stays
     empty (the speakers' bass management takes the lows). Folded back down
     (L + 0.71 C + 0.71 S...), the fronts carry what they had."""
+    return upmix_layout(upmix_parts(stereo), layout)
+
+
+def upmix_parts(stereo):
+    """The five signals both surround layouts are made of (front left and
+    right, centre, left and right ambience), worked out once for both. Each
+    bin's masks follow that bin alone (its coherence is smoothed along time),
+    so they are worked out a block of bins at a time; each signal's spectrum
+    is made and turned back by itself. The same arithmetic in the same order
+    as one pass over whole spectra, in a fraction of the memory: a long
+    battle's music took about 4 GB this way round twice over."""
     n = 2048
     frames = stereo.shape[1]
     if is_swbf2() and frames < n:
@@ -622,21 +689,33 @@ def upmix(stereo, layout):
     f, t, ZL = signal.stft(L, RATE, nperseg=n, noverlap=n - hop)
     _, _, ZR = signal.stft(R, RATE, nperseg=n, noverlap=n - hop)
     a = 0.8
-    pLL = signal.lfilter([1 - a], [1, -a], np.abs(ZL) ** 2, axis=1)
-    pRR = signal.lfilter([1 - a], [1, -a], np.abs(ZR) ** 2, axis=1)
-    pLR = signal.lfilter([1 - a], [1, -a], ZL * np.conj(ZR), axis=1)
-    coh = np.abs(pLR) / np.sqrt(pLL * pRR + 1e-20)
-    amb = np.clip(1 - coh, 0, 1) ** 0.5
-    direct = 1 - amb
-    pan = (np.abs(ZL) - np.abs(ZR)) / (np.abs(ZL) + np.abs(ZR) + 1e-12)
-    centre_share = direct * np.clip(1 - np.abs(pan), 0, 1) ** 2 * 0.5
-    C = (ZL + ZR) * 0.5 * centre_share
-    FL = ZL * (1 - amb) - C * 0.7071
-    FR = ZR * (1 - amb) - C * 0.7071
-    AL = ZL * amb
-    AR = ZR * amb
+    amb = np.empty(ZL.shape)
+    centre_share = np.empty(ZL.shape)
+    for first in range(0, ZL.shape[0], UPMIX_BINS):
+        rows = slice(first, first + UPMIX_BINS)
+        zl, zr = ZL[rows], ZR[rows]
+        pLL = signal.lfilter([1 - a], [1, -a], np.abs(zl) ** 2, axis=1)
+        pRR = signal.lfilter([1 - a], [1, -a], np.abs(zr) ** 2, axis=1)
+        pLR = signal.lfilter([1 - a], [1, -a], zl * np.conj(zr), axis=1)
+        coh = np.abs(pLR) / np.sqrt(pLL * pRR + 1e-20)
+        block = np.clip(1 - coh, 0, 1) ** 0.5
+        direct = 1 - block
+        pan = (np.abs(zl) - np.abs(zr)) / (np.abs(zl) + np.abs(zr) + 1e-12)
+        centre_share[rows] = direct * np.clip(1 - np.abs(pan), 0, 1) ** 2 * 0.5
+        amb[rows] = block
     inv = lambda Z: signal.istft(Z, RATE, nperseg=n, noverlap=n - hop)[1][:frames]
-    fl, fr, c, al, ar = (inv(Z) for Z in (FL, FR, C, AL, AR))
+    centre = lambda: (ZL + ZR) * 0.5 * centre_share
+    fl = inv(ZL * (1 - amb) - centre() * 0.7071)
+    fr = inv(ZR * (1 - amb) - centre() * 0.7071)
+    c = inv(centre())
+    al = inv(ZL * amb)
+    ar = inv(ZR * amb)
+    return fl, fr, c, al, ar
+
+
+def upmix_layout(parts, layout):
+    """5.1 or 7.1 from upmix_parts."""
+    fl, fr, c, al, ar = parts
     delay = lambda x, ms: np.concatenate([np.zeros(int(ms * RATE / 1000)), x])[: len(x)]
     lfe = np.zeros_like(fl)
     if layout == "5.1":
@@ -663,6 +742,8 @@ def write_flac(path, y):
 # Opus bit rates for the streams, by channel count: transparent for this
 # material (the sources are 4-bit ADPCM).
 OPUS_RATES = {1: "96k", 2: "256k", 4: "320k", 6: "448k", 8: "576k"}
+# Frames handed to the encoder at a time (about 5 s).
+OPUS_CHUNK = 1 << 18
 
 
 def write_opus(path, y):
@@ -670,7 +751,7 @@ def write_opus(path, y):
     channel mapping 255 (discrete): the channels stay in the file's order and
     none is treated as an LFE, which Chromium decodes as written."""
 
-    y = np.clip(np.asarray(y, dtype=np.float32), -1, 1)
+    y = np.asarray(y)
     channels = y.shape[0]
     path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -681,7 +762,19 @@ def write_opus(path, y):
     ]
     part = path.with_name(f".{uuid.uuid4().hex}.opus")
     try:
-        subprocess.run([*cmd, str(part)], input=y.T.tobytes(), check=True)
+        # The interleaved 32-bit samples go in a few seconds at a time: the same bytes as one
+        # whole copy of the stream, without holding two more copies of it.
+        with subprocess.Popen([*cmd, str(part)], stdin=subprocess.PIPE) as encoder:
+            try:
+                for start in range(0, y.shape[-1], OPUS_CHUNK):
+                    piece = np.clip(np.asarray(y[:, start:start + OPUS_CHUNK], dtype=np.float32), -1, 1)
+                    encoder.stdin.write(piece.T.tobytes())
+                encoder.stdin.close()
+            except BrokenPipeError:
+                pass
+            code = encoder.wait()
+        if code:
+            raise subprocess.CalledProcessError(code, cmd)
         with part.open("rb+") as output:
             os.fsync(output.fileno())
         part.replace(path)
@@ -914,10 +1007,13 @@ def encode_segment(args, layouts=None):
     if layouts is None or native in layouts:
         write_opus(base / f"{key}.opus", y)
     if kind == "music" and y.shape[0] == 2:
+        wanted = [layout for layout in ("5.1", "7.1") if layouts is None or layout in layouts]
+        parts = upmix_parts(y) if wanted else None
         for layout in ("5.1", "7.1"):
-            if layouts is None or layout in layouts:
-                write_opus(base / f"{key}.{layout}.opus", upmix(y, layout))
+            if layout in wanted:
+                write_opus(base / f"{key}.{layout}.opus", upmix_layout(parts, layout))
             files[layout] = f"streams/{stream}/{key}.{layout}.opus"
+        del parts
     report = {"files": files, "rate": RATE, "frames": int(y.shape[-1]), "channels": int(y.shape[0]), "source_rate": rate, **report}
     if span:
         record_span(report, frames)
@@ -1293,7 +1389,10 @@ def main():
     parser.add_argument("--stream-session", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--repair-streams", action="store_true", help="repair incomplete prepared Opus streams")
     parser.add_argument("--limit", type=int, default=0, help="process only this many items of each kind (a quick look)")
+    parser.add_argument("--memory-mb", type=int, default=0,
+                        help="the memory its workers may plan with (default: what is free, less a reserve)")
     args = parser.parse_args()
+    limit = args.memory_mb * zero_memory.MB if args.memory_mb > 0 else int(zero_memory.budget() * zero_memory.width())
     if args.repair_streams:
         import zero_sound_health as health
         if not os.access(OUT, os.W_OK):
@@ -1366,19 +1465,28 @@ def main():
         length = {job[0]: len(job[1]) / 2 / job[2] if job[2] > 0 else 0. for job in jobs}
         progress.whole += sum(length.values())
         if jobs:
+            rows = {}
+
+            def sample_done(index, outcome):
+                sid, report = outcome
+                rows[index] = (sid, battle_sample(sid, report, out, sid in choices and not is_swbf2()))
+                progress.add(length[sid])
             with ProcessPoolExecutor(args.jobs) as pool:
-                for sid, report in pool.map(sample_job, jobs, chunksize=4):
-                    result["samples"][sid] = battle_sample(sid, report, out, sid in choices and not is_swbf2())
-                    progress.add(length[sid])
+                zero_memory.run_within(pool, sample_job, jobs, lambda job: item_bytes(length[job[0]], 1), limit,
+                                       sample_done, most=args.jobs)
+            for index in sorted(rows):
+                sid, row = rows[index]
+                result["samples"][sid] = row
         print(f"samples {len(jobs)} made, {reused} made before: {sum(1 for r in result['samples'].values() if r['fallback'])} fall back", flush=True)
     if args.only != "samples":
         kinds = stream_kinds(manifest)
         jobs = []
         reused = 0
         length = {}
+        indexes = {}
         for name in manifest.get("streams", []):
             index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
-            data = (PUBLIC / "streams" / f"{name}.bin").read_bytes()
+            indexes[name] = index
             settings = kinds.get(name, ("voice" if "vo" in name else "ambience", False))
             kind, loop = shared_stream_settings(args.stream_session, name, settings)
             items = list(index["segments"].items())
@@ -1391,15 +1499,27 @@ def main():
                     reused += 1
                     progress.add(segment_seconds(index, key), before=True)
                     continue
-                jobs.append(segment_args(name, key, index, data, kind, loop, OUT))
+                jobs.append((name, key, kind, loop))
                 length[name, key] = segment_seconds(index, key)
         # The long segments (music) first, so no one of them ends the run alone.
-        jobs.sort(key=lambda job: -job[6])
+        jobs.sort(key=lambda job: -indexes[job[0]]["segments"][job[1]][1])
         if jobs:
-            with ProcessPoolExecutor(args.jobs) as pool:
-                for stream, key, report in pool.map(segment_job, jobs):
-                    result["streams"].setdefault(stream, {})[key] = report
+            # A segment's bytes are read from its stream when it starts, not all held here at once.
+            with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(args.jobs) as pool:
+                rows = {}
+
+                def segment_done(index, outcome):
+                    stream, key, report = outcome
+                    rows[index] = (stream, key, report)
                     progress.add(length[stream, key])
+                zero_memory.run_within(
+                    pool, segment_job, jobs,
+                    lambda job: segment_bytes(indexes[job[0]], job[1], job[2]), limit, segment_done,
+                    make=lambda job: segment_args(job[0], job[1], indexes[job[0]], data[job[0]], job[2], job[3], OUT),
+                    most=args.jobs)
+            for index in sorted(rows):
+                stream, key, report = rows[index]
+                result["streams"].setdefault(stream, {})[key] = report
         for stream, segments in result["streams"].items():
             for report in segments.values():
                 for layout, source in segment_files(report, OUT).items():

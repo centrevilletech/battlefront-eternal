@@ -125,6 +125,7 @@ impl Scene {
         history: &History,
         camera: &mut MapCamera,
         dt: f64,
+        camera_dt: f64,
     ) {
         let timer = self.bridge.r.core.profile.clock();
         if let Some(shadows) = &mut self.shadows {
@@ -235,12 +236,18 @@ impl Scene {
             }
             // Fixed comparison views must select the same lights and effects
             // as their drawn camera, after the player's camera phase too.
-            let fixed = crate::app::bench::apply_camera(camera);
+            let fixed = if let Some(observer) = &mut self.spectator {
+                observer.present(receiver, resources, replay, camera, camera_dt);
+                true
+            } else {
+                crate::app::bench::apply_camera(camera)
+            };
             world
                 .elements
                 .copy_from_slice(&camera.snapshot().values[16..32]);
             world.invert();
-            resources.first_person.enabled = resources.cameras.eye_view && !piloting;
+            resources.first_person.enabled =
+                resources.cameras.eye_view && !piloting && self.spectator.is_none();
             if let Some(characters) = &mut self.characters {
                 let scale = resources
                     .shot_aim
@@ -349,6 +356,7 @@ impl Scene {
                 self.depth_texture,
                 &mut self.bridge,
             );
+            resources.set_scene_wide(self.frame.as_ref().is_some_and(|frame| frame.wide));
             resources.present_weather(
                 dt.min(8. / 60.),
                 camera.position,
@@ -389,6 +397,8 @@ impl Scene {
                 None => resources.aim_ray(receiver, replay),
             };
             resources.hud.target(&mut self.bridge, receiver, replay, ray);
+            resources.hud.aimed_building = ray.filter(|_| receiver.space.is_some() && receiver.own.alive)
+                .and_then(|ray| replay.aimed_building(receiver, ray, camera.far()));
             let reticle = mounted.or_else(|| {
                 resources
                     .reticle_point(receiver, replay)

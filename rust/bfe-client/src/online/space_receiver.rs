@@ -625,8 +625,7 @@ impl OnlineSpace {
     }
 
     pub fn receive_building_summary(&mut self, id: u32, payload: &[u8]) {
-        const BUILDING_STATE_BASE: u32 = 200_000;
-        let Some(bidx) = id.checked_sub(BUILDING_STATE_BASE).map(|v| v as usize) else {
+        let Some(bidx) = id.checked_sub(super::hud_feed::BUILDING_STATE_ID).map(|v| v as usize) else {
             return;
         };
         let Some(&slot) = self.meta.building_by_index.get(&bidx) else {
@@ -834,6 +833,7 @@ impl OnlineSpace {
                 generation: own.fighter_gen,
                 seat: own.seat,
                 can_land: own.can_land,
+                flight_state: own.state,
                 team: own_team,
                 profile_index: usize::from(own.profile),
                 profile,

@@ -54,6 +54,7 @@ fn life_bytes(
 #[test]
 fn compact_body_and_infantry_state_replay_each_intervening_tick() {
     let mut class = tuning();
+    class.sprint_accelerate_time = 0.09;
     class.energy_floor = -2.;
     class.energy_min_sprint = 2.;
     class.energy_drain_sprint = 24.;

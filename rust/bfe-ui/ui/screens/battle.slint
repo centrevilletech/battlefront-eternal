@@ -48,6 +48,10 @@ export {
 export struct BattleChatLine { text: string, color: color }
 
 export global BattleModel {
+    in-out property <bool> spectate-available;
+    in-out property <string> spectator-mode;
+    in-out property <string> replay-status;
+    callback spectate();
     in-out property <[BattleChatLine]> chat-lines: [];
     in-out property <bool> chat-open: false;
     in-out property <string> chat-prompt;
@@ -116,6 +120,7 @@ export global BattleModel {
     in-out property <float> spawn-h: 48.0;
     in-out property <string> spawn-label: "SPAWN [ENTER]";
     in-out property <bool> can-spawn: false;
+    in-out property <string> class-limit-text;
 
     in-out property <float> objectives-x: 0.0;
     in-out property <float> objectives-y: 0.0;
@@ -323,6 +328,7 @@ export component BattleSpawnScreen inherits Rectangle {
             y: BattleModel.title-y * 1px + 1.2 * Theme.vh * (1 - self.k);
             width: BattleModel.title-w * 1px;
             class-title: BattleModel.selected-class-title;
+            limit-text: BattleModel.class-limit-text;
             post-name: BattleModel.selected-post-name;
             posts-unnamed: BattleModel.posts-unnamed;
             vehicles: BattleModel.selected-vehicles;
@@ -909,6 +915,9 @@ component BattleChat inherits Rectangle {
 
 export component BattleScreen inherits Rectangle {
     public pure function controls-at(px: length, py: length) -> bool {
+        if (BattleModel.spectate-available && px >= self.width - 170px && py >= self.height - 46px) {
+            return true;
+        }
         if (BattleModel.pause-open) {
             return true;
         }
@@ -945,6 +954,35 @@ export component BattleScreen inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height;
+    }
+
+    if BattleModel.spectate-available : PageButton {
+        x: parent.width - self.width - 12px;
+        y: parent.height - self.height - 10px;
+        width: 150px;
+        height: 32px;
+        variant: ButtonVariant.small;
+        label: "Spectate [F6]";
+        activated => { BattleModel.spectate(); }
+    }
+
+    if BattleModel.spectator-mode != "" : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 10px;
+        width: min(parent.width, 760px);
+        height: BattleModel.replay-status == "" ? 42px : 62px;
+        background: #10131bd9;
+        Text {
+            color: white;
+            font-family: Theme.font-family;
+            font-size: 14px;
+            text: (BattleModel.replay-status == "" ? "" : BattleModel.replay-status + "\n")
+                + BattleModel.spectator-mode + "    |    Left / Right: follow    F: free    M: map"
+                + (BattleModel.replay-status == "" ? "    F6: deploy" : "\nP: pause    [ / ]: speed    Page Up / Down: seek    F6: leave")
+                + (BattleModel.spectator-mode == "Free camera" ? "\nWASD: move    Mouse: look    Space / C: rise / descend    Shift: fast" : "");
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
     }
 
     if BattleModel.battle-notice != "" && !BattleModel.pause-open : PageText {

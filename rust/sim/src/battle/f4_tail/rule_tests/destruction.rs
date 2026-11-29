@@ -7,7 +7,7 @@ fn hit_hull(w: &mut Root, vehicle: Ref<Vehicle>, shooter: Ref<Unit>, damage: f64
     w.tick.running = true;
     f3::with_services_in(w, |w, services| {
         let packet = crate::combat::impacts::HitPacket { damage, scales: [1.; 5], shield: 1. };
-        crate::units::f3_hulls::struck_in(w, body, packet, OrdnanceOwner::Unit(shooter), services.unwrap());
+        crate::units::f3_hulls::struck_in(w, body, packet, OrdnanceOwner::Unit(shooter), None, services.unwrap());
     });
 }
 

@@ -201,6 +201,17 @@ impl Context {
         .map_err(|e| Error::host(e.to_string()))
     }
 
+    /// Attach or detach a publication recipient with no player, character or mailbox.
+    pub fn world_network_observer(&self, peer: u32, watching: bool) -> Result<(), Error> {
+        self.owned(|world| {
+            let source = world.network.as_ref().map(|network| network.handles.store_source)
+                .ok_or_else(|| Error::host("network admission missing"))?;
+            let recipient = watching.then_some(WireStorePeer { id: peer, character: None, mailbox: 0 });
+            crate::wire::store_source::network_peer(world, source, peer, recipient);
+            Ok(())
+        })?
+    }
+
     /// addPlayer reserves a named Character and stages one body per playable class.
     pub fn world_network_join(
         &self,

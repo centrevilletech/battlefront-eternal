@@ -210,6 +210,14 @@ impl SteppedBattle {
         delay_ms: f64,
         rough: bool,
     ) -> usize {
+        self.join_with_support(root, entry, ai, id, auto_spawn, auto_assign_teams, delay_ms, rough, bfe_sim::wire::revisions::SUPPORTS)
+    }
+
+    fn join_with_support(
+        &mut self, root: &std::path::Path, entry: &str, ai: &str, id: &str,
+        auto_spawn: bool, auto_assign_teams: bool, delay_ms: f64, rough: bool,
+        supports: &[bfe_sim::wire::revisions::Support],
+    ) -> usize {
         use bfe_sim::wire::revisions::{self, Supports, Table, WRITES, WRITES_SPACE};
         let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
         let bare_map = bfe_family::swbf2::Entry::parse_complete(entry).unwrap().map;
@@ -230,7 +238,7 @@ impl SteppedBattle {
             receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, bounds)));
         }
         let table = Table::of(if self.host.has_space() { WRITES_SPACE } else { WRITES });
-        let plan = revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).unwrap();
+        let plan = revisions::plan(&table, &Supports::of(supports)).unwrap();
         receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
         receiver.swbf2_plan = Some(plan.clone());
         let now = self.now;
@@ -534,6 +542,70 @@ fn predicted(way: &str, rough: bool) {
 // his own wait is over, and deploys with the wave his view has counted down to
 // since he fell. His body is predicted in both lives: what still comes in of
 // the life before never moves the one after it.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED with a prepared 2005 Conquest mission"]
+fn specialist_deployment_uses_the_server_rule_for_current_and_older_clients() {
+    use bfe_sim::wire::revisions::{SPECIALISTS, SUPPORTS};
+    let folder = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+    let root = folder.parent().unwrap().parent().unwrap();
+    let entry = "swbf2/tat2:gcw:con";
+    let mut battle = SteppedBattle::start(root, entry, "classic");
+    let ids = battle.host.registry_message()["registry"]["classes"].as_array().unwrap().clone();
+    let id_of = |name: &str| serde_json::from_value::<u16>(ids.iter().find(|row| row[1].as_str() == Some(name)).unwrap()[0].clone()).unwrap() as usize;
+    battle.join(root, entry, "classic", "new", false, true, 0., false);
+    let older: Vec<_> = SUPPORTS.iter().copied().filter(|s| s.kind != SPECIALISTS).collect();
+    battle.join_with_support(root, entry, "classic", "old", false, true, 0., false, &older);
+    // The spawn screen owns these two picks. The normal automatic starting-class input stays off.
+    for player in &mut battle.clients { player.sender.auto_spawn = false; }
+    let mut panels = [Plain::default(), Plain::default()];
+    let mut requested = [None; 2];
+    let mut fallback = [false; 2];
+    let mut living = [false; 2];
+    let mut bot_specialist = false;
+    for _ in 0..2200 {
+        battle.step(|_, _| (ClientCommand::default(), ClientLook::default()));
+        for (index, player) in battle.clients.iter_mut().enumerate() {
+            let (receiver, sender) = (&mut player.receiver, &mut player.sender);
+            panels[index].read(receiver);
+            receiver.observe_mission(&panels[index], &player.replay);
+            receiver.publications.clear();
+            let Some(view) = receiver.mission_view.as_deref() else { continue };
+            let Some((place, team)) = view.local_character else { continue };
+            let side = usize::from(team - 1);
+            if index == 0 {
+                let Some(row) = view.specialists[side][4] else { continue };
+                assert_eq!((row.points, row.maximum), (8, Some(4)));
+                assert_eq!(view.specialists[side][5].unwrap().points, 12);
+                bot_specialist |= view.specialists.iter().flatten().flatten().any(|row| row.alive > 0);
+            } else {
+                assert!(view.specialists.iter().flatten().all(Option::is_none));
+            }
+            let classes = &view.admission.teams[side].classes;
+            if let Some(sent) = requested[index] {
+                if !fallback[index] {
+                    assert!(!receiver.own.alive && !view.deploying,
+                        "client {index}, tick {}, requested at {sent}, alive {}, queued {}, class {}",
+                        view.tick, receiver.own.alive, view.deploying, receiver.own.class);
+                    if view.tick.saturating_sub(sent) >= 90 {
+                        sender.request_spawn(receiver, team, id_of(&classes[0]), 0);
+                        fallback[index] = true;
+                    }
+                } else if receiver.own.alive {
+                    assert_eq!(receiver.own.class, id_of(&classes[0]));
+                    living[index] = true;
+                }
+            } else if view.deploy_ready && receiver.complete && receiver.corrections > 0 {
+                assert_eq!(view.personal.iter().find(|(slot, _)| *slot == place).map_or(0, |row| row.1), 0);
+                sender.request_spawn(receiver, team, id_of(&classes[4]), 0);
+                requested[index] = Some(view.tick);
+            }
+        }
+        if living == [true, true] && bot_specialist { break; }
+    }
+    assert_eq!(living, [true, true], "both players can still deploy the starting class");
+    assert!(bot_specialist, "the server lets a bot take an available specialist place");
+}
+
 #[test]
 fn a_player_redeploys_with_the_wave_his_view_shows() {
     let dir = std::env::temp_dir().join(format!("bfe-client-redeploys-{}", std::process::id()));

@@ -129,9 +129,10 @@ impl SpaceDoorSkin {
 }
 
 impl crate::abi::context::Context {
-    /// Number of placed space doors for a local frame's cold reservation.
+    /// Number of placed space doors (or a 2005 ground battle's proximity
+    /// doors) for a local frame's cold reservation.
     pub fn space_door_count(&self) -> Result<usize, crate::abi::context::Error> {
-        self.world(|w| w.space().map_or(0, |s| s.doors.len()))
+        self.world(|w| w.space().map_or_else(|| w.battle.ground_doors.as_ref().map_or(0, |g| g.len()), |s| s.doors.len()))
     }
 
     /// Copy the last two fixed-tick openness values onto the local render thread.
@@ -143,6 +144,8 @@ impl crate::abi::context::Context {
             out.clear();
             if let Some(space) = w.space() {
                 out.extend(space.doors.iter().map(crate::space::SpaceDoor::snapshot));
+            } else if let Some(doors) = &w.battle.ground_doors {
+                out.extend(doors.snapshots());
             }
         })
     }

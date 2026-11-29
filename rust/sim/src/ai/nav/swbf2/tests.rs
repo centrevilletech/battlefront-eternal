@@ -43,6 +43,8 @@ struct TestWorld {
     rooftop: Option<RooftopSpec>,
     /// Minimum `from.y` required for `clear_above` to report open sky.
     min_clear_above_y: f64,
+    /// Every walk goes into the soldier's own objective area.
+    objective: bool,
 }
 
 impl TestWorld {
@@ -57,6 +59,7 @@ impl TestWorld {
             no_work: Vec::new(),
             rooftop: None,
             min_clear_above_y: f64::NEG_INFINITY,
+            objective: false,
         }
     }
 
@@ -131,6 +134,9 @@ impl GotoWorld for TestWorld {
 }
 
 impl Swbf2GotoWorld for TestWorld {
+    fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
+        self.objective
+    }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
         if let Some(r) = self.rooftop {
             let on_roof = p.x.abs() <= r.roof_half && p.z.abs() <= r.roof_half;
@@ -3773,6 +3779,172 @@ fn a_start_whose_every_line_crosses_a_barrier_attaches_as_the_game_does() {
     assert!((q.distance - want).abs() < 0.05, "through A: {} vs {want}", q.distance);
 }
 
+/// An objective walk's route (the soldier's own post area), as the planner asks it.
+fn objective_trip(nav: &mut MapNavigation, start: Vec3, goal: Vec3, objective: bool) -> Option<f64> {
+    struct Level;
+    impl super::walk::PointProbe for Level {
+        fn foot(&mut self, p: Vec3) -> Option<Vec3> {
+            Some(p)
+        }
+        fn walk(&mut self, a: Vec3, b: Vec3, _m: u8) -> Option<bool> {
+            Some((a.y - b.y).abs() < 0.5)
+        }
+    }
+    let mut budget = super::walk::SearchBudget::new();
+    budget.objective = objective;
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    let state = nav.swbf2.as_mut().unwrap();
+    state
+        .point_trip(&mut nav.common.barriers, start, goal, 0.45, 1, false, true, &mut budget, &mut None, 0., &mut Level)
+        .map(|t| t.result.distance)
+}
+
+#[test]
+fn an_objective_on_a_storey_the_start_cannot_reach_is_reached_on_another_storey_of_its_hub() {
+    // Hubs A (0, 0, 0), B (25, 0, 0) and C (50, 0, 0). A and B join on the ground both ways. C has only
+    // a deck 4 m up, joined to B's deck by an arc one-way from C to B and to A by an arc one-way from
+    // C to A. B's deck is thus entered only from C, which nothing from A enters: a soldier on A's
+    // ground cannot reach B's deck, though our floor groups join everything. His post stands on B's
+    // deck. The game's hub is one place: it routes him to B and walks him from there.
+    struct Decks;
+    impl super::walk::Survey for Decks {
+        fn floors(&mut self, hub: &super::graph::Swbf2Hub, out: &mut Vec<Vec3>) {
+            let x = 25. * hub.index as f64;
+            if hub.index < 2 {
+                out.push(Vec3::new(x, 0., 0.));
+            }
+            if hub.index > 0 {
+                out.push(Vec3::new(x, 4., 0.));
+            }
+        }
+        fn floor(&mut self, near: Vec3) -> Option<Vec3> {
+            Some(near)
+        }
+        fn crosses(&mut self, from: Vec3, to: Vec3, _flags: u8) -> bool {
+            (from.y - to.y).abs() < 0.5
+        }
+    }
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":4},{"position":[25,0,0],"radius":4},{"position":[50,0,0],"radius":4}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1},
+                    {"start":2,"end":1,"filterFlags":1,"typeFlags":1},
+                    {"start":2,"end":0,"filterFlags":1,"typeFlags":1}]
+        }}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut Decks).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    let start = Vec3::new(0.5, 0., 0.);
+    let deck = Vec3::new(25.5, 4., 0.5);
+    assert_eq!(objective_trip(&mut nav, start, deck, false), None, "any other walk is refused as before");
+    let distance = objective_trip(&mut nav, start, deck, true).expect("the post on B's deck is reached by way of B's ground");
+    assert!(distance < 31., "by way of B: {distance}");
+}
+
+#[test]
+fn an_objective_goal_whose_every_line_crosses_a_barrier_attaches_as_the_game_does() {
+    // Hub A at (0, 0, 0), hub B at (30, 0, 0), radius 5 each. The soldier stands by A; the goal
+    // (a post's capture area) stands inside B's disc in a small room of four thin barriers, so the
+    // line from it to every node crosses a barrier and no checked goal attaches. The game attaches
+    // a goal by geometry alone (B's disc), as it does a start: the route goes through B.
+    struct Ground;
+    impl super::walk::Survey for Ground {
+        fn floors(&mut self, hub: &super::graph::Swbf2Hub, out: &mut Vec<Vec3>) {
+            out.push(Vec3::new(30. * hub.index as f64, 0., 0.));
+        }
+        fn floor(&mut self, near: Vec3) -> Option<Vec3> {
+            Some(Vec3::new(near.x, 0., near.z))
+        }
+        fn crosses(&mut self, from: Vec3, to: Vec3, _flags: u8) -> bool {
+            (from.y - to.y).abs() < 0.5
+        }
+    }
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":5},{"position":[30,0,0],"radius":5}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1}]
+        },"barriers":[
+            {"sourceIndex":0,"name":"a","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,32,0,-1.25],"size":[1.6,3,0.1],"flags":1},
+            {"sourceIndex":1,"name":"b","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,32,0,-3.75],"size":[1.6,3,0.1],"flags":1},
+            {"sourceIndex":2,"name":"c","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,30.5,0,-2.5],"size":[0.1,3,1.35],"flags":1},
+            {"sourceIndex":3,"name":"d","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,33.5,0,-2.5],"size":[0.1,3,1.35],"flags":1}]}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut Ground).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    let start = Vec3::new(0.5, 0., 0.);
+    let goal = Vec3::new(32., 0., 2.5);
+    assert!(nav.common.barriers.point_clear(goal, 0.45, 1).0, "the goal is clear of barriers");
+    assert!(
+        nav.common.barriers.segment_blocked(goal, Vec3::default(), 0.45, 1, None)
+            && nav.common.barriers.segment_blocked(goal, Vec3::new(30., 0., 0.), 0.45, 1, None),
+        "the room's walls stand between the goal and both nodes"
+    );
+    assert_eq!(objective_trip(&mut nav, start, goal, false), None, "any other walk is refused as before");
+    let distance = objective_trip(&mut nav, start, goal, true).expect("the game's goal attaches by B's disc");
+    let want = 29.5 + (2.0f64 * 2.0 + 2.5 * 2.5).sqrt();
+    assert!((distance - want).abs() < 0.05, "through B: {distance} vs {want}");
+}
+
+#[test]
+fn an_objective_over_an_island_storey_of_a_hub_is_reached_from_the_storey_the_route_reaches() {
+    // Hub A at (0, 0, 0) and hub B at (30, 0, 0), radius 6. B has two storeys: the ground, joined to
+    // A, and a deck 4 m up that no walk joins to anything. A post's area stands on the deck. The
+    // game's hub is one place, not storeys: it routes to B and walks from there.
+    struct Decks;
+    impl super::walk::Survey for Decks {
+        fn floors(&mut self, hub: &super::graph::Swbf2Hub, out: &mut Vec<Vec3>) {
+            out.push(Vec3::new(30. * hub.index as f64, 0., 0.));
+            if hub.index == 1 {
+                out.push(Vec3::new(30., 4., 0.));
+            }
+        }
+        fn floor(&mut self, near: Vec3) -> Option<Vec3> {
+            Some(Vec3::new(near.x, if near.y > 3. && near.x > 26. { 4. } else { 0. }, near.z))
+        }
+        fn crosses(&mut self, from: Vec3, to: Vec3, _flags: u8) -> bool {
+            (from.y - to.y).abs() < 0.5
+        }
+    }
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":6},{"position":[30,0,0],"radius":6}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1}]
+        }}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut Decks).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    let start = Vec3::new(0.5, 0., 0.);
+    // The area's centre, 2.5 m up: nearer the deck than the ground.
+    let goal = Vec3::new(31., 2.5, 1.);
+    let distance = objective_trip(&mut nav, start, goal, true).expect("the deck goal is routed to through B's ground storey");
+    assert!(distance < 36., "by way of B: {distance}");
+    // A centre just under the deck, nearer no floor but the island's.
+    let high = Vec3::new(31., 3.9, 1.);
+    let distance = objective_trip(&mut nav, start, high, true).expect("so is a goal whose only nearby floor is the island");
+    assert!(distance < 36., "by way of B: {distance}");
+}
+
 /// The game attaches a start outside every hub's disc and every arc's
 /// corridor to the nearest arc that is not one-way, however far.
 #[test]
@@ -4808,6 +4980,263 @@ fn ground_tick_stall_timers_use_elapsed_world_time_under_ai_cadence() {
 }
 
 #[test]
+fn an_arc_the_survey_cannot_walk_is_walked_to_a_point_drawn_inside_the_next_hub_disc() {
+    // Hubs A (0, 0, 0) and B (20, 0, 0, radius 4); the survey finds no walk between them, so the arc's
+    // leg is untested. The game walks every arc to a point drawn inside the next hub's disc (drawn again
+    // while it lies inside a barrier), not to one fixed point, so a soldier the line stops tries another.
+    struct NoWalk;
+    impl super::walk::Survey for NoWalk {
+        fn floors(&mut self, hub: &super::graph::Swbf2Hub, out: &mut Vec<Vec3>) {
+            out.push(Vec3::new(20. * hub.index as f64, 0., 0.));
+        }
+        fn floor(&mut self, near: Vec3) -> Option<Vec3> {
+            Some(Vec3::new(near.x, 0., near.z))
+        }
+        fn crosses(&mut self, _: Vec3, _: Vec3, _: u8) -> bool {
+            false
+        }
+    }
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":3},{"position":[20,0,0],"radius":4}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1}]
+        }}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut NoWalk).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    let mut world = TestWorld::new(31);
+    world.flat = true;
+    // A short wall across the straight line, so the route takes the arc.
+    world.walls.push([10., -1., 10., 1.]);
+    let mut unit = make_soldier(1, Vec3::new(0., 0., 0.), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(20., 0., 0.), GotoMode::Route);
+    let leg = nav.swbf2.as_ref().unwrap().legs[h.control].expect("the arc's leg is under way");
+    assert!(leg.authored, "the leg is the untested arc: {leg:?}");
+    let off = (leg.end.x - 20.).hypot(leg.end.z);
+    assert!(off <= 4. + 1e-9, "inside B's disc: {leg:?}");
+    assert!(off > 1e-6, "a drawn point, not B's surveyed point: {leg:?}");
+}
+
+#[test]
+fn a_soldier_sliding_nearer_his_waypoint_but_never_nearer_his_goal_is_stuck_after_five_seconds() {
+    // The route runs A (0, 0, 0) -> B (20, 0, 30) -> C (40, 0, 0). A soldier sliding along a wall at
+    // 0.7 m/s comes slowly nearer B, his next waypoint, and leaves 2 m behind him every few seconds,
+    // yet gets no nearer C, his goal: the game's follower calls him stuck after five seconds.
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":3},{"position":[20,0,30],"radius":3},{"position":[40,0,0],"radius":3}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}]
+        }}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut super::walk::Authored).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    let mut world = TestWorld::new(15);
+    world.time = 30.0;
+    let mut unit = make_soldier(1, Vec3::new(0., 0., 0.), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(40., 0., 0.), GotoMode::Route);
+    assert!(!h.failed);
+    let mut failed_at = None;
+    for step in 1..=40u32 {
+        world.time += 0.25;
+        unit.position = Vec3::new(10., 0., 0.175 * f64::from(step));
+        nav.swbf2.as_mut().unwrap().begin_tick(step * 15);
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1. / 60.);
+        if h.failed {
+            failed_at = Some(step);
+            break;
+        }
+    }
+    let step = failed_at.expect("sliding without getting nearer the goal ends the walk");
+    assert!((20..=23).contains(&step), "after about five seconds: step {step}");
+    assert_eq!(nav.control_status(h.control, Some(&unit)), 1.0, "and reports stuck at once, for the recovery");
+}
+
+#[test]
+fn a_soldier_stepping_to_and_fro_on_one_spot_is_stuck_after_three_seconds() {
+    // The game's path follower calls a soldier stuck after three seconds within two metres of one
+    // spot. One that turns and steps back and forth (1.2 m each way) without getting anywhere is
+    // stuck as surely as one that stands.
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":3},{"position":[40,0,0],"radius":3}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1}]
+        }}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut super::walk::Authored).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    let mut world = TestWorld::new(14);
+    world.time = 20.0;
+    let mut unit = make_soldier(1, Vec3::new(0., 0., 0.), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(40., 0., 0.), GotoMode::Route);
+    assert!(!h.failed);
+    let mut failed_at = None;
+    for step in 1..=16u32 {
+        world.time += 0.25;
+        unit.position = Vec3::new(if step % 2 == 0 { 9.0 } else { 10.2 }, 0., 0.);
+        nav.swbf2.as_mut().unwrap().begin_tick(step * 15);
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1. / 60.);
+        if h.failed {
+            failed_at = Some(step);
+            break;
+        }
+    }
+    let step = failed_at.expect("stepping to and fro on one spot ends the walk");
+    assert!((12..=14).contains(&step), "after about three seconds: step {step}");
+    assert_eq!(nav.control_status(h.control, Some(&unit)), 1.0, "and reports stuck at once, for the recovery");
+}
+
+#[test]
+fn a_plain_walk_found_only_one_way_keeps_its_way_back_as_the_games_two_way_arc() {
+    // Hubs A and B each have a ground level and a deck 5 m up. On the ground the survey walks from A
+    // (0.7 m higher, a step down) to B but not back up; the decks join both ways. The arc is not
+    // one-way, so the game routes both ways along it: a soldier on B's ground reaches A's ground.
+    struct Step;
+    impl super::walk::Survey for Step {
+        fn floors(&mut self, hub: &super::graph::Swbf2Hub, out: &mut Vec<Vec3>) {
+            let x = 25. * hub.index as f64;
+            out.push(Vec3::new(x, if hub.index == 0 { 0.7 } else { 0. }, 0.));
+            out.push(Vec3::new(x, 5., 0.));
+        }
+        fn floor(&mut self, near: Vec3) -> Option<Vec3> {
+            Some(near)
+        }
+        fn crosses(&mut self, from: Vec3, to: Vec3, _flags: u8) -> bool {
+            let deck = from.y > 4. && to.y > 4.;
+            let ground_down = from.y < 2. && to.y < 2. && to.y <= from.y;
+            deck || ground_down
+        }
+    }
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":4},{"position":[25,0,0],"radius":4}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1}]
+        }}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut Step).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    // Lines are checked as the survey walks: never a step up.
+    let walk = |a: Vec3, b: Vec3, _m: u8| Some(b.y <= a.y + 0.45);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    let down = nav.try_distance_with_clearance(Vec3::new(0.5, 0.7, 0.), Vec3::new(24.5, 0., 0.), 0.45, 1, false, true, walk);
+    assert!(down.reachable, "down the step: {down:?}");
+    nav.swbf2.as_mut().unwrap().begin_tick(2);
+    let back = nav.try_distance_with_clearance(Vec3::new(24.5, 0., 0.), Vec3::new(0.5, 0.7, 0.), 0.45, 1, false, true, walk);
+    assert!(back.reachable && back.distance < 30., "and back up it along the arc: {back:?}");
+}
+
+#[test]
+fn an_objective_walk_starting_inside_a_barrier_is_planned_from_its_edge() {
+    // The soldier stands inside a planning barrier (a 3 x 3 m block) by hub A; his post is at B. The
+    // game's start attach tests no barrier and its walker steps out: the walk is planned from the
+    // block's edge. Any other walk keeps the released handling of a start inside a barrier.
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":6},{"position":[30,0,0],"radius":4}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1}]
+        },"barriers":[
+            {"sourceIndex":0,"name":"block","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,-2,0,0],"size":[1.5,3,1.5],"flags":1}]}"#,
+    )
+    .unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    {
+        let state = nav.swbf2.as_mut().unwrap();
+        state.clearance.prepare();
+        let graph = state.graph.as_ref().unwrap();
+        state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut super::walk::Authored).unwrap();
+        state.floors.warm(graph, &mut nav.common.barriers);
+    }
+    let start = Vec3::new(-2.2, 0., 0.3);
+    assert!(!nav.common.barriers.point_clear(start, 0.45, 1).0, "the soldier stands inside the block");
+    let mut world = TestWorld::new(23);
+    world.flat = true;
+    world.objective = true;
+    let mut unit = make_soldier(1, start, false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(30., 0., 0.), GotoMode::Route);
+    assert!(!h.failed && nav.control_following(h.control), "the objective walk is planned from the block's edge: {h:?}");
+}
+
+#[test]
+fn an_objective_goal_inside_a_barrier_is_pushed_out_of_it_as_the_game_does() {
+    // A post's area centre at (30, 0, 0) stands inside a planning barrier (a 4 x 4 m block). The game
+    // pushes a route's goal out of the barriers on the flat; any other walk is refused as before.
+    let data = json::parse_bytes(
+        br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":4},{"position":[30,0,0],"radius":8}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1}]
+        },"barriers":[
+            {"sourceIndex":0,"name":"block","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,30,0,0],"size":[2,3,2],"flags":1}]}"#,
+    )
+    .unwrap();
+    for objective in [false, true] {
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        nav.prepare_owned();
+        {
+            let state = nav.swbf2.as_mut().unwrap();
+            state.clearance.prepare();
+            let graph = state.graph.as_ref().unwrap();
+            state.floors = super::walk::Floors::build(graph, &mut nav.common.barriers, &mut super::walk::Authored).unwrap();
+            state.floors.warm(graph, &mut nav.common.barriers);
+        }
+        let goal = Vec3::new(30., 0., 0.);
+        assert!(!nav.common.barriers.point_clear(goal, 0.45, 1).0, "the goal stands inside the block");
+        let mut world = TestWorld::new(21);
+        world.flat = true;
+        world.objective = objective;
+        let mut unit = make_soldier(1, Vec3::new(0., 0., 0.), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2.as_mut().unwrap().begin_tick(1);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        if objective {
+            assert!(!h.failed && nav.control_following(h.control), "an objective walk gets a route: {h:?}");
+            assert!(nav.common.barriers.point_clear(h.destination, 0.45, 1).0, "to a goal outside the block: {:?}", h.destination);
+            assert!((h.destination.x - 30.).abs() < 3. && h.destination.z.abs() < 3., "next to it: {:?}", h.destination);
+        } else {
+            assert!(h.failed || !nav.control_following(h.control), "any other walk is refused as before: {h:?}");
+        }
+    }
+}
+
+#[test]
 fn two_height_component_refuses_unwalked_roof_and_is_invariant_to_disconnected_hubs() {
     // A genuine two-height authored component [0, 2, 2] with an unwalked roof
     // at y = 8 must refuse attaching Hub 2's unwalked roof without requiring a
@@ -5214,4 +5643,65 @@ fn pass3_reunites_two_height_split_ground_without_reuniting_coexisting_flat_comp
         !q_flat_cross.reachable,
         "coplanar flat-plane component must not bridge disconnected decks via Pass 3: {q_flat_cross:?}"
     );
+}
+
+#[test]
+fn a_goal_with_no_floor_in_its_column_is_walked_to_as_the_game_attaches_it() {
+    // A quay with two hubs 30 m apart. The goal stands 4 m out over open water off the second hub,
+    // where no floor lies under it at any height. The game attaches a goal on the flat with no floor
+    // test, so the walk is planned through the hubs instead of being refused for want of a floor.
+    let payload = r#"{
+        "schema": 2,
+        "map": "invented_quay",
+        "plan": {
+            "branchCount": 2,
+            "hubs": [
+                {"name":"q0","position":[0,0,0],"radius":4,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+                {"name":"q1","position":[30,0,10],"radius":4,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+            ],
+            "arcs": [
+                {"name":"walkway","start":0,"end":1,"filterFlags":1,"typeFlags":0}
+            ]
+        }
+    }"#;
+    struct Quay {
+        base: TestWorld,
+    }
+    impl GotoWorld for Quay {
+        fn time(&self) -> f64 { self.base.time() }
+        fn random_a(&mut self) -> &mut dyn crate::ai::random::Random { self.base.random_a() }
+        fn random_b(&mut self) -> &mut dyn crate::ai::random::Random { self.base.random_b() }
+        fn resolve(&mut self, r: UnitRef) -> Option<Resolved> { self.base.resolve(r) }
+        fn leader(&mut self, r: UnitRef) -> Option<NavUnit> { self.base.leader(r) }
+        fn remembered(&mut self, target: u64) -> Option<Vec3> { self.base.remembered(target) }
+        fn clear_above(&mut self, from: Vec3, unit: &NavUnit) -> bool { self.base.clear_above(from, unit) }
+        fn follow_far(&mut self) -> f64 { self.base.follow_far() }
+    }
+    impl Swbf2GotoWorld for Quay {
+        fn as_goto_world_mut(&mut self) -> &mut dyn GotoWorld { self }
+        // The quay ends at z = 12: water beyond it, with no floor at any height.
+        fn foot(&mut self, p: Vec3) -> Option<Vec3> {
+            (p.z <= 12.).then_some(Vec3::new(p.x, 0., p.z))
+        }
+        fn column_floor(&mut self, p: Vec3) -> Option<Vec3> {
+            self.foot(p)
+        }
+        fn line_of_walk(&mut self, _a: Vec3, _b: Vec3, _unit: &NavUnit) -> bool {
+            true
+        }
+        fn attaches_floorless_goals(&self) -> bool {
+            true
+        }
+    }
+    let parsed = json::parse_bytes(payload.as_bytes()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&parsed, None, None, PlannerOptions::default()).unwrap();
+    let mut world = Quay { base: TestWorld::new(31) };
+    let mut unit = make_soldier(1, Vec3::new(0.5, 0., 0.), false);
+    let mut helper = Swbf2GroundGoto::new(nav.new_control());
+    let goal = Vec3::new(30., 0., 14.);
+    assert!(world.foot(goal).is_none() && world.column_floor(goal).is_none(), "no floor under the goal");
+    nav.swbf2_ground_goto(&mut helper, &mut unit, &mut world, goal, GotoMode::Route);
+    let refused = nav.swbf2.as_ref().unwrap().refusals.0[super::RouteRefusal::NoTargetFloor as usize];
+    assert_eq!(refused, 0, "a goal with no floor under it is not refused");
+    assert!(!helper.failed && helper.cursor.is_some(), "the walk is planned through the hubs");
 }

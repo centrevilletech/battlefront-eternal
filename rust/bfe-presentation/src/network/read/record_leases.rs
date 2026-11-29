@@ -27,7 +27,7 @@ impl Leases {
     pub fn begin(&mut self){
         if self.refs.is_empty(){return;}
         let count=self.changes[c::COUNT].max(0)as usize;
-        if count>l::LEASE_CHANGES{self.refused+=1;self.poisoned=true;}
+        if count>l::LEASE_CHANGES{self.refused=self.refused.saturating_add(1);self.poisoned=true;}
         for i in 0..count.min(l::LEASE_CHANGES){
             let change=self.changes[i+c::STRIDE];let id=(change.unsigned_abs()as usize).wrapping_sub(1);
             if id>=l::LEASES||!self.used[id]{continue;}
@@ -57,8 +57,8 @@ impl Leases {
     // share that identity, so a deferred correction cannot acquire the bytes
     // or input ACK of a later datagram that reused its output row.
     pub fn put(&mut self,row:&[f64;r::STRIDE],bytes:&[u8])->Option<usize>{
-        if bytes.len()>l::PAYLOAD{self.refused+=1;return None;}
-        let Some(id)=self.free.pop()else{self.refused+=1;return None;};
+        if bytes.len()>l::PAYLOAD{self.refused=self.refused.saturating_add(1);return None;}
+        let Some(id)=self.free.pop()else{self.refused=self.refused.saturating_add(1);return None;};
         let target=&mut self.records[id*r::STRIDE..][..r::STRIDE];target.copy_from_slice(row);
         target[r::PAIR] = -1.;target[r::PAYLOAD_OFFSET]=(id*l::PAYLOAD)as f64;target[r::PAYLOAD_LENGTH]=bytes.len()as f64;
         self.payloads[id*l::PAYLOAD..id*l::PAYLOAD+bytes.len()].copy_from_slice(bytes);

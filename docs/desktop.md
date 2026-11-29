@@ -211,21 +211,54 @@ server needs nothing new.
 
 ## Moving prepared content to another computer
 
-Choose **EXPORT CONTENT** on the main menu to save one `.bfepack` file.
-It includes the prepared maps, textures and their KTX2 copies, the 4x HUD,
-the movies' list, the Enhanced sound when it was prepared, SHA-256 checksums, and
-the unchanged preparation checkpoint/version records.
-It excludes the engine, player identity, settings, saves and preparation locks.
-Shared audio remains deduplicated; identical filename case variants work on
-Windows as well as Linux. Export is unavailable while preparation runs.
+Choose **EXPORT CONTENT** on the main menu to save one `.bfepack` file. With
+both games prepared, the app asks first: **BOTH GAMES** in one file, or
+**BATTLEFRONT (2004) ONLY** or **BATTLEFRONT II (2005) ONLY**. With one game
+prepared it saves that game. The file includes the prepared maps, textures and
+their KTX2 copies, the 4x HUD, the movies' list, the Enhanced sound when it was
+prepared, SHA-256 checksums, and the unchanged preparation checkpoint/version
+records. It excludes the engine, player identity, settings, saves and
+preparation locks. Files the prepared content shares (the 2005 game shares
+sound banks, streams and scripts between its maps through hard links) are
+stored once, so the file is about the size the prepared content takes on disk,
+not the size of every name copied out: a 2005 collection is about 5.5 GB in the
+file and on disk, against about 40 GB as plain copies, and a file of both
+games is about 9.6 GB. Identical filename case
+variants work on Windows as well as Linux. Export is unavailable while
+preparation runs.
 
-On the other computer, install the desktop client and choose **IMPORT CONTENT
-EXPORT** on first launch, or **IMPORT CONTENT** on the main menu. Select the
-file, wait for verification, then choose Main Menu. That computer needs neither
-a Steam directory nor the preparation toolchain. Imports stage in a
-new folder and become active only after every checksum passes. Cancellation or
-a damaged archive leaves the previous content selected. Allow about 7 GB free
-for a stock prepared collection, plus space for the downloaded archive.
+On the other computer, install the desktop client and choose **COPY FROM
+ANOTHER COMPUTER** on first launch, or **IMPORT CONTENT** on the main menu.
+Select the file and wait: the screen names the game it is copying, one row per
+game, and the time left. Then choose **MAIN MENU**. That computer needs neither
+a Steam directory nor the preparation toolchain. Imports stage in a new folder
+and become active only after every checksum passes. Cancellation or a damaged
+archive leaves the previous content selected. Importing one game keeps the
+other game this computer has prepared: it is brought into the new folder too,
+as hard links when both are on one drive, so it takes no extra space. A file
+holding a game this version cannot play, or 2005 content prepared by another
+version of the tools, is refused before anything is written. An import that
+was interrupted (the window closed, the computer stopped) leaves nothing in
+use; its unfinished folder is removed the next time the app starts or imports,
+and the import is simply run again.
+
+Shared files become hard links on NTFS (Windows), APFS (macOS) and the usual
+Linux file systems. exFAT and FAT drives have no hard links: there each shared
+file is copied, so the 2005 game needs its full plain size, and the import
+checks the free space for that first and says so. Allow about 5.5 GB free for
+the 2005 game and about 4 GB for the 2004 game on an ordinary drive, plus space
+for the file itself.
+
+How the file is laid out: a pack of one game is the archive earlier versions
+write and read (a stored ZIP whose first entry, `bfe-content-manifest.json`,
+lists every file with its size and SHA-256, and lists each file that shares
+another's bytes as an alias of the first path). A pack of both games keeps each
+game's archive whole under a folder named after the game (`swbf1/`, `swbf2/`),
+behind a small index (format `battlefront-eternal-content-pack`, version 2)
+that names the games and their sizes. Versions before this one decline a pack
+of both games without writing anything; a one-game file from this version
+still imports into them. Reading and writing stream in 64 KiB pieces, so even
+the 2005 game never needs more than a few hundred MB of memory.
 
 For later world updates, prepare and export a refreshed collection on the
 computer with the original game. An export also records original `.lvl` hashes
@@ -503,6 +536,27 @@ original recordings, and its note says the Enhanced sound isn't prepared.
 Multiplayer is unaffected: the content fingerprint leaves sound out. To add
 it later, the loader's YOUR GAME CONTENT screen has ADD ENHANCED SOUND, which
 prepares only those steps from the copy the folder was prepared from.
+
+The Enhanced sound is also the hungriest part: one long stream (a battle's
+music with its 5.1 and 7.1 copies) needs about 2 GB while it is made. So the
+sound stage plans with the memory free (`tools/zero_memory.py`: the system's
+available memory, or the room under the app's own cgroup limit where that is
+less, less a reserve of 1 GB or an eighth of the computer's memory) and never
+with swap: how many sound steps run at once, their workers and each one's
+share come from it, planned again whenever a sound step starts with none
+running; each step starts an item only while the estimated memory of the
+items running and its own fit its share and the memory free still leaves the
+reserve, one item always running. A step the system ends for memory runs
+again at half the workers and memory, then a quarter, keeping what it
+finished. The stream session lives in the content folder's `.locks`, not
+the system's temporary folder (which is memory on many Linux systems). If
+the system ends the app itself during the sound stage (a memory daemon ends
+the whole app), the client finds the `sound-stage.json` it keeps while the
+stage runs in the user data folder and runs the stage at half that width
+next time (`BFE_SOUND_WIDTH`); after three such runs, or when only sound
+steps failed, it turns the Enhanced sound off, says so on the preparing
+screen, and the game plays the original sound until ADD ENHANCED SOUND.
+Which items run beside which changes nothing in what each one makes.
 
 When the copy to prepare from is a different one from the one the app's own
 `game-data` folder was prepared from (or the folder records none), what is

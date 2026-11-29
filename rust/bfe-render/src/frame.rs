@@ -96,7 +96,9 @@ fn role_kind(role: usize) -> usize {
 fn channels(kind: usize) -> &'static [Channel] {
     use Channel::*;
     match kind {
-        K::FAR=>&[Input,Far,FarVertices],
+        // The far band's records (2005 Space ship parts) are skinned: their bones
+        // travel with them, or the far pass poses them with the near scene's.
+        K::FAR=>&[Input,Bones,Far,FarVertices],
         K::SCENE=>&[Input,Bones,Shadow,World,Far,FarVertices,Foliage,Canopies,Water,WaterInstances],
         K::TRANSPARENT=>&[Input,Shadow,Fx,FxData,FxMatrices,Water,WaterInstances,Transparent],
         K::SHADOW=>&[StaticShadow,Caster], K::VIEW=>&[Input,Bones,View,Fx,FxData,FxMatrices],
@@ -202,6 +204,9 @@ impl<C: HasContext,Md: MultiDraw> Renderer<C,Md> {
             } else if matches!(channel,Channel::FxData) && kind==K::TRANSPARENT {
                 current.max(4<<20)
             } else if matches!(channel,Channel::Interface) {
+                0
+            } else if matches!(channel,Channel::Bones) && kind==K::FAR && role!=R::FAR {
+                // Mirror and probe far views draw no instances: no bone bank.
                 0
             } else if matches!(channel,Channel::Input) && !(kind==K::SCENE || kind==K::VIEW || role==R::FAR) {
                 // Only scene, first-person view, and far-band packets carry instance records;

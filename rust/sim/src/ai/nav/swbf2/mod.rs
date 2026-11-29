@@ -270,7 +270,9 @@ impl Swbf2Nav {
             || graph.table(mask) < 0
             || !barriers.point_clear(from, radius, mask).0
             || !barriers.point_clear(to, radius, mask).0
-            || !self.floors.may_connect(graph, from, to, 0., mask)
+            // An objective walk's goal is attached as the game attaches it, by
+            // geometry if need be: its floors' groups do not decide.
+            || !budget.objective && !self.floors.may_connect(graph, from, to, 0., mask)
         {
             return None;
         }
@@ -301,6 +303,8 @@ impl Swbf2Nav {
                         initial,
                         nearby,
                         target_slack,
+                        budget.objective,
+                        budget.floorless,
                         &mut wrapped,
                     )
                 })

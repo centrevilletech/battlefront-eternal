@@ -361,6 +361,15 @@ impl HudModel {
         self.input[MAP_DRAW + M::MASK] = mask as f64;
         self.input[MAP_DRAW + M::RINGS] = 0.;
     }
+    /// The whole battlefield for a viewer without a player marker.
+    pub fn spectator_map(&mut self) {
+        self.batch.begin();
+        let centre = self.at(0.5, 0.5, false);
+        let size = (self.input[H::HEIGHT] - 70.).clamp(120., 650.);
+        self.write_map_draw(centre, size, true, false, false, 0);
+        self.battlefield();
+    }
+
     // The spawn screen's map (view: the layer's battlefield).
     pub(super) fn spawn_map(&mut self) {
         let size = 328. * (1024. / 800.);

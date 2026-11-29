@@ -19,5 +19,5 @@ The declarative JSON schemas under `rust/sim/schema/` define the tables and colu
 ### Single-Source-of-Truth Invariants
 
 1. **Zero Parallel Mirrors**: The Rust `Store` is the single authoritative representation of every entity in a battle. Neither the local battle thread in `bfe-client` nor the authoritative loop in `bfe-server` maintains a secondary object mirror of simulation entities.
-2. **Deterministic Snapshot & Replay**: `rust/sim` computes deterministic state digests (`world_hash` and `world_deep_hash`) and encodes wire snapshots directly from the `Store` columns.
+2. **Deterministic Snapshot & Replay**: `rust/sim` encodes wire snapshots directly from the `Store` columns, deterministically on every platform. Whole battles are compared by digests of their publications (`rust/bfe-client/tests/world_digest.rs`, and `rust/sim/tests/arm64_determinism.rs` across architectures); see [invariants.md](invariants.md), rule 2.
 3. **Read-Only Presentation Views**: `rust/bfe-presentation` and `rust/bfe-render` sample read-only published views and interpolated poses produced by `rust/sim` without mutating simulation state.

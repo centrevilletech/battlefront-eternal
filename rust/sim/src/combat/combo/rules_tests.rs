@@ -1671,3 +1671,55 @@ fn alignment_turn_follows_the_games_comparisons() {
     // stops at the left limit, as the 2005 game's comparisons give.
     assert_eq!(aligned_turn([-1.0, 0.0], 0.0), q);
 }
+
+#[test]
+fn a_click_begun_before_its_window_counts_when_let_go_inside_it() {
+    let press = || attr("Button", json!(["Fire", "Press"]));
+    let m = load(vec![
+        state("IDLE", vec![attr("Duration", json!([0])), edge("swing", vec![press()])]),
+        state(
+            "swing",
+            vec![
+                attr("Duration", json!([0.5])),
+                edge(
+                    "follow",
+                    vec![attr("TimeStart", json!([0.2])), attr("TimeEnd", json!([0.6])), press()],
+                ),
+                edge("IDLE", vec![]),
+            ],
+        ),
+        state(
+            "follow",
+            vec![attr("Duration", json!([0.3])), edge("extra", vec![press()]), edge("IDLE", vec![])],
+        ),
+        wait("extra"),
+    ])
+    .unwrap();
+    // Ticks at 60 Hz: the swing starts at tick 0, its window opens at tick 12 and it ends at tick 30
+    // (a window must still be open when the state ends, as the stock combos write it).
+    let run = |click: u32, held: u32| {
+        let mut s = ComboState::new(&m);
+        let mut entered = Vec::new();
+        for n in 0..60 {
+            let input = if n == 0 || n == click {
+                ComboInput::default().press(ComboButton::Fire)
+            } else if n > click && n < click + held {
+                ComboInput::default().hold(ComboButton::Fire)
+            } else {
+                ComboInput::default()
+            };
+            if tick(&m, &mut s, input).entered_state.is_some() {
+                entered.push(m.state_name(s.state));
+            }
+        }
+        entered
+    };
+    // Pressed two ticks early and let go inside the window: the follow-up queues.
+    assert_eq!(run(10, 4), ["swing", "follow", "IDLE"]);
+    // Pressed and let go before the window opens: it is not kept.
+    assert_eq!(run(10, 1), ["swing", "IDLE"]);
+    // Pressed inside the window, as before.
+    assert_eq!(run(14, 2), ["swing", "follow", "IDLE"]);
+    // A press used by the swing's window is not used again when let go in the next state.
+    assert_eq!(run(22, 12), ["swing", "follow", "IDLE"]);
+}

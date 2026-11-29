@@ -14,5 +14,6 @@ pub mod publication;
 pub mod runtime;
 pub mod setup;
 pub mod thread;
+pub mod tape;
 pub mod space;
 pub(crate) mod flight_view;

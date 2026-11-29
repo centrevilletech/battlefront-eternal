@@ -268,7 +268,9 @@ impl Session {
                 self.hull.flyer_tick(&mut world, STEP, &input, None);
             } else {
                 let input = Input { forward: axis(self.held, FORWARD, BACKWARD), right: axis(self.held, RIGHT, LEFT),
-                    turn: axis(self.held, TURN_RIGHT, TURN_LEFT), brake: self.held & (1 << crate::gen::ClientHeld::Space as u8) != 0 };
+                    turn: axis(self.held, TURN_RIGHT, TURN_LEFT), brake: self.held & (1 << crate::gen::ClientHeld::Space as u8) != 0,
+                    // A 2005 driver's boost request: the sprint hold his gesture latch keeps down.
+                    boost: self.hull.boost.is_some() && self.held & (1 << crate::gen::ClientHeld::Sprint as u8) != 0, boost_free: false };
                 self.hull.tick(&mut world, SUBSTEP, &input); self.hull.tick(&mut world, SUBSTEP, &input);
             }
             let pose = self.hull.pose.as_ref().unwrap(); self.from_walk = [pose.walk_phase, pose.walk_blend];

@@ -914,3 +914,173 @@ fn prepared_pilot_takes_the_space_flag_and_captures_it() {
     assert_eq!(b.team_points(1), points_before + 1, "the capture scores one point for the Republic");
     assert_eq!(carrier(&b), None, "a captured flag goes home");
 }
+
+// Measurement, not a check: every craft standing on its pad when each prepared
+// Space Assault mission starts, how high its origin stands over the deck under
+// its pad, its LandedHeight and the provisional collision rule it replaced.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_parked_craft_heights() {
+    if !prepared() {
+        return;
+    }
+    for (map, era) in [("spa1", "gcw"), ("spa3", "cw"), ("spa6", "cw"), ("spa7", "cw"), ("spa8", "gcw"), ("spa9", "gcw")] {
+        let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
+        let side = if era == "cw" { "rep" } else { "all" };
+        let options = Options {
+            family: GameFamily::Swbf2, mode: "ass".into(), practice_target: None, map: map.into(),
+            side: side.into(), unit: None, seed: 81, heroes: false, enhanced: false, name: None, bots: Bots::default(),
+        };
+        let selection = MissionSelection { family: GameFamily::Swbf2, map: map.into(), era: era.into(), mode: "ass".into(), seed: 81 };
+        let mut world = World::new();
+        let preferences = MissionPreferences { bots_per_team: Some(0), direct_spawn: true, ..Default::default() };
+        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        world.step_init(&admitted.setup);
+        let space = world.space().unwrap();
+        for f in space.fighters.iter().filter(|f| f.alive && f.state == SpaceFlightState::Landed) {
+            let Some(pad) = space.pads.get(f.pad_index) else { continue };
+            let p = &space.profiles[f.profile_index];
+            println!(
+                "PARKED {map} {:32} pad_y={:8.3} deck_y={:8.3} origin_over_deck={:6.3} landed_height={} provisional={:6.3}",
+                p.class_name, pad.position[1], pad.floor_y, f.position[1] - pad.floor_y,
+                p.landed_height.map_or("-".to_string(), |h| format!("{h:6.3}")),
+                -p.contact_bounds_min[1] + crate::space::flight::PROVISIONAL_GEAR_CLEARANCE_Y,
+            );
+        }
+    }
+}
+
+// Measurement, not a check: each Space craft's drawn lowest point in its parked
+// pose (the takeoff clip's first frame, posed as the client poses it), against
+// its LandedHeight: how far the drawn craft would hang over (+) or sink into (-)
+// the deck it rests on.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_parked_craft_drawn_gaps() {
+    if !prepared() {
+        return;
+    }
+    use bfe_content::value::Object;
+    use std::rc::Rc;
+    let mut seen = std::collections::BTreeSet::new();
+    for (map, era) in [("spa1", "gcw"), ("spa6", "cw"), ("spa8", "gcw")] {
+        let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
+        let side = if era == "cw" { "rep" } else { "all" };
+        let query = format!("?map={map}&side={side}&era={era}&ai=classic&seed=81&mission={map}{}_ass", &era[..1]);
+        let battle = bfe_content::battle::Battle::load_for_family(&bfe_content::battle::Loader::new(&files), GameFamily::Swbf2, map, &query).unwrap();
+        let floors = battle.swbf2.as_ref().map(|s| s.craft_model_floors.clone()).unwrap_or_default();
+        for s in &battle.sides {
+            let read = |name: &str| bfe_content::files::Files::read(&files, &format!("sides/{}/{name}", s.name));
+            let (Some(json), Some(buf), Some(index)) = (read("craftrigs.json"), read("craftrigs.bin"), read("craftrigs_index.bin")) else { continue };
+            let rigs = bfe_content::json::parse_bytes(&json).unwrap();
+            for rig in bfe_content::content::craft_rigs(&battle, &s.name, &rigs, &buf, &index).unwrap() {
+                let Some(def) = s.units.get(&rig.class) else { continue };
+                if !matches!(def.get("base").and_then(bfe_content::Value::as_str), Some("flyer" | "commandflyer")) || !seen.insert(rig.class.clone()) {
+                    continue;
+                }
+                let bones = bfe_content::Value::Object(Rc::new(Object::from_written(vec![(Rc::from("bones"), rig.bones.clone())])));
+                let desc = bfe_pose::rig::content::hull_records(&bfe_content::Value::Null, &bones, &[], Vec::new(), true);
+                let root = desc.bones.iter().position(|b| matches!(b.name.to_ascii_lowercase().as_str(), "dummyroot" | "dummy_root")).unwrap_or(0);
+                let mut hull = bfe_pose::rig::hull::HullRig::new(&desc);
+                let node = hull.tree.node_mut(hull.root);
+                node.matrix_auto_update = false;
+                node.matrix = three::Matrix4::default();
+                for (i, &n) in hull.bones.iter().enumerate() {
+                    let node = hull.tree.node_mut(n);
+                    node.copy_quaternion(&hull.bind_q[i]);
+                    node.position = hull.bind_p[i];
+                }
+                if let Some(source) = &rig.takeoff {
+                    let clip = bfe_pose::rig::content::clip(source);
+                    let mut pose = bfe_pose::Pose::new(hull.bones.len(), root as i32);
+                    pose.add(&clip, 0.0, 1.0, false);
+                    pose.apply_out();
+                    for (i, &n) in hull.bones.iter().enumerate() {
+                        if pose.w[i] > 1e-6 {
+                            let q = &pose.out[7 * i..];
+                            let node = hull.tree.node_mut(n);
+                            node.set_quaternion(q[0], q[1], q[2], q[3]);
+                            node.position.set(q[4], q[5], q[6]);
+                        }
+                    }
+                }
+                hull.tree.update_matrix_world(hull.root, true);
+                let mut bottom = f64::INFINITY;
+                for part in &rig.parts {
+                    let bone = part.record.get("bone").and_then(bfe_content::Value::as_str);
+                    let m = hull.named(bone).map(|id| hull.tree.node(id).matrix_world.elements);
+                    for v in part.data.chunks_exact(8) {
+                        let (x, y, z) = (f64::from(v[0]), f64::from(v[1]), f64::from(v[2]));
+                        let h = m.map_or(y, |m| m[1] * x + m[5] * y + m[9] * z + m[13]);
+                        bottom = bottom.min(h);
+                    }
+                }
+                let floor = floors.iter().find(|(m, _)| m.eq_ignore_ascii_case(&rig.model)).map(|&(_, f)| f);
+                let landed = crate::space::flight::class_landed_height(def, floor);
+                // The clip's own move of the root bone at its first and last frames.
+                let root_moves: Vec<String> = [0.0, 1.0].iter().map(|&lift| {
+                    let Some(source) = &rig.takeoff else { return "-".to_string() };
+                    let clip = bfe_pose::rig::content::clip(source);
+                    let mut pose = bfe_pose::Pose::new(hull.bones.len(), root as i32);
+                    pose.add(&clip, lift * source.duration, 1.0, false);
+                    pose.apply_out();
+                    if pose.w[root] <= 1e-6 {
+                        return "none".to_string();
+                    }
+                    let q = &pose.out[7 * root..];
+                    let b = hull.bind_p[root];
+                    format!("({:+.3},{:+.3},{:+.3})", q[4] - b.x, q[5] - b.y, q[6] - b.z)
+                }).collect();
+                let root_name = desc.bones.get(root).map_or("-".to_string(), |b| b.name.clone());
+                // The lowest drawn point at lift 0 and 1 with the root kept where it binds.
+                let bottoms: Vec<String> = [0.0, 1.0].iter().map(|&lift| {
+                    let Some(source) = &rig.takeoff else { return "-".to_string() };
+                    let clip = bfe_pose::rig::content::clip(source);
+                    let mut pose = bfe_pose::Pose::new(hull.bones.len(), root as i32);
+                    pose.add(&clip, lift * source.duration, 1.0, false);
+                    pose.apply_out();
+                    for (i, &n) in hull.bones.iter().enumerate() {
+                        let node = hull.tree.node_mut(n);
+                        if pose.w[i] > 1e-6 {
+                            let q = &pose.out[7 * i..];
+                            node.set_quaternion(q[0], q[1], q[2], q[3]);
+                            node.position.set(q[4], q[5], q[6]);
+                        } else {
+                            node.copy_quaternion(&hull.bind_q[i]);
+                            node.position = hull.bind_p[i];
+                        }
+                        if i == root {
+                            node.position = hull.bind_p[i];
+                        }
+                    }
+                    hull.tree.update_matrix_world(hull.root, true);
+                    let mut low = (f64::INFINITY, "", [0.0; 3]);
+                    for part in &rig.parts {
+                        let bone = part.record.get("bone").and_then(bfe_content::Value::as_str);
+                        let m = hull.named(bone).map(|id| hull.tree.node(id).matrix_world.elements);
+                        for v in part.data.chunks_exact(8) {
+                            let (x, y, z) = (f64::from(v[0]), f64::from(v[1]), f64::from(v[2]));
+                            let p = m.map_or([x, y, z], |m| [
+                                m[0] * x + m[4] * y + m[8] * z + m[12],
+                                m[1] * x + m[5] * y + m[9] * z + m[13],
+                                m[2] * x + m[6] * y + m[10] * z + m[14],
+                            ]);
+                            if p[1] < low.0 {
+                                low = (p[1], bone.unwrap_or("-"), p);
+                            }
+                        }
+                    }
+                    format!("{:.3}@{}({:.2},{:.2})", low.0, low.1, low.2[0], low.2[2])
+                }).collect();
+                println!("STRIPPED {map} {:32} bottom_lift0={} bottom_lift1={}", rig.class, bottoms[0], bottoms[1]);
+                println!(
+                    "DRAWN {map} {:32} bind_floor={:7.3} parked_bottom={:7.3} landed_height={} gap={} root={root_name} root_move_lift0={} lift1={}",
+                    rig.class, floor.unwrap_or(f64::NAN), bottom,
+                    landed.map_or("-".into(), |h| format!("{h:6.3}")),
+                    landed.map_or("-".into(), |h| format!("{:+6.3}", h + bottom)),
+                    root_moves[0], root_moves[1],
+                );
+            }
+        }
+    }
+}

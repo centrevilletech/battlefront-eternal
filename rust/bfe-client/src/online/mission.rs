@@ -114,6 +114,7 @@ pub struct Mission {
     /// The authority tick each roster slot's leaving countdown runs out, while he is outside the battlefield.
     leaving: Box<[Option<u32>; SLOTS]>,
     class_room: Option<wire::ClassRoom>,
+    specialists: [bfe_sim::battle::spawning::Specialists; 2],
     notices: VecDeque<NoticeAt>,
     sequence: u32,
     // The last observed place of each soldier, and the weapon each hand held.
@@ -178,6 +179,7 @@ impl Mission {
             classes: Box::new([None; SLOTS]),
             leaving: Box::new([None; SLOTS]),
             class_room: None,
+            specialists: Default::default(),
             notices: VecDeque::with_capacity(NOTICES),
             sequence: 0,
             poses: vec![None; l::SLOTS],
@@ -225,6 +227,7 @@ impl Mission {
         self.classes.fill(None);
         self.leaving.fill(None);
         self.class_room = None;
+        self.specialists = Default::default();
         self.poses.fill(None);
         self.own_leaving = None;
         (self.hit, self.hit_life, self.previous_lock) = (None, None, None);
@@ -232,7 +235,7 @@ impl Mission {
 
     /// Whether `schema` is one of the mission's world fields.
     pub fn carries(schema: u16) -> bool {
-        schema == wire::STATE_SCHEMA || schema == wire::SYSTEM_SCHEMA || schema == wire::FLAG_SCHEMA || schema == wire::HERO_OFFER_SCHEMA
+        schema == wire::STATE_SCHEMA || schema == wire::SYSTEM_SCHEMA || schema == wire::FLAG_SCHEMA || schema == wire::HERO_OFFER_SCHEMA || schema == wire::SPECIALIST_SCHEMA
     }
 
     /// Installs one world field, checked whole again: its revision and body,
@@ -253,6 +256,13 @@ impl Mission {
                     self.flags[usize::from(index)].1 = Some(FlagLook { team, map_scale: map_scale.map(f64::from), map_icon: text(map_icon), geometry: text(geometry) });
                 }
             }
+            return Ok(());
+        }
+        if schema == wire::SPECIALIST_SCHEMA {
+            let team = self.specialists.get_mut(id as usize).ok_or(INVALID)?;
+            let rows = wire::read_specialists(body)?;
+            if rows.iter().skip(self.admission.teams[id as usize].classes.len()).any(Option::is_some) { return Err(INVALID); }
+            *team = rows;
             return Ok(());
         }
         if schema == wire::HERO_OFFER_SCHEMA {
@@ -339,6 +349,10 @@ impl Mission {
             let (look, at) = (id & 0x100 != 0, usize::try_from(id & !0x100).map_err(|_| INVALID)?);
             if id >> 9 != 0 || at >= wire::FLAG_FIELDS { return Err(INVALID); }
             if look { self.flags[at].1 = None } else { self.flags[at].0 = None }
+            return Ok(());
+        }
+        if schema == wire::SPECIALIST_SCHEMA {
+            *self.specialists.get_mut(id as usize).ok_or(INVALID)? = Default::default();
             return Ok(());
         }
         if schema == wire::HERO_OFFER_SCHEMA {
@@ -481,6 +495,7 @@ impl Mission {
         out.deploying = out.deploy_ready && waits.is_some_and(|row| row.chosen);
         out.wave = waits.map(|row| row.due).filter(|due| *due > tick && !state.over);
         self.write_class_room(&mut out.class_room);
+        out.specialists = self.specialists;
 
         out.roster.clear();
         for (slot, row) in receiver.roster.rows() {

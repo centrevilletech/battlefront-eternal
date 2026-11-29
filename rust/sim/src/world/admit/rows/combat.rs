@@ -618,11 +618,19 @@ pub fn vehicle_missile_definition(def:&Value)->Result<Value,AdmitError> {
     Ok(Value::Object(std::rc::Rc::new(weapon)))
 }
 
+/// Mounted weapons in a 2005 battle carry their own lock and guidance fields.
+pub fn vehicle_weapon_for_family(family: bfe_family::GameFamily, def: &Value) -> Result<Value, AdmitError> {
+    match family {
+        bfe_family::GameFamily::Swbf1 => vehicle_missile_definition(def),
+        bfe_family::GameFamily::Swbf2 => Ok(def.clone()),
+    }
+}
+
 /// F2Firing.adopt registers the level-zero weapon before its ordnance. Return
 /// the derived object as well as the handles so the fleet can retain it for
 /// later services, without deriving an id from a hull or seat index.
 pub fn prepare_vehicle_weapon(cx:&mut super::Cx,authored:&Value,stage:Stage)->Result<((Value,DefId,Option<DefId>),super::Calls),AdmitError> {
-    let def=vehicle_missile_definition(authored)?;
+    let def = vehicle_weapon_for_family(cx.battle.family, authored)?;
     with_bindings(cx,stage,|bindings,strings| {
         if !def.same(authored) {
             bindings.derived_from(&def,authored)?;

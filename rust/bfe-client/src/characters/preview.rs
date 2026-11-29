@@ -22,6 +22,11 @@ use bfe_content_native::{
 use bfe_render::interface_resources::Style;
 use three::{Matrix4, Vector3};
 
+/// How long a newly selected class holds its weapon raised before its relaxed
+/// idle (60 Hz ticks): the 2005 roster raises Leia's and Chewbacca's weapons
+/// as soon as it is selected and lowers them about 2.2 s later.
+const RAISED_TICKS: u32 = 132;
+
 /// A skinned mesh of the stage: its rest pose and its draw parts. Positions and
 /// normals are skinned into `posed` and `turned` and streamed each frame.
 struct Mesh {
@@ -43,13 +48,13 @@ struct Staged {
     mesh: Option<Mesh>,
     drapes: Vec<(usize, Appearance)>,
     held: Vec<(u32, Vec<Appearance>)>,
-    blades: Vec<(usize, saber::Emitter, Appearance)>,
+    /// Joint, emitter, blade, Classic white glow and Enhanced tinted glow.
+    blades: Vec<(usize, saber::Emitter, Appearance, Appearance, Appearance)>,
 }
 
 pub(crate) struct Preview {
     models: Vec<Staged>,
     cloth: cloth::Pool,
-    blade_geometry: Option<u32>,
     arena: Arena,
     player: Player,
     model: Option<u32>,
@@ -58,6 +63,8 @@ pub(crate) struct Preview {
     scale: f64,
     /// Each joint's skinning matrix in the model's own space, this frame.
     bones: Vec<[f32; 16]>,
+    /// The saberEffects setting is Enhanced.
+    pub(super) saber_enhanced: bool,
 }
 
 fn style(material: &Material) -> Option<Style> {
@@ -184,7 +191,7 @@ impl Preview {
         Ok(Self {
             models: Vec::new(),
             cloth,
-            blade_geometry: None,
+            saber_enhanced: false,
             arena: Arena::new(1, joints.max(1))?,
             player: Player::default(),
             model: None,
@@ -196,7 +203,13 @@ impl Preview {
     }
 
     /// Admits one model's parts, in the order of the characters' models.
-    pub fn admit(&mut self, bridge: &mut Bridge, textures: &[u32], model: &assets::Model) -> Result<(), String> {
+    pub fn admit(
+        &mut self,
+        bridge: &mut Bridge,
+        textures: &[u32],
+        glow_texture: u32,
+        model: &assets::Model,
+    ) -> Result<(), String> {
         let mut staged = Staged::default();
         if let Some(mut mesh) = Mesh::new(bridge, &model.geometry)? {
             for (group, material) in &model.materials {
@@ -245,14 +258,8 @@ impl Preview {
                     if blades_off & 1u8.checked_shl(index).unwrap_or(0) != 0 {
                         continue;
                     }
-                    let geometry = match self.blade_geometry {
-                        Some(id) => id,
-                        None => {
-                            let id = saber::blade_mesh()?.register(&mut bridge.r, "interface/model")?;
-                            self.blade_geometry = Some(id);
-                            id
-                        }
-                    };
+                    let core_geometry =
+                        saber::blade_mesh(edge.emitter.core_cap())?.register(&mut bridge.r, "interface/model")?;
                     let mut style = appearance::style("model");
                     style.lit = Some(false);
                     style.transparent = Some(true);
@@ -264,8 +271,52 @@ impl Preview {
                         style.color = Some(serde_json::json!([r, g, b]));
                         style.opacity = Some(a);
                     }
-                    let blade = Appearance::new(bridge, geometry, 6, style, false, &[texture])?;
-                    staged.blades.push((mount.joint, edge.emitter, blade));
+                    let blade = Appearance::new(
+                        bridge,
+                        core_geometry,
+                        saber::BLADE_INDICES,
+                        style,
+                        false,
+                        &[texture],
+                    )?;
+                    let glow_geometry =
+                        saber::blade_mesh(edge.emitter.glow_cap())?.register(&mut bridge.r, "interface/model")?;
+                    let mut glow_style = appearance::style("model");
+                    glow_style.lit = Some(false);
+                    glow_style.transparent = Some(true);
+                    glow_style.blending = Some(2);
+                    glow_style.depth_test = Some(true);
+                    glow_style.opacity = Some(saber::GLOW_EMISSIVE);
+                    let halo = Appearance::new(
+                        bridge,
+                        glow_geometry,
+                        saber::BLADE_INDICES,
+                        glow_style,
+                        false,
+                        &[glow_texture as i32],
+                    )?;
+                    // Enhanced: the same strip in the blade's colour, as in battle.
+                    let tint = match (edge.trail, edge.texture) {
+                        (Some([r, g, b, _]), _) => [r, g, b],
+                        (None, None) => [edge.color[0], edge.color[1], edge.color[2]],
+                        (None, Some(_)) => [255, 255, 255],
+                    };
+                    let mut tinted_style = appearance::style("model");
+                    tinted_style.lit = Some(false);
+                    tinted_style.transparent = Some(true);
+                    tinted_style.blending = Some(2);
+                    tinted_style.depth_test = Some(true);
+                    tinted_style.color = Some(serde_json::json!(tint.map(|c| f64::from(c) / 255.)));
+                    tinted_style.opacity = Some(saber::ENHANCED_GLOW_EMISSIVE);
+                    let tinted = Appearance::new(
+                        bridge,
+                        glow_geometry,
+                        saber::BLADE_INDICES,
+                        tinted_style,
+                        false,
+                        &[glow_texture as i32],
+                    )?;
+                    staged.blades.push((mount.joint, edge.emitter, blade, halo, tinted));
                 }
                 staged.held.push((u32::try_from(mount.joint).unwrap_or(u32::MAX), held));
             }
@@ -308,8 +359,13 @@ impl Preview {
         let due = ((self.clock * 60.).floor() as u32).saturating_add(1);
         while self.tick < due {
             self.tick += 1;
+            // The 2005 selection screen opens on a gun class with its weapon
+            // raised (its alert idle) and lowers it after about two seconds
+            // (its relaxed idle); a stance without alert rows (every saber
+            // hero's) keeps its idle throughout.
             let state = State {
                 tick: self.tick,
+                alert: self.tick < RAISED_TICKS,
                 ..State::default()
             };
             self.player.publish(class, state, &mut pose);
@@ -342,7 +398,7 @@ impl Preview {
                     height = height.max(f64::from(vertex[1]));
                 }
             }
-            for (joint, emitter, _) in &staged.blades {
+            for (joint, emitter, _, _, _) in &staged.blades {
                 if let Some(hand) = pose.world.get(*joint) {
                     let mut local = inverse;
                     local.multiply(hand);
@@ -402,14 +458,24 @@ impl Preview {
             let mut camera = *view;
             camera.multiply(&stage).invert();
             let eye = [camera.elements[12], camera.elements[13], camera.elements[14]];
-            for (joint, emitter, blade) in &staged.blades {
+            for (idx, (joint, emitter, blade, white, tinted)) in staged.blades.iter().enumerate() {
+                let halo = if self.saber_enhanced { tinted } else { white };
                 let Some(hand) = pose.world.get(*joint) else { continue };
                 let mut local = inverse;
                 local.multiply(hand);
-                if let Some(strip) = emitter.strip(emitter.ends(&local, 1.), &eye) {
+                let ends = emitter.ends(&local, 1.);
+                if let Some(strip) = emitter.blade_strip(ends, &eye) {
                     let mut placed = stage;
                     placed.multiply(&strip);
-                    blade.simple(bridge, &mut records, &placed, view, projection, &appearance::body_look(blade.look, theme, build));
+                    let look = appearance::body_look(blade.look, theme, build);
+                    blade.simple(bridge, &mut records, &placed, view, projection, &look);
+                }
+                let s = saber::shimmer((idx as u32).wrapping_add(1), shown);
+                if let Some(glow_strip) = emitter.glow_strip(ends, &eye, s) {
+                    let mut placed = stage;
+                    placed.multiply(&glow_strip);
+                    let look = appearance::body_look(halo.look, theme, build);
+                    halo.simple(bridge, &mut records, &placed, view, projection, &look);
                 }
             }
         }

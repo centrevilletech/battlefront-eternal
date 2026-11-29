@@ -65,7 +65,7 @@ pub(super) fn draw(
         target_info(p, target, v.team, f);
     }
     if let Some(vehicle) = v.vehicle.as_ref() {
-        super::space::flight(p, vehicle, v.tick, f, takeoff_key);
+        super::space::flight(p, vehicle, v.tick, f);
     } else if let Some(body) = body {
         let awarded = body.role == Role::AwardedHero;
         let health = if awarded {
@@ -82,8 +82,10 @@ pub(super) fn draw(
         }
         gauge(p, "player1.energyFraction", body.stamina, f, None);
         equipment(p, &body.slots, v.tick, f);
-        if let Some(prompt) = v.enter_prompt {
-            super::space::tooltip(p, "", prompt);
+        // Boarding a vehicle or turret is a control hint; another boarding text stands alone.
+        let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
+        if let Some(prompt) = v.enter_prompt.filter(|_| !hinted) {
+            super::space::tooltip(p, prompt);
         }
     }
     scores(p, v);
@@ -94,6 +96,10 @@ pub(super) fn draw(
         radar(p, v, f);
     }
     timer(p, v);
+    capture(p, v, f);
+    if let Some((slot, opacity)) = v.tooltip {
+        super::space::hint(p, slot, opacity, takeoff_key);
+    }
     stats(p, v, f, &mut memory.stats);
     flags(p, v, f, &mut memory.flag_marks);
     hero_offer(p, v, hero_keys);
@@ -437,6 +443,42 @@ pub(super) fn team_color(same: bool) -> Color {
     }
 }
 
+/// The capture icon's picture in the HUD's art, the grey of its empty part (measured 192, 192,
+/// 194 in a recording of the 2005 game at Kashyyyk's cp3), and where it sits on the plane pinned to the window's
+/// right edge: its centre and side, measured on that recording at 720 lines (68 pixels square, its
+/// centre 85 pixels in from the right of the 4:3 picture and 2.5 below its middle).
+const CAPTURE_ICON: &str = "hud_flag_timer";
+const CAPTURE_GREY: Color = [192. / 255., 192. / 255., 192. / 255., 1.];
+const CAPTURE_AT: [f64; 2] = [933., 387.];
+const CAPTURE_SIDE: f64 = 72.5;
+
+/// The capture icon (see [`super::Capture`]), on foot only.
+fn capture(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
+    let Some(c) = v.capture.filter(|_| v.body.is_some() && v.vehicle.is_none()) else {
+        return;
+    };
+    let texture = p.art(CAPTURE_ICON);
+    if texture == 0 {
+        return;
+    }
+    let shade = |team: u8| if team == 0 { CAPTURE_GREY } else { team_color(team == v.team) };
+    let seconds = (f64::from(v.tick) + f64::from(f)) / 60.;
+    let top = match c.contested {
+        Some(team) if team != 0 && (seconds * 2.).floor() % 2. != 0. => shade(team),
+        _ => CAPTURE_GREY,
+    };
+    let share = f64::from(c.share.clamp(0., 1.));
+    let [x, y] = CAPTURE_AT.map(|at| at - CAPTURE_SIDE / 2.);
+    p.place([1., 0.5]);
+    if share > 0. {
+        p.image([x, y, CAPTURE_SIDE, CAPTURE_SIDE * share], texture, [0., 0., 1., share], top, 0);
+    }
+    if share < 1. {
+        let below = [x, y + CAPTURE_SIDE * share, CAPTURE_SIDE, CAPTURE_SIDE * (1. - share)];
+        p.image(below, texture, [0., share, 1., 1.], shade(c.team), 0);
+    }
+}
+
 fn bar_piece(p: &mut Painter<'_>, w: &Widget, amount: f64, color: Color) {
     let mut rect = w.rect;
     rect[2] *= amount;
@@ -480,6 +522,19 @@ pub(super) fn gauge(
     f: f32,
     event: Option<Color>,
 ) {
+    faded_gauge(p, signal, observation, f, event, 1.);
+}
+
+/// `gauge` drawn at `opacity` (1 for the definition's own alpha), for a panel fading out.
+fn faded_gauge(
+    p: &mut Painter<'_>,
+    signal: &str,
+    observation: Gauge,
+    f: f32,
+    event: Option<Color>,
+    opacity: f32,
+) {
+    let opacity = f64::from(opacity.clamp(0., 1.));
     let layout = &p.catalog.layout;
     let Some(first) = layout.value_bindings("BarBitmap", signal).next() else {
         return;
@@ -492,7 +547,7 @@ pub(super) fn gauge(
             && !w.value.contains("Fraction")
     }));
     for w in pieces[..n].iter().flatten() {
-        bar_piece(p, w, 1., w.color);
+        bar_piece(p, w, 1., [w.color[0], w.color[1], w.color[2], w.color[3] * opacity]);
     }
     let (fills, n) = back_to_front(layout.value_bindings("BarBitmap", signal));
     for w in fills[..n].iter().flatten() {
@@ -521,10 +576,10 @@ pub(super) fn gauge(
                 base[0] * w.inherit[0],
                 base[1] * w.inherit[1],
                 base[2] * w.inherit[2],
-                w.color[3],
+                w.color[3] * opacity,
             ]
         } else {
-            [base[0], base[1], base[2], w.color[3]]
+            [base[0], base[1], base[2], w.color[3] * opacity]
         };
         bar_piece(p, w, amount, color);
     }
@@ -584,8 +639,11 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
         let layout = &p.catalog.layout;
         // Larger `ZOrder` lies further back: backdrop, weapon, count, infinity.
         if let Some(w) = layout.named(backdrop) {
+            // Both equipment backings measure 150 pixels per model unit at 720 lines,
+            // before the widget's scale. Their origin stays fixed beside the ammo text.
+            let scale = w.scale.map(|axis| axis * (160. / super::paint::MODEL_UNIT));
             p.place(w.pin);
-            p.model(&w.mesh, w.at, w.scale, w.color);
+            p.model(&w.mesh, w.at, scale, w.color);
         }
         let art = layout.mesh(mesh, slot.icon);
         if let Some(w) = layout.mesh_info(model, art) {
@@ -1026,10 +1084,28 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) -> Option<[f64; 4]> {
     Some(rect)
 }
 
+/// The game's PC text "Shield", the line under a shielded target's bar.
+const SHIELD_NAME: &str = "66049aa8";
+
+/// The bar colour of a target of no team, and of a target the reticle has left while its panel
+/// fades: the HUD's own light text colour, as the game's frames show it.
+const NEUTRAL: Color = [192. / 255., 224. / 255., 224. / 255., 1.];
+
+/// A text widget's colour at `opacity` of its own alpha.
+fn faded(color: Color, opacity: f32) -> Color {
+    [color[0], color[1], color[2], color[3] * f64::from(opacity.clamp(0., 1.))]
+}
+
 /// The target's name and health at the top centre, or, once locked, the lock-on group at the
-/// lower right; the four corners of a lock around the target on screen.
+/// lower right; the four corners of a lock around the target on screen. A shielded target's bar
+/// gives its shield, with the "Shield" line under it. Once the reticle has left the target the
+/// panel keeps its last name and bar, the bar in the neutral colour, and fades out.
 fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
     let locked = t.lock != Lock::None;
+    let opacity = t.fading.unwrap_or(1.);
+    if opacity <= 0. {
+        return;
+    }
     let layout = &p.catalog.layout;
     let key = if locked {
         "player1.lockOnClassName"
@@ -1038,7 +1114,13 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
     };
     if let Some(w) = layout.binding("text", key) {
         p.place(w.pin);
-        p.game_label(w, w.at, w.color, t.name);
+        p.game_label(w, w.at, faded(w.color, opacity), t.name);
+    }
+    if t.shielded && !locked {
+        if let Some(w) = layout.binding("text", "player1.weapon1.target.shieldName") {
+            p.place(w.pin);
+            p.game_label(w, w.at, faded(w.color, opacity), Caption::Key(SHIELD_NAME));
+        }
     }
     if let Some(health) = t.health {
         let key = if locked {
@@ -1046,7 +1128,8 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
         } else {
             "player1.weapon1.target.healthFraction"
         };
-        gauge(p, key, health, f, Some(team_color(t.team == team)));
+        let color = if t.fading.is_some() || t.team == 0 { NEUTRAL } else { team_color(t.team == team) };
+        faded_gauge(p, key, health, f, Some(color), opacity);
     }
     let Some(bounds) = t.bracket.filter(|_| locked) else {
         return;
@@ -1224,7 +1307,26 @@ fn timer(p: &mut Painter<'_>, v: &BattleView<'_>) {
     };
     let left = timer.due.saturating_sub(v.tick).div_ceil(60);
     p.place(w.pin);
-    p.game_text(w, w.at, w.color, format_args!("{:02}:{:02}", left / 60, left % 60));
+    p.game_text(w, w.at, w.color, format_args!("{}", Clock(left)));
+}
+
+/// Seconds as the game's definition of the mission clocks formats them (`NumberToTime`
+/// "%m:%02s"): whole minutes without a leading zero, then two-digit seconds.
+struct Clock(u32);
+
+impl std::fmt::Display for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{:02}", self.0 / 60, self.0 % 60)
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[test]
+    fn a_mission_clock_has_no_leading_zero_on_its_minutes() {
+        let text = |seconds| super::Clock(seconds).to_string();
+        assert_eq!([text(187), text(42), text(0), text(725)], ["3:07", "0:42", "0:00", "12:05"]);
+    }
 }
 
 #[cfg(test)]

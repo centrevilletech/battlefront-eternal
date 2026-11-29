@@ -239,6 +239,7 @@ impl Work {
         settings: &AppSettingsStore,
         audio: Arc<SharedAudioRouter>,
         server_target: &Option<String>,
+        record: bool,
         pace: Pace,
         mut load: impl FnMut() -> glow::Context + 'static,
     ) -> Result<(), String> {
@@ -264,7 +265,7 @@ impl Work {
                             playlist_index,
                         } => {
                             let scene = tx.clone();
-                            Message::Instant(BattleController::prepare_instant_action(
+                            let result = BattleController::prepare_instant_action(
                                 &content_root,
                                 request,
                                 playlist_index,
@@ -274,7 +275,19 @@ impl Work {
                                 move |prepared| {
                                     let _ = scene.send(Message::Scene(prepared));
                                 },
-                            ))
+                            );
+                            if let (true, Ok(battle)) = (record, &result) {
+                                if let Err(error) = super::replays::record(battle, &content_root, &snapshot.paths.user_data_dir.join("replays")) {
+                                    eprintln!("Could not record this battle: {error}");
+                                }
+                            }
+                            Message::Instant(result)
+                        }
+                        BattleLoadTarget::Replay(target) => {
+                            let scene = tx.clone();
+                            Message::Instant(super::replays::open(&content_root,target,textures,move |prepared| {
+                                let _=scene.send(Message::Scene(prepared));
+                            }))
                         }
                         BattleLoadTarget::Online { launch } => {
                             let map = tx.clone();
@@ -341,7 +354,8 @@ impl Work {
                 Message::Map(family, id) => self.map = Some((family, id)),
                 Message::Online(admitted) => {
                     self.rx = None;
-                    let admitted = match admitted?.sit_out() {
+                    let score_dir=record.then(||settings.paths.user_data_dir.join("replays"));
+                    let admitted = match admitted?.sit_out(score_dir.as_deref()) {
                         Ok((sitting, launch)) => {
                             self.sitting = Some((Box::new(sitting), launch));
                             eprintln!("battle loading: sitting this battle out");
@@ -351,7 +365,7 @@ impl Work {
                     };
                     let load = load.take().ok_or("battle display opened twice")?;
                     self.opening = Some(Box::pin(async move {
-                        BattleController::open_online(&root, admitted, size, &settings, &audio, load).await
+                        BattleController::open_online(&root, admitted, size, &settings, record, &audio, load).await
                     }));
                     eprintln!("battle loading: server admitted; preparing display resources");
                 }
@@ -477,21 +491,29 @@ mod tests {
         let mut pacing = Pacing::default();
         let mut opening = stepped(120);
         let mut frames = 0;
+        let mut spent = 0.;
         let result = loop {
             frames += 1;
             let began = std::time::Instant::now();
             pacing.frame(visible(60.));
             let result = pacing.steps(&mut opening, visible(60.));
+            let took = began.elapsed().as_secs_f64();
+            spent += took;
             if let Some(result) = result {
                 break result;
             }
-            // One frame's steps end at its budget plus the step under way.
-            assert!(began.elapsed().as_secs_f64() < 1. / 60. + 25. * MS, "frame {frames}");
+            // One frame's steps end at its budget plus the step under way, and
+            // never before the earlier build's whole budget.
+            assert!(took < 1. / 60. + 25. * MS, "frame {frames}: {took} s");
+            assert!(took >= STEP_BUDGET, "frame {frames}: {took} s");
         };
         assert_eq!(result, Ok(120));
         assert!(opening.is_none());
-        // 120 ms of steps at about 13 ms a frame: more than eight frames, fewer than twenty.
-        assert!((9..20).contains(&frames), "{frames} frames");
+        // At least 120 ms of steps (a host's 1 ms sleeps may take longer), at
+        // about 13 ms a frame and never less than 10 ms: several steps a frame,
+        // so the count follows the time the steps took, not a fixed number.
+        assert!(spent >= 120. * MS, "{spent} s");
+        assert!(frames > 1 && f64::from(frames) <= spent / STEP_BUDGET + 1., "{frames} frames in {spent} s");
         // Once the loading screen's length is over, the rest runs in one frame.
         let mut opening = stepped(60);
         assert_eq!(Pacing::default().steps(&mut opening, Pace { interval: 1. / 60., due: true, drawn: MS, left: -0.1 }), Some(Ok(60)));

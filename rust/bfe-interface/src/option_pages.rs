@@ -326,7 +326,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
 
     // Convert every schema entry belonging to `page` into a formatted `OptionsItem` row.
     for spec in options_for(page) {
-        if spec.key == "exhaustEffects" && ctx.battle_family != Some(GameFamily::Swbf2) {
+        if matches!(spec.key, "exhaustEffects" | "saberEffects") && ctx.battle_family != Some(GameFamily::Swbf2) {
             continue;
         }
         let label = say(&ctx.strings, spec.label_key, spec.label);
@@ -1113,6 +1113,7 @@ mod tests {
             let context = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
             let rows = build_option_items("video", &Settings::new(), &context);
             assert_eq!(rows.iter().any(|row| row.id == "exhaustEffects"), family == Some(GameFamily::Swbf2));
+            assert_eq!(rows.iter().any(|row| row.id == "saberEffects"), family == Some(GameFamily::Swbf2));
         }
     }
 
@@ -1301,7 +1302,7 @@ mod tests {
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "displayMode");
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
-            assert!(!opts.items.iter().any(|row| row.id == "exhaustEffects"));
+            assert!(!opts.items.iter().any(|row| row.id == "exhaustEffects" || row.id == "saberEffects"));
             assert_eq!(opts.items[32].id, "deathCamera");
         } else {
             return Err("expected Options widget on videoPage".into());

@@ -59,6 +59,13 @@ impl ShellHost {
         }
         true
     }
+    pub(super) fn watch_selected(&mut self) {
+        if let Some(row) = self.browser.selected().cloned() {
+            let kind = if self.browser.source() == Source::Lan { MultiplayerKind::Lan } else { MultiplayerKind::Online };
+            self.app.join_browser_role(row, kind, &mut self.browser, true);
+        }
+    }
+
     /// JOIN on a server row: joins it, or, when every battle it plays needs a
     /// game this player has not prepared, opens finding and preparing that game
     /// (`ShellApp::join_browser_server`; the button reads ADD BATTLEFRONT II).

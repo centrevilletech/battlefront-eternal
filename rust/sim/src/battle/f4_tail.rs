@@ -93,7 +93,11 @@ fn retire_before_phase(w: &mut Root) -> u32 {
 pub(crate) fn install_rules_for_test(w: &mut Root, mut rules: RuleSet) -> Option<()> { try_install(w, &mut rules) }
 
 pub(crate) fn event_rules_mut(w: &mut Root) -> Option<&mut super::rules::events::EventDriven> {
-    match &mut w.battle.tail.as_mut()?.owner.tail.rules {
+    event_rules_mut_in(&mut w.battle)
+}
+
+pub(crate) fn event_rules_mut_in(battle: &mut BattleOwner) -> Option<&mut super::rules::events::EventDriven> {
+    match &mut battle.tail.as_mut()?.owner.tail.rules {
         RuleSet::EventDriven(mode) => Some(mode),
         RuleSet::Conquest => None,
     }
@@ -340,6 +344,14 @@ impl Root {
         for (r, v) in self.sim.store.vehicle.iter() {
             visit(r.slot, self.sim.strings.units(v.name), v.alive, v.position, v.health);
         }
+    }
+
+    /// A 2005 ground hull's boost energy, whether it boosts and whether its bar is spent, by its place in
+    /// the store; None for a hull without a boost. An observation for tests and tools.
+    pub fn vehicle_boost(&self, hull: u32) -> Option<(f64, bool, bool)> {
+        let (_, v) = self.sim.store.vehicle.iter().find(|(r, _)| r.slot == hull)?;
+        if v.flying { return None; }
+        Some((v.power?, v.boosting == Some(true), v.boost_exhausted == Some(true)))
     }
 
     /// Every living vehicle with a seat held: its place in the store, its class name, its speed, the

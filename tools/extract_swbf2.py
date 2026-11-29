@@ -119,13 +119,17 @@ RIGGED_BASES = ("flyer", "commandflyer", "hover", "walker", "commandwalker")
 def _prop_dict(cls):
     """Last value per key from a class's ordered (key, value) props."""
     out = {}
+    spellings = {}
     for k, v in (cls or {}).get("props", ()):
-        out[k] = v
+        folded = k.lower()
+        name = spellings.setdefault(folded, zero_swbf2.ODF_SPELLINGS.get(folded, k))
+        out[name] = v
     return out
 
 
 def _prop_list(cls, key):
-    return [v for k, v in (cls or {}).get("props", ()) if k == key]
+    folded = key.lower()
+    return [v for k, v in (cls or {}).get("props", ()) if k.lower() == folded]
 
 
 def _prop(cls, key, default=None):
@@ -592,7 +596,7 @@ def _summarize_placed_objects(records, classes_by_lower, locl, world_regions, an
         base = ((cls or {}).get("base") or "").lower()
         if base not in LIVE_OR_SPECIAL_BASES and rec["name"].lower() not in animated_names:
             continue
-        props = dict(rec["props"])
+        props = _prop_dict(rec)
         matrix = mat4(rec["xfrm"])
         entry = {
             "name": rec["name"],
@@ -999,6 +1003,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         if model in folded_models:
             live_model_names.add(model)
         for key, reference in cls.get("props", ()):
+            key = zero_swbf2.ODF_SPELLINGS.get(key.lower(), key)
             if key not in variant_keys or not reference.split():
                 continue
             variant = reference.split()[0].lower()
@@ -1324,24 +1329,25 @@ def _loadout_swbf2(props, soldier=False):
     sections = []
     cur_sec = None
     for k, v in props:
-        if k == "WeaponSection":
+        k = k.lower()
+        if k == "weaponsection":
             cur_sec = {"section": v, "weapons": []}
             sections.append(cur_sec)
-        elif k.startswith("WeaponName"):
+        elif k.startswith("weaponname"):
             suffix = k[len("WeaponName"):]
             if cur_sec is not None and not suffix:
                 cur_sec["weapons"].append({"weapon": v})
             else:
                 idx = int(suffix) if suffix.isdigit() else 0
                 numbered.setdefault(idx, {})["weapon"] = v
-        elif k.startswith("WeaponAmmo"):
+        elif k.startswith("weaponammo"):
             suffix = k[len("WeaponAmmo"):]
             if cur_sec is not None and not suffix and cur_sec["weapons"]:
                 cur_sec["weapons"][-1]["ammo"] = v
             else:
                 idx = int(suffix) if suffix.isdigit() else 0
                 numbered.setdefault(idx, {})["ammo"] = v
-        elif k.startswith("WeaponChannel"):
+        elif k.startswith("weaponchannel"):
             suffix = k[len("WeaponChannel"):]
             if cur_sec is not None and not suffix and cur_sec["weapons"]:
                 cur_sec["weapons"][-1]["channel"] = v
@@ -1698,6 +1704,8 @@ def extract_common_swbf2(shared):
                     if parsed_c:
                         wanted.add(parsed_c["texture"])
                         cloth_by_model.setdefault(parsed_c["model"].lower(), []).append(parsed_c)
+    if "lightsabreglow" in textures:
+        wanted.add("lightsabreglow")
 
     tex_paths = _write_textures_once(write_textures, textures, wanted, out / "textures")
     language = text_language(core_data, GAME, family="swbf2")

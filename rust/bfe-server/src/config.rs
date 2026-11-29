@@ -267,6 +267,11 @@ pub struct ServerConfig {
     /// Whether players see the names of other players over them (`showNames`, the game's "Show
     /// Player Names", on by default): a session flag every client's drawing reads.
     pub show_names: bool,
+    /// Let spectators see both armies and fly a camera. Otherwise send only the lobby table.
+    pub world_spectators: bool,
+    pub record_replays: bool,
+    /// Resolved by the operator when loading this configuration.
+    pub replay_directory: Option<PathBuf>,
     /// UDP game port and `/info` HTTP port (`config.gamePort ?? 18451`).
     pub game_port: Option<u16>,
     /// Optional bind address for the UDP game port and `/info` HTTP listener (`config.bind ?? null`).
@@ -333,6 +338,9 @@ impl Default for ServerConfig {
             friendly_fire: true,
             min_players: 0,
             show_names: true,
+            world_spectators: false,
+            record_replays: false,
+            replay_directory: None,
             game_port: None,
             bind: None,
             discovery: true,
@@ -464,6 +472,10 @@ impl ServerConfig {
         if let Some(n) = number("minPlayers", 0..=64, &mut bad) {
             cfg.min_players = n as u32;
         }
+        if let Some(b) = flag("recordReplays", &mut bad) { cfg.record_replays = b; }
+        if let Some(b) = flag("worldSpectators", &mut bad) {
+            cfg.world_spectators = b;
+        }
         if let Some(b) = flag("showNames", &mut bad) {
             cfg.show_names = b;
         }
@@ -537,6 +549,8 @@ impl ServerConfig {
             "ai",
             "friendlyFire",
             "minPlayers",
+            "worldSpectators",
+            "recordReplays",
             "showNames",
             "aiDifficulty",
             "aiUnitsPerTeam",
@@ -622,6 +636,10 @@ impl ServerConfig {
         }
         if self.min_players != 0 {
             map.insert("minPlayers".to_string(), json!(self.min_players));
+        }
+        if self.record_replays { map.insert("recordReplays".into(), Value::Bool(true)); }
+        if self.world_spectators {
+            map.insert("worldSpectators".into(), Value::Bool(true));
         }
         if !self.show_names {
             map.insert("showNames".to_string(), Value::Bool(false));

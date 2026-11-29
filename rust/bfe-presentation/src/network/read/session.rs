@@ -289,6 +289,13 @@ impl Session {
             self.copy(saved, self.current);
             self.current = Some(saved); }
         self.copy(l::BASELINES + at, base);
+        if self.serial == !0 {
+            // Preserve the eviction order when the fixed assembly store outlives its serial.
+            let mut order: [usize; l::ASSEMBLIES] = std::array::from_fn(|i| i);
+            order.sort_unstable_by_key(|&i| (self.assemblies[i].created, i));
+            for (rank, i) in order.iter().enumerate() { self.assemblies[*i].created = rank as _; }
+            self.serial = l::ASSEMBLIES as _;
+        }
         self.serial += 1;
         self.assemblies[at] = Assembly { active: true, tick, baseline, created: self.serial, ..Default::default() };
         at }
@@ -381,7 +388,7 @@ impl Session {
         result }
     // Missing entity or correction baselines are recoverable loss, not malformed
     // presentation frames. Keep the missing count and leave the part unacknowledged.
-    fn missing(&mut self) { self.missed += 1;
+    fn missing(&mut self) { self.missed = self.missed.saturating_add(1);
         self.header[h::VALID] = 0.; }
     // decodeWorld first stages wire-ordered changes without mutating an assembly.
     // Every delta reads the named immutable base, including repeated field keys.
@@ -499,7 +506,7 @@ impl Session {
     // A retained-resource burst becomes recoverable loss, with no partial
     // gameplay application and no growth of the row or payload pools.
     fn publication_room(&mut self,count:usize)->Result<()>{
-        if count>self.leases.available(){self.leases.refused+=1;Err("snapshot publication full")}else{Ok(())}
+        if count>self.leases.available(){self.leases.refused=self.leases.refused.saturating_add(1);Err("snapshot publication full")}else{Ok(())}
     }
     fn emitted_field_count(&self) -> usize {
         if !self.swbf2 {
@@ -977,5 +984,37 @@ mod storage_tests {
         assert_eq!(session.emitted_field_count(), 1);
         session.fields[0].hidden = true;
         assert_eq!(session.emitted_field_count(), 0);
+    }
+}
+
+/// Public entity and world data of the newest fully assembled publication.
+/// The player's correction and personal sections stay in their owning session.
+pub struct RecordedSnapshot<'a> {
+    snapshot: &'a Snapshot,
+    bank: &'a FieldBank,
+}
+impl Session {
+    pub fn recorded_snapshot(&self) -> Option<RecordedSnapshot<'_>> {
+        let held = self.ring.last().map(|&index| &self.snapshots[index]);
+        let public = self.assemblies.iter().enumerate().filter(|(_, a)| a.active && a.count > 0 && a.received == a.count)
+            .map(|(index, _)| &self.snapshots[l::BASELINES + index]);
+        held.into_iter().chain(public).max_by(|a,b| a.tick.total_cmp(&b.tick))
+            .map(|snapshot| RecordedSnapshot {snapshot,bank:&self.bank})
+    }
+}
+impl RecordedSnapshot<'_> {
+    pub fn tick(&self) -> u32 { self.snapshot.tick as u32 }
+    pub fn epoch(&self) -> u32 { self.snapshot.epoch as u32 }
+    pub fn slots(&self) -> impl Iterator<Item=(u16, bool, [f64; r::STRIDE])> + '_ {
+        self.snapshot.order.iter().map(|&slot| {
+            let entry = &self.snapshot.entries[slot];
+            (slot as u16, entry.wide, entry.values())
+        })
+    }
+    pub fn fields(&self) -> impl Iterator<Item=(u32, u16, u32, &[u8])> + '_ {
+        self.snapshot.world.iter().map(|&index| {
+            let f = &self.bank.meta[index as usize];
+            (f.id, f.schema, f.generation, self.bank.get(f.handle))
+        })
     }
 }

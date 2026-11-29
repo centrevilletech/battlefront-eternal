@@ -2,6 +2,8 @@
 
 pub mod settings_json;
 
+pub mod replay;
+
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;

@@ -610,6 +610,31 @@ fn frame_publish_ignores_stale_records_on_secondary_far_roles_and_counts_bone_tr
     assert_eq!(r.instances.overflow.dropped_bones, 13);
 }
 
+// The far band's skinned records keep the bones published with them, even
+// after the near scene writes its own bones over the shared bank.
+#[test]
+fn the_far_packet_restores_its_own_bones_over_the_near_scenes() {
+    let mut r = synthetic_renderer(1024);
+    r.frame_reserve();
+    r.frame_begin();
+    let far: Vec<f32> = (0..32).map(|i| 1.0 + i as f32).collect();
+    r.core.bones[..32].copy_from_slice(&far);
+    r.frames.meta[R::FAR * M::LEN + M::RECORDS] = 0.0;
+    r.frames.meta[R::FAR * M::LEN + M::BONES] = 2.0;
+    assert!(r.frame_publish(R::FAR));
+    r.core.bones[..32].fill(-7.0);
+    r.frames.meta[R::NEAR * M::LEN + M::RECORDS] = 0.0;
+    r.frames.meta[R::NEAR * M::LEN + M::BONES] = 2.0;
+    assert!(r.frame_publish(R::NEAR));
+    // Mirror and probe far views carry no bones and still publish.
+    for role in [R::MIRROR0_FAR, R::PROBE0] {
+        r.frames.meta[role * M::LEN + M::BONES] = 0.0;
+        assert!(r.frame_publish(role));
+    }
+    r.frame_aux(&mut Targets, R::FAR).unwrap();
+    assert_eq!(&r.core.bones[..32], &far[..]);
+}
+
 #[test]
 fn native_casters_keep_stable_slots_reuse_free_slots_and_count_saturation() {
     let mut r = synthetic_renderer(1024);

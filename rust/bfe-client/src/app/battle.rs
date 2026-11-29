@@ -89,7 +89,7 @@
 //! ## Escape Pause Menu (`PauseMenu`)
 //! - **Instant Action Mode**: Exposes `RESUME`, `RESPAWN`, `RESTART MISSION`
 //!   (`PauseRestartMode::Custom`), `OPTIONS`, `CONTROLS`, `QUIT TO MAIN MENU`,
-//!   and `EXIT TO WINDOWS`. While open, pauses the 60 Hz world thread (`world.set_paused(true)`).
+//!   and `EXIT TO <system>`. While open, pauses the 60 Hz world thread (`world.set_paused(true)`).
 //! - **Online Mode**: Hides `RESTART MISSION` (`PauseRestartMode::Hidden`), enables
 //!   `PLAYER LIST` (`show_player_list = true`), and keeps the network session
 //!   running while the overlay is open.
@@ -187,14 +187,16 @@ fn next_online_launch(launch: &MultiplayerLaunch, next: Option<&crate::online::r
 
 /// Worker-owned admission results contain no GL objects or render-thread Rc values.
 pub struct InstantAdmission {
-    request: BattleRequest,
-    playlist_index: usize,
-    family: GameFamily,
-    map_id: String,
-    era: String,
-    mode: String,
-    world: WorldThread,
-    admitted: crate::local::thread::AdmittedWorldInfo,
+    pub(super) setup: Option<super::replays::LocalSetup>,
+    pub(super) playback: Option<super::replays::Playback>,
+    pub(super) request: BattleRequest,
+    pub(super) playlist_index: usize,
+    pub(super) family: GameFamily,
+    pub(super) map_id: String,
+    pub(super) era: String,
+    pub(super) mode: String,
+    pub(super) world: WorldThread,
+    pub(super) admitted: crate::local::thread::AdmittedWorldInfo,
 }
 pub struct OnlineAdmission {
     launch: MultiplayerLaunch,
@@ -215,15 +217,17 @@ impl OnlineAdmission {
     /// The map-free connection of a battle this join sits out, of either
     /// game, with the launch to carry on to the next battle; none for a battle
     /// it plays.
-    pub fn sit_out(self) -> Result<(crate::online::sitout::SitOut, MultiplayerLaunch), Self> {
+    pub fn sit_out(self, record:Option<&std::path::Path>) -> Result<(crate::online::sitout::SitOut, MultiplayerLaunch), Self> {
         use crate::online::sitout::{SitOut, Why};
         if self.graphics.is_some() {
             return Err(self);
         }
         let Some(expected) = self.selection.join.clone() else { return Err(self) };
-        let why = if self.gate.plays(self.selection.family) { Why::NoMap } else { Why::Unavailable };
+        let why = if self.launch.spectate { Why::Spectator } else if self.gate.plays(self.selection.family) { Why::NoMap } else { Why::Unavailable };
         let client = crate::online::lobby_client::LobbyClient::connect(self.endpoint, expected);
-        Ok((SitOut::new(client, self.target, self.server_info.query, why), self.launch))
+        let recording=record.and_then(|dir|crate::online::recording::Scores::create(dir,&self.selection,&self.server_info).map_err(|e|eprintln!("Score recording unavailable: {e}")).ok());
+        let mut session=SitOut::new(client,self.target,self.server_info.query,why);session.recording=recording;
+        Ok((session,self.launch))
     }
 }
 
@@ -295,7 +299,7 @@ pub enum BattleTransition {
     /// map-free session takes the battle's connection
     /// ([`BattleController::hand_over_sit_out`]).
     SitOutOnline,
-    /// Exit the entire application to the desktop (`EXIT TO WINDOWS`).
+    /// Exit the entire application to the desktop (`EXIT TO <system>`).
     ExitToWindows,
 }
 
@@ -367,6 +371,12 @@ pub struct MissionLauncher {
     pub points: [Option<u32>; 2],
     /// The game's own line for a class at its limit.
     pub closed_note: String,
+    /// The game's localized point deficit and unit-count formats.
+    pub point_note: String,
+    pub unit_note: String,
+    pub maximum_note: String,
+    pub specialists: [bfe_sim::battle::spawning::Specialists; 2],
+    pub personal_points: i32,
     /// The player's open hero offer as the spawn screen shows it: the game's
     /// question with the hero's name ("Play as %s?") and the seconds left.
     pub hero_offer: Option<(String, f64)>,
@@ -381,6 +391,29 @@ pub(super) fn unit_random() -> f64 {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u64(DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     (hasher.finish() >> 11) as f64 / (1u64 << 53) as f64
+}
+
+impl MissionLauncher {
+    pub fn specialist(&self, team: u8, index: usize) -> Option<bfe_sim::battle::spawning::Specialist> {
+        self.specialists.get(usize::from(team.checked_sub(1)?))?.get(index).copied().flatten()
+    }
+
+    pub fn specialist_note(&self, team: u8, index: usize) -> String {
+        let Some(row) = self.specialist(team, index) else { return String::new() };
+        let missing = row.points.saturating_sub(self.personal_points);
+        let reason = if missing > 0 {
+            self.point_note.replacen("%d", &missing.to_string(), 1)
+        } else if row.maximum.is_some_and(|max| row.alive >= max) {
+            self.closed_note.clone()
+        } else {
+            String::new()
+        };
+        let count = match row.maximum {
+            Some(max) => self.maximum_note.replacen("%d", &row.alive.to_string(), 1).replacen("%d", &max.to_string(), 1),
+            None => self.unit_note.replacen("%d", &row.alive.to_string(), 1),
+        };
+        if reason.is_empty() { count } else { format!("{reason}\n{count}") }
+    }
 }
 
 impl LiveSpawnPort {
@@ -749,6 +782,10 @@ impl SpawnPort for LiveSpawnPort {
             1 | 2 => self.rosters[usize::from(team == 2)].get(index).is_none_or(|c| c.eligible),
             _ => true,
         }
+    }
+
+    fn class_inspectable(&self, team: u8, index: usize) -> bool {
+        self.class_open(team, index) || self.mission.specialist(team, index).is_some()
     }
 
     fn deploy_wait(&self) -> Option<f64> {
@@ -1188,6 +1225,10 @@ pub struct BattleController {
     prediction_logged: f64,
     /// Escape on an online battle's end table: leave for the Multiplayer screen.
     leave_requested: bool,
+    watch_available: bool,
+    switch_role: bool,
+    seek_receiver: Option<Box<Receiver>>,
+    pub(super) playback: Option<super::replays::Playback>,
     /// Whether the local player was alive on the previous frame (used to detect death -> spawn screen).
     pub was_alive: bool,
     /// The player died and the spawn screen has not reopened for it yet.
@@ -1317,6 +1358,8 @@ impl BattleController {
             // admission announces it, and handed to the window at once: the
             // display resources are made while the world is still being built,
             // as a 2004 battle's are.
+            let setup = super::replays::LocalSetup { options: options.clone(), mission: Some((selection.clone(), preferences)),
+                request: request.clone(), index: playlist_index as u32, era: era.clone() };
             let (announce, announced) = std::sync::mpsc::channel::<(String, String)>();
             let map_name = map_id.as_str();
             let (admission, read) = std::thread::scope(|scope| {
@@ -1343,7 +1386,7 @@ impl BattleController {
             }
             let fingerprint = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(content_dir, family), family, &admitted.query)?;
             eprintln!("Instant Action {family:?}/{map_id}:{era}:{mode} {fingerprint}; world {}", admitted.query);
-            return Ok(InstantAdmission { request, playlist_index, family, map_id, era, mode, world, admitted });
+            return Ok(InstantAdmission { setup:Some(setup), playback: None, request, playlist_index, family, map_id, era, mode, world, admitted });
         }
         let files = DirFiles::new(content_dir, bfe_family::GameFamily::Swbf1);
         let bytes = files
@@ -1376,6 +1419,8 @@ impl BattleController {
         };
         let options = LocalOptions::world_from(battle, Some(player_name), population)?;
         let bots_fielded = options.bots.fielded;
+        let setup = super::replays::LocalSetup { options: options.clone(), mission: None,
+            request: request.clone(), index: playlist_index as u32, era: era.clone() };
         let spawn_screen = true;
         let mut query = options.query();
         query.push_str("&spawnscreen=1");
@@ -1400,6 +1445,7 @@ impl BattleController {
             return Err(format!("world admitted {} but the scene was read for {query}", admitted.query));
         }
         Ok(InstantAdmission {
+            setup:Some(setup), playback: None,
             request,
             playlist_index,
             family,
@@ -1433,6 +1479,7 @@ impl BattleController {
             eprintln!("battle settings: lamp lighting not applied: {err}");
         }
         let InstantAdmission {
+            setup: _, playback,
             request,
             playlist_index,
             family,
@@ -1444,16 +1491,18 @@ impl BattleController {
         } = world.await?;
         // Route the live battle sound mixer into `SharedAudioRouter`.
         let replicas = scene.online.as_mut().ok_or("missing online replicas")?;
-        if replicas.wire_bounds != admitted.wire_bounds {
+        if world.stream.is_none() && replicas.wire_bounds != admitted.wire_bounds {
             return Err("world and scene loaded different position bounds".into());
         }
         replicas.hud.auto_build = false;
         replicas.hud.show_squad_orders(settings.interface.get_string("aiMode") != "off");
 
         // Initialize the local `Receiver`, client-side `Replay`, and `Sender`.
-        let mut receiver = Box::new(Receiver::with_bounds(admitted.registry, admitted.wire_bounds));
+        let mut receiver = Box::new(if world.stream.is_some() {
+            Receiver::with_bounds(replicas.descriptor.clone(),replicas.wire_bounds)
+        } else {Receiver::with_bounds(admitted.registry,admitted.wire_bounds)});
         receiver.control_family = family;
-        if family == GameFamily::Swbf2 {
+        if world.stream.is_none() && family == GameFamily::Swbf2 {
             receiver.enable_local_infantry_view();
             if admitted.space_counts.fighters > 0 {
                 receiver.space = Some(crate::local::space::History::new(admitted.space_counts));
@@ -1479,6 +1528,10 @@ impl BattleController {
                 .take()
                 .ok_or("native prediction resources already admitted")?,
         );
+        if let Some(stream)=&world.stream {
+            stream.configure(&mut receiver,&replay,replicas.wire_bounds)?;
+            if let Some(space)=&replay.space { replicas.reserve_space_fleet(space.meta.counts.fighters); }
+        }
         let mut sender = Box::new(Sender::new(&replicas.turns));
         sender.set_swbf2_models(replicas.swbf2_turn_models.clone());
         sender.aim_scene=Some(replicas.shot_aim.clone());
@@ -1511,6 +1564,7 @@ impl BattleController {
         );
 
         crate::loading_work::frame().await;
+        let replay_camera = playback.as_ref().map(|_| camera.position);
         let leaving = super::leaving::LeavingFeed::load(&super::instant::content_root(content_dir, family), &map_id);
         let mut battle = Self::finish_init(
             &super::instant::content_root(content_dir, family),
@@ -1536,6 +1590,12 @@ impl BattleController {
             settings,
         )
         .await?;
+        if let Some(position) = replay_camera {
+            battle.spawn_ctrl.close(&mut battle.spawn_port);
+            battle.spawn_port.human.spectator = true;
+            battle.scene.spectator = Some(crate::spectator::Spectator::new(position));
+            battle.playback = playback;
+        }
         battle.leaving = leaving;
         Ok(battle)
     }
@@ -1589,12 +1649,13 @@ impl BattleController {
             let Some(id) = launch.listed_identity().map(str::to_string) else {
                 return Err("No server address specified for online join".to_string());
             };
-            let (server_info, selection, endpoint) = crate::online::info::prepare_listed(
+            let (server_info, selection, endpoint) = crate::online::info::prepare_listed_for_role(
                 &id,
                 content_dir,
                 &id_path,
                 &settings.player.profile_name,
                 launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
+                launch.spectate,
                 gate,
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
@@ -1632,13 +1693,14 @@ impl BattleController {
         'rounds: loop {
             let mut retry = true;
             for target in &targets {
-                match crate::online::info::prepare(
+                match crate::online::info::prepare_for_role(
                     target,
                     content_dir,
                     &id_path,
                     &settings.player.profile_name,
                     launch.password.as_ref().map(bfe_shell::screens::password::Secret::reveal),
                     launch.listed_identity(),
+                    launch.spectate,
                     gate,
                 ) {
                     Ok(ready) => {
@@ -1723,13 +1785,14 @@ impl BattleController {
         prepared: OnlineAdmission,
         size: [i32; 2],
         settings: &AppSettingsStore,
+        record: bool,
         _audio_router: &SharedAudioRouter,
         mut make_gl: impl FnMut() -> glow::Context,
     ) -> Result<Self, String> {
         let OnlineAdmission {
             launch,
             target,
-            server_info: _,
+            server_info,
             selection: chosen,
             endpoint,
             graphics,
@@ -1758,6 +1821,10 @@ impl BattleController {
 
         // Open the WebRTC / UDP session to `bfeserver`.
         let mut client = Box::new(OnlineClient::connect(endpoint, replicas, camera, target, chosen.query.clone())?);
+        if record {
+            client.receiver.recording = Some(crate::online::recording::Recording::new(settings.paths.user_data_dir.join("replays"), &chosen, &server_info, replicas.wire_bounds));
+        }
+        client.watch_expected = launch.spectate;
         client.receiver.control_family = chosen.family;
         client.sender.auto_spawn = false;
         // A 2005 match: nothing it sends is read before its signed answer names the
@@ -1766,6 +1833,7 @@ impl BattleController {
             client.expect_match(expected);
         }
 
+        let watching = launch.spectate.then_some(client.camera.position);
         let leaving = super::leaving::LeavingFeed::load(root.as_ref(), &map_id);
         let mut battle = Self::finish_init(
             root.as_ref(),
@@ -1785,6 +1853,12 @@ impl BattleController {
             settings,
         )
         .await?;
+        battle.watch_available = !server_info.spectators.unavailable();
+        if let Some(position) = watching {
+            battle.spawn_ctrl.close(&mut battle.spawn_port);
+            battle.spawn_port.human.spectator = true;
+            battle.scene.spectator = Some(crate::spectator::Spectator::new(position));
+        }
         battle.leaving = leaving;
         Ok(battle)
     }
@@ -1940,6 +2014,10 @@ impl BattleController {
             elapsed_s: 0.0,
             prediction_logged: 0.0,
             leave_requested: false,
+            watch_available: false,
+            switch_role: false,
+            playback: None,
+            seek_receiver: None,
             was_alive: false,
             death_screen_pending: false,
             death_classic: false,
@@ -1965,7 +2043,7 @@ impl BattleController {
     /// observes its mission before the battle is built; an online battle on the
     /// first frame after its first state.
     fn start_launcher(&mut self) -> Result<(), String> {
-        if self.launcher_started || !self.feed_launcher() {
+        if self.scene.spectator.is_some() || self.launcher_started || !self.feed_launcher() {
             return Ok(());
         }
         self.launcher_started = true;
@@ -2058,7 +2136,36 @@ impl BattleController {
         }
     }
 
+    pub(super) fn can_spectate(&self) -> bool {
+        (matches!(self.authority, BattleAuthority::InstantAction { .. }) || self.watch_available)
+            && !self.scoreboard_ctrl.ended && !self.scoreboard_ctrl.model.is_open()
+            && !self.pause_menu.is_open && !self.chat.is_open()
+    }
+
+    pub(super) fn toggle_spectator(&mut self) {
+        if !self.can_spectate() || self.playback.is_some() { return; }
+        if matches!(self.authority, BattleAuthority::Online { .. }) { self.switch_role = true; return; }
+        self.input.clear();
+        self.death_screen_pending = false;
+        if self.scene.spectator.take().is_some() {
+            self.spawn_port.human.spectator = false;
+            self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Start, self.height);
+            return;
+        }
+        let BattleAuthority::InstantAction { world, receiver, camera, .. } = &self.authority else { return };
+        if receiver.own.alive {
+            // Leaving to spectate counts no death and takes no match point.
+            world.send(WorldMessage::Spectate);
+        }
+        self.spawn_ctrl.close(&mut self.spawn_port);
+        self.spawn_port.pending_spawn = None;
+        self.first_life_spawned = false;
+        self.spawn_port.human.spectator = true;
+        self.scene.spectator = Some(crate::spectator::Spectator::new(camera.position));
+    }
+
     fn mission_overlay(&self) -> bool {
+        if self.scene.spectator.is_some() { return false; }
         match (&self.mission_screen, &self.scene.online) {
             (Some(screen), Some(replicas)) => screen.overlay(self.authority.receiver(),&replicas.hud),
             _=>false,
@@ -2163,6 +2270,11 @@ impl BattleController {
     /// - In `BattleAuthority::Online`, sends `request_team` (if changing teams) and
     ///   `request_spawn(team, class_reg_id, post_reg_id)` or `request_suicide` via `client.sender`.
     pub fn flush_spawn_requests(&mut self) {
+        if self.scene.spectator.is_some() {
+            self.spawn_port.pending_spawn = None;
+            self.spawn_port.pending_suicide = false;
+            return;
+        }
         if let Some(choice) = self.spawn_port.pending_spawn.take() {
             eprintln!("spawn requested: team={} class={} post={}", choice.team, choice.class_name, choice.post_name);
             self.first_life_spawned = true;
@@ -2266,6 +2378,11 @@ impl BattleController {
             ocean: settings.interface.get_string("oceanEffects"),
         };
         if let Err(err) = self.scene.set_water_settings(&water) { eprintln!("battle settings: water not applied: {err}"); }
+        let saber_enhanced = settings.interface.get_string("saberEffects") == "enhanced";
+        if saber_enhanced != self.scene.saber_enhanced {
+            eprintln!("battle sabers: {}", if saber_enhanced { "enhanced" } else { "classic" });
+        }
+        self.scene.saber_enhanced = saber_enhanced;
         // The effect looks the client reads the same two settings for.
         if let Some(online) = &mut self.scene.online {
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
@@ -2478,6 +2595,10 @@ impl BattleController {
         settings: &mut AppSettingsStore,
         _audio_router: &SharedAudioRouter,
     ) -> Result<Option<BattleTransition>, String> {
+        if let Some(playback) = &mut self.playback {
+            if playback.leave { return Ok(Some(BattleTransition::QuitToMainMenu)); }
+            if let Some(error)=playback.error.take(){return Err(error);}
+        }
         let elapsed_dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.frame_seconds += elapsed_dt;
         let frame_timer=self.scene.bridge.r.core.profile.clock();
@@ -2486,6 +2607,12 @@ impl BattleController {
         self.pause_page.save(settings);
         self.elapsed_s += elapsed_dt;
 
+        if std::mem::take(&mut self.switch_role) {
+            if let Some(mut launch) = self.online_launch().cloned() {
+                launch.spectate = !launch.spectate;
+                return Ok(Some(BattleTransition::NextOnlineBattle { launch }));
+            }
+        }
         if std::mem::take(&mut self.leave_requested) {
             return Ok(Some(BattleTransition::LeaveOnline { reason: None }));
         }
@@ -2612,7 +2739,7 @@ impl BattleController {
             || self.scoreboard_ctrl.model.is_open()
             || self.pause_menu.is_open
             || self.chat.is_open();
-        let active_gameplay = focused && !ui_captures_input;
+        let active_gameplay = focused && !ui_captures_input && self.scene.spectator.is_none();
         // Align render-thread steady allocation accounting with the 45-frame combat
         // warm-up window (`phase_frames == 45` in `script.rs`) so initial spawn and
         // welcome-snapshot presentation warm-up completes before steady counting starts.
@@ -2691,6 +2818,7 @@ impl BattleController {
         self.hero_offer_keys(accept, decline);
 
         let receive_timer=self.scene.bridge.r.core.profile.clock();
+        let hitch_receive=bfe_render::hitch::span("battle receive and present");
         let mut view: View = match &mut self.authority {
             BattleAuthority::InstantAction {
                 world,
@@ -2708,10 +2836,14 @@ impl BattleController {
                 // Stopped means what stops the world below: the pause menu or
                 // a hidden window. An unfocused window's world plays on and
                 // must keep getting commands (empty ones: input is shut).
-                let result_shown = self.mission_screen.is_some() && receiver.mission_score.is_some_and(|s| s.outcome.is_some());
+                let result_shown = self.playback.is_none() && self.mission_screen.is_some() && receiver.mission_score.is_some_and(|s| s.outcome.is_some());
+                let battle_dt = self.playback.as_ref().map_or(dt, |p| {
+                    if p.paused || world.latest_tick() >= f64::from(p.duration) { 0. }
+                    else { dt * f64::from(p.quarters) / 4. }
+                });
                 let halted = self.pause_menu.is_open || hidden || result_shown;
                 if !halted {
-                    *now_ms += dt * 1000.0;
+                    *now_ms += battle_dt * 1000.0;
                 }
                 world.set_paused(self.pause_menu.is_open || result_shown);
                 // As the client's local world thread: a battle without the window's
@@ -2719,7 +2851,19 @@ impl BattleController {
                 // freezes it); only a hidden window suspends it.
                 world.set_suspended(hidden);
                 world.set_friendly_fire(settings.interface.get_bool("friendlyFire"));
-                self.scene.infantry.poll(world, receiver, *now_ms)?;
+                if let Some(stream)=world.stream.as_mut().filter(|s|s.seeking) {
+                    stream.seeking=false;
+                    let replicas=self.scene.online.as_ref().ok_or("Missing replay scene.")?;
+                    let mut fresh=Box::new(Receiver::with_bounds(replicas.descriptor.clone(),replicas.wire_bounds));
+                    fresh.control_family=receiver.control_family;
+                    stream.configure(&mut fresh,replay,replicas.wire_bounds)?;
+                    *receiver=fresh;*now_ms=0.;
+                }
+                let seeking=if let Some(playback)=&mut self.playback {
+                    playback.poll_seek(world,receiver,&mut self.seek_receiver,now_ms)?
+                } else {false};
+                if !seeking {self.scene.infantry.poll(world, receiver, *now_ms)?;}
+
                 if self.frames == 60 {
                     eprintln!("local HUD publications: focused={} welcomed={} packets={} corrections={} alive={} active={} visible={}",
                         focused, receiver.welcomed, receiver.packets, receiver.corrections, receiver.own.alive,
@@ -2745,7 +2889,12 @@ impl BattleController {
                         continue;
                     }
                     self.keys_released = halted;
+                    if self.scene.spectator.is_some() { continue; }
                     cmd.first_person = Some(camera.first_person);
+                    // A 2005 driver's latched boost rides the command as the sprint hold, as it does online.
+                    if receiver.control_family == GameFamily::Swbf2 && extra.boost {
+                        cmd.held |= 1 << bfe_sim::gen::ClientHeld::Sprint as u8;
+                    }
                     trace_input(&cmd, &flight, &look, self.input.context(), receiver);
                     // A Space battle's pilot controls ride beside the command to the Space seat driver.
                     let pilot_controls = (receiver.control_family == GameFamily::Swbf2 && receiver.space.is_some())
@@ -2842,7 +2991,7 @@ impl BattleController {
                 camera.present(alpha_interp);
                 self.scene.bridge.r.core.profile.cpu("receive/predict",receive_timer);
                 self.scene
-                    .present_network(receiver, replay, &sender.history, camera, dt);
+                    .present_network_timed(receiver, replay, &sender.history, camera, battle_dt, dt);
                 super::bench::observe_tows(receiver);
                 receiver.publications.clear();
                 *camera.snapshot()
@@ -2896,6 +3045,8 @@ impl BattleController {
                 *client.camera.snapshot()
             }
         };
+        drop(hitch_receive);
+        let hitch_hud=bfe_render::hitch::span("battle state and HUD");
 
                 //
         // Track transitions of the local player's `own_alive` flag across frames:
@@ -2972,7 +3123,7 @@ impl BattleController {
         // emits awaitingSpawn only after the 4 s dying hold
         // completes (phase == Awaiting, corpse removed). Opening early hides
         // DeathShot and causes COMMIT_WAIT (1.0 s) to cancel an early SPAWN click.
-        if self.death_screen_pending
+        if self.death_screen_pending && self.scene.spectator.is_none()
             && (self.authority.family() == GameFamily::Swbf1 || self.mission_screen.is_some())
             && !own_alive
             && !self.scene.online.as_ref().is_some_and(|r| r.hud.over)
@@ -3036,12 +3187,19 @@ impl BattleController {
             }
             screen.set_theme(&self.pause_page.theme);
             screen.apply_bindings(&settings.interface);
-            !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,&view,
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32)
         } else {false};
         if mission_drawn {
             if !overlay_active && self.frames>2 {self.steady_frames+=1;}
+        } else if let Some(observer) = self.scene.spectator.as_ref().filter(|_| !overlay_active) {
+            self.scene.bridge.hud_model_update();
+            if observer.map() {
+                self.scene.bridge.hud_model.spectator_map();
+            } else {
+                self.scene.bridge.hud_model.batch.begin();
+            }
         } else if overlay_active {
             self.sync_ports_cold(&settings.player.profile_name);
             self.update_and_build_overlays(dt);
@@ -3053,9 +3211,10 @@ impl BattleController {
             }
         }
 
-        let full_sync = mission_drawn || self.frames == 0 || self.overlay_was_active || overlay_active;
+        let full_sync = self.scene.spectator.is_some() || mission_drawn || self.frames == 0 || self.overlay_was_active || overlay_active;
         self.overlay_was_active = overlay_active;
         self.scene.bridge.hud_sync_batch(full_sync);
+        drop(hitch_hud);
 
         // PageTheme is a compositor over the finished battle, just as its
         // CSS overlay is over the canvas. Defer only the pause UI until its
@@ -3063,9 +3222,11 @@ impl BattleController {
         let page_spawn=self.page_battle.spawn&&self.spawn_ctrl.is_open()&&!self.pause_menu.is_open;
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
-        if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
+        if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
         // The first world frame can precede the joining player's own correction.
+        // A spectator never deploys, so the mission camera does not hold for one.
         let mission_entry = self.mission_screen.is_some() && self.player_spawns == 0 && !own_alive
+            && self.scene.spectator.is_none()
             && !self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some());
         if page_spawn || mission_entry {self.page_battle.direct(&mut view);}
         let motion=match &self.authority{BattleAuthority::InstantAction{replay,..}=>replay.fleet.vehicle_motion(),BattleAuthority::Online{client,..}=>client.replay.fleet.vehicle_motion()};
@@ -3083,6 +3244,7 @@ impl BattleController {
         let kept=frozen&&pause_blur>=0.999&&self.pause_page.kept.as_ref()==Some(&key)&&self.pause_page.blur.show_kept(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer);
         if kept {
         } else if behind==super::page_battle::Backdrop::Draw {
+            let _hitch=bfe_render::hitch::span("scene draw");
             self.scene.draw(&view)?;
         } else {
             self.page_battle.show_behind(&mut self.scene,behind);
@@ -3555,6 +3717,22 @@ impl BattleController {
         repeat: bool,
         settings: &mut AppSettingsStore,
     ) {
+        if let (Some(playback), BattleAuthority::InstantAction { world, .. }) = (&mut self.playback, &mut self.authority) {
+            if playback.key(code, down && !repeat, world) { return; }
+        }
+        if code == "F6" && self.can_spectate() {
+            if down && !repeat { self.toggle_spectator(); }
+            return;
+        }
+        if !self.pause_menu.is_open && !self.scoreboard_ctrl.model.is_open() && !self.chat.is_open() {
+            if let Some(observer) = &mut self.scene.spectator {
+                if code != "Escape" {
+                    observer.key(code, down, repeat);
+                    return;
+                }
+                observer.release();
+            }
+        }
         if self.authority.family() == GameFamily::Swbf2 {
             if let Some(trigger) = InputTrigger::from_dom_code(code) {
                 if self.handle_overlay_binding(trigger, down, repeat, settings) { return; }
@@ -3897,6 +4075,7 @@ impl BattleController {
         down: bool,
         settings: &mut AppSettingsStore,
     ) {
+        if self.scene.spectator.is_some() && !self.is_overlay_open() { return; }
         if self.handle_overlay_binding(InputTrigger::Mouse(button), down, false, settings) { return; }
         let pt = to_interface(
             self.cursor_px[0],
@@ -3998,6 +4177,7 @@ impl BattleController {
     /// scrolls the scoreboard table when `ScoreboardController` is open, or cycles
     /// the player's active weapon slot in `self.input` during 3D combat.
     pub fn handle_wheel(&mut self, delta_y: f64, settings: &mut AppSettingsStore) {
+        if self.scene.spectator.is_some() && !self.is_overlay_open() { return; }
         if !self.spawn_ctrl.is_open() && !self.scoreboard_ctrl.model.is_open() && delta_y != 0. {
             let trigger = if delta_y < 0. { InputTrigger::WheelUp } else { InputTrigger::WheelDown };
             if self.handle_overlay_binding(trigger, true, false, settings) {
@@ -4674,14 +4854,14 @@ mod family_tests {
                 fallbacks: vec![second],
                 player_name: "Pilot".into(),
                 refused: None,
-                password: None,
+                password: None, spectate: false,
             };
             let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
             let root = std::path::Path::new("/nonexistent/content");
             let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, |_, _| {});
             if sits_out {
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));
-                assert!(admission.sit_out().is_ok(), "{refusing}: sat out, with no scene");
+                assert!(admission.sit_out(None).is_ok(), "{refusing}: sat out, with no scene");
             } else {
                 let refused = prepared.err().unwrap_or_default();
                 assert!(refused.contains("does not know") || refused.contains("two games"), "{refusing}: {refused}");
@@ -4735,6 +4915,43 @@ fn dispatch_online_spawn(
 #[cfg(test)]
 #[path = "../../../bfe-server/tests/common/mod.rs"]
 mod invented;
+
+#[cfg(test)]
+mod local_own_shot_tests {
+    use bfe_family::GameFamily;
+
+    // A local 2005 battle draws the player's body from the world's own ticks:
+    // no arsenal of his is replayed in this client, so no shot of his is shown
+    // at the trigger press, and the world's record of each must not be taken
+    // as already heard (nor its first-person shoot as already played). An
+    // online body that this client replays still shows its own shots.
+    #[test]
+    fn a_local_battles_drawn_body_leaves_the_players_shots_to_the_world() {
+        let dir = std::env::temp_dir().join(format!("bfe-client-local-shots-{}", std::process::id()));
+        let root = dir.join("content");
+        let folder = GameFamily::Swbf2.content_dir(&root);
+        super::invented::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = crate::online::replay::Replay::new(&content).unwrap();
+        let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        receiver.enable_local_infantry_view();
+        let mut own = crate::online::receiver::Own { id: 3., generation: 1., alive: true, tick: 10., ..Default::default() };
+        for tick in [10., 11.] {
+            own.tick = tick;
+            own.position[0] = tick;
+            receiver.infantry_view.as_mut().unwrap().publish(&own);
+        }
+        receiver.own = own;
+        receiver.clock.shown = 10.5;
+        let sender = crate::online::input::Sender::new(&[]);
+        replay.present_local_infantry(&receiver, &sender);
+        assert!(replay.body.is_some(), "the local body is drawn");
+        assert!(replay.shots.is_empty(), "no shot is replayed here");
+        assert!(!replay.ahead(), "the world's records are the player's shots in a local battle");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 #[cfg(test)]
 mod offered_content_tests {

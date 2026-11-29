@@ -300,9 +300,9 @@ pub(crate) fn blow_apart_in(w: &mut crate::world::owner::World, reference: Ref<U
 /// heroes' fixed melee packet. A blade's absent direction remains absent in
 /// Turret.onDamaged rather than fabricating a known directional damage source.
 pub(crate) fn hit_body_packet_in(w: &mut crate::world::owner::World, body: Ref<crate::gen::Body>, packet: super::impacts::HitPacket,
-    owner: OrdnanceOwner, direction: Option<Vector3>, mut services: f3::WorldServices<'_>) {
+    owner: OrdnanceOwner, direction: Option<Vector3>, point: Option<Vector3>, mut services: f3::WorldServices<'_>) {
     crate::units::f3_props::struck_in(w, body, packet, owner, direction, services.reborrow());
-    crate::units::f3_hulls::struck_in(w, body, packet, owner, services.reborrow());
+    crate::units::f3_hulls::struck_in(w, body, packet, owner, point, services.reborrow());
     // 2005 space battles only: a craft's body.
     if w.space.is_some() { crate::space::struck_in(w, body, packet, owner); }
 }
@@ -347,6 +347,10 @@ pub(crate) fn hit_packet_in(w: &mut crate::world::owner::World,
     // Friendly Fire scales the health and shield paths independently of the
     // authored health category. A head effect still occurs before rejection.
     let (team, human, attacker) = owner_facts_in(&w.sim, &mut w.units, owner);
+    // A 2005 bot's round on the head counts only on the hardest difficulty.
+    let head = part == Nullable::Value(HitPart::Head)
+        && super::impacts::head_counts(w.movement.family(), human,
+            w.ai.battle().is_some_and(|battle| battle.settings.difficulty.borrow().hard()));
     // Take only the victim. The shooter was committed by fireRound before
     // F1 entered this service, including an instant catch-up bolt's hit.
     let defs = super::module::defs_in(&mut w.combat);
@@ -366,7 +370,7 @@ pub(crate) fn hit_packet_in(w: &mut crate::world::owner::World,
             &packet,
             health_scale,
             scale,
-            part == Nullable::Value(HitPart::Head),
+            head,
             v(point),
             Some(v(direction)),
             attacker,

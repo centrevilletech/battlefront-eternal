@@ -113,3 +113,12 @@ target device. Report render-thread CPU, world ticks, GPU cost, memory and input
 latency separately. A stopped world or software renderer cannot qualify a
 performance improvement. Existing measurements and their scope are in
 [performance.md](performance.md) and [render-performance.md](render-performance.md).
+
+## Watching Instant Action
+
+Choose **Spectate** on either game's deployment screen, or press **F6** during
+play to relinquish the current life. The local world keeps running. Left and
+Right follow living soldiers and vehicles on either team. **F** switches to
+free flight with mouse look, WASD movement, Space to rise, C to descend and
+Shift for speed. **M** opens the battlefield map. **F6** returns to deployment.
+The camera follows published lives and sends no player input to the authority.

@@ -108,7 +108,13 @@ fn native_host_entries_preserve_context_refusals_and_unknown_players() {
 fn turret_holder_keeps_camera_parse_order_bind_rig_and_aim_limits() {
     let instance = json(r#"{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,2,3,4,1],"settings":{"TurretNodeName":"DRUM","AimerNodeName":"gun","PilotPosition":"seat","PilotAnimation":"drive","PitchLimits":"-10 35","AimerPitchLimits":"-10 35","YawLimits":"90 270","TrackCenter":"1 2 3","EyePointOffset":"0.0 1.5.0 -2.0"}}"#);
     let model = json(r#"{"bones":[{"name":"drum","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},{"name":"gun","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},{"name":"hp_fire1","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,2,1]},{"name":"seat","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,-1,1]}]}"#);
-    let geometry = bodies::turret_geometry(&instance, &model, 6).unwrap();
+    // The 2005 gun turns where its aimer and its view both allow (-10..35 up within the view's -35..10); the
+    // 2004 gun wherever either allows.
+    let deg = std::f64::consts::PI / 180.;
+    let swbf2 = bodies::turret_geometry(&instance, &model, 6, true).unwrap();
+    assert_eq!(swbf2.settings.gun_pitch_limits, [-10. * deg, 10. * deg]);
+    let geometry = bodies::turret_geometry(&instance, &model, 6, false).unwrap();
+    assert_eq!(geometry.settings.gun_pitch_limits, [-35. * deg, 35. * deg]);
     assert_eq!(geometry.settings.camera_eye, [0.,1.5,0.]);
     assert_eq!(geometry.settings.camera_center, [0.,1.5,0.]);
     assert_eq!(geometry.settings.pivot, [0.,1.,0.]);

@@ -172,9 +172,17 @@ or on a server, can mix battles from both.
   systems, or fly into its hangar and fight on board. Bots fly too.
 - **Ground vehicles.** The 2005 game's hovers, walkers and ground flyers, with
   their seats, weapons and bot drivers ([vehicles](docs/vehicles.md)).
+  Walkers stand on their legs, walk at their class speed and step sideways,
+  each gun fires from its own muzzles, and turrets aim within the limits
+  their classes give. Ground vehicles boost on their energy bar, and hulls
+  take extra damage on the weak spots their classes name.
 - **Its own rules and look.** A Battlefront II battle plays by that game's
   rules, with sprint and the forward roll on foot, and shows its own
-  controls, loading screen, HUD, spawn screen and scoreboard.
+  controls, loading screen, HUD, spawn screen and scoreboard. Officer and
+  specialist classes unlock with the match points you earn in the battle,
+  and each mission limits how many players can take a class, as in the 2005
+  game. The [parity page](docs/parity.md) sets the numbers the simulation
+  uses beside the values in your own copy of the game.
 
 | Map | Clone Wars | Galactic Civil War |
 | --- | --- | --- |
@@ -209,15 +217,15 @@ or on a server, can mix battles from both.
   but neither side gains a command post or loses reinforcements in a five-minute
   bot battle. Two-flag CTF is playable in both eras.
 - **Known differences.** Some mission sounds are still missing. Bots still
-  stand around on some Conquest maps. In Clone Wars Conquest on Mustafar, bots
-  spent 59% of their time standing still, up from 53% in the same test before
-  the navigation changes.
+  stand around on some Conquest maps: in a short bot battle on Mustafar they
+  spent about 57% of their time standing still, and about 50% on Jabba's
+  Palace.
 - **Two-flag CTF.** Players can capture flags on every map offering this
   mode. In hour-long bot battles, neither team captured a flag on Geonosis
   (Clone Wars), Mustafar (Galactic Civil War), Mygeeto (both eras) or
   Polis Massa (Clone Wars).
-- **Space Hoth.** Past about 1,100 m, the Star Destroyer's hull and shield
-  domes can turn see-through.
+- **Capital ship rooms.** The shield generator's glass tank is brighter
+  than in the 2005 game.
 - **Galactic Conquest, the campaign and split screen** are planned.
 
 ### In both games
@@ -240,13 +248,19 @@ or on a server, can mix battles from both.
   direct connect, and hosting from the app. A server behind a home router is
   reached directly when the routers allow it (hole punching), else through
   the project's relay. No account needed.
+- **Spectating and replays.** Choose Spectate on the deployment screen to
+  follow the battle with a chase camera, free flight or the battlefield map.
+  Dedicated servers seat up to eight spectators outside the teams and show
+  them the public scoreboard unless the server's operator allows cameras.
+  Record Instant Action battles and online matches and play them back from
+  Replays in the main menu.
 - **One launcher.** Start with only Battlefront (2004), only Battlefront II
   (2005) or both, and add the other game later from the main menu.
 - **Your copies stay yours.** The app finds Steam, GOG Galaxy, Heroic, EA/Origin and Amazon installs. You
   can also choose a retail PC install or a mounted game disc. It prepares
   the data in your user folder and
-  only ever reads your installation. Prepared data can be exported and
-  imported on another computer.
+  only ever reads your installation. Prepared data of one game or both can
+  be exported to one file and imported on another computer.
 - **Friends.** Steam can show you as playing Battlefront Eternal, and Discord
   Rich Presence shows the map and server.
 
@@ -267,6 +281,11 @@ additions as options, each one CLASSIC or ENHANCED in the menus:
   steam effects, and the ocean and sky can each be drawn the 2004 way or the
   enhanced way ([rendering](docs/rendering.md)). Battlefront II (2005)
   battles draw that game's own Light Bloom, with a setting to turn it off.
+  Their Engine Exhaust option draws Enhanced craft exhaust with a hot core,
+  a plume that grows with speed and heat haze that bends the scene behind
+  it; it starts on Enhanced on the Balanced and High Quality presets.
+  Lightsabers are drawn at the 2005 game's blade width and glow, with an
+  Enhanced look you can choose.
 - **Menus.** The front end can look like Battlefront (2004), Battlefront II
   (2005) or Eternal's own theme.
 
@@ -413,10 +432,12 @@ and building the packages.
   releases carry them so servers set up with the updater keep updating
   ([server updates](docs/server-updates.md)).
 - `docs/`: design and behaviour notes, starting with the
-  [architecture overview](docs/architecture.md).
+  [crate map](docs/crate-map.md), the [invariants](docs/invariants.md) and
+  the [architecture overview](docs/architecture.md).
 
 ## Documentation
 
+- [Crate map](docs/crate-map.md) and [invariants](docs/invariants.md): read both before changing code
 - [Development and playtesting](docs/development.md)
 - [Desktop app, packages and first launch](docs/desktop.md) and [updates](docs/desktop-updates.md)
 - [Dedicated server](docs/native-server.md) and [server updates](docs/server-updates.md)
@@ -426,7 +447,7 @@ and building the packages.
 - [Rendering](docs/rendering.md), [render performance](docs/render-performance.md) and [audio](docs/audio.md)
 - [Classic AI](docs/ai.md) and [Enhanced AI](docs/ai-enhanced.md)
 - [Vehicles](docs/vehicles.md), [menus](docs/menus.md) and the [HUD](docs/hud.md)
-- [Game file formats](docs/formats.md) and the [feature audit](docs/feature-audit.md)
+- [Game file formats](docs/formats.md), the [feature audit](docs/feature-audit.md) and the [parity page](docs/parity.md) with its [harness](docs/parity-harness.md)
 
 ## Planned
 
@@ -465,7 +486,8 @@ Bug reports and pull requests are welcome, and Battlefront II reports are
 especially useful right now: say which game and map you were playing and
 what the 2005 game does differently. Read [CONTRIBUTING.md](CONTRIBUTING.md)
 first: never commit original game files or code taken from the original
-games. Report security problems privately as described in
+games, and read the [crate map](docs/crate-map.md) and the
+[invariants](docs/invariants.md) before changing code. Report security problems privately as described in
 [SECURITY.md](SECURITY.md).
 
 ## License

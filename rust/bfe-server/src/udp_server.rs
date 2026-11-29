@@ -73,6 +73,7 @@ pub struct ConnectedPeer {
     pub superseded: u64,
     /// Set for a peer admitted to sit the battle out (`"missing-content"` or
     /// `"content-mismatch"`): it has chat and the lobby scoreboard, no world.
+    pub watching: bool,
     pub sitting_out: Option<&'static str>,
 }
 
@@ -93,6 +94,7 @@ pub enum WorldPeerEvent {
         /// A 2005 match's plan with this client: what its input packets may
         /// carry, as its sender decides by the same plan. None in a 2004 battle.
         plan: Option<revisions::Plan>,
+        spectator: bool,
     },
     /// A client admitted to sit the battle out: it lacks the active map's
     /// content. Only a server whose rotation includes the 2005 game does this.
@@ -298,6 +300,8 @@ struct PollSink<'a, F: FnMut(&str) -> bool> {
     descriptor: Option<&'a Descriptor>,
     max_players: usize,
     active_players: usize,
+    active_spectators: usize,
+    world_spectators: bool,
     /// The password a joining player must give, when the server has one.
     password: Option<&'a crate::config::Password>,
     is_banned: &'a mut F,
@@ -472,7 +476,14 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
             );
         }
         // Reject new joins once active player count reaches `maxPlayers` (`peers.size >= maxPlayers`).
-        if self.active_players >= self.max_players {
+        if let Some(request) = hello.get("spectate") {
+            match request.as_str() {
+                Some("world") if !self.world_spectators => return refused("This server allows only scoreboard spectators."),
+                Some("world" | "scores") => {}
+                _ => return refused("Unknown spectator view."),
+            }
+            if self.active_spectators >= 8 { return refused("The spectator slots are full."); }
+        } else if self.active_players >= self.max_players {
             return AdmitDecision::reject(close_code::REJECTED as u64, "The server is full.");
         }
         // A 2005 client names the match discovery described and the record
@@ -496,9 +507,14 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
     }
 
     fn on_session(&mut self, session_id: u32, client: &ClientInfo, remote: SocketAddr, rtt: f64) {
-        self.active_players += 1;
-        self.admitted
-            .push((session_id, client.clone(), remote, rtt, sit_out(&client.hello, self.fingerprint, self.descriptor.is_some())));
+        let mut reason = sit_out(&client.hello, self.fingerprint, self.descriptor.is_some());
+        if let Some(view) = client.hello.get("spectate") {
+            self.active_spectators += 1;
+            if view == "scores" || reason.is_some() { reason = Some("spectator"); }
+        } else {
+            self.active_players += 1;
+        }
+        self.admitted.push((session_id, client.clone(), remote, rtt, reason));
     }
 
     fn on_message(&mut self, session_id: u32, lane: Lane, text: bool, bytes: &[u8]) {
@@ -569,6 +585,7 @@ pub struct UdpGameServer {
     pub max_players: usize,
     /// The password a joining player must give (`password` in the config); none: anyone may join.
     pub password: Option<crate::config::Password>,
+    pub world_spectators: bool,
     /// Maximum simultaneous sessions allowed from one network prefix (`maxPlayersPerAddress`).
     pub max_players_per_address: usize,
     /// Per-client outbound `state` lane token-bucket rate in bytes/sec (`stateBytesPerSecond`).
@@ -651,6 +668,7 @@ impl UdpGameServer {
             by_prefix: HashMap::new(),
             max_players,
             password: None,
+            world_spectators: false,
             max_players_per_address,
             state_bytes_per_second,
             content,
@@ -675,6 +693,8 @@ impl UdpGameServer {
     }
 
     /// Returns the list of currently connected 64-hex player identities (`players: () => [...peers.keys()]`).
+    pub fn player_count(&self) -> usize { self.peers.values().filter(|peer| !peer.watching).count() }
+
     pub fn players(&self) -> Vec<String> {
         self.peers.keys().cloned().collect()
     }
@@ -846,6 +866,7 @@ impl UdpGameServer {
 
         let mut admitted = Vec::new();
         // Sources over the inbound limit too long: closed once the sockets are drained.
+        let active_players = self.player_count();
         let mut over_limit: Vec<SocketAddr> = Vec::new();
         let mut messages = Vec::new();
         let refused;
@@ -862,7 +883,9 @@ impl UdpGameServer {
                 fingerprint: &self.fingerprint,
                 descriptor: self.descriptor.as_ref(),
                 max_players: self.max_players,
-                active_players: self.peers.len(),
+                active_players,
+                active_spectators: self.peers.len() - active_players,
+                world_spectators: self.world_spectators,
                 password: self.password.as_ref(),
                 is_banned: &mut is_banned,
                 admitted: Vec::new(),
@@ -877,7 +900,7 @@ impl UdpGameServer {
                         // `BFE-UDP/1` datagrams are capped at 1200 bytes (`PACKET_MAX_BYTES`).
                         // Oversize or zero-length datagrams are dropped before touching the crypto or session tables.
                         if len == 0 || len > 1200 {
-                            self.endpoint.counters.malformed += 1;
+                            self.endpoint.counters.malformed = self.endpoint.counters.malformed.saturating_add(1);
                             continue;
                         }
                         // A 2005 match's sources are held to the inbound limit before any decode.
@@ -924,7 +947,7 @@ impl UdpGameServer {
                         continue;
                     };
                     if data.is_empty() || data.len() > 1200 {
-                        self.endpoint.counters.malformed += 1;
+                        self.endpoint.counters.malformed = self.endpoint.counters.malformed.saturating_add(1);
                         continue;
                     }
                     if self.descriptor.is_some() {
@@ -1019,6 +1042,7 @@ impl UdpGameServer {
                     session: game_session,
                     last_edges: None,
                     superseded: 0,
+                    watching: client.hello.get("spectate").is_some(),
                     sitting_out,
                 },
             );
@@ -1038,6 +1062,7 @@ impl UdpGameServer {
                     prefix,
                     path,
                     plan,
+                    spectator: client.hello.get("spectate").is_some(),
                 });
             }
         }
@@ -1055,7 +1080,7 @@ impl UdpGameServer {
 
         for (sid, budget) in refused {
             if !budget.refused { continue; }
-            self.endpoint.counters.malformed += 1;
+            self.endpoint.counters.malformed = self.endpoint.counters.malformed.saturating_add(1);
             if let Some(id) = self.by_session.get(&sid).cloned() {
                 self.close_peer(&id, close_code::PROTOCOL as u16, "inbound message queue exceeded", now_ms);
                 events.push(WorldPeerEvent::Left { id });
@@ -1080,9 +1105,9 @@ impl UdpGameServer {
                         continue;
                     }
                     // Reject any binary state payload that is not a valid `BNI1` input or `BNA1` ack keepalive.
-                    if !valid_incoming_state_payload(&payload) {
-                        connected.peer.state_invalid_drops += 1;
-                        connected.peer.metrics.record_drop("state");
+                    // A spectator has no player: only its ack keepalives pass.
+                    if !valid_incoming_state_payload(&payload) || connected.watching && crate::world_worker::decode_snapshot_ack_keepalive(&payload).is_err() {
+                        connected.peer.drop_invalid_state();
                         continue;
                     }
                     // Enforce the 180 packets/sec input rate limit (`GameSession.binary`).
@@ -1135,7 +1160,7 @@ impl UdpGameServer {
                             }
                             SessionAction::ClientChat { text, team } => {
                                 // A peer sitting out has no team channel.
-                                if connected.sitting_out.is_some() && team {
+                                if (connected.watching || connected.sitting_out.is_some()) && team {
                                     continue;
                                 }
                                 events.push(WorldPeerEvent::Chat {
@@ -1144,6 +1169,7 @@ impl UdpGameServer {
                                     team,
                                 });
                             }
+                            SessionAction::ForwardInput(_) | SessionAction::ClientRecord { .. } if connected.watching => {}
                             SessionAction::EdgeAck(_)
                             | SessionAction::ResyncState
                             | SessionAction::ForwardInput(_)
@@ -1250,7 +1276,7 @@ impl UdpGameServer {
         }
 
         self.flush();
-        self.polls += 1;
+        self.polls = self.polls.saturating_add(1);
         events
     }
 
@@ -1282,7 +1308,7 @@ impl UdpGameServer {
             .session_mut(connected.peer.session_id)
             .map_or(0, |s| s.connection.backlog());
         if backlog > SUPERSEDING_BACKLOG_BYTES {
-            connected.superseded += 1;
+            connected.superseded = connected.superseded.saturating_add(1);
             return false;
         }
         let Ok(bytes) = serde_json::to_vec(payload) else {
@@ -1290,7 +1316,7 @@ impl UdpGameServer {
         };
         if payload.get("type").and_then(Value::as_str) == Some("entity-edge-results") {
             if connected.last_edges.as_ref().is_some_and(|(last, at)| *last == bytes && now_ms - at < 100.) {
-                connected.superseded += 1;
+                connected.superseded = connected.superseded.saturating_add(1);
                 return false;
             }
             connected.last_edges = Some((bytes.clone(), now_ms));
@@ -1340,6 +1366,7 @@ impl UdpGameServer {
         let Some(connected) = self.peers.get_mut(peer_id) else {
             return false;
         };
+        if connected.sitting_out.is_some() { return false; }
         let sid = connected.peer.session_id;
         let Some(ts) = self.endpoint.session_mut(sid) else {
             return false;
@@ -1564,6 +1591,7 @@ impl UdpGameServer {
             "malformed": c.malformed,
             "sendErrors": c.send_errors,
             "initiations": c.initiations,
+            "stalled": c.stalled,
             "sessionsActive": self.peers.len(),
         });
         if reset {
@@ -1652,7 +1680,7 @@ mod admission_tests {
         let banned = case.banned;
         let mut is_banned = |_: &str| banned;
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-            fingerprint: FINGERPRINT, descriptor, max_players: 8, active_players: case.active, password, is_banned: &mut is_banned,
+            fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: case.active, password, is_banned: &mut is_banned,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let client = ClientInfo { id: [7; 32], id_hex: "07".repeat(32), public_key: String::new(), hello: case.hello.clone() };
         sink.on_admit(&client, "127.0.0.1:9".parse().unwrap())
@@ -1664,6 +1692,7 @@ mod admission_tests {
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
             content: CONTENT, fingerprint: FINGERPRINT, descriptor: None, max_players: 8, active_players: 0,
+            active_spectators: 0, world_spectators: false,
             password: None, is_banned: &mut |_| false, admitted: Vec::new(), messages: Vec::new(),
             message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let remote = SocketAddr::from(([127, 0, 0, 1], 18451));
@@ -1679,6 +1708,44 @@ mod admission_tests {
         assert!(sink.message_budget[&1].refused);
         assert!(!sink.message_budget[&2].refused);
         assert_eq!(sink.messages.len(), 257);
+    }
+
+    #[test]
+    fn spectator_capacity_and_visibility_are_independent_of_player_slots() {
+        let mut hello = json!({
+            "protocol": network_contract::PROTOCOL, "profile": network_contract::PROFILE,
+            "simulation": network_contract::SIMULATION, "content": FINGERPRINT,
+        });
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
+        let mut no = |_: &str| false;
+        let mut sink = PollSink {
+            socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
+            fingerprint: FINGERPRINT, descriptor: None, max_players: 1, active_players: 1,
+            active_spectators: 0, world_spectators: false, password: None, is_banned: &mut no,
+            admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new(),
+        };
+        let mut client = ClientInfo { id: [1; 32], id_hex: "01".repeat(32), public_key: String::new(), hello: hello.clone() };
+        let remote = socket.local_addr().unwrap();
+        assert!(!sink.on_admit(&client, remote).accept);
+        hello["spectate"] = json!("world");
+        client.hello = hello.clone();
+        assert!(!sink.on_admit(&client, remote).accept);
+        hello["spectate"] = json!("scores");
+        client.hello = hello;
+        for id in 1..=8 {
+            assert!(sink.on_admit(&client, remote).accept);
+            sink.on_session(id, &client, remote, 0.);
+            assert_eq!(sink.admitted.last().unwrap().4, Some("spectator"));
+        }
+        assert!(!sink.on_admit(&client, remote).accept);
+        assert_eq!(sink.active_players, 1);
+        sink.active_spectators = 0;
+        sink.world_spectators = true;
+        client.hello["spectate"] = json!("world");
+        assert!(sink.on_admit(&client, remote).accept);
+        sink.on_session(9, &client, remote, 0.);
+        assert!(sink.admitted.last().unwrap().4.is_none());
     }
 
     fn eli(records: &[Entry]) -> Descriptor {
@@ -1880,7 +1947,7 @@ mod admission_tests {
         let match_ = eli(WRITES);
         for (descriptor, keys) in [(None, 5), (Some(&match_), 6)] {
             let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-                fingerprint: FINGERPRINT, descriptor, max_players: 8, active_players: 0, password: None, is_banned: &mut no,
+                fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, is_banned: &mut no,
                 admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
             let hello = sink.on_hello();
             assert_eq!(hello.as_object().unwrap().len(), keys);
@@ -1904,7 +1971,7 @@ mod admission_tests {
             records: Table::of(&table) };
         let label = "l".repeat(4_000);
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
-            fingerprint: FINGERPRINT, descriptor: Some(&longest), max_players: 8, active_players: 0, password: None, is_banned: &mut no,
+            fingerprint: FINGERPRINT, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let answer = sink.on_hello();
         let length = serde_json::to_vec(&answer).unwrap().len();

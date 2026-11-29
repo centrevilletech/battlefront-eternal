@@ -13,7 +13,8 @@ It is built in two parts:
   screen.
 - **The screens** (`rust/bfe-shell`, on the menu framework of
   [menus.md](menus.md)): MAIN MENU, SINGLEPLAYER, Instant Action, OPTIONS,
-  the multiplayer and profile screens, EXIT TO WINDOWS.
+  the multiplayer and profile screens, EXIT TO WINDOWS (or the system's own
+  name: [menus.md](menus.md)).
 
 The original's behaviour follows its interface Lua (`ifs_main`,
 `ifs_sp`, `ifs_missionselect`, `ifs_movietrans`, `ifelem_shellscreen`),

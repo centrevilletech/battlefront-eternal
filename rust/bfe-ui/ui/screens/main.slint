@@ -98,16 +98,23 @@ export component MainMenuScreen inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: 16 * Theme.vh;
     }
+    property <int> row-count: max(1, root.rows.length);
+    property <length> row-top: min(logo.y + logo.height + 6.5 * Theme.vh + 4px,
+        max(logo.y + logo.height + 4px, root.height - 24px - row-count * (Theme.button-height + Theme.bfe-gap)));
+    property <length> row-gap: min(Theme.bfe-gap, max(2px,
+        (root.height - row-top - 22px - row-count * Theme.button-height) / max(1, row-count - 1)));
+    property <length> row-height: min(Theme.button-height,
+        (root.height - row-top - 22px - (row-count - 1) * row-gap) / row-count);
     // The earlier build's .bfe-rows is as wide as its widest button (never under min(400px, 30vw), never over 86vw), and
     // every button fills it: a layout's preferred width is its widest child's.
     m-main := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { label: item.label; } }
     VerticalLayout {
         x: (parent.width - self.width) / 2;
-        y: logo.y + logo.height + 6.5 * Theme.vh + 4px;
+        y: root.row-top;
         width: min(max(root.button-width, m-main.preferred-width), 86 * Theme.vw - 16px);
-        spacing: Theme.bfe-gap;
+        spacing: root.row-gap;
         for item[index] in root.rows: PageButton {
-            width: parent.width;
+            width: parent.width; height: root.row-height;
             label: item.label;
             disabled: item.disabled;
             highlighted: index == root.selected-index && !item.disabled;

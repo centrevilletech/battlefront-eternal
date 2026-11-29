@@ -111,6 +111,8 @@ pub struct EnvironmentInstance {
     pub matrix: [f64; 16],
     /// The node of its object it hangs from.
     pub hardpoint: String,
+    /// Seconds after it ends before it plays again; 0: it plays once.
+    pub repeat: f64,
 }
 pub struct Loader {
     root: PathBuf,
@@ -591,6 +593,7 @@ impl Loader {
                         effect: format!("{}{name}", crate::effects::ENVIRONMENT),
                         matrix: std::array::from_fn(|i| matrix[i].as_f64().unwrap_or(0.)),
                         hardpoint: item.get("hardpoint").and_then(Authored::as_str).unwrap_or("").to_string(),
+                        repeat: 0.,
                     });
                 }
             }

@@ -5,7 +5,7 @@
 //! `fx.explosionOffset`, `explosion`). The hull's own fields (its speeds,
 //! box, probes) are the store's (rust/sim/schema/vehicles.json).
 
-use super::hull::{HoverClass, Legs, Spring};
+use super::hull::{Boost, HoverClass, Legs, Spring};
 use bfe_content::odf::{class_setting, num};
 use bfe_content::value::Value;
 use three::Vector3;
@@ -24,6 +24,41 @@ pub struct HullClass {
     /// dyingTick's blast: `finalExplosion || explosion`, at `fx.dying.finalOffset || [0, 0, 0]`.
     pub has_final_explosion: bool,
     pub final_offset: [f64; 3],
+    /// A 2005 ground hull's boost (`def.boost`, the 2005 class reader's; none in a 2004 class).
+    pub boost: Option<Boost>,
+    /// A 2005 hull's weak spots (`def.hitLocations`, the 2005 class reader's; none in a 2004 class).
+    pub hit_locations: Vec<HitLocation>,
+}
+
+/// A 2005 hull's weak spot: one of its model's collision primitives (its kind, size and placement in the
+/// model) and the scale a round striking it deals.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HitLocation {
+    pub kind: u8,
+    pub size: [f64; 3],
+    pub matrix: [f64; 16],
+    pub scale: f64,
+}
+
+/// How far outside a weak spot's primitive a strike still counts as on it (m).
+const SPOT_MARGIN: f64 = 0.1;
+
+impl HitLocation {
+    /// Whether a point in the hull's model frame lies on this spot: within its primitive (a sphere by its radius, a
+    /// cylinder about its y axis by its radius and height, a box by its sizes as half extents, the readers' largest
+    /// reading of each), give or take [`SPOT_MARGIN`].
+    pub fn contains(&self, point: &Vector3) -> bool {
+        let mut inverse = three::Matrix4 { elements: self.matrix };
+        inverse.invert();
+        let mut q = *point;
+        q.apply_matrix4(&inverse);
+        let [a, b, c] = self.size.map(|s| s + SPOT_MARGIN);
+        match self.kind {
+            2 => q.x * q.x + q.z * q.z <= a * a && q.y.abs() <= b,
+            4 => q.x.abs() <= a && q.y.abs() <= b && q.z.abs() <= c,
+            _ => q.x * q.x + q.y * q.y + q.z * q.z <= a * a,
+        }
+    }
 }
 
 fn number(v: Option<&Value>) -> f64 {
@@ -125,6 +160,54 @@ impl HullClass {
             has_explosion: truthy(def.get("explosion")),
             has_final_explosion: truthy(def.get("finalExplosion")) || truthy(def.get("explosion")),
             final_offset,
+            boost: def.get("boost").filter(|b| b.truthy()).map(|b| Boost {
+                speed: number(b.get("speed")),
+                acceleration: b.get("acceleration").and_then(Value::as_f64),
+                bar: number(b.get("bar")),
+                threshold: number(b.get("threshold")),
+                drain: number(b.get("drain")),
+                restore: number(b.get("restore")),
+            }),
+            hit_locations: def.get("hitLocations").and_then(Value::as_array).unwrap_or(&[]).iter().map(|s| {
+                let list = |key: &str| s.get(key).and_then(Value::as_array).map(|a| a.iter().map(|v| number(Some(v))).collect::<Vec<f64>>()).unwrap_or_default();
+                let (size, matrix) = (list("size"), list("matrix"));
+                HitLocation {
+                    kind: number(s.get("kind")) as u8,
+                    size: std::array::from_fn(|i| size.get(i).copied().unwrap_or(0.0)),
+                    matrix: std::array::from_fn(|i| matrix.get(i).copied().unwrap_or(if i % 5 == 0 { 1.0 } else { 0.0 })),
+                    scale: number(s.get("scale")),
+                }
+            }).collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod spot_tests {
+    use super::HitLocation;
+    use three::Vector3;
+
+    fn placed(kind: u8, size: [f64; 3], at: [f64; 3]) -> HitLocation {
+        let mut matrix = [0.0; 16];
+        for i in [0, 5, 10, 15] {
+            matrix[i] = 1.0;
+        }
+        matrix[12..15].copy_from_slice(&at);
+        HitLocation { kind, size, matrix, scale: 4.0 }
+    }
+
+    #[test]
+    fn a_strike_counts_on_a_weak_spot_only_within_its_primitive() {
+        // A box behind a walker's pelvis, as the AT-ST's crit primitive sits.
+        let back = placed(4, [1.2, 0.45, 0.2], [0.0, 5.1, -1.4]);
+        assert!(back.contains(&Vector3::new(0.5, 5.2, -1.65)), "on its rear face");
+        assert!(!back.contains(&Vector3::new(0.0, 5.1, 1.5)), "the front of the cab");
+        assert!(!back.contains(&Vector3::new(0.0, 2.0, -1.4)), "the legs below");
+        // A cylinder about its own y axis, and a sphere.
+        let tube = placed(2, [0.5, 0.2, 0.0], [0.0, 0.9, -3.85]);
+        assert!(tube.contains(&Vector3::new(0.4, 1.0, -3.85)));
+        assert!(!tube.contains(&Vector3::new(0.0, 0.9, -3.0)));
+        let ball = placed(0, [0.3, 0.0, 0.0], [1.0, 1.0, 1.0]);
+        assert!(ball.contains(&Vector3::new(1.3, 1.0, 1.0)) && !ball.contains(&Vector3::new(1.5, 1.0, 1.0)));
     }
 }

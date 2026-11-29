@@ -143,12 +143,20 @@ pub fn ground_motion(def: &Value, clips: Option<&Clips>) -> Motion {
         let health = class_setting(Some(def), "HealthType").filter(|v| v.truthy());
         let animal = health.is_some_and(|h| to_text(Some(h)).to_lowercase() == "animal");
         let gaited = !(gait == 0.0 || gait.is_nan());
-        let speed = if gaited { gait } else { class_number(def, "MaxSpeed", 12.0) };
+        // A 2005 walker walks at its class's MaxSpeed and steps sideways at its MaxStrafeSpeed (`def.walk`, the
+        // 2005 class reader's); a 2004 walker walks at its walk clips' pace and turns with its strafe keys.
+        let walk = def.get("walk").filter(|w| w.truthy());
+        let speed = match walk.and_then(|w| w.get("speed")).and_then(Value::as_f64) {
+            Some(speed) => speed,
+            None if gaited => gait,
+            None => class_number(def, "MaxSpeed", 12.0),
+        };
+        let strafe_speed = walk.and_then(|w| w.get("strafe")).and_then(Value::as_f64).unwrap_or(0.0);
         let acceleration = class_number(def, "Acceleraton", 8.0) * if animal && gaited { speed } else { 1.0 };
         return Motion {
             speed,
             reverse_speed: speed,
-            strafe_speed: 0.0,
+            strafe_speed,
             acceleration,
             deceleration: if animal && gaited { acceleration } else { class_number(def, "Deceleration", 10.0) },
             turn_rate,
@@ -525,4 +533,20 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
     };
     let extras = HullExtras { leg_top, legs, seat_turn_rates };
     (hull, extras)
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::ground_motion;
+
+    #[test]
+    fn a_2005_walker_walks_at_its_max_speed_and_steps_sideways() {
+        let def = bfe_content::json::parse(r#"{"base":"walker","settings":{"MaxSpeed":"5","MaxTurnSpeed":"1.5"},"walk":{"speed":5,"strafe":3.5}}"#).unwrap();
+        let motion = ground_motion(&def, None);
+        assert_eq!((motion.speed, motion.reverse_speed, motion.strafe_speed), (5.0, 5.0, 3.5));
+        // A 2004 walker without the 2005 reader's record keeps its pace rule and turns with its strafe keys.
+        let old = bfe_content::json::parse(r#"{"base":"walker","settings":{"MaxSpeed":"5"}}"#).unwrap();
+        let motion = ground_motion(&old, None);
+        assert_eq!((motion.speed, motion.strafe_speed), (5.0, 0.0));
+    }
 }

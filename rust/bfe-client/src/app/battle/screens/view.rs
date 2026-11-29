@@ -13,12 +13,14 @@ use smallvec::SmallVec;
 pub(super) struct Names {
     profile: String,
     classes: std::collections::BTreeMap<u16, String>,
+    buildings: Vec<String>,
 }
 
 impl Names {
     pub(super) fn new(
         profile: &str,
         classes: &[crate::online::hud::HudClassMeta],
+        buildings: &[(String, u8)],
         catalog: &bfe_render::hud_model2::catalog::Catalog,
     ) -> Self {
         let classes = classes.iter().filter_map(|c| {
@@ -26,7 +28,11 @@ impl Names {
             let key = format!("entity.{}", c.class_name.replacen('_', ".", 1));
             Some((id, catalog.localized(&key).unwrap_or(&c.display_name).to_owned()))
         }).collect();
-        Self { profile: profile.to_owned(), classes }
+        let buildings = buildings.iter().map(|(class, _)| {
+            let key = format!("entity.{}", class.replacen('_', ".", 1));
+            catalog.localized(&key).unwrap_or_default().to_owned()
+        }).collect();
+        Self { profile: profile.to_owned(), classes, buildings }
     }
 
     /// The localized name of the class with this registry id.
@@ -440,6 +446,8 @@ pub(super) fn observed<R>(
                         current: c[i],
                     })
                 }),
+                shielded: false,
+                fading: None,
             }
         })
         .or_else(|| {
@@ -451,12 +459,13 @@ pub(super) fn observed<R>(
             if h.relation == 4. {
                 return None;
             }
-            let label = names
-                .classes
-                .get(&(h.source as u16))
-                .map(String::as_str)
-                .unwrap_or("");
-            let max_health = hud.max_health_of(h.source).max(1.) as f32;
+            let label = if h.kind == bfe_presentation::network_layout::net_kind::TURRET {
+                names.buildings.get(h.source).map(String::as_str)
+            } else {
+                u16::try_from(h.source).ok().and_then(|id| names.class(id))
+            }.unwrap_or("");
+            let health = hud.target_max_health(h.kind, h.source)
+                .map(|max| gauge(h.health as f32, h.health as f32, max as f32));
             Some(Target {
                 subject: Subject {
                     id: h.key.0,
@@ -464,10 +473,31 @@ pub(super) fn observed<R>(
                 },
                 team: h.team,
                 name: Caption::Literal(label),
-                health: Some(gauge(h.health as f32, h.health as f32, max_health)),
+                health,
                 lock: Lock::None,
                 progress: Gauge::default(),
                 bracket: None,
+                shielded: false,
+                fading: None,
+            })
+        })
+        .or_else(|| {
+            if phase != Phase::Playing {
+                return None;
+            }
+            let building = hud.aimed_building?;
+            let label = names.buildings.get(building).filter(|name| !name.is_empty())?;
+            let shown = hud.building_target(receiver.space.as_ref()?.latest()?, building)?;
+            Some(Target {
+                subject: Subject { id: shown.id, generation: 0 },
+                team: shown.team,
+                name: Caption::Literal(label),
+                health: Some(gauge(shown.value, shown.value, shown.maximum)),
+                lock: Lock::None,
+                progress: Gauge::default(),
+                bracket: None,
+                shielded: shown.shielded,
+                fading: None,
             })
         });
     let aim = Aim {
@@ -536,6 +566,12 @@ pub(super) fn observed<R>(
                 Some(seat_slot(loadout, g.weapons[channel]?, seated.seated_at))
             }),
             landing,
+            flight: match g.flight_state {
+                None => Flight::None,
+                Some(s) if s == bfe_sim::gen::FlightState::Landed as u8 => Flight::Landed,
+                Some(s) if s == bfe_sim::gen::FlightState::Flying as u8 => Flight::Flying,
+                Some(_) => Flight::Lifting,
+            },
             ground: Some(GroundSeat {
                 seats: &seat_rows,
                 seated_at: seated.seated_at,
@@ -551,6 +587,11 @@ pub(super) fn observed<R>(
             bfe_sim::units::infantry::screen::EnterableMount::Vehicle => Caption::Key(ENTER_VEHICLE),
             bfe_sim::units::infantry::screen::EnterableMount::Turret => Caption::Key(ENTER_TURRET),
         });
+    // The capture icon: on foot and in play, the post whose region holds him while his team does not hold it.
+    let capture = (phase == Phase::Playing && body.is_some() && vehicle.is_none() && receiver.own.mount.is_none())
+        .then(|| hud.capture_gauge(team, receiver.own.position))
+        .flatten()
+        .map(|(share, team, contested)| Capture { share: share as f32, team, contested });
     let view = BattleView {
         tick: observed.tick,
         phase,
@@ -577,6 +618,8 @@ pub(super) fn observed<R>(
         hero_offer,
         names: &tags,
         enter_prompt,
+        capture,
+        tooltip: None,
     };
     let mounted = cockpit.filter(|_| phase == Phase::Playing);
     consume(&mounted.map_or(view, |c| c.view(view)))
@@ -643,7 +686,7 @@ mod tests {
 
     #[test]
     fn feed_keeps_the_class_at_death_and_players_keep_their_names() {
-        let names = Names { profile: "Juniper".into(), classes: [(3, "Birch".into()), (9, "Elm".into())].into() };
+        let names = Names { profile: "Juniper".into(), buildings: Vec::new(), classes: [(3, "Birch".into()), (9, "Elm".into())].into() };
         let at_death = mission::Participant { slot: 4, human: false, class: Some(3) };
         let respawn = mission::Participant { class: Some(9), ..at_death };
         let guest = mission::Participant { human: true, ..at_death };

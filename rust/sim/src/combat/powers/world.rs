@@ -794,7 +794,9 @@ impl Powers {
                 }
             }
         });
-        let amount = cone.damage_per_target(0.0, count);
+        // These powers fire with the ordinary cannon trigger. Without a
+        // press-to-charge interval its shot starts at full charge.
+        let amount = cone.damage_per_target(1.0, count.min(MAX_CANDIDATES));
         let mut struck = 0u8;
         for (_, target) in near.iter() {
             if struck >= cone.max_targets {

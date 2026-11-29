@@ -54,25 +54,27 @@ impl HeadlessRender {
     /// one, so a test run there is a skip. Everything after the context exists is a real check:
     /// a failure to set up the draw target or the shaders panics.
     fn open_or_skip(test_name: &str) -> Option<Self> {
-        match Self::open_context() {
+        Self::open_api_or_skip(
+            test_name,
+            &[ContextApi::OpenGl(Some(Version::new(3, 3))), ContextApi::Gles(Some(Version::new(3, 0)))],
+        )
+    }
+
+    /// The same, with the kinds of context to try: the first of them this machine offers.
+    fn open_api_or_skip(test_name: &str, apis: &[ContextApi]) -> Option<Self> {
+        match Self::open_context(apis) {
             Ok((gl_core, gl_ranges, gl_gpu, surface, context)) => Some(
                 Self::init(gl_core, gl_ranges, gl_gpu, surface, context)
                     .unwrap_or_else(|e| panic!("{test_name}: draw target setup failed: {e}")),
             ),
             Err(err) => {
-                // Written to the process's own stderr: the test harness hides what a passing
-                // test prints with `eprintln!`, and a skipped run must show in the log.
-                use std::io::Write;
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "skipping {test_name}: no headless EGL context can be created here ({err})"
-                );
+                say_skipped(test_name, &format!("no headless EGL context ({apis:?}) can be created here ({err})"));
                 None
             }
         }
     }
 
-    fn open_context() -> Result<Context, String> {
+    fn open_context(apis: &[ContextApi]) -> Result<Context, String> {
         let devices = Device::query_devices().map_err(|e| format!("egl devices: {e}"))?;
         let mut last_err = String::from("no usable EGL device found");
         for device in devices {
@@ -94,10 +96,7 @@ impl HeadlessRender {
                     let Some(config) = display.find_configs(template).ok().and_then(|mut it| it.next()) else {
                         continue;
                     };
-                    for api in [
-                        ContextApi::OpenGl(Some(Version::new(3, 3))),
-                        ContextApi::Gles(Some(Version::new(3, 0))),
-                    ] {
+                    for &api in apis {
                         let attrs = ContextAttributesBuilder::new()
                             .with_context_api(api)
                             .build(None);
@@ -214,6 +213,29 @@ impl HeadlessRender {
         })
     }
 
+    /// A square colour image to draw a test frame into.
+    fn add_target(&mut self, size: i32) -> Result<u32, String> {
+        let src = self.gpu.source(
+            &json!({
+                "width": size,
+                "height": size,
+                "depth": 1,
+                "target": glow::TEXTURE_2D,
+                "format": 1023,
+                "dataType": 1009,
+                "srgb": false,
+                "renderTarget": true
+            })
+            .to_string(),
+        )?;
+        let smp = self.gpu.sample(
+            src,
+            r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1003,"mag":1003,"anisotropy":1,"flip":false,"premultiply":false,"alignment":4,"mipmaps":false,"compare":null}"#,
+        )?;
+        self.gpu.upload(smp)?;
+        Ok(self.bridge.r.core.add_texture(self.gpu.texture(smp)?))
+    }
+
     fn add_rgba8_texture(
         &mut self,
         width: i32,
@@ -295,15 +317,27 @@ impl HeadlessRender {
     }
 }
 
+// Written to the process's own stderr: the test harness hides what a passing
+// test prints with `eprintln!`, and a skipped run must show in the log.
+fn say_skipped(test_name: &str, why: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "skipping {test_name}: {why}");
+}
+
 fn read_rgba(gl: &glow::Context) -> Vec<u8> {
-    let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+    read_square(gl, SIZE)
+}
+
+// The bound framebuffer's lower left `size` by `size` pixels.
+fn read_square(gl: &glow::Context, size: i32) -> Vec<u8> {
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
     // Upstream glow::HasContext::read_pixels is an FFI call; Scene::pixels requires a full battle scene.
     unsafe {
         gl.read_pixels(
             0,
             0,
-            SIZE,
-            SIZE,
+            size,
+            size,
             glow::RGBA,
             glow::UNSIGNED_BYTE,
             glow::PixelPackData::Slice(Some(&mut pixels)),
@@ -574,4 +608,165 @@ fn swbf2_near_fade_renders_cull_and_linear_fade_on_cpu_and_analytic_shaders() {
         let px_50 = ctx.draw_and_read(handle, 16, &analytic_row(-5.0, 2.0));
         assert_eq!(pixel_at(&px_50, 32, 32)[3], 255, "analytic billboard at 5.0 m reaches full opacity");
     }
+}
+
+// The heat haze's test frame, in pixels a side: the furthest a pixel is taken from (1.2% of the
+// frame's height) is three pixels of it.
+const HAZE_FRAME: i32 = 256;
+
+fn haze_pixel(pixels: &[u8], x: i32, y: i32) -> [u8; 4] {
+    let at = ((y * HAZE_FRAME + x) * 4) as usize;
+    [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+}
+
+/// The heat haze as a battle draws it (the admission's programs and images, the particle set's
+/// frame preparation, the effects pass's draws in their sorted order), on each kind of context
+/// the game runs on that this machine offers. A patch of hot air 10 m off stands over the middle
+/// of a scene whose left half is 5 m off, in front of the air, and whose right half is far
+/// behind it.
+#[test]
+fn heat_haze_bends_only_the_scene_behind_its_hot_air() {
+    let _guard = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let name = "heat_haze_bends_only_the_scene_behind_its_hot_air";
+    for api in [ContextApi::OpenGl(Some(Version::new(3, 3))), ContextApi::Gles(Some(Version::new(3, 0)))] {
+        let Some(mut ctx) = HeadlessRender::open_api_or_skip(name, &[api]) else {
+            continue;
+        };
+        if !super::haze::supported(&ctx.bridge) {
+            say_skipped(name, &format!("{api:?} here draws into no half-float colour image, so a battle leaves the haze out"));
+            continue;
+        }
+        eprintln!("{name}: {api:?} gave {:?}", ctx.bridge.r.core.gl.version());
+        heat_haze_frames(&mut ctx, &format!("{api:?}"));
+    }
+}
+
+fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
+    const T: i32 = HAZE_FRAME;
+    let (near, far) = (0.1_f64, 100.0_f64);
+    // The scene: red a triangle wave across and green one upward, sixteen pixels a wave, so a
+    // pixel taken from three pixels off shows plainly; blue is what stands in front of the air.
+    let wave = |n: i32| (((n % 16) - 8).abs() * 255 / 8) as u8;
+    // The window depth of a surface 5 m off; the right half is the far plane.
+    let in_front = (far * (1.0 - near / 5.0) / (far - near)) as f32;
+    let mut pattern = Vec::with_capacity((T * T * 4) as usize);
+    let mut depth = Vec::with_capacity((T * T * 4) as usize);
+    for y in 0..T {
+        for x in 0..T {
+            let left = x < T / 2;
+            pattern.extend_from_slice(&[wave(x), wave(y), if left { 255 } else { 0 }, 255]);
+            depth.extend_from_slice(&[if left { in_front } else { 1.0 }, 0.0, 0.0, 1.0]);
+        }
+    }
+    let scene_map = ctx.add_rgba8_texture(T, T, &pattern, false).unwrap();
+    let scene_depth = ctx.add_rgba32f_texture(T, T, &depth).unwrap();
+    let white_map = ctx.add_rgba8_texture(1, 1, &[255, 255, 255, 255], false).unwrap();
+    let scene = ctx.add_target(T).unwrap();
+
+    // The scene is painted by one flat quad over the whole frame.
+    let spec = bfe_render::programs::spec("effects/particle-cpu").unwrap();
+    let program = super::swbf2_particle_program(&mut ctx.bridge, spec).unwrap();
+    let fields = [
+        attr_loc(spec, "iPosition"), 3,
+        attr_loc(spec, "iColor"), 4,
+        attr_loc(spec, "iShape"), 4,
+        attr_loc(spec, "iAxis"), 3,
+        attr_loc(spec, "iAxis2"), 3,
+        attr_loc(spec, "iFrame"), 4,
+    ];
+    let paint = ctx.bridge.fx_add_batch(program, scene_map as i32, &NO_BLEND, attr_loc(spec, "corner"), &fields, -1);
+    ctx.bridge.fx_batch_interleaved(paint);
+    ctx.bridge.fx_batch_side(paint, 2);
+    ctx.bridge.fx_batch_depth(paint, 0, glow::ALWAYS);
+    ctx.bridge.r.effects.prepare_batch(&ctx.bridge.r.core, paint, 1);
+
+    // A particle set with nothing but the haze, its one material bending hard and not softening,
+    // so that a bent pixel is one taken from near the frame's limit away.
+    let mut particles = super::Particles {
+        refraction: None,
+        haze: None,
+        batches: Vec::new(),
+        trails: Vec::new(),
+        sequence: 0,
+        effect_batches: vec![None],
+        drop_shadow: None,
+        glows: Vec::new(),
+        effect_glows: Vec::new(),
+        flash: None,
+        fields: Default::default(),
+        model_at: 0,
+        model_rows: Vec::new(),
+        owner: 0,
+        // The painting quad's own values come first in the effect data.
+        words: 32,
+        epochs: Vec::new(),
+    };
+    let hot_air = [super::haze::Material::bending(0, [1.0, 0.0])];
+    let haze = super::haze::Haze::new(&hot_air, &mut particles, &[white_map], &mut ctx.gpu, &mut ctx.bridge)
+        .unwrap_or_else(|e| panic!("{label}: the heat haze was not admitted: {e}"));
+    particles.haze = Some(haze);
+    // Soft particles off, as the setting may be: the haze reads the scene's depth whatever it says.
+    ctx.bridge.r.effects.input[render::IN_SOFT..render::IN_SOFT + 6]
+        .copy_from_slice(&[0.0, T as f64, T as f64, near, far, scene_depth as f64]);
+    let input = &ctx.bridge.r.core.input;
+    let camera: Vec<f64> = input[F::PROJECTION..F::PROJECTION + 16].iter().chain(&input[F::VIEW..F::VIEW + 16]).copied().collect();
+
+    // One frame with the hot air at `place`: the scene as painted, then as the haze leaves it.
+    let mut frame = |particles: &mut super::Particles, place: [f32; 3]| -> (Vec<u8>, Vec<u8>) {
+        ctx.bridge.r.effects.data[..21].copy_from_slice(&cpu_row([0.0, 0.0, -10.0], [1.0; 4], 10.0, 2.0));
+        ctx.bridge.r.effects.draw_into(&mut ctx.bridge.r.core, paint as usize, scene, T, T, 1, 0, 1);
+        let before = read_square(&ctx.bridge.r.core.gl, T);
+        let at = particles.batches[0].at;
+        ctx.bridge.r.effects.data[at..at + 21].copy_from_slice(&cpu_row(place, [1.0; 4], 2.5, 0.0));
+        particles.batches[0].count = 1;
+        particles.finish(&mut ctx.bridge);
+        particles.haze_frame(&camera, [T, T], &mut ctx.gpu, &mut ctx.bridge);
+        // The scene's framebuffer again: fitting the haze's images to the frame may leave another bound.
+        let core = &mut ctx.bridge.r.core;
+        let target = core.framebuffer(Some(scene), None).unwrap();
+        core.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+        let view = View { camera: core.camera(), view_projection: [0.0; 16] };
+        let mut items: Vec<Item> = Vec::new();
+        Source::emit(&mut ctx.bridge.r.effects, &mut ctx.bridge.r.core, &view, 0, &mut items);
+        items.sort_by(|a, b| a.render_order.total_cmp(&b.render_order));
+        Source::draw_run(&mut ctx.bridge.r.effects, &mut ctx.bridge.r.core, &view, &items);
+        assert_eq!(ctx.bridge.r.core.fault.take(), None, "{label}");
+        (before, read_square(&ctx.bridge.r.core.gl, T))
+    };
+
+    // The scene's copy plain, then half-float as a bright scene's is.
+    for wide in [false, true] {
+        particles.haze_scene_wide(wide);
+        let (before, after) = frame(&mut particles, [0.0, 0.0, -10.0]);
+        assert!(particles.haze_drawn(), "{label}: hot air in view draws no haze");
+        assert_eq!(haze_pixel(&before, 20, 128)[2], 255, "{label}: the scene's left half");
+        assert_eq!(haze_pixel(&before, 236, 128)[2], 0, "{label}: the scene's right half");
+        // The patch is a disc 32 pixels in radius about the frame's middle.
+        let (mut under, mut bent) = (0, 0);
+        for y in 0..T {
+            for x in 0..T {
+                let (was, is) = (haze_pixel(&before, x, y), haze_pixel(&after, x, y));
+                let (dx, dy) = (x as f32 + 0.5 - 128.0, y as f32 + 0.5 - 128.0);
+                let off = (dx * dx + dy * dy).sqrt();
+                if x < T / 2 || off > 36.0 {
+                    assert_eq!(is, was, "{label}, copy half-float {wide}: pixel {x},{y} is in front of the hot air or clear of it");
+                    continue;
+                }
+                // Nothing of what stands in front is drawn into the hot air: a pixel bent toward
+                // it stays as it was, and the sampler's own filter blends in at most half a texel.
+                assert!(is[2] <= 132, "{label}, copy half-float {wide}: pixel {x},{y} took the colour of what stands in front ({is:?})");
+                if x >= T / 2 + 2 && off < 20.0 {
+                    under += 1;
+                    bent += usize::from(is[0].abs_diff(was[0]).max(is[1].abs_diff(was[1])) > 12);
+                }
+            }
+        }
+        eprintln!("{label}, copy half-float {wide}: {bent} of the {under} pixels under the hot air are bent");
+        assert!(bent * 5 > under * 2, "{label}, copy half-float {wide}: {bent} of the {under} pixels under the hot air are bent");
+    }
+
+    // Hot air behind the eye: no haze that frame, and the frame is left as it was.
+    let (before, after) = frame(&mut particles, [0.0, 0.0, 5.0]);
+    assert!(!particles.haze_drawn(), "{label}: hot air out of view still draws haze");
+    assert!(before == after, "{label}: hot air out of view changed the frame");
 }

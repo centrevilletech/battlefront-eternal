@@ -286,6 +286,16 @@ pub struct EventDriven {
     ctf: Option<Box<crate::battle::ctf::Ctf>>,
 }
 
+fn record_personal(rows: &mut Vec<PersonalScore>, index: Option<usize>, who: Ref<Character>, delta: i32) {
+    if let Some(i) = index {
+        let row = &mut rows[i];
+        if row.character != who { *row = PersonalScore { character: who, points: 0 }; }
+        row.points = row.points.saturating_add(delta);
+    } else {
+        rows.push(PersonalScore { character: who, points: delta });
+    }
+}
+
 impl EventDriven {
     pub fn new(handler: impl EventRules + 'static, command_limit: usize, timer_limit: usize) -> Self {
         Self::from_handler(Box::new(handler), command_limit, timer_limit)
@@ -338,6 +348,17 @@ impl EventDriven {
     pub(crate) fn reset_personal_points(&mut self, who: Ref<Character>) {
         self.personal.retain(|row| row.character != who);
     }
+
+    pub(crate) fn deployments(&mut self) -> Option<(&mut super::super::spawning::mission::Waves, &[PersonalScore])> {
+        Some((self.waves.as_mut()?, &self.personal))
+    }
+
+    pub(crate) fn credit_match_points(&mut self, who: Ref<Character>, delta: i32) {
+        let index = self.personal.iter().position(|p| p.character.slot == who.slot);
+        if index.is_some() || self.personal.len() < self.personal.capacity() {
+            record_personal(&mut self.personal, index, who, delta);
+        }
+    }
     /// Armed native deadlines in insertion order, with remaining time in 60 Hz ticks.
     pub fn running_timers(&self) -> impl Iterator<Item=(StrId,f64)> + '_ {
         self.timers.iter().map(|timer| (timer.name,timer.remaining_ticks))
@@ -369,6 +390,10 @@ impl EventDriven {
     }
 
     /// Whether a team may have one more alive of a class of its roster.
+    pub fn specialists(&self, s: &Store, team: usize) -> crate::battle::spawning::Specialists {
+        self.waves.as_ref().map_or_else(Default::default, |waves| waves.specialists(s, team))
+    }
+
     pub fn has_room(&self, s: &Store, team: usize, class: StrId) -> bool {
         self.waves.as_ref().is_none_or(|waves| waves.has_room(s, team, class))
     }
@@ -569,13 +594,7 @@ impl<W: RulesWorld + ?Sized> Actions<'_, W> {
         }
         let total = if team_delta == 0 { current } else { self.add_team_points(team, team_delta)? };
         if let Some(r) = live {
-            if let Some(i) = index {
-                let row = &mut self.personal[i];
-                if row.character != r { *row = PersonalScore { character: r, points: 0 }; }
-                row.points = row.points.saturating_add(delta);
-            } else {
-                self.personal.push(PersonalScore { character: r, points: delta });
-            }
+            record_personal(self.personal, index, r, delta);
         }
         Ok(total)
     }

@@ -19,6 +19,7 @@ bfe-family = { path = "../bfe-family" }
 bfe-presentation = { path = "../bfe-presentation" }
 bfe-script = { path = "../bfe-script" }
 bfe-wide = { path = "../bfe-wide" }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 bfe-pose = { path = "../bfe-pose" }
 audio-control = { path = "../audio-control" }

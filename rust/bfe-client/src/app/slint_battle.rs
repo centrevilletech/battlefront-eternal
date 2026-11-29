@@ -78,6 +78,7 @@ pub(super) enum BattleUiAction {
     SpawnSelectClass(usize),
     SpawnSelectPin(String),
     SpawnClicked,
+    Spectate,
     SpawnFigureDown(f32, f32),
     SpawnFigureMove(f32, f32),
     SpawnFigureUp,
@@ -119,6 +120,8 @@ pub(super) fn register_battle_callbacks(
     bm.on_select_class(move |idx| push(&q, BattleUiAction::SpawnSelectClass(idx.max(0) as usize)));
     let q = Rc::clone(actions);
     bm.on_select_pin(move |id| push(&q, BattleUiAction::SpawnSelectPin(id.into())));
+    let q = Rc::clone(actions);
+    bm.on_spectate(move || push(&q, BattleUiAction::Spectate));
     let q = Rc::clone(actions);
     bm.on_spawn_clicked(move || push(&q, BattleUiAction::SpawnClicked));
     let q = Rc::clone(actions);
@@ -194,6 +197,7 @@ pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
         || root.global::<super::slint_ui::Motion>().get_leaving_drawing() == "pause"
         || bm.get_chat_open()
         || bm.get_chat_lines().row_count() > 0
+        || bm.get_spectate_available() || !bm.get_spectator_mode().is_empty()
         || bm.get_waiting_prompt_visible()
         || !bm.get_battle_notice().is_empty()
         || (bm.get_spawn_visible() && bm.get_page_spawn_look())
@@ -253,6 +257,11 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     bm.set_page_spawn_look(page_spawn);
     bm.set_page_score_look(page_score);
     bm.set_spawn_visible(spawn_visible);
+    bm.set_spectate_available(battle.can_spectate() && battle.spawn_ctrl.is_open());
+    let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| s.label());
+    if bm.get_spectator_mode().as_str() != mode { bm.set_spectator_mode(mode.into()); }
+    let status = battle.playback.as_ref().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
+    if bm.get_replay_status().as_str() != status { bm.set_replay_status(status.into()); }
     bm.set_scoreboard_visible(scoreboard_visible);
     bm.set_pause_open(pause_open);
     bm.set_waiting_prompt_visible(waiting_prompt_visible);
@@ -432,7 +441,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         .enumerate()
         .map(|(i, entry)| {
             let picked = i == model.class_index;
-            let closed = !entry.eligible;
+            let closed = !port.class_inspectable(model.team, i);
             let r = layout.class_rect(i, picked);
             let mut w_slots: [SharedString; 6] = Default::default();
             for (wi, w_name) in entry.weapons.iter().take(6).enumerate() {
@@ -514,6 +523,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_spawn_h((layout.spawn[3] - layout.spawn[1]) as f32);
     bm.set_spawn_label("SPAWN".into());
     bm.set_can_spawn(can_spawn);
+    bm.set_class_limit_text(port.mission.specialist_note(model.team, model.class_index).into());
 
     bm.set_objectives_x(layout.objectives[0] as f32);
     bm.set_objectives_y(layout.objectives[1] as f32);
@@ -861,6 +871,7 @@ pub(super) fn drain_battle_actions(
                     battle.spawn_ctrl.sync_model_events();
                 }
             }
+            BattleUiAction::Spectate => battle.toggle_spectator(),
             BattleUiAction::SpawnClicked => {
                 battle.spawn_ctrl.spawn(&mut battle.spawn_port);
                 battle.flush_spawn_requests();

@@ -57,6 +57,9 @@ pub struct Props {
     rows: Vec<Building>,
     /// For each Space building (the battle's building order), its row here.
     space_rows: Vec<Option<usize>>,
+    /// A 2005 battle on the ground: its proximity doors' bodies follow the
+    /// door states the receiver holds.
+    ground_doors: bool,
 }
 /// A world-animated building's bodies: its prop instance and, per look, the
 /// body and its local box.
@@ -71,6 +74,11 @@ impl Props {
     pub fn built_body(&self, building: usize) -> Option<u32> {
         self.rows.iter().find(|row| row.live == Some(building))?.looks[0]
     }
+    /// Identify the live building only when the ray hit its intact collision mesh.
+    pub fn building_for_body(&self, body: u32) -> Option<usize> {
+        self.rows.iter().find(|row| row.looks[0] == Some(body))?.live
+    }
+
     /// Every building's bodies, in instance order and look order, as the
     /// world makes them. Only a building's first look is enabled: unbuilt
     /// where it starts that way, else built.
@@ -137,12 +145,25 @@ impl Props {
                 local_bounds,
             });
         }
-        Ok(Self { rows, space_rows: Vec::new() })
+        let ground_doors = content.battle.family == bfe_content::GameFamily::Swbf2 && content.collision.has_terrain;
+        Ok(Self { rows, space_rows: Vec::new(), ground_doors })
     }
     /// Binds a Space battle's buildings (their prop instances, in the battle's
     /// building order) to the rows here, so their looks follow the server's.
     pub fn bind_space_buildings(&mut self, instances: impl Iterator<Item = usize>) {
         self.space_rows = instances.map(|instance| self.rows.iter().position(|b| b.instance == instance)).collect();
+    }
+    fn follow_doors(&self, doors: &[bfe_sim::space::SpaceDoorSnapshot], collision: &mut CollisionOwner) {
+        for door in doors {
+            if let Some(kernel) = self
+                .rows
+                .iter()
+                .find(|b| b.instance == door.instance)
+                .and_then(|b| b.looks[0])
+            {
+                collision.enable_body(kernel, door.collidable);
+            }
+        }
     }
     /// A turret building's record says which look stands (0 unbuilt, 1
     /// built, 2 destroyed); its body follows.
@@ -173,16 +194,7 @@ impl Props {
                     }
                 }
             }
-            for door in &space.door_states {
-                if let Some(kernel) = self
-                    .rows
-                    .iter()
-                    .find(|b| b.instance == door.instance)
-                    .and_then(|b| b.looks[0])
-                {
-                    collision.enable_body(kernel, door.collidable);
-                }
-            }
+            self.follow_doors(&space.door_states, collision);
             for building in &self.rows {
                 if !building.world_animated {
                     continue;
@@ -201,6 +213,34 @@ impl Props {
                     }
                 }
             }
+        } else if self.ground_doors {
+            if let Some(states) = receiver.doors.latest() {
+                self.follow_doors(states, collision);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_intact_live_building_identifies_a_ray_hit() {
+        let prop = |instance, live, looks| Building {
+            instance, live, looks, world_animated: false, local_bounds: [None; 3],
+        };
+        let props = Props {
+            rows: vec![
+                prop(23, None, [Some(1), None, None]),
+                prop(27, Some(4), [Some(2), Some(3), Some(5)]),
+            ],
+            space_rows: Vec::new(),
+            ground_doors: false,
+        };
+        assert_eq!(props.building_for_body(2), Some(4));
+        for body in [0, 1, 3, 5] {
+            assert_eq!(props.building_for_body(body), None);
         }
     }
 }

@@ -349,7 +349,7 @@ impl Hull {
         let boosting = self.flight.boosting;
         let rate = c.acceleration * (if boosting { t.boost_acceleration } else { 1.0 }) * dt;
         let current = self.velocity.dot(&forward);
-        clamp(if boosting { c.max_speed } else { throttle_speed(c, throttle) }, current - rate, current + rate)
+        clamp(if boosting { c.boost_speed } else { throttle_speed(c, throttle) }, current - rate, current + rate)
     }
 
     /// lean(v, c, dt, per): the drawn hull's lean into a turn.

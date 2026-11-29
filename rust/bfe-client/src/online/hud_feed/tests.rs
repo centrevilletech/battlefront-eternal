@@ -375,8 +375,8 @@ fn the_own_soldier_s_repair_lock_building_health_and_vehicle_slots_are_kept() {
     other[0] = 8;
     other[22] = b'9';
     push(k::SUMMARY, UNIT_STATE_ID + 8., 2., 6., 0., &other);
-    push(k::SUMMARY, BUILDING_STATE_ID + 3., 1., 7., 0., br#"[3,"built",450,2,null,0,0,0,0,false,false]"#);
-    push(k::SUMMARY, BUILDING_STATE_ID + 4., 1., 7., 0., br#"[4,"built",null,0,"idle",0,0,0,0,false,false]"#);
+    push(k::SUMMARY, f64::from(BUILDING_STATE_ID + 3), 1., 7., 0., br#"[3,"built",450,2,null,0,0,0,0,false,false]"#);
+    push(k::SUMMARY, f64::from(BUILDING_STATE_ID + 4), 1., 7., 0., br#"[4,"built",null,0,"idle",0,0,0,0,false,false]"#);
     push(k::MOUNT, 40., 5., 0., 1., &[]);
     push(k::MOUNT, 41., 5., 0., -1., &[]);
     feed.frame(&mut hud, &receiver, &teams);

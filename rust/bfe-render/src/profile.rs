@@ -28,6 +28,7 @@ pub fn gpu_timestamps<C: HasContext>(gl: &C) -> bool {
 pub struct CpuSample{wall:std::time::Instant,thread:Option<f64>}
 impl CpuSample{
     pub fn now()->Self{Self{wall:std::time::Instant::now(),thread:thread_cpu_ms()}}
+    pub fn wall_ms(&self)->f64{self.wall.elapsed().as_secs_f64()*1000.}
     pub fn elapsed_ms(&self)->f64{self.thread.zip(thread_cpu_ms()).map_or_else(||self.wall.elapsed().as_secs_f64()*1000.,|(start,end)|(end-start).max(0.))}
 }
 // The thread's own CPU time. macOS needs it more than any: its OpenGL waits for the GPU inside draw calls,
@@ -81,9 +82,13 @@ impl<C: HasContext> Profile<C> {
         // Ordinary play never pays this synchronisation or diagnostic delay.
         if self.gpu_supported { self.gpu_scale = calibrate_gpu_clock(gl); }
     }
-    pub fn clock(&self) -> Option<CpuSample> { (self.enabled && self.frame % 7 == 0).then(CpuSample::now) }
+    // The long-frame log (crate::hitch) times every frame's sections, not every seventh.
+    pub fn clock(&self) -> Option<CpuSample> { ((self.enabled && self.frame % 7 == 0) || crate::hitch::on()).then(CpuSample::now) }
     pub fn cpu(&mut self, label: &'static str, start: Option<CpuSample>) {
-        if let Some(start) = start { self.samples.entry(label).or_default().cpu(self.frame,start.elapsed_ms()); }
+        if let Some(start) = start {
+            crate::hitch::add(label, start.wall_ms());
+            if self.enabled { self.samples.entry(label).or_default().cpu(self.frame,start.elapsed_ms()); }
+        }
     }
     pub fn begin(&mut self, gl: &C) -> Option<Token<C::Query>> {
         let start = self.clock()?;
@@ -103,6 +108,8 @@ impl<C: HasContext> Profile<C> {
     pub fn begin_frame(&mut self, gl: &C) -> Option<Token<C::Query>> { self.begin(gl) }
     pub fn end(&mut self, gl: &C, label: &'static str, token: Option<Token<C::Query>>) {
         if let Some(t) = token {
+            crate::hitch::add(label, t.start.wall_ms());
+            if !self.enabled { return; }
             if let Some((a, b)) = t.query {
                 unsafe { gl.query_counter(b, glow::TIMESTAMP); }
                 self.pending.push_back((label, a, b, self.frame));

@@ -8,6 +8,7 @@ pub fn choose_baselines(tick: f64, acks: &[Vec<f64>], max: f64) -> Vec<f64> {
     let mut holders: Vec<(f64, Vec<usize>)> = Vec::new();
     for (i, ack) in acks.iter().enumerate() {
         for &t in ack {
+            if !t.is_finite() { continue; }
             if let Some((_, indices)) = holders
                 .iter_mut()
                 .find(|(key, _)| jsrt::same_value_zero(*key, t))
@@ -29,7 +30,7 @@ pub fn choose_baselines(tick: f64, acks: &[Vec<f64>], max: f64) -> Vec<f64> {
     let mut costs = vec![1024.; acks.len()];
     let mut chosen = Vec::new();
     while (chosen.len() as f64) < max {
-        let mut best = -1.;
+        let mut best = None;
         let mut best_gain = 0.;
         for (candidate, indices) in &holders {
             let age = tick - candidate;
@@ -40,15 +41,13 @@ pub fn choose_baselines(tick: f64, acks: &[Vec<f64>], max: f64) -> Vec<f64> {
                 }
             }
             if gain > best_gain {
-                best = *candidate;
+                best = Some((*candidate, indices));
                 best_gain = gain;
             }
         }
-        if best < 0. {
-            break;
-        }
+        let Some((best, indices)) = best.filter(|(tick, _)| *tick >= 0.) else { break };
         chosen.push(best);
-        for &i in &holders.iter().find(|(t, _)| *t == best).unwrap().1 {
+        for &i in indices {
             costs[i] = js_min(costs[i], tick - best);
         }
     }
@@ -220,7 +219,7 @@ impl Host {
         if !self.ring.has(tick as i64, Some(epoch as u32)) {
             return false;
         }
-        let c = self.client_mut(id);
+        let Some(c) = self.clients.iter_mut().find(|c| c.id == id) else { return false };
         let held = c.publication.as_ref().map_or_else(|| c.own.has(tick as i64, Some(epoch as u32)), |p| p.ring.has(tick, epoch));
         if tick > c.baseline && held {
             c.acked.insert(0, tick);
@@ -235,7 +234,7 @@ impl Host {
     pub fn held(&mut self, id: u32, tick: f64) -> Vec<f64> {
         let ring = &self.ring;
         let epoch = self.epoch;
-        let c = self.clients.iter_mut().find(|c| c.id == id).unwrap();
+        let Some(c) = self.clients.iter_mut().find(|c| c.id == id) else { return Vec::new() };
         c.acked.retain(|a| {
             !(tick - a >= 128.
                 || !ring.has(*a as i64, Some(epoch as u32))
@@ -244,7 +243,7 @@ impl Host {
         c.acked.clone()
     }
     pub fn resync(&mut self, id: u32) {
-        let c = self.client_mut(id);
+        let Some(c) = self.clients.iter_mut().find(|c| c.id == id) else { return };
         c.acked.clear();
         c.baseline = 0.;
         if let Some(p) = &mut c.publication { p.outbox.resend(); }
@@ -637,6 +636,10 @@ mod tests {
         h.resync(1);
         assert_eq!(h.client(1).baseline, 0.);
         assert!(!h.accept_ack(1, 302., 3.));
+        h.remove(1);
+        assert!(!h.accept_ack(1, 300., 3.));
+        assert!(h.held(1, 300.).is_empty());
+        h.resync(1);
     }
     #[test]
     fn a_client_over_budget_gets_paced_snapshots_not_bursts() {
@@ -696,6 +699,7 @@ mod tests {
         assert_eq!(choose_baselines(100., &acks, 2.), [97., 96.]);
         assert_eq!(choose_baselines(100., &acks, 3.), [99., 97., 96.]);
         assert_eq!(choose_baselines(100., &[vec![99.], vec![98.]], 1.), [99.]);
+        assert_eq!(choose_baselines(100., &[vec![f64::NAN, 99.], vec![f64::INFINITY, 98.]], 1.), [99.]);
     }
     #[test]
     fn transport_tokens_refund_only_offered_bytes_and_do_not_rewind_the_clock() {

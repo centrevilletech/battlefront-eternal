@@ -1130,10 +1130,14 @@ rate. Native infantry hits and fighter weapons pass through the same building
 mutation. A fully absorbed hit can notify mission rules. Passive recharge runs
 once per tick. The mission assigns objective points.
 
-A 2005 craft or ship system shows its damage records only after its health
-has changed in its present life, as the 2005 game evaluates them only when
-the health changes: a system built at full health shows none, even a record
-whose band starts at 100 %. From its earliest change on, each record burns while
+A 2005 craft or ship system evaluates its damage records when its health
+changes in its present life. Before any change, a system at full health shows
+only the records whose band starts at 100 % and whose effect lasts (an emitter
+without a particle limit): the shield generator's glass tank, beam and orb burn
+from the mission's start, as the stock game shows them. A record whose effect
+burns out after its bursts (a console's spark spray) stays out until the health
+changes: it would have gone off unseen when the mission was built, and the
+stock game's intact consoles show no sparks. From its earliest change on, each record burns while
 the health share is below its start (plus one ten-thousandth) and, for a
 positive stop, at or above its stop (minus one ten-thousandth), while any
 health is left; a system mended back to full keeps a record whose band
@@ -1346,6 +1350,22 @@ the deck found by a ray straight down under it (the landing region's or the
 pad's floor only where the ray finds nothing) once its up axis is within 0.9375
 of straight up. A class without these keys takes the game's defaults
 (TakeoffHeight 5, TakeoffTime 5, TakeoffSpeed 3, LandingTime 5, LandingSpeed 3).
+
+Where a craft rests is its LandedHeight: the game makes a craft at its vehicle
+spawn and raises it by that much, and takes off and sets down against it on the
+same straight-down ray. The class reader sets LandedHeight from the model when it
+reads GeometryName (minus the bottom of the model's box, its lowest point at bind
+pose, read from the side's craft rigs) and a LandedHeight the class writes after
+that replaces it: the ARC-170 1.1 m, the V-wing 0.9 m and the Jedi fighter
+0.7 m; every other stock craft stands on the bottom of its model. The vehicle
+spawns stand on the hangars' raised landing pads, up to 1.3 m over the floor the
+soldiers walk on, and a craft is made on its pad, not on the floor under it
+(the ARC-170's and V-wing's wings then reach out over the pad's edge). Content
+prepared without craft rigs keeps the earlier rule: the hull collision's
+underside 0.15 m clear of the deck. Some stock takeoff clips (the X-wing's and
+the Y-wing's) lift the model's root by about the depth of its box on every
+frame; the craft is drawn and its engine fire placed without that lift, as the
+craft already stands that high.
 Inside a landing region MinSpeed falls to a fifth of itself and at most 10,
 MidSpeed to at most 20 and MaxSpeed to at most 60, and the craft slows three
 times faster than it speeds up; with the throttle at rest it flies at MidSpeed

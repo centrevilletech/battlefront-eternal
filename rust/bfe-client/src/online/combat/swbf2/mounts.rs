@@ -33,6 +33,8 @@ pub struct MountObservation {
     pub ground: f64,
     /// How far the craft's takeoff clip has run: 0 on the deck, 1 in flight.
     pub lift: f64,
+    /// Resting on a deck with its pilot aboard: the Enhanced idle shimmer shows.
+    pub idle: bool,
 }
 
 #[derive(Deserialize)]
@@ -44,30 +46,35 @@ enum Kind {
     /// Enhanced exhaust (generated from the thrust mounts when the pack is read):
     /// the plume burns as the thrust does, the boost flare by the contrail rule,
     /// the deck effect on the surface under a nozzle while the craft takes off,
-    /// lands or hovers low, and the lift jets at the nozzles while it takes off
-    /// or lands.
+    /// lands or hovers low, the lift blast at the nozzles while it takes off
+    /// or lands, the idle shimmer while it rests on a deck with its pilot aboard,
+    /// and the wake of hot air behind a nozzle whenever the thrust burns.
     Plume,
     Boost,
     Deck,
     Lift,
+    Idle,
+    Wake,
 }
 impl Kind {
+    /// Whether the kind burns at all: a craft's own effects always, the
+    /// generated ones only with Enhanced exhaust.
     fn enabled(&self, enhanced: bool) -> bool {
         match self {
-            Kind::Plume | Kind::Boost => enhanced,
-            Kind::Deck | Kind::Lift => false,
+            Kind::Plume | Kind::Boost | Kind::Deck | Kind::Lift | Kind::Idle | Kind::Wake => enhanced,
             Kind::Damage | Kind::Thrust | Kind::Contrail => true,
         }
     }
 }
 
-/// What a craft's Enhanced deck and lift effects read this frame.
+/// What a craft's Enhanced deck, lift and idle effects read this frame.
 #[derive(Clone, Copy, Default)]
 struct Surface {
     deck: f64,
     lifting: bool,
     /// How far the craft's takeoff clip has run: 0 on the deck, 1 in flight.
     lift: f64,
+    idle: bool,
 }
 
 /// Lifts at which a mount's joint motion is sampled, evenly from 0 to 1.
@@ -123,6 +130,11 @@ fn joint_motion(found: &bfe_content::content::CraftRig, joint: &str) -> Option<J
                 node.copy_quaternion(&rig.bind_q[i]);
                 node.position = rig.bind_p[i];
             }
+            // The root keeps its bind position, as the drawn craft's does
+            // (flight_view `CraftRig::pose_at`).
+            if i == root {
+                node.position = rig.bind_p[i];
+            }
         }
         rig.tree.update_matrix_world(rig.root, true);
         let mut moved = rig.tree.node(id).matrix_world;
@@ -162,9 +174,10 @@ struct Mount {
     demand: Demand,
     #[serde(skip)]
     needs_motion: bool,
-    /// A damage mount's own bit among its class's damage bands (none for other kinds).
+    /// Whether the mount's effect keeps burning (an emitter without a particle
+    /// limit) rather than burning out after its bursts (`lasting`).
     #[serde(skip)]
-    band: u32,
+    lasts: bool,
     #[serde(default)]
     start_percent: f64,
     #[serde(default)]
@@ -190,7 +203,7 @@ fn contrail_min_speed() -> f64 {
 impl Mount {
     fn for_source(&self, source: Source) -> bool {
         !matches!((source, &self.kind),
-            (Source::Engine, Kind::Damage) | (Source::Hull, Kind::Thrust | Kind::Contrail | Kind::Plume | Kind::Boost | Kind::Deck | Kind::Lift))
+            (Source::Engine, Kind::Damage) | (Source::Hull, Kind::Thrust | Kind::Contrail | Kind::Plume | Kind::Boost | Kind::Deck | Kind::Lift | Kind::Idle | Kind::Wake))
     }
 }
 fn one() -> f64 {
@@ -230,6 +243,12 @@ impl Class {
         }
         if matches!(m.kind, Kind::Lift) {
             return (surface.lifting && surface.deck > 0.).then_some(0.6 + 0.4 * surface.deck.min(1.));
+        }
+        if matches!(m.kind, Kind::Idle) {
+            return surface.idle.then_some(1.);
+        }
+        if matches!(m.kind, Kind::Wake) {
+            return thrust.then_some(1.);
         }
         if matches!(m.kind, Kind::Thrust | Kind::Plume) && !thrust {
             return None;
@@ -315,7 +334,7 @@ impl RemoteEngine {
             group: None,
             demand: Demand::default(),
             needs_motion: false,
-            band: 0,
+            lasts: false,
             start_percent: 0.,
             stop_percent: 0.,
             effect_scale: 1.,
@@ -343,6 +362,15 @@ fn parse_speed(v: &Value) -> Option<f64> {
             .filter(|n| n.is_finite() && *n > 0.),
         _ => None,
     }
+}
+
+/// Whether an effect keeps burning until it is stopped: one of its emitters has
+/// no particle limit (`MaxParticles` below zero). One whose every emitter has a
+/// limit burns out after its bursts (a spark spray).
+fn lasting(content: &bfe_presentation::Content, group: usize) -> bool {
+    content.groups.get(group).is_some_and(|emitters| {
+        emitters.iter().any(|&i| content.definitions.get(i).is_some_and(|d| d.max_particles.iter().all(|v| *v < 0.)))
+    })
 }
 
 fn boost_speed_for(battle: &BattleContent, class_name: &str) -> Option<f64> {
@@ -441,16 +469,14 @@ struct Body {
     /// The tick of this life's earliest observation whose health differs
     /// from the one before it (minus infinity for a life first seen damaged).
     changed: Option<f64>,
-    /// Damage bands (`Mount::band` bits) whose effect, started at full health,
-    /// has burnt out: they stay out until the health first changes.
-    spent: u32,
 }
 impl Body {
     /// Whether the health of this life has changed: the 2005 game looks at a
     /// body's damage effects again at every change, also back at full health.
-    /// Before any change a band that reaches full health starts its effect once
-    /// as the body appears (a shield generator's intact glow keeps burning) and an
-    /// effect that burns out (a console's spark burst) stays out (`spent`).
+    /// Before any change a band that reaches full health shows only an effect
+    /// that lasts (a shield generator's intact tank and beam, an engine room's
+    /// steam): one that burns out (a console's spark burst) went off when the
+    /// mission was built, before anyone could see it, so it stays out.
     fn damaged(&self, tick: f64) -> bool {
         self.changed.is_some_and(|at| tick >= at)
     }
@@ -487,7 +513,7 @@ impl Body {
             &Vector3::new(1., 1., 1.),
         );
         let state = if t < 1. { a } else { b };
-        (matrix, vel, state.health, state.thrusting, Surface { deck: state.deck, lifting: state.lifting, lift: state.lift }, state.ground)
+        (matrix, vel, state.health, state.thrusting, Surface { deck: state.deck, lifting: state.lifting, lift: state.lift, idle: state.idle }, state.ground)
     }
 }
 
@@ -546,19 +572,15 @@ impl Mounts {
                 if class.boost_speed <= 0. {
                     class.boost_speed = boost_speed_for(battle, name).unwrap_or(0.);
                 }
-                let mut bands = 0;
                 let rig = battle.craft_rigs.iter().find(|r| r.class.eq_ignore_ascii_case(name));
                 for m in &mut class.mounts {
                     if let Some(rig) = rig.filter(|_| !matches!(m.joint.to_ascii_lowercase().as_str(), "" | "dummyroot" | "dummy_root")) {
                         m.motion = joint_motion(rig, &m.joint);
                     }
-                    if matches!(m.kind, Kind::Damage) && bands < 32 {
-                        m.band = 1 << bands;
-                        bands += 1;
-                    }
                     m.group = group(groups, &m.effect);
                     if let Some(group) = m.group {
                         m.demand = Demand::of(content, group);
+                        m.lasts = lasting(content, group);
                         // A stationary socket cannot span a strip between identical births.
                         m.needs_motion = matches!(m.kind, Kind::Contrail)
                             && m.inherit_velocity == 0.
@@ -626,6 +648,7 @@ impl Mounts {
                     lifting: false,
                     ground: f64::INFINITY,
                     lift: 1.,
+                    idle: false,
                 })
             })
             .collect();
@@ -713,12 +736,12 @@ impl Mounts {
     }
     /// A craft where the display draws it this frame, at the display's own tick.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn ship_drawn(&mut self, body: super::EffectBody, tick: f64, thrusting: bool, deck: f64, lifting: bool, ground: f64, lift: f64, fraction: f64) -> bool {
+    pub(super) fn ship_drawn(&mut self, body: super::EffectBody, tick: f64, thrusting: bool, deck: f64, lifting: bool, ground: f64, lift: f64, idle: bool, fraction: f64) -> bool {
         let Some(&class) = self.class_ids.get(&body.class).filter(|_| fraction.is_finite()) else {
             return false;
         };
         let health = fraction.clamp(0., 1.) * self.classes[class.0].1.max_health;
-        self.push(Source::Recorded, MountObservation { tick, deck, lifting, ground, lift, ..body.sample(class, health, thrusting) })
+        self.push(Source::Recorded, MountObservation { tick, deck, lifting, ground, lift, idle, ..body.sample(class, health, thrusting) })
     }
     fn hull(
         &mut self,
@@ -785,7 +808,6 @@ impl Mounts {
                 body.prev = s;
                 body.next = s;
                 body.changed = Body::first_seen(&s, full);
-                body.spent = 0;
             } else if s.tick >= body.next.tick {
                 if body.changed.is_none() && s.health != body.next.health {
                     body.changed = Some(s.tick);
@@ -804,7 +826,6 @@ impl Mounts {
                 alive: true,
                 view: ViewState { inside: false, sockets: 0, rate: None },
                 changed: Body::first_seen(&s, full),
-                spent: 0,
             });
         } else {
             self.refused = self.refused.saturating_add(1);
@@ -849,6 +870,7 @@ impl Mounts {
                     lifting: false,
                     ground: f64::INFINITY,
                     lift: 1.,
+                    idle: false,
                 },
             );
         }
@@ -906,7 +928,7 @@ impl Mounts {
             let damaged = body.damaged(tick);
             for m in &class.mounts {
                 if (!m.needs_motion || moving) && m.for_source(body.source) && m.group.is_some()
-                    && (damaged || !matches!(m.kind, Kind::Damage) || body.spent & m.band == 0)
+                    && (damaged || !matches!(m.kind, Kind::Damage) || m.lasts)
                     && m.kind.enabled(self.enhanced)
                     && class.scale(m, health, speed, thrusting, surface).is_some() {
                     row.demand += m.demand.0;
@@ -938,12 +960,10 @@ impl Mounts {
             let mut sockets = row.sockets;
             let moving = body.moving(tick);
             let damaged = body.damaged(tick);
-            let mut spent = 0;
             for (i, m) in class.mounts.iter().enumerate() {
                 if sockets == 0 { break; }
                 if (m.needs_motion && !moving) || !m.for_source(body.source) { continue; }
-                let first_look = !damaged && matches!(m.kind, Kind::Damage);
-                if first_look && body.spent & m.band != 0 { continue; }
+                if !damaged && matches!(m.kind, Kind::Damage) && !m.lasts { continue; }
                 if !m.kind.enabled(self.enhanced) { continue; }
                 let Some(group) = m.group else { continue };
                 let Some(scale) = class.scale(m, health, speed, thrusting, surface) else { continue };
@@ -976,11 +996,6 @@ impl Mounts {
                     if effects.playing(v.handle) {
                         v.seen = true;
                         current = Some(v.handle);
-                    } else if first_look {
-                        // Burnt out before the health ever changed: it stays out.
-                        v.seen = true;
-                        spent |= m.band;
-                        continue;
                     } else if !v.plays.may_restart(self.clock, row.rate) {
                         // A burnt-out effect (a spark's few bursts) plays again after a
                         // rest that keeps its mean population at its rate.
@@ -1010,9 +1025,6 @@ impl Mounts {
                 effects.scale(handle, scale, m.inherit_velocity);
                 effects.sync(handle, at, Some(turn), Some(velocity));
             }
-            if spent != 0 {
-                self.bodies[row.index].spent |= spent;
-            }
         }
         self.live
             .retain(|_, v| v.seen || !effects.try_stop(v.handle));
@@ -1022,7 +1034,7 @@ impl Mounts {
         for &(source, _, _, class, index) in self.live.keys() {
             let mount = &self.classes[class.0].1.mounts[index];
             let category = match mount.kind {
-                Kind::Thrust | Kind::Plume | Kind::Boost | Kind::Deck | Kind::Lift => 0,
+                Kind::Thrust | Kind::Plume | Kind::Boost | Kind::Deck | Kind::Lift | Kind::Idle | Kind::Wake => 0,
                 Kind::Contrail => 1,
                 Kind::Damage if source == Source::Building => 3,
                 Kind::Damage => 2,
@@ -1225,9 +1237,10 @@ mod tests {
 
     // An invented class at full health from its first sight: a lasting glow and a
     // five-spark burst, both in bands that reach full health. The glow burns from
-    // the start; the burst plays once and stays out until the health changes.
+    // the start; the burst, spent unseen when the mission was built, waits for the
+    // first change of health.
     #[test]
-    fn at_full_health_a_lasting_glow_burns_from_the_start_and_a_burst_plays_once() {
+    fn at_full_health_a_lasting_glow_burns_from_the_start_and_a_burst_waits_for_a_hit() {
         use bfe_presentation::{layout::frame, Limits, Presentation};
         let emitter = |burst: u32, maximum: i32, delay: f64| {
             let color = serde_json::json!({"channels": [[5,5],[7,7],[9,9],[255,255]]});
@@ -1258,8 +1271,9 @@ mod tests {
         for (i, m) in class.mounts.iter_mut().enumerate() {
             m.group = Some(i + 1);
             m.demand = population::Demand::of(fx.owner.content(), i + 1);
-            m.band = 1 << i;
+            m.lasts = lasting(fx.owner.content(), i + 1);
         }
+        assert!(class.mounts[0].lasts && !class.mounts[1].lasts);
         let mut mounts = fixture();
         mounts.classes[0].1 = class;
         let receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
@@ -1285,11 +1299,10 @@ mod tests {
         let live = |mounts: &Mounts, index: usize| mounts.live.keys().any(|key| key.4 == index);
         assert_eq!(handles[0].len(), 1, "the glow starts once");
         assert!(live(&mounts, 0), "the glow still burns three seconds on");
-        assert_eq!(handles[1].len(), 1, "the burst plays once");
-        assert!(!live(&mounts, 1), "the burnt-out burst stays out at full health");
-        // The first hit: the bands decide again and the burst plays once more.
+        assert!(handles[1].is_empty(), "the burst never plays at full health");
+        // A hit: the bands decide again and the burst plays.
         run(&mut mounts, &mut fx, &mut handles, 180..200, 0.95);
-        assert!(handles[1].len() >= 2, "a hit plays the burst again");
+        assert!(!handles[1].is_empty(), "a hit plays the burst");
     }
 
     #[test]
@@ -1411,28 +1424,36 @@ mod tests {
     }
     // Invented craft class: the Enhanced plume burns as its thrust does, the boost
     // flare by the contrail rule, the deck effect while the surface is near, the lift
-    // jets only while taking off or landing.
+    // blast only while taking off or landing, the idle shimmer only at rest with a
+    // pilot, the wake whenever the thrust burns.
     #[test]
     fn enhanced_exhaust_shows_plume_and_boost_only() {
         let class: Class = serde_json::from_str(r#"{"minSpeed":20,"maxSpeed":60,"boostSpeed":100,"maxHealth":50,"mounts":[
             {"kind":"plume","effect":"p","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"EffectMinScale":0.4,"EffectMaxScale":1.6},
             {"kind":"boost","effect":"b","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"EffectMinScale":0.7,"EffectMaxScale":1.3},
             {"kind":"deck","effect":"d","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
-            {"kind":"lift","effect":"l","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}"#).unwrap();
-        let [plume, boost, deck, lift] = [&class.mounts[0], &class.mounts[1], &class.mounts[2], &class.mounts[3]];
-        assert!(class.mounts.iter().all(|m| !m.kind.enabled(false)));
-        assert!(plume.kind.enabled(true) && boost.kind.enabled(true));
-        assert!(!deck.kind.enabled(true) && !lift.kind.enabled(true));
+            {"kind":"lift","effect":"l","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"kind":"idle","effect":"i","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"kind":"wake","effect":"w","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}"#).unwrap();
+        let [plume, boost, deck, lift, idle, wake] = [&class.mounts[0], &class.mounts[1], &class.mounts[2], &class.mounts[3], &class.mounts[4], &class.mounts[5]];
+        // Every generated kind burns with Enhanced exhaust and none with Classic.
+        assert!(class.mounts.iter().all(|m| m.kind.enabled(true) && !m.kind.enabled(false)));
         assert_eq!(class.scale(plume, 50., 0., false, Surface::default()), None);
         assert!((class.scale(plume, 50., 0., true, Surface::default()).unwrap() - 0.4).abs() < 1e-9);
         assert!((class.scale(plume, 50., 100., true, Surface::default()).unwrap() - 1.6).abs() < 1e-9);
         assert_eq!(class.scale(boost, 50., 60., true, Surface::default()), None);
         assert!((class.scale(boost, 50., 100., true, Surface::default()).unwrap() - 1.3).abs() < 1e-9);
-        let low = |deck: f64, lifting: bool| Surface { deck, lifting, lift: 1. };
+        let low = |deck: f64, lifting: bool| Surface { deck, lifting, lift: 1., idle: false };
         assert_eq!(class.scale(deck, 50., 0., true, low(0., true)), None);
         assert_eq!(class.scale(deck, 50., 0., true, low(0.4, false)), Some(1.));
         assert_eq!(class.scale(lift, 50., 0., true, low(0.4, false)), None);
         assert!((class.scale(lift, 50., 0., true, low(1., true)).unwrap() - 1.).abs() < 1e-9);
+        assert_eq!(class.scale(idle, 50., 0., false, low(1., true)), None);
+        assert_eq!(class.scale(idle, 50., 0., false, Surface { idle: true, ..Surface::default() }), Some(1.));
+        // The wake keeps its size at any speed and goes out with the thrust.
+        assert_eq!(class.scale(wake, 50., 0., true, Surface::default()), Some(1.));
+        assert_eq!(class.scale(wake, 50., 100., true, Surface::default()), Some(1.));
+        assert_eq!(class.scale(wake, 50., 100., false, Surface::default()), None);
     }
 
     #[test]
@@ -1451,6 +1472,7 @@ mod tests {
             lifting: false,
             ground: f64::INFINITY,
             lift: 1.,
+            idle: false,
         };
         let b = MountObservation {
             tick: 19.,
@@ -1465,7 +1487,6 @@ mod tests {
             alive: true,
             view: ViewState { inside: false, sockets: 0, rate: None },
             changed: None,
-            spent: 0,
         };
         assert_eq!(body.at(17.75).0.elements[12], 7.);
         assert_eq!(body.at(18.99).2, 32.);

@@ -36,6 +36,14 @@ fn critical_contact(context: &Context, drained: f64, target: Life, attacker: Lif
     }))).unwrap_or(false)
 }
 
+/// Whether a round struck `hull` on one of its class's weak spots in the tick after `drained` (a 2005 hull's
+/// critical hit, bit 1 of its damage record's flags as of a soldier's).
+fn critical_strike(context: &Context, drained: f64, hull: crate::store::Ref<crate::gen::Vehicle>) -> bool {
+    context.owned(|world| world.hull_strikes().is_some_and(|strikes| strikes.since(0).any(|strike| {
+        strike.critical && strike.hull == hull && f64::from(strike.tick) == drained + 1.0
+    }))).unwrap_or(false)
+}
+
 /// One tick's drain: the world's clock for the records, the observers'
 /// handles, and the units' rows (`store.unit`) for the facts the client read
 /// from its unit objects.
@@ -1172,6 +1180,7 @@ impl Drain<'_> {
                             attacker_team: e.attacker_team,
                         });
                         if let Some(capture) = self.capture {
+                            let critical = attacker.is_some() && critical_strike(context, self.tick, e.hull);
                             capture.feedback(
                                 context,
                                 self.tick,
@@ -1182,7 +1191,7 @@ impl Drain<'_> {
                                 e.team,
                                 e.attacker_team,
                                 None,
-                                false,
+                                critical,
                             )?;
                         }
                     }

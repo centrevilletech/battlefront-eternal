@@ -52,7 +52,18 @@ fn native_profile_bytes_match_the_released_writer() {
         let paths = profile_paths(name);
         fs::write(&paths.player_settings_file, source).unwrap();
         AppSettingsStore::load(paths.clone()).save_player().unwrap();
-        compare(name, &fs::read_to_string(&paths.player_settings_file).unwrap());
+        let actual = fs::read_to_string(&paths.player_settings_file).unwrap();
+        if name == "irregular.json" {
+            // The one approved change over the released writer: unknown top-level keys
+            // are kept on save so newer and older builds do not lose each other's settings.
+            let expected = fixture(name).replace(
+                "  \"iaRandom\": false\n}",
+                "  \"iaRandom\": false,\n  \"otherTopLevel\": 2\n}",
+            );
+            assert_eq!(actual, expected, "{name}");
+        } else {
+            compare(name, &actual);
+        }
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 }

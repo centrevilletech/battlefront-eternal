@@ -623,7 +623,7 @@ impl OptionSpec {
 }
 
 /// All 57 option specifications in exact `src/menus/options.js` order.
-pub const OPTIONS: [OptionSpec; 60] = [
+pub const OPTIONS: [OptionSpec; 61] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1110,12 +1110,26 @@ pub const OPTIONS: [OptionSpec; 60] = [
         &CHOICES_CLASSIC,
     ),
     // `exhaustEffects`: craft engine exhaust (`classic` vs. `enhanced`).
-    // Classic on every preset. Enhanced adds a speed-reactive plume and a boost flare.
+    // Enhanced on the Balanced and High Quality presets, Classic on Minimum and Performance.
+    // Enhanced adds a speed-reactive plume, a boost
+    // streak and the heat haze of the engines' hot air.
     // Part of `PRESET_KEYS` and applies immediately (`ApplyMode::Live`).
     OptionSpec::choice(
         "exhaustEffects",
         "video",
         "ENGINE EXHAUST",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_CLASSIC,
+    ),
+    // `saberEffects`: 2005 lightsaber glow and swing trails (`classic` vs. `enhanced`).
+    // Classic on every preset is the game's look. Enhanced tints the glow with the
+    // blade's colour and lengthens the swing trail; the blade keeps the game's width.
+    OptionSpec::choice(
+        "saberEffects",
+        "video",
+        "LIGHTSABERS",
         None,
         ApplyMode::Live,
         None,
@@ -1329,7 +1343,7 @@ pub const OPTIONS: [OptionSpec; 60] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 60] = [
+pub const OPTION_KEYS: [&str; 61] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1379,6 +1393,7 @@ pub const OPTION_KEYS: [&str; 60] = [
     "sniperEffects",
     "jetpackEffects",
     "exhaustEffects",
+    "saberEffects",
     "droidekaEffects",
     "destructionEffects",
     "deathCamera",
@@ -1610,7 +1625,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 62);
+        assert_eq!(DEFAULTS.len(), 63);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

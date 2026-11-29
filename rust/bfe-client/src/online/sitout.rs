@@ -12,6 +12,7 @@ const NEXT_BATTLE_PATIENCE_MS: f64 = 60_000.;
 /// Why this client sits the battle out, as it decided before joining.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
+    Spectator,
     /// This build does not play the battle's game.
     Unavailable,
     /// The player has not prepared the battle's map.
@@ -31,6 +32,7 @@ pub enum Next {
 }
 
 pub struct SitOut {
+    pub(crate) recording:Option<super::recording::Scores>,
     pub client: LobbyClient,
     /// The `HOST:PORT` (or `listed:<id>`) that answered; later probes ask it.
     pub target: String,
@@ -44,7 +46,7 @@ pub struct SitOut {
 
 impl SitOut {
     pub fn new(client: LobbyClient, target: String, query: String, why: Why) -> Self {
-        Self { client, target, query, why, probe: None, changed_at: None }
+        Self { recording:None,client, target, query, why, probe: None, changed_at: None }
     }
 
     /// Pumps the connection and follows the server. `Ok(Some(next))` once the
@@ -74,6 +76,9 @@ impl SitOut {
                 return Err(error);
             }
         }
+        if let (Some(record),Some(board))=(&mut self.recording,&self.client.lobby.board) {
+            if let Err(error)=record.board(board){eprintln!("Score recording stopped: {error}");self.recording=None;}
+        }
         let now = self.client.endpoint.now();
         if self.probe.is_none() {
             if let Some(next) = &self.client.lobby.next {
@@ -99,6 +104,14 @@ impl SitOut {
     /// What the screen says while the battle is sat out: short enough to fit on
     /// the loading screen's slanted line in every look.
     pub fn message(&self) -> String {
+        if self.why == Why::Spectator {
+            if let Some(board) = &self.client.lobby.board {
+                if let [first, second, ..] = board.teams.as_slice() {
+                    return format!("{} {}   {} {}   [F6] Play", first.label, first.score, second.label, second.score);
+                }
+            }
+            return "Spectating scores   [F6] Play".into();
+        }
         format_message(
             self.client.game(),
             self.why,
@@ -116,6 +129,7 @@ fn format_message(
 ) -> String {
     let data = match game { GameFamily::Swbf1 => game.title(), GameFamily::Swbf2 => "Battlefront II" };
     let why = match (why, notice_reason) {
+        (Why::Spectator, _) => return "Spectating scores   [F6] Play".into(),
         (Why::Unavailable, _) => format!("{data} unavailable"),
         (Why::OtherData, _) | (Why::NoMap, Some(Reason::ContentMismatch)) => format!("other {data} data"),
         (Why::NoMap, _) => format!("no {data} map"),

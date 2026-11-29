@@ -212,6 +212,28 @@ pub fn player_spread<W: World + ?Sized>(w: &mut W, unit: Obj, index: usize) {
     w.edit_weapon(unit,index,|wv|wv.player_spread(&def));
 }
 
+/// The 2005 game's spread scales for a bot of `skill`: (spread, sniper error), as its skill
+/// curves give them (3 and 2 at skill 1, 1 and 0 at skill 20; about 1.63 and 0.63 at 14).
+pub fn game_spread_scales(skill: f64) -> (f64, f64) {
+    let c = crate::ai::control::difficulty::skill_curves_swbf2(skill);
+    (c.b, c.s)
+}
+
+/// In a 2005 battle an Enhanced bot's gun spreads as the game's bots' guns do at its side's
+/// skill, not as a player's: the scales the Classic aim gives a gun of the cannon family.
+fn game_spread<W: World + ?Sized>(w: &mut W, unit: Obj, index: usize) {
+    let def = def_at(w, unit, index);
+    if !super::aim::is_cannon(Some(&def)) {
+        return;
+    }
+    let skill = w.team_skill(w.unit_scalars(unit).team);
+    let (spread, sniper) = game_spread_scales(skill);
+    w.edit_weapon(unit, index, |wv| {
+        wv.spread_scale = spread;
+        wv.sniper_scale = Some(sniper);
+    });
+}
+
 /// `enhancedCombat(world, { tier, seed })`'s state: the profile,
 /// the Characters' skills, the hook flag. Its generator is the world's C,
 /// `ClassicRandom((seed ^ 0x51ed270b) >>> 0)`.
@@ -269,13 +291,21 @@ impl EnhancedCombat {
             return None;
         }
         self.ensure_aimer(w, controller);
+        // In a 2005 battle the game's aim-error sphere stays under the Enhanced aim.
+        if w.uses_swbf2() {
+            super::binding::step_own_aim_miss(w, controller, unit, dt);
+        }
         let target = resolve(w, w.ctl(controller).target);
         let now = w.time();
         Self::with_aimer(w, controller, |w, a| a.observe(w, target, now));
         let desired = w.forward(unit);
         let weapon = selected_weapon(w, unit, Some(controller));
         if let Some(i) = weapon {
-            player_spread(w, unit, i);
+            if w.uses_swbf2() {
+                game_spread(w, unit, i);
+            } else {
+                player_spread(w, unit, i);
+            }
         }
         let mut distance = 25.0;
         if let Some(t) = target {
@@ -348,5 +378,19 @@ impl EnhancedCombat {
             }
         }
         direction
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::game_spread_scales;
+
+    #[test]
+    fn an_enhanced_bot_in_a_2005_battle_spreads_as_the_games_bot_of_its_skill() {
+        assert_eq!(game_spread_scales(1.0), (3.0, 2.0));
+        assert_eq!(game_spread_scales(20.0), (1.0, 0.0));
+        // Normal's enemy skill: more than half again a player's spread, and some sniper error.
+        let (spread, sniper) = game_spread_scales(14.0);
+        assert!((spread - 1.6316).abs() < 1e-3 && (sniper - 0.6316).abs() < 1e-3, "{spread} {sniper}");
     }
 }

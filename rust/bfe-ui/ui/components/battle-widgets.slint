@@ -837,6 +837,7 @@ export component BattleTurntableArea inherits Rectangle {
 // under that (.7vh) COMMAND POST, the post's name, VEHICLES and the list, on one baseline.
 export component BattleClassBanner inherits Rectangle {
     in property <string> class-title: "";
+    in property <string> limit-text: "";
     in property <string> post-name: "";
     // The mission leaves its posts unnamed (a 2005 battle): an empty name shows nothing.
     in property <bool> posts-unnamed: false;
@@ -894,12 +895,26 @@ export component BattleClassBanner inherits Rectangle {
         background: Theme.bfe-accent-center-rule;
     }
 
+    if root.limit-text != "" : Text {
+        y: root.at-y;
+        width: root.width;
+        height: 4.6 * Theme.vh;
+        text: root.limit-text;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        color: Theme.bfe-spawn-title;
+        font-family: Theme.font-family;
+        font-weight: 800;
+        font-size: clamp(1.7 * Theme.vh, 10px, 17px);
+    }
+
     property <length> gap: 0.7 * root.meta-size;
     property <length> line-w: l1.preferred-width + root.gap + l2.preferred-width + root.gap + 0.9 * root.meta-size
         + l3.preferred-width + root.gap + l4.preferred-width;
     property <length> line-x: (root.width - root.line-w) * 0.5;
 
     l1 := Text {
+        visible: root.limit-text == "";
         x: root.line-x;
         y: root.baseline - 1.05 * root.meta-size;
         text: "COMMAND POST";
@@ -912,6 +927,7 @@ export component BattleClassBanner inherits Rectangle {
     }
 
     l2 := Text {
+        visible: root.limit-text == "";
         x: l1.x + l1.preferred-width + root.gap;
         y: root.baseline - 1.05 * (root.post-name != "" ? root.post-size : root.meta-size) + 1.2 * Theme.vh * (1 - root.post-enter);
         opacity: root.post-enter;
@@ -925,6 +941,7 @@ export component BattleClassBanner inherits Rectangle {
     }
 
     l3 := Text {
+        visible: root.limit-text == "";
         x: l2.x + l2.preferred-width + root.gap + 0.9 * root.meta-size;
         y: root.baseline - 1.05 * root.meta-size;
         text: "VEHICLES";
@@ -937,6 +954,7 @@ export component BattleClassBanner inherits Rectangle {
     }
 
     l4 := Text {
+        visible: root.limit-text == "";
         x: l3.x + l3.preferred-width + root.gap;
         y: root.baseline - 1.05 * root.meta-size;
         text: root.vehicles != "" ? root.vehicles : "NONE";

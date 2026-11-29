@@ -103,6 +103,15 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn objective_approach_radius(&self, _unit: &NavUnit, _point: Vec3) -> Option<f64> {
         None
     }
+    /// Whether the point lies, on the flat, in the capture area of the soldier's own objective post.
+    fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
+        false
+    }
+    /// A battle on the ground: a goal with no floor under it is attached on
+    /// the flat, as the game attaches it. A space battle keeps the refusal.
+    fn attaches_floorless_goals(&self) -> bool {
+        false
+    }
     fn step_floor(&mut self, point: Vec3) -> Option<Vec3> {
         self.foot(point)
     }
@@ -144,6 +153,14 @@ fn out_of_reach(h: &mut Swbf2GroundGoto, place: &mut u8, found: bool) {
 /// The game's path follower calls a soldier stuck after three seconds within
 /// two metres of one spot.
 const STALL_SECONDS: f64 = 3.;
+const STALL_RADIUS: f64 = 2.;
+/// It also calls him stuck after five seconds without coming nearer the walk's
+/// goal than he has been, unless he is within the stall radius of it.
+const NO_GAIN_SECONDS: f64 = 5.;
+/// A stranded control reports stuck past five seconds (six for a droideka).
+const STUCK_NOW: f64 = 6.5;
+/// Draws of a point inside a hub's disc before the walk keeps the hub's surveyed point.
+const HUB_POINT_DRAWS: usize = 4;
 
 /// A 2005 bot's turn rate over its MaxTurnSpeed: four times for a soldier (the game's soldier
 /// tick), once for anything else.
@@ -284,6 +301,11 @@ pub struct Swbf2GroundGoto {
     pub(super) waiting: Option<Waiting>,
     progress_origin: Vec3,
     stationary: f64,
+    /// The nearest the soldier has come to the walk's destination (squared), the destination it was
+    /// measured for, and how long since.
+    best_to_goal: f64,
+    best_for: Vec3,
+    no_gain: f64,
     aim_point: Vec3,
     aim_target: Option<UnitRef>,
     /// An order given in the air, planned where the soldier lands.
@@ -315,6 +337,9 @@ impl Swbf2GroundGoto {
             waiting: None,
             progress_origin: Vec3::default(),
             stationary: 0.,
+            best_to_goal: f64::INFINITY,
+            best_for: Vec3::default(),
+            no_gain: 0.,
             aim_point: Vec3::default(),
             aim_target: None,
             deferred: false,
@@ -733,6 +758,8 @@ impl super::super::route::MapNavigation {
         h.budget = super::walk::SearchBudget::new();
         h.progress_origin = unit.position;
         h.stationary = 0.;
+        h.best_to_goal = f64::INFINITY;
+        h.no_gain = 0.;
         h.last_tick_time = Some(world.time());
         self.begin_walk(h, unit, world, point);
     }
@@ -770,6 +797,8 @@ impl super::super::route::MapNavigation {
         h.budget = super::walk::SearchBudget::new();
         h.progress_origin = unit.position;
         h.stationary = 0.;
+        h.best_to_goal = f64::INFINITY;
+        h.no_gain = 0.;
         h.last_tick_time = Some(world.time());
         self.begin_walk(h, unit, world, first);
     }
@@ -1069,6 +1098,22 @@ impl super::super::route::MapNavigation {
         } else {
             world.objective_approach_radius(unit, point)
         };
+        h.budget.objective = !tactical && (area.is_some() || world.objective_area(unit, point));
+        // The game pushes a route's goal out of the barriers on the flat; an
+        // objective walk's goal is pushed out here.
+        let mut point = point;
+        let mut start = start;
+        if h.budget.objective {
+            let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
+            if !self.common.barriers.point_clear(point, radius, mask).0 {
+                self.common.barriers.correct(&mut point, radius, mask);
+            }
+            // The game's start attach tests no barrier and its walker leaves one by
+            // a local search: a start inside a barrier is planned from its edge.
+            if !self.common.barriers.point_clear(start, radius, mask).0 {
+                self.common.barriers.correct(&mut start, radius, mask);
+            }
+        }
         let floor = |world: &mut dyn Swbf2GotoWorld, p| {
             if tactical {
                 world.combat_floor(p)
@@ -1083,7 +1128,13 @@ impl super::super::route::MapNavigation {
             .foot(point)
             .or_else(|| area.and_then(|_| floor(world, point)))
             .or_else(|| area.is_none().then(|| world.column_floor(point)).flatten());
-        if exact.is_none() && area.is_none() {
+        // A goal with no floor anywhere in its column is not refused: the game
+        // attaches a goal on the flat with no floor test, so it is attached by
+        // geometry and the soldier walks toward it as given.
+        let floorless = exact.is_none() && area.is_none() && !tactical && world.attaches_floorless_goals();
+        h.budget.floorless = floorless;
+        h.budget.objective |= floorless;
+        if exact.is_none() && area.is_none() && !floorless {
             self.swbf2.as_mut().expect("Battlefront II navigation").last_refusal = Some(super::RouteRefusal::NoTargetFloor);
             return None;
         }
@@ -1097,7 +1148,7 @@ impl super::super::route::MapNavigation {
             // The approaches below lie within the area and up to a storey
             // higher or lower.
             let slack = area.unwrap_or(0.) + 8.;
-            if !state.floors.may_connect(graph, start, point, slack, mask) {
+            if !floorless && !state.floors.may_connect(graph, start, point, slack, mask) {
                 state.last_refusal = Some(super::RouteRefusal::FloorsApart);
                 return None;
             }
@@ -1157,7 +1208,7 @@ impl super::super::route::MapNavigation {
             // plan goes on in a later tick.
             let mut place = 0u8;
             if h.tried == 0 {
-                trip = exact.and_then(|p| route(p, world, &mut h.budget));
+                trip = exact.or(floorless.then_some(point)).and_then(|p| route(p, world, &mut h.budget));
             }
             out_of_reach(h, &mut place, trip.is_some());
             if trip.is_none() && !h.budget.stopped() {
@@ -1705,6 +1756,17 @@ impl super::super::route::MapNavigation {
         Placed::Leg
     }
 
+    /// The game's follower found the soldier stuck: the walk ends and the
+    /// control reports stuck at once, so the controller's recovery (short
+    /// straight walks away from the spot, the game's random agent) takes him
+    /// elsewhere before the walk is asked for again.
+    fn stuck_walk(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit) {
+        self.fail_walk(h, unit);
+        let control = &mut self.controls[h.control];
+        control.stranded_at = unit.position;
+        control.stranded_for = control.stranded_for.max(STUCK_NOW);
+    }
+
     fn fail_walk(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit) {
         self.drop_order(h.control);
         h.waiting = None;
@@ -1794,6 +1856,8 @@ impl super::super::route::MapNavigation {
                 c.at_goal = true;
                 c.arc = None;
                 c.leg(c.exit_bend, h.destination, 0);
+                // A goal attached by geometry alone is reached as the game reaches it: the leg is not pre-tested.
+                c.authored = c.authored_exit;
             } else {
                 let next_leg = if let Some(edge) = c.first_edge.take() {
                     state.floors.corridor(c.here, edge)
@@ -1827,9 +1891,27 @@ impl super::super::route::MapNavigation {
                     return true;
                 };
                 let authored = state.floors.authored(c.here, next, arc);
+                let mut end = state.floors.point(next);
+                if authored && flags == 0 && bend.points().is_empty() {
+                    // An arc the survey found no walk on is walked as the game walks every
+                    // arc: to a point drawn inside the next hub's disc, drawn again while it
+                    // lies inside a barrier.
+                    if let Some(hub) = state.graph.as_ref().and_then(|g| g.hubs.get(state.floors.hub_of(next))) {
+                        let random = world.as_goto_world_mut().random_a();
+                        for _ in 0..HUB_POINT_DRAWS {
+                            let turn = random.uniform() * std::f64::consts::TAU;
+                            let reach = hub.radius * v8math::sqrt(random.uniform());
+                            let p = Vec3::new(hub.x + reach * v8math::cos(turn), end.y, hub.z + reach * v8math::sin(turn));
+                            if self.common.barriers.point_clear(p, radius, mask).0 {
+                                end = p;
+                                break;
+                            }
+                        }
+                    }
+                }
                 c.here = next;
                 c.arc = Some(arc);
-                c.leg(super::walk::Waypoints::NONE, state.floors.point(next), flags);
+                c.leg(super::walk::Waypoints::NONE, end, flags);
                 c.authored = authored;
                 c.after_jump = after_jump;
                 c.in_passage = flags == 0 && bend.points().len() > 1;
@@ -2486,14 +2568,35 @@ impl super::super::route::MapNavigation {
                 }
             }
         }
-        if d2(h.progress_origin, unit.position) > 0.25 {
+        // A soldier that turns or steps to and fro without leaving the spot is
+        // stuck as one that stands: the game's follower measures two metres.
+        if d2(h.progress_origin, unit.position) > STALL_RADIUS * STALL_RADIUS {
             h.progress_origin = unit.position;
             h.stationary = 0.;
         } else if h.mode == GotoMode::Route {
             h.stationary += elapsed;
-            if h.stationary >= 5. {
-                self.fail_walk(h, unit);
+            if h.stationary >= STALL_SECONDS {
+                self.stuck_walk(h, unit);
                 return;
+            }
+        }
+        // A soldier sliding along a wall may leave the spot and still get no
+        // nearer his goal (a soldier following another's moves is not judged).
+        if h.mode == GotoMode::Route && h.target.is_none() {
+            let to_goal = d2(unit.position, h.destination);
+            if d2(h.best_for, h.destination) > 0.01 {
+                h.best_for = h.destination;
+                h.best_to_goal = f64::INFINITY;
+            }
+            if to_goal < h.best_to_goal {
+                h.best_to_goal = to_goal;
+                h.no_gain = 0.;
+            } else if to_goal > STALL_RADIUS * STALL_RADIUS {
+                h.no_gain += elapsed;
+                if h.no_gain >= NO_GAIN_SECONDS {
+                    self.stuck_walk(h, unit);
+                    return;
+                }
             }
         }
         let Some(cursor) = &mut h.cursor else { return };
@@ -2624,6 +2727,8 @@ impl super::super::route::MapNavigation {
         h.budget = super::walk::SearchBudget::new();
         h.progress_origin = unit.position;
         h.stationary = 0.;
+        h.best_to_goal = f64::INFINITY;
+        h.no_gain = 0.;
         h.target = target;
         h.remembered = remembered;
         h.follow_distance = distance;

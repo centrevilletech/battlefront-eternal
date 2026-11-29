@@ -232,7 +232,7 @@ pub fn hash_file(file_path: &Path) -> Result<(u64, String), String> {
 ///
 /// Pre-allocates `bytes.len() * 2` ASCII characters and formats each byte as
 /// two lowercase hexadecimal digits (`00..=ff`).
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write;
@@ -488,7 +488,7 @@ const ZIP64_EXTRA_ID: u16 = 0x0001;
 const UTF8_FLAG: u16 = 0x0800;
 
 /// In-memory record of a written entry used to emit the ZIP central directory at the end.
-struct CentralRecord {
+pub(crate) struct CentralRecord {
     /// Raw UTF-8 entry path bytes.
     name: Vec<u8>,
     /// CRC-32 checksum of the entry payload.
@@ -505,7 +505,7 @@ struct CentralRecord {
 ///
 /// Produces store-mode ZIP/ZIP64 archives the client build's `yauzl` importer reads: regular-file
 /// modes in the external attributes, UTF-8 names, ZIP64 records past 4 GiB.
-struct ZipStoreWriter {
+pub(crate) struct ZipStoreWriter {
     /// Underlying output file handle.
     file: File,
     /// Current write cursor byte offset from the start of `file`.
@@ -516,7 +516,7 @@ struct ZipStoreWriter {
 
 impl ZipStoreWriter {
     /// Opens a new archive file for writing.
-    fn create(path: &Path) -> Result<Self, String> {
+    pub(crate) fn create(path: &Path) -> Result<Self, String> {
         let file = File::create(path)
             .map_err(|e| format!("Failed to create archive {}: {}", path.display(), e))?;
         Ok(Self {
@@ -571,7 +571,7 @@ impl ZipStoreWriter {
     ///
     /// Computes the IEEE CRC-32 of `data`, writes the local file header and raw bytes,
     /// and records a [`CentralRecord`] for the trailing central directory.
-    fn add_bytes(&mut self, name: &str, data: &[u8], mode: u32) -> Result<(), String> {
+    pub(crate) fn add_bytes(&mut self, name: &str, data: &[u8], mode: u32) -> Result<(), String> {
         let mut crc_hasher = Crc32Hasher::new();
         crc_hasher.update(data);
         let crc = crc_hasher.finalize();
@@ -593,7 +593,7 @@ impl ZipStoreWriter {
     ///
     /// Verifies that the number of bytes read from `file_path` matches `expected_size`
     /// so concurrent truncation or modification during export fails immediately.
-    fn add_file(
+    pub(crate) fn add_file(
         &mut self,
         name: &str,
         file_path: &Path,
@@ -635,7 +635,7 @@ impl ZipStoreWriter {
     }
 
     /// Writes the central directory, optional ZIP64 EOCD + Locator, and standard EOCD.
-    fn finish(mut self) -> Result<u64, String> {
+    pub(crate) fn finish(mut self) -> Result<u64, String> {
         let central_offset = self.offset;
         let entries = std::mem::take(&mut self.entries);
         // Emit one 46-byte Central Directory File Header per stored entry, plus
@@ -819,6 +819,15 @@ fn read_exact_at(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, St
 
 /// Parses the ZIP / ZIP64 central directory of `file`.
 pub fn read_zip_entries(file: &mut File) -> Result<BTreeMap<String, ZipEntryInfo>, String> {
+    read_zip_entries_up_to(file, MAX_FILES + 4)
+}
+
+/// Parses the ZIP / ZIP64 central directory of `file`, refusing one of more than `max_entries`
+/// entries before reading it.
+pub(crate) fn read_zip_entries_up_to(
+    file: &mut File,
+    max_entries: usize,
+) -> Result<BTreeMap<String, ZipEntryInfo>, String> {
     let total_size = file
         .metadata()
         .map_err(|e| format!("Failed to stat archive: {}", e))?
@@ -891,7 +900,7 @@ pub fn read_zip_entries(file: &mut File) -> Result<BTreeMap<String, ZipEntryInfo
         .ok_or_else(|| "Archive directory is out of bounds.".to_string())?;
     let central_len = usize::try_from(central_size)
         .map_err(|_| "Archive directory is out of bounds.".to_string())?;
-    if count > (MAX_FILES as u64) + 4 || central_end > total_size {
+    if count > max_entries as u64 || central_end > total_size {
         return Err("Archive directory is out of bounds.".to_string());
     }
 
@@ -1030,7 +1039,7 @@ fn entry_data_offset(file: &mut File, entry: &ZipEntryInfo) -> Result<u64, Strin
 ///
 /// Ports the manifest read of `importContent`: the entry may not exceed `max_bytes`
 /// uncompressed, and its recorded size and CRC-32 must match what was read.
-fn read_entry_bytes(
+pub(crate) fn read_entry_bytes(
     file: &mut File,
     entry: &ZipEntryInfo,
     max_bytes: u64,
@@ -1073,7 +1082,7 @@ fn read_entry_bytes(
 
 /// Streams one ZIP entry (stored or deflated) to `dest`, verifying its CRC-32 and its
 /// manifest SHA-256 as the bytes pass, and calls `on_bytes` for every chunk.
-fn extract_entry_to_file(
+pub(crate) fn extract_entry_to_file(
     file: &mut File,
     entry: &ZipEntryInfo,
     dest: &Path,
@@ -1147,6 +1156,80 @@ fn extract_entry_to_file(
     Ok(())
 }
 
+/// Restores one game's files from an archive under `dest_root`: every stored file (entry
+/// `prefix` and its path) streamed and checked against its CRC-32 and SHA-256 first, in
+/// manifest order, then every alias from its stored target. A hard-linked alias becomes a hard
+/// link when `links` is true and the file system takes it, else a copy. `progress` gets the
+/// phase (`Importing and verifying`, `Restoring shared content`), the path and the bytes done.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_files(
+    file: &mut File,
+    entries: &BTreeMap<String, ZipEntryInfo>,
+    prefix: &str,
+    manifest: &ArchiveManifest,
+    family: GameFamily,
+    dest_root: &Path,
+    links: bool,
+    progress: &mut dyn FnMut(&str, &str, u64) -> Result<(), String>,
+) -> Result<(), String> {
+    // Stored files first, in manifest order; aliases wait until their targets exist.
+    let mut done = 0u64;
+    let mut linked = Vec::new();
+    for item in &manifest.files {
+        if item.link_to.is_some() {
+            linked.push(item);
+            continue;
+        }
+        let entry = entries
+            .get(&format!("{prefix}{}", item.path))
+            .filter(|e| e.size == item.size)
+            .ok_or_else(|| format!("Unexpected archive entry: {}", item.path))?;
+        let mut dest = dest_root.to_path_buf();
+        dest.extend(safe_path_for(&item.path, true, family)?);
+        extract_entry_to_file(file, entry, &dest, item, |n| {
+            done += n;
+            progress("Importing and verifying", &item.path, done)
+        })?;
+    }
+
+    // Restore hardlinked and case-variant aliases from their stored targets.
+    for item in linked {
+        let Some(link_to) = item.link_to.as_ref() else {
+            continue;
+        };
+        let mut src = dest_root.to_path_buf();
+        src.extend(safe_path_for(link_to, true, family)?);
+        let mut dst = dest_root.to_path_buf();
+        dst.extend(safe_path_for(&item.path, true, family)?);
+        if let Some(p) = dst.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        if dst.exists() {
+            // A case-insensitive filesystem already resolves a case variant to its target
+            // file; accept it only after checking the bytes.
+            let same = same_file::is_same_file(&src, &dst).unwrap_or(false)
+                || hash_file(&dst)
+                    .map(|(_, sha)| sha == item.sha256)
+                    .unwrap_or(false);
+            if !same {
+                return Err(format!("Conflicting content alias: {}", item.path));
+            }
+        } else if item.hardlink == Some(true) {
+            if !links || fs::hard_link(&src, &dst).is_err() {
+                fs::copy(&src, &dst).map_err(|e| {
+                    format!("Failed restoring linked file {}: {}", item.path, e)
+                })?;
+            }
+        } else {
+            fs::copy(&src, &dst)
+                .map_err(|e| format!("Failed copying alias file {}: {}", item.path, e))?;
+        }
+        done += item.size;
+        progress("Restoring shared content", &item.path, done)?;
+    }
+    Ok(())
+}
+
 /// True for `maps/<id>/map.json`, the file the client importer looks for as proof of a
 /// playable prepared map (`/^maps\/[^/]+\/map\.json$/`).
 fn is_map_record(path: &str) -> bool {
@@ -1158,7 +1241,7 @@ fn is_map_record(path: &str) -> bool {
 }
 
 /// Map folder names a manifest carries, sorted.
-fn manifest_maps(manifest: &ArchiveManifest) -> Vec<String> {
+pub(crate) fn manifest_maps(manifest: &ArchiveManifest) -> Vec<String> {
     let mut maps: Vec<String> = manifest
         .files
         .iter()
@@ -1261,40 +1344,35 @@ pub fn validate_manifest_for(
     Ok(bytes)
 }
 
-/// Refuses an import that cannot fit: free space on the destination volume must cover the
-/// content plus 32 MiB. Ports `diskSpace`; only Unix reports free space without extra
-/// dependencies, so elsewhere the check is skipped.
-#[cfg(unix)]
-fn check_disk_space(dir: &Path, needed: u64) -> Result<(), String> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
+/// The bytes this user may still write on the volume holding `dir`, when the system says
+/// (Windows, macOS and Linux all do).
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
+    fs4::available_space(dir).ok()
+}
+
+/// Whole gigabytes, rounded up, for a message.
+pub(crate) fn gigabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1024 * 1024 * 1024)
+}
+
+/// Refuses an import or export that cannot fit: free space on the destination volume must
+/// cover `needed` bytes plus 32 MiB. Ports `diskSpace`; a volume that reports no free space is
+/// not checked.
+pub(crate) fn check_disk_space(dir: &Path, needed: u64) -> Result<(), String> {
+    let Some(free) = free_space(dir) else {
         return Ok(());
-    };
-    // SAFETY: `path` is a valid NUL-terminated string and `stat` is written by the call.
-    let free = unsafe {
-        let mut stat: libc::statvfs = std::mem::zeroed();
-        if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
-            return Ok(());
-        }
-        (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64)
     };
     if free < needed.saturating_add(32 * 1024 * 1024) {
         return Err(format!(
             "Not enough free disk space. About {} GB is needed.",
-            needed.div_ceil(1024 * 1024 * 1024)
+            gigabytes(needed)
         ));
     }
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_disk_space(_dir: &Path, _needed: u64) -> Result<(), String> {
-    Ok(())
-}
-
 /// Formats a time as `YYYY-MM-DDTHH:MM:SS.mmmZ`, the shape of JavaScript's `toISOString`.
-fn iso_timestamp(time: std::time::SystemTime) -> String {
+pub(crate) fn iso_timestamp(time: std::time::SystemTime) -> String {
     let since = time
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -1406,30 +1484,60 @@ pub fn export_content_with_progress_for(
         Some(dir) => read_content_version(dir)?,
         None => checkout_content_version()?,
     };
+    let out = export_destination(content_dir, &[family], archive_path, tools_dir, &mut |prior| {
+        read_archive_for(prior, family).is_ok()
+    })?;
+    let game = plan_game_export(content_dir, family, tools_dir, &content_version, &mut progress)?;
+    let manifest_bytes = manifest_json(&game.manifest)?;
+    let total = game.total;
+    let archive_bytes = write_archive(&out, game.stored, &mut |writer| {
+        // The manifest is the first entry, as `zip.addBuffer(encoded, MANIFEST)` comes first.
+        writer.add_bytes(MANIFEST_NAME, &manifest_bytes, 0o100664)?;
+        let mut written = 0u64;
+        write_game_files(writer, "", &game, &mut written, &mut |file, written| {
+            progress("Exporting content", file, written, total)
+        })
+    })?;
+    Ok(ExportSummary {
+        archive_path: out,
+        family,
+        files: game.manifest.files.len(),
+        bytes: total,
+        archive_bytes,
+        maps: manifest_maps(&game.manifest),
+    })
+}
+
+/// One game's prepared content planned for an archive: its files, their manifest (every file
+/// hashed, hard links and case variants recorded as aliases of the first path) and the CRC-32 of
+/// each stored file. A 2005 tree stays locked while this value lives.
+pub(crate) struct GameExport {
+    pub(crate) family: GameFamily,
+    pub(crate) files: Vec<ContentFileRecord>,
+    pub(crate) manifest: ArchiveManifest,
+    pub(crate) crcs: BTreeMap<String, u32>,
+    /// The bytes of every file, aliases included: what a copy without links needs.
+    pub(crate) total: u64,
+    /// The bytes stored in the archive: aliases are stored once.
+    pub(crate) stored: u64,
+    _lock: Option<swbf2_tree::Swbf2Session>,
+}
+
+/// Checks and resolves where an export of `families` from `content_dir` is written: never
+/// inside prepared content, and for a 2005 export never over a file that `accept_existing` does
+/// not recognise as an archive.
+pub(crate) fn export_destination(
+    content_dir: &Path,
+    families: &[GameFamily],
+    archive_path: &Path,
+    tools_dir: Option<&Path>,
+    accept_existing: &mut dyn FnMut(&mut File) -> bool,
+) -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let content_root = resolve_from(&cwd, content_dir);
     let mut out = resolve_from(&cwd, archive_path);
-    // A 2005 export holds its tree's lock from the check to the end of the archive write.
-    let mut swbf2_lock = None;
-    let (root, state, files) = if family == GameFamily::Swbf1 {
-        let root = content_root.clone();
-        // Prevent exporting an archive inside the very content directory being archived.
-        if out.starts_with(&root) {
-            return Err("Save the export outside the game data folder".to_string());
-        }
-        let state = read_prepare_state(Some(&root));
-        if !prepared_content_current(state.as_ref(), &content_version) {
-            return Err(
-                "Prepared content is incomplete or outdated; prepare it again before exporting."
-                    .to_string(),
-            );
-        }
-        let files = list_content_files(&root)?;
-        (root, state, files)
-    } else {
-        // The 2005 tree is found as a start finds it, complete by the test preparation and
-        // verification use, and locked until the archive is written; the export carries every
-        // file of it but its machinery (`swbf2_tree::content_files`).
+    if families.contains(&GameFamily::Swbf2) {
+        // The 2005 tree is found as a start finds it; the destination is checked physically.
         let tools = swbf2_tree::swbf2_tools(tools_dir)?;
         out = swbf2_tree::archive_destination(archive_path, &tools, false)?;
         let selected = swbf2_tree::locate(content_dir)?;
@@ -1440,13 +1548,131 @@ pub fn export_content_with_progress_for(
             Ok(m) if m.is_file() && m.len() == 0 => {}
             Ok(m) if m.is_file() => {
                 let mut prior = File::open(&out).map_err(|e| e.to_string())?;
-                read_archive_for(&mut prior, family)
-                    .map_err(|_| "The export destination already holds a different file.".to_string())?;
+                if !accept_existing(&mut prior) {
+                    return Err("The export destination already holds a different file.".to_string());
+                }
             }
             Ok(_) => return Err("The export destination must be a regular file.".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
+    }
+    // Prevent exporting an archive inside the very content directory being archived.
+    if families.contains(&GameFamily::Swbf1) && out.starts_with(&content_root) {
+        return Err("Save the export outside the game data folder".to_string());
+    }
+    Ok(out)
+}
+
+/// The manifest as the archive stores it, refused when it is larger than an importer reads.
+pub(crate) fn manifest_json(manifest: &ArchiveManifest) -> Result<Vec<u8>, String> {
+    let bytes =
+        serde_json::to_vec(manifest).map_err(|e| format!("Failed serializing manifest: {}", e))?;
+    if bytes.len() as u64 > MAX_MANIFEST {
+        return Err("Content manifest is too large".to_string());
+    }
+    Ok(bytes)
+}
+
+/// Writes an archive to `out` through a hidden `.part` sibling renamed into place at the end, so
+/// an interrupted export never leaves a half-written archive at the target path. `needed` bytes
+/// must be free first. Returns the archive's size.
+pub(crate) fn write_archive(
+    out: &Path,
+    needed: u64,
+    body: &mut dyn FnMut(&mut ZipStoreWriter) -> Result<(), String>,
+) -> Result<u64, String> {
+    if let Some(parent) = out.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating {}: {}", parent.display(), e))?;
+        check_disk_space(parent, needed)?;
+    }
+    let temp_path = out.with_file_name(format!(
+        ".{}.{}.part",
+        out.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive"),
+        random_hex_suffix()
+    ));
+    let result = (|| -> Result<u64, String> {
+        let mut writer = ZipStoreWriter::create(&temp_path)?;
+        body(&mut writer)?;
+        let archive_bytes = writer.finish()?;
+        fs::rename(&temp_path, out)
+            .map_err(|e| format!("Failed renaming archive into place: {}", e))?;
+        Ok(archive_bytes)
+    })();
+    // Clean up the temporary `.part` file if any step failed before the rename.
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
+/// Streams the stored files of `game` into `writer` in manifest order, each named `prefix` and
+/// its path; an alias adds its size to `written` without bytes of its own. `progress` gets the
+/// file and the running byte count every chunk.
+pub(crate) fn write_game_files(
+    writer: &mut ZipStoreWriter,
+    prefix: &str,
+    game: &GameExport,
+    written: &mut u64,
+    progress: &mut dyn FnMut(&str, u64) -> Result<(), String>,
+) -> Result<(), String> {
+    let by_path: BTreeMap<&str, &ContentFileRecord> =
+        game.files.iter().map(|f| (f.0.as_str(), f)).collect();
+    for record in &game.manifest.files {
+        if record.link_to.is_some() {
+            *written += record.size;
+            continue;
+        }
+        let (_, full, size, _) = by_path
+            .get(record.path.as_str())
+            .copied()
+            .ok_or_else(|| format!("Content changed while exporting: {}", record.path))?;
+        let crc = game.crcs.get(&record.path).copied().unwrap_or(0);
+        let name = format!("{prefix}{}", record.path);
+        writer.add_file(&name, full, *size, crc, |n| {
+            *written += n;
+            progress(&record.path, *written)
+        })?;
+    }
+    Ok(())
+}
+
+/// The `(phase, file, done, total)` callback of an export; an `Err` cancels it.
+pub(crate) type ExportProgress<'a> = dyn FnMut(&str, &str, u64, u64) -> Result<(), String> + 'a;
+
+/// Finds, checks and hashes one game's prepared content for an archive, reporting
+/// `(phase, file, done, total)` as [`export_content_with_progress_for`] does (`Checking
+/// content`, then `Recording original source hashes`).
+pub(crate) fn plan_game_export(
+    content_dir: &Path,
+    family: GameFamily,
+    tools_dir: Option<&Path>,
+    content_version: &bfe_content::prepare::ContentVersion,
+    progress: &mut ExportProgress<'_>,
+) -> Result<GameExport, String> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let content_root = resolve_from(&cwd, content_dir);
+    // A 2005 export holds its tree's lock from the check to the end of the archive write.
+    let mut swbf2_lock = None;
+    let (root, state, files) = if family == GameFamily::Swbf1 {
+        let root = content_root.clone();
+        let state = read_prepare_state(Some(&root));
+        if !prepared_content_current(state.as_ref(), content_version) {
+            return Err(
+                "Prepared content is incomplete or outdated; prepare it again before exporting."
+                    .to_string(),
+            );
+        }
+        let files = list_content_files(&root)?;
+        (root, state, files)
+    } else {
+        // The 2005 tree, complete by the test preparation and verification use, and locked
+        // until the archive is written; the export carries every file of it but its machinery
+        // (`swbf2_tree::content_files`).
+        let tools = swbf2_tree::swbf2_tools(tools_dir)?;
         let session = swbf2_tree::complete_session(content_dir, &tools)?;
         let state = swbf2_tree::record_state(&session.tree.dir);
         let files = swbf2_tree::content_files(&session.tree.dir)?;
@@ -1528,67 +1754,21 @@ pub fn export_content_with_progress_for(
     };
     // `validateManifest(manifest)` runs before anything is written, so a bad tree fails early.
     validate_manifest_for(&manifest, family)?;
-    let manifest_bytes =
-        serde_json::to_vec(&manifest).map_err(|e| format!("Failed serializing manifest: {}", e))?;
-    if manifest_bytes.len() as u64 > MAX_MANIFEST {
-        return Err("Content manifest is too large".to_string());
-    }
-    if let Some(parent) = out.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating {}: {}", parent.display(), e))?;
-        check_disk_space(parent, total)?;
-    }
-
-    // Write into a hidden `.part` sibling first so an interrupted export never leaves a
-    // half-written archive at the target path.
-    let temp_path = out.with_file_name(format!(
-        ".{}.{}.part",
-        out.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("archive"),
-        random_hex_suffix()
-    ));
-    let result = (|| -> Result<ExportSummary, String> {
-        let mut writer = ZipStoreWriter::create(&temp_path)?;
-        // The manifest is the first entry, as `zip.addBuffer(encoded, MANIFEST)` comes first.
-        writer.add_bytes(MANIFEST_NAME, &manifest_bytes, 0o100664)?;
-        let mut written = 0u64;
-        let by_path: BTreeMap<&str, &ContentFileRecord> =
-            files.iter().map(|f| (f.0.as_str(), f)).collect();
-        for record in &manifest.files {
-            if record.link_to.is_some() {
-                written += record.size;
-                continue;
-            }
-            let (_, full, size, _) = by_path
-                .get(record.path.as_str())
-                .copied()
-                .ok_or_else(|| format!("Content changed while exporting: {}", record.path))?;
-            let crc = crcs.get(&record.path).copied().unwrap_or(0);
-            writer.add_file(&record.path, full, *size, crc, |n| {
-                written += n;
-                progress("Exporting content", &record.path, written, total)
-            })?;
-        }
-        let archive_bytes = writer.finish()?;
-        fs::rename(&temp_path, &out)
-            .map_err(|e| format!("Failed renaming archive into place: {}", e))?;
-        Ok(ExportSummary {
-            archive_path: out.clone(),
-            family,
-            files: manifest.files.len(),
-            bytes: total,
-            archive_bytes,
-            maps: manifest_maps(&manifest),
-        })
-    })();
-
-    // Clean up the temporary `.part` file if any step failed before the rename.
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    drop(swbf2_lock);
-    result
+    let stored = manifest
+        .files
+        .iter()
+        .filter(|f| f.link_to.is_none())
+        .map(|f| f.size)
+        .sum();
+    Ok(GameExport {
+        family,
+        files,
+        manifest,
+        crcs,
+        total,
+        stored,
+        _lock: swbf2_lock,
+    })
 }
 
 /// Computes `(sha256_hex, crc32)` of `path` in a single streaming read, reporting each chunk.
@@ -1644,7 +1824,7 @@ pub struct InspectArchiveResult {
 /// Enforces `family`: a 2004 (`swbf1`) read runs the released checks and declines
 /// 2005 archives with the released error; a 2005 (`swbf2`) read accepts only the
 /// 2005 archive format and receipt path.
-fn read_archive_for(
+pub(crate) fn read_archive_for(
     file: &mut File,
     family: GameFamily,
 ) -> Result<(BTreeMap<String, ZipEntryInfo>, ArchiveManifest, u64), String> {
@@ -1828,62 +2008,17 @@ pub fn import_content_with_progress_for(
             swbf2_tree::mark_new_tree(&family_staging)?;
         }
 
-        // Stored files first, in manifest order; aliases wait until their targets exist.
-        let mut done = 0u64;
         progress("Starting…", "", 0, total)?;
-        let mut linked = Vec::new();
-        for item in &manifest.files {
-            if item.link_to.is_some() {
-                linked.push(item);
-                continue;
-            }
-            let entry = entries
-                .get(&item.path)
-                .filter(|e| e.size == item.size)
-                .ok_or_else(|| format!("Unexpected archive entry: {}", item.path))?;
-            let mut dest = family_staging.clone();
-            dest.extend(safe_path_for(&item.path, true, family)?);
-            extract_entry_to_file(&mut file, entry, &dest, item, |n| {
-                done += n;
-                progress("Importing and verifying", &item.path, done, total)
-            })?;
-        }
-
-        // Restore hardlinked and case-variant aliases from their stored targets.
-        for item in linked {
-            let Some(link_to) = item.link_to.as_ref() else {
-                continue;
-            };
-            let mut src = family_staging.clone();
-            src.extend(safe_path_for(link_to, true, family)?);
-            let mut dst = family_staging.clone();
-            dst.extend(safe_path_for(&item.path, true, family)?);
-            if let Some(p) = dst.parent() {
-                fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            if dst.exists() {
-                // A case-insensitive filesystem already resolves a case variant to its target
-                // file; accept it only after checking the bytes.
-                let same = same_file::is_same_file(&src, &dst).unwrap_or(false)
-                    || hash_file(&dst)
-                        .map(|(_, sha)| sha == item.sha256)
-                        .unwrap_or(false);
-                if !same {
-                    return Err(format!("Conflicting content alias: {}", item.path));
-                }
-            } else if item.hardlink == Some(true) {
-                if fs::hard_link(&src, &dst).is_err() {
-                    fs::copy(&src, &dst).map_err(|e| {
-                        format!("Failed restoring linked file {}: {}", item.path, e)
-                    })?;
-                }
-            } else {
-                fs::copy(&src, &dst)
-                    .map_err(|e| format!("Failed copying alias file {}: {}", item.path, e))?;
-            }
-            done += item.size;
-            progress("Restoring shared content", &item.path, done, total)?;
-        }
+        restore_files(
+            &mut file,
+            &entries,
+            "",
+            &manifest,
+            family,
+            &family_staging,
+            true,
+            &mut |phase, path, done| progress(phase, path, done, total),
+        )?;
 
         // Retain provenance outside the playable roots, as the manifest itself: the client's
         // `relocatePreparation` reads `source` from this receipt.
@@ -2111,7 +2246,7 @@ pub fn relocate_preparation(
 ///
 /// Used when naming `.part` export files, `.import-<id>` staging directories,
 /// and `content-<id>` imported folders so concurrent operations never collide.
-fn random_hex_suffix() -> String {
+pub(crate) fn random_hex_suffix() -> String {
     // Sample 8 random bytes via `getrandom` and encode as 16 lowercase hex characters.
     let mut bytes = [0u8; 8];
     let _ = getrandom::getrandom(&mut bytes);

@@ -45,6 +45,8 @@ STANDALONE OPTIONS:
     --height <PX>             Initial window height in pixels (default: 720)
     --fullscreen              Start in borderless fullscreen mode
     --skip-update-check       Skip the startup check for a newer release
+    --record                  Record battles in the user data replays folder.
+    --replay <FILE>           Watch a saved battle.
     --script <MODE>           Scripted run: ia:<MAP> (one map, BFE_GATE_BATTLE_SECONDS), online (a listed
                               internet server, the same length) or platform-smoke
     --shots-dir <DIR>         Output directory for scripted screenshots
@@ -57,6 +59,8 @@ STANDALONE OPTIONS:
 /// opening, startup content overrides, and scripted runs (`--script`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandaloneOptions {
+    pub record: bool,
+    pub replay: Option<PathBuf>,
     /// Optional explicit prepared content directory (`--content-dir` or positional `CONTENT_DIR`).
     pub content_dir: Option<PathBuf>,
     /// Whether to open a live `cpal` audio output stream (`false` when `--no-audio` is passed).
@@ -83,6 +87,7 @@ impl Default for StandaloneOptions {
     /// Returns the default standalone options (`1280x720` windowed, audio enabled, GLES 3.0).
     fn default() -> Self {
         Self {
+            record: false, replay: None,
             content_dir: None,
             audio: true,
             desktop_gl: false,
@@ -140,6 +145,8 @@ where
     let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--record" => opts.record = true,
+            "--replay" => opts.replay = Some(PathBuf::from(it.next().ok_or("missing replay file")?)),
             "--content-dir" => {
                 // Explicit `--content-dir <DIR>` overrides both `BFE_CONTENT_DIR` and persisted settings.
                 let dir = it.next().ok_or("missing value for --content-dir")?;

@@ -1,0 +1,40 @@
+import { ScrollView } from "std-widgets.slint";
+
+component Standings inherits Rectangle {
+    in property <string> heading;
+    in property <string> rows;
+    background: #101923ed;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 9px;
+        Text { text: root.heading; color: #ffbd58; font-size: 22px; font-weight: 700; }
+        ScrollView {
+            viewport-width: self.visible-width;
+            Text {
+                text: root.rows; color: white; font-size: 15px;
+                vertical-alignment: top;
+            }
+        }
+    }
+}
+
+export component SpectatorScores inherits Rectangle {
+    in property <string> hint;
+    in property <string> left-heading;
+    in property <string> right-heading;
+    in property <string> left-rows;
+    in property <string> right-rows;
+    background: #050a10;
+    TouchArea {}
+    VerticalLayout {
+        padding: 36px;
+        spacing: 12px;
+        Text { text: "SPECTATOR SCOREBOARD"; color: white; font-size: 27px; font-weight: 700; }
+        HorizontalLayout {
+            spacing: 16px;
+            Standings { heading: root.left-heading; rows: root.left-rows; }
+            Standings { heading: root.right-heading; rows: root.right-rows; }
+        }
+        Text { text: root.hint; color: white; font-size: 17px; }
+    }
+}

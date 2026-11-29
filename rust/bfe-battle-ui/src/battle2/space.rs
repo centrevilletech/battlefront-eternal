@@ -1,6 +1,6 @@
 use super::paint::Painter;
 use super::playing::{equipment, fade, gauge, team_color, weapon_rings, CENTRE};
-use super::{Caption, Gauge, GroundSeat, Occupant, Seat, Vehicle};
+use super::{Caption, Gauge, GroundSeat, Occupant, Vehicle};
 
 /// The seat-change hint is stored under a numeric localization key.
 /// Read its text from the prepared HUD.
@@ -10,13 +10,7 @@ pub const ENTER_VEHICLE: &str = "7f5dc765";
 /// Localization key for operating a turret on foot.
 pub const ENTER_TURRET: &str = "053d95e9";
 
-pub(super) fn flight(
-    p: &mut Painter<'_>,
-    seat: &Vehicle<'_>,
-    tick: u32,
-    f: f32,
-    takeoff_key: &str,
-) {
+pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32) {
     gauge(p, "player1.vehicle.healthFraction", seat.hull, f, None);
     if let Some(energy) = seat.boost {
         gauge(p, "player1.energyFraction", energy, f, None);
@@ -27,17 +21,20 @@ pub(super) fn flight(
         p.place(CENTRE);
         weapon_rings(p, &seat.slots, tick, f, [0., 0.]);
     }
-    let landing = (seat.seat == Seat::Pilot).then_some(seat.landing).flatten();
-    if let Some(prompt) = landing {
-        tooltip(p, takeoff_key, prompt);
-    }
+    // Take-off, landing and seat-change texts are control hints (`super::tips`).
     if let Some(ground) = seat.ground {
         seating(p, &ground, tick, f);
-        // Entering a hull with more than one seat brings the seat-change hint for as long as
-        // the seating chart shows (its lifetime is the chart's, INFERRED from the frames).
-        if landing.is_none() && ground.seats.len() > 1 && shown(p, ground.boarded_at, tick, f) > 0. {
-            tooltip(p, "", Caption::Key(SWITCH_SEATS));
-        }
+    }
+}
+
+/// The control hint on the tooltip strip at `opacity`, in the game's PC words. The take-off
+/// hint names the player's own take-off key where he has bound another than the game's.
+pub(super) fn hint(p: &mut Painter<'_>, slot: usize, opacity: f32, takeoff_key: &str) {
+    let text = Caption::Key(super::tips::DEFS[slot].text).resolve(p.catalog);
+    const NAMED: &str = "[SPACE]";
+    match text.split_once(NAMED).filter(|_| slot == super::tips::slot::TAKE_OFF && !takeoff_key.is_empty()) {
+        Some((before, after)) => strip(p, opacity, format_args!("{before}[{takeoff_key}]{after}")),
+        None => strip(p, opacity, format_args!("{text}")),
     }
 }
 
@@ -98,26 +95,35 @@ fn seating(p: &mut Painter<'_>, ground: &GroundSeat<'_>, tick: u32, f: f32) {
 }
 
 /// The game's control hints use the tooltip strip at the bottom centre.
-pub(super) fn tooltip(p: &mut Painter<'_>, key: &str, prompt: super::Caption<'_>) {
+pub(super) fn tooltip(p: &mut Painter<'_>, prompt: super::Caption<'_>) {
+    let text = prompt.resolve(p.catalog);
+    strip(p, 1., format_args!("{text}"));
+}
+
+/// The strip and its text at `opacity` of their own alpha.
+fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
     let Some(w) = p.catalog.layout.binding("text", "player1.tooltips") else {
         return;
     };
+    let alpha = f64::from(opacity.clamp(0., 1.));
     p.place(w.pin);
     let layout = &p.catalog.layout;
     if let Some(strip) = layout.parent(w).filter(|b| b.kind == "BorderedBox") {
-        p.bordered(strip, strip.color);
+        let mut color = strip.color;
+        color[3] *= alpha;
+        p.bordered(strip, color);
     }
-    let text = prompt.resolve(p.catalog);
-    let gap = if key.is_empty() { "" } else { " " };
+    let mut color = w.color;
+    color[3] *= alpha;
     // Hints can contain a full sentence and use a larger glyph limit than labels.
     let labels = p.glyph_limit;
     p.glyph_limit = TOOLTIP_GLYPHS;
-    p.game_text(w, w.at, w.color, format_args!("{key}{gap}{text}"));
+    p.game_text(w, w.at, color, text);
     p.glyph_limit = labels;
 }
 
-/// The most glyphs of one tooltip line.
-const TOOLTIP_GLYPHS: usize = 96;
+/// The most glyphs of one hint: the game's longest break onto a second line in the strip.
+const TOOLTIP_GLYPHS: usize = 160;
 
 /// Colour of a critical system's mark by the health left (red, yellow, green), as the 2005
 /// game ramps it; black once destroyed.

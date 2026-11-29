@@ -146,6 +146,13 @@ fn table_id(table: &[String], name: Option<&str>) -> Option<u16> {
     table.iter().position(|n| n == name).map(|i| (i + 1) as u16)
 }
 
+impl ClassDef {
+    /// Match points a player needs before taking this 2005 unit, including mission-specific variants.
+    pub fn points_to_unlock(&self) -> i32 {
+        crate::odf::num(self.record.get("PointsToUnlock"), 0.0).max(0.0) as i32
+    }
+}
+
 impl Defs {
     pub fn build(c: &Content) -> Result<Defs, String> {
         if c.battle.family == bfe_family::GameFamily::Swbf2 {

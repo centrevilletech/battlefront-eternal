@@ -166,6 +166,8 @@ pub enum Action {
     Pick(usize),
     Details,
     Dismiss,
+    /// EXPORT CONTENT's choice: both games (`None`) or one.
+    Export(Option<bfe_family::GameFamily>),
 }
 
 /// What a stopped screen is about, so it can say what happened and offer the one thing to do.
@@ -229,6 +231,9 @@ pub struct Setup {
     pub only: Option<bfe_family::GameFamily>,
     /// This computer's pace from its earlier preparations, for the time a preparation takes.
     pub book: super::pace::PaceBook,
+    /// EXPORT CONTENT with both games prepared: the content folder whose games the player
+    /// chooses between for one file.
+    pub export_games: Option<PathBuf>,
 }
 impl Setup {
     pub fn missing(outdated: bool) -> Self {
@@ -258,6 +263,7 @@ impl Setup {
             back: None,
             only: None,
             book: Default::default(),
+            export_games: None,
         }
     }
     /// The confirm screen for the copies of both games (either list may be empty, not both).
@@ -490,6 +496,15 @@ impl Setup {
     }
     pub fn actions(&self) -> Vec<(String, Action)> {
         let button = |label: &str, action| (label.into(), action);
+        if self.export_games.is_some() {
+            use bfe_family::GameFamily;
+            return vec![
+                button("BOTH GAMES", Action::Export(None)),
+                button("BATTLEFRONT (2004) ONLY", Action::Export(Some(GameFamily::Swbf1))),
+                button("BATTLEFRONT II (2005) ONLY", Action::Export(Some(GameFamily::Swbf2))),
+                button("BACK TO MENU", Action::MainMenu),
+            ];
+        }
         if self.stopped && self.stop != StopKind::General {
             let mut actions = match &self.stop {
                 StopKind::Partial { .. } => vec![
@@ -621,6 +636,12 @@ impl Setup {
         let mut v = SetupView::default();
         let action_pairs = self.actions();
         v.actions = action_pairs.iter().map(|(label, _)| label.clone()).collect();
+        if self.export_games.is_some() {
+            v.title = "SAVE YOUR PREPARED FILES".into();
+            v.detail = "Both games are prepared on this computer. One file with both is the easiest to bring to your other computer; choose COPY FROM ANOTHER COMPUTER or IMPORT CONTENT there.".into();
+            v.help = "Shared files are saved once, so the file stays about the size the prepared files take here. Your settings, profile and saves are not included.".into();
+            return v;
+        }
         if self.stopped && self.stop != StopKind::General {
             return self.stop_view(v);
         }
@@ -1227,6 +1248,9 @@ pub struct PrepQueue {
     /// The seconds the running game was expected to take when it started (the found screen's
     /// estimate): its time left until the tools have planned their steps.
     pub expected: f64,
+    /// The Enhanced sound was left out for now because this computer ran out of memory making it
+    /// (`sound_stage`): the preparing screen says so.
+    pub sound_left_out: bool,
 }
 
 /// What the player can do while preparation runs, and what closing the window does.
@@ -1288,6 +1312,9 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
     v.help = MEANWHILE.into();
     if !bfe_family::GameFamily::Swbf2.is_available() {
         v.facts.push(fact(queue.running, running_now, ""));
+        if queue.sound_left_out {
+            v.detail = super::sound_stage::LEFT_OUT.into();
+        }
         return v;
     }
     if !snapshot.playable {
@@ -1301,6 +1328,9 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
         if queue.resumed {
             v.detail = format!("Continuing where the last preparation stopped: the work done before is kept. {}", v.detail);
         }
+    }
+    if queue.sound_left_out {
+        v.detail = super::sound_stage::LEFT_OUT.into();
     }
     for family in &queue.done {
         v.facts.push(fact(*family, "Ready".into(), "good"));
@@ -1614,44 +1644,65 @@ pub struct TransferWork {
     progress: std::sync::mpsc::Receiver<TransferProgress>,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     current: TransferProgress,
+    /// The phase the bytes move in now, when it began and the bytes done then: the pace the
+    /// time left is read from.
+    pace: Option<(String, Instant, u64)>,
 }
 
 /// One progress report from an archive transfer: the phase the client's `onProgress` names
-/// ("Importing and verifying", "Restoring shared content", "Exporting content"), the file, and
-/// bytes done of total.
+/// ("Importing and verifying", "Restoring shared content", "Exporting content"), the file, the
+/// game it is on and every game's share, and bytes done of total.
 #[derive(Clone, Debug, Default)]
 struct TransferProgress {
     phase: String,
     file: String,
+    game: Option<bfe_family::GameFamily>,
+    games: Vec<bfe_desktop::pack::GameProgress>,
     done: u64,
     total: u64,
 }
 
-/// The reporting callback the archive code takes: `(phase, file, done, total)`; an `Err`
-/// cancels the transfer and is its error.
-type Report<'a> = dyn FnMut(&str, &str, u64, u64) -> Result<(), String> + 'a;
+/// The reporting callback the pack code takes; an `Err` cancels the transfer and is its error.
+type Report<'a> = dyn FnMut(&bfe_desktop::pack::PackReport) -> Result<(), String> + 'a;
 
 const CANCELLED: &str = "Copy cancelled. Nothing was changed.";
 
 impl TransferWork {
-    /// Imports `file` into a new folder under the user data directory (`importContent`).
+    /// Imports `file`, a pack of one game or of both, into a new folder under the user data
+    /// directory (`importContent`). A game the content in use has prepared and the pack does
+    /// not hold comes along into the new folder.
     pub fn start_import(
         file: PathBuf,
         store: &AppSettingsStore,
         content: Option<PathBuf>,
     ) -> Self {
         let parent = store.paths.user_data.join("content-imports");
+        let tools = super::games::tools_dir(store);
+        let in_use = content.clone();
         Self::spawn(TransferKind::Import, content, move |report| {
-            bfe_desktop::archive::import_content_with_progress(&file, &parent, report)
-                .map(|result| result.content_dir)
+            bfe_desktop::pack::import_pack_with_progress(
+                &file,
+                &parent,
+                in_use.as_deref(),
+                tools.as_deref(),
+                report,
+            )
+            .map(|result| result.content_dir)
         })
     }
 
-    /// Exports the content folder `content` to the archive `file` (`exportContent`).
-    pub fn start_export(content: PathBuf, file: PathBuf) -> Self {
+    /// Exports `games` of the content folder `content` to the archive `file`
+    /// (`exportContent`): one game as the released archive, both as one pack.
+    pub fn start_export(
+        content: PathBuf,
+        games: Vec<bfe_family::GameFamily>,
+        file: PathBuf,
+        store: &AppSettingsStore,
+    ) -> Self {
         let in_use = Some(content.clone());
+        let tools = super::games::tools_dir(store);
         Self::spawn(TransferKind::Export, in_use, move |report| {
-            bfe_desktop::archive::export_content_with_progress(&content, &file, None, report)
+            bfe_desktop::pack::export_pack_with_progress(&content, &games, &file, tools.as_deref(), report)
                 .map(|result| result.archive_path)
         })
     }
@@ -1669,17 +1720,21 @@ impl TransferWork {
             // The archive code calls back every chunk (64 KiB), so a cancel lands within a
             // chunk; the UI only needs a report about every 50 ms.
             let mut last_sent = std::time::Instant::now() - std::time::Duration::from_secs(1);
-            let out = run(&mut |phase, name, done, total| {
+            let out = run(&mut |report| {
                 if flag.load(std::sync::atomic::Ordering::Acquire) {
                     return Err(CANCELLED.into());
                 }
-                if last_sent.elapsed() >= std::time::Duration::from_millis(50) || done >= total {
+                if last_sent.elapsed() >= std::time::Duration::from_millis(50)
+                    || report.done >= report.total
+                {
                     last_sent = std::time::Instant::now();
                     let _ = progress_tx.send(TransferProgress {
-                        phase: phase.into(),
-                        file: name.into(),
-                        done,
-                        total,
+                        phase: report.phase.into(),
+                        file: report.file.into(),
+                        game: Some(report.game),
+                        games: report.games.to_vec(),
+                        done: report.done,
+                        total: report.total,
                     });
                 }
                 Ok(())
@@ -1699,6 +1754,7 @@ impl TransferWork {
             progress,
             cancelled,
             current: TransferProgress::default(),
+            pace: None,
         }
     }
 
@@ -1718,6 +1774,10 @@ impl TransferWork {
         while let Ok(progress) = self.progress.try_recv() {
             self.current = progress;
         }
+        // The time left is read from the pace of the phase the bytes move in now.
+        if self.pace.as_ref().is_none_or(|(phase, _, _)| *phase != self.current.phase) {
+            self.pace = Some((self.current.phase.clone(), Instant::now(), self.current.done));
+        }
         self.result.try_recv().ok().map(|result| {
             if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 if let Ok(path) = result {
@@ -1729,14 +1789,26 @@ impl TransferWork {
             }
         })
     }
-    /// The transfer view: the title, the phase as the detail line (or "Starting…"),
-    /// the file under it, a bar of bytes done over total, the phase beside a percentage, CANCEL.
+    /// The seconds the transfer still needs at the pace of its current phase, once that phase
+    /// has run for three seconds.
+    fn seconds_left(&self) -> Option<f64> {
+        let progress = &self.current;
+        let (_, since, at_start) = self.pace.as_ref()?;
+        let seconds = since.elapsed().as_secs_f64();
+        let moved = progress.done.saturating_sub(*at_start) as f64;
+        (seconds >= 3. && moved > 0. && progress.total > progress.done)
+            .then(|| (progress.total - progress.done) as f64 * seconds / moved)
+    }
+
+    /// The transfer view: the title, the phase and its game as the detail line (or
+    /// "Starting…"), the file under it, a bar of bytes done over total, the phase beside a
+    /// percentage and the time left, one row per game when there are several, CANCEL.
     pub fn view(&self) -> SetupView {
         let progress = &self.current;
-        let phase = if progress.phase.is_empty() {
-            "Starting…".to_string()
-        } else {
-            progress.phase.clone()
+        let phase = match (progress.phase.as_str(), progress.game) {
+            ("", _) => "Starting…".to_string(),
+            (phase, Some(game)) if phase != "Starting…" => format!("{phase}: {}", game.title()),
+            (phase, _) => phase.to_string(),
         };
         let mut view = SetupView {
             title: match self.operation {
@@ -1758,7 +1830,11 @@ impl TransferWork {
             fraction,
             label: if progress.phase.is_empty() { String::new() } else { phase },
             numbers: if progress.total > 0 {
-                format!("{}%", (fraction * 100.).floor() as u64)
+                let mut numbers = vec![format!("{}%", (fraction * 100.).floor() as u32)];
+                if let Some(left) = self.seconds_left() {
+                    numbers.push(left_text(left));
+                }
+                numbers.join(" \u{00b7} ")
             } else {
                 String::new()
             },
@@ -1766,6 +1842,39 @@ impl TransferWork {
             show_phases: false,
             estimating: progress.total == 0,
         });
+        // One row per game when there are several, as the preparing screen has them.
+        if progress.games.len() > 1 {
+            let current = progress.games.iter().position(|g| Some(g.family) == progress.game);
+            for (index, game) in progress.games.iter().enumerate() {
+                let finished = current.is_some_and(|at| index < at)
+                    || (game.total > 0 && game.done >= game.total);
+                let share = if game.total > 0 {
+                    (game.done as f64 / game.total as f64 * 100.).floor() as u32
+                } else {
+                    0
+                };
+                let (value, status) = match (finished, Some(index) == current, self.operation) {
+                    (true, _, TransferKind::Import) => ("Ready".to_string(), "good"),
+                    (true, _, TransferKind::Export) if progress.phase == "Exporting content" => {
+                        ("Saved".to_string(), "good")
+                    }
+                    (true, _, TransferKind::Export) => ("Checked".to_string(), "good"),
+                    (false, true, TransferKind::Import) => (format!("Copying now \u{00b7} {share}%"), ""),
+                    (false, true, TransferKind::Export) if progress.phase == "Exporting content" => {
+                        (format!("Saving now \u{00b7} {share}%"), "")
+                    }
+                    (false, true, TransferKind::Export) => (format!("Checking now \u{00b7} {share}%"), ""),
+                    (false, false, _) => ("Next".to_string(), "busy"),
+                };
+                let value = if game.kept { format!("{value}, kept from this computer") } else { value };
+                view.facts.push(SetupFact {
+                    name: game.family.title().to_uppercase(),
+                    value,
+                    monospace: false,
+                    status,
+                });
+            }
+        }
         view
     }
 }
@@ -2105,6 +2214,86 @@ mod tests {
         let focus = setup.focus.unwrap();
         assert!(matches!(setup.actions()[focus].1, Action::Import));
         assert_eq!(setup.cursor, focus);
+    }
+
+    #[test]
+    fn export_with_both_games_prepared_asks_which_and_escape_goes_back() {
+        let mut setup = Setup::missing(false);
+        setup.export_games = Some("/opt/example/content".into());
+        setup.back = setup.export_games.clone();
+        let view = setup.view();
+        assert_eq!(view.title, "SAVE YOUR PREPARED FILES");
+        assert_eq!(
+            view.actions,
+            ["BOTH GAMES", "BATTLEFRONT (2004) ONLY", "BATTLEFRONT II (2005) ONLY", "BACK TO MENU"]
+        );
+        assert!(matches!(setup.actions()[0].1, Action::Export(None)));
+        assert!(matches!(
+            setup.actions()[2].1,
+            Action::Export(Some(bfe_family::GameFamily::Swbf2))
+        ));
+        assert_eq!(setup.primary_action(), 0);
+        assert_eq!(setup.escape_action(), Some(3));
+        assert!(!view.detail.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn a_transfer_of_two_games_names_the_game_and_shows_a_row_for_each() {
+        use bfe_desktop::pack::{GameProgress, PackReport};
+        use bfe_family::GameFamily;
+        let games = vec![
+            GameProgress { family: GameFamily::Swbf2, done: 50, total: 100, kept: false },
+            GameProgress { family: GameFamily::Swbf1, done: 0, total: 10, kept: true },
+        ];
+        let mut work = TransferWork::spawn(TransferKind::Import, None, move |report| {
+            report(&PackReport {
+                phase: "Importing and verifying",
+                file: "maps/zm1/map.json",
+                game: GameFamily::Swbf2,
+                games: &games,
+                done: 50,
+                total: 110,
+            })?;
+            Ok(PathBuf::from("/nowhere"))
+        });
+        while work.poll().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let view = work.view();
+        assert_eq!(view.detail, "Importing and verifying: Battlefront II (2005)");
+        assert_eq!(view.code.as_deref(), Some("maps/zm1/map.json"));
+        let rows: Vec<(String, String)> =
+            view.facts.iter().map(|f| (f.name.clone(), f.value.clone())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("BATTLEFRONT II (2005)".to_string(), "Copying now \u{00b7} 50%".to_string()),
+                ("BATTLEFRONT (2004)".to_string(), "Next, kept from this computer".to_string()),
+            ]
+        );
+        assert_eq!(view.progress.unwrap().numbers, "45%");
+
+        // An export checks every game before it saves: the rows say which it is doing.
+        let games = vec![
+            GameProgress { family: GameFamily::Swbf1, done: 10, total: 10, kept: false },
+            GameProgress { family: GameFamily::Swbf2, done: 1, total: 10, kept: false },
+        ];
+        let mut work = TransferWork::spawn(TransferKind::Export, None, move |report| {
+            report(&PackReport {
+                phase: "Checking content",
+                file: "",
+                game: GameFamily::Swbf2,
+                games: &games,
+                done: 11,
+                total: 20,
+            })?;
+            Ok(PathBuf::from("/nowhere"))
+        });
+        while work.poll().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let values: Vec<String> = work.view().facts.iter().map(|f| f.value.clone()).collect();
+        assert_eq!(values, ["Checked", "Checking now \u{00b7} 10%"]);
     }
 
     #[test]

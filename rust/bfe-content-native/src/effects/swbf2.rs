@@ -37,13 +37,40 @@ pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
             // The display host has a screen-copy material. Keep the particle on the CPU quad path.
             geometry["blend"] = "refraction".into();
         }
+        if geometry["blend"] == "blur" && geometry["haze"].is_array() {
+            // Heat haze (the Enhanced exhaust's hot air) bends the same screen copy.
+            geometry["blend"] = "haze".into();
+        }
         if geometry["type"] == "streak" {
             // Adjacent samples define the strip even when both particle velocities are zero.
             geometry["type"] = "trail".into();
             definition["gpu"] = false.into();
         }
+        if hsv_keys(definition) {
+            // The keys move hue, saturation and value; the analytic track moves red,
+            // green and blue, so these particles are presented on the CPU.
+            definition["hsvKeys"] = true.into();
+            definition["gpu"] = false.into();
+        }
     }
     Ok(effects)
+}
+
+/// Whether an emitter spawns its colour in hue, saturation and value and a colour
+/// key reaches for a colour or moves one of those three channels: the 2005 game
+/// moves them in that space (a grey smoke whose value rises turns light grey, not
+/// blue), so the colour turns to red, green and blue only when it is drawn.
+fn hsv_keys(definition: &serde_json::Value) -> bool {
+    definition["spawner"]["color"]["hsv"].as_bool() == Some(true)
+        && definition["transformer"]["color"].as_array().is_some_and(|keys| {
+            keys.iter().any(|key| {
+                !key["reach"].is_null()
+                    || key["move"].as_array().is_some_and(|channels| {
+                        channels.iter().take(3).any(|v| v.as_f64().is_some_and(|x| x != 0.0))
+                    })
+                    || key["move"].as_f64().is_some_and(|x| x != 0.0)
+            })
+        })
 }
 
 // Find record boundaries independently of their contents. A balanced record with
@@ -314,10 +341,14 @@ pub(crate) fn instances(pack: &Value) -> Vec<EnvironmentInstance> {
                 .filter(|n| n.is_finite())
                 .ok_or("invalid effect matrix element")?;
         }
+        // The pause before an attached effect plays again (the Death Star's superlaser fires,
+        // rests 30 s, fires again); a record without one plays once.
+        let repeat = item.get("repeat").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.).unwrap_or(0.);
         Ok(EnvironmentInstance {
             effect: effect.into(),
             hardpoint: joint.into(),
             matrix: transform,
+            repeat,
         })
     }
     items
@@ -336,6 +367,34 @@ pub(crate) fn instances(pack: &Value) -> Vec<EnvironmentInstance> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placed_effect_keeps_its_pause_before_it_plays_again() {
+        let matrix = "[1,0,0,0,0,1,0,0,0,0,1,0,4,5,6,1]";
+        let pack = parse_pack(&format!(
+            r#"{{"instances":[{{"effect":"glimmer","hardpoint":"tip","matrix":{matrix},"repeat":7.5}},
+            {{"effect":"drizzle","hardpoint":"tip","matrix":{matrix}}},{{"effect":"fizz","hardpoint":"tip","matrix":{matrix},"repeat":-2}}]}}"#
+        ))
+        .unwrap();
+        let placed: Vec<_> = instances(&pack).into_iter().map(|i| (i.effect, i.repeat)).collect();
+        assert_eq!(placed, [("glimmer".to_string(), 7.5), ("drizzle".to_string(), 0.), ("fizz".to_string(), 0.)]);
+    }
+
+    #[test]
+    fn only_hsv_particles_whose_keys_touch_a_colour_channel_move_in_hsv() {
+        let emitter = |hsv: bool, keys: serde_json::Value| {
+            serde_json::json!({"spawner": {"color": {"channels": [[1, 2], [3, 4], [5, 6], [7, 8]], "hsv": hsv}},
+                "transformer": {"color": keys}})
+        };
+        let value_up = serde_json::json!([{"lifetime": 2, "move": [0, 0, 9, -3]}]);
+        let fade_only = serde_json::json!([{"lifetime": 2, "move": [0, 0, 0, -3]}]);
+        let reach = serde_json::json!([{"lifetime": 1, "move": [0, 0, 0, 5]}, {"lifetime": 2, "reach": [4, 0, 0, 0]}]);
+        assert!(hsv_keys(&emitter(true, value_up.clone())));
+        assert!(hsv_keys(&emitter(true, reach)));
+        assert!(!hsv_keys(&emitter(true, fade_only)), "an alpha fade is the same in both spaces");
+        assert!(!hsv_keys(&emitter(false, value_up)), "a red, green and blue spawn keeps its keys");
+        assert!(!hsv_keys(&emitter(true, serde_json::json!([]))));
+    }
 
     #[test]
     fn a_pack_of_another_layout_version_is_named_in_the_log() {

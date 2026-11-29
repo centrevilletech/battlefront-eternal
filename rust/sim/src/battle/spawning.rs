@@ -16,6 +16,16 @@ pub const TEAM_COUNT: usize = 8;
 /// Characters per team, offline.
 pub const TEAM_CAPACITY: f64 = 200.0;
 pub const CLASS_CAPACITY: usize = 12;
+
+/// The authority's current limits for a point-locked class on the deployment screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Specialist {
+    pub points: i32,
+    pub alive: u32,
+    pub maximum: Option<u32>,
+}
+
+pub type Specialists = [Option<Specialist>; CLASS_CAPACITY];
 /// Seconds from death to the next preparation.
 pub const RESPAWN_DELAY: f64 = 4.0;
 /// Teams 3-7 without SetReinforcementCount.

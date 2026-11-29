@@ -150,6 +150,9 @@ pub struct DesktopSettings {
     /// Whether enhanced sound banks are enabled (`enhancedSound`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enhanced_sound: Option<bool>,
+    /// Save completed battles in the local replay library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_battles: Option<bool>,
     /// Selected update channel (`"stable"` or `"nightly"`).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
@@ -194,6 +197,7 @@ impl Default for DesktopSettings {
             preparing_content_dir: None,
             game_dir: None,
             enhanced_sound: None,
+            record_battles: None,
             update_channel: "stable".to_string(),
             auto_check_updates: true,
             discord_presence: true,
@@ -389,6 +393,8 @@ impl DesktopSettings {
 /// Patch object applied by [`SettingsStore::save`].
 #[derive(Debug, Clone, Default)]
 pub struct SettingsPatch {
+    /// Set the local battle recording preference.
+    pub record_battles: Option<bool>,
     /// Preserve the preparation sound choice across launches.
     pub enhanced_sound: Option<bool>,
     /// Optional replacement for `content_dir` / `chosen_content_dir`.
@@ -441,6 +447,9 @@ impl SettingsStore {
     /// Applies `patch` to the current settings on disk and writes the result atomically.
     pub fn save(&self, patch: &SettingsPatch) -> Result<DesktopSettings, String> {
         let mut current = self.load();
+        if let Some(enabled) = patch.record_battles {
+            current.record_battles = Some(enabled);
+        }
         if let Some(sound) = patch.enhanced_sound {
             current.enhanced_sound = Some(sound);
         }

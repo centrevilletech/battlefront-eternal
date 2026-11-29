@@ -145,9 +145,18 @@ impl Live {
             }
         }
         let listed = &summary.classes[..summary.class_count.min(summary.classes.len())];
+        port.mission.specialists = observed.specialists;
+        port.mission.personal_points = observed.local_character
+            .and_then(|(place, _)| observed.personal.iter().find(|(slot, _)| place == *slot))
+            .map_or(0, |(_, points)| *points);
         for side in 0..2 {
             let own_side = side + 1 == usize::from(port.human.team);
             open_classes(&mut port.rosters[side], &port.class_registry_ids[side], own_side, listed, &observed.class_room[side]);
+            for (entry, row) in port.rosters[side].iter_mut().zip(&observed.specialists[side]) {
+                if let Some(row) = row {
+                    entry.eligible &= port.mission.personal_points >= row.points && row.maximum.is_none_or(|max| row.alive < max);
+                }
+            }
             let points = observed.show_points[side] || observed.reinforcements[side].is_none();
             port.teams[side].reinforcements = match observed.reinforcements[side] {
                 Some(count) if !points => count,
@@ -214,13 +223,11 @@ impl Live {
     fn admit_launcher(&mut self, port: &mut LiveSpawnPort, observed: &Observation, hud: &Hud) {
         self.feed.admitted = true;
         self.prepare_team_labels(observed);
-        port.mission.closed_note = self
-            .screens
-            .catalog
-            .localized(FULL_LINE)
-            .unwrap_or("")
-            .trim()
-            .to_uppercase();
+        let text = |key, fallback| self.screens.catalog.localized(key).unwrap_or(fallback).trim().to_owned();
+        port.mission.closed_note = text(FULL_LINE, "Too many units already!");
+        port.mission.point_note = text("155ab074", "Get %d more points to unlock!");
+        port.mission.unit_note = text("ecf8496f", "Unit Count: %d");
+        port.mission.maximum_note = text("cb22a09f", "Unit Count: %d  Max: %d");
         let labels = self.team_labels.clone().unwrap_or_default();
         for (side, admitted) in observed.admission.teams.iter().enumerate() {
             let roster = &mut port.rosters[side];
@@ -273,6 +280,26 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_specialist_shows_the_remaining_points_then_the_mission_capacity() {
+        use crate::app::battle::MissionLauncher;
+        use bfe_sim::battle::spawning::Specialist;
+        let mut mission = MissionLauncher {
+            point_note: "Get %d more points to unlock!".into(),
+            maximum_note: "Unit Count: %d  Max: %d".into(),
+            closed_note: "Too many units already!".into(),
+            personal_points: -1,
+            ..Default::default()
+        };
+        mission.specialists[0][4] = Some(Specialist { points: 8, alive: 4, maximum: Some(4) });
+        assert_eq!(mission.specialist_note(1, 4), "Get 9 more points to unlock!\nUnit Count: 4  Max: 4");
+        assert!(mission.specialist_note(2, 4).is_empty());
+        mission.personal_points = 8;
+        assert_eq!(mission.specialist_note(1, 4), "Too many units already!\nUnit Count: 4  Max: 4");
+        mission.specialists[0][4].as_mut().unwrap().alive = 3;
+        assert_eq!(mission.specialist_note(1, 4), "Unit Count: 3  Max: 4");
+    }
 
     #[test]
     fn a_class_follows_the_players_list_on_the_players_team_only() {

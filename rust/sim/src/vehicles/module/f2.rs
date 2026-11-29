@@ -59,7 +59,7 @@ fn register_hull_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>)
     let s = &mut world_ctx.sim; let v = s.store.vehicle.get(r).unwrap();
     let name = String::from_utf16_lossy(s.strings.units(v.name));
     let class = world_ctx.fleet.classes.get_or_insert_with(HashMap::new).get(&name).expect("registered hull class");
-    let (config, gear) = if v.flying { Fleet::flight_keys(&mut world_ctx.fleet.flight_keys, &mut world_ctx.fleet.defs, &mut world_ctx.fleet.templates, &name) } else { (Config::default(), None) };
+    let (config, gear) = if v.flying { Fleet::flight_keys(world_ctx.movement.family(), &mut world_ctx.fleet.flight_keys, &mut world_ctx.fleet.defs, &mut world_ctx.fleet.templates, &name) } else { (Config::default(), None) };
     let flight_class = if v.flying { crate::flight::config::flight_class(&name) } else { crate::flight::FlightClass::default() };
     let leg_count = world_ctx.fleet.poses.get(r.slot as usize).and_then(|p|p.as_ref())
         .and_then(|p|p.pose.leg_pairs.as_ref()).map_or(0,|legs|legs.at.len());
@@ -740,6 +740,13 @@ impl Scheduler {
     }
     fn revision(&self, r: Ref<Vehicle>) -> u64 {
         self.hull_rows[r.slot as usize].as_ref().expect("registered target hull").revision
+    }
+    pub(super) fn parity_descs(&self) -> &[super::super::spawn::SlotDesc] {
+        &self.descs
+    }
+    pub(super) fn parity_hull(&self, slot: usize) -> Option<(&Hull, &Config)> {
+        let row = self.hull_rows.get(slot)?.as_ref()?;
+        Some((row.pool.first()?, &row.config))
     }
 }
 

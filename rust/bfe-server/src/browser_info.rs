@@ -75,6 +75,9 @@ pub struct BrowserInfo {
     /// when on, the game's start value, so an unchanged server's reply stays as it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_names: Option<bool>,
+    /// Spectator view offered by this server. Absent on earlier versions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spectators: Option<String>,
 }
 
 /// Sanitizes and clips an optional string (`const clip = (value, length) => ...`).
@@ -279,6 +282,7 @@ pub fn browser_info_for_family(
         uptime: Some(uptime),
         password: config.password.as_ref().map(|_| true),
         show_names: (!config.show_names).then_some(false),
+        spectators: Some(if config.world_spectators { "world" } else { "scores" }.into()),
     }
 }
 
@@ -314,6 +318,7 @@ impl BrowserInfo {
     /// Strips `description` and `sponsor` for single-datagram LAN discovery responses
     /// (`getInfo` in `startLocalServer`).
     pub fn insert_lan_into(&self, map: &mut Map<String, Value>) {
+        if let Some(view) = &self.spectators { map.insert("spectators".into(), Value::String(view.clone())); }
         map.remove("description");
         map.remove("sponsor");
         if let Some(location) = &self.location {

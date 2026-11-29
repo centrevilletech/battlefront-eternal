@@ -161,6 +161,16 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
     } else {
         None
     };
+    // A 2005 battle on the ground opens its proximity doors by the space doors' rule.
+    world.battle.ground_doors = match content.battle.swbf2.as_ref().filter(|_| world.space.is_none()) {
+        Some(swbf2) => {
+            let collision_world = cx.ids.kernel.as_ref().map_or(0, |k| k.world as usize);
+            crate::battle::ground_doors::GroundDoors::admit(world, &swbf2.map_admission, &cx.ids.prop_kernels, collision_world,
+                cx.ids.battle.as_ref().and_then(|b| b.construction_limit).unwrap_or(0).max(64) as usize)
+                .map_err(|message| AdmitError::Content { stage: Stage::Content, message })?
+        }
+        None => None,
+    };
     push_page_streams(world, cx)?;
     admitted.units = super::spawn::units(world)?;
     if family == bfe_family::GameFamily::Swbf2 {

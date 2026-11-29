@@ -16,6 +16,9 @@ const LANDING_CANCEL_SPEED_SQ: f64 = 0.01;
 const AIR_RESTART_VY_STEP: f64 = 4.0;
 /// A soldier stays alert for 2.5 s after it last fired or took up a weapon.
 const ALERT_TICKS: u32 = 150;
+/// A thrown weapon's round leaves the hand at most this long after its press
+/// (2005 detonators, mines and dispensers: InitialSalvoDelay 0.25 to 0.51 s).
+const THROW_RELEASE_TICKS: u32 = 60;
 
 /// The player's own soldier while this client predicts him, and after it. His
 /// poses are of the prediction's ticks, ahead of all the server has said of
@@ -112,6 +115,8 @@ pub(super) struct Clocks {
     /// Tick of the last shot, which holds alert through the weapon's shot delay plus 2.5 s.
     shot_from: Option<u32>,
     weapon: Option<usize>,
+    /// Tick of the last press of a thrown weapon, whose throw clip plays from it.
+    throw_from: Option<u32>,
     choked: Option<(u32, u32)>,
     /// The battle's last melee pose for this life (swing, guard, guard reaction).
     pub melee: Option<MeleePose>,
@@ -128,6 +133,9 @@ pub(super) struct Event {
     pub action: Action,
     pub weapon_id: usize,
     pub channel: u8,
+    /// The press of a thrown weapon (a grenade, a mine, a dispenser): its throw
+    /// starts here, and the round it lets go of later is the same throw.
+    pub prepare: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +153,8 @@ struct Message<'a> {
     channel: u8,
     #[serde(default)]
     weapon_id: usize,
+    #[serde(default)]
+    prepare: bool,
 }
 /// A hero's published throw: who it belongs to and what it says.
 pub(super) fn throw(field: &Field) -> Option<((u32, u32), bfe_sim::wire::thrown::Throw)> {
@@ -163,8 +173,11 @@ pub(super) fn action_event(field: &Field) -> Option<Event> {
     let msg: Message = serde_json::from_slice(&field.bytes[..field.length]).ok()?;
     let action = match (msg.kind, msg.action) {
         ("weaponAction", Some("reload")) => Action::Reload,
+        // A thrown weapon's press is its throw (the held gun's shoot_secondary
+        // clip): the 2005 game starts it at the click and lets the round go
+        // about half a second in, whatever bank the thrown weapon names.
         ("weaponAction", Some("shoot" | "shoot2" | "shoot3" | "shoot4" | "shoot5")) => {
-            if msg.bank.is_empty() {
+            if msg.bank.is_empty() || msg.prepare {
                 Action::FireSecondary
             } else {
                 Action::Fire
@@ -180,6 +193,7 @@ pub(super) fn action_event(field: &Field) -> Option<Event> {
         action,
         weapon_id: msg.weapon_id,
         channel: msg.channel,
+        prepare: msg.prepare,
     })
 }
 fn seat(row: &[f64; r::STRIDE]) -> Option<(u32, u32, usize)> {
@@ -224,6 +238,18 @@ impl Clocks {
         if self.shot_from.is_none_or(|from| from < tick) {
             self.shot_from = Some(tick);
         }
+    }
+    /// A thrown weapon pressed at `tick`: its throw plays from there.
+    pub fn throw_pressed(&mut self, tick: u32) {
+        if self.throw_from.is_none_or(|from| from < tick) {
+            self.throw_from = Some(tick);
+        }
+        self.event(Action::FireSecondary, tick);
+    }
+    /// Whether the throw last pressed is still letting go of its round at `tick`.
+    pub fn throwing(&self, tick: u32) -> bool {
+        self.throw_from
+            .is_some_and(|from| from <= tick && tick - from <= THROW_RELEASE_TICKS)
     }
     pub fn event(&mut self, action: Action, tick: u32) {
         if matches!(
@@ -318,7 +344,9 @@ impl Clocks {
                 self.refresh_alert(tick);
             } else if row[r::HEALTH] < self.health {
                 self.event(Action::Hit, tick);
-            } else if row[r::FIRE_COUNTER] != self.fire {
+            } else if row[r::FIRE_COUNTER] != self.fire && !self.throwing(tick) {
+                // The round a throw lets go of is counted too: it is the
+                // throw already playing, not a shot of the gun in hand.
                 self.event(Action::Fire, tick);
             }
         }
@@ -1016,6 +1044,52 @@ mod tests {
         assert_eq!(shot.action, Action::Fire);
         assert_eq!(shot.weapon_id, 3);
         assert_eq!(shot.channel, 1);
+    }
+
+    #[test]
+    fn a_thrown_weapon_plays_its_throw_from_the_press_through_the_round_it_lets_go() {
+        let make = |body: &str, tick: f64| {
+            let mut field = Field::default();
+            field.row[r::KIND] = f64::from(k::COMBAT);
+            field.row[r::SCHEMA] = 8.;
+            field.row[r::TICK] = tick;
+            let bytes = body.as_bytes();
+            field.bytes[..bytes.len()].copy_from_slice(bytes);
+            field.length = bytes.len();
+            field
+        };
+        // A 2005 detonator names no bank of its own ("rifle", the default):
+        // its press is still the throw, not a shot of the rifle.
+        let press = action_event(&make(
+            r#"{"kind":"weaponAction","ownerId":4,"ownerGeneration":1,"action":"shoot","bank":"rifle","posture":"stand","prepare":true}"#,
+            30.,
+        ))
+        .unwrap();
+        assert_eq!((press.action, press.prepare), (Action::FireSecondary, true));
+        let gun = action_event(&make(
+            r#"{"kind":"weaponAction","ownerId":4,"ownerGeneration":1,"action":"shoot","bank":"rifle","posture":"stand","prepare":false}"#,
+            31.,
+        ))
+        .unwrap();
+        assert_eq!((gun.action, gun.prepare), (Action::Fire, false));
+
+        let class = generated_class();
+        let mut clocks = Clocks::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 1.;
+        let _ = clocks.state(&row, 29, 0, &class);
+        clocks.throw_pressed(30);
+        // The round leaves the hand 31 ticks later and is counted: the throw
+        // goes on from its press, it is not cut to the rifle's shot.
+        row[r::FIRE_COUNTER] = 1.;
+        let _ = clocks.state(&row, 61, 0, &class);
+        assert!(clocks.throwing(61));
+        assert_eq!(clocks.action, Some((Action::FireSecondary, 30)));
+        // A round of the gun in hand well after the throw is a shot again.
+        row[r::FIRE_COUNTER] = 2.;
+        let _ = clocks.state(&row, 120, 0, &class);
+        assert!(!clocks.throwing(120));
+        assert_eq!(clocks.action, Some((Action::Fire, 120)));
     }
 
     #[test]

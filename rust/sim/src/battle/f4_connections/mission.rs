@@ -102,6 +102,11 @@ impl World {
         Some(rules.has_room(store, team, name))
     }
 
+    /// Point requirements, unit counts and mission maxima in the admitted team's roster order.
+    pub fn mission_specialists(&self, team: usize) -> spawning::Specialists {
+        self.event_rules().map_or_else(Default::default, |rules| rules.specialists(&self.sim.store, team))
+    }
+
     /// Spawn state of the human who owns local mission input.
     pub fn local_mission_connection(&self) -> Option<&F4ConnectionView> {
         let connections = self.battle.connections.as_ref()?;
@@ -144,14 +149,10 @@ pub(super) fn request(
         return false;
     };
     let team = w.sim.store.character.get(character).map(|c| c.team);
-    // A class the 2005 game would not give a human is refused, so the player
-    // stays on the screen (no prepared class is: see `Waves::has_room`).
-    let full = match (team, w.event_rules().and_then(|rules| rules.waves.as_ref())) {
-        (Some(team), Some(waves)) if (0.0..8.0).contains(&team) => {
-            !waves.has_room(&w.sim.store, team as usize, class)
-        }
-        _ => false,
-    };
+    let full = team.zip(w.event_rules()).is_some_and(|(team, rules)| {
+        let team = team as usize;
+        rules.waves.as_ref().is_some_and(|waves| !waves.can_choose(&w.sim.store, team, class, character, rules.personal_points()))
+    });
     let store = &mut w.sim.store;
     let Some(c) = store.character.get(character) else {
         return false;
@@ -227,35 +228,20 @@ pub(crate) fn spawned(
 mod tests {
     use super::*;
     use crate::battle::{
-        f4_core, f4_live, f4_tail,
+        f4_tail,
         rules::{
-            events::{EventDriven, EventQueue, EventRules, RuleActions},
+            events::EventDriven,
             RuleSet,
         },
-        script::{state::UnitClassSetup, TeamSetup},
-        spawning::{make_teams, mission::Waves},
+        script::{ScriptChain, ScriptRules, ScriptRulesConfig, TeamSetup, UnitClassSetup},
+        spawning::make_teams,
     };
     use crate::world::owner::World as Root;
 
-    struct NoopRules;
-    impl EventRules for NoopRules {
-        fn tick(&mut self, _dt: f64, _events: &EventQueue, _actions: &mut dyn RuleActions) {}
-    }
-
     #[test]
-    fn a_human_takes_any_listed_class_whatever_the_bots_hold() {
-        let mut w = Root::new();
-        let positions = w.collision.positions_new(0, 0);
-        let tree = w.collision.tree_new(positions, 0, 0);
-        let collision = w.collision.world_new(tree, -1, -1);
-        w.fleet.collision = Some(crate::vehicles::native::Collision::new(collision as usize, None));
-        crate::units::f3::f3_init_in(&mut w, collision, f64::NAN, 0);
-        w.sim.calls.result(F4LiveSetup::WORDS, |r, h| F4LiveSetup::default().put(r, h));
-        f4_live::f4_live_init_in(&mut w);
-        w.sim.calls.result(F4BattleSetup::WORDS, |r, h| F4BattleSetup::default().put(r, h));
-        f4_core::f4_battle_init_in(&mut w);
-        w.sim.calls.result(F4TailSetup::WORDS, |r, h| F4TailSetup { registry_capacity: 8, ..Default::default() }.put(r, h));
-        f4_tail::f4_tail_init_in(&mut w);
+    fn requests_check_the_personal_score_and_the_mission_maximum() {
+        let mut w = crate::battle::script::tests::synthetic_world();
+        crate::battle::script::tests::prepare_mission_tail(&mut w);
 
         let scout = w.sim.strings.intern_str("scout");
         let guard = w.sim.strings.intern_str("guard");
@@ -265,11 +251,12 @@ mod tests {
             .to_vec();
         let mut setup = TeamSetup::new(1);
         setup.classes = [("scout", Some(1)), ("guard", Some(1))]
-            .map(|(name, max_units)| UnitClassSetup { class_name: name.into(), min_units: 1, max_units })
+            .map(|(name, max_units)| UnitClassSetup { class_name: name.into(), min_units: 1, points_to_unlock: 0, max_units })
             .to_vec();
-        let mut rules = EventDriven::new(NoopRules, 8, 8);
-        rules.waves = Some(Waves::new(10.0, 0.5, true, &[(1, setup)].into()));
-        f4_tail::install_rules_for_test(&mut w, RuleSet::EventDriven(rules)).unwrap();
+        setup.classes[1].points_to_unlock = 8;
+        let mut script = ScriptRules::with_goal_handles(ScriptChain::new("selection", Vec::new()), ScriptRulesConfig::strict(1), w.goal_handles()).unwrap();
+        script.host_mut().setup.teams.insert(1, setup);
+        f4_tail::install_rules_for_test(&mut w, RuleSet::EventDriven(EventDriven::new(script, 8, 8))).unwrap();
 
         let body_scout = w.sim.store.unit.insert(Unit { alive: true, class_name: scout, ..Default::default() });
         let bot_scout = w.sim.store.character.insert(Character { team: 1.0, unit: Some(body_scout), ..Default::default() });
@@ -289,19 +276,31 @@ mod tests {
             view: F4ConnectionView { class_name: Some(scout), ..Default::default() },
             mission: Some(1),
         };
-        // A human may take any class his team lists, whatever the bots hold
-        // (the 2005 game limits him only in a class with points to unlock, and
-        // no prepared class has any): naming no class takes his last one.
+        // A free class remains available even at its bot quota. Naming no class repeats the last choice.
         assert_eq!(w.mission_class_has_room(1, "scout"), Some(true));
-        assert_eq!(w.mission_class_has_room(1, "guard"), Some(true));
+        assert_eq!(w.mission_class_has_room(1, "guard"), Some(false));
         assert_eq!(w.mission_class_has_room(1, "unknown"), None);
         assert!(request(&mut w, &mut entry, human, None, None), "his last class, at its bots' maximum");
         assert_eq!(entry.view.class_name, Some(scout));
         assert!(w.sim.store.character.get(human).unwrap().spawn.as_ref().unwrap().ready);
+        withdraw(&mut w, human);
+        // An ordinary spawn command, including from an older client, must pass the server's rule.
+        assert!(!request(&mut w, &mut entry, human, Some(guard), None));
+        assert_eq!(entry.view.class_name, Some(scout));
         // A class his team does not list is refused.
         let other = w.sim.strings.intern_str("other");
         assert!(!request(&mut w, &mut entry, human, Some(other), None));
         assert_eq!(entry.view.class_name, Some(scout));
+
+        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta);
+        credit(&mut w, 8);
+        assert!(!request(&mut w, &mut entry, human, Some(guard), None), "the bot holds the only place");
+        w.sim.store.unit.get_mut(body_guard).unwrap().alive = false;
+        credit(&mut w, -1);
+        assert!(!request(&mut w, &mut entry, human, Some(guard), None), "seven points, place free");
+        credit(&mut w, 1);
+        assert!(request(&mut w, &mut entry, human, Some(guard), None), "eight points, place free");
+        assert_eq!(entry.view.class_name, Some(guard));
 
         // local_spawn_due reads the bound local_mission connection, not an earlier parked human.
         crate::battle::f4_connections::f4_connections_init_in(&mut w, 8);

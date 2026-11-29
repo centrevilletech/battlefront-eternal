@@ -246,6 +246,8 @@ impl Session {
             store_body(s, m, dt);
             permission
         } else {
+            // Droideka tick calls cast, visit_gathered, ground, death_blast and
+            // blow_apart only. Prediction never dispatches the other UnitsWorld methods.
             let mut scene = ActorWorld {
                 candidates: &mut self.candidates,
                 enabled: &mut self.enabled,

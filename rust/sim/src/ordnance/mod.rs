@@ -320,7 +320,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             let any_unit = !hits.is_empty();
             self.w.recycle_piercing_query(hits);
             if let Some(body) = hit.and_then(|h| h.body) {
-                self.w.hit(body, DefArg::Beam(r), owner, direction);
+                self.w.hit(body, DefArg::Beam(r), owner, direction, end);
             }
             hit.is_some() || any_unit
         } else {
@@ -343,7 +343,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             } else if let Some(body) = hit.and_then(|h| h.body) {
                 let damage = share(self);
                 self.beam(r).damage = Some(damage);
-                self.w.hit(body, DefArg::Beam(r), owner, direction);
+                self.w.hit(body, DefArg::Beam(r), owner, direction, end);
             }
             hit.is_some() || unit_hit.is_some()
         };
@@ -841,7 +841,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let axis = normalize(velocity);
         let def_arg = self.scaled_def(def, self.w.swbf2_round_age(r));
         if let Some(b) = body {
-            self.w.hit(b, def_arg, owner, axis);
+            self.w.hit(b, def_arg, owner, axis, point);
         }
         if let Some(u) = unit {
             self.w.hit_unit(u, def_arg, Point::UnitHit(point), owner, part, axis);
@@ -974,7 +974,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             };
             if let Some(i) = impact {
                 if let Nullable::Value(body) = i.body {
-                    self.w.hit(body, DefArg::Ordnance(def), owner, direction);
+                    self.w.hit(body, DefArg::Ordnance(def), owner, direction, i.point);
                 }
                 if let Some(u) = i.unit {
                     self.w.hit_unit(u, DefArg::Ordnance(def), Point::Fresh(i.point), owner, i.part, direction);
@@ -1070,7 +1070,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 let age = if speed > 1e-6 { (prev_flown + distance_to(start, i.point)) / speed } else { 0.0 };
                 let def_arg = self.scaled_def(def, age);
                 if let Nullable::Value(body) = i.body {
-                    self.w.hit(body, def_arg, owner, direction);
+                    self.w.hit(body, def_arg, owner, direction, i.point);
                 }
                 if let Some(u) = i.unit {
                     self.w.hit_unit(u, def_arg, Point::Fresh(i.point), owner, i.part, direction);
@@ -1314,7 +1314,7 @@ mod beam_tests {
         fn waver(&mut self) -> f64 { 0.0 }
         fn spin(&mut self) -> f64 { 0.0 }
         fn explosion(&mut self, _: &Field, _: Vec3, _: OrdnanceOwner) {}
-        fn hit(&mut self, _: Ref<Body>, _: DefArg, _: OrdnanceOwner, _: Vec3) {}
+        fn hit(&mut self, _: Ref<Body>, _: DefArg, _: OrdnanceOwner, _: Vec3, _: Vec3) {}
         fn hit_unit(&mut self, unit: Ref<Unit>, def: DefArg, _: Point, _: OrdnanceOwner, _: Nullable<HitPart>, _: Vec3) {
             let dmg = match def {
                 DefArg::Beam(r) => self.store.beam.get(r).and_then(|b| b.damage).unwrap_or(0.0),
@@ -1478,7 +1478,7 @@ mod beam_tests {
             fn waver(&mut self) -> f64 { 0.0 }
             fn spin(&mut self) -> f64 { 0.0 }
             fn explosion(&mut self, _: &Field, _: Vec3, _: OrdnanceOwner) {}
-            fn hit(&mut self, _: Ref<Body>, _: DefArg, _: OrdnanceOwner, _: Vec3) {}
+            fn hit(&mut self, _: Ref<Body>, _: DefArg, _: OrdnanceOwner, _: Vec3, _: Vec3) {}
             fn hit_unit(&mut self, _: Ref<Unit>, def: DefArg, _: Point, _: OrdnanceOwner, _: Nullable<HitPart>, _: Vec3) {
                 self.received.push(def);
             }

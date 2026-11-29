@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from ucfb import align4, child, chunks, iter_all_archives, node_name, u32
 from xform import IDENTITY, mat4, mul
 from zero_config import parse
-from zero_environment import attachments
+from zero_environment import MAX_ATTACHED
 from zero_family import SWBF2, profile
 from zero_fx import NAMES, emitters, textures as emitter_assets
 from zero_hash import fnv1a
@@ -117,14 +117,19 @@ def read_config(data, start, end):
     return parse(data, start, end, CONFIG_NAMES)
 
 
-def check_record_depth(record):
+# Preparations before the emitters and the other fields were checked apart refused a whole effect when only
+# its other fields nested too deep; a pack naming that reason is prepared again.
+OLD_DEPTH_REASON = "prepared effect nesting exceeds"
+
+
+def check_record_depth(record, what="prepared emitter nesting"):
     """Record roots sit two levels below the pack root in the native JSON reader."""
     pending = [(record, 0)]
     while pending:
         value, depth = pending.pop()
         if isinstance(value, (dict, list, tuple)):
             if depth >= MAX_EFFECT_DEPTH:
-                raise ValueError(f"prepared effect nesting exceeds {MAX_EFFECT_DEPTH}")
+                raise ValueError(f"{what} exceeds {MAX_EFFECT_DEPTH}")
             children = value.values() if isinstance(value, dict) else value
             pending.extend((child, depth + 1) for child in children)
 
@@ -311,6 +316,33 @@ def bindings(catalog, seeds, definitions, links=None, rounds=None, flashes=None,
     return result, classes, laser_textures
 
 
+def attachments(props):
+    """(effect, hardpoint, pause) in ODF order, as the 2005 game attaches them. An AttachToHardPoint's second
+    word is the pause in seconds before the effect plays again once it has ended (none: it plays once)."""
+    pending = None
+    found = 0
+    for key, value in props:
+        if key == '576b09cd':  # Retail combined effect-name / hardpoint property.
+            words = value.split()
+            if len(words) == 2 and found < MAX_ATTACHED:
+                found += 1
+                yield words[0], words[1], 0.0
+        elif key in ('6a6c7e0d', 'AttachEffect'):
+            pending = value
+        elif key == 'AttachOdf':
+            pending = None
+        elif key == 'AttachToHardPoint' and pending and found < MAX_ATTACHED:
+            found += 1
+            words = value.split()
+            pause = 0.0
+            if len(words) > 1:
+                try:
+                    pause = max(finite(words[1]), 0.0)
+                except ValueError:
+                    pause = 0.0
+            yield pending, words[0] if words else value, pause
+
+
 def placements(instances, classes, rigs):
     placed, missing = [], set()
     for instance in instances:
@@ -319,13 +351,16 @@ def placements(instances, classes, rigs):
         model = dict(props).get("GeometryName", name).lower()
         rig = rigs.get(model)
         joints = {n.lower(): m for n, m in zip(rig["names"], rig["model"])} if rig else {}
-        for effect, node in attachments(props):
+        for effect, node, pause in attachments(props):
             local = joints.get(node.lower())
             if local is None:
                 missing.add((name, effect, node))
             else:
-                placed.append({"effect": effect.lower(), "owner": instance["name"], "hardpoint": node,
-                               "matrix": mul(mat4(instance["xfrm"]), local)})
+                entry = {"effect": effect.lower(), "owner": instance["name"], "hardpoint": node,
+                         "matrix": mul(mat4(instance["xfrm"]), local)}
+                if pause > 0:
+                    entry["repeat"] = pause
+                placed.append(entry)
     return placed, sorted(missing)
 
 
@@ -580,7 +615,14 @@ def write_pack(game, root, map_id, manifest):
             beam = light_beams(tree)
             extra = config_extras(tree)
             check_record_depth(particles)
-            check_record_depth(extra)
+            try:
+                check_record_depth(extra, "unused effect fields nesting")
+            except ValueError as exc:
+                # Nothing reads these fields. Each emitter of a long chain sits inside the previous one, so
+                # its fields nest deeper than the reader takes (a 26-emitter chain reaches 55): the effect
+                # keeps its emitters and goes without them.
+                print(f"Leaving out the unused fields of effect {name}: {exc}", file=sys.stderr, flush=True)
+                extra = []
             used, meshes = emitter_assets(particles)
             scope_models(particles)
             effects[name] = particles
@@ -611,7 +653,7 @@ def write_pack(game, root, map_id, manifest):
         if beams:
             beam_image(stage / "beam.png")
         data = {"version": PACK_VERSION, "rounds": rounds, "flashes": flashes, "beams": beams, "effects": effects,
-                "spaceDust": dust, "hdr": hdr, "shadowIntensity": shadow, "bloomFromLevel": True, "particleBudget": particle_budget(effects, bound, placed),
+                "spaceDust": dust, "hdr": hdr, "shadowIntensity": shadow, "bloomFromLevel": True, "attachRepeat": True, "particleBudget": particle_budget(effects, bound, placed),
                 "models": packed, "textures": paths, "bindings": bound,
                 "muzzleModel": f"effects/{muzzle_model}" if muzzle_model in packed else None,
                 "instances": placed, "mounts": mounts, "links": links, "extensions": extensions,
@@ -637,6 +679,11 @@ def pack_current(out):
         if pack.get("version") != PACK_VERSION or "hdr" not in pack:
             return False
         if pack["hdr"] is None and not pack.get("bloomFromLevel"):
+            return False
+        # A pack from before an attached effect's pause before it plays again was kept is prepared again.
+        if not pack.get("attachRepeat"):
+            return False
+        if any(OLD_DEPTH_REASON in str(row.get("reason", "")) for row in pack.get("missing", {}).get("invalid", ())):
             return False
         if any(not isinstance(pack.get(k), dict) for k in
                ("effects", "models", "textures", "bindings", "mounts", "links", "rounds", "beams")):

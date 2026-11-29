@@ -28,6 +28,9 @@ pub fn class_keys(def: &Value) -> Value {
         ("fx", Some(nullish(def.get("fx"), Value::Null))),
         ("explosion", Some(Value::Bool(def.get("explosion").is_some_and(Value::truthy)))),
         ("finalExplosion", Some(Value::Bool(def.get("finalExplosion").is_some_and(Value::truthy)))),
+        // A 2005 ground hull's boost (absent from a 2004 class, so its keys are unchanged).
+        ("boost", def.get("boost").filter(|b| b.truthy()).cloned()),
+        ("hitLocations", def.get("hitLocations").filter(|h| h.truthy()).cloned()),
         ("seats", Some(array(def.get("seats").and_then(Value::as_array).unwrap_or(&[]).iter()
             .map(|s| object([("settings", Some(nullish(s.get("settings"), Value::Null)))]))))),
     ])

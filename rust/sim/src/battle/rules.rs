@@ -136,8 +136,8 @@ pub enum RuleSet {
 }
 
 impl RuleSet {
-    pub(crate) fn mission_waves(&mut self) -> Option<&mut super::spawning::mission::Waves> {
-        match self { Self::EventDriven(mode) => mode.waves.as_mut(), Self::Conquest => None }
+    pub(crate) fn mission_waves(&mut self) -> Option<(&mut super::spawning::mission::Waves, &[awards::PersonalScore])> {
+        match self { Self::EventDriven(mode) => mode.deployments(), Self::Conquest => None }
     }
 
     pub(super) fn select(family: GameFamily, mode: &str, parameters: ModeParameters,

@@ -31,9 +31,9 @@ impl<'a> Reader<'a> {
     // already checked this slice; no float validation or conversion remains.
     fn u8(&mut self) -> Result<u8> { Ok(self.take(1)?[0]) }
     fn i8(&mut self) -> Result<f64> { Ok(self.u8()? as i8 as f64) }
-    fn u16(&mut self) -> Result<u16> { Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap())) }
+    fn u16(&mut self) -> Result<u16> { Ok(u16::from_le_bytes(self.take(2)?.try_into().map_err(|_| "truncated snapshot datagram")?)) }
     fn i16(&mut self) -> Result<f64> { Ok(self.u16()? as i16 as f64) }
-    fn u32(&mut self) -> Result<u32> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
+    fn u32(&mut self) -> Result<u32> { Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| "truncated snapshot datagram")?)) }
     fn position_code(&mut self, width: PositionWidth) -> Result<f64> {
         match width {
             PositionWidth::Narrow => Ok(self.u16()? as f64),
@@ -524,3 +524,22 @@ mod payload;
 mod record_leases;
 mod record_capture;
 pub mod session;
+
+/// Decode a recorded public cosmetic using precisely the live receiver's map box.
+pub fn recorded_cosmetic(bytes:&[u8],bounds:&PositionBounds, mut emit:impl FnMut([f64;4],&[u8]))->Result<()>{
+    let mut words=[0.;256];
+    cosmetic(Reader::new(bytes),bounds,&mut Output{values:&mut words,at:0})?;
+    let meta=[words[0],words[1],words[2],words[3]];
+    if words[4]==0. {
+        let start=words[5] as usize;
+        let length=words[6] as usize;
+        emit(meta,bytes.get(start..start+length).ok_or("invalid cosmetic span")?);
+    } else {
+        let mut raw=[0;crate::network_layout::net_limits::FIELD_PAYLOAD];
+        let len=words[5] as usize;
+        let out=raw.get_mut(..len).ok_or("invalid cosmetic length")?;
+        for (part,word) in out.chunks_mut(8).zip(&words[6..]) {part.copy_from_slice(&word.to_ne_bytes()[..part.len()]);}
+        emit(meta,out);
+    }
+    Ok(())
+}

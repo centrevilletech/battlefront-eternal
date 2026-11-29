@@ -15,6 +15,12 @@ pub(in crate::app::battle) struct Live {
     pub(super) flight: super::flight::FlightMap,
     /// When the player entered his ground hull and took his seat.
     pub(super) seated: super::ground::SeatMemory,
+    /// The target panel the reticle last held, while it fades out.
+    pub(super) target_memory: super::linger::TargetMemory,
+    /// The control hints and the tick they last stepped to; whether a landing zone was in reach.
+    pub(super) tips: bfe_battle_ui::battle2::Tips,
+    pub(super) tips_tick: Option<u32>,
+    pub(super) landable: bool,
     binding_revision: Option<u64>,
     pub screens: Screens,
     pub art: ScreenArt,
@@ -102,7 +108,8 @@ impl Live {
             .unwrap_or_default();
         let mut screens = Screens::open(root, locale.split('.').next().unwrap_or(""), theme)?;
         let classes = scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
-        let names = super::view::Names::new(profile, classes, &screens.catalog);
+        let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
+        let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
         let core = &mut scene.bridge.r.core;
         let assets = &mut scene.bridge.hud_model.assets;
         let bitmap = ScreenArt::bitmap_fonts(root, |path| upload(core, assets, path))?;
@@ -234,6 +241,10 @@ impl Live {
         Ok(Self {
             flight,
             seated: Default::default(),
+            target_memory: Default::default(),
+            tips: Default::default(),
+            tips_tick: None,
+            landable: false,
             binding_revision: None,
             weapon_icons,
             screens,

@@ -56,6 +56,8 @@ pub struct Input<'a> {
 // develop independently. Production must use Context; observers in tests
 // check host ordering and errors, never replace a gameplay solver.
 pub trait Engine {
+    fn replay_image(&mut self, _tick: u32, _writer: &mut bfe_storage::replay::Recorder) -> Result<(), String> { Ok(()) }
+
     fn mission_view(&mut self, _tick: u32, _dest: &mut Option<Box<super::mission_view::Observation>>) {}
     fn mission_score(&self) -> Option<bfe_sim::battle::script::MissionScore> { None }
     fn infantry_input(&mut self, _sequence: f64, _input: bfe_sim::units::infantry::Controls) -> Result<(), String> { Ok(()) }
@@ -80,6 +82,10 @@ pub trait Engine {
     /// A world setting changed during the battle: whether a hit from the
     /// victim's own team hurts.
     fn friendly_fire(&mut self, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// Instant Action: the next respawn command is the player going to spectate.
+    fn spectate_exit(&mut self) -> Result<(), String> {
         Ok(())
     }
     /// The player declines the hero offered to the battle's character at `place`; whether an offer was open.
@@ -318,6 +324,15 @@ impl<E: Engine> Runtime<E> {
         self.receiver.as_mut().expect("display receiver of a single-thread runtime")
     }
 
+    /// At a local file key, record the camera's independently decodable view.
+    pub fn replay_image(&mut self, tick: u32, track: &mut super::tape::Track) -> Result<(), String> {
+        if tick.is_multiple_of(bfe_storage::replay::INTERVAL) {
+            if let super::tape::Track::Record(writer) = track {
+                self.engine.replay_image(tick, writer)?;
+            }
+        }
+        Ok(())
+    }
     pub fn tick(&self) -> f64 {
         self.clock.tick()
     }
@@ -348,6 +363,12 @@ impl<E: Engine> Runtime<E> {
     /// Queues a suicide (`Respawn`) command on the reliable player actions lane.
     pub fn set_friendly_fire(&mut self, on: bool) -> Result<(), String> {
         self.engine.friendly_fire(on)
+    }
+
+    /// Going to spectate from a living body: the next respawn command ends the life without a death.
+    pub fn spectate_human(&mut self) -> Result<(), String> {
+        self.engine.spectate_exit()?;
+        self.engine.human_command(HsCommandKind::Suicide, 0, "", "")
     }
 
     pub fn respawn_human(&mut self) -> Result<(), String> {

@@ -239,6 +239,10 @@ pub struct Swbf2Battle {
     pub common_anim_banks: Value,
     pub common_anim_bin: Rc<[u8]>,
     pub side_anim_banks: Vec<(String, Value, Rc<[u8]>)>,
+    /// Each side's craft models' lowest points at bind pose, by lower-case model
+    /// name (`sides/<side>/craftrigs.json`; none for a copy prepared without it):
+    /// where a parked flyer without a LandedHeight of its own rests.
+    pub craft_model_floors: Vec<(String, f64)>,
     /// Ordered animation bank names per `"<side>/<class>"` (common first, then
     /// unit-specific side banks so overrides win).
     pub unit_anim_banks: Vec<(String, Vec<String>)>,
@@ -666,6 +670,7 @@ impl Battle {
 
         let mut raw_sides: Vec<SideFiles> = Vec::new();
         let mut side_anim_banks: Vec<(String, Value, Rc<[u8]>)> = Vec::new();
+        let mut craft_model_floors: Vec<(String, f64)> = Vec::new();
         let mut unit_anim_banks: Vec<(String, Vec<String>)> = Vec::new();
         let mut unit_clip_names: Vec<(String, HashMap<String, Vec<String>>)> = Vec::new();
         let mut roster = RosterReport {
@@ -790,6 +795,13 @@ impl Battle {
             let units_file = Value::Object(Rc::new(units_file_obj));
 
             side_anim_banks.push((sname.clone(), s_anim_json, s_anim_bin));
+            let rigs_path = format!("{dir}/craftrigs.json");
+            if let Some(rigs) = f.optional_json_strict(&rigs_path)? {
+                let buf = f.bin(&format!("{dir}/craftrigs.bin"))?;
+                craft_model_floors.extend(
+                    crate::content::craft_model_floors(&rigs, &buf).map_err(|e| format!("{rigs_path}: {e}"))?,
+                );
+            }
             raw_sides.push(SideFiles {
                 name: sname.clone(),
                 dir,
@@ -974,6 +986,7 @@ impl Battle {
             common_anim_banks: common_anim_banks.clone(),
             common_anim_bin: common_anim_bin.clone(),
             side_anim_banks,
+            craft_model_floors,
             unit_anim_banks,
             unit_clip_names,
             roster,
@@ -1107,6 +1120,28 @@ const ODF_KEEP_RAW_KEYS: &[&str] = &[
     "ImpactEffectWater", "SoundProperty", "LightColor",
 ];
 
+/// Normalize ODF fields before sending them to the shared simulation tables.
+/// The surrounding prepared JSON fields (including nested explosion objects)
+/// have their own names. Ordered properties decide ties between spellings.
+fn swbf2_fields(obj: &Object) -> Object {
+    let pairs = read_property_pairs(obj.get("properties"));
+    let mut fields = Object::new();
+    for (key, value) in obj.entries() {
+        let name = match key {
+            "class" | "base" | "name" | "model" | "weapon" | "explosion" | "ordnance" | "team" => key,
+            _ => crate::odf::swbf2_key(key),
+        };
+        fields.set(Rc::from(name), value.clone());
+    }
+    for (key, value) in &pairs {
+        // Nested objects and lists are resolved assets or structured fields.
+        if matches!(fields.get(key), Some(Value::String(_))) {
+            fields.set(Rc::from(key.as_str()), Value::str(value));
+        }
+    }
+    fields
+}
+
 fn coerce_odf_scalar_value(v: &Value) -> Value {
     match v {
         Value::String(s) => parse_odf_scalar(s),
@@ -1170,6 +1205,8 @@ pub(crate) fn coerce_swbf2_explosion(val: &Value) -> Value {
     let Some(obj) = val.as_object() else {
         return val.clone();
     };
+    let normalized = swbf2_fields(obj);
+    let obj = &normalized;
     let mut out = Object::new();
     for (k, v) in obj.entries() {
         let converted = if ODF_KEEP_RAW_KEYS.contains(&k) {
@@ -1241,6 +1278,8 @@ fn coerce_swbf2_ordnance(val: &Value) -> Value {
     let Some(obj) = val.as_object() else {
         return val.clone();
     };
+    let normalized = swbf2_fields(obj);
+    let obj = &normalized;
     let mut out = Object::new();
     for (k, v) in obj.entries() {
         let converted = if ODF_KEEP_RAW_KEYS.contains(&k) {
@@ -1286,6 +1325,8 @@ fn coerce_swbf2_item(val: &Value) -> Value {
     let Some(obj) = val.as_object() else {
         return val.clone();
     };
+    let normalized = swbf2_fields(obj);
+    let obj = &normalized;
     let mut out = Object::new();
     for (k, v) in obj.entries() {
         let converted = if ODF_KEEP_RAW_KEYS.contains(&k) {
@@ -1447,6 +1488,8 @@ fn coerce_swbf2_guided_missile(val: &Value, side_classes: Option<&Value>) -> Val
     let Some(obj) = val.as_object() else {
         return val.clone();
     };
+    let normalized = swbf2_fields(obj);
+    let obj = &normalized;
     let mut out = Object::new();
     for (k, v) in obj.entries() {
         if k == "base" {
@@ -1491,6 +1534,8 @@ fn coerce_odf_object_numbers_with_classes(
     let Some(obj) = val.as_object() else {
         return val.clone();
     };
+    let normalized = swbf2_fields(obj);
+    let obj = &normalized;
     let weapon_base = obj.get("base").and_then(Value::as_str).unwrap_or("");
     let ord_base = obj
         .get("ordnance")
@@ -1514,7 +1559,7 @@ fn coerce_odf_object_numbers_with_classes(
         && weapon_base == "remote"
         && obj.get("droid").is_none_or(Value::is_null)
         && obj.get("ordnance").is_some_and(|o| {
-            o.get("GuidedMissile")
+            o.swbf2_field("GuidedMissile")
                 .map(coerce_odf_scalar_value)
                 .and_then(|v| v.as_f64())
                 .is_some_and(|n| n != 0.0 && n.is_finite())
@@ -1907,7 +1952,7 @@ fn swbf2_unit_definition_with_classes(
 ) -> Value {
     let pairs = read_property_pairs(raw.get("properties"));
     let flat = materialize_odf_properties(&pairs);
-    let mut out = raw.as_object().cloned().unwrap_or_default();
+    let mut out = raw.as_object().map(swbf2_fields).unwrap_or_default();
     const RESERVED: &[&str] = &[
         "class", "base", "parents", "displayName", "model", "actor", "weapons",
         "properties", "bounds", "cloth", "combo", "explosion", "cameras",
@@ -2405,6 +2450,21 @@ fn synthesize_swbf2_mission(
 #[cfg(test)]
 mod swbf2_tests {
     use super::*;
+
+    #[test]
+    fn mixed_case_properties_reach_movement_weapons_and_rounds() {
+        let raw = json::parse_bytes(br#"{
+            "base":"soldier","properties":[["aCcELeration","13"]],
+            "weapons":[{"base":"cannon","sHoTdeLaY":"0.72","ShotDelay":"0.21",
+                "properties":[["sHoTdeLaY","0.36"],["ShotDelay","0.21"],["sHoTdeLaY","0.72"]],
+                "ordnance":{"base":"bolt","MAXdamage":"31","properties":[["MAXdamage","31"]]}}]
+        }"#).unwrap();
+        let unit = materialize_swbf2_unit(&raw);
+        assert_eq!(unit.get("Acceleration").and_then(Value::as_f64), Some(13.0));
+        let gun = unit.get("weapons").unwrap().at(0).unwrap();
+        assert_eq!(gun.get("ShotDelay").and_then(Value::as_f64), Some(0.72));
+        assert_eq!(gun.get("ordnance").unwrap().get("Damage").and_then(Value::as_f64), Some(31.0));
+    }
 
     #[test]
     fn a_requested_package_of_another_name_brings_the_units_prepared_from_it() {

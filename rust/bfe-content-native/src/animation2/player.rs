@@ -257,7 +257,7 @@ impl Player {
                         | Action::FireSecondary2
                         | Action::Throw
                         | Action::Reload
-                ) && (speed > 1e-4 || s.air != super::state::Air::Ground)
+                ) && (speed > 1e-4 || s.air != super::state::Air::Ground || action.stood)
             }
         });
         // Gates every pitch of the body; the torso also needs a gun or an action that aims.
@@ -396,8 +396,10 @@ impl Player {
                     })
                 {
                     if let Some((_, Row { base: Some(id), .. }, None)) = self.key {
+                        // The dive at the moment the window closed (it plays at its own speed).
                         let clip = &c.animation.clips[id];
-                        clip.apply(rig, clip.duration(), false, Mask::All, pose.transition);
+                        let at = old.roll_seconds.map_or(clip.duration(), |window| window.min(clip.duration()));
+                        clip.apply(rig, at, false, Mask::All, pose.transition);
                         self.changed = s.tick;
                     }
                 }
@@ -1538,6 +1540,7 @@ mod jump_tests {
             ("fall", vec![30., 30.]),
             ("jetpack_hover", vec![50., 52., 50.]),
             ("landsoft", vec![40., 40.]),
+            ("diveforward", vec![60., 61., 62., 63., 64., 65., 66., 67., 68.]),
         ] {
             clips.push(serde_json::json!({
                 "crc": zero_hash::crc_hex(&format!("quartz_blade_{suffix}")),
@@ -1589,6 +1592,24 @@ mod jump_tests {
             model: String::new(),
             animation,
             tables,
+        }
+    }
+
+    #[test]
+    fn a_roll_plays_its_dive_at_the_authored_speed_through_the_movement_window() {
+        // A 9-key dive at 4 keys a second lasts 2 s; the movement window closes
+        // three quarters in (1.5 s). The dive is not squeezed into the window.
+        let class = jump_fixture(true);
+        let rolling = |seconds: f64| State {
+            roll: Some(crate::animation2::state::Direction::Forward),
+            phase_time: Some(seconds),
+            roll_seconds: Some(1.5),
+            ..Default::default()
+        };
+        for seconds in [0.5, 1.5] {
+            let sample = class.tables.sample(&class.animation, &rolling(seconds), 0.);
+            assert_eq!(sample.motion.base, class.animation.named_clip("quartz_blade_diveforward"));
+            assert!((sample.motion_time - seconds).abs() < 1e-12, "{} at {seconds}", sample.motion_time);
         }
     }
 

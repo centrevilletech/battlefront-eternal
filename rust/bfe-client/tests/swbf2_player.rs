@@ -28,6 +28,7 @@ const FIRE: u32 = 1 << ClientHeld::Primary as u32;
 const FIRE_SECOND: u32 = 1 << ClientHeld::Secondary as u32;
 const USE: u32 = 1 << ClientAction::Use as u32;
 const NEXT_SEAT: u32 = 1 << ClientAction::NextPrimary as u32;
+const SPRINT: u32 = 1 << ClientHeld::Sprint as u32;
 
 fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
@@ -254,6 +255,113 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
         for _ in 0..240 { tick!(FORWARD, 0, [0.0, 0.0]); }
         climb = position()[1] - ground[1];
         log.push(format!("took off, climbed {climb:.1} m"));
+    }
+
+    // BFE_PLAYER_MEASURE: the driver's numbers on the ground, one `MEASURE {json}` line. After two seconds settled in
+    // the seat: hold W 10 s (steady speed over the last second, the most reached, time to nine tenths of the steady
+    // speed), let go (distance and time to a stop), then W with the mouse hard over and W with D held, 6 s each (yaw
+    // rate and speed over the last 3 s, and the circle they make).
+    // BFE_PLAYER_BOOST: the driver's boost, one `BOOST {json}` line. After two seconds settled in the seat and
+    // three at cruise, W and the sprint hold together for nine seconds, then W alone until the bar is full again:
+    // the cruise speed, the highest speed boosting, the seconds the hull boosts before its bar is spent, from spent
+    // until the held boost starts again (the bar refilled to its threshold), and from letting go to a full bar,
+    // read from the hull's own energy each tick.
+    if std::env::var_os("BFE_PLAYER_BOOST").is_some() && !hull_flies && first_seat == 0 {
+        for _ in 0..120 { tick!(0, 0, [0.0, 0.0]); }
+        let boost = || context.owned(|w| w.vehicle_boost(hull_slot)).unwrap();
+        let Some((bar, _, _)) = boost() else {
+            println!("BOOST {{\"case\":{},\"hull\":{hull_slot},\"boost\":null}}", quoted(&case));
+            runtime.close();
+            return;
+        };
+        let mut last = position();
+        let speed = |p: [f64; 3], last: &mut [f64; 3]| { let s = flat(p, *last) * 60.0; *last = p; s };
+        let mut cruise = Vec::with_capacity(180);
+        for _ in 0..180 { tick!(FORWARD, 0, [0.0, 0.0]); cruise.push(speed(position(), &mut last)); }
+        let cruise = cruise[120..].iter().sum::<f64>() / 60.0;
+        let (mut top, mut first, mut spent, mut again, mut stopped) = (0.0_f64, None, None, None, false);
+        for t in 0..540u32 {
+            tick!(FORWARD | SPRINT, 0, [0.0, 0.0]);
+            top = top.max(speed(position(), &mut last));
+            let Some((_, boosting, empty)) = boost() else { break };
+            if boosting && first.is_none() { first = Some(t); }
+            if empty && spent.is_none() && first.is_some() { spent = Some(t); }
+            if !boosting && spent.is_some() { stopped = true; }
+            if boosting && stopped && again.is_none() { again = Some(t); }
+        }
+        let at_release = boost().map_or(f64::NAN, |b| b.0);
+        let mut full = None;
+        for t in 0..1200u32 {
+            tick!(FORWARD, 0, [0.0, 0.0]);
+            if boost().is_some_and(|b| b.0 >= bar) { full = Some(t); break; }
+        }
+        let seconds = |a: Option<u32>, b: Option<u32>| match (a, b) { (Some(a), Some(b)) => format!("{:.2}", f64::from(b - a) / 60.0), _ => "null".into() };
+        println!("BOOST {{\"case\":{},\"hull\":{hull_slot},\"bar\":{bar:.1},\"cruise\":{cruise:.2},\"boostTop\":{top:.2},\"boostSeconds\":{},\"againAfter\":{},\"releasedAt\":{at_release:.1},\"fullAfter\":{}}}",
+            quoted(&case), seconds(first, spent), seconds(spent, again), full.map_or("null".to_string(), |t| format!("{:.2}", f64::from(t + 1) / 60.0)));
+        runtime.close();
+        return;
+    }
+    if std::env::var_os("BFE_PLAYER_MEASURE").is_some() && !hull_flies && first_seat == 0 {
+        for _ in 0..120 { tick!(0, 0, [0.0, 0.0]); }
+        let heading = || context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().map_or(0.0, |h| h.0);
+        let mut last = position();
+        let mut speeds = Vec::with_capacity(600);
+        for _ in 0..600 {
+            tick!(FORWARD, 0, [0.0, 0.0]);
+            let p = position();
+            speeds.push(flat(p, last) * 60.0);
+            last = p;
+        }
+        let top = speeds[540..].iter().sum::<f64>() / 60.0;
+        let most = speeds.iter().copied().fold(0.0_f64, f64::max);
+        let to_top = speeds.iter().position(|&s| s >= 0.9 * top).map_or(f64::NAN, |i| (i + 1) as f64 / 60.0);
+        let stop_from = last;
+        let mut stop_seconds = f64::NAN;
+        for t in 0..600 {
+            tick!(0, 0, [0.0, 0.0]);
+            let p = position();
+            let s = flat(p, last) * 60.0;
+            last = p;
+            if s < 0.2 {
+                stop_seconds = (t + 1) as f64 / 60.0;
+                break;
+            }
+        }
+        let stop_metres = flat(stop_from, last);
+        let mut circles = Vec::new();
+        // The driver's aim (seat 0's yaw) and how far one mouse count turns it, learnt from a short push.
+        let aim = || {
+            let mut a = 0.0;
+            context.owned(|w| w.vehicle_seats(hull_slot, |i, _, yaw, _, _, _, _, _| if i == 0 { a = yaw; })).unwrap();
+            a
+        };
+        let aim_before = aim();
+        for _ in 0..10 { tick!(0, 0, [20.0, 0.0]); }
+        let gain = turn(aim() - aim_before) / 200.0;
+        for (held, steer) in [(FORWARD, true), (FORWARD | RIGHT, false)] {
+            let (mut swept, mut path, mut yaw_last) = (0.0, 0.0, heading());
+            last = position();
+            for t in 0..360 {
+                // The mouse keeps the aim half a radian off the hull's heading, so the hull turns as fast as it may.
+                let x = if steer && gain.abs() > 1e-9 { (turn(heading() + 0.5 - aim()) / gain).clamp(-300.0, 300.0) } else { 0.0 };
+                tick!(held, 0, [x, 0.0]);
+                let (yaw, p) = (heading(), position());
+                if t >= 180 {
+                    swept += turn(yaw - yaw_last);
+                    path += flat(p, last);
+                }
+                yaw_last = yaw;
+                last = p;
+            }
+            let (yaw_rate, speed) = (swept / 3.0, path / 3.0);
+            let circle = if yaw_rate.abs() > 1e-3 { 2.0 * speed / yaw_rate.abs() } else { f64::NAN };
+            circles.push(format!("{{\"yawRate\":{yaw_rate:.3},\"speed\":{speed:.2},\"circleMetres\":{circle:.1}}}"));
+            for _ in 0..120 { tick!(0, 0, [0.0, 0.0]); }
+        }
+        println!("MEASURE {{\"case\":{},\"hull\":{hull_slot},\"topSpeed\":{top:.2},\"most\":{most:.2},\"secondsToNineTenths\":{to_top:.2},\"stopMetres\":{stop_metres:.2},\"stopSeconds\":{stop_seconds:.2},\"mouseTurn\":{},\"keyTurn\":{}}}",
+            quoted(&case), circles[0], circles[1]);
+        runtime.close();
+        return;
     }
 
     // 3. every seat in turn: aim, then fire for 1.5 s on each trigger and see what the hull fired.

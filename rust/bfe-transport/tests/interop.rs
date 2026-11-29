@@ -1067,3 +1067,67 @@ fn native_udp_sockets_authenticate_exchange_lanes_and_reconnect_with_one_identit
     );
     assert_eq!(sink.received.len(), 6);
 }
+
+// A peer that keeps sending but never acknowledges reliable data is closed once that data has
+// waited 30 s without progress, with the reason a full send ring gives. Its packets here carry
+// only datagrams, so the server stays out of its idle timeout. With nothing outstanding the
+// same silence about acknowledgements closes nothing.
+#[test]
+fn a_peer_that_never_acknowledges_reliable_data_is_closed() {
+    let server_identity = Identity::from_seed(SERVER_SEED);
+    let client_identity = Identity::from_seed(CLIENT_SEED);
+    let hello = hello_value();
+    let hello_bytes = serde_json::to_vec(&hello).unwrap();
+    let mut client_hs = ClientHandshake::new(client_identity, server_identity.id, &hello_bytes).unwrap();
+    let mut server_hs = ServerHandshakes::new(server_identity, RetryTokens::from_secret(RETRY_SECRET, 10_000.0));
+    let mut init = [0u8; lim::INITIATION_BYTES];
+    client_hs.initiation(&[], &mut init).unwrap();
+    let resp = server_hs.initiation(&init, "client", "client", false, &hello, 0.0, |_| false).unwrap();
+    assert_eq!(client_hs.receive(&resp), Event::Established);
+    let completed = server_hs.confirm(client_hs.confirm(), "client", 0.0).unwrap();
+    let client_send = client_hs.take_keys().unwrap().send;
+    let datagram = |number: u32, receiver: u32| -> Vec<u8> {
+        let mut plain = [0u8; 32];
+        let mut w = Writer::new(&mut plain);
+        w.byte(f::DATAGRAM as u8).unwrap();
+        w.byte(0).unwrap();
+        w.varint(5).unwrap();
+        w.span(b"alive").unwrap();
+        let n = w.at;
+        let mut pkt = vec![0u8; d::BYTES + n + lim::TAG];
+        pkt[d::TYPE] = p::DATA as u8;
+        pkt[d::RECEIVER..d::RECEIVER + 4].copy_from_slice(&receiver.to_le_bytes());
+        pkt[d::NUMBER..d::NUMBER + 4].copy_from_slice(&number.to_le_bytes());
+        pkt[d::BYTES..d::BYTES + n].copy_from_slice(&plain[..n]);
+        let (header, tail) = pkt.split_at_mut(d::BYTES);
+        let tag = client_send.seal(header, number, &mut tail[..n]).unwrap();
+        tail[n..n + lim::TAG].copy_from_slice(&tag);
+        pkt
+    };
+    let mut server = Connection::new(completed.keys, client_addr(), 0.0, 100.0);
+    let mut sink = EndpointObserver::default();
+    let mut number = 0;
+    let mut now = 0.0;
+    // Nothing outstanding: a minute of acknowledgement-free traffic closes nothing.
+    while now < 60_000.0 {
+        now += 500.0;
+        assert!(server.receive(&datagram(number, server.local), client_addr(), now, &mut sink));
+        number += 1;
+        server.poll(now, &mut sink).unwrap();
+        sink.packets.clear();
+    }
+    assert!(server.closed.is_none());
+    // Reliable data the peer never acknowledges.
+    let queued_at = now;
+    assert!(server.queue(Lane::Events, true, b"unanswered").unwrap());
+    while server.closed.is_none() && now < queued_at + 60_000.0 {
+        now += 500.0;
+        assert!(server.receive(&datagram(number, server.local), client_addr(), now, &mut sink));
+        number += 1;
+        server.poll(now, &mut sink).unwrap();
+        sink.packets.clear();
+    }
+    let closed: Closed = server.closed.expect("closed for unacknowledged reliable data");
+    assert!(now - queued_at >= 30_000.0 && now - queued_at <= 31_000.0, "closed after {} ms", now - queued_at);
+    assert_eq!(closed.reason(), b"reliable data not acknowledged");
+}

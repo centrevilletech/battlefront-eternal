@@ -14,6 +14,8 @@ pub mod scoreboard;
 pub mod shapes;
 /// Classic `ifs_spawndisplay` spawn screen model, policy, input, layout, and view (`src/spawn-screen/`).
 pub mod spawn;
+/// The system the game exits to, as the menus name it ("EXIT TO WINDOWS", the Linux distribution).
+pub mod system_name;
 /// `BattleUiSurface` trait, `HudBatchSurface` adapter, and `OwnedUiSurface` test surface.
 pub mod surface;
 

@@ -34,7 +34,8 @@ impl Swbf2Actions {
     /// whose wire form and prediction read them there. Instant Action's world
     /// takes them beside its command instead.
     pub fn put(&self, command: &mut ClientCommand) {
-        for (on, flag) in [(self.sprint, Held::Sprint), (self.block, Held::Block)] {
+        // A driver's latched boost travels as the sprint hold (the 2005 game boosts a ground hull on its sprint control).
+        for (on, flag) in [(self.sprint || self.boost, Held::Sprint), (self.block, Held::Block)] {
             if on {
                 command.held |= 1 << flag as u8;
             }

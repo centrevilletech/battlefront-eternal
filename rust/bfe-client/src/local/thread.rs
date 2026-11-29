@@ -133,6 +133,9 @@ pub enum WorldMessage {
     },
     /// Kills the current player life so the spawn screen reopens (`game.pause.suicide`).
     Respawn,
+    /// Instant Action: the player leaves a living body to spectate. The life ends like Respawn but
+    /// counts no death, costs no reinforcement and takes no match point.
+    Spectate,
     /// The Friendly Fire option changed during the battle (a world setting, applied at once).
     FriendlyFire(bool),
     /// The player declines the hero offered to them (the Decline key): the battle's character list place the
@@ -303,6 +306,11 @@ impl PublicationQueue {
 /// [`WorldTickStats`] at battle end without contending with the world thread.
 struct SharedState {
     commands: Mutex<CommandRing>,
+    tape: Mutex<Option<super::tape::Track>>,
+    tape_pending: AtomicBool,
+    playback: AtomicBool,
+    speed: std::sync::atomic::AtomicU32,
+    fast_until: std::sync::atomic::AtomicU32,
     wake: Condvar,
     publications: Mutex<PublicationQueue>,
     paused: AtomicBool,
@@ -348,6 +356,11 @@ impl SharedState {
             .unwrap();
         Self {
             commands: Mutex::new(CommandRing::new()),
+            tape: Mutex::new(None),
+            tape_pending: AtomicBool::new(false),
+            playback: AtomicBool::new(false),
+            speed: std::sync::atomic::AtomicU32::new(4),
+            fast_until: std::sync::atomic::AtomicU32::new(0),
             wake: Condvar::new(),
             publications: Mutex::new(PublicationQueue::new()),
             paused: AtomicBool::new(false),
@@ -502,6 +515,7 @@ impl SharedState {
 /// Sending commands and draining publications use `try_lock` exclusively during frames
 /// so the renderer never blocks on the world thread and performs zero heap allocations.
 pub struct WorldThread {
+    pub(crate) stream: Option<crate::online::stream_player::Player>,
     shared: Arc<SharedState>,
     join: Option<JoinHandle<()>>,
     pub delivered: u64,
@@ -510,6 +524,12 @@ pub struct WorldThread {
 }
 
 impl WorldThread {
+    pub(crate) fn from_stream(player:crate::online::stream_player::Player) -> Self {
+        let shared=Arc::new(SharedState::new());
+        shared.playback.store(true,Ordering::Release);
+        Self {shared,stream:Some(player),join:None,delivered:0,draining:Default::default()}
+    }
+
     /// Spawns a dedicated 60 Hz world thread driving a native `Runtime<E>` constructed
     /// inside the world thread (`Context` is thread-affine).
     pub fn spawn_native<E, F>(build: F) -> Self
@@ -540,6 +560,7 @@ impl WorldThread {
             .expect("spawn 60 Hz world thread");
         Self {
             shared,
+            stream:None,
             join: Some(join),
             delivered: 0,
             draining: std::collections::VecDeque::with_capacity(PUBLICATION_SLOTS),
@@ -682,7 +703,8 @@ impl WorldThread {
             Ok(Ok(info)) => Ok((
                 Self {
                     shared,
-                    join: Some(join),
+                    stream:None,
+            join: Some(join),
                     delivered: 0,
                     draining: std::collections::VecDeque::with_capacity(PUBLICATION_SLOTS),
                 },
@@ -699,17 +721,29 @@ impl WorldThread {
         }
     }
 
-    /// Queues a [`WorldMessage`] to the 60 Hz world thread. The world holds
-    /// this lock only to take one message out, so a command is never dropped
-    /// (a dropped one loses its key presses) and the wait is negligible.
-    #[inline]
+    /// Attach a recording or a reader while admission still holds the world paused.
+    pub fn install_tape(&self, track: super::tape::Track) {
+        self.shared.playback.store(matches!(track, super::tape::Track::Play(_)), Ordering::Release);
+        *self.shared.tape.lock().unwrap() = Some(track);
+        self.shared.tape_pending.store(true, Ordering::Release);
+        self.shared.wake.notify_one();
+    }
+
+    pub fn is_playback(&self) -> bool { self.shared.playback.load(Ordering::Acquire) }
+    pub fn playback_speed(&self, quarters: u32) { self.shared.speed.store(quarters.min(32), Ordering::Release); self.shared.wake.notify_one(); }
+    pub fn fast_forward_to(&self, tick: u32) { self.shared.fast_until.store(tick, Ordering::Release); self.shared.wake.notify_one(); }
+
+    /// Queue control for the world. During playback only its clock and lifetime are live.
     pub fn send(&self, msg: WorldMessage) {
+        if self.stream.is_some() {return;}
+        if self.is_playback() && !matches!(msg, WorldMessage::Pause(_) | WorldMessage::Suspend(_) | WorldMessage::Shutdown) { return; }
         let is_wake = matches!(
             msg,
             WorldMessage::Pause(false)
                 | WorldMessage::Suspend(false)
                 | WorldMessage::Spawn { .. }
                 | WorldMessage::Respawn
+                | WorldMessage::Spectate
                 | WorldMessage::Shutdown
         );
         match self.shared.commands.lock() {
@@ -754,6 +788,11 @@ impl WorldThread {
         receiver: &mut Receiver,
         now_ms: f64,
     ) -> Result<usize, String> {
+        if let Some(player)=&mut self.stream {
+            let delivered=player.poll(receiver,now_ms)?;
+            self.shared.latest_tick_bits.store(player.tick().to_bits(),Ordering::Release);
+            return Ok(delivered);
+        }
         // Take everything queued at once and deliver it with the queue unlocked, so a
         // long backlog never holds up the world thread's next publication.
         match self.shared.publications.try_lock() {
@@ -861,8 +900,14 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
     let mut paused = shared.paused.load(Ordering::Acquire);
     let mut suspended = shared.suspended.load(Ordering::Acquire);
     let mut spawn_reply_pending = false;
+    let mut tape: Option<super::tape::Track> = None;
 
-    loop {
+    'battle: loop {
+        if shared.tape_pending.swap(false, Ordering::AcqRel) { tape = shared.tape.lock().ok().and_then(|mut t| t.take()); }
+        let playing = matches!(tape, Some(super::tape::Track::Play(_)));
+        let speed = shared.speed.load(Ordering::Acquire);
+        let fast = playing && runtime.tick() < f64::from(shared.fast_until.load(Ordering::Acquire));
+        let tick_duration = if playing && speed > 0 { Duration::from_secs_f64(4. / (60. * f64::from(speed))) } else { tick_duration };
         if shared.shutdown.load(Ordering::Acquire) {
             break;
         }
@@ -877,6 +922,19 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
                 Ok(mut ring) => ring.pop(),
                 Err(_) => None,
             };
+            let msg = if let Some(msg) = msg {
+                if let Some(track) = &mut tape {
+                    if let Err(error) = track.record(runtime.tick() as u32 + 1, &msg) {
+                        eprintln!("replay recording stopped: {error}"); tape = None;
+                    }
+                }
+                Some(msg)
+            } else if playing && !paused && !suspended && (speed != 0 || fast) {
+                match tape.as_mut().unwrap().next(runtime.tick() as u32 + 1) {
+                    Ok(msg) => msg,
+                    Err(error) => { *shared.fault.lock().unwrap() = Some(error); break 'battle; }
+                }
+            } else { None };
             let Some(msg) = msg else { break };
             let done = match msg {
                 WorldMessage::Step { command, look, flight, view_tick, fire_aim, flight_mode, infantry, pilot } => {
@@ -910,12 +968,12 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
                     runtime.spawn_human(team, &class_name, &post_name)
                 }
                 WorldMessage::Respawn => runtime.respawn_human(),
+                WorldMessage::Spectate => runtime.spectate_human(),
                 WorldMessage::FriendlyFire(on) => runtime.set_friendly_fire(on),
                 WorldMessage::DeclineHero(place) => runtime.decline_hero_offer(place),
                 WorldMessage::Shutdown => {
                     shared.shutdown.store(true, Ordering::Release);
-                    runtime.close();
-                    return;
+                    break 'battle;
                 }
             };
             if let Err(err) = done {
@@ -928,7 +986,7 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
             }
         }
 
-        if paused || suspended {
+        if paused || suspended || playing && (speed == 0 && !fast || tape.as_ref().is_some_and(|t| t.finished(runtime.tick() as u32))) {
             if let Ok(guard) = shared.commands.lock() {
                 if !shared.shutdown.load(Ordering::Acquire) && guard.len == 0 {
                     let _ = shared.wake.wait_timeout(guard, Duration::from_millis(16));
@@ -960,6 +1018,12 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
         );
         match step_res {
             Ok(tick) => {
+                if let Some(track) = &mut tape {
+                    if let Err(error) = track.checkpoint(tick as u32, &slot).and_then(|()|runtime.replay_image(tick as u32,track)) {
+                        if playing { *shared.fault.lock().unwrap() = Some(error); break 'battle; }
+                        eprintln!("replay recording stopped: {error}"); tape = None;
+                    }
+                }
                 if runtime.ticks == 1 || spawn_reply_pending {
                     eprintln!("world publication: tick={} acknowledged={} generation={} team={}",
                         tick, runtime.own.ack_tick, runtime.own.generation, runtime.own.team);
@@ -993,6 +1057,10 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
             next_deadline = now;
         }
         next_deadline += tick_duration;
+        if fast { next_deadline = Instant::now(); }
+    }
+    if let Some(super::tape::Track::Record(writer)) = tape {
+        if let Err(error) = writer.finish(runtime.tick() as u32) { eprintln!("replay save failed: {error}"); }
     }
     runtime.close();
 }

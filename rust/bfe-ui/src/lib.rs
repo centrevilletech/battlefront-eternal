@@ -31,12 +31,19 @@ pub fn format_label(text: &str, uppercase: bool) -> String {
         start = !c.is_alphanumeric() && c != '\'';
     }
     // Initialisms the games write in capitals in their own menus.
-    const KEPT: [&str; 4] = ["CTF", "XL", "AI", "LAN"];
+    // "OS" for "Pop!_OS" in the exit row.
+    const KEPT: [&str; 5] = ["CTF", "XL", "AI", "LAN", "OS"];
+    // Systems the exit row names, in their makers' own spelling.
+    const SPELLED: [&str; 6] = ["macOS", "openSUSE", "NixOS", "EndeavourOS", "CachyOS", "SteamOS"];
     let mut kept = String::with_capacity(result.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
         let upper = word.to_uppercase();
-        out.push_str(if KEPT.contains(&upper.as_str()) { &upper } else { word });
+        if let Some(spelled) = SPELLED.iter().find(|s| s.to_uppercase() == upper) {
+            out.push_str(spelled);
+        } else {
+            out.push_str(if KEPT.contains(&upper.as_str()) { &upper } else { word });
+        }
         word.clear();
     };
     for c in result.chars() {
@@ -64,5 +71,10 @@ mod tests {
         assert_eq!(super::format_label("2-FLAG CTF", false), "2-Flag CTF");
         assert_eq!(super::format_label("AI UNITS", false), "AI Units");
         assert_eq!(super::format_label("SUMMIT", false), "Summit");
+        assert_eq!(super::format_label("EXIT TO POP!_OS", false), "Exit To Pop!_OS");
+        assert_eq!(super::format_label("EXIT TO MACOS", false), "Exit To macOS");
+        assert_eq!(super::format_label("EXIT TO OPENSUSE", false), "Exit To openSUSE");
+        assert_eq!(super::format_label("EXIT TO ENDEAVOUROS", false), "Exit To EndeavourOS");
+        assert_eq!(super::format_label("EXIT TO MACOS", true), "EXIT TO MACOS");
     }
 }

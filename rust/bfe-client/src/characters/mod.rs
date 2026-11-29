@@ -540,13 +540,14 @@ impl Characters {
         let joints = data.models.iter().map(|m| m.class.animation.rig.joints.len()).max();
         let stage_cloth = cloth::Pool::new(data.models.iter().map(|m| m.cloth.as_slice()), bridge, "interface/model", 1)?;
         let mut preview = preview::Preview::new(joints.unwrap_or(1), stage_cloth)?;
+        let glow_texture = saber::shared_glow_texture(bridge, data.saber_glow.map(|i| textures[i]))?;
         let mut cloth_key = None;
         for m in data.models {
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
             largest = largest.max(m.class.animation.rig.joints.len());
-            preview.admit(bridge, textures, &m)?;
+            preview.admit(bridge, textures, glow_texture, &m)?;
             let mut body = body::register(bridge, textures, &m.geometry, m.materials)?;
             let mut cloth_rows = Vec::with_capacity(m.cloth.len());
             for p in m.parts {
@@ -566,7 +567,7 @@ impl Characters {
                         parts.push(register(bridge, textures, p, false)?);
                     }
                     for edge in mount.edges {
-                        edges.push(saber::Edge::new(edge, bridge, textures, &mut ribbons)?);
+                        edges.push(saber::Edge::new(edge, bridge, textures, glow_texture, &mut ribbons)?);
                     }
                     mounts.push(Mount {
                         joint: mount.joint,
@@ -760,6 +761,12 @@ impl Characters {
         };
         self.preview.draw(bridge, model, &self.models[model], parent, dt, view, projection, theme, build)
     }
+    /// The saberEffects setting: Enhanced tints each blade's glow strip with
+    /// its colour and lengthens the swing trail, on the stage and in battle.
+    pub fn set_saber_enhanced(&mut self, enhanced: bool) {
+        self.ribbons.enhanced = enhanced;
+        self.preview.saber_enhanced = enhanced;
+    }
     pub fn set_hidden_crew(&mut self, crew: &[(u32, u32)]) {
         self.hidden_crew.clear();
         self.hidden_crew.extend_from_slice(crew);
@@ -819,7 +826,7 @@ impl Characters {
                             records += mount.parts.len();
                             for edge in &mount.edges {
                                 if let Some(h) = s.edges.get(index) {
-                                    let (blade, trail) = h.budget(edge, shown);
+                                    let (blade, trail) = h.budget(edge, shown, self.ribbons.trail_lifetime());
                                     records += blade;
                                     ribbons += trail;
                                 }
@@ -1057,12 +1064,18 @@ impl Characters {
                 }
             }
             if let Some(e) = network::action_event(field) {
-                // The own soldier ahead fires from his prediction's rounds.
+                // The own soldier ahead fires from his prediction's rounds. His
+                // prediction counts the round a throw lets go of, not the press
+                // that starts the throw, so the server's word of the press is kept.
                 let fired = matches!(e.action, Action::Fire | Action::FireSecondary | Action::FireSecondary2);
-                if fired && self.ahead.is_some_and(|ahead| ahead.id == e.owner) {
+                if fired && !e.prepare && self.ahead.is_some_and(|ahead| ahead.id == e.owner) {
                     continue;
                 }
                 if let Some(&i) = self.leases.get(&e.owner) {
+                    if e.prepare {
+                        self.slots[i].clocks.throw_pressed(e.tick);
+                        continue;
+                    }
                     let model = &self.models[self.slots[i].model];
                     let action = if e.action == Action::Fire && e.weapon_id != 0 {
                         if let Some(w_idx) = model
@@ -1073,8 +1086,9 @@ impl Characters {
                             let tables = &model.class.tables;
                             if tables.offhand_weapon(w_idx) {
                                 // InstantPlayFireAnim offhand guns already began at trigger press
-                                // through PowerFrame; do not restart them on round release.
-                                if tables.instant_anim(w_idx) {
+                                // through PowerFrame, and a thrown weapon at its press; do not
+                                // restart them on round release.
+                                if tables.instant_anim(w_idx) || self.slots[i].clocks.throwing(e.tick) {
                                     None
                                 } else if tables.fire_anim(w_idx) == 1 {
                                     Some(Action::FireSecondary2)
@@ -2488,6 +2502,7 @@ mod thrown_tests {
         let prepared = assets::Prepared {
             light: crate::online::unit_light::UnitLight::new(&bfe_content::Value::Null, None),
             chairs: Vec::new(),
+            saber_glow: None,
             models: vec![assets::Model {
                 class,
                 registry: 7,
