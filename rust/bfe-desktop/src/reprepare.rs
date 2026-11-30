@@ -2255,6 +2255,39 @@ mod tests {
         let _ = fs::remove_dir_all(&outer);
     }
 
+    /// A probe, not a check of this tree: what YOUR GAME CONTENT and EXPORT see of the library at
+    /// `BFE_PROBE_LIBRARY` (with the tools at `BFE_PROBE_TOOLS`), one line, failing when a game
+    /// named in `BFE_PROBE_EXPECT` (`swbf1`, `swbf2`) does not play. Run with `--ignored`.
+    #[test]
+    #[ignore = "probes a real library named in BFE_PROBE_LIBRARY"]
+    fn probe_library_as_your_game_content_sees_it() {
+        let Some(root) = std::env::var_os("BFE_PROBE_LIBRARY").map(PathBuf::from) else {
+            return;
+        };
+        let tools = std::env::var_os("BFE_PROBE_TOOLS").map(PathBuf::from);
+        let health = inspect_library(&root, tools.as_deref());
+        let tree_plays = crate::swbf2_tree::swbf2_tools(tools.as_deref())
+            .ok()
+            .and_then(|tools| crate::swbf2_tree::locate(&root).ok().map(|tree| (tools, tree)))
+            .and_then(|(tools, tree)| crate::swbf2_tree::inspect(&tree.dir, &tools, None).ok())
+            .map(|record| record.plays());
+        println!(
+            "probe: swbf1 plays {} ({:?}); swbf2 plays {} (export check {:?}), missing enhanced banks {}",
+            health.swbf1.plays(),
+            std::mem::discriminant(&health.swbf1),
+            health.swbf2.plays(),
+            tree_plays,
+            health.swbf2.missing_enhanced_sound.len()
+        );
+        let expect = std::env::var("BFE_PROBE_EXPECT").unwrap_or_default();
+        if expect.contains("swbf1") {
+            assert!(health.swbf1.plays(), "2004 does not play");
+        }
+        if expect.contains("swbf2") {
+            assert!(health.swbf2.plays() && tree_plays == Some(true), "2005 does not play");
+        }
+    }
+
     /// A re-preparation stopped by a close, a kill or a power cut leaves its staging folder as it
     /// was: whether its core was done decides whether the next start keeps and finishes it.
     #[test]
