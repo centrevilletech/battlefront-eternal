@@ -99,9 +99,6 @@ ALLOWED = {
     ("zero_paths", 'os.environ["BFE_CONTENT_DIR"] = str(PUBLIC)'):
         "a child-process environment value naming a folder on this "
         "machine in its own spelling",
-    ("zero_shell", "archive = str(source)"):
-        "the fallback for a movie archive outside the install: its "
-        "absolute path on this machine, not a prepared relative path",
     ("zero_shell", "missing = [str(p) for p in paths.values()"):
         "install paths printed in a missing-file diagnostic only",
     ("zero_sky", "key = (str(path),"):

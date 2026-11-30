@@ -631,14 +631,31 @@ def map_archive(name):
 def _source_name(path):
     """The archive's path as the document records it: under the install's
     _LVL_PC when it is there, under its GameData (an add-on's,
-    AddOn/Tat3/...), else under the repository, else in full."""
-    path = Path(path).resolve()
-    for base in (GAME, GAME.parents[1], ROOT):
-        try:
-            return path.relative_to(base.resolve()).as_posix()
-        except ValueError:
-            pass
-    return path.as_posix()
+    AddOn/Tat3/...), under a mod add-on folder (AddOn/<name>/...), else
+    under the repository, else its file name (never an absolute host path)."""
+    raw = Path(path)
+    logical = raw.parent.resolve() / raw.name
+    resolved = raw.resolve()
+    for base in (GAME, GAME.parents[1]):
+        base_resolved = base.resolve()
+        for candidate, root in ((raw, base), (logical, base_resolved), (resolved, base_resolved)):
+            try:
+                return candidate.relative_to(root).as_posix()
+            except ValueError:
+                pass
+    from zero_addon import mod_add_ons
+    for add_on in mod_add_ons():
+        folder_resolved = add_on.folder.resolve()
+        for candidate, root in ((raw, add_on.folder), (logical, folder_resolved), (resolved, folder_resolved)):
+            try:
+                return f"AddOn/{add_on.name}/{candidate.relative_to(root).as_posix()}"
+            except ValueError:
+                pass
+    try:
+        return resolved.relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        pass
+    return raw.name
 
 
 def _write(path, payload):

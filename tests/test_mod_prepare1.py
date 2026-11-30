@@ -71,6 +71,114 @@ class Mod2004(unittest.TestCase):
             ("swbf1/qq3:cw:conquest", "qq3c", False)])
         self.assertEqual(rows[0]["mapName"], "QUARRY")
 
+    def test_prepared_mod_and_base_library_contain_no_host_paths(self):
+        """Walk prepared outputs of both an invented mod and an invented base library
+        and assert no prepared file leaks the preparing machine's temp root or home folder."""
+        import os
+        import struct
+        import zero_ai
+        import zero_ai_classes
+        import zero_shell
+        from zero_hash import fnv1a
+
+        def chunk(tag, *parts):
+            body = b"".join(parts)
+            raw_tag = tag.encode("latin-1") if isinstance(tag, str) else struct.pack("<I", tag)
+            out = raw_tag + struct.pack("<I", len(body)) + body
+            return out + b"\0" * (-len(out) % 4)
+
+        def ucfb(*sections):
+            return chunk("ucfb", *sections)
+
+        def bink(size=200):
+            head = b"BIKi" + struct.pack("<10I", size - 8, 30, 1000, 0, 800, 600, 2997, 100, 0, 0)
+            return head + b"\x55" * (size - len(head))
+
+        def mvs(movies):
+            words = [fnv1a("Name"), fnv1a("shell"), fnv1a("NumSegments"), len(movies), fnv1a("SegmentInfo")]
+            for name, data, padding in movies:
+                words += [fnv1a("Segment"), fnv1a("Name"), name, fnv1a("Length"), len(data), fnv1a("Padding"), padding,
+                          fnv1a("SegmentEnd")]
+            info = chunk(fnv1a("Info"), struct.pack(f"<{len(words)}I", *words))
+            body = b"".join(data + b"\0" * padding for _, data, padding in movies)
+            return ucfb(info, chunk(fnv1a("Data"), body))
+
+        world_lvl = ucfb(chunk("wrld", chunk("NAME", b"qq1\0")))
+        side_lvl = ucfb(chunk("entc", chunk("BASE", b"soldier\0"), chunk("TYPE", b"qrk_inf\0")))
+        movie_mvs = mvs([(fnv1a("qq1fly"), bink(), 0)])
+        sentinel = "bfe_host_sentinel_dir"
+
+        def assert_tree_clean(tree_root, forbidden):
+            files = sorted(p for p in tree_root.rglob("*") if p.is_file())
+            self.assertTrue(files, f"expected prepared files under {tree_root}")
+            for file_path in files:
+                text = file_path.read_bytes().decode("utf-8", errors="ignore")
+                for marker in forbidden:
+                    if marker:
+                        self.assertNotIn(
+                            marker, text,
+                            f"{file_path.relative_to(tree_root)} leaked host path marker {marker!r}",
+                        )
+
+        with tempfile.TemporaryDirectory(prefix=f"{sentinel}_") as tmp:
+            root = Path(tmp).resolve()
+            home_str = str(Path.home().resolve())
+            forbidden = [sentinel, str(root), root.as_posix(), home_str, Path.home().resolve().as_posix()]
+
+            # 1. Invented base 2004 library preparation outputs.
+            game = root / "Game" / "GameData" / "Data" / "_LVL_PC"
+            (game / "BB1").mkdir(parents=True)
+            (game / "SIDE").mkdir(parents=True)
+            (game / "Movies").mkdir(parents=True)
+            (game / "BB1" / "bb1.lvl").write_bytes(world_lvl)
+            (game / "SIDE" / "rep.lvl").write_bytes(side_lvl)
+            (game / "Movies" / "shell.mvs").write_bytes(movie_mvs)
+
+            base_pub = root / "base_prepared"
+            with mock.patch.object(zero_ai, "GAME", game), mock.patch.object(zero_ai_classes, "GAME", game), mock.patch.object(zero_ai_classes, "SHARED", []):
+                zero_ai.export_map("bb1", archive=game / "BB1" / "bb1.lvl", out=base_pub / "maps")
+                zero_ai_classes.extract("rep", archive=game / "SIDE" / "rep.lvl", out_path=base_pub / "sides" / "rep" / "ai.json")
+            base_idx = zero_shell.movie_index(movie_mvs)
+            zero_shell.write_movie_index({"qq1fly": {**base_idx[0], "file": "qq1fly.bik"}}, game=game, public=base_pub)
+            assert_tree_clean(base_pub, forbidden)
+
+            # 2. Invented 2004 mod prepared in two differently-named user profiles.
+            snapshots = []
+            for profile in ("user_alpha", "user_beta"):
+                addon = root / profile / "mods" / "invented-mod" / "source" / "wrap" / "qq1"
+                mod_lvl = addon / "Data" / "_lvl_pc" / "qq1" / "qq1.lvl"
+                mod_side = addon / "Data" / "_lvl_pc" / "Side" / "qrk.lvl"
+                mod_mvs = addon / "Data" / "_lvl_pc" / "Movies" / "qq1.mvs"
+                for p in (mod_lvl, mod_side, mod_mvs):
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                (addon / "addme.script").write_bytes(b"ucfb")
+                mod_lvl.write_bytes(world_lvl)
+                mod_side.write_bytes(side_lvl)
+                mod_mvs.write_bytes(movie_mvs)
+
+                mod_pub = root / profile / "mod_prepared"
+                with mock.patch.dict(os.environ, {"BFE_MOD_ADDONS": str(addon)}), \
+                        mock.patch.object(zero_ai, "GAME", game), \
+                        mock.patch.object(zero_ai_classes, "GAME", game), \
+                        mock.patch.object(zero_ai_classes, "SHARED", []):
+                    zero_ai.export_map("qq1", archive=mod_lvl, out=mod_pub / "maps")
+                    zero_ai_classes.extract("qrk", archive=mod_side, out_path=mod_pub / "sides" / "qrk" / "ai.json")
+                    mod_idx = zero_shell.movie_index(movie_mvs)
+                    zero_shell.write_movie_index(
+                        {"qq1fly": {**mod_idx[0], "file": "qq1fly.bik", "archive": str(mod_mvs)}},
+                        game=game, public=mod_pub,
+                    )
+                zero_mod1.write_root_catalog(mod_pub, self.base, [{"id": "qq1", "name": "QUARRY", "fly": "movies/qq1fly.webm", "eras": {}}])
+                write_json(mod_pub / "audio/index.json", {"maps": {"qq1": "qq2cw"}, "missions": {"qq1c": "qq2cw"}})
+                zero_mod1.write_root_sound_index(mod_pub, self.base)
+
+                assert_tree_clean(mod_pub, forbidden)
+                snapshots.append({
+                    p.relative_to(mod_pub).as_posix(): p.read_bytes()
+                    for p in sorted(mod_pub.rglob("*")) if p.is_file()
+                })
+            self.assertEqual(snapshots[0], snapshots[1], "two machines/profiles preparing the same mod must get identical files")
+
 
 if __name__ == "__main__":
     unittest.main()
