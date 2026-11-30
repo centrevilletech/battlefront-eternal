@@ -168,8 +168,10 @@ impl SlintHost {
                 None,
             ),
             StartupContentState::Preparing { latest, queue, .. } => {
-                // Keep CANCEL unlit until hovered or focused, matching Transfer.
-                (first_run::preparing_view(latest, queue), NO_ACTION, None)
+                // Keep CANCEL unlit until hovered or focused, matching Transfer; PLAY NOW, once the
+                // core is done, is lit: it is the way on.
+                let lit = if first_run::core_ready(latest) && !queue.play_now && !queue.deferring { 0 } else { NO_ACTION };
+                (first_run::preparing_view(latest, queue), lit, None)
             }
             StartupContentState::UpdatingSound { latest, started_at, .. } => {
                 (first_run::sound_update_view(latest, started_at.elapsed().as_secs_f64()), NO_ACTION, None)
@@ -276,7 +278,7 @@ impl StandaloneWindowApp {
                         work.cancel();
                     }
                     AppState::StartupLoader(StartupContentState::Preparing { .. }) => {
-                        self.cancel_preparing();
+                        self.preparing_action(index);
                     }
                     AppState::StartupLoader(StartupContentState::FirstRun(_)) => {
                         self.first_run_action(index);
