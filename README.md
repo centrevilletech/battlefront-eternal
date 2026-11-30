@@ -287,6 +287,54 @@ or on a server, can mix battles from both.
 - **Friends.** Steam can show you as playing Battlefront Eternal, and Discord
   Rich Presence shows the map and server.
 
+## Mods
+
+Mods are a built-in part of Battlefront Eternal for both *Star Wars:
+Battlefront* (2004) and *Star Wars: Battlefront II* (2005), playable in
+Classic or Enhanced mode. Open **MODS** from the main menu to browse
+**Featured**, manage what you have **Installed**, or **Add a Mod** using a
+mouse, keyboard or controller across all three menu looks.
+
+- **What you can run.** Community add-on maps and replacement mods (sides,
+  sounds, HUD and interface art, loading screens, worlds and scripts) for
+  both games. Mod maps appear in Instant Action with a **MOD** badge and
+  author credit; replacement mods toggle on and off in an explicit load order
+  (a later mod wins any shared file, and conflicts are shown explicitly).
+- **Classic is never touched.** Every mod prepares in its own folder beside
+  your game library, never inside it or your Steam/GOG install. One
+  **CLASSIC ONLY** switch in the manager and on Instant Action turns every
+  mod off so both games play bit for bit as released, while your mods stay
+  installed.
+- **How you get them.** Featured lists 20 community mods (10 per game) with
+  one-click HTTPS installs with SHA-256 verification where the author's host
+  allows direct downloads, and automatic Downloads folder pickup when you
+  open an author's page in your browser. **Add a Mod** accepts folders,
+  `.zip`, `.7z` and `.rar` archives (via
+  [rar-reader](https://github.com/centrevilletech/rar-reader), including
+  multi-part RAR sets) by drag-and-drop, file picker or direct `https://`
+  link.
+- **Data, never programs.** No `.exe`, `.msi`, `.dll`, `.asi` or command
+  script from a mod is ever executed or installed, and mission scripts stay
+  inside the game's script host. Patched executables, injected libraries and
+  installer programs are refused plainly.
+- **Online play.** Protocol 5 is unchanged and unmodded servers work as
+  before. Joining a modded server whose mods you lack opens one **Get and
+  join** confirmation sheet listing each mod, its author, size, host and
+  catalogue hash check before downloading anything. Joining an unmodded
+  server automatically turns off simulation-affecting mods (or all local mods
+  when the server forbids them) for that session and turns them back on when
+  you leave. Dedicated servers (`bfeserver`) run mods from `modsDir` and
+  support `"allowClientMods": false`.
+- **Credit.** Every mod carries its author and a link to its page across
+  Featured, Installed, Instant Action, the loading screen and Credits. Mods
+  are the work of their respective authors; Battlefront Eternal does not
+  re-host or redistribute mod files, and listing a mod does not imply
+  endorsement by its author.
+
+See the [Mods page](https://battlefronteternal.com/mods/) on the website and
+[docs/MODS.md](docs/MODS.md) for the full guide for players, server operators
+and mod authors (including disk layout, removal and the featured list).
+
 ## Classic and Enhanced
 
 Battlefront Eternal keeps the original games as the reference and offers its
@@ -473,6 +521,7 @@ and building the packages.
 - [Rendering](docs/rendering.md), [render performance](docs/render-performance.md) and [audio](docs/audio.md)
 - [Classic AI](docs/ai.md) and [Enhanced AI](docs/ai-enhanced.md)
 - [Vehicles](docs/vehicles.md), [menus](docs/menus.md), the [HUD](docs/hud.md) and [controller layouts](docs/controllers.md)
+- [Mods](docs/MODS.md): installing, managing, hosting and authoring mods
 - [Game file formats](docs/formats.md), the [feature audit](docs/feature-audit.md) and the [parity page](docs/parity.md) with its [harness](docs/parity-harness.md)
 
 ## Planned
@@ -487,8 +536,7 @@ Planned work, not built yet:
 - **Battlefront (2004):** Galactic Conquest and the Historical Campaign.
 - **Everything else:** vehicle cockpits in first person, an Intel Mac build,
   signed Windows installers, easier dedicated server setup (including
-  preparing Battlefront II on the server), leaderboards, and custom maps and
-  mods.
+  preparing Battlefront II on the server) and leaderboards.
 
 Dates depend on testing and are not promised. The
 [feature audit](docs/feature-audit.md) lists what the original game's data
@@ -498,6 +546,8 @@ holds that the engine does not do yet.
 
 - [bink-decoder](https://github.com/centrevilletech/bink-decoder): the
   movie decoder, a Rust crate of its own.
+- [rar-reader](https://github.com/centrevilletech/rar-reader): the safe-Rust
+  RAR archive reader used by the mod manager, a Rust crate of its own.
 - [battlefront-eternal-server](https://github.com/centrevilletech/battlefront-eternal-server):
   getting a dedicated server: an install script (`get-bfeserver.sh`) and a
   Dockerfile.
