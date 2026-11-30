@@ -53,7 +53,7 @@ MINIMUM = (4, 4)  # `ktx create --assign-tf` arrived in KTX-Software 4.4
 FLAGS = (
     "--format", "R8G8B8A8_UNORM", "--assign-tf", "linear",
     "--generate-mipmap", "--mipmap-filter", "box",
-    "--encode", "uastc", "--uastc-quality", "2", "--zstd", "18",
+    "--encode", "uastc", "--uastc-quality", "1", "--zstd", "9",
 )
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
