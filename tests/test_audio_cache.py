@@ -118,7 +118,7 @@ class AudioCacheTest(unittest.TestCase):
                         service.kill()
                     self.assertEqual(ends, [('yarn', True), ('spindle', True)])
                     # The log says the service is up, its workers too, and each battle it takes and what it cost.
-                    for start in ('Enhanced sound service up: 2 workers within', 'Enhanced sound: workers up in',
+                    for start in ('Enhanced sound service up: 2 workers within', 'Enhanced sound: workers answering after',
                                   '[yarn] taken: 0 stream segments and 1 samples to make',
                                   '[yarn] Enhanced sound took 1 item runs', '[spindle] taken:'):
                         self.assertTrue(any(line.startswith(start) for line in said), (start, said))

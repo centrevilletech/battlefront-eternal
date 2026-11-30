@@ -2014,8 +2014,8 @@ def workers_up(pool, jobs, patience=60.):
         print(f"Enhanced sound: {len(done)} of {jobs} workers answered after {seconds:.0f} s, still waiting for the others",
               flush=True)
         return
-    print(f"Enhanced sound: workers up in {seconds:.1f} s ({len({answer.result() for answer in done})} processes)",
-          flush=True)
+    print(f"Enhanced sound: workers answering after {seconds:.1f} s "
+          f"({len({answer.result() for answer in done})} of {jobs} so far)", flush=True)
 
 
 def main():
