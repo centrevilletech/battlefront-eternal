@@ -189,7 +189,7 @@ const REFERENCE: &[(&str, f64, f64, f64)] = &[
     ("swbf2:map", 23.7 * 0.4, 2.0, 0.),
     ("swbf2:common", 90.1 * 0.55, 1.0, 0.),
     ("swbf2:effects", 53.8 * 0.26, 24.0, 0.),
-    ("swbf2:audio", 22.7 * SOUND_NOW_2005, 12.0, FIRST_SOUND_FLOOR * SOUND_NOW_2005),
+    ("swbf2:audio", 22.7, 12.0, FIRST_SOUND_FLOOR * SOUND_NOW_2005),
     ("swbf2:sound", 28.3, 1.0, 0.),
 ];
 /// The Enhanced sound since 30 Nov 2026 (music made in stereo only, played upmixed on 5.1 and 7.1
@@ -197,7 +197,9 @@ const REFERENCE: &[(&str, f64, f64, f64)] = &[
 /// of what the tools before took, both run on the same computer with fresh output (Linux, 8 and 4
 /// workers, the mean of the two): the 2004 game 209 s against 415 s and 295 s against 747 s, the 2005
 /// game 342 s against 807 s and 575 s against 1165 s. The sound paces above and below were measured
-/// with the tools before and are taken down by it.
+/// with the tools before and are taken down by it; in the 2005 game only its first wave's and heavy banks',
+/// which make the music every bank shares: on 4 cores of a build box the merged tools took 132 to 345 s for the first
+/// four banks and 11 to 34 s for each of the 23 after the heavy ones, four at a time, as before.
 const SOUND_NOW_2004: f64 = (209. / 415. + 295. / 747.) / 2.;
 const SOUND_NOW_2005: f64 = (342. / 807. + 575. / 1165.) / 2.;
 /// The reference computer's one-core speed by [`measure`] (three readings: 468, 473, 474).
