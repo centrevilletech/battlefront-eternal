@@ -305,10 +305,10 @@ mouse, keyboard or controller across all three menu looks.
   **CLASSIC ONLY** switch in the manager and on Instant Action turns every
   mod off so both games play bit for bit as released, while your mods stay
   installed.
-- **How you get them.** Featured lists 20 community mods (10 per game) with
-  one-click HTTPS installs with SHA-256 verification where the author's host
-  allows direct downloads, and automatic Downloads folder pickup when you
-  open an author's page in your browser. **Add a Mod** accepts folders,
+- **How you get them.** Featured offers a curated list of community mods for
+  each game with one-click HTTPS installs and SHA-256 verification where the
+  author's host allows direct downloads, and automatic Downloads folder pickup
+  when you open an author's page in your browser. **Add a Mod** accepts folders,
   `.zip`, `.7z` and `.rar` archives (via
   [rar-reader](https://github.com/centrevilletech/rar-reader), including
   multi-part RAR sets) by drag-and-drop, file picker or direct `https://`

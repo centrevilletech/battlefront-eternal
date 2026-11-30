@@ -62,10 +62,10 @@ controller (`LB`/`RB`, D-pad, `A`, `X`, `B`) in all three menu looks
 
 ### Featured
 
-The Featured tab loads the catalogue over HTTPS from
-`https://battlefronteternal.com/mods/catalog.json` and keeps a local cache
-for offline use. Card pictures load lazily over HTTPS from the mod's own page
-and cache locally (WebP pictures are converted to PNG in safe Rust; no mod
+The Featured tab loads a curated list of community mods for each game over
+HTTPS from `https://battlefronteternal.com/mods/catalog.json` and keeps a local
+cache for offline use. Card pictures load lazily over HTTPS from the mod's own
+page and cache locally (WebP pictures are converted to PNG in safe Rust; no mod
 images are bundled with the app).
 
 - **One-click install:** where the author's host permits direct HTTPS
@@ -73,7 +73,7 @@ images are bundled with the app).
   and GitHub releases), click **INSTALL**. The manager downloads over HTTPS,
   verifies the SHA-256, unpacks and prepares the mod automatically.
 - **From its page:** where a host requires a browser check, short-lived
-  mirror token or account (ModDB, Nexus Mods, MEGA or SWBFGamers), click
+  mirror token or account (such as ModDB or Nexus Mods), click
   **GET IT FROM ITS PAGE**. Your system browser opens the author's page while
   the manager watches your Downloads folder once a second for a settled
   archive matching the mod's file name or expected size (within 2%). As soon
@@ -282,14 +282,13 @@ catalogue does not imply endorsement by its author.
 | Mod | Author | Kind | Delivery | Page |
 | --- | --- | --- | --- | --- |
 | Star Wars: Battlefront - Anniversary Edition | Giftheck | Total conversion, Map, Side | From its page, ZIP | [ModDB](https://www.moddb.com/mods/star-wars-battlefront-anniversary) |
-| Red04's Conversion Map Pack | Red04SWBF | Map | From its page, Self-extracting (.exe) | [SWBFGamers](https://www.swbfgamers.com/index.php?topic=12851.0) |
 | Scarif: Beach | Giftheck | Map, Side | From its page, ZIP | [ModDB](https://www.moddb.com/mods/scarif-beach) |
 | TCW Battles | wsa30h | Side, Map | From its page, RAR | [ModDB](https://www.moddb.com/mods/tcw-battles) |
 | Sereja's Umbara: Shadow Forest | Sereja | Map, Side | From its page, RAR | [ModDB](https://www.moddb.com/games/star-wars-battlefront/addons/serejas-umbara-shadow-forest) |
 | Sereja's Naboo: Otoh Gunga | Sereja | Map, Side | From its page, RAR | [ModDB](https://www.moddb.com/games/star-wars-battlefront/addons/serejas-naboo-otoh-gunga) |
 | Naboo: City of Theed | Sereja | Map, Side, Sound | From its page, RAR | [ModDB](https://www.moddb.com/games/star-wars-battlefront/addons/naboo-city-of-theed) |
 | Visually-Improved Sides Mod | Giftheck (Gistech) | Side, Sound | From its page, ZIP | [ModDB](https://www.moddb.com/mods/visually-improved-sides-mod) |
-| SWBF1 and 2 Mixed | Cade29 | Map, Side | From its page, ZIP | [Nexus Mods](https://www.nexusmods.com/starwarsbattlefront/mods/400) |
+| SWBF1 and 2 Mixed | Cade29 | Map, Side | From its page, ZIP | [ModDB](https://www.moddb.com/mods/swbf1-and-2-mod) |
 | Coruscant: City | Rends | Map, Side | One-click, ZIP | [GameBanana](https://gamebanana.com/mods/144817) |
 
 ## For mod authors
