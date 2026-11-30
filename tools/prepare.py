@@ -23,7 +23,9 @@ Steps (keys in brackets), each after the ones it needs:
 9. [audio:<sub>]    after catalog-update: the Enhanced sound per battle (tools/enhance_audio.py;
                     needs numpy, scipy, soundfile and soxr, and ffmpeg)
 10. [textures]      after everything that writes textures: KTX2 copies (tools/ktx2.py;
-                    needs KTX-Software's `ktx`)
+                    needs KTX-Software's `ktx`). The steps before leave them to it
+                    (BFE_TEXTURES_LATER), so the game plays from the PNGs until it is done;
+                    each texture is encoded once a run (BFE_KTX2_CACHE)
 
 The movies are not converted: the catalog step lists where each one is in the
 game's own archives, and the client plays the Bink files from there.
@@ -790,9 +792,18 @@ def plan(jobs, maps=None, locals_of=None, sublevels=None, add_on_maps=None, *, s
                               else sound.run(sublevel, *stream_args),
                               after=after, cores=sound_step_cores(jobs), maps=(map_id,) if add_on else (),
                               group=("sound", sound.at_once)))
-    steps.append(step("textures", "extra", "Compressing textures", 8, ktx_ok(), lambda: run_tool("ktx2.py", "--jobs", audio_jobs(jobs)),
+    # Every pack's textures, the core steps having left them for it (textures_later): an encoder per core,
+    # beside the sound steps once the game is playable.
+    steps.append(step("textures", "extra", "Compressing textures", 8, ktx_ok(), lambda: run_tool("ktx2.py", "--jobs", jobs),
                       after=("map:", "side:", "common", "shell", "environment", "hud"), cores=audio_jobs(jobs)))
     return steps, bool(maps)
+
+
+def textures_later(args):
+    """Whether the core steps leave the KTX2 copies to the textures step: when it runs in this preparation
+    (an encoder is there and the run goes past the core). The copies are optional (the game loads the PNGs
+    without them) and were most of a map step's time: the game is playable that much sooner."""
+    return ktx_ok() and not args.core_only
 
 
 def environment(maps, add_on_maps=()):
@@ -1390,6 +1401,11 @@ def prepare_all(args, *, stream_session=None):
         if "shell" in damaged:
             state.unmark("shell")
     leave_out_checked(report, state)
+    # The core steps leave the KTX2 copies to the textures step (textures_later), which must then run again
+    # whenever one of them does (a map prepared this time, an add-on's army).
+    later = textures_later(args)
+    os.environ["BFE_TEXTURES_LATER"] = "1" if later else "0"
+    writing = []
     failed = []
     failures = []
     skipped = []
@@ -1425,6 +1441,8 @@ def prepare_all(args, *, stream_session=None):
                 return False
             if args.core_only and phase != "core":
                 return False
+            if key == "textures" and writing:
+                state.unmark(key)
             if state.done(key) and not needs_output_repair(key):
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="done", cached=True)
                 return False
@@ -1441,6 +1459,8 @@ def prepare_all(args, *, stream_session=None):
                     skipped.append(key)
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="unavailable")
                 return False
+            if later and phase == "core" and key not in ("catalog", "catalog-update"):
+                writing.append(key)
             return True
 
         def finish(item, result, started):

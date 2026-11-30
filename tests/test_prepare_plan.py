@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -292,6 +293,16 @@ class PlanTests(unittest.TestCase):
         for key in ("catalog", "common", "shell", "audio:bes1cw", "catalog-update"):
             self.assertIsNone(prepare.batch_of(key))
 
+
+
+class TexturesLaterTests(unittest.TestCase):
+    def test_the_core_leaves_the_ktx2_copies_only_when_the_textures_step_runs(self):
+        from types import SimpleNamespace
+        with unittest.mock.patch.object(prepare, "ktx_ok", return_value=True):
+            self.assertTrue(prepare.textures_later(SimpleNamespace(core_only=False)))
+            self.assertFalse(prepare.textures_later(SimpleNamespace(core_only=True)))
+        with unittest.mock.patch.object(prepare, "ktx_ok", return_value=False):
+            self.assertFalse(prepare.textures_later(SimpleNamespace(core_only=False)))
 
 
 class ImportMigrationTests(unittest.TestCase):

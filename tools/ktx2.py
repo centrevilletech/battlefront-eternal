@@ -194,10 +194,53 @@ class Job:
         self.target = png.with_suffix(".ktx2")
 
 
+def settled(path, old, encoder):
+    """The PNGs' sizes by name when the directory's manifest already says all there is to say about them,
+    without reading one: written with these settings after the last PNG changed, naming every PNG (encoded,
+    or skipped for a reason its bytes give), and every KTX2 it lists there at its size. None otherwise."""
+    files, skipped = old.get("files"), old.get("skipped")
+    if old.get("encoder") != encoder.description or not isinstance(files, dict) or not isinstance(skipped, dict):
+        return None
+    if set(files) & set(skipped) or any(not isinstance(why, str) or why.startswith("encode failed")
+                                        for why in skipped.values()):
+        return None
+    try:
+        written = (path / MANIFEST).stat().st_mtime_ns
+        sizes = {}
+        with os.scandir(path) as children:
+            for child in children:
+                if child.name.lower().endswith(".png") and child.is_file():
+                    info = child.stat()
+                    if info.st_mtime_ns >= written:
+                        return None
+                    sizes[child.name] = info.st_size
+        if set(sizes) != set(files) | set(skipped):
+            return None
+        for name, record in files.items():
+            if (not isinstance(record, dict) or record.get("ktx2") != Path(name).with_suffix(".ktx2").name
+                    or (path / record["ktx2"]).stat().st_size != record.get("bytes")):
+                return None
+    except (OSError, TypeError, ValueError):
+        return None
+    return sizes
+
+
 def survey(path, encoder, force):
     """Sort a directory's PNGs into unchanged, skipped and to encode."""
     folder = Folder(path)
     old = read_manifest(path)
+    sizes = None if force else settled(path, old, encoder)
+    if sizes is not None:
+        try:
+            folder.files = {name: entry(r["ktx2"], r["width"], r["height"], r["sha1"], r["bytes"])
+                            for name, r in old["files"].items()}
+        except (KeyError, TypeError):
+            folder.files = {}
+        else:
+            folder.skipped = dict(old["skipped"])
+            folder.png_bytes = {name: sizes[name] for name in folder.files}
+            folder.unchanged = len(folder.files)
+            return folder
     previous = old.get("files") if old.get("encoder") == encoder.description and not force else None
     previous = previous if isinstance(previous, dict) else {}
     claimed = {}
@@ -420,6 +463,11 @@ def encode_optional(paths=None, **options):
     """encode() for the extractors, prefixing their indent. An extraction
     never fails over compression: a missing encoder or any error only warns."""
     log = options.pop("log", None) or (lambda line: print(f"  {line}", flush=True))
+    if os.environ.get("BFE_TEXTURES_LATER") == "1":
+        # tools/prepare.py's textures step encodes every pack once the game is playable (the game loads
+        # the PNGs until then).
+        log("ktx2: left for the textures step")
+        return None
     # An extraction running beside others takes its share of the cores (tools/prepare.py sets
     # BFE_TEXTURE_JOBS): each texture is one encoder run with fixed settings, so the files are the
     # same however many run at once.

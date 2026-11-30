@@ -84,6 +84,42 @@ class SharedCopies(unittest.TestCase):
             self.assertEqual(self.run_encoder([folder], cache), [folder / "lone.png"])
             self.assertTrue((folder / "lone.ktx2").read_bytes().startswith(ktx2.KTX2_IDENTIFIER))
 
+    def test_a_settled_folder_is_not_read_again_and_a_changed_one_is(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "pack" / "textures"
+            folder.mkdir(parents=True)
+            for seed in (1, 2):
+                (folder / f"t{seed}.png").write_bytes(png(seed))
+            (folder / "odd.png").write_bytes(png(5, size=3))
+            self.run_encoder([folder], None)
+            manifest = (folder / "ktx2.json").read_bytes()
+            encoder = ktx2.Encoder("ktx", "v4.4.2")
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("read")):
+                again = ktx2.survey(folder, encoder, False)
+            self.assertEqual((again.unchanged, again.jobs, sorted(again.skipped)), (2, [], ["odd.png"]))
+            ktx2.finish(again, encoder, lambda line: None)
+            self.assertEqual((folder / "ktx2.json").read_bytes(), manifest)
+            # A PNG written after the manifest: the folder is read, and only that PNG encoded again.
+            (folder / "t2.png").write_bytes(png(9))
+            stamp = (folder / "ktx2.json").stat().st_mtime_ns
+            os.utime(folder / "t2.png", ns=(stamp + 1, stamp + 1))
+            self.assertEqual(self.run_encoder([folder], None), [folder / "t2.png"])
+
+    def test_the_core_steps_leave_their_textures_to_the_textures_step(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "pack" / "textures"
+            folder.mkdir(parents=True)
+            (folder / "t.png").write_bytes(png(4))
+            lines = []
+            with patch.dict(os.environ, {"BFE_TEXTURES_LATER": "1"}), \
+                    patch.object(ktx2, "encode", side_effect=AssertionError("encoded")):
+                self.assertIsNone(ktx2.encode_optional([folder], log=lines.append))
+            self.assertEqual(lines, ["ktx2: left for the textures step"])
+            self.assertEqual(list(folder.iterdir()), [folder / "t.png"])
+            # The textures step itself (ktx2.py run alone) encodes them.
+            with patch.dict(os.environ, {"BFE_TEXTURES_LATER": "1"}):
+                self.assertEqual(self.run_encoder([folder], None), [folder / "t.png"])
+
     def test_other_settings_never_share_a_copy(self):
         first, second = ktx2.Encoder("ktx", "v4.4.2"), ktx2.Encoder("ktx", "v4.5.0")
         self.assertNotEqual(ktx2.shared_name(first, "ab"), ktx2.shared_name(second, "ab"))
