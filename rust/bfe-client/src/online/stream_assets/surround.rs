@@ -209,6 +209,83 @@ impl Surround {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A whole Opus file decoded by the client's decoder: (rate, planes).
+    fn decode(path: &std::path::Path) -> (f64, Vec<Vec<f32>>) {
+        let bytes = std::fs::read(path).unwrap();
+        let mut decoder = audio_decode::Decoder::new(0, 0., false);
+        let mut fed = 0;
+        let mut planes: Vec<Vec<f32>> = Vec::new();
+        loop {
+            match decoder.step(4096).unwrap() {
+                audio_decode::Step::Metadata => {
+                    if decoder.info.as_ref().is_some_and(|info| info.frames.is_none()) {
+                        decoder.tail(&bytes[bytes.len().saturating_sub(65536)..]).unwrap();
+                    }
+                    planes = vec![Vec::new(); decoder.info.as_ref().unwrap().channels];
+                }
+                audio_decode::Step::Output(frames) => {
+                    for (c, plane) in planes.iter_mut().enumerate() {
+                        plane.extend_from_slice(&decoder.output[c * frames..(c + 1) * frames]);
+                    }
+                }
+                audio_decode::Step::Done => break,
+                audio_decode::Step::NeedInput => {
+                    let end = (fed + 65536).min(bytes.len());
+                    decoder.push(&bytes[fed..end], end == bytes.len()).unwrap();
+                    fed = end;
+                }
+            }
+        }
+        (decoder.info.unwrap().rate as f64, planes)
+    }
+
+    /// The live upmix of a prepared stereo music file against the 5.1 and 7.1 files the preparation
+    /// made of the same music, per speaker: level difference, correlation and what is left over.
+    /// BFE_UPMIX_DIR holds a stream's prepared files (<key>.opus, <key>.5.1.opus, <key>.7.1.opus).
+    #[test]
+    #[ignore = "needs prepared Enhanced music in BFE_UPMIX_DIR"]
+    fn live_upmix_against_the_prepared_surround_files() {
+        let dir = std::path::PathBuf::from(std::env::var("BFE_UPMIX_DIR").unwrap());
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".5.1.opus")).collect();
+        names.sort();
+        for name in names.iter().take(std::env::var("BFE_UPMIX_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(4)) {
+            let key = name.trim_end_matches(".5.1.opus");
+            let (rate, stereo) = decode(&dir.join(format!("{key}.opus")));
+            let frames = stereo[0].len();
+            let sample = audio::voices::Sample { data: stereo.concat(), rate, channels: 2, frames, ring: None, feed: None };
+            let mut pcm = Pcm { sample, rate, channels: 2, frames };
+            for (layout, channels) in [("5.1", 6), ("7.1", 8)] {
+                let (_, made) = decode(&dir.join(format!("{key}.{layout}.opus")));
+                let mut live = vec![0.; frames * channels];
+                Surround::new(channels).render(&mut pcm, 0, frames, &mut live);
+                let mut line = format!("{key} {layout} {:.1} s:", frames as f64 / rate);
+                for (c, lane) in live.chunks_exact(frames).enumerate() {
+                    let other = &made[c];
+                    let n = frames.min(other.len());
+                    let (mut ll, mut mm, mut lm, mut dd) = (0f64, 0f64, 0f64, 0f64);
+                    for i in 0..n {
+                        let (a, b) = (lane[i] as f64, other[i] as f64);
+                        ll += a * a;
+                        mm += b * b;
+                        lm += a * b;
+                        dd += (a - b) * (a - b);
+                    }
+                    if mm < 1e-9 && ll < 1e-9 {
+                        line += &format!(" [{c} silent both]");
+                        continue;
+                    }
+                    let level = 10. * ((ll + 1e-12) / (mm + 1e-12)).log10();
+                    let corr = lm / (ll * mm).sqrt().max(1e-12);
+                    let rest = 10. * ((dd + 1e-12) / (mm + 1e-12)).log10();
+                    line += &format!(" [{c} level {level:+.2} dB corr {corr:.3} rest {rest:.1} dB]");
+                }
+                println!("{line}");
+            }
+        }
+    }
     #[test]
     fn a_centered_stereo_original_uses_the_prepared_speaker_levels() {
         for channels in [6, 8] {
