@@ -171,6 +171,26 @@ class Text(Tree):
         empty.unlink()
         self.assertEqual(zero_addon.movie_archives(self.game), [(movies, config)])
 
+    def test_a_disc_copy_in_one_language_with_an_add_on_in_two(self):
+        # A copy sold in French, as one is laid out: Common/FRE and Shell/FRE alone, complete, with
+        # English text beside the French in core.lvl, and an add-on whose own Shell holds ENG and
+        # FRE, both complete. Nothing is renamed: the game's French folders are read, the text in
+        # English, the add-on's movie config in English, and the log line says so.
+        self.put("Common/FRE/common.lvl", 4000)
+        self.put("Shell/FRE/shell.lvl", 4000)
+        write(self.game / "core.lvl", text(french={self.KEY: "OUI"}, english={self.KEY: "YES"}))
+        root = self.game.parents[1] / "AddOn" / "Abc"
+        write(root / "addme.script", addme("ABC1", "ABC: TEST", "r"))
+        lvl = root / "Data" / "_lvl_pc"
+        movies = write(lvl / "Movies" / "abc.mvs")
+        english = write(lvl / "Shell" / "ENG" / "shell.lvl", archive(40))
+        write(lvl / "Shell" / "FRE" / "shell.lvl", archive(40))
+        self.assertEqual(self.chosen(), (self.game / "Common/FRE/common.lvl", self.game / "Shell/FRE/shell.lvl"))
+        self.assertEqual(zero_addon.movie_archives(self.game), [(movies, english)])
+        self.assertEqual(self.read(), "YES")
+        self.assertEqual(zero_language.found(self.game)["message"], "This copy's game files are in French (Common/FRE and Shell/FRE). "
+                                                                    "Menus and messages are shown in English.")
+
 
 class Check(unittest.TestCase):
     """The installation's check (tools/prepare_check.py) over a copy in

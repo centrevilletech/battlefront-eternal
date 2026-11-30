@@ -5,6 +5,20 @@ use ::audio::{master::Master, FRAMES};
 use cpal::{traits::{DeviceTrait, HostTrait, StreamTrait}, FromSample, SizedSample};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, AtomicU32, AtomicUsize, Ordering}};
 
+pub mod negotiate;
+
+// Why the output device would not open, for the menus to show (empty while it plays).
+static PROBLEM: Mutex<String> = Mutex::new(String::new());
+/// Why there is no sound, in the menus' words: empty while the output device plays.
+pub fn problem() -> String {
+    PROBLEM.lock().map(|p| p.clone()).unwrap_or_default()
+}
+fn set_problem(error: Option<&str>) {
+    if let Ok(mut problem) = PROBLEM.lock() {
+        *problem = error.map_or_else(String::new, |e| format!("NO SOUND: THE AUDIO OUTPUT DID NOT OPEN ({}). TRY ANOTHER FORMAT OR DEVICE IN THE SYSTEM'S SOUND SETTINGS", e.to_uppercase()));
+    }
+}
+
 // What the output device can take, learnt when it opens: its own channel
 // count (what Automatic follows) and the most it accepts at 48 kHz; and the
 // channel count the battle's output layout wants, which reopens the device.
@@ -410,6 +424,23 @@ impl DeviceOutput {
         }
     }
 }
+// A device output as the device plays it: directly when the device runs at the engine's rate and
+// width, else through the adapter, which renders the engine a quantum at a time in 32-bit float.
+struct Played {
+    output: DeviceOutput,
+    adapter: Option<negotiate::Adapter>,
+}
+impl Played {
+    fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], status: &Status) {
+        match &mut self.adapter {
+            None => self.output.fill(data, status),
+            Some(adapter) => {
+                let output = &mut self.output;
+                adapter.fill(data, &mut |block: &mut [f32]| output.fill(block, status));
+            }
+        }
+    }
+}
 // Keep the stream alive for the complete window lifetime. Dropping it stops
 // callbacks before the last shared diagnostic reference is released.
 pub struct AudioDevice {
@@ -438,38 +469,60 @@ impl AudioDevice {
     /// surround layout when the device takes it).
     pub fn open_dynamic(router: Arc<SharedAudioRouter>, channels: usize) -> Result<Self, String> {
         let wanted = channels.max(2) as u16;
-        Self::open_output_with(48000, wanted, |channels| DeviceOutput::Dynamic(DynamicOutput::new(router, channels)))
+        // The router plays as wide as the device (a mono device hears the front pair's average).
+        Self::open_output_with(48000, wanted, false, |channels| DeviceOutput::Dynamic(DynamicOutput::new(router, channels)))
     }
     fn open_output(output: DeviceOutput, rate: u32, channels: u16) -> Result<Self,String> {
         let mut output = Some(output);
-        Self::open_output_with(rate, channels, move |_| output.take().unwrap())
+        Self::open_output_with(rate, channels, true, move |_| output.take().unwrap())
     }
-    fn open_output_with(rate: u32, channels: u16, output: impl FnOnce(usize) -> DeviceOutput) -> Result<Self,String> {
+    /// Opens the default device for an engine at `rate` asking for `channels`: the format
+    /// `negotiate::choose` picks among those the device offers, adapted when its rate or width is
+    /// not the engine's (`stereo`: the output writes stereo frames whatever the device's width).
+    /// When nothing opens, the reason is kept for the menus to show (`problem`).
+    fn open_output_with(rate: u32, channels: u16, stereo: bool, output: impl FnOnce(usize) -> DeviceOutput) -> Result<Self,String> {
+        let opened = Self::try_open(rate, channels, stereo, output);
+        set_problem(opened.as_ref().err().map(|e| e.as_str()));
+        opened
+    }
+    fn try_open(rate: u32, channels: u16, stereo: bool, output: impl FnOnce(usize) -> DeviceOutput) -> Result<Self,String> {
+        use negotiate::{Format, Offer};
         let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
-        let usable = |c: &cpal::SupportedStreamConfigRange| c.min_sample_rate().0 <= rate && c.max_sample_rate().0 >= rate
-            && matches!(c.sample_format(), cpal::SampleFormat::F32 | cpal::SampleFormat::I16 | cpal::SampleFormat::U16);
-        let configs: Vec<_> = device.supported_output_configs().map_err(|e| e.to_string())?.filter(usable).collect();
-        let max = configs.iter().map(|c| c.channels() as usize).max().unwrap_or(2);
-        let widths = configs.iter().filter(|c| c.channels() < 32).fold(0u32, |m, c| m | 1 << c.channels());
-        let default = device.default_output_config().map(|c| c.channels() as usize).unwrap_or(2);
+        let offer = |c: &cpal::SupportedStreamConfigRange| Offer { channels: c.channels(), min_rate: c.min_sample_rate().0,
+            max_rate: c.max_sample_rate().0, format: Format::of(c.sample_format()) };
+        let offers: Vec<Offer> = device.supported_output_configs().map_err(|e| e.to_string())?.map(|c| offer(&c)).collect();
+        let own = device.default_output_config().ok().map(|c| Offer { channels: c.channels(), min_rate: c.sample_rate().0,
+            max_rate: c.sample_rate().0, format: Format::of(c.sample_format()) });
+        let usable: Vec<&Offer> = offers.iter().filter(|o| o.format != Format::Other).collect();
+        let max = usable.iter().map(|o| o.channels as usize).max().unwrap_or(2);
+        let widths = usable.iter().filter(|o| o.channels < 32).fold(0u32, |m, o| m | 1 << o.channels);
+        let default = own.map_or(2, |o| o.channels as usize);
         DEVICE_DEFAULT.store(default.max(2), Ordering::Relaxed);
         DEVICE_WIDTHS.store(widths, Ordering::Relaxed);
-        // Explicit rate and channel count prevent accidental speed or channel
-        // changes. A width the device lacks falls back to stereo.
-        let supported = configs.iter().find(|c| c.channels() == channels).or_else(|| configs.iter().find(|c| c.channels() == 2))
-            .ok_or("audio device does not support stereo at the requested rate")?.with_sample_rate(cpal::SampleRate(rate));
-        let output = output(supported.channels() as usize);
-        let format = supported.sample_format();
-        let config = supported.config();
+        let choice = negotiate::choose(&offers, own, rate, channels)
+            .ok_or_else(|| format!("no output format this game can write ({})", negotiate::describe(own, &offers)))?;
+        let device_channels = choice.channels as usize;
+        let engine = if stereo || device_channels < 2 { 2 } else { device_channels };
+        let adapted = choice.rate != rate || engine != device_channels;
+        let adapter = adapted
+            .then(|| negotiate::Adapter::new(rate, choice.rate, engine, device_channels));
+        let played = Played { output: output(engine), adapter };
+        let config = cpal::StreamConfig { channels: choice.channels, sample_rate: cpal::SampleRate(choice.rate), buffer_size: cpal::BufferSize::Default };
         let status = Arc::new(Status::default());
-        let stream = match format {
-            cpal::SampleFormat::F32 => build::<f32>(&device, &config, output, &status),
-            cpal::SampleFormat::I16 => build::<i16>(&device, &config, output, &status),
-            cpal::SampleFormat::U16 => build::<u16>(&device, &config, output, &status),
-            _ => unreachable!(),
-        }?;
-        let result = Self { stream, status, channels: config.channels as usize, name: device.name().unwrap_or_default() };
-        eprintln!("audio device: {} channels at {rate} Hz (device default {default}, up to {max})", result.channels);
+        let stream = match choice.format {
+            Format::F32 => build::<f32>(&device, &config, played, &status),
+            Format::F64 => build::<f64>(&device, &config, played, &status),
+            Format::I32 => build::<i32>(&device, &config, played, &status),
+            Format::I16 => build::<i16>(&device, &config, played, &status),
+            Format::U16 => build::<u16>(&device, &config, played, &status),
+            Format::U32 => build::<u32>(&device, &config, played, &status),
+            Format::I8 => build::<i8>(&device, &config, played, &status),
+            Format::U8 => build::<u8>(&device, &config, played, &status),
+            Format::Other => unreachable!("choose never picks a format it cannot write"),
+        }.map_err(|e| format!("{e} ({} channels, {} Hz, {})", choice.channels, choice.rate, choice.format.name()))?;
+        let result = Self { stream, status, channels: engine, name: device.name().unwrap_or_default() };
+        eprintln!("audio device: {} channels at {} Hz, {} (engine {} channels at {rate} Hz{}; device default {default}, up to {max})",
+            choice.channels, choice.rate, choice.format.name(), engine, if adapted { ", adapted" } else { "" });
         let played = result.play();
         DEVICE_GENERATION.fetch_add(1, Ordering::Relaxed);
         if result.channels != channels as usize {
@@ -489,7 +542,7 @@ impl AudioDevice {
 // Sample conversion is selected once through the generic callback. There is
 // no format switch, allocation, message queue or mutex in the sample loop.
 fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig,
-    mut output: DeviceOutput, status: &Arc<Status>) -> Result<cpal::Stream, String> {
+    mut output: Played, status: &Arc<Status>) -> Result<cpal::Stream, String> {
     let rendered = status.clone();
     let failed = status.clone();
     device.build_output_stream(config, move |data: &mut [T], _| output.fill(data, &rendered),
