@@ -158,7 +158,8 @@ impl Later {
             let share = self.latest.percent.clamp(0., 0.99);
             return if share > 0. { format!("PREPARING {name}: {}%", (share * 100.).floor() as u32) } else { format!("PREPARING {name}") };
         }
-        let what = if self.latest.enhanced_sound { "FINISHING THE ENHANCED SOUND" } else { "FINISHING THE TEXTURES" };
+        // The Enhanced sound, the 2004 textures or both: one plain word for whichever is left.
+        let what = "FINISHING UP";
         let share = optional_share(&self.latest);
         if share > 0. {
             format!("{what}: {}%", (share * 100.).floor() as u32)

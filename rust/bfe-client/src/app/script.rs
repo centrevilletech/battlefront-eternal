@@ -524,7 +524,7 @@ impl GateDriver {
                 // left for later finishes there (at most that long), then end.
                 let wait = std::env::var("BFE_GATE_WAIT_LATER").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
                 let later = shell.content_dir.as_deref().is_some_and(|content| {
-                    !super::optional_later::pending(&settings.paths.user_data, content).is_empty()
+                    super::optional_later::anything_left(&settings.paths.user_data, content)
                 });
                 if later && elapsed < wait {
                     if self.phase_frames % 600 == 0 {

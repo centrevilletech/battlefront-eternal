@@ -1161,14 +1161,11 @@ impl StandaloneWindowApp {
             return;
         }
         let user_data = self.settings.paths.user_data.clone();
-        // A queued game first (the player chose it), its core only; then the optional work, unless
-        // the sound stage was far too slow on this computer.
+        // A queued game first (the player chose it), its core only; then the optional work of a game:
+        // every optional step not done yet: the Enhanced sound, the 2004 textures.
         let (family, game, whole) = if let Some((family, game)) = optional_later::queued(&user_data, &content).first().cloned() {
             (family, game, true)
         } else {
-            if sound_stage::was_slow(&user_data) {
-                return;
-            }
             let Some(family) = optional_later::pending(&user_data, &content).first().copied() else {
                 return;
             };
@@ -1179,6 +1176,11 @@ impl StandaloneWindowApp {
             (family, game, false)
         };
         let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
+        // A sound stage that was far too slow here is not tried again by itself; the rest of the
+        // optional work (the 2004 textures) still is.
+        if !whole && sound_stage::was_slow(&user_data) {
+            options.enhanced_sound = false;
+        }
         options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
         options.env.insert(if whole { "BFE_DEFER_EXTRAS" } else { "BFE_KEEP_COMPLETE" }.into(), "1".into());
         let log = self.settings.paths.prepare_log_file.with_file_name(optional_later::LOG);
