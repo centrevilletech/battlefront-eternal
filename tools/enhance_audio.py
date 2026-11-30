@@ -117,7 +117,7 @@ ITEM = {"lock": 0., "processes": 0}
 def item_bytes(seconds, channels, music=False):
     """The memory an item of `seconds` and `channels` is planned to need while it is made."""
     mb = ITEM_MB + CHANNEL_SECOND_MB * channels * max(0., seconds)
-    if music and channels == 2:
+    if music and channels == 2 and SURROUND:
         mb += UPMIX_SECOND_MB * max(0., seconds)
     return int(mb * zero_memory.MB)
 
@@ -860,6 +860,11 @@ def write_flac(path, y):
 # Opus bit rates for the streams, by channel count: transparent for this
 # material (the sources are 4-bit ADPCM).
 OPUS_RATES = {1: "96k", 2: "256k", 4: "320k", 6: "448k", 8: "576k"}
+# The surround copies made of each stereo music segment. They are about three quarters of a music
+# segment's processor time and two fifths of its memory (the whole 2005 stage: most of both), and
+# a player hears them only on a 5.1 or 7.1 output. BFE_ENHANCED_SURROUND=0 makes none: the
+# battles' records then name only the stereo file, which every output plays.
+SURROUND = () if os.environ.get("BFE_ENHANCED_SURROUND", "1").strip() == "0" else ("5.1", "7.1")
 # Frames handed to the encoder at a time (about 5 s).
 OPUS_CHUNK = 1 << 18
 
@@ -1220,9 +1225,11 @@ def encode_segment(args, layouts=None):
         if layouts is None or native in layouts:
             encodes.append(encoders.submit(write_opus, base / f"{key}.opus", y))
         if kind == "music" and y.shape[0] == 2:
-            wanted = [layout for layout in ("5.1", "7.1") if layouts is None or layout in layouts]
+            # A repair (layouts given) makes what the record already names.
+            made = SURROUND if layouts is None else ("5.1", "7.1")
+            wanted = [layout for layout in made if layouts is None or layout in layouts]
             parts = upmix_parts(y) if wanted else None
-            for layout in ("5.1", "7.1"):
+            for layout in made:
                 if layout in wanted:
                     encodes.append(encoders.submit(write_opus_from, base / f"{key}.{layout}.opus",
                                                    *upmix_chunks(parts, layout)))
