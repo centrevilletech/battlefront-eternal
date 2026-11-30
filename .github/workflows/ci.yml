@@ -328,6 +328,48 @@ jobs:
   # Package smoke (workflow_dispatch with package_run_id only): installs a Release run's packages as a
   # player would on clean hosted machines, starts them, runs the platform smoke on the installed
   # client, uploads screenshots and logs, and uninstalls.
+  # The Enhanced sound service on Windows, driven as the preparation drives it (its battles on a
+  # pipe, as the desktop app starts the preparation: no console window), over two tiny battles made
+  # of generated noise and tones (build/ci/soundbench, no game files). It fails when the service
+  # stops making anything (preview 398 hung there: its workers never started). No timing gate:
+  # hosted runners differ too much in speed.
+  windows-sound-smoke:
+    name: Windows Enhanced sound service smoke
+    if: ${{ inputs.package_run_id == '' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache toolchain downloads (win-x64)
+        uses: actions/cache@v6
+        with:
+          path: toolchain/.downloads
+          key: toolchain-win-x64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
+
+      - name: Fetch pinned content preparation toolchain (win-x64)
+        shell: bash
+        run: python build/native/fetch-toolchain.py win x64
+
+      - name: Two synthetic battles through enhance_audio.py --serve
+        shell: bash
+        run: |
+          export PATH="$PWD/toolchain/win-x64/bin:$PATH"
+          python=toolchain/win-x64/python/python.exe
+          "$python" build/ci/soundbench/gen.py "$RUNNER_TEMP/sound-gen" --battles 2 --scale 0.02
+          "$python" build/ci/soundbench/run.py "$RUNNER_TEMP/sound-gen" "$RUNNER_TEMP/sound-work" --plain --jobs 4 \
+            --no-window --stall 120 --timeout 900 --label windows-smoke
+
+      - name: Upload the sound service's log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-sound-smoke
+          path: ${{ runner.temp }}/sound-work/*.log
+          if-no-files-found: warn
+
   package-smoke-windows:
     name: Package smoke, Windows installer (${{ matrix.name }})
     if: ${{ inputs.package_run_id != '' }}
