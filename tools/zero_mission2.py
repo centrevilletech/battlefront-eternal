@@ -32,6 +32,17 @@ OWN_SOUND_VERSION = 15
 # The maps whose missions share a sound sub-level with another map's: the
 # Galactic Civil War space battles share spa1gcw, the Clone Wars ones spa2cw.
 SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
+# The order the core steps start in, as cores and memory allow (the plan the screen lists keeps its
+# own): the long ones first, so none is left running alone at the end. The armies (four of them 30-70 s
+# on four cores) used to come last; the shared step starts as soon as a core is free beside the maps,
+# and the effect packs, short since each map's missions share their textures, fill the cores at the end.
+RUN_ORDER = ("side:", "map:", "common", "effects:")
+
+
+def run_order(item):
+    key = item[0]
+    return next((i for i, kind in enumerate(RUN_ORDER) if key == kind or kind.endswith(":") and key.startswith(kind)),
+                len(RUN_ORDER))
 
 
 def still_done(done, version):
@@ -284,15 +295,6 @@ def step_sizes(game, manifests_by_map):
     return sizes
 
 
-def first_failure(results):
-    """Run steps in order and stop at one that fails: its result, or the last one's."""
-    result = None
-    for result in results:
-        if not result:
-            return result
-    return result
-
-
 class Staged:
     """A step's result and the working folder its products wait in until they are installed."""
 
@@ -335,6 +337,15 @@ def prepare_opening(args, *, initializing=False):
     leftovers = []
     actual = products.inventory(PUBLIC, leftovers=leftovers)
     receipt = PUBLIC / ".prepare-swbf2.json"
+    # The menu's background run of the optional work (BFE_KEEP_COMPLETE=1) on a complete receipt:
+    # the game plays from this tree meanwhile, so the receipt stays complete while only the
+    # optional steps run (decided below, once the core steps are known to be cached).
+    try:
+        saved_receipt = json.loads(receipt.read_bytes())
+    except (OSError, ValueError):
+        saved_receipt = {}
+    keep_wanted = (os.environ.get("BFE_KEEP_COMPLETE") == "1" and isinstance(saved_receipt, dict)
+                   and saved_receipt.get("complete") is True and isinstance(saved_receipt.get("plan"), list))
     state = products.Receipt(receipt, GAME)
     rebuilding_old = origin == "early"
     if origin in ("early", "empty"):
@@ -367,6 +378,7 @@ def prepare_opening(args, *, initializing=False):
         prior = {**previous, **prior}
     outputs = {}
     errors = []
+    optional_failures = []  # optional steps that failed in a run keeping the receipt complete
     try:
         listed = listed_missions()
     except (ValueError, OSError, RuntimeError) as error:
@@ -406,7 +418,7 @@ def prepare_opening(args, *, initializing=False):
                 missions = [manifest["script"] for manifest in manifests]
                 effect_records[f"effects:{map_id}"] = add_effect_step(
                     steps, state, PUBLIC, map_id, missions[0] if len(missions) == 1 else missions,
-                    lambda m=map_id, ps=tuple(paths): first_failure(run_core("zero_fx2.py", m, str(p)) for p in ps),
+                    lambda m=map_id, ps=tuple(paths): run_core("zero_fx2.py", m, *map(str, ps)),
                 )
                 inputs[map_id] = hashlib.sha256(b"\n".join(encoded)).hexdigest()
                 missions_of[key] = []
@@ -546,6 +558,16 @@ def prepare_opening(args, *, initializing=False):
 
         record_shared()
         state.data["done"] = [s[0] for s in steps if s[0] in outputs]
+        # Keep the receipt complete only when nothing of the core runs again: the plan it records is
+        # then what is done (the optional steps still to run are outside it, as a run without them
+        # records), and each optional step that ends joins the finished ones.
+        keep = keep_wanted and not any(item[1] == "core" for item in pending)
+        if keep:
+            plan = [key for key in plan if key in outputs]
+            # What the complete receipt said beside its steps stays until this run's end says it anew.
+            for field in ("extras", "missions"):
+                if field in saved_receipt:
+                    state.data[field] = saved_receipt[field]
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, plan=plan, outputs=outputs)
         if pending:
             state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
@@ -557,6 +579,10 @@ def prepare_opening(args, *, initializing=False):
                 if phase == "extra":
                     outputs[key] = []
                 state.mark(key)
+            elif keep and phase == "extra":
+                # Optional: the game keeps playing the Classic sound for it; the receipt says it is
+                # missing (extras), and a later run tries it again.
+                optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
                 errors.append({"id": key, "label": label, "error": why(result)})
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight)
@@ -602,9 +628,9 @@ def prepare_opening(args, *, initializing=False):
                     shutil.rmtree(work, ignore_errors=True)
             finish(item, result, started)
 
-        core = [s for s in pending if s[1] == "core"]
+        core = sorted((s for s in pending if s[1] == "core"), key=run_order)
         if pending:
-            state.save(complete=False)
+            state.save(complete=keep)
         if core:
             # Each step writes in a working folder of its own and is installed as it ends, so a stopped
             # preparation keeps every step that finished and loses only those still running.
@@ -643,6 +669,9 @@ def prepare_opening(args, *, initializing=False):
             except (OSError, ValueError) as error:
                 errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error)})
         run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
+    if keep:
+        # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.
+        skipped = [key for key in skipped if not key.startswith("audio:")]
     failed = [e["id"] for e in errors]
     missing = sum(not state.done(f"audio:{bank}") for bank in sounds)
     state.data["done"].sort()
@@ -652,6 +681,8 @@ def prepare_opening(args, *, initializing=False):
     state.save(complete=not (errors or skipped or args.core_only), failed=failed, failures=errors, skipped=skipped,
                extras={"enhancedSound": missing == 0, "soundSteps": missing}, addOnFailures=[],
                missions=[{**row, "prepared": state.done(f"map:{row['map']}")} for row in listed])
+    for failure in optional_failures:
+        print(f"optional step {failure['id']} failed, left for a later run: {failure['error']}", flush=True)
     write_menu_missions(PUBLIC, listed, lambda map_id: state.done(f"map:{map_id}"))
     if not args.core_only:
         from prepare import maintain_sound

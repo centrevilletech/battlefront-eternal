@@ -559,7 +559,8 @@ class StopAndResumeTests(unittest.TestCase):
             if tool == "zero_fp2.py":
                 return first_person_files(out)
             if tool == "zero_fx2.py":
-                return write_effect_pack(out, args[0], json.loads(Path(args[1]).read_bytes())["script"])
+                # One run writes the pack of every mission of the map.
+                return all(write_effect_pack(out, args[0], json.loads(Path(p).read_bytes())["script"]) for p in args[1:])
             stage = args[args.index("--only") + 1]
             if stage == "common":
                 ran.append("common")
@@ -662,12 +663,13 @@ class StopAndResumeTests(unittest.TestCase):
     def test_a_stop_inside_the_first_map_keeps_nothing_of_it(self):
         def before(root, receipt):
             self.assertFalse((root / "maps/loom/geom.bin").exists())
-            self.assertEqual(receipt["done"], ["effects:loom"])
+            # The armies and maps start first, the effect packs last (zero_mission2.RUN_ORDER).
+            self.assertEqual(receipt["done"], [])
         self.assertEqual(self.resumed(("extract", "loom"), before=before), ["loom", "spool", "common"])
 
     def test_a_stop_inside_the_second_map_keeps_the_first(self):
         def before(root, receipt):
-            self.assertEqual(sorted(receipt["done"]), ["effects:loom", "effects:spool", "map:loom"])
+            self.assertEqual(sorted(receipt["done"]), ["map:loom"])
             self.assertTrue((root / "maps/loom/map.json").is_file())
             self.assertFalse((root / "maps/spool/geom.bin").exists())
             self.assertIn("audio/loomcw/sound.json", [row[0] for row in receipt["outputs"]["*"]])

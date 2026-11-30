@@ -143,6 +143,19 @@ class EffectBindings(unittest.TestCase):
         self.assertEqual((trail["matrix"][12:15], trail["EffectMinSpeed"]), ([-3., 0., 2.], 9.))
         self.assertEqual(missing, {("kite", "glint", "absent")})
 
+    def test_offset_numbers_run_together_are_read_as_the_game_reads_them(self):
+        # Two numbers with no space between them: each ends where its digits do (the game's "%f %f %f").
+        props = [("ContrailEffect", "ribbon"), ("ContrailAttachOffset", "-1.25-7.5 +.5e1 trailing words"),
+                 ("ThrustEffect", "mist"), ("ThrustAttachOffset", "4-2")]
+        skipped = []
+        with redirect_stderr(StringIO()):
+            mounts, _ = fx.mounting_points({"kite": props}, {}, skipped)
+        trail, = mounts["kite"]["mounts"]
+        self.assertEqual(trail["matrix"][12:15], [-1.25, -7.5, 5.])
+        self.assertEqual(fx.scanned_numbers("2.5-0.25 9", 3), [2.5, -0.25, 9.])
+        # Fewer than three numbers is still not an offset: only that mount is left out.
+        self.assertEqual([row["resource"] for row in skipped], ["kite/Thrust/mist"])
+
     def test_light_beam_uses_both_widths_and_explicit_distance(self):
         beam, = fx.light_beams([("LightBeam", [], [
             ("InitialWidth", [2.75], []), ("FinalWidth", [1.5, 8.25], []),

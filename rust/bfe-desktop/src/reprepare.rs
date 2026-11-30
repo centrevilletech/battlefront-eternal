@@ -1571,9 +1571,102 @@ pub fn create_staging_dir(content_root: &Path, family: GameFamily) -> Result<Pat
     Err("Could not allocate a unique staging folder.".to_string())
 }
 
+/// The record a re-preparation writes in its staging folder once every core step is done: the
+/// game plays from what is in it. No cleanup removes such a folder; the next start finishes it
+/// (the core recorded as complete, the optional work left for later) and swaps it in.
+pub const CORE_DONE_FILE: &str = ".bfe-core-done.json";
+/// How many starts may try to finish a staging folder whose core is done before it is given up
+/// (one whose finishing keeps failing would otherwise be tried at every start).
+pub const CORE_DONE_TRIES: u32 = 3;
+
+/// What [`CORE_DONE_FILE`] records.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CoreDone {
+    /// The game the staging folder prepares (`swbf1`, `swbf2`).
+    pub family: String,
+    /// The copy of the game it is prepared from.
+    pub game: String,
+    /// The library it is swapped into.
+    pub target: String,
+    /// Starts that have tried to finish it.
+    #[serde(default)]
+    pub tries: u32,
+}
+
+/// Records in `stage_dir` that its core is done ([`CORE_DONE_FILE`]).
+pub fn mark_core_done(stage_dir: &Path, family: GameFamily, game: &Path, target: &Path) -> std::io::Result<()> {
+    let record = CoreDone {
+        family: family.as_str().to_string(),
+        game: game.to_string_lossy().into_owned(),
+        target: target.to_string_lossy().into_owned(),
+        tries: 0,
+    };
+    let body = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
+    let temp = stage_dir.join(format!("{CORE_DONE_FILE}.tmp"));
+    fs::write(&temp, body)?;
+    fs::rename(temp, stage_dir.join(CORE_DONE_FILE))
+}
+
+/// The record of a staging folder whose core is done, if it has one that reads.
+pub fn core_done(stage_dir: &Path) -> Option<CoreDone> {
+    serde_json::from_slice(&fs::read(stage_dir.join(CORE_DONE_FILE)).ok()?).ok()
+}
+
+/// The staging folders beside `content_root` whose core is done and that are not in use (no
+/// preparation holds their lock), oldest name first, each with its record. Each call counts a
+/// try; one tried [`CORE_DONE_TRIES`] times loses its record (and the next cleanup removes it).
+pub fn take_finished_cores(content_root: &Path) -> Vec<(PathBuf, CoreDone)> {
+    let Some(parent) = content_root.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(PathBuf, CoreDone)> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(STAGING_PREFIX))
+                && path.is_dir()
+                && !staging_in_use(path)
+        })
+        .filter_map(|path| core_done(&path).map(|record| (path, record)))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+        .into_iter()
+        .filter_map(|(path, mut record)| {
+            if record.tries >= CORE_DONE_TRIES {
+                let _ = fs::remove_file(path.join(CORE_DONE_FILE));
+                return None;
+            }
+            record.tries += 1;
+            let body = serde_json::to_vec(&record).ok()?;
+            fs::write(path.join(CORE_DONE_FILE), body).ok()?;
+            Some((path, record))
+        })
+        .collect()
+}
+
+/// Removes `stage_dir` unless its core is done ([`CORE_DONE_FILE`]): a folder the game could
+/// play from is never thrown away. Whether it was removed.
+pub fn discard_staging(stage_dir: &Path) -> bool {
+    if stage_dir.join(CORE_DONE_FILE).is_file() {
+        eprintln!("game content: kept {} (its core is done; the next start finishes it)", stage_dir.display());
+        return false;
+    }
+    fs::remove_dir_all(stage_dir).is_ok()
+}
+
+fn staging_in_use(path: &Path) -> bool {
+    [path.join(".prepare.lock"), path.join("swbf2/.content/.prepare.lock")]
+        .iter()
+        .any(|lock| is_lock_held(lock))
+}
+
 /// Removes leftover staging folders from interrupted or cancelled re-preparations
 /// in `content_root`'s parent directory. Active runs whose `.prepare.lock` is
-/// held are left untouched.
+/// held are left untouched, and so is any whose core is done ([`CORE_DONE_FILE`]).
 pub fn cleanup_stale_staging(content_root: &Path) {
     let Some(parent) = content_root.parent() else {
         return;
@@ -1590,14 +1683,10 @@ pub fn cleanup_stale_staging(content_root: &Path) {
         if !name.starts_with(STAGING_PREFIX) || !path.is_dir() {
             continue;
         }
-        let locks = [
-            path.join(".prepare.lock"),
-            path.join("swbf2/.content/.prepare.lock"),
-        ];
-        if locks.iter().any(|lock| is_lock_held(lock)) {
+        if staging_in_use(&path) {
             continue;
         }
-        let _ = fs::remove_dir_all(&path);
+        discard_staging(&path);
     }
 }
 
@@ -2163,6 +2252,101 @@ mod tests {
         cleanup_stale_staging(&live);
         assert!(!leftover.exists());
 
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// A probe, not a check of this tree: what YOUR GAME CONTENT and EXPORT see of the library at
+    /// `BFE_PROBE_LIBRARY` (with the tools at `BFE_PROBE_TOOLS`), one line, failing when a game
+    /// named in `BFE_PROBE_EXPECT` (`swbf1`, `swbf2`) does not play. Run with `--ignored`.
+    #[test]
+    #[ignore = "probes a real library named in BFE_PROBE_LIBRARY"]
+    fn probe_library_as_your_game_content_sees_it() {
+        let Some(root) = std::env::var_os("BFE_PROBE_LIBRARY").map(PathBuf::from) else {
+            return;
+        };
+        let tools = std::env::var_os("BFE_PROBE_TOOLS").map(PathBuf::from);
+        let health = inspect_library(&root, tools.as_deref());
+        let tree_plays = crate::swbf2_tree::swbf2_tools(tools.as_deref())
+            .ok()
+            .and_then(|tools| crate::swbf2_tree::locate(&root).ok().map(|tree| (tools, tree)))
+            .and_then(|(tools, tree)| crate::swbf2_tree::inspect(&tree.dir, &tools, None).ok())
+            .map(|record| record.plays());
+        println!(
+            "probe: swbf1 plays {} ({:?}); swbf2 plays {} (export check {:?}), missing enhanced banks {}",
+            health.swbf1.plays(),
+            std::mem::discriminant(&health.swbf1),
+            health.swbf2.plays(),
+            tree_plays,
+            health.swbf2.missing_enhanced_sound.len()
+        );
+        let expect = std::env::var("BFE_PROBE_EXPECT").unwrap_or_default();
+        if expect.contains("swbf1") {
+            assert!(health.swbf1.plays(), "2004 does not play");
+        }
+        if expect.contains("swbf2") {
+            assert!(health.swbf2.plays() && tree_plays == Some(true), "2005 does not play");
+        }
+    }
+
+    /// A re-preparation stopped by a close, a kill or a power cut leaves its staging folder as it
+    /// was: whether its core was done decides whether the next start keeps and finishes it.
+    #[test]
+    fn a_staging_folder_whose_core_is_done_survives_close_kill_and_cleanup() {
+        let outer = temp_root("coredone");
+        let live = outer.join("game-data");
+        fs::create_dir_all(&live).unwrap();
+        let game = outer.join("game");
+
+        // Closed, killed or switched off after the core was done: the marker is in the folder.
+        let finished = create_staging_dir(&live, GameFamily::Swbf1).unwrap();
+        fs::write(finished.join("prepared-map.json"), b"core").unwrap();
+        mark_core_done(&finished, GameFamily::Swbf1, &game, &live).unwrap();
+        // Stopped (or cancelled) before the core was done: nothing playable in it.
+        let unfinished = create_staging_dir(&live, GameFamily::Swbf2).unwrap();
+
+        cleanup_stale_staging(&live);
+        assert!(finished.join("prepared-map.json").is_file(), "a finished core is never removed");
+        assert!(!unfinished.exists(), "a staging folder with nothing playable goes");
+        assert!(!discard_staging(&finished) && finished.is_dir(), "no discard path removes it either");
+
+        // The next start finds it, with what it needs to finish it, and counts the try.
+        let found = take_finished_cores(&live);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, finished);
+        assert_eq!(found[0].1.family, "swbf1");
+        assert_eq!(PathBuf::from(&found[0].1.game), game);
+        assert_eq!(PathBuf::from(&found[0].1.target), live);
+        assert_eq!(found[0].1.tries, 1);
+
+        // One whose finishing keeps failing is given up after CORE_DONE_TRIES starts.
+        for _ in 1..CORE_DONE_TRIES {
+            assert_eq!(take_finished_cores(&live).len(), 1);
+        }
+        assert!(take_finished_cores(&live).is_empty());
+        assert!(core_done(&finished).is_none());
+        cleanup_stale_staging(&live);
+        assert!(!finished.exists());
+
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// CANCEL before the core is done discards the staging folder (the library is untouched and
+    /// nothing playable is lost); a commit swaps a finished one in and removes it with its marker.
+    #[test]
+    fn cancel_before_the_core_discards_and_a_commit_takes_the_marker_with_the_folder() {
+        let outer = temp_root("corecancel");
+        let live = outer.join("game-data");
+        fs::create_dir_all(&live).unwrap();
+        let stage = create_staging_dir(&live, GameFamily::Swbf1).unwrap();
+        assert!(discard_staging(&stage) && !stage.exists());
+
+        let ver = checkout_content_version().unwrap();
+        let stage = create_staging_dir(&live, GameFamily::Swbf1).unwrap();
+        write_invented_swbf1(&stage, &ver, true);
+        mark_core_done(&stage, GameFamily::Swbf1, &outer.join("game"), &live).unwrap();
+        commit_staged_family(&stage, &live, GameFamily::Swbf1, None).unwrap();
+        assert!(!stage.exists());
+        assert!(!live.join(CORE_DONE_FILE).exists(), "the marker never enters the library");
         let _ = fs::remove_dir_all(&outer);
     }
 
