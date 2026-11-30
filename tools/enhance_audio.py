@@ -860,11 +860,13 @@ def write_flac(path, y):
 # Opus bit rates for the streams, by channel count: transparent for this
 # material (the sources are 4-bit ADPCM).
 OPUS_RATES = {1: "96k", 2: "256k", 4: "320k", 6: "448k", 8: "576k"}
-# The surround copies made of each stereo music segment. They are about three quarters of a music
-# segment's processor time and two fifths of its memory (the whole 2005 stage: most of both), and
-# a player hears them only on a 5.1 or 7.1 output. BFE_ENHANCED_SURROUND=0 makes none: the
-# battles' records then name only the stereo file, which every output plays.
-SURROUND = () if os.environ.get("BFE_ENHANCED_SURROUND", "1").strip() == "0" else ("5.1", "7.1")
+# The surround copies made of each stereo music segment: none. They were about three quarters of a
+# music segment's processor time and two fifths of its memory (half the whole 2005 stage), and the
+# client upmixes the stereo file for a 5.1 or 7.1 output as it plays, the same way (speaker levels
+# within 0.05 dB). Records made before that name them still play them. BFE_ENHANCED_SURROUND=1
+# makes them again.
+SURROUND = ("5.1", "7.1") if os.environ.get("BFE_ENHANCED_SURROUND", "0").strip() == "1" else ()
+LAYOUTS = ("5.1", "7.1")
 # Frames handed to the encoder at a time (about 5 s).
 OPUS_CHUNK = 1 << 18
 
@@ -1226,7 +1228,7 @@ def encode_segment(args, layouts=None):
             encodes.append(encoders.submit(write_opus, base / f"{key}.opus", y))
         if kind == "music" and y.shape[0] == 2:
             # A repair (layouts given) makes what the record already names.
-            made = SURROUND if layouts is None else ("5.1", "7.1")
+            made = SURROUND if layouts is None else LAYOUTS
             wanted = [layout for layout in made if layouts is None or layout in layouts]
             parts = upmix_parts(y) if wanted else None
             for layout in made:
@@ -1234,6 +1236,10 @@ def encode_segment(args, layouts=None):
                     encodes.append(encoders.submit(write_opus_from, base / f"{key}.{layout}.opus",
                                                    *upmix_chunks(parts, layout)))
                 files[layout] = f"streams/{stream}/{key}.{layout}.opus"
+            # Copies an earlier preparation made of this segment are not left behind unnamed.
+            for layout in LAYOUTS:
+                if layout not in made:
+                    (base / f"{key}.{layout}.opus").unlink(missing_ok=True)
         for encode in encodes:
             encode.result()
     report = {"files": files, "rate": RATE, "frames": int(y.shape[-1]), "channels": int(y.shape[0]), "source_rate": rate, **report}
@@ -1803,6 +1809,12 @@ class Battle:
                 for report in segments.values():
                     for layout, source in segment_files(report, OUT).items():
                         place_stream(source, self.out / report["files"][layout])
+            # A music segment made again in stereo only leaves no surround copy of the old one here.
+            for stream, key, report in self.rows["segment"].values():
+                if report.get("kind") == "music":
+                    for layout in LAYOUTS:
+                        if layout not in report.get("files", {}):
+                            (self.out / "streams" / stream / f"{key}.{layout}.opus").unlink(missing_ok=True)
             self.say(f"stream segments {self.made['segment']} made, {self.reused['segment']} made before")
         write_json(self.result_path, result)
         self.bank = b""

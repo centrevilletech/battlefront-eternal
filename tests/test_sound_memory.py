@@ -606,9 +606,12 @@ class SameSoundTests(unittest.TestCase):
         index = {"channels": 2, "substreams": 1, "segments": {"long": [0, 1, 154 * 44100, 44100],
                                                                "short": [0, 1, 5 * 44100, 44100]}}
         with mock.patch.object(self.audio, "is_swbf2", return_value=True):
+            with mock.patch.object(self.audio, "SURROUND", ("5.1", "7.1")):
+                upmixed = self.audio.segment_bytes(index, "long", "music")
             long = self.audio.segment_bytes(index, "long", "music")
             short = self.audio.segment_bytes(index, "short", "voice")
-        self.assertGreater(long, 829 * MB)  # what a 154 s track was measured to need
+        self.assertGreater(upmixed, 829 * MB)  # what a 154 s track with its surround copies was measured to need
+        self.assertGreater(long, 2 * short)
         self.assertLess(short, 300 * MB)
 
 
