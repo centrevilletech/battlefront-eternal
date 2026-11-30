@@ -663,12 +663,13 @@ class StopAndResumeTests(unittest.TestCase):
     def test_a_stop_inside_the_first_map_keeps_nothing_of_it(self):
         def before(root, receipt):
             self.assertFalse((root / "maps/loom/geom.bin").exists())
-            self.assertEqual(receipt["done"], ["effects:loom"])
+            # The armies and maps start first, the effect packs last (zero_mission2.RUN_ORDER).
+            self.assertEqual(receipt["done"], [])
         self.assertEqual(self.resumed(("extract", "loom"), before=before), ["loom", "spool", "common"])
 
     def test_a_stop_inside_the_second_map_keeps_the_first(self):
         def before(root, receipt):
-            self.assertEqual(sorted(receipt["done"]), ["effects:loom", "effects:spool", "map:loom"])
+            self.assertEqual(sorted(receipt["done"]), ["map:loom"])
             self.assertTrue((root / "maps/loom/map.json").is_file())
             self.assertFalse((root / "maps/spool/geom.bin").exists())
             self.assertIn("audio/loomcw/sound.json", [row[0] for row in receipt["outputs"]["*"]])

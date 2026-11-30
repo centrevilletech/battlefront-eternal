@@ -318,6 +318,14 @@ class ExtractionMemoryTests(unittest.TestCase):
             self.assertEqual(prepare.extraction_workers(12, free=GB, total=16 * GB), 2)
 
 
+class RunOrderTests(unittest.TestCase):
+    def test_the_2005_core_starts_the_armies_first_and_the_effect_packs_last(self):
+        import zero_mission2
+        keys = ["effects:tat2", "map:tat2", "effects:cor1", "map:cor1", "side:rep", "side:all", "common"]
+        ordered = [item[0] for item in sorted(([key] for key in keys), key=zero_mission2.run_order)]
+        self.assertEqual(ordered, ["side:rep", "side:all", "map:tat2", "map:cor1", "common", "effects:tat2", "effects:cor1"])
+
+
 class ImportMigrationTests(unittest.TestCase):
     def test_old_maps_are_rebuilt_without_reextracting_armies_or_audio(self):
         import json
