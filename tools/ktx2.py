@@ -192,6 +192,7 @@ class Job:
     def __init__(self, folder, png, sha1, width, height):
         self.folder, self.png, self.sha1, self.width, self.height = folder, png, sha1, width, height
         self.target = png.with_suffix(".ktx2")
+        self.copied = False  # a copy of the same texture this run encoded before (shared_copies)
 
 
 def settled(path, old, encoder):
@@ -325,6 +326,7 @@ def encode_one(encoder, job):
     shared = folder / shared_name(encoder, job.sha1) if folder else None
     if shared is not None and copy_shared(shared, temporary):
         os.replace(temporary, job.target)
+        job.copied = True
         return job, job.target.stat().st_size, None
     command = [encoder.path, "create", *FLAGS, "--threads", "1", str(job.png), str(temporary)]
     try:
@@ -439,6 +441,7 @@ def encode(paths=None, force=False, jobs=None, log=print):
         "directories": len(folders),
         "missing": len(missing),
         "encoded": sum(f.encoded for f in folders),
+        "copied": sum(job.copied for job in work),
         "unchanged": sum(f.unchanged for f in folders),
         "skipped": sum(len(f.skipped) for f in folders),
         "failed": sum(f.failed for f in folders),
@@ -450,7 +453,8 @@ def encode(paths=None, force=False, jobs=None, log=print):
         "seconds": round(time.monotonic() - started, 1),
     }
     s = summary
-    log(f"ktx2: {s['encoded']} encoded, {s['unchanged']} unchanged, {s['skipped']} skipped ({s['failed']} failed), "
+    copies = f" ({s['copied']} copied from this run's earlier encodes)" if s["copied"] else ""
+    log(f"ktx2: {s['encoded']} encoded{copies}, {s['unchanged']} unchanged, {s['skipped']} skipped ({s['failed']} failed), "
         f"{s['removed']} stale removed, in {count(s['directories'], 'directory', 'directories')}, {s['seconds']:.0f} s")
     if records:
         log(f"ktx2: {count(len(records), 'texture')}: PNG {megabytes(s['png_bytes'])} -> KTX2 {megabytes(s['ktx2_bytes'])} "
