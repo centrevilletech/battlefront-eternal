@@ -161,7 +161,8 @@ class RunGroupsTests(unittest.TestCase):
     def test_groups_that_come_later_join_the_queue(self):
         tally = Tally(lambda n: n)
         early, late = Group([1, 2], tally), Group([3], tally)
-        ended = run_groups([early], GB, later=[late])
+        # One worker: the groups end in the order their items ran, however slow the computer is.
+        ended = run_groups([early], GB, workers=1, later=[late])
         self.assertEqual([group for group, _ in ended], [early, late])
         self.assertEqual(late.results, [30])
 
