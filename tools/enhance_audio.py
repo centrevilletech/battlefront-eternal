@@ -65,12 +65,10 @@ import json
 import math
 import mmap
 import os
-import queue
 import shutil
 import struct
 import subprocess
 import sys
-import threading
 import time
 import tempfile
 import traceback
@@ -1264,7 +1262,7 @@ def complete_opus(path, frames, *, accept_decodable=False):
             # Older manifests can disagree with the end granule of a complete encode.
             return accept_decodable and subprocess.run(
                 ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode == 0
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode == 0
         pos = end
         seq += 1
     return False
@@ -1335,7 +1333,7 @@ def restore_battle_manifests():
             print(f"Enhanced Sound for {name} is missing its source manifest", flush=True)
             ok = False
             continue
-        result = subprocess.run([sys.executable, __file__, name, "--jobs", "2"])
+        result = subprocess.run([sys.executable, __file__, name, "--jobs", "2"], stdin=subprocess.DEVNULL)
         ok = result.returncode == 0 and ok
     return ok
 
@@ -1761,19 +1759,46 @@ class Battle:
         self.say(f"wrote {self.out} in {time.time() - self.started:.0f} s")
 
 
+def private_input(fd=0):
+    """Windows: the pipe on fd moved to a private descriptor no child is given, and NUL put in its
+    place as this process's standard input; the private descriptor. Every process started from the
+    service (its workers, their encoders) is handed its standard handles, even without inheriting
+    any, and a process whose standard input is a pipe that another one is waiting to read from
+    stops at its start (finding out what kind of file it was given) until that read ends: with the
+    requests read by a waiting thread, preview 398's workers never started on Windows and the
+    service made nothing, its preparation stuck on the sound for good."""
+    try:
+        private = os.dup(fd)  # not inheritable
+    except OSError:
+        return fd  # no standard input at all: nothing to read, nothing a child could be given
+    null = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(null, fd)
+    finally:
+        os.close(null)
+    if fd == 0:
+        try:
+            import ctypes
+            import msvcrt
+            # dup2 sets the process's standard input too; said again, in case a runtime does not.
+            ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))  # STD_INPUT_HANDLE
+        except (OSError, AttributeError, ValueError):
+            pass
+    return private
+
+
 class Requests:
     """The service's standard input a line at a time: get(block) gives the next nonblank line, ""
-    when none has come (without block) and None once it has closed. On POSIX it is read in the
-    service's own thread through select: the workers are forked from that process, and a thread
-    waiting inside a read could hold something a forked worker then waits on forever (a worker
-    would never start). Where workers start as fresh processes (Windows), a thread reads it."""
+    when none has come (without block) and None once it has closed. It is read in the service's own
+    thread and never by a read left waiting: on POSIX through select (the workers are forked from
+    this process, and a thread waiting inside a read could hold something a forked worker then
+    waits on forever); on Windows from a private copy of the pipe (private_input), by looking
+    how much is waiting in it first (a pipe a read waits on stops other processes that touch it)."""
 
     def __init__(self, fd=0):
-        self.fd, self.lines, self.held, self.closed = fd, deque(), b"", False
-        self.queue = None
-        if os.name != "posix":
-            self.queue = queue.Queue()
-            threading.Thread(target=self._read_all, daemon=True).start()
+        self.lines, self.held, self.closed = deque(), b"", False
+        self.pipe = os.name == "nt"
+        self.fd = private_input(fd) if self.pipe else fd
 
     def _take(self, chunk):
         if not chunk:
@@ -1783,28 +1808,38 @@ class Requests:
         *lines, self.held = self.held.split(b"\n")
         self.lines.extend(line.decode("utf-8", "replace") for line in lines if line.strip())
 
-    def _read_all(self):
-        while not self.closed:
+    def _waiting(self):
+        """Windows: the bytes waiting in the pipe (b"" once it has closed), None when none yet. A
+        standard input that is not a pipe (a file, in a run by hand) is read as it is."""
+        if self.pipe:
+            import _winapi
+            import msvcrt
             try:
-                chunk = os.read(self.fd, 1 << 16)
-            except OSError:
-                chunk = b""
-            self._take(chunk)
-            while self.lines:
-                self.queue.put(self.lines.popleft())
-        self.queue.put(None)
+                count = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(self.fd))[0]
+            except BrokenPipeError:
+                return b""
+            except OSError as error:
+                if getattr(error, "winerror", None) in (109, 232):  # broken pipe, pipe being closed
+                    return b""
+                self.pipe = False
+            else:
+                return os.read(self.fd, count) if count else None
+        try:
+            return os.read(self.fd, 1 << 16)
+        except OSError:
+            return b""
 
     def get(self, block):
-        if self.queue is not None:
-            if self.closed and self.queue.empty():
-                return None
-            try:
-                line = self.queue.get(block=block)
-            except queue.Empty:
-                return ""
-            if line is None:
-                self.queue.put(None)
-            return line
+        if os.name == "nt":
+            while not self.lines and not self.closed:
+                chunk = self._waiting()
+                if chunk is None:
+                    if not block:
+                        return ""
+                    time.sleep(0.05)
+                    continue
+                self._take(chunk)
+            return self.lines.popleft() if self.lines else None
         import select
         while not self.lines and not self.closed:
             ready, _, _ = select.select([self.fd], [], [], None if block else 0)
