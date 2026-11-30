@@ -283,3 +283,21 @@ mod tests {
         assert!(differing(&base["parts"], Some(&base["parts"])).is_empty());
     }
 }
+
+/// Prints the released and play digests of a prepared 2004 folder (`BFE_CONTENT_DIR`) for each
+/// query of `BFE_PLAY_QUERIES` (separated by `;`, default three battles), to compare two copies.
+#[cfg(test)]
+mod prepared {
+    #[test]
+    #[ignore = "needs a prepared 2004 folder in BFE_CONTENT_DIR"]
+    fn prints_the_released_and_play_digests_of_a_prepared_folder() {
+        let root = std::env::var("BFE_CONTENT_DIR").expect("BFE_CONTENT_DIR");
+        let queries = std::env::var("BFE_PLAY_QUERIES").unwrap_or_else(|_| "?map=nab2&side=rep;?map=tat2&side=all;?map=hot1&side=all".into());
+        let files = bfe_content::files::DirFiles::new(std::path::Path::new(&root), bfe_content::GameFamily::Swbf1);
+        for query in queries.split(';') {
+            let released = super::super::hash(&files, query).unwrap();
+            let play = super::hello_field(&files, query).unwrap();
+            println!("PLAY {query} released {released} play {} parts {}", play["digest"].as_str().unwrap(), play["parts"]);
+        }
+    }
+}
