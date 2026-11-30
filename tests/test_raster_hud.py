@@ -57,7 +57,7 @@ class RasterHudTests(unittest.TestCase):
             with Image.open(common / "raster-hud" / entry["file"]) as result:
                 self.assertEqual(result.size, (16, 8))
 
-    def test_a_second_run_keeps_what_the_first_made_and_remakes_a_changed_source(self):
+    def test_a_second_run_keeps_what_the_first_made_and_makes_a_changed_source_again(self):
         with tempfile.TemporaryDirectory() as folder:
             common = Path(folder)
             for name, color in (("hud1", (1, 2, 3, 255)), ("hud2", (9, 8, 7, 200))):
