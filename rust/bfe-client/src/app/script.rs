@@ -527,7 +527,7 @@ impl GateDriver {
                     super::optional_later::anything_left(&settings.paths.user_data, content)
                 });
                 if later && elapsed < wait {
-                    if self.phase_frames % 600 == 0 {
+                    if self.phase_frames.is_multiple_of(600) {
                         eprintln!("[gate] waiting in the menus for the optional work ({elapsed:.0} s)");
                     }
                     return Ok(None);
