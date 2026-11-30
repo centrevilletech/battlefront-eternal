@@ -1960,14 +1960,23 @@ def serve(args, limit):
 
     import multiprocessing
     total, free = zero_memory.memory()
-    plan = f"{args.jobs} workers within {limit // zero_memory.MB} MB"
-    print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}), "
+    workers = service_workers(args.jobs, limit)
+    plan = f"{workers} workers within {limit // zero_memory.MB} MB"
+    print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}"
+          + (f", {args.jobs} asked" if workers < args.jobs else "") + "), "
           + (f"{free // zero_memory.MB} MB free of {total // zero_memory.MB} MB, " if free and total else "")
           + f"{zero_memory.reserve() // zero_memory.MB} MB kept free", flush=True)
-    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(args.jobs) as pool:
-        workers_up(pool, args.jobs)
-        zero_memory.run_groups(pool, arrivals, ended, limit, most=args.jobs, report=heartbeat)
+    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(workers) as pool:
+        workers_up(pool, workers)
+        zero_memory.run_groups(pool, arrivals, ended, limit, most=workers, report=heartbeat)
     return 0
+
+
+def service_workers(jobs, limit):
+    """The workers the service starts: no more than items its memory limit lets run at once (each
+    planned at least ITEM_MB), as more would only wait, and where workers start as fresh processes
+    (Windows, macOS) each holds an interpreter and libraries of its own while it waits."""
+    return max(1, min(jobs, limit // (ITEM_MB * zero_memory.MB)))
 
 
 def workers_up(pool, jobs, patience=60.):

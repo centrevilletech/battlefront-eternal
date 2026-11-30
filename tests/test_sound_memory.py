@@ -593,6 +593,18 @@ def hold_lock(root, stream, key, ready, release):
         release.wait(20)
 
 
+class ServiceWorkersTests(unittest.TestCase):
+    @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
+    def test_the_service_starts_no_more_workers_than_its_memory_runs_items(self):
+        import enhance_audio
+        # The two stuck players' plans: 12 cores within 256 MB runs one item at a time, so one worker;
+        # 20 within 4320 MB keeps all 20.
+        self.assertEqual(enhance_audio.service_workers(12, 256 * MB), 1)
+        self.assertEqual(enhance_audio.service_workers(20, 4320 * MB), 20)
+        self.assertEqual(enhance_audio.service_workers(8, 1876 * MB), 8)
+        self.assertEqual(enhance_audio.service_workers(4, 0), 1)
+
+
 class SharedWorkTests(unittest.TestCase):
     @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
     def test_a_segment_another_job_holds_is_not_waited_for(self):
