@@ -372,8 +372,21 @@ class SoundPlanTests(unittest.TestCase):
 
     def test_a_4_gb_computer_still_runs_the_sound(self):
         workers, memory = self.prepare.sound_plan(4, free=int(2.2 * GB), total=4 * GB, width=1, held=0)
-        self.assertEqual(workers, 4)
+        self.assertEqual(workers, 3)  # a core left for the desktop
         self.assertLessEqual(memory, int(1.2 * GB))
+
+    def test_a_small_computer_keeps_a_core_for_the_desktop_and_a_large_one_uses_them_all(self):
+        plan = lambda jobs: self.prepare.sound_plan(jobs, free=11 * GB, total=16 * GB, width=1, held=0)[0]  # noqa: E731
+        self.assertEqual([plan(jobs) for jobs in (1, 2, 4, 6, 12)], [1, 1, 3, 6, 12])
+
+    def test_the_sound_service_runs_below_normal_priority_on_windows(self):
+        stage = self.prepare.SoundStage(4)
+        with mock.patch.object(self.prepare.subprocess, "Popen") as popen, mock.patch.object(self.prepare, "say"):
+            stage.start(3, GB)
+        expected = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if os.name == "nt" else 0
+        self.assertEqual(popen.call_args.kwargs["creationflags"], expected)
+        if os.name == "nt":
+            self.assertNotEqual(expected, 0)
 
     def test_what_is_held_beside_the_sound_comes_off_its_memory(self):
         # The preparation's own memory and the sound process's: the ceiling holds for all of it.

@@ -528,7 +528,15 @@ def sound_plan(jobs, free=None, total=None, width=None, held=None):
     service = min(held, SOUND_SERVICE_MB * zero_memory.MB)
     room = min(zero_memory.budget(free, total) - service, ceiling(jobs) - held)
     room = max(256 * zero_memory.MB, int(room * width))
-    return max(1, round(jobs * width)), room
+    workers = max(1, round(jobs * width))
+    if jobs <= SOUND_SPARE_BELOW:
+        # A core left for the desktop: on a two-core computer the whole stage at once froze it.
+        workers = max(1, min(workers, jobs - 1))
+    return workers, room
+
+
+# Computers with this many cores or fewer keep one free of the sound's workers.
+SOUND_SPARE_BELOW = 4
 
 
 def sound_most(jobs, width=None, held=None):
@@ -593,9 +601,12 @@ class SoundStage:
             # Narrowed after memory ran out: no items past the plan, whatever is free.
             command += ["--least", "1"]
         say("$ " + " ".join(command[2:]))
+        # On Windows below normal priority, which its workers and their encoders inherit: the desktop
+        # and the game's own window stay responsive while the sound takes every core it was given.
+        priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if os.name == "nt" else 0
         return subprocess.Popen(command, cwd=TOOLS.parent, env=dict(os.environ, BFE_STEP_PROGRESS="1"),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", errors="replace", bufsize=1)
+                                text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=priority)
 
     def _service(self):
         """The running service, started when there is none (called with the lock held)."""
