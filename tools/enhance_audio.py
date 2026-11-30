@@ -59,18 +59,17 @@ suitable license is chosen; see docs/audio.md.
 import argparse
 from collections import deque
 from contextlib import contextmanager
+import errno
 import filecmp
 import hashlib
 import json
 import math
 import mmap
 import os
-import queue
 import shutil
 import struct
 import subprocess
 import sys
-import threading
 import time
 import tempfile
 import traceback
@@ -110,12 +109,15 @@ from zero_sound import decode_xbox_adpcm  # noqa: E402
 ITEM_MB = 160
 CHANNEL_SECOND_MB = 1.1
 UPMIX_SECOND_MB = 2.5
+# In a worker, what the item it is making waited for (seconds, another job's lock) and the encoder
+# processes it started: reported with its result (made()) for the battle's line in the log.
+ITEM = {"lock": 0., "processes": 0}
 
 
 def item_bytes(seconds, channels, music=False):
     """The memory an item of `seconds` and `channels` is planned to need while it is made."""
     mb = ITEM_MB + CHANNEL_SECOND_MB * channels * max(0., seconds)
-    if music and channels == 2:
+    if music and channels == 2 and SURROUND:
         mb += UPMIX_SECOND_MB * max(0., seconds)
     return int(mb * zero_memory.MB)
 
@@ -858,6 +860,11 @@ def write_flac(path, y):
 # Opus bit rates for the streams, by channel count: transparent for this
 # material (the sources are 4-bit ADPCM).
 OPUS_RATES = {1: "96k", 2: "256k", 4: "320k", 6: "448k", 8: "576k"}
+# The surround copies made of each stereo music segment. They are about three quarters of a music
+# segment's processor time and two fifths of its memory (the whole 2005 stage: most of both), and
+# a player hears them only on a 5.1 or 7.1 output. BFE_ENHANCED_SURROUND=0 makes none: the
+# battles' records then name only the stereo file, which every output plays.
+SURROUND = () if os.environ.get("BFE_ENHANCED_SURROUND", "1").strip() == "0" else ("5.1", "7.1")
 # Frames handed to the encoder at a time (about 5 s).
 OPUS_CHUNK = 1 << 18
 
@@ -882,6 +889,7 @@ def write_opus_from(path, channels, frames, chunk):
         "-mapping_family", "255" if channels > 2 else "0",
     ]
     part = path.with_name(f".{uuid.uuid4().hex}.opus")
+    ITEM["processes"] += 1
     try:
         # The interleaved 32-bit samples go in a few seconds at a time: the same bytes as one
         # whole copy of the stream, without holding two more copies of it.
@@ -1050,6 +1058,7 @@ def segment_lock(out, stream, key, *, path=None, wait=True):
         path = out.parent.parent / ".locks" / "audio-index.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     offset = 1 + (zlib.crc32((stream + "/" + key).encode()) & 0x7fffffff)
+    started = time.monotonic()
     with path.open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -1058,18 +1067,32 @@ def segment_lock(out, stream, key, *, path=None, wait=True):
                 try:
                     msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                     break
-                except PermissionError:
+                except OSError as error:
+                    # A byte another handle holds: EACCES (Wine's runtime says 0); anything else is an error.
+                    if error.errno not in (errno.EACCES, errno.EDEADLOCK, 0):
+                        raise
                     if not wait:
                         yield False
                         return
                     time.sleep(0.05)
-        else:
-            import fcntl
+            ITEM["lock"] += time.monotonic() - started
             try:
-                fcntl.lockf(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB, 1, offset)
-            except (BlockingIOError, PermissionError):
-                yield False
-                return
+                yield True
+            finally:
+                # Released at once rather than whenever Windows gets to it after the handle closes.
+                try:
+                    handle.seek(offset)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            return
+        import fcntl
+        try:
+            fcntl.lockf(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB, 1, offset)
+        except (BlockingIOError, PermissionError):
+            yield False
+            return
+        ITEM["lock"] += time.monotonic() - started
         yield True  # Closing the descriptor also releases the lock after an interrupted job.
 
 
@@ -1135,20 +1158,26 @@ def segment_job(args, wait=True):
 # the long ones between them leave nothing behind that the items' plan no longer counts.
 
 
-def segment_try(job):
-    """segment_job for the pool: (args, wait)."""
+def made(make, job):
+    """make(args, wait) for the pool, from job (args, wait): (its result, (seconds it took, seconds
+    it waited for another job's lock, encoder processes it started))."""
+    ITEM.update(lock=0., processes=0)
+    started = time.monotonic()
     try:
-        return segment_job(job[0], wait=job[1])
+        result = make(job[0], wait=job[1])
     finally:
         zero_memory.trim()
+    return result, (time.monotonic() - started, ITEM["lock"], ITEM["processes"])
+
+
+def segment_try(job):
+    """segment_job for the pool: (args, wait); see made()."""
+    return made(segment_job, job)
 
 
 def sample_try(job):
-    """sample_job for the pool: (args, wait)."""
-    try:
-        return sample_job(job[0], wait=job[1])
-    finally:
-        zero_memory.trim()
+    """sample_job for the pool: (args, wait); see made()."""
+    return made(sample_job, job)
 
 
 def record_span(report, source_frames):
@@ -1196,9 +1225,11 @@ def encode_segment(args, layouts=None):
         if layouts is None or native in layouts:
             encodes.append(encoders.submit(write_opus, base / f"{key}.opus", y))
         if kind == "music" and y.shape[0] == 2:
-            wanted = [layout for layout in ("5.1", "7.1") if layouts is None or layout in layouts]
+            # A repair (layouts given) makes what the record already names.
+            made = SURROUND if layouts is None else ("5.1", "7.1")
+            wanted = [layout for layout in made if layouts is None or layout in layouts]
             parts = upmix_parts(y) if wanted else None
-            for layout in ("5.1", "7.1"):
+            for layout in made:
                 if layout in wanted:
                     encodes.append(encoders.submit(write_opus_from, base / f"{key}.{layout}.opus",
                                                    *upmix_chunks(parts, layout)))
@@ -1264,7 +1295,7 @@ def complete_opus(path, frames, *, accept_decodable=False):
             # Older manifests can disagree with the end granule of a complete encode.
             return accept_decodable and subprocess.run(
                 ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode == 0
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode == 0
         pos = end
         seq += 1
     return False
@@ -1335,7 +1366,7 @@ def restore_battle_manifests():
             print(f"Enhanced Sound for {name} is missing its source manifest", flush=True)
             ok = False
             continue
-        result = subprocess.run([sys.executable, __file__, name, "--jobs", "2"])
+        result = subprocess.run([sys.executable, __file__, name, "--jobs", "2"], stdin=subprocess.DEVNULL)
         ok = result.returncode == 0 and ok
     return ok
 
@@ -1630,6 +1661,11 @@ class Battle:
         # Samples and segments another battle's job was making: not waited for the first time, so
         # they come again at the end of the queue.
         self.busy_samples, self.busy_segments = set(), set()
+        # For its line in the log (finish): items run, their own seconds, seconds waiting for another
+        # battle's job, items handed back for it, encoder processes; run_groups adds its memory waits.
+        self.spent_on = {"runs": 0, "seconds": 0., "lock": 0., "again": 0, "processes": 0}
+        # The service's plan, named in that line (serve sets it).
+        self.plan = ""
         self.length, self.segment_length, self.indexes, self.choices = {}, {}, {}, {}
         samples = self._samples(manifest, session, count) if only != "streams" else []
         segments = self._segments(manifest, session, count) if only != "samples" else []
@@ -1716,13 +1752,24 @@ class Battle:
         return segment_try, (segment_args(name, key, self.indexes[name], self.data[name], stream_kind, loop, OUT),
                              (name, key) in self.busy_segments)
 
+    def spent(self, item, outcome):
+        """What running an item cost (made()): counted for this battle's line in the log."""
+        seconds, lock, processes = outcome[1]
+        self.spent_on["runs"] += 1
+        self.spent_on["seconds"] += seconds
+        self.spent_on["lock"] += lock
+        self.spent_on["processes"] += processes
+
     def done(self, item, outcome):
-        """An item ended with outcome: True when another job was making it, so it comes again."""
+        """An item ended with outcome (made(): its result and what it cost): True when another job
+        was making it, so it comes again."""
         kind, index, _ = item
+        outcome = outcome[0]
         if kind == "sample":
             sid, report = outcome
             if report is None:
                 self.busy_samples.add(sid)
+                self.spent_on["again"] += 1
                 return True
             self.rows["sample"][index] = (sid, battle_sample(sid, report, self.out, sid in self.choices and not is_swbf2()))
             self.progress.add(self.length[sid])
@@ -1730,6 +1777,7 @@ class Battle:
         stream, key, report = outcome
         if report is None:
             self.busy_segments.add((stream, key))
+            self.spent_on["again"] += 1
             return True
         self.rows["segment"][index] = (stream, key, report)
         self.progress.add(self.segment_length[stream, key])
@@ -1759,21 +1807,53 @@ class Battle:
         write_json(self.result_path, result)
         self.bank = b""
         self.say(f"wrote {self.out} in {time.time() - self.started:.0f} s")
+        spent = self.spent_on
+        self.say(f"Enhanced sound took {spent['runs']} item runs, {spent['seconds']:.0f} s of the workers' time, "
+                 f"{spent['processes']} encoder processes; waited {spent['lock']:.0f} s for other battles' items "
+                 f"({spent['again']} handed back) and {getattr(self, 'held', 0.):.0f} s for memory with a worker free "
+                 f"({getattr(self, 'held_free', 0.):.0f} s of it for the memory free now){self.plan}")
+
+
+def private_input(fd=0):
+    """Windows: the pipe on fd moved to a private descriptor no child is given, and NUL put in its
+    place as this process's standard input; the private descriptor. Every process started from the
+    service (its workers, their encoders) is handed its standard handles, even without inheriting
+    any, and a process whose standard input is a pipe that another one is waiting to read from
+    stops at its start (finding out what kind of file it was given) until that read ends: with the
+    requests read by a waiting thread, preview 398's workers never started on Windows and the
+    service made nothing, its preparation stuck on the sound for good."""
+    try:
+        private = os.dup(fd)  # not inheritable
+    except OSError:
+        return fd  # no standard input at all: nothing to read, nothing a child could be given
+    null = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(null, fd)
+    finally:
+        os.close(null)
+    if fd == 0:
+        try:
+            import ctypes
+            import msvcrt
+            # dup2 sets the process's standard input too; said again, in case a runtime does not.
+            ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))  # STD_INPUT_HANDLE
+        except (OSError, AttributeError, ValueError):
+            pass
+    return private
 
 
 class Requests:
     """The service's standard input a line at a time: get(block) gives the next nonblank line, ""
-    when none has come (without block) and None once it has closed. On POSIX it is read in the
-    service's own thread through select: the workers are forked from that process, and a thread
-    waiting inside a read could hold something a forked worker then waits on forever (a worker
-    would never start). Where workers start as fresh processes (Windows), a thread reads it."""
+    when none has come (without block) and None once it has closed. It is read in the service's own
+    thread and never by a read left waiting: on POSIX through select (the workers are forked from
+    this process, and a thread waiting inside a read could hold something a forked worker then
+    waits on forever); on Windows from a private copy of the pipe (private_input), by looking
+    how much is waiting in it first (a pipe a read waits on stops other processes that touch it)."""
 
     def __init__(self, fd=0):
-        self.fd, self.lines, self.held, self.closed = fd, deque(), b"", False
-        self.queue = None
-        if os.name != "posix":
-            self.queue = queue.Queue()
-            threading.Thread(target=self._read_all, daemon=True).start()
+        self.lines, self.held, self.closed = deque(), b"", False
+        self.pipe = os.name == "nt"
+        self.fd = private_input(fd) if self.pipe else fd
 
     def _take(self, chunk):
         if not chunk:
@@ -1783,28 +1863,38 @@ class Requests:
         *lines, self.held = self.held.split(b"\n")
         self.lines.extend(line.decode("utf-8", "replace") for line in lines if line.strip())
 
-    def _read_all(self):
-        while not self.closed:
+    def _waiting(self):
+        """Windows: the bytes waiting in the pipe (b"" once it has closed), None when none yet. A
+        standard input that is not a pipe (a file, in a run by hand) is read as it is."""
+        if self.pipe:
+            import _winapi
+            import msvcrt
             try:
-                chunk = os.read(self.fd, 1 << 16)
-            except OSError:
-                chunk = b""
-            self._take(chunk)
-            while self.lines:
-                self.queue.put(self.lines.popleft())
-        self.queue.put(None)
+                count = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(self.fd))[0]
+            except BrokenPipeError:
+                return b""
+            except OSError as error:
+                if getattr(error, "winerror", None) in (109, 232):  # broken pipe, pipe being closed
+                    return b""
+                self.pipe = False
+            else:
+                return os.read(self.fd, count) if count else None
+        try:
+            return os.read(self.fd, 1 << 16)
+        except OSError:
+            return b""
 
     def get(self, block):
-        if self.queue is not None:
-            if self.closed and self.queue.empty():
-                return None
-            try:
-                line = self.queue.get(block=block)
-            except queue.Empty:
-                return ""
-            if line is None:
-                self.queue.put(None)
-            return line
+        if os.name == "nt":
+            while not self.lines and not self.closed:
+                chunk = self._waiting()
+                if chunk is None:
+                    if not block:
+                        return ""
+                    time.sleep(0.05)
+                    continue
+                self._take(chunk)
+            return self.lines.popleft() if self.lines else None
         import select
         while not self.lines and not self.closed:
             ready, _, _ = select.select([self.fd], [], [], None if block else 0)
@@ -1855,13 +1945,77 @@ def serve(args, limit):
                 if not (PUBLIC / name / "sound.json").exists():
                     raise FileNotFoundError(f"no {PUBLIC / name / 'sound.json'}: run tools/extract.py first")
                 session = Path(request["session"]) if request.get("session") else None
-                battles.append(Battle(name, data, session, named=True))
+                started = time.monotonic()
+                battle = Battle(name, data, session, named=True)
+                battle.plan = f" (service: {plan})"
+                battles.append(battle)
+                battle.say(f"taken: {battle.made['segment']} stream segments and {battle.made['sample']} samples to make, "
+                           f"{battle.reused['segment'] + battle.reused['sample']} made before "
+                           f"(looked over in {time.monotonic() - started:.1f} s)")
             except Exception as error:  # noqa: BLE001 - that battle fails, the service goes on
                 ended(name, error)
 
-    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(args.jobs) as pool:
-        zero_memory.run_groups(pool, arrivals, ended, limit, most=args.jobs)
+    def heartbeat(state):
+        """A line in the preparation's log about every minute while the stage runs: one player's log
+        then says whether it moves, and if not what it waits for."""
+        free = state["free"]
+        print(f"Enhanced sound: {state['running']} items running within {state['limit'] // zero_memory.MB} MB, "
+              f"{state['queued']} queued in {state['groups']} battles"
+              + (f", the next waiting for memory ({'the memory free now' if state['held'] == 'free' else 'the limit'})"
+                 if state["held"] else "")
+              + (f", {free // zero_memory.MB} MB free (lowest {state['lowest'] // zero_memory.MB} MB)" if free is not None else "")
+              + f", an item ended {state['idle']:.0f} s ago", flush=True)
+
+    import multiprocessing
+    total, free = zero_memory.memory()
+    # The limit the service was given is what was free when it started, beside whatever else ran
+    # then (textures, the HUD); it widens towards `most` as that memory comes back (grow).
+    most = max(limit, args.memory_most_mb * zero_memory.MB)
+    workers = service_workers(args.jobs, limit)
+    plan = f"{workers} worker{'s' if workers != 1 else ''} within {limit // zero_memory.MB} MB"
+    print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}"
+          + (f", {args.jobs} asked" if workers < args.jobs else "") + "), "
+          + (f"up to {service_workers(args.jobs, most)} within {most // zero_memory.MB} MB as memory frees up, " if most > limit else "")
+          + (f"{free // zero_memory.MB} MB free of {total // zero_memory.MB} MB, " if free and total else "")
+          + f"{zero_memory.reserve() // zero_memory.MB} MB kept free", flush=True)
+
+    def grow(used):
+        """The limit as the memory free now allows: what is free plus what the running items are
+        planned to hold, less the reserve; never under the start's plan, never over `most`."""
+        room = zero_memory.available()
+        return limit if room is None else max(limit, min(most, zero_memory.budget(room + used)))
+
+    # Workers past those the start's limit runs start only once items need them (where workers are
+    # fresh processes; a forked pool starts them all, sharing the service's memory).
+    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(service_workers(args.jobs, most)) as pool:
+        workers_up(pool, workers)
+        zero_memory.run_groups(pool, arrivals, ended, limit, most=service_workers(args.jobs, most), report=heartbeat,
+                               grow=grow if most > limit else None)
     return 0
+
+
+def service_workers(jobs, limit):
+    """The workers the service starts: no more than items its memory limit lets run at once (each
+    planned at least ITEM_MB), as more would only wait, and where workers start as fresh processes
+    (Windows, macOS) each holds an interpreter and libraries of its own while it waits."""
+    return max(1, min(jobs, limit // (ITEM_MB * zero_memory.MB)))
+
+
+def workers_up(pool, jobs, patience=60.):
+    """Every worker started before the first battle's items, and said in the log: how many answered and
+    how long they took, or after `patience` seconds how many have not yet (the service goes on; its
+    minute lines then say whether anything moves). A worker that never starts can no longer pass for
+    a service at work."""
+    started = time.monotonic()
+    answers = [pool.submit(os.getpid) for _ in range(jobs)]
+    done, waiting = first_of(answers, timeout=patience)
+    seconds = time.monotonic() - started
+    if waiting:
+        print(f"Enhanced sound: {len(done)} of {jobs} workers answered after {seconds:.0f} s, still waiting for the others",
+              flush=True)
+        return
+    print(f"Enhanced sound: workers answering after {seconds:.1f} s "
+          f"({len({answer.result() for answer in done})} of {jobs} so far)", flush=True)
 
 
 def main():
@@ -1872,6 +2026,7 @@ def main():
     parser.add_argument("--stream-session", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--repair-streams", action="store_true", help="repair incomplete prepared Opus streams")
     parser.add_argument("--limit", type=int, default=0, help="process only this many items of each kind (a quick look)")
+    parser.add_argument("--memory-most-mb", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--memory-mb", type=int, default=0,
                         help="the memory its workers may plan with (default: what is free, less a reserve)")
     parser.add_argument("--plan-streams", nargs="+", metavar="BATTLE", help=argparse.SUPPRESS)

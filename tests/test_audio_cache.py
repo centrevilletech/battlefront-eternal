@@ -100,13 +100,14 @@ class AudioCacheTest(unittest.TestCase):
                                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
                     watchdog = threading.Timer(300, service.kill)
                     watchdog.start()
-                    ends = []
+                    ends, said = [], []
                     try:
                         for name in ('yarn', 'spindle'):
                             service.stdin.write(json.dumps({'battle': name, 'session': None}) + '\n')
                             service.stdin.flush()
                             for line in service.stdout:
                                 event = json.loads(line[2:]) if line.startswith('@@') else {}
+                                said.append(line.strip())
                                 if event.get('event') == 'battle':
                                     ends.append((event['battle'], event['ok']))
                                     break
@@ -116,6 +117,11 @@ class AudioCacheTest(unittest.TestCase):
                         watchdog.cancel()
                         service.kill()
                     self.assertEqual(ends, [('yarn', True), ('spindle', True)])
+                    # The log says the service is up, its workers too, and each battle it takes and what it cost.
+                    for start in ('Enhanced sound service up: 2 workers within', 'Enhanced sound: workers answering after',
+                                  '[yarn] taken: 0 stream segments and 1 samples to make',
+                                  '[yarn] Enhanced sound took 1 item runs', '[spindle] taken:'):
+                        self.assertTrue(any(line.startswith(start) for line in said), (start, said))
                 made[way] = {name: json.loads((audio / 'enhanced' / name / 'manifest.json').read_bytes())
                              for name in ('yarn', 'spindle')}
         self.assertEqual(made['served'], made['alone'])

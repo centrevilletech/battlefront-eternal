@@ -153,6 +153,20 @@ class EnhancedStreamsTests(unittest.TestCase):
             for name in report["files"].values():
                 self.assertTrue(audio.complete_opus(root / name, 48))
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_without_surround_a_music_segment_is_made_and_planned_in_stereo_only(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}), \
+                mock.patch.object(audio, "SURROUND", ()):
+            root = Path(directory) / "audio/enhanced"
+            index = {"format": 5, "channels": 2, "segments": {"note": [0, 72, 32, 32000]}}
+            args = audio.segment_args("chime", "note", index, bytes(72), "music", True, root)
+            _, _, report = audio.segment_job(args)
+            self.assertEqual(set(report["files"]), {"stereo"})
+            self.assertEqual(sorted(path.name for path in (root / "streams" / "chime").glob("*.opus")), ["note.opus"])
+            # The upmix is no longer planned for: a music segment costs what a stereo stream does.
+            long = {"channels": 2, "segments": {"tune": [0, 1, 129 * 48000, 48000]}}
+            self.assertEqual(audio.segment_bytes(long, "tune", "music"), audio.segment_bytes(long, "tune", "ambience"))
+
     def test_conflicting_sublevel_settings_share_one_treatment_per_preparation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
