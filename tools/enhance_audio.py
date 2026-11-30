@@ -2012,11 +2012,11 @@ def serve(args, limit):
     # The limit the service was given is what was free when it started, beside whatever else ran
     # then (textures, the HUD); it widens towards `most` as that memory comes back (grow).
     most = max(limit, args.memory_most_mb * zero_memory.MB)
-    workers = service_workers(args.jobs, limit)
+    workers = service_workers(args.jobs, limit, args.least)
     plan = f"{workers} worker{'s' if workers != 1 else ''} within {limit // zero_memory.MB} MB"
     print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}"
           + (f", {args.jobs} asked" if workers < args.jobs else "") + "), "
-          + (f"up to {service_workers(args.jobs, most)} within {most // zero_memory.MB} MB as memory frees up, " if most > limit else "")
+          + (f"up to {service_workers(args.jobs, most, args.least)} within {most // zero_memory.MB} MB as memory frees up, " if most > limit else "")
           + (f"{free // zero_memory.MB} MB free of {total // zero_memory.MB} MB, " if free and total else "")
           + f"{zero_memory.reserve() // zero_memory.MB} MB kept free", flush=True)
 
@@ -2028,18 +2028,23 @@ def serve(args, limit):
 
     # Workers past those the start's limit runs start only once items need them (where workers are
     # fresh processes; a forked pool starts them all, sharing the service's memory).
-    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(service_workers(args.jobs, most)) as pool:
+    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(service_workers(args.jobs, most, args.least)) as pool:
         workers_up(pool, workers)
-        zero_memory.run_groups(pool, arrivals, ended, limit, most=service_workers(args.jobs, most), report=heartbeat,
-                               grow=grow if most > limit else None)
+        zero_memory.run_groups(pool, arrivals, ended, limit, most=service_workers(args.jobs, most, args.least), report=heartbeat,
+                               grow=grow if most > limit else None, least=max(1, min(args.least, args.jobs)))
     return 0
 
 
-def service_workers(jobs, limit):
+def service_workers(jobs, limit, least=None):
     """The workers the service starts: no more than items its memory limit lets run at once (each
     planned at least ITEM_MB), as more would only wait, and where workers start as fresh processes
-    (Windows, macOS) each holds an interpreter and libraries of its own while it waits."""
-    return max(1, min(jobs, limit // (ITEM_MB * zero_memory.MB)))
+    (Windows, macOS) each holds an interpreter and libraries of its own while it waits. At least
+    LEAST (the cores permitting): a tight plan still runs that many while the memory free allows."""
+    return max(1, min(jobs, LEAST if least is None else least), min(jobs, limit // (ITEM_MB * zero_memory.MB)))
+
+
+# The items a tight memory plan still runs at once while the memory free now keeps the reserve.
+LEAST = 3
 
 
 def workers_up(pool, jobs, patience=60.):
@@ -2068,6 +2073,7 @@ def main():
     parser.add_argument("--repair-streams", action="store_true", help="repair incomplete prepared Opus streams")
     parser.add_argument("--limit", type=int, default=0, help="process only this many items of each kind (a quick look)")
     parser.add_argument("--memory-most-mb", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--least", type=int, default=LEAST, help=argparse.SUPPRESS)
     parser.add_argument("--memory-mb", type=int, default=0,
                         help="the memory its workers may plan with (default: what is free, less a reserve)")
     parser.add_argument("--plan-streams", nargs="+", metavar="BATTLE", help=argparse.SUPPRESS)

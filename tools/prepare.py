@@ -589,6 +589,9 @@ class SoundStage:
                    "--memory-mb", str(memory // zero_memory.MB)]
         if self.most > memory:
             command += ["--memory-most-mb", str(self.most // zero_memory.MB)]
+        if self.share > 1 or zero_memory.width() < 1:
+            # Narrowed after memory ran out: no items past the plan, whatever is free.
+            command += ["--least", "1"]
         say("$ " + " ".join(command[2:]))
         return subprocess.Popen(command, cwd=TOOLS.parent, env=dict(os.environ, BFE_STEP_PROGRESS="1"),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
