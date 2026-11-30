@@ -296,6 +296,12 @@ pub struct Receiver {
     /// to and what the field says. A display of an older life never replaces
     /// a newer one, and a consumer reads it only for the life it draws.
     pub swbf2_displays: Displays,
+    /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
+    swbf2_combat_displays: std::collections::HashMap<u32, (u32, bfe_sim::wire::melee::Display)>,
+    /// Latest `0x0206` thrown lightsaber state by unit slot.
+    swbf2_throws: std::collections::HashMap<u32, (u32, bfe_sim::wire::thrown::Throw)>,
+    /// Newest shared snapshot (`BNS1`) tick processed in this epoch.
+    swbf2_summary_tick: f64,
     pub roster: super::roster::Roster,
     pub publications: Box<super::publications::Publications>,
     pub network: Shared,
@@ -385,6 +391,9 @@ impl Receiver {
             mission: None,
             team_select: false,
             swbf2_displays: std::collections::HashMap::with_capacity(64),
+            swbf2_combat_displays: std::collections::HashMap::with_capacity(64),
+            swbf2_throws: std::collections::HashMap::with_capacity(64),
+            swbf2_summary_tick: 0.,
             roster: Default::default(),
             publications: Box::new(Default::default()),
             network: Rc::new(RefCell::new(session)),
@@ -817,6 +826,7 @@ impl Receiver {
             self.checkpoint_part(bytes);
             return;
         }
+        let shared_snapshot = bytes.starts_with(b"BNS1");
         let mut owner = self.network.borrow_mut();
         owner.admit_swbf2();
         if let Err(e) = owner.receive_with_bounds(bytes, &self.bounds) {
@@ -829,6 +839,9 @@ impl Receiver {
         }
         if owner.header[h::EPOCH_CHANGED] != 0. {
             self.swbf2_displays.clear();
+            self.swbf2_combat_displays.clear();
+            self.swbf2_throws.clear();
+            self.swbf2_summary_tick = 0.;
             if let Some(mission) = &mut self.mission { mission.reset(); }
             if let Some(space) = &mut self.space_online { space.reset(); }
             if let Some(history) = &mut self.space { history.reset(); }
@@ -845,6 +858,9 @@ impl Receiver {
         }
         self.epoch = owner.header[h::EPOCH];
         let tick = owner.header[h::TICK];
+        if shared_snapshot && tick > self.swbf2_summary_tick {
+            self.swbf2_summary_tick = tick;
+        }
         if tick > self.latest {
             self.latest = tick;
             self.estimator.arrive(tick, now / 1000., 0.);
@@ -876,6 +892,38 @@ impl Receiver {
                         if let Err(error) = install_display(&mut self.swbf2_displays, self.swbf2_plan.as_ref(), self.control_family, id, row[r::GENERATION] as u32, bytes) {
                             self.fault = Some(error);
                             return;
+                        }
+                    }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::melee::SCHEMA {
+                        let slot = row[r::ID] - bfe_sim::wire::melee::ID_BASE;
+                        let life = row[r::GENERATION] as u32;
+                        if (0. ..f64::from(u16::MAX)).contains(&slot) && slot.fract() == 0. {
+                            let slot = slot as u32;
+                            if bytes.is_empty() {
+                                if self.swbf2_combat_displays.get(&slot).is_some_and(|(known, _)| *known <= life) {
+                                    self.swbf2_combat_displays.remove(&slot);
+                                }
+                            } else if let Some(display) = bfe_sim::wire::melee::Display::decode(bytes)
+                                .filter(|_| self.swbf2_combat_displays.get(&slot).is_none_or(|(known, _)| life >= *known))
+                            {
+                                self.swbf2_combat_displays.insert(slot, (life, display));
+                            }
+                        }
+                    }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::thrown::SCHEMA {
+                        let slot = row[r::ID] - bfe_sim::wire::thrown::ID_BASE;
+                        let life = row[r::GENERATION] as u32;
+                        if (0. ..f64::from(u16::MAX)).contains(&slot) && slot.fract() == 0. {
+                            let slot = slot as u32;
+                            if bytes.is_empty() {
+                                if self.swbf2_throws.get(&slot).is_some_and(|(known, _)| *known <= life) {
+                                    self.swbf2_throws.remove(&slot);
+                                }
+                            } else if let Some(throw) = bfe_sim::wire::thrown::Throw::decode(bytes)
+                                .filter(|_| self.swbf2_throws.get(&slot).is_none_or(|(known, _)| life >= *known))
+                            {
+                                self.swbf2_throws.insert(slot, (life, throw));
+                            }
                         }
                     }
                     if kind == k::SUMMARY && super::mission::Mission::carries(row[r::SCHEMA] as u16) {
@@ -1625,6 +1673,18 @@ impl Receiver {
     /// The display of a 2005 soldier's life, if the latest one is of that life.
     pub fn swbf2_display(&self, slot: u32, life: u32) -> Option<&bfe_sim::movement::soldier::swbf2::body::Display> {
         self.swbf2_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| display)
+    }
+    /// Latest `0x0205` hero combat display for `(slot, life)`, if present.
+    pub fn swbf2_combat_display(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::melee::Display> {
+        self.swbf2_combat_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| *display)
+    }
+    /// Latest `0x0206` thrown lightsaber field for `(slot, life)`, if present.
+    pub fn swbf2_throw(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::thrown::Throw> {
+        self.swbf2_throws.get(&slot).filter(|(known, _)| *known == life).map(|(_, throw)| *throw)
+    }
+    /// Newest shared snapshot (`BNS1`) tick received in this epoch.
+    pub fn swbf2_summary_tick(&self) -> f64 {
+        self.swbf2_summary_tick
     }
     /// The live record of one kind with this identity and generation. Ids are
     /// unique only within a kind: a dropped power-up's slot number and life can

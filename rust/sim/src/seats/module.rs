@@ -288,7 +288,7 @@ impl UnitsWorld for Ground<'_> {
 
 fn ground_cast(w:&mut crate::world::owner::World,origin:&Vector3,direction:&Vector3,far:f64)->Option<CastHit> {
     w.fleet.collision.as_mut().expect("the seat collision world")
-        .cast_in(&mut w.collision.state,w.movement.flags_mut(),origin,direction,far,None)?
+        .cast_masked_in(&mut w.collision.state,w.movement.flags_mut(),origin,direction,far,None,bfe_content::collision::mask::SOLDIER)?
         .map(|h|CastHit {point:h.point,normal:h.normal,distance:h.distance,terrain:h.terrain})
 }
 fn legacy_ground_cast(_: &Vector3,_:&Vector3,_:f64)->Option<CastHit> { crate::abi::no_native_host("seatCast") }

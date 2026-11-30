@@ -217,6 +217,9 @@ fn construct(world: &mut World, cx: &mut Cx, class_name: &str, holders: &[bodies
             let row = units::droideka_class(parts.def, |name| clip_ids.iter().find(|(key, _)| *key == name).map(|(_, id)| *id));
             let call = units::call(F3DroidekaClass::WORDS, |r, h| row.put(r, h));
             let Returned::Scalar(id) = dispatch(world, cx, &mut calls, "units_droideka_class", call)? else { return Err(refused("units_droideka_class")); };
+            if cx.battle.family == bfe_content::GameFamily::Swbf2 {
+                crate::units::module::units_droideka_swbf2_in(world, id as u32, crate::units::droideka::Swbf2DroidekaDef::from_odf(parts.def));
+            }
             cx.ids.classes.push((name, id)); Some(id as u32)
         }
     } else { None };

@@ -8,9 +8,10 @@ use bfe_desktop::{
         PrepareSpawnOptions, StartupMode, ToolchainOptions,
     },
     update::{
-        feed::{join_url, normalize_channel, verify_envelope},
+        feed::{join_url, normalize_channel, verify_envelope, ChannelPayload},
         handoff::boot_handoff_or_continue,
         keys::{default_keys, FEED},
+        state::platform_key,
         version::is_newer,
     },
 };
@@ -123,8 +124,31 @@ pub(super) fn prepared_sound_session(dir: &Path, store: &AppSettingsStore) -> Op
     }).ok()
 }
 
+/// Decides whether a verified release feed payload offers an update for `current_version`
+/// on `platform`. A release whose build for `platform` has not been published yet (for
+/// example, a signed macOS build that follows Windows and Linux) counts as up to date.
+fn evaluate_feed_payload(
+    payload: &ChannelPayload,
+    current_version: &str,
+    platform: Option<&str>,
+) -> UpdateCheckOutcome {
+    if !is_newer(&payload.release.version, current_version) {
+        return UpdateCheckOutcome::UpToDate;
+    }
+    let Some(plat) = platform else {
+        return UpdateCheckOutcome::UpToDate;
+    };
+    if !payload.release.platforms.contains_key(plat) {
+        return UpdateCheckOutcome::UpToDate;
+    }
+    UpdateCheckOutcome::UpdateAvailable {
+        version: payload.release.version.clone(),
+        kind: "release".to_string(),
+    }
+}
+
 /// Reads, parses, and verifies a local Ed25519-signed release feed JSON file (`path`)
-/// and selects any newer update target for the running version.
+/// and selects any newer update target for the running version and platform.
 fn check_local_feed_file(path: &Path, _channel: &str) -> UpdateCheckOutcome {
     // Read the JSON text from disk; treat missing files as offline/skipped.
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -139,14 +163,8 @@ fn check_local_feed_file(path: &Path, _channel: &str) -> UpdateCheckOutcome {
             "feed signature verification failed".to_string(),
         );
     };
-    if is_newer(&payload.release.version, env!("CARGO_PKG_VERSION")) {
-        UpdateCheckOutcome::UpdateAvailable {
-            version: payload.release.version,
-            kind: "release".to_string(),
-        }
-    } else {
-        UpdateCheckOutcome::UpToDate
-    }
+    let plat = platform_key(env::consts::OS, env::consts::ARCH);
+    evaluate_feed_payload(&payload, &release_mark(), plat)
 }
 
 /// Fetches and verifies `feed_url` when pointed at a local `file://` URI, or skips
@@ -1312,5 +1330,50 @@ mod tests {
             assert_eq!(folder, src_root, "{field}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn local_feed_requires_current_platform_build() {
+        use bfe_desktop::update::feed::{ChannelPlatformEntry, ChannelRelease};
+        let mut platforms = BTreeMap::new();
+        platforms.insert(
+            "linux-x64".to_string(),
+            ChannelPlatformEntry {
+                manifest: "preview-396/update-linux-x64.json.zst".to_string(),
+                sha256: "0".repeat(64),
+                size: 100,
+                total_size: Some(100),
+            },
+        );
+        let payload = ChannelPayload {
+            channel: "development-preview".to_string(),
+            published_at: Some("2026-11-30T00:00:00Z".to_string()),
+            release: ChannelRelease {
+                id: "preview-396".to_string(),
+                version: "0.1.0-preview.396".to_string(),
+                platforms,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            evaluate_feed_payload(&payload, "0.1.0-preview.395", Some("darwin-arm64")),
+            UpdateCheckOutcome::UpToDate,
+            "missing darwin-arm64 entry must not advertise an unavailable update"
+        );
+        assert_eq!(
+            evaluate_feed_payload(&payload, "0.1.0-preview.395", Some("linux-x64")),
+            UpdateCheckOutcome::UpdateAvailable {
+                version: "0.1.0-preview.396".to_string(),
+                kind: "release".to_string(),
+            }
+        );
+        assert_eq!(
+            evaluate_feed_payload(&payload, "0.1.0-preview.396", Some("linux-x64")),
+            UpdateCheckOutcome::UpToDate
+        );
+        assert_eq!(
+            evaluate_feed_payload(&payload, "0.1.0-preview.395", None),
+            UpdateCheckOutcome::UpToDate
+        );
     }
 }

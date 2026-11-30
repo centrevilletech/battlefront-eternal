@@ -352,14 +352,19 @@ impl Collision {
     /// CollisionWorld.overlapsSphere for the Classic exit search. Use the
     /// same enabled order as casts; a candidate must see earlier crew exits.
     pub fn overlaps_sphere_in(&mut self, s: &mut State, flags: &[u8], center: &Vector3, radius: f64, ignore: Option<BodyId>) -> bool {
-        let ignore = ignore.map_or(-1, |b| self.kernel(b).expect("a named seat body") as i64);
-        spheres::overlaps_sphere(s, self.world, [center.x, center.y, center.z], radius, ignore, &flags)
+        let ignore = ignore.map(|b| self.kernel(b).expect("a named seat body"));
+        spheres::overlaps_sphere_masked(s, self.world, [center.x, center.y, center.z], radius, ignore, flags, bfe_content::collision::mask::SOLDIER)
     }
 
     /// CollisionWorld.cast(origin, direction, far, out, ignoreBody) as its
     /// ray path runs it (rayCast): the candidates through the broad phase,
     /// each one's enabled flag, then the cast.
     pub fn cast_in(&mut self, s: &mut State, flags: &[u8], origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<BodyId>) -> Option<Option<Hit>> {
+        self.cast_masked_in(s, flags, origin, direction, far, ignore, bfe_content::collision::mask::VEHICLE)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn cast_masked_in(&mut self, s: &mut State, flags: &[u8], origin: &Vector3, direction: &Vector3, far: f64, ignore: Option<BodyId>, category: u8) -> Option<Option<Hit>> {
         let ignore = match ignore {
             Some(b) => self.kernel(b)? as i64,
             None => -1,
@@ -370,7 +375,7 @@ impl Collision {
         for (c, flag) in self.enabled.iter_mut().enumerate().take(count) {
             *flag = flags[self.candidates[c] as usize];
         }
-        let (code, hit) = collision::world_cast_ray_in(s, self.world, &ray, far, hypot(direction.x, direction.z), &self.candidates[..count], &self.enabled[..count]);
+        let (code, hit) = collision::world_cast_ray_masked(s, self.world, &ray, far, hypot(direction.x, direction.z), &self.candidates[..count], &self.enabled[..count], category);
         if code == MISS {
             return Some(None);
         }
@@ -415,7 +420,7 @@ impl Collision {
         let mut h = Pushed { position: [position.x, position.y, position.z], velocity: [velocity.x, velocity.y, velocity.z], undo_turn: false };
         let n = s.worlds.get(self.world)?.order.len();
         let flags = flags.get(..n)?;
-        spheres::push_walls(s, self.world, &p, &mut caches[..probes.len()], self.blockers, flags, &mut h, &mut self.gathered, &mut self.near);
+        spheres::push_walls_masked(s, self.world, &p, &mut caches[..probes.len()], self.blockers, flags, bfe_content::collision::mask::VEHICLE, &mut h, &mut self.gathered, &mut self.near);
         position.set(h.position[0], h.position[1], h.position[2]);
         velocity.set(h.velocity[0], h.velocity[1], h.velocity[2]);
         Some(h.undo_turn)
@@ -443,7 +448,7 @@ impl Collision {
         let cache = match bank { Some(bank) if id >= 0 => Some(retained_cache(bank, id)?), _ => None };
         let n = s.worlds.get(self.world)?.order.len();
         let flags = flags.get(..n)?;
-        spheres::gather(s, self.world, [center.x, center.y, center.z], radius, self.blockers, cache, -1, flags, &mut self.gathered);
+        spheres::gather_masked(s, self.world, [center.x, center.y, center.z], radius, self.blockers, cache, None, flags, bfe_content::collision::mask::VEHICLE, &mut self.gathered);
         // CollisionWorld.gather already retains every triangle. A second
         // owned copy grows on first contact with each new part of the map.
         Some(self.gathered.list())
@@ -770,7 +775,7 @@ mod native_query_owners {
         w.collision.state.worlds.push(crate::collision::World { tree: 0, terrain: None, grid: None,
             order: Vec::new(), prepared: Vec::new(), version: 0, statics: Some(0), broad: Default::default() });
         w.collision.state.positions.push(crate::collision::Corners::F32(Vec::new()));
-        w.collision.state.trees.push(crate::collision::Tree { roots: Vec::new(), positions: 0, index: Vec::new(), indexed: false, indirect: Vec::new(), polygons: Vec::new() });
+        w.collision.state.trees.push(crate::collision::Tree { roots: Vec::new(), positions: 0, index: Vec::new(), indexed: false, indirect: Vec::new(), polygons: Vec::new(), masks: Vec::new() });
         w.collision.state.sets.push(spheres::FixedSet { tree: 0, bounds: Vec::new(), polygons: Vec::new(), offset: 0. });
         w.collision.gathers.caches.push(GatherCache::new(0.75));
         w.collision.gathers.caches.push(GatherCache::new(0.75));

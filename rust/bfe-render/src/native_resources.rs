@@ -83,6 +83,7 @@ pub struct GpuResources {
     clipped: bool,
     epoch:u32,
     world_fallbacks: [Option<u32>; 2],
+    white_fallback: Option<u32>,
     pub canvas: Option<glow::Framebuffer>,
 }
 impl GpuResources {
@@ -128,6 +129,7 @@ impl GpuResources {
             clipped: false,epoch:0,
             canvas: None,
             world_fallbacks: [None; 2],
+            white_fallback: None,
         }
     }
     pub fn epoch(&self)->u32{self.epoch}
@@ -482,6 +484,17 @@ impl GpuResources {
         };
         let id = self.state_image(1, 1009, &pixels)?;
         self.world_fallbacks[slot] = Some(id);
+        Ok(id)
+    }
+    /// Opaque 1x1 white fallback used when a 2005 placed prop part names no
+    /// resolved diffuse texture, matching untextured white-diffuse lighting
+    /// instead of sampling the zero-filled empty slot as pitch black.
+    pub fn white_fallback(&mut self) -> Result<u32, String> {
+        if let Some(id) = self.white_fallback {
+            return Ok(id);
+        }
+        let id = self.state_image(1, 1009, &[255, 255, 255, 255])?;
+        self.white_fallback = Some(id);
         Ok(id)
     }
     fn state_image(&mut self, width: u32, data_type: u32, pixels: &[u8]) -> Result<u32, String> {

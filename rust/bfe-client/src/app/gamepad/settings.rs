@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
 const FILE: &str = "controller-settings.json";
+/// Layout schema version for saved controller profiles.
+/// Version 1 (or omitted): original 2005 Infantry layout (LB=NextPrimary, RB=NextSecondary, West=Lock, Down=Reload).
+/// Version 2: aligned 2005 Infantry layout (RB=NextPrimary, LB=NextSecondary, West=Reload, Down=Lock).
+const CURRENT_LAYOUT_VERSION: u8 = 2;
+
+fn legacy_layout_version() -> u8 {
+    1
+}
 
 pub(super) fn directory(user_data: &Path, name: &str) -> std::path::PathBuf {
     if name == bfe_shell::profile::DEFAULT_PLAYER_NAME || name.is_empty() {
@@ -19,11 +27,35 @@ pub(super) fn directory(user_data: &Path, name: &str) -> std::path::PathBuf {
 
 type Layout = [Key; 15];
 
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn migrate_v1_swbf2_infantry(layout: &mut Layout) {
+    for key in layout.iter_mut() {
+        *key = match *key {
+            Key::West => Key::Down,
+            Key::Down => Key::West,
+            Key::Lb => Key::Rb,
+            Key::Rb => Key::Lb,
+            other => other,
+        };
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Profile {
+    #[serde(default = "legacy_layout_version")]
+    pub layout_version: u8,
     pub tuning: Tuning,
     layouts: BTreeMap<GameFamily, BTreeMap<String, Layout>>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            layout_version: CURRENT_LAYOUT_VERSION,
+            tuning: Tuning::default(),
+            layouts: BTreeMap::new(),
+        }
+    }
 }
 
 impl Profile {
@@ -42,6 +74,21 @@ impl Profile {
                 ControlContext::from_tab(tab).is_some()
                     && Key::BINDABLE.iter().all(|k| row.contains(k))
             });
+        }
+        if profile.layout_version < CURRENT_LAYOUT_VERSION {
+            if let Some(swbf2) = profile.layouts.get_mut(&GameFamily::Swbf2) {
+                if let Some(row) = swbf2.get_mut("infantry") {
+                    if *row == Key::BINDABLE {
+                        swbf2.remove("infantry");
+                    } else {
+                        migrate_v1_swbf2_infantry(row);
+                    }
+                }
+                if swbf2.is_empty() {
+                    profile.layouts.remove(&GameFamily::Swbf2);
+                }
+            }
+            profile.layout_version = CURRENT_LAYOUT_VERSION;
         }
         profile
     }
@@ -124,7 +171,7 @@ pub(super) fn glyph(key: Key, face: Face) -> &'static str {
 }
 
 /// The tuning rows of CONTROLLER OPTIONS: (id, label, value text, slider position).
-fn rows(t: Tuning) -> Vec<PadRow> {
+fn rows(t: Tuning, face: Option<Face>) -> Vec<PadRow> {
     let on = |b| if b { "ON" } else { "OFF" }.to_string();
     let slider = |id: &str, label: &str, value: String, at: f64| PadRow {
         id: id.into(),
@@ -133,14 +180,21 @@ fn rows(t: Tuning) -> Vec<PadRow> {
         slider: Some(at.clamp(0., 1.)),
     };
     let choice = |id: &str, label: &str, value: String| PadRow { id: id.into(), label: label.into(), value, slider: None };
+    let confirm = match (face.unwrap_or(Face::Xbox), t.swap_confirm) {
+        (Face::Generic, false) => "BOTTOM".into(),
+        (Face::Generic, true) => "RIGHT".into(),
+        (f, false) => format!("{} (BOTTOM)", f.names()[0]),
+        (f, true) => format!("{} (RIGHT)", f.names()[1]),
+    };
     vec![
         slider("pad.deadZone", "STICK DEAD ZONE", format!("{}%", t.dead_zone), f64::from(t.dead_zone) / 50.),
         slider("pad.sensitivity", "LOOK SENSITIVITY", format!("{}%", t.sensitivity), f64::from(t.sensitivity - 20) / 200.),
         slider("pad.curve", "LOOK RESPONSE CURVE", format!("{:.1}", f64::from(t.curve) / 10.), f64::from(t.curve - 10) / 20.),
         slider("pad.acceleration", "LOOK ACCELERATION", format!("{}%", t.acceleration), f64::from(t.acceleration) / 100.),
         choice("pad.invert", "INVERT LOOK", on(t.invert)),
-        choice("pad.vibration", "VIBRATION", on(t.vibration)),
+        choice("pad.vibration", "VIBRATION", t.vibration.label().into()),
         choice("pad.assist", "AIM ASSIST", on(t.assist)),
+        choice("pad.swapConfirm", "MENU CONFIRM", confirm),
     ]
 }
 
@@ -209,7 +263,7 @@ pub(super) fn page(profile: &Profile, family: GameFamily, tab: &str, face: Optio
             action: binding(family, seat, profile.logical(family, seat, key)).label_in(family).to_uppercase(),
         })
         .collect();
-    PadPage { device: device(face), rows: rows(profile.tuning), buttons }
+    PadPage { device: device(face), rows: rows(profile.tuning, face), buttons }
 }
 
 /// One change from the Options pages. Saves and returns true when the profile changed; a
@@ -226,8 +280,9 @@ pub(super) fn apply(profile: &mut Profile, event: &PadEvent, dir: &Path) -> Resu
             "pad.curve" => t.curve = step(t.curve, *dir, 10, 30),
             "pad.acceleration" => t.acceleration = step(t.acceleration, dir * 5, 0, 100),
             "pad.invert" => t.invert = !t.invert,
-            "pad.vibration" => t.vibration = !t.vibration,
+            "pad.vibration" => t.vibration = t.vibration.step(*dir),
             "pad.assist" => t.assist = !t.assist,
+            "pad.swapConfirm" => t.swap_confirm = !t.swap_confirm,
             _ => {}
         },
         PadEvent::Ratio { id, ratio } => match id.as_str() {
@@ -330,5 +385,104 @@ mod tests {
         layout.swap(0, 2);
         profile.layouts.entry(GameFamily::Swbf2).or_default().insert(seat.tab().into(), layout);
         assert_eq!(hint_texts(&profile, Face::Xbox)[0], "Jetpack: [X] twice to activate, [X] again to deactivate.");
+    }
+
+    #[test]
+    fn vibration_row_cycles_four_levels_and_loads_legacy_bool_files() {
+        use crate::input::controller::VibrationLevel;
+        let dir = std::env::temp_dir().join(format!("bfe-pad-vib-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), br#"{"tuning":{"vibration":false}}"#).unwrap();
+        let mut profile = Profile::load(&dir);
+        assert_eq!(profile.tuning.vibration, VibrationLevel::Off);
+
+        std::fs::write(dir.join(FILE), br#"{"tuning":{"vibration":true}}"#).unwrap();
+        profile = Profile::load(&dir);
+        assert_eq!(profile.tuning.vibration, VibrationLevel::Medium);
+        let shown = page(&profile, GameFamily::Swbf2, "infantry", Some(Face::Nintendo));
+        let vib = shown.rows.iter().find(|r| r.id == "pad.vibration").unwrap();
+        assert_eq!(vib.value, "MEDIUM");
+
+        let step = |dir_step| PadEvent::Step { id: "pad.vibration".into(), dir: dir_step };
+        assert_eq!(apply(&mut profile, &step(1), &dir), Ok(true));
+        assert_eq!(profile.tuning.vibration, VibrationLevel::High);
+        assert_eq!(apply(&mut profile, &step(1), &dir), Ok(true));
+        assert_eq!(profile.tuning.vibration, VibrationLevel::Off);
+        assert_eq!(apply(&mut profile, &step(1), &dir), Ok(true));
+        assert_eq!(profile.tuning.vibration, VibrationLevel::Low);
+        assert_eq!(Profile::load(&dir).tuning.vibration, VibrationLevel::Low);
+        assert_eq!(apply(&mut profile, &step(-1), &dir), Ok(true));
+        assert_eq!(profile.tuning.vibration, VibrationLevel::Off);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_v1_migration_preserves_custom_rebinds_and_updates_untouched_defaults() {
+        use crate::generated_input::ClientAction as Action;
+        use crate::input::controller::Binding;
+        let dir = std::env::temp_dir().join(format!("bfe-pad-mig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Legacy v1 file with only tuning changed (no layouts) gets v2 defaults without rewriting disk.
+        let v1_tuning = br#"{"tuning":{"sensitivity":125,"vibration":true}}"#;
+        std::fs::write(dir.join(FILE), v1_tuning).unwrap();
+        let loaded = Profile::load(&dir);
+        assert_eq!(loaded.layout_version, CURRENT_LAYOUT_VERSION);
+        assert_eq!(loaded.tuning.sensitivity, 125);
+        assert_eq!(
+            binding(GameFamily::Swbf2, ControlContext::Infantry, loaded.logical(GameFamily::Swbf2, ControlContext::Infantry, Key::West)),
+            Binding::Press(Action::Reload)
+        );
+        assert_eq!(
+            binding(GameFamily::Swbf2, ControlContext::Infantry, loaded.logical(GameFamily::Swbf2, ControlContext::Infantry, Key::Rb)),
+            Binding::Press(Action::NextPrimary)
+        );
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), v1_tuning);
+
+        // 2. Legacy v1 file with a customized 2005 infantry layout (player swapped South <-> West)
+        // preserves every physical-button-to-action mapping under v2.
+        let mut custom = Key::BINDABLE;
+        let s_idx = Key::BINDABLE.iter().position(|&k| k == Key::South).unwrap();
+        let w_idx = Key::BINDABLE.iter().position(|&k| k == Key::West).unwrap();
+        custom.swap(s_idx, w_idx);
+        let v1_custom = serde_json::json!({
+            "tuning": { "dead_zone": 20 },
+            "layouts": { "swbf2": { "infantry": custom } }
+        });
+        std::fs::write(dir.join(FILE), serde_json::to_vec(&v1_custom).unwrap()).unwrap();
+        let mut migrated = Profile::load(&dir);
+        let action_for = |p: &Profile, phys: Key| {
+            binding(
+                GameFamily::Swbf2,
+                ControlContext::Infantry,
+                p.logical(GameFamily::Swbf2, ControlContext::Infantry, phys),
+            )
+        };
+        // In v1 this player had: South -> Lock, West -> Jump, Down -> Reload, Lb -> NextPrimary, Rb -> NextSecondary.
+        assert_eq!(action_for(&migrated, Key::South), Binding::Lock);
+        assert_eq!(action_for(&migrated, Key::West), Binding::Press(Action::Jump));
+        assert_eq!(action_for(&migrated, Key::Down), Binding::Press(Action::Reload));
+        assert_eq!(action_for(&migrated, Key::Lb), Binding::Press(Action::NextPrimary));
+        assert_eq!(action_for(&migrated, Key::Rb), Binding::Press(Action::NextSecondary));
+
+        // Saving after any edit writes layout_version = 2 so a subsequent load does not migrate twice.
+        assert_eq!(
+            apply(&mut migrated, &PadEvent::Step { id: "pad.swapConfirm".into(), dir: 1 }, &dir),
+            Ok(true)
+        );
+        let reloaded = Profile::load(&dir);
+        assert!(reloaded.tuning.swap_confirm);
+        assert_eq!(action_for(&reloaded, Key::South), Binding::Lock);
+        assert_eq!(action_for(&reloaded, Key::Lb), Binding::Press(Action::NextPrimary));
+        let shown = page(&reloaded, GameFamily::Swbf2, "infantry", Some(Face::Nintendo));
+        let confirm = shown.rows.iter().find(|r| r.id == "pad.swapConfirm").unwrap();
+        assert_eq!(confirm.value, "A (RIGHT)");
+
+        // Resetting the layout restores the fresh v2 defaults.
+        let reset = PadEvent::ResetLayout { family: GameFamily::Swbf2, tab: "infantry".into() };
+        assert_eq!(apply(&mut migrated, &reset, &dir), Ok(true));
+        assert_eq!(action_for(&migrated, Key::West), Binding::Press(Action::Reload));
+        assert_eq!(action_for(&migrated, Key::Rb), Binding::Press(Action::NextPrimary));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

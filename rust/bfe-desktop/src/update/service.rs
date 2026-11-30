@@ -75,6 +75,9 @@ pub enum Phase {
     Failed,
     /// Updates cannot be installed on this computer as it is ([`Status::line`] says what to do).
     CannotInstall,
+    /// A newer release is out, and this copy was installed by a system package manager (such as
+    /// the Debian package): updates install through the package manager rather than the user folder.
+    PackageManaged,
 }
 
 /// What the menus show about updates. Changes only when [`UpdateService::generation`] does,
@@ -107,6 +110,10 @@ pub struct Status {
     pub elsewhere: bool,
     /// The game checks and downloads by itself.
     pub automatic: bool,
+    /// This copy was installed by a system package manager (such as the Debian package):
+    /// checks still run so the player knows when a new version is out, while installation
+    /// defers to the package manager.
+    pub package_managed: bool,
 }
 
 /// Bytes of the download and the time left, read without allocating.
@@ -177,13 +184,22 @@ impl UpdateService {
         let Some(resolved) = ctx.resolve_active() else {
             return Self::off();
         };
-        let mut status = Status { running: resolved.own_version.clone(), automatic, ..Default::default() };
+        let package_managed = ctx.is_package_managed();
+        let mut status = Status {
+            running: resolved.own_version.clone(),
+            automatic,
+            package_managed,
+            ..Default::default()
+        };
         // An update installed earlier and not running yet (the player said Later, or the
-        // hand-off could not start it): ready at once, before the feed answers.
-        if let Some(waiting) = waiting_version(&ctx) {
-            status.phase = Phase::Ready;
-            status.target = waiting.0;
-            status.notes = waiting.1;
+        // hand-off could not start it): ready at once, before the feed answers. Package-managed
+        // builds defer to the package manager and never hand off into the user folder.
+        if !package_managed {
+            if let Some(waiting) = waiting_version(&ctx) {
+                status.phase = Phase::Ready;
+                status.target = waiting.0;
+                status.notes = waiting.1;
+            }
         }
         let shared = Arc::new(shared(status, automatic));
         let worker = Worker { shared: shared.clone(), ctx: ctx.clone() };
@@ -276,6 +292,9 @@ impl UpdateService {
 }
 
 fn restart_with(shared: &Shared, ctx: &UpdaterContext, after: Option<&str>) -> Result<(), String> {
+    if ctx.is_package_managed() {
+        return Err("installed as a Debian package: update with your package manager".to_string());
+    }
     let status = shared.status.lock().map(|s| s.clone()).unwrap_or_default();
     if status.phase != Phase::Ready {
         return Err("no update is ready".to_string());
@@ -429,6 +448,7 @@ enum Found {
     NotYetHere(String),
     SetAside(String),
     Installed(String, Vec<String>),
+    PackageManaged { release: ChannelRelease, notes: Vec<String> },
     Newer { release: ChannelRelease, manifest: Box<PlatformManifest>, notes: Vec<String> },
 }
 
@@ -514,6 +534,9 @@ impl Worker {
     }
 
     fn log(&self, message: &str) {
+        if self.ctx.is_package_managed() {
+            return;
+        }
         if let Some(resolved) = self.ctx.resolve_active() {
             append_update_log(&resolved.root, Some(&resolved.own_version), message);
         }
@@ -535,6 +558,16 @@ impl Worker {
         }
         if !release.platforms.contains_key(resolved.plat) {
             return Ok(Found::NotYetHere(release.version));
+        }
+        if self.ctx.is_package_managed() {
+            let notes = if !release.notes.is_empty() {
+                release.notes.clone()
+            } else {
+                fetch_manifest(&resolved.feed_url, &release, resolved.plat, self.ctx.fetch_timeout_ms)
+                    .map(|manifest| fetch_notes(&resolved.feed_url, &manifest))
+                    .unwrap_or_default()
+            };
+            return Ok(Found::PackageManaged { release, notes });
         }
         if let Some(found) = installed_versions(&resolved.root, Some(resolved.plat))
             .into_iter()
@@ -579,6 +612,15 @@ impl Worker {
                 s.target = version;
                 s.notes = notes;
                 s.line.clear();
+            }),
+            Found::PackageManaged { release, notes } => self.shared.set(|s| {
+                s.phase = Phase::PackageManaged;
+                s.target = release.version;
+                s.target_release = release.id;
+                s.notes = notes;
+                s.notes_url = release.notes_url.unwrap_or_default();
+                s.not_yet_here.clear();
+                s.line = "Installed as a Debian package: update with your package manager or download the new .deb.".to_string();
             }),
             Found::Newer { release, manifest, notes } => return Some((release, manifest, notes)),
         }

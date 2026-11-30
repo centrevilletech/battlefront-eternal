@@ -78,6 +78,13 @@ pub fn units_droideka_class_in(world_ctx: &mut crate::world::owner::World) -> u3
     (classes.len() - 1) as u32
 }
 
+/// Attaches 2005 ODF tuning to an already-registered droideka class.
+pub fn units_droideka_swbf2_in(world_ctx: &mut crate::world::owner::World, class: u32, swbf2: droideka::Swbf2DroidekaDef) {
+    if let Some(entry) = phase_in(&mut world_ctx.units).droideka_classes.get_mut(class as usize) {
+        entry.set_swbf2(swbf2);
+    }
+}
+
 /// The class and persistent collision caches for one pooled body.
 
 // Droideka construction binds its immutable clip and movement class.
@@ -328,8 +335,32 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                 }
             }
             UnitBody::Droideka(_) => {
-                let mut parts = self.droideka.as_ref().expect("the droideka's class and clips").parts();
-                droideka::tick_input(id, unit, input, h, self, &mut parts);
+                let sprint_held = if unit.human {
+                    if let Some(profile) = self.w.units.infantry.as_ref() {
+                        let reference = super::f3::unit_reference_in(&self.w.units, id);
+                        let life = super::infantry::contact::LifeId { slot: id, slab: reference.gen, generation: unit.generation as u32 };
+                        let mut controls = self.w.input.mailboxes.get_mut(profile.mailbox as usize)
+                            .map(|m| m.infantry_controls(life))
+                            .unwrap_or_default();
+                        if let Some(shadow) = self.w.input.players.shadows.get_mut(id as usize) {
+                            if shadow.swbf2_life == unit.generation {
+                                shadow.swbf2.take_into(&mut controls);
+                            }
+                        }
+                        controls.sprint
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                let dk = self.droideka.as_ref().expect("the droideka's class and clips");
+                let mut parts = dk.parts();
+                let mut swbf2_state = dk.swbf2_state;
+                droideka::tick_input_with_sprint(id, unit, input, sprint_held, &mut swbf2_state, h, self, &mut parts);
+                if let Some(dk) = self.droideka.as_mut() {
+                    dk.swbf2_state = swbf2_state;
+                }
             }
         }
     }

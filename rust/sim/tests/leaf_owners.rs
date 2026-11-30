@@ -16,7 +16,7 @@ fn floor(owner: &mut CollisionOwner, height: f32) -> u32 {
     let index = vec![0, 2, 1, 0, 3, 2];
     let built = build(Positions::F32(&positions), &index);
     owner.state.positions.push(Corners::F32(positions));
-    owner.state.trees.push(Tree { roots: built.roots, positions: 0, index, indexed: true, indirect: built.indirect, polygons: vec![17, 18] });
+    owner.state.trees.push(Tree { roots: built.roots, positions: 0, index, indexed: true, indirect: built.indirect, polygons: vec![17, 18], masks: Vec::new() });
     let world = owner.world_new(0, -1, -1);
     let set = owner.set_new(0, 2, 0.);
     // The loader's immutable bounds and polygon arrays live in this owner.

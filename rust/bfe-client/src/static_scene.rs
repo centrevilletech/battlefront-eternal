@@ -445,6 +445,13 @@ pub(crate) fn moving_props(
     }
 }
 
+fn prop_swbf2_texture(texture: Option<usize>, textures: &[u32], untextured: Option<u32>) -> i32 {
+    match texture {
+        Some(t) => textures[t] as i32,
+        None => untextured.map_or(-1, |t| t as i32),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn props_swbf2(
     bridge: &mut Bridge,
@@ -548,7 +555,7 @@ pub fn props_swbf2(
         }
         row[I::REC_PROGRAM] = program as f64;
         row[I::REC_GEOMETRY] = g as f64;
-        row[I::REC_TEXTURES] = material.texture.map_or(-1., |t| textures[t] as f64);
+        row[I::REC_TEXTURES] = prop_swbf2_texture(material.texture, textures, bridge.untextured_texture) as f64;
         row[I::REC_WORLD..I::REC_WORLD + 16].copy_from_slice(&part.matrix);
 
         let mut lo = [f64::INFINITY; 3];
@@ -1243,5 +1250,12 @@ mod bake_tests {
         assert_eq!(p, vec![0., 1., 1.]);
         // Normal: 0.5 * (1, 0, 0) + 0.5 * (0, 0, -1); the bind inverse's translation does not move it.
         assert_eq!(n, vec![0.5, 0., -0.5]);
+    }
+    #[test]
+    fn the_2005_prop_texture_falls_back_to_white_when_untextured() {
+        let textures = [11u32, 42, 99];
+        assert_eq!(prop_swbf2_texture(Some(1), &textures, Some(7)), 42);
+        assert_eq!(prop_swbf2_texture(None, &textures, Some(7)), 7);
+        assert_eq!(prop_swbf2_texture(None, &textures, None), -1);
     }
 }

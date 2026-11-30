@@ -493,12 +493,6 @@ pub(super) fn replaces_line(replaces: &[bfe_desktop::mods::ModReplacement]) -> S
         .join("\n")
 }
 
-/// Whether a mod carries add-on maps or preparable replacement files that need preparation.
-pub(super) fn record_needs_prepare(record: &bfe_desktop::mods::ModRecord) -> bool {
-    !record.addon_dirs.is_empty()
-        || bfe_desktop::mods::detect::has_preparable_replacements(&record.replaces, record.game)
-}
-
 pub(super) fn missions_line(missions: &[bfe_desktop::mods::ModMission]) -> String {
     let mut maps: Vec<(String, Vec<String>)> = Vec::new();
     for m in missions {
@@ -969,8 +963,11 @@ impl ModsManager {
                         self.game = installed.record.game;
                         self.reload();
                         let name = installed.record.name.clone();
-                        let needs_prep = record_needs_prepare(&installed.record)
-                            && !self.installed.iter().any(|m| m.record.id == id && m.prepared_ready);
+                        let needs_prep = self
+                            .installed
+                            .iter()
+                            .find(|m| m.record.id == id)
+                            .map_or_else(|| installed.needs_prepare(), InstalledMod::needs_prepare);
                         if let Some(gate) = self.join.take() {
                             // Everything the server needs is in: on to the join.
                             for m in &gate.plan.missing {
@@ -1406,7 +1403,7 @@ impl ModsManager {
                     let _ = progress_tx.send(JobEvent::Progress(p.clone()));
                 });
                 if let Ok(installed) = &last {
-                    if record_needs_prepare(&installed.record) && !installed.prepared_ready {
+                    if installed.needs_prepare() {
                         let problem = installed
                             .record
                             .problems
@@ -1430,7 +1427,7 @@ impl ModsManager {
     /// Whether the selected installed mod needs preparing before it can be played.
     pub(super) fn selected_needs_prepare(&self) -> bool {
         self.tab == Tab::Installed
-            && self.shown_rows().get(self.row).is_some_and(|m| record_needs_prepare(&m.record) && !m.prepared_ready)
+            && self.shown_rows().get(self.row).is_some_and(|m| m.needs_prepare())
     }
 
     pub(super) fn toggle_row(&mut self, index: usize) {
@@ -2304,14 +2301,33 @@ mod tests {
     }
 
     #[test]
-    fn preparable_replacement_mods_need_preparation_while_2005_menu_only_replacements_do_not() {
-        let side_repl = record("cobalt-sides", "Cobalt Sides", GameFamily::Swbf2, &["side/rep.lvl"]);
-        assert!(record_needs_prepare(&side_repl));
-        let mut menu_only = record("cobalt-menu", "Cobalt Menu", GameFamily::Swbf2, &["shell.lvl"]);
-        menu_only.replaces[0].kind = ModKind::Interface;
-        assert!(!record_needs_prepare(&menu_only));
-        let mut swbf1_menu = record("amber-menu", "Amber Menu", GameFamily::Swbf1, &["shell.lvl"]);
-        swbf1_menu.replaces[0].kind = ModKind::Interface;
-        assert!(record_needs_prepare(&swbf1_menu));
+    fn preparable_replacement_mods_offer_prepare_while_menu_only_and_prepared_do_not() {
+        let dir = temp_profile("prep-repl");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("cobalt-sides", "Cobalt Sides", GameFamily::Swbf2, &["side/rep.lvl"]));
+        install_record(&ctx, &record("menu-skin", "Menu Skin", GameFamily::Swbf2, &["shell.lvl"]));
+        let mut ready = record("ready-sides", "Ready Sides", GameFamily::Swbf2, &["side/cis.lvl"]);
+        let generation = ctx.current_generation(GameFamily::Swbf2);
+        ready.prepared_generation = Some(generation);
+        install_record(&ctx, &ready);
+        std::fs::create_dir_all(ctx.mods_dir.join("ready-sides").join("prepared").join(generation.to_string())).unwrap();
+
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        assert_eq!(manager.tab, Tab::Installed);
+        let row_of = |m: &ModsManager, id: &str| m.shown_rows().iter().position(|r| r.record.id == id).unwrap();
+
+        manager.row = row_of(&manager, "cobalt-sides");
+        assert!(manager.selected_needs_prepare());
+        assert_eq!(manager.footer_labels().1, "PREPARE");
+
+        manager.row = row_of(&manager, "menu-skin");
+        assert!(!manager.selected_needs_prepare());
+        assert_eq!(manager.footer_labels().1, "");
+
+        manager.row = row_of(&manager, "ready-sides");
+        assert!(!manager.selected_needs_prepare());
+        assert_eq!(manager.footer_labels().1, "");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

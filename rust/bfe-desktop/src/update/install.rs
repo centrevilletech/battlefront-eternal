@@ -32,7 +32,7 @@ use crate::update::state::{
 use crate::update::tree::{
     index_tree, is_valid_sha256, safe_relative_path, sha256_file,
 };
-use crate::update::version::parse_version;
+use crate::update::version::{is_newer, parse_version};
 
 /// Default number of concurrent blob download workers (`6`).
 ///
@@ -478,9 +478,20 @@ impl Drop for StagingLock {
     }
 }
 
+/// Matches the staging folder naming used by Preview 395 and earlier (`<version>-<pid>`),
+/// returning the `<version>` part when the suffix is a decimal process id.
+fn legacy_staging_version(name: &str) -> Option<&str> {
+    let (ver, pid) = name.rsplit_once('-')?;
+    if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && parse_version(ver).is_some() {
+        Some(ver)
+    } else {
+        None
+    }
+}
+
 /// Removes what earlier installations left in `staging` that nobody works on: the folders of
 /// other versions whose lock no copy of the game holds, and folders without a lock (those of
-/// released builds, `<version>-<process>`) once nothing has touched them for an hour.
+/// released builds, `<version>-<process>`) that are older than `keep` or untouched for an hour.
 fn clean_staging(staging_root: &Path, keep: &str) {
     let Ok(entries) = fs::read_dir(staging_root) else {
         return;
@@ -520,16 +531,79 @@ fn clean_staging(staging_root: &Path, keep: &str) {
             continue;
         }
         let path = staging_root.join(name);
+        let legacy_older = legacy_staging_version(name).is_some_and(|ver| is_newer(keep, ver));
         let idle = fs::symlink_metadata(&path)
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|time| time.elapsed().ok())
             .is_some_and(|age| age > Duration::from_secs(3600));
-        if idle {
+        if legacy_older || idle {
             let _ = fs::remove_dir_all(&path);
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+/// Removes leftover staging entries after `settled_version` has settled healthy:
+/// unlocked staging folders for `settled_version` or older (keeping newer resumable partial
+/// downloads intact) and legacy unlocked `<version>-<pid>` folders left by Preview 395 and
+/// earlier when their version is `settled_version` or older (or untouched for an hour).
+pub(crate) fn clean_staging_on_settle(root: &Path, settled_version: &str) -> Vec<String> {
+    let staging_root = root.join("staging");
+    let Ok(entries) = fs::read_dir(&staging_root) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .collect();
+    names.sort();
+    let mut removed = Vec::new();
+    for name in &names {
+        let base = name
+            .strip_suffix(".lock")
+            .or_else(|| name.strip_suffix(".parts"))
+            .unwrap_or(name);
+        let lock_path = staging_root.join(format!("{base}.lock"));
+        if lock_path.exists() {
+            if name.ends_with(".lock") && !is_newer(base, settled_version) {
+                let free = File::options()
+                    .write(true)
+                    .open(&lock_path)
+                    .is_ok_and(|file| {
+                        if file.try_lock().is_ok() {
+                            let _ = file.unlock();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                if free {
+                    let _ = fs::remove_dir_all(staging_root.join(base));
+                    let _ = fs::remove_dir_all(staging_root.join(format!("{base}.parts")));
+                    let _ = fs::remove_file(&lock_path);
+                    removed.push(base.to_string());
+                }
+            }
+            continue;
+        }
+        let path = staging_root.join(name);
+        let legacy_superseded =
+            legacy_staging_version(name).is_some_and(|ver| !is_newer(ver, settled_version));
+        let idle = fs::symlink_metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(3600));
+        if legacy_superseded || idle {
+            let deleted = fs::remove_dir_all(&path).is_ok() || fs::remove_file(&path).is_ok();
+            if deleted {
+                removed.push(name.clone());
+            }
+        }
+    }
+    let _ = fs::remove_dir(&staging_root);
+    removed
 }
 
 /// Sleeps `pause`, or less when the installation is stopped meanwhile.

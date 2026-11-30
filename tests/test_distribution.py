@@ -707,5 +707,90 @@ class DistributionTest(unittest.TestCase):
                 manifest = check_mod.verify_extracted_windows_tree(win_extract, 'win32-x64', run_smoke=False)
                 self.assertEqual(manifest['executable'], 'bfe-client.exe')
 
+    def test_check_packages_refuses_test_key_in_every_package_kind(self):
+        """Every package check in build/native/check-packages.py refuses a test-key client binary."""
+        repo = Path(__file__).parents[1]
+        stage_spec = importlib.util.spec_from_file_location('stage', repo / 'build/native/stage.py')
+        stage_mod = importlib.util.module_from_spec(stage_spec)
+        stage_spec.loader.exec_module(stage_mod)
+        check_spec = importlib.util.spec_from_file_location('check_packages', repo / 'build/native/check-packages.py')
+        check_mod = importlib.util.module_from_spec(check_spec)
+        check_spec.loader.exec_module(check_mod)
+        marker = check_mod.TEST_KEY_MARKER.decode('ascii')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            # 1. Extracted Windows tree (NSIS installer check path).
+            win_extract = root / 'win-extract'
+            (win_extract / 'resources' / 'tools').mkdir(parents=True)
+            (win_extract / 'bfe-client.exe').write_text(f'MZ-client-{marker}')
+            (win_extract / 'resources' / 'tools' / 'content-version.json').write_text('{"state":2,"maps":8,"sides":2}')
+            stage_mod.build_tree_index(win_extract, 'win32-x64')
+            with self.assertRaisesRegex(RuntimeError, 'update-test-key'):
+                check_mod.verify_extracted_windows_tree(win_extract, 'win32-x64', run_smoke=False)
+
+            # 2. Staged Linux tree, fake AppImage, and (when release tools exist) .deb + update payload.
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            client = bin_dir / 'bfe-client'
+            client.write_text(f'#!/bin/sh\n# {marker}\necho "Usage: bfe-client --help"\nexit 0\n')
+            client.chmod(0o755)
+
+            tc = root / 'toolchain/linux-x64'
+            (tc / 'python/bin').mkdir(parents=True)
+            shutil.copy2(sys.executable, tc / 'python/bin/python3')
+            (tc / 'python/bin/python').symlink_to('python3')
+            (tc / 'ffmpeg').mkdir(parents=True)
+            (tc / 'ffmpeg/ffmpeg').write_text('#!/bin/sh\nexit 0\n')
+            (tc / 'ffmpeg/ffmpeg').chmod(0o755)
+
+            staged = root / 'linux-unpacked'
+            subprocess.run([
+                sys.executable, str(repo / 'build/native/stage.py'),
+                '--platform', 'linux-x64',
+                '--client-bin', str(client),
+                '--toolchain-dir', str(tc),
+                '--out-dir', str(staged),
+            ], check=True, stdout=subprocess.DEVNULL)
+
+            with self.assertRaisesRegex(RuntimeError, 'update-test-key'):
+                check_mod.check_staged_dir(staged, 'linux-x64')
+
+            fake_appimage = root / 'Battlefront-Eternal-test.AppImage'
+            fake_appimage.write_text(
+                f'#!/bin/sh\ncp -a "{staged}" squashfs-root\n'
+                f'cp "{repo / "build/native/AppRun"}" squashfs-root/AppRun\n'
+                f'chmod 755 squashfs-root/AppRun\n'
+            )
+            fake_appimage.chmod(0o755)
+            with self.assertRaisesRegex(RuntimeError, 'update-test-key'):
+                check_mod.check_appimage(fake_appimage, 'linux-x64')
+
+            if shutil.which('dpkg-deb'):
+                packages = root / 'packages'
+                subprocess.run([
+                    sys.executable, str(repo / 'build/native/package-linux.py'),
+                    '--staged-dir', str(staged),
+                    '--platform', 'linux-x64',
+                    '--version', '0.1.0-preview.99',
+                    '--out-dir', str(packages),
+                    '--skip-appimage',
+                ], check=True, stdout=subprocess.DEVNULL)
+                with self.assertRaisesRegex(RuntimeError, 'update-test-key'):
+                    check_mod.check_deb(packages / 'Battlefront-Eternal-0.1.0-preview.99-linux-amd64.deb', 'linux-x64')
+
+            if shutil.which('zstd'):
+                payload = root / 'update-linux-x64.tar'
+                subprocess.run([
+                    sys.executable, str(repo / 'build/native/update-payload.py'),
+                    '--tree', str(staged),
+                    '--platform', 'linux-x64',
+                    '--version', '0.1.0-preview.99',
+                    '--out', str(payload),
+                ], check=True, stdout=subprocess.DEVNULL)
+                with self.assertRaisesRegex(RuntimeError, 'update-test-key'):
+                    check_mod.check_update_payload(payload, 'linux-x64')
+
 if __name__ == '__main__':
     unittest.main()

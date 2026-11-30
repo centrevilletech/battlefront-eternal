@@ -159,11 +159,13 @@ pub const SWBF1: &[Entry] = &[
     row(PadKey::Right, &[FOOT, DRIVE, FLY], Binding::Press(Action::SquadFollow)),
 ];
 
-/// The 2005 game's console layout (its Xbox manual, pages 3 to 5). Its white button (left
-/// shoulder) is the next primary weapon and a hero's saber block; its black button (right
-/// shoulder) the next secondary weapon or Force power and the position inside a vehicle.
-/// A gunner's seat inside a hull reads as a turret seat and switches position too. The
-/// starfighter page leaves the white button unused: it loops (a port decision).
+/// The 2005 game's console layout (its Xbox manual, pages 3 to 5, and PS2 controls). On foot,
+/// right shoulder switches the primary weapon and left shoulder switches the secondary weapon
+/// (matching the 2004 layout, the 2005 PS2 layout, and the right/left fire triggers), while
+/// West reloads and D-pad down tracks a target (matching 2004 and modern shooters; Hero,
+/// Vehicle, Starfighter, and Turret keep West on track/lock-on where there is no reload).
+/// On Hero, left shoulder blocks and right shoulder cycles Force powers; inside vehicles and
+/// turrets, right shoulder switches position; in starfighters, left shoulder loops.
 pub const SWBF2: &[Entry] = &[
     row(PadKey::Rt, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Fire(0)),
     row(PadKey::Lt, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Fire(1)),
@@ -176,20 +178,21 @@ pub const SWBF2: &[Entry] = &[
     // A tap crouches; while running it rolls (sampled below).
     row(PadKey::East, &[FOOT, HERO], Binding::Press(Action::Crouch)),
     row(PadKey::East, &[FLY], Binding::Flight(FlightAction::Trick)),
-    row(PadKey::West, &[FOOT, HERO, DRIVE, GUN], Binding::Lock),
+    row(PadKey::West, &[FOOT], Binding::Press(Action::Reload)),
+    row(PadKey::West, &[HERO, DRIVE, GUN], Binding::Lock),
     row(PadKey::West, &[FLY], Binding::Flight(FlightAction::TargetLock)),
-    row(PadKey::Lb, &[FOOT], Binding::Press(Action::NextPrimary)),
+    row(PadKey::Lb, &[FOOT], Binding::Press(Action::NextSecondary)),
     row(PadKey::Lb, &[HERO], Binding::Block),
     row(PadKey::Lb, &[FLY], Binding::Flight(FlightAction::Immelmann)),
-    row(PadKey::Rb, &[FOOT, HERO], Binding::Press(Action::NextSecondary)),
-    row(PadKey::Rb, &[DRIVE, FLY, GUN], Binding::Press(Action::NextPrimary)),
+    row(PadKey::Rb, &[FOOT, DRIVE, FLY, GUN], Binding::Press(Action::NextPrimary)),
+    row(PadKey::Rb, &[HERO], Binding::Press(Action::NextSecondary)),
     row(PadKey::Ls, &[FOOT, HERO], Binding::Sprint),
     row(PadKey::Ls, &[DRIVE], Binding::Boost),
     row(PadKey::Ls, &[FLY, GUN], Binding::Press(Action::Zoom)),
     row(PadKey::Rs, &[FOOT, HERO, DRIVE, GUN], Binding::Press(Action::Zoom)),
     row(PadKey::Rs, &[FLY], Binding::Boost),
     row(PadKey::Up, &[FOOT, DRIVE, FLY], Binding::Squad),
-    row(PadKey::Down, &[FOOT], Binding::Press(Action::Reload)),
+    row(PadKey::Down, &[FOOT], Binding::Lock),
     row(PadKey::Left, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Accept),
     row(PadKey::Right, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Decline),
 ];
@@ -215,13 +218,83 @@ pub fn binding(game: GameFamily, seat: ControlContext, key: PadKey) -> Binding {
         .map_or(Binding::Unbound, |e| e.binding)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VibrationLevel {
+    Off,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl VibrationLevel {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+
+    pub fn gain(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Low => 0.35,
+            Self::Medium => 0.65,
+            Self::High => 1.0,
+        }
+    }
+
+    pub fn is_enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Low => "LOW",
+            Self::Medium => "MEDIUM",
+            Self::High => "HIGH",
+        }
+    }
+
+    pub fn step(self, dir: i32) -> Self {
+        let idx = Self::ALL.iter().position(|&v| v == self).unwrap_or(2) as i32;
+        Self::ALL[(idx + dir).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+impl<'de> Deserialize<'de> for VibrationLevel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = VibrationLevel;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a vibration level (off, low, medium, high) or legacy boolean")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v {
+                    VibrationLevel::Medium
+                } else {
+                    VibrationLevel::Off
+                })
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "off" | "none" => Ok(VibrationLevel::Off),
+                    "low" => Ok(VibrationLevel::Low),
+                    "medium" | "med" | "normal" => Ok(VibrationLevel::Medium),
+                    "high" => Ok(VibrationLevel::High),
+                    other => Err(E::unknown_variant(other, &["off", "low", "medium", "high"])),
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tuning {
     pub dead_zone: u8,
     pub sensitivity: u8,
     pub invert: bool,
-    pub vibration: bool,
+    pub vibration: VibrationLevel,
     /// Aim help where it is allowed: always in Instant Action, online only on a server that
     /// allows it (look slowdown only). On by default, as on the consoles.
     pub assist: bool,
@@ -229,6 +302,9 @@ pub struct Tuning {
     pub curve: u8,
     /// Extra look speed, in percent, reached after holding the look stick fully over for 0.4 s.
     pub acceleration: u8,
+    /// Swap menu confirm and back between South (bottom) and East (right).
+    /// Useful for Nintendo Switch controllers when players prefer A (right) to confirm.
+    pub swap_confirm: bool,
 }
 
 impl Default for Tuning {
@@ -237,10 +313,11 @@ impl Default for Tuning {
             dead_zone: 18,
             sensitivity: 100,
             invert: false,
-            vibration: true,
+            vibration: VibrationLevel::Medium,
             assist: true,
             curve: 20,
             acceleration: 40,
+            swap_confirm: false,
         }
     }
 }
@@ -707,5 +784,44 @@ mod tests {
         // Half a push leaves (0.5 - 0.18) / 0.82 of the travel past the dead zone, then squared.
         let past = (0.5_f64 - 0.18) / 0.82;
         assert!((eased - 24. * past * past).abs() < 1e-6, "the ramp starts again below a full push: {eased}");
+    }
+
+    #[test]
+    fn vibration_levels_scale_step_and_accept_legacy_booleans() {
+        assert_eq!(Tuning::default().vibration, VibrationLevel::Medium);
+        assert_eq!(VibrationLevel::Off.gain(), 0.0);
+        assert!(VibrationLevel::Low.gain() > 0.0 && VibrationLevel::Low.gain() < VibrationLevel::Medium.gain());
+        assert!(VibrationLevel::Medium.gain() < VibrationLevel::High.gain());
+        assert_eq!(VibrationLevel::High.gain(), 1.0);
+        assert_eq!(VibrationLevel::Medium.step(1), VibrationLevel::High);
+        assert_eq!(VibrationLevel::High.step(1), VibrationLevel::Off);
+        assert_eq!(VibrationLevel::Off.step(-1), VibrationLevel::High);
+        let legacy_on: Tuning = serde_json::from_str(r#"{"vibration":true}"#).unwrap();
+        let legacy_off: Tuning = serde_json::from_str(r#"{"vibration":false}"#).unwrap();
+        let low: Tuning = serde_json::from_str(r#"{"vibration":"low"}"#).unwrap();
+        let high: Tuning = serde_json::from_str(r#"{"vibration":"high"}"#).unwrap();
+        assert_eq!(legacy_on.vibration, VibrationLevel::Medium);
+        assert_eq!(legacy_off.vibration, VibrationLevel::Off);
+        assert_eq!(low.vibration, VibrationLevel::Low);
+        assert_eq!(high.vibration, VibrationLevel::High);
+    }
+
+    #[test]
+    fn swbf2_infantry_defaults_align_shoulders_and_west_reload() {
+        use ControlContext::{Jedi, Turret, Vehicle};
+        for game in [Swbf1, Swbf2] {
+            assert_eq!(binding(game, Infantry, PadKey::Rt), Binding::Fire(0));
+            assert_eq!(binding(game, Infantry, PadKey::Lt), Binding::Fire(1));
+            assert_eq!(binding(game, Infantry, PadKey::Rb), Binding::Press(Action::NextPrimary));
+            assert_eq!(binding(game, Infantry, PadKey::Lb), Binding::Press(Action::NextSecondary));
+            assert_eq!(binding(game, Infantry, PadKey::West), Binding::Press(Action::Reload));
+        }
+        assert_eq!(binding(Swbf2, Infantry, PadKey::Down), Binding::Lock);
+        assert_eq!(binding(Swbf2, Jedi, PadKey::Lb), Binding::Block);
+        assert_eq!(binding(Swbf2, Jedi, PadKey::Rb), Binding::Press(Action::NextSecondary));
+        assert_eq!(binding(Swbf2, Jedi, PadKey::West), Binding::Lock);
+        assert_eq!(binding(Swbf2, Vehicle, PadKey::Rb), Binding::Press(Action::NextPrimary));
+        assert_eq!(binding(Swbf2, Starfighter, PadKey::West), Binding::Flight(FlightAction::TargetLock));
+        assert_eq!(binding(Swbf2, Turret, PadKey::West), Binding::Lock);
     }
 }

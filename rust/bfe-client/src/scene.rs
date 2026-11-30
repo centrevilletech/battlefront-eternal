@@ -1434,6 +1434,10 @@ impl Scene {
         let empty = bridge.r.core.add_texture(resources.texture(empty)?);
         let neutral = resources.world_fallback(true)?;
         let neutral = bridge.r.core.add_texture(resources.texture(neutral)?);
+        if is_swbf2 {
+            let white = resources.white_fallback()?;
+            bridge.untextured_texture = Some(bridge.r.core.add_texture(resources.texture(white)?));
+        }
         // buildWorld attaches canopy footprints before native source admission.
         // Zero state rows retain the authored billboard LOD in this inspector;
         // the existing tree descriptor still owns grouping and mask geometry.
@@ -2530,6 +2534,9 @@ impl Scene {
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
         camera:&mut MapCamera,dt:f64, camera_dt:f64) {
         (self.infantry.present)(self, receiver, replay, history, camera, dt, camera_dt);
+        if let Some(resources) = &mut self.online {
+            resources.rumble_feed.frame(receiver, replay, &resources.hud, dt);
+        }
     }
     fn present_classic(&mut self, receiver:&crate::online::receiver::Receiver,
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,

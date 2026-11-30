@@ -20,6 +20,8 @@ mod recon;
 mod commands;
 mod hull_state;
 mod hull_correction;
+mod melee;
+pub use melee::{PredictedMelee, Swbf2MeleeAuthority};
 #[cfg(test)]
 mod swbf2_tests;
 
@@ -106,6 +108,16 @@ pub struct ClientPrediction {
     /// A 2005 soldier's class tuning and the replay's copy of his energy,
     /// sprint and roll; restored from the soldier body 0x82 with the rest of the body.
     swbf2: Option<(Swbf2Tuning, Swbf2State)>,
+    /// Optional 2005 hero melee combo machine and reconciliation history.
+    swbf2_melee: Option<Box<melee::Swbf2Melee>>,
+    /// Last acknowledged held 2005 controls at `authority_tick` supplied for the current frame.
+    swbf2_frame_held_controls: crate::units::infantry::Controls,
+    /// Running held 2005 controls carried across continuation frames.
+    swbf2_controls_held: crate::units::infantry::Controls,
+    /// Per-command 2005 controls aligned 1-to-1 with `commands` in the current frame.
+    swbf2_cmd_controls: Vec<crate::units::infantry::Controls>,
+    /// Server-published `0x0205`/`0x0206` combat facts for zero-wire-change reconciliation.
+    swbf2_authority: Option<Swbf2MeleeAuthority>,
 }
 
 impl ClientPrediction {
@@ -122,6 +134,10 @@ impl ClientPrediction {
         self.configured = true; self.life = None;
         if let Some(h) = &mut self.hull { h.reset(); }
         self.swbf2 = None;
+        self.swbf2_melee = None;
+        self.swbf2_authority = None;
+        self.swbf2_frame_held_controls = Default::default();
+        self.swbf2_controls_held = Default::default();
         self.arsenal.soldier_abilities = false;
         Ok(())
     }
@@ -131,20 +147,60 @@ impl ClientPrediction {
         if self.kind != SOLDIER || self.actor.family() != bfe_family::GameFamily::Swbf2 { return Err(INVALID); }
         tuning.validate().map_err(|e| e.message())?;
         self.swbf2 = Some((tuning, Swbf2State::new(&tuning)));
+        self.swbf2_melee = None;
+        self.swbf2_authority = None;
+        self.swbf2_frame_held_controls = Default::default();
+        self.swbf2_controls_held = Default::default();
         self.arsenal.soldier_abilities = true;
         self.life = None;
         Ok(())
     }
+    /// Install (or clear) the active 2005 class's melee [`crate::combat::combo::ComboMachine`]
+    /// so own-hero swings, lunges, stick locks, and jump slams are predicted through the
+    /// simulation's own combo step.
+    pub fn configure_swbf2_melee(&mut self, machine: Option<crate::combat::combo::ComboMachine>) {
+        self.swbf2_melee = machine.map(|m| Box::new(melee::Swbf2Melee::new(m)));
+        self.swbf2_authority = None;
+        self.life = None;
+    }
+    /// Supply per-command 2005 soldier controls (aligned with `commands`) and the newest
+    /// published `0x0205`/`0x0206` authority facts before calling `predict_session`.
+    pub fn set_swbf2_frame_inputs(
+        &mut self,
+        held: crate::units::infantry::Controls,
+        commands: &[crate::units::infantry::Controls],
+        authority: Option<Swbf2MeleeAuthority>,
+    ) {
+        self.swbf2_frame_held_controls = held_controls_only(held);
+        self.swbf2_cmd_controls.clear();
+        self.swbf2_cmd_controls.extend_from_slice(commands);
+        self.swbf2_authority = authority;
+    }
     /// The replay's current 2005 movement state (energy for the HUD).
     pub fn swbf2_state(&self) -> Option<&Swbf2State> { self.swbf2.as_ref().map(|(_, state)| state) }
+    /// The replay's current predicted 2005 hero melee pose, if a melee class is configured.
+    pub fn swbf2_melee(&self) -> Option<PredictedMelee> {
+        self.swbf2_melee.as_deref().map(melee::Swbf2Melee::predicted)
+    }
     /// The yaw multiplier the next look of the replayed 2005 soldier gets: his class's row for the state
-    /// he is in (a thrown, tumbling or sliding one turns at the tumble row, the stand-up is a lock), the
-    /// rule the authority applies. The replay carries no melee combo, so no combo factor. None for a
-    /// 2004 soldier, a droideka, or before any correction.
+    /// he is in (a thrown, tumbling or sliding one turns at the tumble row, the stand-up is a lock),
+    /// times any active melee combo's turn factor. None for a 2004 soldier, a droideka, or before any correction.
     pub fn swbf2_look_scale(&self) -> Option<f64> {
         let (tuning, state) = self.swbf2.as_ref()?;
         let UnitBody::Soldier(s) = &self.actor.unit.soldier else { return None };
-        Some(look_scale(tuning, state, s))
+        let combo_turn = match self.swbf2_melee.as_deref() {
+            Some(melee) if state.tumble.is_none() => melee.turn_factor,
+            _ => 1.0,
+        };
+        Some(crate::units::infantry::look_turn_scale(
+            tuning.turn_scales(),
+            s.posture,
+            s.air,
+            state.sprint_time.is_some(),
+            state.roll.is_some(),
+            state.is_tumble_look(),
+            combo_turn,
+        ))
     }
     // WeaponPrediction.begin resolved the arsenal's definitions before ticks.
     // Loading the same IDs here lets the proven weapon kernel keep its class
@@ -184,6 +240,7 @@ impl ClientPrediction {
         self.output.reserve(32768); self.before.reserve(4096);
         self.flags.reserve(bodies); self.correction.reserve(2200);
         self.notices.reserve(16384); self.barrels.reserve(128); self.crowd.reserve(1024 * ClientCrowd::WORDS);
+        self.swbf2_cmd_controls.reserve(128);
         self.arsenal.reserve_native(weapons);
     }
 
@@ -563,6 +620,17 @@ impl ClientPrediction {
             }
             let swbf2 = self.swbf2.as_mut().expect("swbf2 prediction state");
             restore_swbf2(&mut self.actor.unit.soldier, &self.correction, swbf2)?;
+            self.swbf2_controls_held = self.swbf2_frame_held_controls;
+            if let (Some(melee), UnitBody::Soldier(s)) = (self.swbf2_melee.as_deref_mut(), &self.actor.unit.soldier) {
+                melee.reconcile(
+                    same_life,
+                    frame.authority_tick,
+                    self.swbf2_authority,
+                    self.swbf2_controls_held,
+                    s,
+                    &swbf2.1,
+                );
+            }
             self.actor.combat.kick = Kick { rate: frame.kick[0], hold: frame.kick[1], offset: frame.kick[2] };
             self.arsenal.input.clear();
             self.arsenal.input.extend_from_slice(span(words, frame.weapons_at, frame.weapons_words, 1)?);
@@ -579,11 +647,19 @@ impl ClientPrediction {
         let mut last = from;
         let mut mine = false;
         let mut checkpoint_held = self.held;
-        for row in commands.chunks_exact(ClientCommand::WORDS) {
+        let mut checkpoint_controls = self.swbf2_controls_held;
+        let has_cmd_controls = self.swbf2_cmd_controls.len() == commands.len() / ClientCommand::WORDS;
+        for (cmd_idx, row) in commands.chunks_exact(ClientCommand::WORDS).enumerate() {
             let c = ClientCommand::take(row, &[]);
             if c.sequence <= after { continue; }
             self.sequence = c.sequence;
             checkpoint_held = c.held;
+            if has_cmd_controls {
+                checkpoint_controls = held_controls_only(self.swbf2_cmd_controls[cmd_idx]);
+                if c.held & (1 << ClientHeld::Primary as u32) == 0 {
+                    checkpoint_controls.melee_held &= !crate::combat::combo::ComboButton::Fire.bit();
+                }
+            }
             if c.generation == frame.generation { mine = true; last = last.max(c.tick); }
         }
         if mine && last == from { last = from + 1.0; }
@@ -592,6 +668,10 @@ impl ClientPrediction {
         let mut invert = frame.invert;
         self.notices.clear(); self.before.clear();
         let mut result = ClientResult { tick: from, continued, sequence: self.sequence, held: self.held, ..ClientResult::default() };
+        if !continued && frame.check_tick == frame.authority_tick {
+            result.check_found = true;
+            result.check_position = { let p = self.actor.unit.position(); [p.x, p.y, p.z] };
+        }
         let mut tick = from + 1.0;
         while mine && tick <= last {
             let start = index;
@@ -600,8 +680,10 @@ impl ClientPrediction {
             let mut ids = [0.0; 2];
             let mut press_sequences = [0.0; 2];
             let mut tick_sequence = 0.0;
+            let mut tick_controls = held_controls_only(self.swbf2_controls_held);
             while index < commands.len() / ClientCommand::WORDS {
-                let at = index * ClientCommand::WORDS;
+                let cmd_idx = index;
+                let at = cmd_idx * ClientCommand::WORDS;
                 let c = ClientCommand::take(&commands[at..], &[]);
                 if c.sequence <= after { index += 1; continue; }
                 if c.tick > tick { break; }
@@ -612,7 +694,32 @@ impl ClientPrediction {
                     counts[channel] = counts[channel].saturating_add(n); if n != 0 { ids[channel] = id; press_sequences[channel] = c.sequence; }
                 }
                 if c.tick == tick && tick_sequence == 0.0 { tick_sequence = c.sequence; }
+                if has_cmd_controls {
+                    let cc = self.swbf2_cmd_controls[cmd_idx];
+                    tick_controls.roll |= cc.roll;
+                    tick_controls.block_pressed |= cc.block_pressed;
+                    tick_controls.lock_pressed |= cc.lock_pressed;
+                    tick_controls.melee_pressed |= cc.melee_pressed;
+                    tick_controls.offhand_pressed |= cc.offhand_pressed;
+                    if c.sent {
+                        let mut held_c = held_controls_only(cc);
+                        tick_controls.sprint = held_c.sprint;
+                        tick_controls.block = held_c.block;
+                        tick_controls.hold_to_block = held_c.hold_to_block;
+                        tick_controls.melee_held = held_c.melee_held;
+                        // A single-tick click leaves Primary up on the held bitmap, so subsequent
+                        // idle gap ticks must not keep Fire latched.
+                        if c.held & (1 << ClientHeld::Primary as u32) == 0 {
+                            held_c.melee_held &= !crate::combat::combo::ComboButton::Fire.bit();
+                        }
+                        self.swbf2_controls_held = held_c;
+                    }
+                }
                 if c.sent { self.held = c.held; mouse_scale = if c.has_mouse_scale {c.mouse_scale}else{mouse_scale}; invert = c.invert.unwrap_or(invert); }
+            }
+            if !has_cmd_controls {
+                tick_controls.sprint = self.held & SPRINT != 0;
+                tick_controls.roll = action(actions, Action::Roll);
             }
             if tick == last {
                 append_actor(&mut self.before, &self.actor.unit.soldier);
@@ -651,16 +758,85 @@ impl ClientPrediction {
                 UnitBody::Soldier(s) => (s.air.is_some_and(|a| a != Air::Jet), s.dive != 0.0, s.lock),
                 UnitBody::Droideka(_) => (false, false, 0.0),
             };
-            // A 2005 soldier: the held sprint and this tick's roll press, as
-            // the authority read them from the same commands.
+            // A 2005 soldier: the held sprint, roll, and (for melee heroes) combo controls,
+            // run through the exact same movement and combo step as the authority.
             let (tuning, state) = self.swbf2.as_mut().expect("swbf2 prediction state");
-            let swbf2 = Some(Swbf2Step {
-                // The predicted soldier is the player's own: a player's turn rows, never a bot's.
-                actions: Swbf2Actions { sprint: self.held & SPRINT != 0, roll: action(actions, Action::Roll), ai: false },
-                tuning, state, override_: None });
-            let can_fire = self.actor.step(collision, frame.world as usize, frame.ignored as i64, &self.flags,
-                1.0 / 60.0, (0.0, V3::ZERO, false), frame.movement, frame.shield,
-                frame.underwater, action(actions, Action::FireSecondary), airborne, dive, lock, swbf2)?;
+            if let UnitBody::Soldier(s) = &self.actor.unit.soldier {
+                state.end_windows_the_body_left(crate::units::soldier::body_facts(s));
+            }
+            let tumbling = state.tumble.is_some()
+                || matches!(&self.actor.unit.soldier, UnitBody::Soldier(s) if s.air == Some(Air::Thrown));
+            let choked = !tumbling && self.swbf2_authority.is_some_and(|a| a.choked);
+            if tumbling {
+                self.actor.unit.input.forward = 0.0;
+                self.actor.unit.input.right = 0.0;
+                self.actor.unit.input.turn = 0.0;
+                self.actor.unit.input.pitch = 0.0;
+                self.actor.unit.input.jump = false;
+                self.actor.unit.input.crouch = false;
+                self.actor.unit.input.prone = false;
+                tick_controls = crate::units::infantry::Controls::default();
+                if let Some(melee) = self.swbf2_melee.as_deref_mut() {
+                    melee.reset_for_tumble();
+                }
+            } else if choked {
+                self.actor.unit.input.forward = 0.0;
+                self.actor.unit.input.right = 0.0;
+                self.actor.unit.input.jump = false;
+                self.actor.unit.input.crouch = false;
+                tick_controls = crate::units::infantry::Controls {
+                    hold_to_block: tick_controls.hold_to_block,
+                    ..crate::units::infantry::Controls::default()
+                };
+            }
+            let can_fire = if self.kind == SOLDIER && !tumbling && self.swbf2_melee.is_some() {
+                let melee = self.swbf2_melee.as_deref_mut().expect("checked");
+                let base = crate::units::soldier::profile_input(&self.actor.unit.input, true);
+                let mut cmd = melee.buttons.input(tick_controls, base.forward, base.right);
+                if self.swbf2_authority.is_some_and(|a| a.saber_locked) {
+                    let fire = crate::combat::combo::ComboButton::Fire.bit()
+                        | crate::combat::combo::ComboButton::FireSecondary.bit();
+                    cmd.buttons_held &= !fire;
+                    cmd.buttons_pressed &= !fire;
+                }
+                let actions_swbf2 = Swbf2Actions {
+                    sprint: tick_controls.sprint,
+                    roll: tick_controls.roll,
+                    ai: false,
+                };
+                let (out, permission) = self.actor.step_swbf2_combo(
+                    collision,
+                    actors::ComboStep {
+                        world: frame.world as usize,
+                        ignored: frame.ignored as i32,
+                        flags: &self.flags,
+                        dt: 1.0 / 60.0,
+                        machine: &melee.machine,
+                        combo_input: &cmd,
+                        tuning,
+                        actions: actions_swbf2,
+                        carrying: false,
+                    },
+                    &mut melee.state,
+                    state,
+                )?;
+                melee.swing_turn = out.swing_turn;
+                melee.turn_factor = melee.machine.active_turn_factor(&melee.state);
+                melee.record(tick);
+                permission
+            } else {
+                let swbf2 = Some(Swbf2Step {
+                    // The predicted soldier is the player's own: a player's turn rows, never a bot's.
+                    actions: Swbf2Actions { sprint: tick_controls.sprint, roll: tick_controls.roll, ai: false },
+                    tuning, state, override_: None });
+                let permission = self.actor.step(collision, frame.world as usize, frame.ignored as i64, &self.flags,
+                    1.0 / 60.0, (0.0, V3::ZERO, false), frame.movement, frame.shield,
+                    frame.underwater, action(actions, Action::FireSecondary), airborne, dive, lock, swbf2)?;
+                if let Some(melee) = self.swbf2_melee.as_deref_mut() {
+                    melee.record(tick);
+                }
+                permission
+            };
             // A 2005 soldier's completed movement tick decides whether his
             // firearms may fire in it, as on the authority.
             let fire_refused = !can_fire;
@@ -716,6 +892,7 @@ impl ClientPrediction {
         }
         self.output.clear(); self.output.resize(ClientResult::WORDS, 0.0);
         self.held = checkpoint_held;
+        self.swbf2_controls_held = checkpoint_controls;
         result.tick = self.tick; result.held = self.held;
         result.actor_at = append_actor(&mut self.output, &self.actor.unit.soldier);
         result.actor_words = match self.kind { SOLDIER => Soldier::WORDS, _ => Droideka::WORDS } as u32;
@@ -891,10 +1068,21 @@ fn separate(body: &mut UnitBody, identity: f64, crowd: &mut [f64]) {
 }
 
 /// The authority's turn multiplier of a 2005 soldier's look at the start of a tick (`look_turn_scale`).
+#[cfg(test)]
 pub(crate) fn look_scale(tuning: &Swbf2Tuning, state: &Swbf2State, soldier: &Soldier) -> f64 {
     crate::units::infantry::look_turn_scale(
         tuning.turn_scales(), soldier.posture, soldier.air,
         state.sprint_time.is_some(), state.roll.is_some(), state.is_tumble_look(), 1.0)
+}
+
+fn held_controls_only(controls: crate::units::infantry::Controls) -> crate::units::infantry::Controls {
+    crate::units::infantry::Controls {
+        sprint: controls.sprint,
+        block: controls.block,
+        hold_to_block: controls.hold_to_block,
+        melee_held: controls.melee_held,
+        ..Default::default()
+    }
 }
 
 // restoreCompactSoldier / restoreDroidekaState decode the existing wire

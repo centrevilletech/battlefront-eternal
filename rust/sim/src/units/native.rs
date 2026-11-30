@@ -2,7 +2,7 @@
 //! once through the pose sampler; casts and gathers use the same collision
 //! world and body flags as the soldiers' movement.
 
-use super::droideka::{DroidekaDef, DroidekaParts, ModeClips};
+use super::droideka::{DroidekaDef, DroidekaParts, ModeClips, Swbf2DroidekaDef, Swbf2DroidekaState};
 use super::world::CastHit;
 use crate::collision::spheres::{self, GatherCache, Gathered};
 use crate::collision::{self, broad, MISS, TERRAIN};
@@ -23,6 +23,10 @@ impl DroidekaClass {
         DroidekaParts { def: self.def, clips: self.clips.clone(), rig: None }
     }
 
+    pub fn set_swbf2(&mut self, swbf2: Swbf2DroidekaDef) {
+        self.def.swbf2 = Some(swbf2);
+    }
+
     /// Five optional class numbers as (present, value), followed by the
     /// fourteen modes' pose-sampler clip ids (-1 for a missing clip).
     pub fn read(poses: &crate::pose::State, row: &[f64]) -> Self {
@@ -31,6 +35,7 @@ impl DroidekaClass {
             max_pitch_speed:input.max_pitch_speed,ball_turn_speed:input.ball_turn_speed,
             ball_max_lean:input.ball_max_lean,ball_acceleration:input.ball_acceleration,
             ball_rolling_friction:input.ball_rolling_friction,
+            swbf2: None,
         };
         let by_mode = std::array::from_fn(|i| {
             let id = input.clips[i];
@@ -51,6 +56,7 @@ pub struct DroidekaBody {
     clips: Rc<ModeClips>,
     caches: [GatherCache; 2],
     gathered: Gathered,
+    pub swbf2_state: Swbf2DroidekaState,
 }
 
 impl DroidekaBody {
@@ -67,7 +73,8 @@ impl DroidekaBody {
         // Dense authored polygons receive their exact immutable capacities
         // while loading, without observing or invalidating a live gather.
         gathered.prepare_dense(collision, world, 16);
-        Self { def: class.def, clips: class.clips.clone(), caches, gathered }
+        let swbf2_state = Swbf2DroidekaState::full(class.def.swbf2.as_ref());
+        Self { def: class.def, clips: class.clips.clone(), caches, gathered, swbf2_state }
     }
 
     /// The body's native tick needs its clips. The gun rig is still posed
@@ -81,8 +88,8 @@ impl DroidekaBody {
     // gather into a second set of growable vectors at each collision pass.
     pub fn visit_gathered(&mut self, s: &collision::State, flags: &[u8], world: usize, center: &Vector3, radius: f64,
         cache: usize, visit: &mut dyn FnMut(bool, f64, &[Vector3; 3])) {
-        spheres::gather(s, world, [center.x, center.y, center.z], radius, None,
-            Some(&mut self.caches[cache]), -1, flags, &mut self.gathered);
+        spheres::gather_masked(s, world, [center.x, center.y, center.z], radius, None,
+            Some(&mut self.caches[cache]), None, flags, bfe_content::collision::mask::SOLDIER, &mut self.gathered);
         for polygon in self.gathered.list() {
             for triangle in &polygon.tris {
                 visit(polygon.moving, polygon.id, &[v3(triangle.a), v3(triangle.b), v3(triangle.c)]);
@@ -101,6 +108,10 @@ pub fn cast_in(world_ctx: &mut crate::world::owner::World, world: usize, origin:
 }
 
 pub fn cast_static_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, direction: &Vector3, far: f64, static_only: bool) -> Option<CastHit> {
+    cast_static_masked_in(world_ctx, world, origin, direction, far, static_only, bfe_content::collision::mask::SOLDIER)
+}
+
+pub fn cast_static_masked_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, direction: &Vector3, far: f64, static_only: bool, category: u8) -> Option<CastHit> {
     let s = &mut world_ctx.collision.state;
     let ray = collision::Ray { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z };
     let candidates = &mut world_ctx.collision.candidates;
@@ -110,7 +121,7 @@ pub fn cast_static_in(world_ctx: &mut crate::world::owner::World, world: usize, 
     for (i, flag) in enabled.iter_mut().enumerate().take(count) {
         *flag = flags[candidates[i] as usize];
     }
-    let (code, hit) = collision::world_cast_ray_in(s, world, &ray, far, v8math::hypot(direction.x, direction.z), &candidates[..count], &enabled[..count]);
+    let (code, hit) = collision::world_cast_ray_masked(s, world, &ray, far, v8math::hypot(direction.x, direction.z), &candidates[..count], &enabled[..count], category);
     if code == MISS {
         None
     } else {
@@ -156,7 +167,7 @@ pub fn blast_sight_blocked_in(world_ctx: &mut crate::world::owner::World, world:
     let count = broad::world_candidates_near_into(s, world, &ray, span, ignored, true, false, candidates);
     let flags = world_ctx.movement.flags_mut();
     for (i, flag) in enabled.iter_mut().enumerate().take(count) { *flag = flags[candidates[i] as usize]; }
-    let (_, hit) = collision::world_cast_fixed_ray_in(s, world, &ray, span, &candidates[..count], &enabled[..count]);
+    let (_, hit) = collision::world_cast_fixed_ray_masked(s, world, &ray, span, &candidates[..count], &enabled[..count], bfe_content::collision::mask::ORDNANCE);
     if hit.is_some_and(|hit| hit.distance < span - 0.05) {
         return true;
     }
@@ -187,8 +198,8 @@ pub(crate) fn ordnance_cast_parts_in(collision_owner: &mut collision::CollisionO
     // CollisionWorld.castMoving excludes terrain and fixed meshes as well as
     // fixed body candidates. Bolts already retained their static impact at
     // launch; treating it as a moving hit would overwrite its terrain surface.
-    let (code, h) = if moving { collision::world_cast_moving_ray_in(s, world, &ray, far, &candidates[..count], &enabled[..count]) }
-        else { collision::world_cast_ray_in(s, world, &ray, far, v8math::hypot(direction[0], direction[2]), &candidates[..count], &enabled[..count]) };
+    let (code, h) = if moving { collision::world_cast_moving_ray_masked(s, world, &ray, far, &candidates[..count], &enabled[..count], bfe_content::collision::mask::ORDNANCE) }
+        else { collision::world_cast_ray_masked(s, world, &ray, far, v8math::hypot(direction[0], direction[2]), &candidates[..count], &enabled[..count], bfe_content::collision::mask::ORDNANCE) };
     if code == MISS {return None;}
     // A stale or unknown body identity is rejected rather than indexed.
     let body=if code >= 0 {Some(fleet.collision.as_ref()?.kernel_reference(code as usize)?)}else{None};

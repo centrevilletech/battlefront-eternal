@@ -1298,3 +1298,74 @@ fn kill_feed_uses_localized_forms_and_pipe_fallback_without_weapon_labels() {
     assert!(first_x(&surface, 944).unwrap() < first_x(&surface, 950).unwrap());
     assert!(first_x(&surface, 943).is_none());
 }
+
+#[test]
+fn scoreboard_headers_show_reinforcements_in_conquest_and_sort_rows_by_score() {
+    let mut v = view();
+    v.phase = Phase::Ended(Outcome::Draw);
+    v.player = 2;
+    v.teams[0].score = 0;
+    v.teams[0].reinforcements = Some(147);
+    v.teams[0].show_score = false;
+    v.teams[1].score = 9;
+    v.teams[1].reinforcements = Some(82);
+    v.teams[1].show_score = true;
+    let rows = [
+        ScoreRow {
+            player: 0,
+            team: 7,
+            name: "Z",
+            score: 4,
+            kills: 2,
+            deaths: 1,
+            assists: 0,
+            ping: None,
+        },
+        ScoreRow {
+            player: 1,
+            team: 7,
+            name: "Q",
+            score: 12,
+            kills: 5,
+            deaths: 0,
+            assists: 0,
+            ping: None,
+        },
+        ScoreRow {
+            player: 2,
+            team: 7,
+            name: "W",
+            score: 4,
+            kills: 2,
+            deaths: 1,
+            assists: 0,
+            ping: None,
+        },
+    ];
+    v.scores = &rows;
+    let mut s = Screens::new(Catalog::default(), "bf2");
+    let mut surface = OwnedUiSurface::default();
+    // Mark digits in header font (font 3) and player names in row font (font 1).
+    for (ch, page) in [(b'4', 961), (b'7', 962), (b'8', 963), (b'9', 964)] {
+        surface.fonts[3].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
+    }
+    for (ch, page) in [(b'Q', 971), (b'W', 972), (b'Z', 973)] {
+        surface.fonts[1].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
+    }
+    s.draw(&mut surface, &v, [1024., 768.], 0.);
+    // Team 0 (!show_score) drew reinforcements "147"; Team 1 (show_score) drew score "9", not "82".
+    assert!(surface.batch.draws.iter().any(|d| d.texture == 961));
+    assert!(surface.batch.draws.iter().any(|d| d.texture == 962));
+    assert!(surface.batch.draws.iter().any(|d| d.texture == 964));
+    assert!(!surface.batch.draws.iter().any(|d| d.texture == 963));
+    // Row order: "Q" (12 pts) above "W" (local, 4 pts) above "Z" (bot, 4 pts).
+    // In batch coordinates +y is up, so higher rows have larger y.
+    let first_y = |tex: u32| {
+        let d = surface.batch.draws.iter().find(|d| d.texture == tex)?;
+        Some(surface.batch.position[d.first / 6 * 12 + 1])
+    };
+    let y_q = first_y(971).unwrap();
+    let y_w = first_y(972).unwrap();
+    let y_z = first_y(973).unwrap();
+    assert!(y_q > y_w && y_w > y_z, "y_q={y_q} y_w={y_w} y_z={y_z}");
+}

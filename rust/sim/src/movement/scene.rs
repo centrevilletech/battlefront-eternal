@@ -6,9 +6,10 @@
 //! place in the world's order, before the tick.
 
 use super::soldier::{js_hypot2, PART_CACHES, V3};
-use crate::collision::spheres::{closest_point_to_point, gather, ground, overlaps_sphere, GatherCache, Gathered, Polygon, Tri};
-use crate::collision::{triangle_normal, world_candidates_into, world_cast_ray_in, State, MISS, TERRAIN};
+use crate::collision::spheres::{closest_point_to_point, gather_masked, ground, overlaps_sphere_masked, GatherCache, Gathered, Polygon, Tri};
+use crate::collision::{triangle_normal, world_candidates_into, world_cast_ray_masked, State, MISS, TERRAIN};
 use crate::collision::MAX_BODIES;
+use bfe_content::collision::mask;
 
 /// What a contact may hurt him on: terrain counts in
 /// full, a building's or prop's upward share only; a moving body not at all.
@@ -97,7 +98,7 @@ impl Scene<'_> {
     /// gather(center, radius, false, the part's cache, ignore): the polygons
     /// near a body sphere, in `polygons()`.
     pub fn gather(&mut self, center: V3, radius: f64, cache: usize, ignore: i64) -> usize {
-        gather(self.s, self.world, center.arr(), radius, None, Some(&mut self.caches[cache]), ignore, self.flags, self.gathered)
+        gather_masked(self.s, self.world, center.arr(), radius, None, Some(&mut self.caches[cache]), usize::try_from(ignore).ok(), self.flags, mask::SOLDIER, self.gathered)
     }
 
     pub fn polygons(&self) -> &[Polygon] {
@@ -121,7 +122,7 @@ impl Scene<'_> {
 
     /// overlapsSphere(center, radius): whether anything comes within radius.
     pub fn overlaps_sphere(&mut self, center: V3, radius: f64) -> bool {
-        overlaps_sphere(self.s, self.world, center.arr(), radius, -1, self.flags)
+        overlaps_sphere_masked(self.s, self.world, center.arr(), radius, None, self.flags, mask::SOLDIER)
     }
 }
 
@@ -132,7 +133,7 @@ fn cast_in(s: &mut State, world: usize, flags: &[u8], origin: V3, direction: V3,
         for c in 0..count {
             enabled[c] = flags[candidates[c] as usize];
         }
-        let (code, hit) = world_cast_ray_in(s, world, &ray, far, js_hypot2(direction.x, direction.z), &candidates[..count], &enabled[..count]);
+        let (code, hit) = world_cast_ray_masked(s, world, &ray, far, js_hypot2(direction.x, direction.z), &candidates[..count], &enabled[..count], mask::SOLDIER);
         if code == MISS {
             return None;
         }

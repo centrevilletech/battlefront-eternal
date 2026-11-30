@@ -74,7 +74,7 @@ impl<M:Math> cameras::Cast for CastWorld<'_, M> {
                 flags.get(slot).copied().unwrap_or(0)
             };
         }
-        let (code, hit) = c::world_cast_ray_in(
+        let (code, hit) = c::world_cast_ray_masked(
             s,
             self.world,
             &ray,
@@ -82,6 +82,7 @@ impl<M:Math> cameras::Cast for CastWorld<'_, M> {
             M::hypot2(d.x, d.z),
             &candidates[..count],
             &enabled[..count],
+            bfe_content::collision::mask::SOLDIER,
         );
         (code != c::MISS).then_some(hit.distance)
     }

@@ -394,3 +394,382 @@ mod thrown {
         run(true, V3::new(1.5, 14.0, 1.5));
     }
 }
+
+// Own-hero melee prediction runs the same combo state machine as the authority,
+// reconciling against already-published `0x0205` poses at 20 Hz with zero wire
+// changes, and exposes `check_found` even when a correction has zero pending commands.
+mod melee_prediction {
+    use super::*;
+    use crate::client::{ClientPrediction, Swbf2MeleeAuthority};
+    use crate::combat::combo::{
+        step_soldier_combo_and_move_carrying, ComboButton, ComboMachine, ComboState,
+        WeaponMeleeSpec, COMBO_ANIM_FPS,
+    };
+    use crate::gen::{ClientCommand, ClientFrame, ClientHeld, ClientLook, ClientResult};
+    use crate::units::infantry::{Controls, LifeButtons};
+    use crate::wire::melee::MeleePose;
+    use serde_json::json;
+
+    const RUN: usize = 96;
+    const LOOK_X: f64 = 4.0;
+
+    fn machine() -> ComboMachine {
+        ComboMachine::from_json_value(
+            &json!({
+                "nameHash": "b7c9d103",
+                "states": [
+                    {
+                        "name": "IDLE",
+                        "children": [
+                            { "key": "Duration", "values": [0.0] },
+                            { "key": "TurnFactor", "values": [1.0] },
+                            {
+                                "key": "Transition",
+                                "values": ["LUNGE_A"],
+                                "children": [{ "key": "If", "children": [{ "key": "Button", "values": ["Fire", "Press"] }] }]
+                            }
+                        ]
+                    },
+                    {
+                        "name": "LUNGE_A",
+                        "children": [
+                            { "key": "Duration", "values": [0.35] },
+                            { "key": "TurnFactor", "values": [0.35] },
+                            { "key": "InputLock", "values": ["Thrust", "Strafe"] },
+                            { "key": "AnimatedMove", "children": [{ "key": "VelocityZ", "values": [11.5] }] },
+                            {
+                                "key": "Transition",
+                                "values": ["LUNGE_B"],
+                                "children": [
+                                    {
+                                        "key": "If",
+                                        "children": [
+                                            { "key": "Break", "values": [0.15] },
+                                            { "key": "Button", "values": ["Fire", "Press"] }
+                                        ]
+                                    }
+                                ]
+                            },
+                            { "key": "Transition", "values": ["IDLE"] }
+                        ]
+                    },
+                    {
+                        "name": "LUNGE_B",
+                        "children": [
+                            { "key": "Duration", "values": [0.30] },
+                            { "key": "TurnFactor", "values": [0.45] },
+                            { "key": "InputLock", "values": ["Thrust", "Strafe"] },
+                            { "key": "AnimatedMove", "children": [{ "key": "VelocityZ", "values": [9.0] }] },
+                            { "key": "Transition", "values": ["IDLE"] }
+                        ]
+                    }
+                ]
+            }),
+            &WeaponMeleeSpec::default(),
+            COMBO_ANIM_FPS,
+            |_| None,
+        )
+        .unwrap()
+    }
+
+    fn script(tick: usize) -> (u32, Controls) {
+        let forward = 1u32 << ClientHeld::Forward as u8;
+        let primary = 1u32 << ClientHeld::Primary as u8;
+        let press = tick == 10 || tick == 24;
+        let fire = ComboButton::Fire.bit();
+        let held = forward | if press { primary } else { 0 };
+        let controls = Controls {
+            melee_held: if press { fire } else { 0 },
+            melee_pressed: if press { fire } else { 0 },
+            ..Controls::default()
+        };
+        (held, controls)
+    }
+
+    struct AuthTick {
+        soldier: Soldier,
+        bytes: Vec<u8>,
+        pose: MeleePose,
+    }
+
+    fn run_authority(tuning: &Tuning, m: &ComboMachine) -> Vec<AuthTick> {
+        let (world, mut collision) = floor();
+        let mut movement = MovementOwner::new();
+        movement.select_family(GameFamily::Swbf2).unwrap();
+        let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..class() };
+        let mut state = State::new(tuning);
+        let mut combo = ComboState::new(m);
+        let mut buttons = LifeButtons::default();
+        let mut out = Vec::with_capacity(RUN);
+        for tick in 0..RUN {
+            let turn = crate::units::infantry::look_turn_scale(
+                tuning.turn_scales(),
+                soldier.posture,
+                soldier.air,
+                state.sprint_time.is_some(),
+                state.roll.is_some(),
+                state.is_tumble_look(),
+                m.active_turn_factor(&combo),
+            );
+            soldier.look_raw_scaled(LOOK_X, 0.0, 1.0, false, turn);
+            let (held, controls) = script(tick);
+            let forward = f64::from(held & (1 << ClientHeld::Forward as u8) != 0);
+            let input = MoveInput { forward, ..MoveInput::default() };
+            let base = crate::units::soldier::profile_input(&input, true);
+            let cmd = buttons.input(controls, base.forward, base.right);
+            let body = crate::units::soldier::body_facts(&soldier);
+            state.end_windows_the_body_left(body);
+            crate::units::soldier::prepare_in(&mut movement, &mut soldier, world as usize);
+            let mover_id = soldier.mover as u32;
+            crate::units::soldier::load_body(movement.mover(mover_id), &soldier, -1);
+            let actions = Actions { sprint: controls.sprint, roll: controls.roll, ai: false };
+            let (res, _) = movement
+                .with_soldier_scene(&mut collision, mover_id, |mover, scene| {
+                    step_soldier_combo_and_move_carrying(
+                        m, &mut combo, &cmd, mover, &mut state, tuning, &base, actions, scene, DT, false,
+                    )
+                })
+                .unwrap();
+            crate::units::soldier::store_body(&mut soldier, movement.mover(mover_id), DT);
+            let state_def = &m.states[combo.state.0 as usize];
+            let clip_len = state_def
+                .animation
+                .and_then(|c| m.animations.get(c.0 as usize))
+                .map_or(0.0, |a| a.duration_secs);
+            let origin = tick as f64 - combo.eval_time * 60.0;
+            let pose = MeleePose {
+                state: combo.state.0,
+                origin,
+                clip_len,
+                loop_mode: state_def.loop_mode,
+                blades_off: combo.blades_off_mask,
+                swing_turn: res.swing_turn,
+                reaction: None,
+            };
+            out.push(AuthTick {
+                bytes: own_bytes(&soldier, &state),
+                soldier: soldier.clone(),
+                pose,
+            });
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_client(
+        prediction: &mut ClientPrediction,
+        collision: &mut collision::State,
+        world: u32,
+        history: &[AuthTick],
+        from: usize,
+        to: usize,
+        check_tick: usize,
+        authority: Option<Swbf2MeleeAuthority>,
+    ) -> ClientResult {
+        let mut words = vec![0.; ClientFrame::WORDS + Soldier::WORDS];
+        let soldier = history[from].soldier.clone();
+        soldier.put(&mut words[ClientFrame::WORDS..], &mut Vec::new());
+        let bytes = &history[from].bytes;
+        let correction_at = words.len() as u32;
+        for chunk in bytes.chunks(4) {
+            let mut padded = [0; 4];
+            padded[..chunk.len()].copy_from_slice(chunk);
+            words.push(u32::from_le_bytes(padded).into());
+        }
+        let weapons_at = words.len() as u32;
+        words.extend([0., 0., 0., 0., 0.]);
+        let looks_at = words.len();
+        for _ in from + 1..=to {
+            let at = words.len();
+            words.resize(at + ClientLook::WORDS, 0.);
+            ClientLook { x: LOOK_X, y: 0.0 }.put(&mut words[at..], &mut Vec::new());
+        }
+        let commands_at = words.len() as u32;
+        let mut cmd_controls = Vec::with_capacity(to.saturating_sub(from));
+        for (n, tick) in (from + 1..=to).enumerate() {
+            let at = words.len();
+            words.resize(at + ClientCommand::WORDS, 0.);
+            let (held, controls) = script(tick);
+            cmd_controls.push(controls);
+            ClientCommand {
+                tick: tick as f64,
+                sequence: tick as f64,
+                generation: 1.,
+                sent: true,
+                held,
+                look_at: (looks_at + n * ClientLook::WORDS) as u32,
+                look_count: 1,
+                ..Default::default()
+            }
+            .put(&mut words[at..], &mut Vec::new());
+        }
+        let (from_held, from_controls) = script(from);
+        let frame = ClientFrame {
+            epoch: 1.,
+            identity: 1.,
+            generation: 1.,
+            source: 1.,
+            movement: true,
+            world,
+            ignored: -1.,
+            authority_tick: from as f64,
+            check_tick: check_tick as f64,
+            held: from_held,
+            actor_at: ClientFrame::WORDS as u32,
+            actor_words: Soldier::WORDS as u32,
+            correction_at,
+            correction_bytes: bytes.len() as u32,
+            weapons_at,
+            weapons_words: 5,
+            commands_at,
+            commands_count: (to - from) as u32,
+            mouse_scale: 1.,
+            ..Default::default()
+        };
+        frame.put(&mut words, &mut Vec::new());
+        prediction.set_swbf2_frame_inputs(from_controls, &cmd_controls, authority);
+        prediction.predict_session(&words, collision).unwrap();
+        ClientResult::take(&prediction.output, &[])
+    }
+
+    #[test]
+    fn own_hero_lunge_and_combo_chain_match_authority_bit_for_bit_at_20hz_summary() {
+        let tuning = tuning();
+        let m = machine();
+        let history = run_authority(&tuning, &m);
+        // Confirm the authority actually chained IDLE -> LUNGE_A -> LUNGE_B -> IDLE.
+        assert_eq!(history[9].pose.state, 0);
+        assert_eq!(history[10].pose.state, 1);
+        assert_eq!(history[24].pose.state, 2);
+        assert_eq!(history[RUN - 1].pose.state, 0);
+
+        let (world, mut collision) = floor();
+        for delay in [6usize, 12] {
+            let mut pred = ClientPrediction::default();
+            pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+            pred.configure_swbf2(tuning).unwrap();
+            pred.configure_swbf2_melee(Some(m.clone()));
+
+            // Unpredicted baseline (no melee machine) to confirm the scenario genuinely needs prediction.
+            let mut unpred = ClientPrediction::default();
+            unpred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+            unpred.configure_swbf2(tuning).unwrap();
+            let mut max_unpred_err = 0.0f64;
+
+            for to in delay..RUN {
+                let from = to - delay;
+                // Simulate 20 Hz BNS1 summary arriving every 3 ticks (at or behind authority_tick).
+                let summary_tick = (from / 3) * 3;
+                let auth = Swbf2MeleeAuthority {
+                    summary_tick: summary_tick as f64,
+                    melee: Some(history[summary_tick].pose),
+                    choked: false,
+                    saber_locked: false,
+                };
+                step_client(&mut pred, &mut collision, world, &history, from, to, to, Some(auth));
+                let UnitBody::Soldier(s) = &pred.actor.unit.soldier else { unreachable!() };
+                assert_eq!(
+                    bits(s),
+                    bits(&history[to].soldier),
+                    "tick {to}, delay {delay}, auth state {}",
+                    history[to].pose.state
+                );
+                let pm = pred.swbf2_melee().expect("predicted melee");
+                assert_eq!(pm.state, history[to].pose.state, "combo state mismatch at tick {to}");
+                assert!(
+                    v8math::abs(pm.anim_time - history[to].pose.anim_time(to as f64)) < 1e-6,
+                    "anim_time mismatch at tick {to}: {} vs {}",
+                    pm.anim_time,
+                    history[to].pose.anim_time(to as f64)
+                );
+
+                step_client(&mut unpred, &mut collision, world, &history, from, to, to, None);
+                let UnitBody::Soldier(u) = &unpred.actor.unit.soldier else { unreachable!() };
+                let dx = u.position[0] - history[to].soldier.position[0];
+                let dz = u.position[2] - history[to].soldier.position[2];
+                max_unpred_err = v8math::max(max_unpred_err, v8math::sqrt(dx * dx + dz * dz));
+            }
+            assert!(
+                max_unpred_err > 0.4,
+                "expected unpredicted melee lunge error > 0.4 m at delay {delay}, got {max_unpred_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn reconciliation_tolerates_one_tick_late_click_and_resets_on_server_rejection() {
+        let tuning = tuning();
+        let m = machine();
+        let history = run_authority(&tuning, &m);
+        let (world, mut collision) = floor();
+        let mut pred = ClientPrediction::default();
+        pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        pred.configure_swbf2(tuning).unwrap();
+        pred.configure_swbf2_melee(Some(m));
+
+        // Seed normal prediction through tick 14 (swing started on tick 10).
+        for to in 6..=16 {
+            let from = to - 6;
+            let auth = Swbf2MeleeAuthority {
+                summary_tick: from as f64,
+                melee: Some(history[from].pose),
+                choked: false,
+                saber_locked: false,
+            };
+            step_client(&mut pred, &mut collision, world, &history, from, to, to, Some(auth));
+        }
+        assert_eq!(pred.swbf2_melee().unwrap().state, 1);
+
+        // Now simulate a 1-tick late server swing where BNS1(tick 10) still showed IDLE,
+        // arriving alongside BNO1(tick 11): client must NOT flicker back to IDLE.
+        let stale_idle = Swbf2MeleeAuthority {
+            summary_tick: 10.0,
+            melee: Some(history[9].pose),
+            choked: false,
+            saber_locked: false,
+        };
+        step_client(&mut pred, &mut collision, world, &history, 11, 17, 17, Some(stale_idle));
+        assert_eq!(
+            pred.swbf2_melee().unwrap().state,
+            1,
+            "boundary 1-tick lag on stale BNS1 must not drop an active predicted swing"
+        );
+
+        // Next BNS1 at tick 13 still says IDLE (server genuinely rejected the swing):
+        // client must reconcile back to IDLE.
+        let rejected = Swbf2MeleeAuthority {
+            summary_tick: 13.0,
+            melee: Some(history[9].pose),
+            choked: false,
+            saber_locked: false,
+        };
+        step_client(&mut pred, &mut collision, world, &history, 13, 19, 19, Some(rejected));
+        assert_eq!(
+            pred.swbf2_melee().unwrap().state,
+            0,
+            "persistent server IDLE past the boundary window must reconcile back to IDLE"
+        );
+    }
+
+    #[test]
+    fn zero_pending_command_correction_reports_check_position_for_smoothing() {
+        let tuning = tuning();
+        let m = machine();
+        let history = run_authority(&tuning, &m);
+        let (world, mut collision) = floor();
+        let mut pred = ClientPrediction::default();
+        pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        pred.configure_swbf2(tuning).unwrap();
+        pred.configure_swbf2_melee(Some(m));
+
+        // First frame at tick 12 with 0 pending commands (`from == to == check_tick`).
+        let first = step_client(&mut pred, &mut collision, world, &history, 12, 12, 12, None);
+        assert!(first.check_found);
+        assert_eq!(first.check_position, history[12].soldier.position);
+
+        // Advance with a new authority tick and check_tick == authority_tick (0 pending commands).
+        let next = step_client(&mut pred, &mut collision, world, &history, 13, 13, 13, None);
+        assert!(next.check_found);
+        assert_eq!(next.check_position, history[13].soldier.position);
+    }
+}

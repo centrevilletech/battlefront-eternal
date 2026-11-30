@@ -41,12 +41,18 @@ impl Names {
     }
 
     fn name<'a>(&'a self, local: u32, actor: mission::Participant, wire: &'a str) -> &'a str {
-        if Some(local) == u32::try_from(actor.slot).ok() {
+        if Some(local) == u32::try_from(actor.slot).ok() && !self.profile.is_empty() {
             &self.profile
-        } else if actor.human {
-            wire
         } else {
-            actor.class.and_then(|id| self.classes.get(&id)).map_or("", String::as_str)
+            let wire = wire.trim();
+            if !wire.is_empty() && (actor.human || wire != "LOCAL") {
+                wire
+            } else {
+                actor
+                    .class
+                    .and_then(|id| self.classes.get(&id))
+                    .map_or("", String::as_str)
+            }
         }
     }
 }
@@ -373,9 +379,7 @@ pub(super) fn observed<R>(
             ping: r.ping,
         })
         .collect();
-    if let Some(i) = scores.iter().position(|r| r.player == player) {
-        scores[..=i].rotate_right(1);
-    }
+    scores.sort_unstable_by(|a, b| compare_score_rows(a, b, player));
     let name = |actor: mission::Participant| {
         let wire = rows.iter().find(|r| r.0 == actor.slot).map_or("", |r| r.2.as_ref());
         names.name(player, actor, wire)
@@ -695,13 +699,23 @@ mod tests {
     }
 
     #[test]
-    fn feed_keeps_the_class_at_death_and_players_keep_their_names() {
-        let names = Names { profile: "Juniper".into(), buildings: Vec::new(), classes: [(3, "Birch".into()), (9, "Elm".into())].into() };
-        let at_death = mission::Participant { slot: 4, human: false, class: Some(3) };
-        let respawn = mission::Participant { class: Some(9), ..at_death };
-        let guest = mission::Participant { human: true, ..at_death };
-        assert_eq!(names.name(7, at_death, "LOCAL"), "Birch");
-        assert_eq!(names.name(7, respawn, "LOCAL"), "Elm");
+    fn feed_and_board_use_bot_roster_names_and_fall_back_for_locals() {
+        let names = Names {
+            profile: "Juniper".into(),
+            buildings: Vec::new(),
+            classes: [(3, "Birch".into()), (9, "Elm".into())].into(),
+        };
+        let bot = mission::Participant { slot: 4, human: false, class: Some(3) };
+        let unspawned_bot = mission::Participant { slot: 5, human: false, class: None };
+        let respawn = mission::Participant { class: Some(9), ..bot };
+        let guest = mission::Participant { human: true, ..bot };
+        // Roster bots keep their generated roster name even before spawning.
+        assert_eq!(names.name(7, bot, "DX 178"), "DX 178");
+        assert_eq!(names.name(7, unspawned_bot, "KL 987"), "KL 987");
+        // Local NPCs without a roster name ("LOCAL" or empty) fall back to their class.
+        assert_eq!(names.name(7, bot, "LOCAL"), "Birch");
+        assert_eq!(names.name(7, respawn, ""), "Elm");
+        // Remote humans keep their wire name; local player uses profile.
         assert_eq!(names.name(7, guest, "Guest"), "Guest");
         assert_eq!(names.name(4, guest, "LOCAL"), "Juniper");
     }

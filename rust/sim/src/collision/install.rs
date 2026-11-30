@@ -43,8 +43,12 @@ impl CollisionKernel for CollisionOwner {
 
     fn tree(&mut self, positions: usize, index: &[u32], tree: &BvhTree) -> u32 {
         let s = &mut self.state;
-        s.trees.push(Tree { roots: tree.roots.clone(), positions, index: index.to_vec(), indexed: !index.is_empty(), indirect: tree.indirect.clone(), polygons: Vec::new() });
+        s.trees.push(Tree { roots: tree.roots.clone(), positions, index: index.to_vec(), indexed: !index.is_empty(), indirect: tree.indirect.clone(), polygons: Vec::new(), masks: Vec::new() });
         (s.trees.len() - 1) as u32
+    }
+
+    fn tree_masks(&mut self, tree: u32, masks: &[u8]) {
+        self.set_tree_masks(tree, masks);
     }
 
     fn world(&mut self, tree: u32, terrain: i32, grid: i32) -> u32 {
@@ -68,6 +72,7 @@ impl CollisionKernel for Kernel {
         CollisionKernel::grid(super::owner(), positions, index, grid, triangles)
     }
     fn tree(&mut self, positions: usize, index: &[u32], tree: &BvhTree) -> u32 { CollisionKernel::tree(super::owner(), positions, index, tree) }
+    fn tree_masks(&mut self, tree: u32, masks: &[u8]) { CollisionKernel::tree_masks(super::owner(), tree, masks); }
     fn world(&mut self, tree: u32, terrain: i32, grid: i32) -> u32 { CollisionKernel::world(super::owner(), tree, terrain, grid) }
     fn fixed_set(&mut self, tree: u32, bounds: &[f32], polygons: &[u32], offset: f64) -> u32 {
         CollisionKernel::fixed_set(super::owner(), tree, bounds, polygons, offset)

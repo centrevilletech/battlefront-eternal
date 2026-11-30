@@ -110,7 +110,7 @@ impl OptionsController {
             action: Some(WidgetAction::OpenPage("controller-buttons".into())),
             ..row(&PadRow::default())
         });
-        let rows = OptionsWidget::with_layout("rows", OptionsLayoutKind::Game, items, self.context.surface_height);
+        let rows = OptionsWidget::with_layout("rows", OptionsLayoutKind::Audio, items, self.context.surface_height);
         let mut screen = MenuScreen::new(
             SETTINGS_PAGE,
             vec![

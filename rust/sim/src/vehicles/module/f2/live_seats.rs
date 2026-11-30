@@ -713,7 +713,7 @@ impl SeatWorld for World<'_, '_> {
             if let Some(body) = ignore {
                 if collision.body_reference(body.slot) != Some(body) { return None; }
             }
-            let hit = collision.cast_in(&mut world_ctx.collision.state, world_ctx.movement.flags_mut(), origin, direction, far, ignore.map(|b| b.slot))??;
+            let hit = collision.cast_masked_in(&mut world_ctx.collision.state, world_ctx.movement.flags_mut(), origin, direction, far, ignore.map(|b| b.slot), bfe_content::collision::mask::SOLDIER)??;
             let body = match hit.body { Some(slot) => Some(collision.body_reference(slot)?), None => None };
             Some(SeatHit { point: hit.point, normal: hit.normal, distance: hit.distance, body })
     }

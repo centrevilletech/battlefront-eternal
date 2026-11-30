@@ -182,9 +182,13 @@ def smoke_python(root: Path, platform: str, tools_subdir: str = 'resources/tools
 TEST_KEY_MARKER = b'bfe-update-test-key-build'
 
 
+def refuse_test_key_bytes(data: bytes, label: str) -> None:
+    if TEST_KEY_MARKER in data:
+        raise RuntimeError(f'{label} was built with the update-test-key feature and trusts a test update key')
+
+
 def refuse_test_key(binary: Path) -> None:
-    if TEST_KEY_MARKER in binary.read_bytes():
-        raise RuntimeError(f'{binary} was built with the update-test-key feature and trusts a test update key')
+    refuse_test_key_bytes(binary.read_bytes(), str(binary))
 
 
 def check_staged_dir(staged_dir: Path, platform: str) -> None:
@@ -246,6 +250,7 @@ def check_deb(deb_path: Path, platform: str, install_deb: bool = False) -> None:
         opt_app = root / 'opt' / 'Battlefront Eternal'
         check_glibc_dependency(depends, [opt_app / 'bfe-client', opt_app / 'bfeserver'])
         manifest = verify_tree_manifest(opt_app, opt_app / 'resources' / 'bfe-tree.json', allow_extra_root=set())
+        refuse_test_key(opt_app / 'bfe-client')
         has_server = 'server_executable' in manifest
 
         required_links = [
@@ -316,6 +321,7 @@ def check_appimage(appimage_path: Path, platform: str) -> None:
         extra = {'AppRun', 'battlefront-eternal.desktop', 'battlefront-eternal.png', '.DirIcon', 'usr', 'lib'}
         manifest = verify_tree_manifest(sq, sq / 'resources' / 'bfe-tree.json', allow_extra_root=extra)
         check_host_display_libraries(sq)
+        refuse_test_key(sq / 'bfe-client')
         smoke_binary(sq / 'AppRun', 'AppImage AppRun')
         if 'server_executable' in manifest:
             smoke_binary(sq / 'bfeserver', 'AppImage bfeserver')
@@ -378,6 +384,7 @@ def verify_extracted_windows_tree(extracted_dir: Path, platform: str, run_smoke:
         tree_path,
         allow_extra_root={'$PLUGINSDIR', '$TEMP', '$R0', 'Uninstall Battlefront Eternal.exe'},
     )
+    refuse_test_key(payload_root / 'bfe-client.exe')
     should_smoke = (os.name == 'nt') if run_smoke is None else run_smoke
     if should_smoke:
         smoke_binary(payload_root / 'bfe-client.exe', 'extracted bfe-client.exe')
@@ -547,6 +554,7 @@ def check_update_payload(payload_path: Path, platform: str) -> None:
             if links.get(f'{MACOS_APP_NAME}/Contents/MacOS/resources') != '../Resources':
                 raise RuntimeError(f'{manifest_name} lacks the Contents/MacOS/resources link')
 
+        exe_sha256 = str(matching[0].get('sha256', '')).lower()
         blobs_dir = work / 'blobs'
         if blobs_dir.is_dir():
             for blob_path in sorted(blobs_dir.glob('*.zst')):
@@ -555,6 +563,8 @@ def check_update_payload(payload_path: Path, platform: str) -> None:
                 actual = hashlib.sha256(raw).hexdigest()
                 if actual != digest:
                     raise RuntimeError(f'Corrupt blob {blob_path.name} in {payload_path}: sha256={actual}')
+                if digest.lower() == exe_sha256:
+                    refuse_test_key_bytes(raw, f'{payload_path.name}:{exe_name}')
 
 
 def main() -> None:

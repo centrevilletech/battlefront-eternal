@@ -5,7 +5,7 @@
 //! through the exports at the end, and for this crate's other modules,
 //! through the pub fns, which run whole inside one call into the module.
 
-use crate::collision::{apply_matrix4, dot, f32_at, grid_raycast, js_max, js_min, sub, triangle_normal, Corner, Corners, Ray, State, Tree, MAX_BODIES};
+use crate::collision::{apply_matrix4, dot, f32_at, grid_raycast, js_max, js_min, sub, tree_mask_matches, triangle_normal, Corner, Corners, Ray, State, Tree, MAX_BODIES};
 use super::CollisionOwner;
 
 /// BLOCKER_POLYGONS: the vehicle-only barriers' polygon numbers
@@ -276,6 +276,7 @@ pub struct GatherCache {
     bounds: Bounds,
     margin: f64,
     fill: u64,
+    mask: u8,
     statics_set: i64,
     statics: Vec<u32>,
     blockers_set: i64,
@@ -290,7 +291,7 @@ impl GatherCache {
     /// Body and seat changes invalidate membership, including the ignored
     /// collision body. Retaining these lists prevents a refill from allocating.
     pub fn reset(&mut self) {
-        self.bounds=EMPTY;self.fill=0;self.statics_set=-1;self.blockers_set=-1;
+        self.bounds=EMPTY;self.fill=0;self.mask=0;self.statics_set=-1;self.blockers_set=-1;
         self.statics.clear();self.blockers.clear();self.bodies.clear();self.bodies_for=None;
     }
 
@@ -304,7 +305,7 @@ impl GatherCache {
     /// margin: how far past a query's bounds the cached triangles reach
     /// (collision.js's default is 0.75).
     pub fn new(margin: f64) -> Self {
-        GatherCache { bounds: EMPTY, margin, fill: 0, statics_set: -1, statics: Vec::new(), blockers_set: -1, blockers: Vec::new(), bodies: Vec::new(), bodies_for: None }
+        GatherCache { bounds: EMPTY, margin, fill: 0, mask: 0, statics_set: -1, statics: Vec::new(), blockers_set: -1, blockers: Vec::new(), bodies: Vec::new(), bodies_for: None }
     }
 }
 
@@ -447,16 +448,19 @@ pub fn sphere_bounds(center: [f64; 3], radius: f64) -> Bounds {
 /// gatherFrom(bvh, polygonOf, offset) with gatherQuery: each
 /// triangle of the tree whose bounds meet `bounds`, filed under its polygon
 /// (moved by `matrix`, a moving body's, when there is one).
-fn gather_tree(s: &State, tree: usize, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, bounds: &Bounds, out: &mut Gathered) {
+#[allow(clippy::too_many_arguments)]
+fn gather_tree(s: &State, tree: usize, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, bounds: &Bounds, category: u8, out: &mut Gathered) {
     let t = &s.trees[tree];
     match &s.positions[t.positions] {
-        Corners::F32(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, bounds, out),
-        Corners::F64(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, bounds, out),
+        Corners::F32(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, bounds, category, out),
+        Corners::F64(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, bounds, category, out),
     }
 }
 
-fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, bounds: &Bounds, out: &mut Gathered) {
+#[allow(clippy::too_many_arguments)]
+fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, bounds: &Bounds, category: u8, out: &mut Gathered) {
     shapecast(t, &mut |node| box_intersects(node, bounds), &mut |index| {
+        if !tree_mask_matches(t, index, category) { return false; }
         let (a, b, c) = corners(t, p, index);
         let tri_bounds = [
             js_min(js_min(a[0], b[0]), c[0]), js_min(js_min(a[1], b[1]), c[1]), js_min(js_min(a[2], b[2]), c[2]),
@@ -476,13 +480,14 @@ fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f6
 
 /// fillCache: a cache's list of the set's triangles whose
 /// bounds meet `bounds` (the cache's), in the tree's order.
-fn fill_cache(s: &State, set: usize, bounds: &Bounds, list: &mut Vec<u32>) {
+fn fill_cache(s: &State, set: usize, bounds: &Bounds, category: u8, list: &mut Vec<u32>) {
     let f = &s.sets[set];
     let t = &s.trees[f.tree];
     list.clear();
     let b = &f.bounds;
     // Only each triangle's bounds are read (not its corners).
     shapecast(t, &mut |node| box_intersects(node, bounds), &mut |index: usize| {
+        if !tree_mask_matches(t, index, category) { return false; }
         let o = index * 6;
         if (b[o + 3] as f64) < bounds[0] || (b[o] as f64) > bounds[3] || (b[o + 4] as f64) < bounds[1] || (b[o + 1] as f64) > bounds[4]
             || (b[o + 5] as f64) < bounds[2] || (b[o + 2] as f64) > bounds[5] { return false; }
@@ -517,19 +522,20 @@ fn gather_set_walk<P: Corner + ?Sized>(f: &FixedSet, t: &Tree, p: &P, set: usize
 
 /// gatherCached: the fixed triangles through the cache,
 /// refilled when the query's bounds leave it or it was filled for other
-/// barriers.
-fn gather_cached(s: &State, statics: usize, blockers: Option<usize>, cache: &mut GatherCache, bounds: &Bounds, out: &mut Gathered) {
+/// barriers or another collision category.
+fn gather_cached(s: &State, statics: usize, blockers: Option<usize>, cache: &mut GatherCache, bounds: &Bounds, category: u8, out: &mut Gathered) {
     let set = blockers.map_or(-1, |b| b as i64);
-    if !box_contains(&cache.bounds, bounds) || cache.blockers_set != set {
+    if !box_contains(&cache.bounds, bounds) || cache.blockers_set != set || cache.mask != category {
         let m = cache.margin;
         let fill = [bounds[0] + -m, bounds[1] + -m, bounds[2] + -m, bounds[3] + m, bounds[4] + m, bounds[5] + m];
         cache.bounds = fill;
         cache.fill += 1;
-        fill_cache(s, statics, &fill, &mut cache.statics);
+        cache.mask = category;
+        fill_cache(s, statics, &fill, category, &mut cache.statics);
         cache.statics_set = statics as i64;
         match blockers {
             Some(b) => {
-                fill_cache(s, b, &fill, &mut cache.blockers);
+                fill_cache(s, b, &fill, category, &mut cache.blockers);
                 cache.blockers_set = b as i64;
             }
             None => cache.blockers_set = -1,
@@ -560,18 +566,23 @@ fn cached_bodies<'a>(s: &State, world: usize, cache: &'a mut GatherCache) -> &'a
 /// polygons and, with `blockers` (a hull's query: the vehicle-only
 /// barriers' set), the barriers', through the cache or not. Starts `out`.
 pub fn gather_fixed(s: &State, world: usize, center: [f64; 3], radius: f64, blockers: Option<usize>, cache: Option<&mut GatherCache>, out: &mut Gathered) -> Bounds {
+    gather_fixed_masked(s, world, center, radius, blockers, cache, bfe_content::collision::mask::ALL, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn gather_fixed_masked(s: &State, world: usize, center: [f64; 3], radius: f64, blockers: Option<usize>, cache: Option<&mut GatherCache>, category: u8, out: &mut Gathered) -> Bounds {
     let bounds = sphere_bounds(center, radius);
     out.clear();
     let w = &s.worlds[world];
     let statics = w.statics.expect("the world's buildings are not set for gathers");
     match cache {
-        Some(cache) => gather_cached(s, statics, blockers, cache, &bounds, out),
+        Some(cache) => gather_cached(s, statics, blockers, cache, &bounds, category, out),
         None => {
             let f = &s.sets[statics];
-            gather_tree(s, f.tree, &f.polygons, f.offset, None, statics as u32, None, &bounds, out);
+            gather_tree(s, f.tree, &f.polygons, f.offset, None, statics as u32, None, &bounds, category, out);
             if let Some(b) = blockers {
                 let f = &s.sets[b];
-                gather_tree(s, f.tree, &f.polygons, f.offset, None, b as u32, None, &bounds, out);
+                gather_tree(s, f.tree, &f.polygons, f.offset, None, b as u32, None, &bounds, category, out);
             }
         }
     }
@@ -582,13 +593,17 @@ pub fn gather_fixed(s: &State, world: usize, center: [f64; 3], radius: f64, bloc
 /// is enabled and not left out): its polygons, a moving one's tested in its
 /// frame and brought out to the world's.
 pub fn gather_body(s: &State, slot: usize, bounds: &Bounds, out: &mut Gathered) {
+    gather_body_masked(s, slot, bounds, bfe_content::collision::mask::ALL, out);
+}
+
+pub fn gather_body_masked(s: &State, slot: usize, bounds: &Bounds, category: u8, out: &mut Gathered) {
     let body = &s.bodies[slot];
     let tree = &s.trees[body.tree];
     if body.moving {
         let local = box_apply_matrix4(bounds, &body.inverse);
-        gather_tree(s, body.tree, &tree.polygons, body.offset, Some(&body.matrix), NO_SET, Some(slot), &local, out);
+        gather_tree(s, body.tree, &tree.polygons, body.offset, Some(&body.matrix), NO_SET, Some(slot), &local, category, out);
     } else {
-        gather_tree(s, body.tree, &tree.polygons, body.offset, None, NO_SET, Some(slot), bounds, out);
+        gather_tree(s, body.tree, &tree.polygons, body.offset, None, NO_SET, Some(slot), bounds, category, out);
     }
 }
 
@@ -600,14 +615,19 @@ pub fn gather_body(s: &State, slot: usize, bounds: &Bounds, out: &mut Gathered) 
 /// world's order. The world's order must be current (collision.js
 /// rayBodies), and its moving bodies' places (moveBody).
 #[allow(clippy::too_many_arguments)]
-pub fn gather(s: &State, world: usize, center: [f64; 3], radius: f64, blockers: Option<usize>, mut cache: Option<&mut GatherCache>, ignore: i64, enabled: &[u8], out: &mut Gathered) -> usize {
-    let bounds = gather_fixed(s, world, center, radius, blockers, cache.as_deref_mut(), out);
+pub fn gather(s: &State, world: usize, center: [f64; 3], radius: f64, blockers: Option<usize>, cache: Option<&mut GatherCache>, ignore: i64, enabled: &[u8], out: &mut Gathered) -> usize {
+    gather_masked(s, world, center, radius, blockers, cache, usize::try_from(ignore).ok(), enabled, bfe_content::collision::mask::ALL, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn gather_masked(s: &State, world: usize, center: [f64; 3], radius: f64, blockers: Option<usize>, mut cache: Option<&mut GatherCache>, ignore: Option<usize>, enabled: &[u8], category: u8, out: &mut Gathered) -> usize {
+    let bounds = gather_fixed_masked(s, world, center, radius, blockers, cache.as_deref_mut(), category, out);
     let w = &s.worlds[world];
     let mut each = |place: usize| {
         let slot = w.order[place] as usize;
         let body = &s.bodies[slot];
-        if enabled[place] == 0 || slot as i64 == ignore || !box_intersects(&body.bounds, &bounds) { return; }
-        gather_body(s, slot, &bounds, out);
+        if enabled[place] == 0 || ignore == Some(slot) || !box_intersects(&body.bounds, &bounds) { return; }
+        gather_body_masked(s, slot, &bounds, category, out);
     };
     match cache {
         Some(cache) => for &place in cached_bodies(s, world, cache) { each(place as usize) },
@@ -644,12 +664,20 @@ fn overlaps_triangle(a: [f64; 3], b: [f64; 3], c: [f64; 3], center: [f64; 3], ra
 
 /// bvh.shapecast(overlapQuery): whether a triangle of the tree whose node
 /// bounds meet `bounds` comes within the radius of the center.
-fn tree_overlaps(s: &State, tree: usize, bounds: &Bounds, center: [f64; 3], radius_sq: f64) -> bool {
+fn tree_overlaps(s: &State, tree: usize, bounds: &Bounds, center: [f64; 3], radius_sq: f64, category: u8) -> bool {
     let t = &s.trees[tree];
     let mut node = |n: &Bounds| box_intersects(n, bounds);
     match &s.positions[t.positions] {
-        Corners::F32(p) => shapecast(t, &mut node, &mut |i| { let (a, b, c) = corners(t, p.as_slice(), i); overlaps_triangle(a, b, c, center, radius_sq) }),
-        Corners::F64(p) => shapecast(t, &mut node, &mut |i| { let (a, b, c) = corners(t, p.as_slice(), i); overlaps_triangle(a, b, c, center, radius_sq) }),
+        Corners::F32(p) => shapecast(t, &mut node, &mut |i| {
+            if !tree_mask_matches(t, i, category) { return false; }
+            let (a, b, c) = corners(t, p.as_slice(), i);
+            overlaps_triangle(a, b, c, center, radius_sq)
+        }),
+        Corners::F64(p) => shapecast(t, &mut node, &mut |i| {
+            if !tree_mask_matches(t, i, category) { return false; }
+            let (a, b, c) = corners(t, p.as_slice(), i);
+            overlaps_triangle(a, b, c, center, radius_sq)
+        }),
     }
 }
 
@@ -740,23 +768,31 @@ pub fn terrain_triangle(s: &State, grid: usize, t: usize) -> ([f64; 3], [f64; 3]
 
 /// overlapsSphere's first part: the buildings and the terrain.
 pub fn overlaps_fixed(s: &mut State, world: usize, center: [f64; 3], radius: f64) -> bool {
+    overlaps_fixed_masked(s, world, center, radius, bfe_content::collision::mask::ALL)
+}
+
+pub fn overlaps_fixed_masked(s: &mut State, world: usize, center: [f64; 3], radius: f64, category: u8) -> bool {
     let bounds = sphere_bounds(center, radius);
     let (tree, grid) = (s.worlds[world].tree, s.worlds[world].grid);
-    if tree_overlaps(s, tree, &bounds, center, radius * radius) { return true; }
+    if tree_overlaps(s, tree, &bounds, center, radius * radius, category) { return true; }
     match grid { Some(g) => grid_overlaps(s, g, center, radius), None => false }
 }
 
 /// overlapsSphere's part for one body (enabled, not left out, its bounds
 /// meeting the sphere's): a moving one's tested in its frame.
 pub fn overlaps_body(s: &State, slot: usize, center: [f64; 3], radius: f64) -> bool {
+    overlaps_body_masked(s, slot, center, radius, bfe_content::collision::mask::ALL)
+}
+
+pub fn overlaps_body_masked(s: &State, slot: usize, center: [f64; 3], radius: f64, category: u8) -> bool {
     let body = &s.bodies[slot];
     let bounds = sphere_bounds(center, radius);
     let radius_sq = radius * radius;
     if body.moving {
         let local = box_apply_matrix4(&bounds, &body.inverse);
-        tree_overlaps(s, body.tree, &local, apply_matrix4(&body.inverse, center), radius_sq)
+        tree_overlaps(s, body.tree, &local, apply_matrix4(&body.inverse, center), radius_sq, category)
     } else {
-        tree_overlaps(s, body.tree, &bounds, center, radius_sq)
+        tree_overlaps(s, body.tree, &bounds, center, radius_sq, category)
     }
 }
 
@@ -765,13 +801,17 @@ pub fn overlaps_body(s: &State, slot: usize, center: [f64; 3], radius: f64) -> b
 /// a slot or -1) comes within the radius of the center. enabled: each
 /// body's flag by its place in the world's order.
 pub fn overlaps_sphere(s: &mut State, world: usize, center: [f64; 3], radius: f64, ignore: i64, enabled: &[u8]) -> bool {
-    if overlaps_fixed(s, world, center, radius) { return true; }
+    overlaps_sphere_masked(s, world, center, radius, usize::try_from(ignore).ok(), enabled, bfe_content::collision::mask::ALL)
+}
+
+pub fn overlaps_sphere_masked(s: &mut State, world: usize, center: [f64; 3], radius: f64, ignore: Option<usize>, enabled: &[u8], category: u8) -> bool {
+    if overlaps_fixed_masked(s, world, center, radius, category) { return true; }
     let bounds = sphere_bounds(center, radius);
     let w = &s.worlds[world];
     for (place, &slot) in w.order.iter().enumerate() {
         let slot = slot as usize;
-        if enabled[place] == 0 || slot as i64 == ignore || !box_intersects(&s.bodies[slot].bounds, &bounds) { continue; }
-        if overlaps_body(s, slot, center, radius) { return true; }
+        if enabled[place] == 0 || ignore == Some(slot) || !box_intersects(&s.bodies[slot].bounds, &bounds) { continue; }
+        if overlaps_body_masked(s, slot, center, radius, category) { return true; }
     }
     false
 }
@@ -868,6 +908,11 @@ impl ProbeCaches for IndexedCaches<'_> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn push_walls(s: &mut State, world: usize, p: &Probes, caches: &mut (impl ProbeCaches + ?Sized), blockers: Option<usize>, enabled: &[u8], h: &mut Pushed, out: &mut Gathered, near: &mut Vec<u32>) {
+    push_walls_masked(s, world, p, caches, blockers, enabled, bfe_content::collision::mask::ALL, h, out, near);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn push_walls_masked(s: &mut State, world: usize, p: &Probes, caches: &mut (impl ProbeCaches + ?Sized), blockers: Option<usize>, enabled: &[u8], category: u8, h: &mut Pushed, out: &mut Gathered, near: &mut Vec<u32>) {
     let grid = s.worlds[world].grid;
     let mut start = [0.0; 3];
     for _pass in 0..2 {
@@ -878,7 +923,7 @@ pub fn push_walls(s: &mut State, world: usize, p: &Probes, caches: &mut (impl Pr
                 let was = apply_quaternion(*probe, own);
                 start = [was[0] + p.previous[0], was[1] + p.previous[1], was[2] + p.previous[2]];
             }
-            gather(s, world, point, p.radius, blockers, caches.cache(i), -1, enabled, out);
+            gather_masked(s, world, point, p.radius, blockers, caches.cache(i), None, enabled, category, out);
             for polygon in out.list() {
                 let hull = p.own.is_some() && polygon.moving;
                 for t in &polygon.tris { push_out(t.a, t.b, t.c, &mut point, &start, hull, p.radius, h); }
@@ -1053,6 +1098,76 @@ mod tests {
             assert_eq!(polygon.tris.as_ptr(),storage);
             assert_eq!(gathered.list().len(),1);
         }
+    }
+
+    #[test]
+    fn per_triangle_masks_filter_raycasts_gathers_overlaps_and_cached_categories() {
+        use bfe_content::collision::{mask, triangle_bounds, MapCollision};
+        use bfe_content::install::{install, BvhTree};
+        // Two walls at z = 0 and z = 2: triangle 0 is vehicle-only (mask::VEHICLE),
+        // triangle 1 is soldier+ordnance (mask::SOLDIER | mask::ORDNANCE).
+        let positions: Vec<f32> = vec![
+            -2., -2., 0.,  2., -2., 0.,  0., 2., 0.,
+            -2., -2., 2.,  2., -2., 2.,  0., 2., 2.,
+        ];
+        let indices: Vec<u32> = vec![0, 1, 2, 3, 4, 5];
+        let tri_bounds = triangle_bounds(&positions, &indices);
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&positions), &indices);
+        let col = MapCollision {
+            positions: positions.into(),
+            indices: indices.into(),
+            polygons: vec![10, 20].into(),
+            masks: vec![mask::VEHICLE, mask::SOLDIER | mask::ORDNANCE].into(),
+            terrain_positions: Vec::new().into(),
+            terrain_indices: Vec::new().into(),
+            has_terrain: false,
+            tri_bounds,
+            grid: None,
+            kill_y: bfe_content::collision::KILL_Y,
+        };
+        let mut owner = CollisionOwner::new();
+        let installed = install(&mut owner, &col, &BvhTree { roots: bvh.roots, indirect: bvh.indirect }, None).unwrap();
+        let w = installed.world as usize;
+        let ray = Ray { ox: 0., oy: 0., oz: -2., dx: 0., dy: 0., dz: 1. };
+
+        // Soldier ray passes through the vehicle-only wall (z = 0) and hits z = 2.
+        let (code, hit) = crate::collision::world_cast_ray_masked(&mut owner.state, w, &ray, 10., 1., &[], &[], mask::SOLDIER);
+        assert_eq!(code, crate::collision::STATIC);
+        assert!((hit.distance - 4.0).abs() < 1e-6, "soldier hit distance {}", hit.distance);
+
+        // Ordnance ray also skips the vehicle-only wall and hits z = 2.
+        let (code, hit) = crate::collision::world_cast_ray_masked(&mut owner.state, w, &ray, 10., 1., &[], &[], mask::ORDNANCE);
+        assert_eq!(code, crate::collision::STATIC);
+        assert!((hit.distance - 4.0).abs() < 1e-6, "ordnance hit distance {}", hit.distance);
+
+        // Vehicle ray stops at the vehicle-only wall (z = 0).
+        let (code, hit) = crate::collision::world_cast_ray_masked(&mut owner.state, w, &ray, 10., 1., &[], &[], mask::VEHICLE);
+        assert_eq!(code, crate::collision::STATIC);
+        assert!((hit.distance - 2.0).abs() < 1e-6, "vehicle hit distance {}", hit.distance);
+
+        // Unfiltered (ALL) hits z = 0 as before.
+        let (_, hit) = crate::collision::world_cast_ray_masked(&mut owner.state, w, &ray, 10., 1., &[], &[], mask::ALL);
+        assert!((hit.distance - 2.0).abs() < 1e-6);
+
+        // Sphere overlap at z = 0: clear for soldiers, blocked for vehicles.
+        assert!(!overlaps_sphere_masked(&mut owner.state, w, [0., 0., 0.], 0.5, None, &[], mask::SOLDIER));
+        assert!(overlaps_sphere_masked(&mut owner.state, w, [0., 0., 0.], 0.5, None, &[], mask::VEHICLE));
+
+        // Gather (uncached and cached, including reusing one cache across categories) respects masks.
+        let mut out = Gathered::new();
+        let mut cache = GatherCache::new(0.75);
+        assert_eq!(gather_masked(&owner.state, w, [0., 0., 0.], 0.5, None, None, None, &[], mask::SOLDIER, &mut out), 0);
+        assert_eq!(gather_masked(&owner.state, w, [0., 0., 0.], 0.5, None, Some(&mut cache), None, &[], mask::SOLDIER, &mut out), 0);
+        assert_eq!(gather_masked(&owner.state, w, [0., 0., 0.], 0.5, None, Some(&mut cache), None, &[], mask::VEHICLE, &mut out), 1);
+        assert_eq!(out.list()[0].id, 10.0);
+        assert_eq!(gather_masked(&owner.state, w, [0., 0., 2.], 0.5, None, Some(&mut cache), None, &[], mask::SOLDIER, &mut out), 1);
+        assert_eq!(out.list()[0].id, 20.0);
+        assert_eq!(gather_masked(&owner.state, w, [0., 0., 2.], 0.5, None, Some(&mut cache), None, &[], mask::VEHICLE, &mut out), 0);
+
+        // Empty masks (2004 maps) stay solid to every category.
+        owner.state.trees[installed.buildings as usize].masks.clear();
+        let (_, hit) = crate::collision::world_cast_ray_masked(&mut owner.state, w, &ray, 10., 1., &[], &[], mask::SOLDIER);
+        assert!((hit.distance - 2.0).abs() < 1e-6);
     }
 }
 

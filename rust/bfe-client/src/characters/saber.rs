@@ -74,6 +74,18 @@ fn mesh(vertices: &[f32], indices: &[u32]) -> Result<Geometry, String> {
     }];
     Ok(g)
 }
+/// The shared swing-trail ribbon mesh at full segment capacity. Pooled
+/// slots change their active index count on every swing; leave groups
+/// empty so draws follow that count rather than the pool capacity, as
+/// the character cloth pool does.
+fn trail_geometry() -> Result<Geometry, String> {
+    let indices: Vec<_> = (0..SEGMENTS as u32)
+        .flat_map(|i| [0, 1, 2, 1, 3, 2].map(|n| 4 * i + n))
+        .collect();
+    let mut geometry = mesh(&[0.; 4 * 8 * SEGMENTS], &indices)?;
+    geometry.groups.clear();
+    Ok(geometry)
+}
 /// 7-vertex cap-and-shaft beam mesh shared by battle and deployment blades:
 /// base spans `[-1, +1]` (total width `2 * half_width`), tip tapers to `[-0.8, +0.8]`,
 /// shaft carries `u in [0.25, 1.0]` at full brightness, and the rounded tip dome
@@ -718,10 +730,7 @@ impl Pool {
         if !self.geometries.is_empty() {
             return Ok(());
         }
-        let indices: Vec<_> = (0..SEGMENTS as u32)
-            .flat_map(|i| [0, 1, 2, 1, 3, 2].map(|n| 4 * i + n))
-            .collect();
-        let geometry = mesh(&[0.; 4 * 8 * SEGMENTS], &indices)?;
+        let geometry = trail_geometry()?;
         for _ in 0..MAX_RIBBONS {
             self.geometries.push(geometry.register(&mut bridge.r, key)?);
         }
@@ -790,6 +799,14 @@ mod tests {
             assert_eq!(job.vertices[3][7], job.vertices[5][7]);
             assert!(job.vertices[6][7] > job.vertices[4][7]);
         }
+    }
+
+    #[test]
+    fn trail_pool_geometry_leaves_groups_empty_for_dynamic_index_counts() {
+        let geometry = trail_geometry().unwrap();
+        assert_eq!(geometry.vertices, 4 * SEGMENTS);
+        assert_eq!(geometry.indices.len(), 6 * SEGMENTS);
+        assert!(geometry.groups.is_empty(), "a static capacity group overrides geometry_count on reuse");
     }
 
     #[test]

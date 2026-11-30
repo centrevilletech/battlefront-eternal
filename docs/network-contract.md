@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-34`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-35`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -180,11 +180,16 @@ the new navigation rules. Preview 394 kept protocol 5 and used
 specialist unlocks behave differently, its bots aim as the game's bots do and
 Space craft park at their landed height on their pads, so a Preview 393 peer
 gets the update message. Spectator seats and specialist counts are optional
-records that an older reader skips. This release keeps protocol 5 and uses
+records that an older reader skips. Preview 396 kept protocol 5 and used
 `bfe-sim-34`: Battlefront II ground vehicles drive the routes made for their
 size, soldiers steer straight at their next point, Capture the Flag takes a
 home flag from the stand under it, and Space bombs fall as the game's shells do
-while Space bolts and missiles do not fall, so a `bfe-sim-33` peer gets the update message too. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
+while Space bolts and missiles do not fall, so a `bfe-sim-33` peer gets the update
+message. This release keeps protocol 5 and uses `bfe-sim-35`: Battlefront II
+collision barriers apply only to the kind of mover they were made for, so
+infantry and droidekas can leave spawn areas and climb stairs that vehicle
+barriers close to vehicles, and the 2005 droideka rolls, sprints and jumps by
+its own unit data, so a `bfe-sim-34` peer gets the update message too. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
 exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
 same hellos, announcements and `/info` apart from the two version values, and

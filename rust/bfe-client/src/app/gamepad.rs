@@ -2,7 +2,7 @@
 //! (evdev on Linux, Windows.Gaming.Input, IOKit on macOS), names buttons by their position
 //! through the SDL controller database, and reports hot-plug edges.
 mod browser;
-mod rumble;
+pub(crate) mod rumble;
 mod settings;
 use super::{AppState, StandaloneWindowApp};
 pub(super) use browser::Purpose;
@@ -36,7 +36,10 @@ impl Face {
                     Self::Xbox
                 } else if ["dualsense", "dualshock", "playstation", "ps4", "ps5"].iter().any(|n| name.contains(n)) {
                     Self::PlayStation
-                } else if ["nintendo", "switch", "pro controller"].iter().any(|n| name.contains(n)) {
+                } else if ["nintendo", "switch", "pro controller", "joy-con", "joycon"]
+                    .iter()
+                    .any(|n| name.contains(n))
+                {
                     Self::Nintendo
                 } else {
                     Self::Generic
@@ -235,6 +238,8 @@ impl Drop for Devices {
 pub(super) struct Pad {
     devices: Option<Devices>,
     rumble: rumble::RumbleMixer,
+    /// Remaining window for the single firm death pulse to finish before silence.
+    death_tail_s: f32,
     player_name: String,
     directory: std::path::PathBuf,
     profile: settings::Profile,
@@ -242,7 +247,7 @@ pub(super) struct Pad {
     rebind: Option<(bfe_family::GameFamily, bfe_interface::hotkeys::ControlContext, usize)>,
     browser: Option<browser::Browser>,
     battle_captions: Option<[&'static str; 3]>,
-    last_hint: Option<(Face, u8, usize, usize)>,
+    last_hint: Option<(Face, bool, u8, usize, usize)>,
     axes: [f32; 4],
     active: bool,
     pointer: bool,
@@ -269,6 +274,7 @@ impl Pad {
         Self {
             devices,
             rumble: rumble::RumbleMixer::default(),
+            death_tail_s: 0.0,
             player_name: name.to_owned(),
             profile: settings::Profile::load(&directory),
             directory,
@@ -297,11 +303,67 @@ impl Pad {
         self.devices.as_ref().map_or(Face::Generic, |d| d.face)
     }
 
+    fn menu_key(&self, key: Key) -> Key {
+        menu_key_for(key, self.profile.tuning.swap_confirm)
+    }
+
+    fn menu_glyphs(&self) -> [&'static str; 4] {
+        menu_glyphs_for(self.face(), self.profile.tuning.swap_confirm)
+    }
+
     pub(super) fn silence(&mut self) {
+        self.death_tail_s = 0.0;
         if let Some(devices) = self.devices.as_mut() {
             self.rumble.silence(&mut devices.sink());
         } else {
             self.rumble.reset();
+        }
+    }
+
+    pub(super) fn drain_battle_rumble(
+        &mut self,
+        battle: &mut super::battle::BattleController,
+        focused: bool,
+    ) {
+        let overlay = battle.is_overlay_open() || battle.options_open;
+        let own_alive = battle.authority.receiver().own.alive;
+        let Some(online) = battle.scene.online.as_mut() else {
+            return;
+        };
+        let game_over = online.hud.game_over || online.hud.over;
+        let gain = self.profile.tuning.vibration.gain();
+        let active_battle = focused && self.active && gain > 0.0 && !overlay && !game_over;
+
+        if own_alive {
+            self.death_tail_s = 0.0;
+        }
+        if !active_battle {
+            for _ in online.rumble_feed.drain() {}
+            self.rumble.set_gain(0.0);
+            self.silence();
+            return;
+        }
+
+        self.rumble.set_gain(gain);
+        let mut saw_death = false;
+        for cue in online.rumble_feed.drain() {
+            let Some((motors, duration)) = rumble::events::pulse_for_cue(cue) else {
+                continue;
+            };
+            if matches!(cue, rumble::events::BattleCue::Death) {
+                self.rumble.replace_with(motors, duration);
+                self.death_tail_s = duration + 0.02;
+                saw_death = true;
+            } else if own_alive && !saw_death && self.death_tail_s <= 0.0 {
+                self.rumble.push(motors, duration);
+            }
+        }
+        if own_alive || self.death_tail_s > 0.0 {
+            if let Some(devices) = self.devices.as_mut() {
+                self.rumble.sync(&mut devices.sink());
+            }
+        } else {
+            self.silence();
         }
     }
 
@@ -310,6 +372,26 @@ impl Pad {
         if let Some(devices) = self.devices.as_mut() {
             devices.shutdown();
         }
+    }
+}
+
+fn menu_key_for(key: Key, swap_confirm: bool) -> Key {
+    if !swap_confirm {
+        return key;
+    }
+    match key {
+        Key::South => Key::East,
+        Key::East => Key::South,
+        other => other,
+    }
+}
+
+fn menu_glyphs_for(face: Face, swap_confirm: bool) -> [&'static str; 4] {
+    let [south, east, west, north] = face.names();
+    if swap_confirm {
+        [east, south, west, north]
+    } else {
+        [south, east, west, north]
     }
 }
 
@@ -417,13 +499,13 @@ impl StandaloneWindowApp {
     fn pad_rumble_allowed(&self) -> bool {
         self.focused
             && self.pad.active
-            && self.pad.profile.tuning.vibration
+            && self.pad.profile.tuning.vibration.is_enabled()
             && matches!(
                 &self.state,
                 AppState::Battle(b)
                     if !b.is_overlay_open()
                         && !b.options_open
-                        && b.authority.receiver().own.alive
+                        && (b.authority.receiver().own.alive || self.pad.death_tail_s > 0.0)
                         && !b.scene.online.as_ref().is_some_and(|r| r.hud.game_over || r.hud.over)
             )
     }
@@ -454,7 +536,7 @@ impl StandaloneWindowApp {
 
     fn show_pad_browser(&self) {
         if let (Some(browser), Some(ui)) = (&self.pad.browser, &self.slint_ui) {
-            let [a, b, ..] = self.pad.face().names();
+            let [a, b, ..] = self.pad.menu_glyphs();
             ui.root.set_pad_panel_title(browser.title().into());
             ui.root.set_pad_settings(browser.text(a, b).into());
             ui.root.set_pad_cursor(false);
@@ -550,7 +632,8 @@ impl StandaloneWindowApp {
     }
 
     fn pad_button(&mut self, key: Key, down: bool, el: &ActiveEventLoop) {
-        if !down && key == Key::South && self.pad.clicking {
+        let menu_key = self.pad.menu_key(key);
+        if !down && menu_key == Key::South && self.pad.clicking {
             self.pad_click(false, el);
             return;
         }
@@ -564,7 +647,7 @@ impl StandaloneWindowApp {
             }
         }
         if let Some(browser) = &mut self.pad.browser {
-            if down && browser.press(key) {
+            if down && browser.press(menu_key) {
                 self.pad.browser = None;
                 self.pad.last_hint = None;
                 if let Some(ui) = &self.slint_ui {
@@ -599,36 +682,24 @@ impl StandaloneWindowApp {
                 battle.input.controller.occupy(game, seat);
                 let mapped = self.pad.profile.logical(game, seat, key);
                 battle.input.pad_button(mapped, down);
-                let alive = battle.authority.receiver().own.alive
-                    && !battle.scene.online.as_ref().is_some_and(|r| r.hud.game_over || r.hud.over);
-                if down && mapped == Key::Rt && self.focused && self.pad.profile.tuning.vibration && alive {
-                    self.pad.rumble.set_gain(1.0);
-                    self.pad.rumble.push(
-                        rumble::Motors {
-                            strong: 0x2600,
-                            weak: 0x3600,
-                        },
-                        0.065,
-                    );
-                }
             }
             return;
         }
-        if !gameplay && self.pad.pointer && key == Key::South && down {
+        if !gameplay && self.pad.pointer && menu_key == Key::South && down {
             self.pad_click(true, el);
             return;
         }
         if down {
             self.pad.pointer = false;
             self.cursor_seen = false;
-            if !gameplay && self.pad_text() && self.pad_type(key, el) {
+            if !gameplay && self.pad_text() && self.pad_type(menu_key, el) {
                 return;
             }
         }
-        if !gameplay && self.pad_list_key(key, down, el) {
+        if !gameplay && self.pad_list_key(menu_key, down, el) {
             return;
         }
-        let Some(mut code) = key.menu() else { return };
+        let Some(mut code) = menu_key.menu() else { return };
 
         if let Some(ui) = &mut self.slint_ui {
             if down {
@@ -638,14 +709,14 @@ impl StandaloneWindowApp {
         match &mut self.state {
             AppState::Battle(battle) if battle.options_open && down => {
                 if let Some(shell) = &mut self.shell {
-                    shell.options_ctrl.on_key_down(code, key == Key::Lb);
+                    shell.options_ctrl.on_key_down(code, menu_key == Key::Lb);
                     shell.flush_options_controller(&mut self.settings);
                 }
             }
             AppState::Battle(battle) if !battle.options_open => {
-                if key == Key::Start {
+                if menu_key == Key::Start {
                     code = "Escape";
-                } else if battle.spawn_ctrl.is_open() && key == Key::South {
+                } else if battle.spawn_ctrl.is_open() && menu_key == Key::South {
                     code = "Space";
                 }
                 battle.handle_key(code, down, false, &mut self.settings);
@@ -705,6 +776,7 @@ impl StandaloneWindowApp {
             .clamp(0., 60.);
         let dt = raw_dt.min(0.05);
         self.pad.last_frame = now;
+        self.pad.death_tail_s = (self.pad.death_tail_s - raw_dt).max(0.0);
         self.pad.rumble.advance(raw_dt);
         if self
             .pad
@@ -839,7 +911,9 @@ impl StandaloneWindowApp {
             }
         }
         if self.pad_rumble_allowed() {
-            self.pad.rumble.set_gain(1.0);
+            self.pad
+                .rumble
+                .set_gain(self.pad.profile.tuning.vibration.gain());
             if let Some(devices) = self.pad.devices.as_mut() {
                 self.pad.rumble.sync(&mut devices.sink());
             }
@@ -1014,7 +1088,7 @@ impl StandaloneWindowApp {
         }
         let Some(ui) = &self.slint_ui else { return };
         let menu = !self.pad_gameplay();
-        let [a, b, x, y_button] = self.pad.face().names();
+        let [a, b, x, y_button] = self.pad.menu_glyphs();
         let mode = if self.pad.browser.is_some() {
             6
         } else if self.pad.rebind.is_some() {
@@ -1054,7 +1128,13 @@ impl StandaloneWindowApp {
         } else {
             3
         };
-        let stamp = (self.pad.face(), mode, self.pad.alphabet, self.pad.letter);
+        let stamp = (
+            self.pad.face(),
+            self.pad.profile.tuning.swap_confirm,
+            mode,
+            self.pad.alphabet,
+            self.pad.letter,
+        );
         if self.pad.last_hint != Some(stamp) {
             ui.controller_confirm(a);
             let start = settings::glyph(Key::Start, self.pad.face());
@@ -1190,5 +1270,18 @@ mod tests {
         assert_eq!(direction(0.09, -0.13), None);
         assert_eq!(direction(0.78, -0.23), Some(Key::Right));
         assert_eq!(direction(0.61, -0.88), Some(Key::Up));
+    }
+
+    #[test]
+    fn menu_confirm_swap_exchanges_south_and_east_and_updates_glyphs() {
+        assert_eq!(menu_key_for(Key::South, false), Key::South);
+        assert_eq!(menu_key_for(Key::East, false), Key::East);
+        assert_eq!(menu_key_for(Key::South, true), Key::East);
+        assert_eq!(menu_key_for(Key::East, true), Key::South);
+        assert_eq!(menu_key_for(Key::West, true), Key::West);
+        assert_eq!(menu_glyphs_for(Face::Nintendo, false), ["B", "A", "Y", "X"]);
+        assert_eq!(menu_glyphs_for(Face::Nintendo, true), ["A", "B", "Y", "X"]);
+        assert_eq!(menu_glyphs_for(Face::Xbox, true), ["B", "A", "X", "Y"]);
+        assert_eq!(Face::of(Some(0x1234), "Nintendo Joy-Con (L/R)"), Face::Nintendo);
     }
 }

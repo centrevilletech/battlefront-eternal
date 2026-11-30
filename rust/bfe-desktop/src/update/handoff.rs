@@ -92,6 +92,21 @@ pub struct UpdaterContext {
 }
 
 impl UpdaterContext {
+    /// Whether this copy was installed by a system package manager (such as the Debian
+    /// package under `/opt/Battlefront Eternal` or `/usr/`) rather than as an AppImage or
+    /// user-folder install. Package-managed copies still check the feed so the player knows
+    /// when a new version is out, but defer installation to the package manager instead of
+    /// writing updates into the user folder.
+    pub fn is_package_managed(&self) -> bool {
+        let boot = self
+            .env
+            .get("BFE_BOOTSTRAP_DIR")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.own_dir.clone());
+        is_package_managed_path(&self.platform, &self.env, &boot)
+    }
+
     /// macOS: who has to have signed a build that updates the running app, read from the
     /// app's own signature unless the context names it. An error means that signature could
     /// not be read; no update is then fetched or started.
@@ -286,8 +301,36 @@ fn start_candidate(
     Err(NotStarted::Failed(format!("{}{detail}", result.reason)))
 }
 
+/// Checks whether `dir` on `platform` belongs to a Linux system package manager installation
+/// (`/opt/...` or `/usr/...`, excluding AppImage launches).
+pub(crate) fn is_package_managed_path(
+    platform: &str,
+    env: &BTreeMap<String, String>,
+    dir: &std::path::Path,
+) -> bool {
+    if platform != "linux" {
+        return false;
+    }
+    if env.get("APPIMAGE").is_some_and(|v| !v.is_empty())
+        || env.get("BFE_APPIMAGE").is_some_and(|v| !v.is_empty())
+    {
+        return false;
+    }
+    let text = dir.to_string_lossy().replace('\\', "/");
+    if text.contains("/appimage_extracted_") || text.starts_with("/tmp/.mount_") {
+        return false;
+    }
+    text.starts_with("/opt/") || text.starts_with("/usr/")
+}
+
 /// Checks `<root>/versions` for a newer eligible version than the running build.
 pub fn hand_off(ctx: &UpdaterContext) -> HandoffOutcome {
+    if ctx.is_package_managed() {
+        return HandoffOutcome {
+            handed_off: false,
+            target: None,
+        };
+    }
     let Some(resolved) = ctx.resolve_active() else {
         return HandoffOutcome {
             handed_off: false,
@@ -339,6 +382,9 @@ pub fn hand_off(ctx: &UpdaterContext) -> HandoffOutcome {
 /// version's window is up and this process should end now; an error says why it did not
 /// start, and this process carries on.
 pub fn start_version(ctx: &UpdaterContext, version: &str, extra_env: &[(String, String)]) -> Result<(), String> {
+    if ctx.is_package_managed() {
+        return Err("installed as a Debian package: update with your package manager".to_string());
+    }
     let resolved = ctx.resolve_active().ok_or("this build does not update itself")?;
     let candidate = installed_versions(&resolved.root, Some(resolved.plat))
         .into_iter()
@@ -401,6 +447,12 @@ pub enum CheckOutcome {
         /// The release that lacks this platform's build.
         version: String,
     },
+    /// Running copy is managed by a system package manager (such as the Debian package):
+    /// a newer release is out, and the package manager installs it instead of this updater.
+    PackageManaged {
+        /// Newer published version string.
+        version: String,
+    },
     /// Channel release was previously marked `bad`: it failed its launch attempts or was
     /// refused as it arrived.
     SkippedBad {
@@ -459,6 +511,12 @@ where
 
         if !release.platforms.contains_key(resolved.plat) {
             return Ok(CheckOutcome::NoBuildYet {
+                version: release.version.clone(),
+            });
+        }
+
+        if ctx.is_package_managed() {
+            return Ok(CheckOutcome::PackageManaged {
                 version: release.version.clone(),
             });
         }

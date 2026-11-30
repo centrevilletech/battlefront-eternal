@@ -117,7 +117,10 @@ in `/usr/bin/battlefront-eternal`, `/usr/bin/bfe-client` and
 `/usr/bin/bfeserver`. Native Linux builds also include a relative
 `battlefront-eternal -> bfe-client` symlink inside the version folder so
 existing launchers and `.desktop` entries continue to resolve across updates.
-`apt upgrade` still works: a newer package simply becomes the newest version.
+Because a `.deb` installation is owned by the system package manager, the client
+still checks the release feed so the player sees when a new version is out, but
+defers installation cleanly to the package manager (or downloading the new `.deb`)
+instead of downloading a shadow copy into the user folder.
 The Electron packages (preview 331 and earlier) registered
 `/usr/bin/battlefront-eternal` with update-alternatives, and their removal
 script deletes it while the native package is upgraded over them; the native
@@ -138,10 +141,10 @@ AppImage stays known as `BFE_APPIMAGE`.
 
 The NSIS installer is per user (`%LOCALAPPDATA%\Programs\Battlefront Eternal`);
 updates go beside it in `%LOCALAPPDATA%\Battlefront Eternal`, which needs no
-administrator rights. Uninstalling removes `versions`, `launches`,
-`state.json` and `update.log` (`build/native/installer.nsi`,
-`build/installer.nsh`) unless invoked with `/updated`, and keeps the player's
-settings, saves and prepared game data in `%APPDATA%\Battlefront Eternal`.
+administrator rights. Uninstalling removes `versions`, `staging`, `launches`,
+`state.json` and `update.log` (`build/native/installer.nsi`) unless invoked
+with `/updated`, and keeps the player's settings, saves and prepared game data
+in `%APPDATA%\Battlefront Eternal`.
 
 ### macOS
 

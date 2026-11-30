@@ -90,6 +90,17 @@ pub struct Tree {
     /// Each triangle's polygon number, for a body's tree (`tree_polygons`;
     /// spheres.rs); empty until set.
     pub polygons: Vec<u32>,
+    /// Per-triangle collision masks (`bfe_content::collision::mask`); empty
+    /// means every triangle matches every query (2004 maps and unmasked trees).
+    pub masks: Vec<u8>,
+}
+
+/// Whether triangle `tri` of `t` is solid to a query with `category`
+/// (`bfe_content::collision::mask`, or `ALL` / `0` for an unfiltered query).
+#[inline(always)]
+pub(crate) fn tree_mask_matches(t: &Tree, tri: usize, category: u8) -> bool {
+    category == bfe_content::collision::mask::ALL
+        || t.masks.get(tri).copied().is_none_or(|m| bfe_content::collision::mask::matches(m, category))
 }
 
 pub struct Grid {
@@ -395,7 +406,8 @@ fn triangle_hit<P: Corner + ?Sized>(tree: &Tree, p: &P, ray: &Ray, tri: usize, n
 }
 
 /// three-mesh-bvh's _raycastFirst (indirect) from one node.
-fn raycast_node<P: Corner + ?Sized>(tree: &Tree, p: &P, words: &[u32], node: usize, ray: &Ray, inv: &Inverse, near: f64, far: f64) -> Option<Hit> {
+#[allow(clippy::too_many_arguments)]
+fn raycast_node<P: Corner + ?Sized>(tree: &Tree, p: &P, words: &[u32], node: usize, ray: &Ray, inv: &Inverse, near: f64, far: f64, category: u8) -> Option<Hit> {
     let w7 = words[node + 7];
     if (w7 >> 16) == 0xffff {
         // intersectClosestTri_indirect
@@ -404,7 +416,9 @@ fn raycast_node<P: Corner + ?Sized>(tree: &Tree, p: &P, words: &[u32], node: usi
         let mut dist = f64::INFINITY;
         let mut res = None;
         for i in offset..offset + count {
-            if let Some(hit) = triangle_hit(tree, p, ray, tree.indirect[i] as usize, near, far) {
+            let tri = tree.indirect[i] as usize;
+            if !tree_mask_matches(tree, tri, category) { continue; }
+            if let Some(hit) = triangle_hit(tree, p, ray, tri, near, far) {
                 if hit.distance < dist {
                     dist = hit.distance;
                     res = Some(hit);
@@ -417,7 +431,7 @@ fn raycast_node<P: Corner + ?Sized>(tree: &Tree, p: &P, words: &[u32], node: usi
     let ray_dir = match split { 0 => ray.dx, 1 => ray.dy, 2 => ray.dz, _ => f64::NAN };
     let left_to_right = ray_dir >= 0.0;
     let (c1, c2) = if left_to_right { (node + 8, words[node + 6] as usize) } else { (words[node + 6] as usize, node + 8) };
-    let c1_result = if intersect_node(words, c1, ray, inv, near, far) { raycast_node(tree, p, words, c1, ray, inv, near, far) } else { None };
+    let c1_result = if intersect_node(words, c1, ray, inv, near, far) { raycast_node(tree, p, words, c1, ray, inv, near, far, category) } else { None };
     if let Some(hit) = c1_result {
         if split < 3 {
             let point = [hit.px, hit.py, hit.pz][split];
@@ -425,7 +439,7 @@ fn raycast_node<P: Corner + ?Sized>(tree: &Tree, p: &P, words: &[u32], node: usi
             if outside { return c1_result; }
         }
     }
-    let c2_result = if intersect_node(words, c2, ray, inv, near, far) { raycast_node(tree, p, words, c2, ray, inv, near, far) } else { None };
+    let c2_result = if intersect_node(words, c2, ray, inv, near, far) { raycast_node(tree, p, words, c2, ray, inv, near, far, category) } else { None };
     match (c1_result, c2_result) {
         (Some(a), Some(b)) => Some(if a.distance <= b.distance { a } else { b }),
         (a, b) => a.or(b),
@@ -434,18 +448,23 @@ fn raycast_node<P: Corner + ?Sized>(tree: &Tree, p: &P, words: &[u32], node: usi
 
 /// MeshBVH.raycastFirst(ray, DoubleSide, near, far).
 pub fn tree_raycast(s: &State, tree: usize, ray: &Ray, near: f64, far: f64) -> Option<Hit> {
+    tree_raycast_masked(s, tree, ray, near, far, bfe_content::collision::mask::ALL)
+}
+
+/// MeshBVH.raycastFirst filtered to triangles matching `category` (0 = all).
+pub fn tree_raycast_masked(s: &State, tree: usize, ray: &Ray, near: f64, far: f64, category: u8) -> Option<Hit> {
     let t = &s.trees[tree];
     match &s.positions[t.positions] {
-        Corners::F32(p) => roots_raycast(t, p.as_slice(), ray, near, far),
-        Corners::F64(p) => roots_raycast(t, p.as_slice(), ray, near, far),
+        Corners::F32(p) => roots_raycast(t, p.as_slice(), ray, near, far, category),
+        Corners::F64(p) => roots_raycast(t, p.as_slice(), ray, near, far, category),
     }
 }
 
-fn roots_raycast<P: Corner + ?Sized>(t: &Tree, p: &P, ray: &Ray, near: f64, far: f64) -> Option<Hit> {
+fn roots_raycast<P: Corner + ?Sized>(t: &Tree, p: &P, ray: &Ray, near: f64, far: f64, category: u8) -> Option<Hit> {
     let mut closest: Option<Hit> = None;
     let inv = inverse(ray);
     for words in &t.roots {
-        if let Some(hit) = raycast_node(t, p, words, 0, ray, &inv, near, far) {
+        if let Some(hit) = raycast_node(t, p, words, 0, ray, &inv, near, far, category) {
             if closest.map_or(true, |c| hit.distance < c.distance) { closest = Some(hit); }
         }
     }
@@ -595,7 +614,13 @@ pub fn world_candidates_into(s: &State, world: usize, ray: &Ray, ignore: i64, st
 /// along the ray.
 /// Cast using explicit candidate places and their enabled flags.
 pub fn world_cast_ray_in(s: &mut State, world: usize, ray: &Ray, far: f64, hypot_xz: f64, candidates: &[u32], enabled: &[u8]) -> (i32, Hit) {
-    let (mut code, hit) = world_cast_fixed_ray_in(s, world, ray, far, candidates, enabled);
+    world_cast_ray_masked(s, world, ray, far, hypot_xz, candidates, enabled, bfe_content::collision::mask::ALL)
+}
+
+/// Cast using explicit candidate places, filtered to triangles matching `category`.
+#[allow(clippy::too_many_arguments)]
+pub fn world_cast_ray_masked(s: &mut State, world: usize, ray: &Ray, far: f64, hypot_xz: f64, candidates: &[u32], enabled: &[u8], category: u8) -> (i32, Hit) {
+    let (mut code, hit) = world_cast_fixed_ray_masked(s, world, ray, far, candidates, enabled, category);
     let low = cast_terrain(s, world, ray, hit.map_or(far, |h| h.distance), hypot_xz);
     let terrain = matches!((low, hit), (Some(l), Some(h)) if l.distance < h.distance) || (low.is_some() && hit.is_none());
     let mut out = if terrain {
@@ -616,15 +641,20 @@ pub fn world_cast_ray_in(s: &mut State, world: usize, ray: &Ray, far: f64, hypot
 /// candidate bodies, without the terrain: its code (STATIC or the body's
 /// slot) and the hit as found, its normal not yet turned back along the ray.
 pub fn world_cast_fixed_ray_in(s: &State, world: usize, ray: &Ray, far: f64, candidates: &[u32], enabled: &[u8]) -> (i32, Option<Hit>) {
+    world_cast_fixed_ray_masked(s, world, ray, far, candidates, enabled, bfe_content::collision::mask::ALL)
+}
+
+/// Nearest non-terrain hit along a ray filtered to triangles matching `category`.
+pub fn world_cast_fixed_ray_masked(s: &State, world: usize, ray: &Ray, far: f64, candidates: &[u32], enabled: &[u8], category: u8) -> (i32, Option<Hit>) {
     let w = &s.worlds[world];
-    let mut hit = tree_raycast(s, w.tree, ray, 0.0, far);
+    let mut hit = tree_raycast_masked(s, w.tree, ray, 0.0, far, category);
     let mut code = STATIC;
     for c in 0..candidates.len() {
         if enabled[c] == 0 { continue; }
         let slot = w.order[candidates[c] as usize];
         let body = &s.bodies[slot as usize];
         let local = if body.moving { transform_ray(ray, &body.inverse) } else { *ray };
-        let mut near = tree_raycast(s, body.tree, &local, 0.0, hit.map_or(far, |h| h.distance));
+        let mut near = tree_raycast_masked(s, body.tree, &local, 0.0, hit.map_or(far, |h| h.distance), category);
         if let (Some(h), true) = (near.as_mut(), body.moving) {
             let p = apply_matrix4(&body.matrix, [h.px, h.py, h.pz]);
             let n = transform_direction(&body.matrix, [h.nx, h.ny, h.nz]);
@@ -696,6 +726,11 @@ const GROUND_PROBE: f64 = 1.0e5;
 /// facing back along the ray.
 /// Moving-body cast using explicit candidate places and enabled flags.
 pub fn world_cast_moving_ray_in(s: &State, world: usize, ray: &Ray, far: f64, candidates: &[u32], enabled: &[u8]) -> (i32, Hit) {
+    world_cast_moving_ray_masked(s, world, ray, far, candidates, enabled, bfe_content::collision::mask::ALL)
+}
+
+/// Moving-body cast filtered to triangles matching `category`.
+pub fn world_cast_moving_ray_masked(s: &State, world: usize, ray: &Ray, far: f64, candidates: &[u32], enabled: &[u8], category: u8) -> (i32, Hit) {
     let w = &s.worlds[world];
     let mut closest = far;
     let mut code = MISS;
@@ -705,7 +740,7 @@ pub fn world_cast_moving_ray_in(s: &State, world: usize, ray: &Ray, far: f64, ca
         let slot = w.order[candidates[c] as usize];
         let body = &s.bodies[slot as usize];
         let local = transform_ray(ray, &body.inverse);
-        let Some(hit) = tree_raycast(s, body.tree, &local, 0.0, closest) else { continue };
+        let Some(hit) = tree_raycast_masked(s, body.tree, &local, 0.0, closest, category) else { continue };
         closest = hit.distance;
         let p = apply_matrix4(&body.matrix, [hit.px, hit.py, hit.pz]);
         let mut n = transform_direction(&body.matrix, [hit.nx, hit.ny, hit.nz]);
@@ -859,8 +894,13 @@ impl CollisionOwner {
     }
     pub fn tree_new(&mut self, positions: u32, indices: u32, indirect: u32) -> u32 {
         let s = &mut self.state;
-        s.trees.push(Tree { roots: Vec::new(), positions: positions as usize, index: vec![0; indices as usize], indexed: indices > 0, indirect: vec![0; indirect as usize], polygons: Vec::new() });
+        s.trees.push(Tree { roots: Vec::new(), positions: positions as usize, index: vec![0; indices as usize], indexed: indices > 0, indirect: vec![0; indirect as usize], polygons: Vec::new(), masks: Vec::new() });
         (s.trees.len() - 1) as u32
+    }
+    pub fn set_tree_masks(&mut self, id: u32, masks: &[u8]) {
+        let t = &mut self.state.trees[id as usize];
+        t.masks.clear();
+        t.masks.extend_from_slice(masks);
     }
     pub fn tree_root_words(&mut self, id: u32, words: u32) -> &mut [u32] {
         let t = &mut self.state.trees[id as usize];
@@ -940,10 +980,13 @@ impl CollisionOwner {
     /// Borrow a complete nearest hit for native item and sound phases. The
     /// generated batch ray path below shares these exact geometric kernels.
     pub fn ray_hit(&mut self,id:u32,ray:Ray,far:f64,ignore:i32)->Option<(i32,Hit)>{
+        self.ray_hit_masked(id, ray, far, ignore, bfe_content::collision::mask::ALL)
+    }
+    pub fn ray_hit_masked(&mut self,id:u32,ray:Ray,far:f64,ignore:i32,category:u8)->Option<(i32,Hit)>{
         if id as usize>=self.state.worlds.len(){return None;}
         let n=broad::world_candidates_near_into(&mut self.state,id as usize,&ray,far,ignore as i64,false,false,&mut self.candidates).min(MAX_BODIES);
         for c in 0..n{self.enabled[c]=self.gathers.places[self.candidates[c]as usize];}
-        let(code,hit)=world_cast_ray_in(&mut self.state,id as usize,&ray,far,v8math::hypot(ray.dx,ray.dz),&self.candidates[..n],&self.enabled[..n]);
+        let(code,hit)=world_cast_ray_masked(&mut self.state,id as usize,&ray,far,v8math::hypot(ray.dx,ray.dz),&self.candidates[..n],&self.enabled[..n],category);
         (code!=MISS).then_some((code,hit))
     }
     /// Nearest hit along `ray`, skipping every body slot in `ignore`.
