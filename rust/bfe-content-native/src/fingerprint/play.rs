@@ -1,5 +1,5 @@
 //! The 2004 play digest: the released fingerprint's files, read without what
-//! only names, draws or records where a file came from.
+//! only draws or records where a file came from.
 //!
 //! The released fingerprint (`hash`) stays as it is, so released clients and
 //! servers keep agreeing. It hashes whole files, and some of them carry text
@@ -13,25 +13,21 @@
 //! The play digest reads the same files, and leaves out:
 //! - the archive records (`source`, `shared`, `sources`): which archive a
 //!   file was prepared from and its checksum, never read by a battle;
-//! - names and labels (`label`, `displayName`), and the shared file's text,
-//!   fonts and pictures;
-//! - the bots' name lists' words, keeping how many there are (drawing a name
-//!   draws from the battle's random numbers);
+//! - the shared file's text, fonts and pictures;
 //! - a world's and an army's lighting, sky colours, foliage and pictures.
 //!
 //! Everything else counts, as in the released fingerprint: units, weapons,
+//! names and labels (the battle interns them; a copy reads them in English
+//! where its core.lvl has English, as a French copy does),
 //! vehicles, collision, props, routes, scripts, the bots' settings, the
 //! shared animations. A battle is simulated from exactly the same numbers on
 //! both ends or the join is refused.
 use super::{animation_bytes, digest, manifest_with, parsed, serialize, vehicle_bytes, without_keys};
 use bfe_content::{files::Files, Value};
-use std::rc::Rc;
 
 /// What a 2004 play digest starts with; the number is its definition's revision.
 pub const PREFIX: &str = "bfe-play1-sha256-";
 
-/// Text and names, at any depth of any prepared JSON the digest reads.
-const NAMES: [&str; 2] = ["label", "displayName"];
 /// The archive records of the AI files.
 const RECORDS: [&str; 3] = ["source", "shared", "sources"];
 /// What the shared file holds only to draw and write.
@@ -65,39 +61,15 @@ fn part(path: &str) -> &'static str {
     }
 }
 
-/// `value` with every string in it blank, arrays keeping their length.
-fn blank(value: &Value) -> Value {
-    match value {
-        Value::String(_) => Value::str(""),
-        Value::Array(items) => Value::Array(Rc::new(items.iter().map(blank).collect())),
-        Value::Object(object) => Value::Object(Rc::new(bfe_content::value::Object::from_written(
-            object.entries().map(|(key, v)| (Rc::from(key), blank(v))).collect(),
-        ))),
-        other => other.clone(),
-    }
-}
-
 /// A prepared 2004 JSON file as the play digest reads it.
 fn view(path: &str, value: &Value) -> Value {
-    let value = without_keys(value, &NAMES, true);
     let name = path.rsplit('/').next().unwrap_or(path);
     match name {
-        "ai.json" | "ai-nav.json" => without_keys(&value, &RECORDS, false),
-        "ai-mission.json" => {
-            let value = without_keys(&value, &RECORDS, false);
-            match (value.as_object(), value.get("names")) {
-                (Some(object), Some(names)) => {
-                    let mut object = object.clone();
-                    object.set(Rc::from("names"), blank(names));
-                    Value::Object(Rc::new(object))
-                }
-                _ => value,
-            }
-        }
-        "common.json" if path == "/common/common.json" => without_keys(&value, &COMMON_PRESENTATION, false),
-        "map.json" => without_keys(&value, &WORLD_PRESENTATION, false),
-        "units.json" | "vehicles.json" => without_keys(&value, &["textures"], false),
-        _ => value,
+        "ai.json" | "ai-nav.json" | "ai-mission.json" => without_keys(value, &RECORDS, false),
+        "common.json" if path == "/common/common.json" => without_keys(value, &COMMON_PRESENTATION, false),
+        "map.json" => without_keys(value, &WORLD_PRESENTATION, false),
+        "units.json" | "vehicles.json" => without_keys(value, &["textures"], false),
+        _ => value.clone(),
     }
 }
 
@@ -125,9 +97,11 @@ pub fn hash(files: &dyn Files, query: &str) -> Result<String, String> {
     Ok(of(&manifest(files, query)?)?.0)
 }
 
-/// A play digest and its parts (`PARTS`' keys, each the first 12 hex digits of its rows'
-/// digest), from a play manifest.
-pub fn of(rows: &[(String, Option<String>)]) -> Result<(String, Vec<(&'static str, String)>), String> {
+/// A play digest and its parts: (`PARTS`' key, the first 12 hex digits of its rows' digest).
+pub type Digests = (String, Vec<(&'static str, String)>);
+
+/// A play digest and its parts, from a play manifest.
+pub fn of(rows: &[(String, Option<String>)]) -> Result<Digests, String> {
     let whole = serde_json::to_vec(rows).map_err(|e| e.to_string())?;
     let parts = PARTS
         .iter()
@@ -205,23 +179,22 @@ mod tests {
     }
 
     /// The same battle prepared from a copy sold in French: its shared archive
-    /// read from Common/FRE (other checksums, French text and pictures), its
-    /// names in French, the same numbers everywhere.
+    /// read from Common/FRE (other checksums, French text and pictures), other
+    /// pictures and lighting, the names in English (its core.lvl has English
+    /// text, which the tools read), the same numbers everywhere.
     fn french() -> MemFiles {
         let files = with(english(), "common/common.json", r#"{"strings":{"hud.ammo":"Munitions"},"fonts":{"small":12,"accents":1},
             "textures":["banner_win_fre"],"rasterHud":{"mask":"map_mask-5fd3-4x.webp"},"holograms":{"icon":[1,2]},"cameraMotions":{"shake":[0.5]}}"#);
-        let files = with(files, "sides/blue/units.json", r#"{"units":{"blue_soldier":{"label":"Soldat","displayName":"Soldat bleu","health":300,
-            "weapons":[{"class":"blue_rifle","label":"Fusil","displayName":"Fusil blaster"}]}},"textures":["blue_skin","blue_skin_fre"]}"#);
+        let files = with(files, "sides/blue/units.json", r#"{"units":{"blue_soldier":{"label":"Soldier","displayName":"Blue Soldier","health":300,
+            "weapons":[{"class":"blue_rifle","label":"Rifle","displayName":"Blaster Rifle"}]}},"textures":["blue_skin","blue_skin_fre"]}"#);
         let files = with(files, "sides/blue/ai.json", r#"{"schema":1,"source":{"path":"SIDE/blue.lvl","bytes":11,"sha256":"a1"},
-            "shared":[{"path":"Common/ENG/common.lvl","bytes":21,"sha256":"b1"}],"classes":{"blue_soldier":{"label":"Soldat","MaxSpeed":6.5}}}"#);
-        let files = with(files, "sides/red/units.json", r#"{"units":{"red_soldier":{"label":"Pillard","health":280}}}"#);
+            "shared":[{"path":"Common/ENG/common.lvl","bytes":21,"sha256":"b1"}],"classes":{"blue_soldier":{"label":"Soldier","MaxSpeed":6.5}}}"#);
         let files = with(files, "maps/dune/ai-nav.json", r#"{"schema":1,"source":{"path":"DUN/dune.lvl","bytes":31,"sha256":"c1"},"graph":{"hubs":[[0,0,0]]}}"#);
         let files = with(files, "maps/dune/ai-mission.json", r#"{"schema":1,"sources":{"Common/ENG/common.lvl":"b1","core.lvl":"d1"},"mission":"dune_b",
-            "names":{"0":{"first":["Anne","Bob"],"last":["Colette"]},"local":"Dune FR"},"posts":[{"name":"cp1","values":{"atk":[1,2]}}]}"#);
-        let files = with(files, "maps/dune/vehicles/vehicles.json", r#"{"version":1,"classes":{"skiff":{"base":"hover","label":"Esquif","speed":12}},"textures":["skiff_fr"]}"#);
-        let files = with(files, "maps/dune/props.json", r#"{"instances":[{"class":"crate","label":"Caisse","at":[4,0,4]}]}"#);
+            "names":{"0":{"first":["Ann","Bo"],"last":["Cole"]},"local":"Dune"},"posts":[{"name":"cp1","values":{"atk":[1,2]}}]}"#);
+        let files = with(files, "maps/dune/vehicles/vehicles.json", r#"{"version":1,"classes":{"skiff":{"base":"hover","label":"Skiff","speed":12}},"textures":["skiff_fr"]}"#);
         with(files, "maps/dune/map.json", r#"{"name":"dune","mission":{"name":"dune_b","sides":["blue","red"]},
-            "spawns":[{"post":"cp1","at":[1,2,3]}],"commandPosts":[{"name":"cp1","displayName":"Port","radius":8}],
+            "spawns":[{"post":"cp1","at":[1,2,3]}],"commandPosts":[{"name":"cp1","displayName":"Harbour","radius":8}],
             "textures":["sand_fr"],"lighting":{"sun":[1,1,0.9]},"weather":{"rain":1},"foliage":{"grass":3}}"#)
     }
 
@@ -242,17 +215,21 @@ mod tests {
         let base = hello_field(&english(), QUERY).unwrap();
         for (path, text, part) in [
             ("sides/blue/units.json", r#"{"units":{"blue_soldier":{"label":"Soldier","displayName":"Blue Soldier","health":310,
-                "weapons":[{"class":"blue_rifle"}]}},"textures":["blue_skin"]}"#, "armies"),
+                "weapons":[{"class":"blue_rifle","label":"Rifle","displayName":"Blaster Rifle"}]}},"textures":["blue_skin"]}"#, "armies"),
             ("sides/blue/weapons.json", r#"{"models":{"blue_rifle":"rifle"},"firePoints":{"blue_rifle":[0,0.1,0.6]}}"#, "armies"),
             ("sides/blue/ai.json", r#"{"schema":1,"classes":{"blue_soldier":{"label":"Soldier","MaxSpeed":7}}}"#, "bots"),
             ("maps/dune/ai-nav.json", r#"{"schema":1,"graph":{"hubs":[[0,0,1]]}}"#, "bots"),
-            // One name fewer: drawing names draws from the battle's random numbers.
+            // Names count: the battle interns them.
+            ("sides/blue/units.json", r#"{"units":{"blue_soldier":{"label":"Soldat","displayName":"Blue Soldier","health":300,
+                "weapons":[{"class":"blue_rifle","label":"Rifle","displayName":"Blaster Rifle"}]}},"textures":["blue_skin"]}"#, "armies"),
+            ("maps/dune/ai-mission.json", r#"{"schema":1,"mission":"dune_b","names":{"0":{"first":["Anne","Bo"],"last":["Cole"]},"local":"Dune"},
+                "posts":[{"name":"cp1","values":{"atk":[1,2]}}]}"#, "bots"),
             ("maps/dune/ai-mission.json", r#"{"schema":1,"mission":"dune_b","names":{"0":{"first":["Ann"],"last":["Cole"]},"local":"Dune"},
                 "posts":[{"name":"cp1","values":{"atk":[1,2]}}]}"#, "bots"),
-            ("maps/dune/vehicles/vehicles.json", r#"{"version":1,"classes":{"skiff":{"base":"hover","speed":13}}}"#, "vehicles"),
-            ("maps/dune/props.json", r#"{"instances":[{"class":"crate","at":[4,0,5]}]}"#, "world"),
+            ("maps/dune/vehicles/vehicles.json", r#"{"version":1,"classes":{"skiff":{"base":"hover","label":"Skiff","speed":13}}}"#, "vehicles"),
+            ("maps/dune/props.json", r#"{"instances":[{"class":"crate","label":"Crate","at":[4,0,5]}]}"#, "world"),
             ("maps/dune/map.json", r#"{"name":"dune","mission":{"name":"dune_b","sides":["blue","red"]},
-                "spawns":[{"post":"cp1","at":[1,2,4]}],"commandPosts":[{"name":"cp1","radius":8}]}"#, "world"),
+                "spawns":[{"post":"cp1","at":[1,2,4]}],"commandPosts":[{"name":"cp1","displayName":"Harbour","radius":8}]}"#, "world"),
             ("common/common.json", r#"{"cameraMotions":{"shake":[0.6]}}"#, "shared"),
         ] {
             let changed = hello_field(&with(english(), path, text), QUERY).unwrap();

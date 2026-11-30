@@ -225,7 +225,7 @@ plan; the README lists which Battlefront II maps and modes play today.
    screen explains why, chat and scores stay available, and the client joins
    the next compatible battle automatically. A 2004 battle rejects a join
    when the player's game data differs from the server's in what the battle
-   plays; a copy in another language, which differs only in text, names and
+   plays; a copy in another language, which differs only in its text and
    pictures, joins.
 9. **The HUD switches during loading.** The loading screen belongs to the
    incoming map's family, and the HUD, spawn screen and scoreboard swap
@@ -1248,9 +1248,11 @@ must match before spawning:
   servers of this version also compute a play digest (`play` in the hello:
   `{"digest": "bfe-play1-sha256-...", "parts": {...}}`,
   `rust/bfe-content-native/src/fingerprint/play.rs`): the same files
-  without names and labels, the shared file's text, fonts and pictures, a
-  world's lighting, sky and foliage, the archive records, and the words of
-  the bots' name lists (their counts stay). A 2004 battle admits a client
+  without the archive records, the shared file's text, fonts and pictures,
+  and a world's and an army's pictures, lighting, sky and foliage: what
+  leaves every 2004 world digest unchanged. Names and labels still count
+  (the battle interns them); a copy reads them in English where its
+  core.lvl has English text, as copies sold in French do. A 2004 battle admits a client
   whose released digest or play digest is the battle's. The released digest
   does not change, so earlier clients and servers agree with these exactly
   as before; an earlier server ignores `play`, so a copy in another language
