@@ -224,7 +224,9 @@ plan; the README lists which Battlefront II maps and modes play today.
    2005 map can join a mixed server and sit out that battle. The loading
    screen explains why, chat and scores stay available, and the client joins
    the next compatible battle automatically. A 2004 battle rejects a join
-   when the player's game data differs from the server's.
+   when the player's game data differs from the server's in what the battle
+   plays; a copy in another language, which differs only in text, names and
+   pictures, joins.
 9. **The HUD switches during loading.** The loading screen belongs to the
    incoming map's family, and the HUD, spawn screen and scoreboard swap
    behind it.
@@ -1230,13 +1232,32 @@ must match before spawning:
 | Protocol version | A 2004 format or the framing both games share changes | The join is refused with an update-required message |
 | Simulation build | A 2004 rule the client predicts changes (movement, weapons, collision) | The same, since prediction would fight the server |
 | Record revision, per 2005 match | A 2005 format or predicted 2005 rule changes | That match alone refuses a client that cannot take part in the revision, with the update text; the server's other battles are unaffected |
-| Content digest, per battle | The retail data or the extractor's gameplay output changes | A 2004 battle refuses the join with the version text; a 2005 match seats the client in the sit-out role |
+| Content digest, per battle | The retail data or the extractor's gameplay output changes | A 2004 battle refuses the join (with the play digest below: only when what the battle plays differs, naming which parts); a 2005 match seats the client in the sit-out role |
 
 - The master advertises protocol, simulation build and content requirements.
   The server rechecks them in the authenticated handshake; a compatible
   listing is not permission to bypass that check. A content-only mismatch
   gives the sit-out role in a 2005 match and the released refusal in a 2004
   battle; a protocol/simulation mismatch rejects the join.
+- **The 2004 play digest.** The released 2004 content digest (`content` in
+  the hello, `bfe-content-sha256-...`) hashes whole prepared files, and some
+  of them carry text in the copy's language and the checksums of the
+  archives they came from: a copy sold in French reads its shared archive
+  from `Common/FRE`, so its digest never matched an English copy's, even
+  where every number the battle plays with was the same. Clients and
+  servers of this version also compute a play digest (`play` in the hello:
+  `{"digest": "bfe-play1-sha256-...", "parts": {...}}`,
+  `rust/bfe-content-native/src/fingerprint/play.rs`): the same files
+  without names and labels, the shared file's text, fonts and pictures, a
+  world's lighting, sky and foliage, the archive records, and the words of
+  the bots' name lists (their counts stay). A 2004 battle admits a client
+  whose released digest or play digest is the battle's. The released digest
+  does not change, so earlier clients and servers agree with these exactly
+  as before; an earlier server ignores `play`, so a copy in another language
+  joins servers of this version. A client whose play digest differs is told
+  which parts of the battle differ (maps, units and weapons, vehicles, bots,
+  animations) and that preparing again will not help: a disc copy without
+  the game's update 1.2 plays other numbers than the Steam and GOG copies.
 - Auto-updating clients does not update community servers. Publish coordinated
   client/server releases, show upgrade status in the server menu, and reject
   incompatible joins with the required version. Define an explicit tested
