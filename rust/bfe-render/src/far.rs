@@ -86,6 +86,37 @@ pub const F_DOUBLE_PASS: u32 = 1024;
 // Double-sided 2005 far transparent surfaces draw back faces (`side = 1`, culling front)
 // before front faces (`side = 0`, culling back), matching TransparentPass.
 pub const F_DOUBLE_BACK_FRONT: u32 = 2048;
+// Sky dome and horizon rings surround the eye at miniature radii (down to ~0.89 m),
+// drawing without depth test or depth write before far terrain. Drawing them through
+// a close near plane prevents wide fields of view and ultrawide corners from clipping
+// the dome against the far terrain near plane (2 m / 25 m).
+pub const F_SKY: u32 = 4096;
+
+const SKY_NEAR: f64 = 0.01;
+
+// Perspective projection with its near plane pulled in to `sky_near` while keeping
+// the lens (`[0], [5], [8], [9]`) and far plane bit-identical. Returns `None` for
+// oblique-clipped mirror matrices, orthographic matrices, or matrices already at or
+// closer than `sky_near`.
+pub fn sky_projection(projection: &Mat4, sky_near: f64) -> Option<Mat4> {
+    if projection[2] != 0.0 || projection[6] != 0.0 || projection[11] != -1.0 || projection[15] != 0.0 {
+        return None;
+    }
+    let d_near = projection[10] - 1.0;
+    let d_far = projection[10] + 1.0;
+    if d_near.abs() <= 1e-12 || d_far.abs() <= 1e-12 {
+        return None;
+    }
+    let near = projection[14] / d_near;
+    let far = projection[14] / d_far;
+    if !near.is_finite() || !far.is_finite() || near <= sky_near * (1.0 + 1e-9) || far <= sky_near {
+        return None;
+    }
+    let mut out = *projection;
+    out[10] = -(far + sky_near) / (far - sky_near);
+    out[14] = -2.0 * sky_near * far / (far - sky_near);
+    Some(out)
+}
 
 // GL uniform types.
 const FLOAT: u32 = 0x1406;
@@ -508,7 +539,7 @@ impl<C: HasContext> FarPass<C> {
         }
         core.upload_frame(frame);
         self.counted = PASS_FAR;
-        self.draw_items(core);
+        self.draw_items(core, Some(frame));
     }
 
     // Split far phase for worlds with far instanced actors (2005 space battles):
@@ -520,7 +551,7 @@ impl<C: HasContext> FarPass<C> {
         }
         core.upload_frame(frame);
         self.counted = PASS_FAR;
-        self.draw_filtered_items(core, false)
+        self.draw_filtered_items(core, false, Some(frame))
     }
 
     // Both lists use projected sphere depth. Equal keys retain registration
@@ -576,7 +607,7 @@ impl<C: HasContext> FarPass<C> {
         }
         self.input[FAR_NEAR] = 0.0;
         self.counted = PASS_WATER;
-        self.draw_items(core);
+        self.draw_items(core, None);
         self.counted = PASS_FAR;
     }
 
@@ -611,7 +642,7 @@ impl<C: HasContext> FarPass<C> {
         }
         core.stats.gl_calls += 3;
         self.counted = PASS_FAR;
-        self.draw_items(core);
+        self.draw_items(core, None);
         let cube = self.input[FAR_MIPMAPS];
         if cube > 0.0 {
             if let Some(&texture) = core.textures.get(cube as usize - 1) {
@@ -625,11 +656,11 @@ impl<C: HasContext> FarPass<C> {
     // This frame's items for the camera whose frame block is bound: the
     // target cleared as three clears it (unless three's autoClear is off),
     // then the items in three's order.
-    fn draw_items<M: MultiDraw>(&mut self, core: &mut Core<C, M>) {
-        self.draw_filtered_items(core, true);
+    fn draw_items<M: MultiDraw>(&mut self, core: &mut Core<C, M>, frame: Option<usize>) {
+        self.draw_filtered_items(core, true, frame);
     }
 
-    fn draw_filtered_items<M: MultiDraw>(&mut self, core: &mut Core<C, M>, include_transparent: bool) -> bool {
+    fn draw_filtered_items<M: MultiDraw>(&mut self, core: &mut Core<C, M>, include_transparent: bool, frame: Option<usize>) -> bool {
         // Another pass may have used these same linked programs since the
         // last far draw (including a mirror or a probe face).
         self.uniform_owners.fill(usize::MAX);
@@ -701,12 +732,28 @@ impl<C: HasContext> FarPass<C> {
         // needs no temporary allocation on maps with a large visible list.
         self.list.sort_unstable_by(|a,b|order(&items[a.0],a.1,&items[b.0],b.1).then_with(||a.0.cmp(&b.0)));
         self.vao = None;
+        let sky_proj = sky_projection(&projection, SKY_NEAR);
+        let mut using_sky = false;
         let list = std::mem::take(&mut self.list);
         for &(i, _) in &list {
             if !include_transparent && self.items[i].flags & F_TRANSPARENT != 0 {
                 continue;
             }
-            self.draw_item(core, i, &projection, &view, &eye, &camera.frustum, limit);
+            let want_sky = self.items[i].flags & F_SKY != 0 && sky_proj.is_some();
+            if want_sky != using_sky {
+                using_sky = want_sky;
+                let active = if using_sky { sky_proj.as_ref().unwrap() } else { &projection };
+                if let Some(frame) = frame {
+                    core.input[..16].copy_from_slice(active);
+                    core.upload_frame(frame);
+                }
+            }
+            let active = if using_sky { sky_proj.as_ref().unwrap() } else { &projection };
+            self.draw_item(core, i, active, &view, &eye, &camera.frustum, limit);
+        }
+        if let Some(frame) = frame.filter(|_| using_sky) {
+            core.input[..16].copy_from_slice(&projection);
+            core.upload_frame(frame);
         }
         self.list = list;
         has_transparent
@@ -1081,6 +1128,42 @@ mod tests {
         // No fade start: the three in view, one range.
         let n = terrain_runs(&cells, &frustum, &[0.0; 3], 0.0, &mut offsets, &mut counts);
         assert_eq!((n, &offsets[..n], &counts[..n]), (1, &[0][..], &[66][..]));
+    }
+
+    #[test]
+    fn sky_projection_keeps_wide_fov_dome_inside_clip_volume() {
+        // Invented 32:9 wide-FOV perspective matrix with far-terrain near=2.0, far=4000.0
+        // and non-zero TAA jitter in [8], [9].
+        let near = 2.0_f64;
+        let far = 4000.0_f64;
+        let aspect = 32.0 / 9.0;
+        let half_tan_y = 0.8005_f64;
+        let f = 1.0 / half_tan_y;
+        let proj = [
+            f / aspect, 0.0, 0.0, 0.0,
+            0.0, f, 0.0, 0.0,
+            0.00125, -0.0025, -(far + near) / (far - near), -1.0,
+            0.0, 0.0, -2.0 * far * near / (far - near), 0.0,
+        ];
+        let sky = sky_projection(&proj, SKY_NEAR).expect("standard perspective adjusts near plane");
+        // Lens and jitter entries stay bit-identical so unclipped sky pixels do not shift.
+        for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15] {
+            assert_eq!(sky[idx].to_bits(), proj[idx].to_bits(), "entry {idx} changed");
+        }
+        // Invented dome point on a 0.89 m sphere at the corner of the 32:9 frustum.
+        let dir = [half_tan_y * aspect, half_tan_y, -1.0];
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        let v = [dir[0] / len * 0.89, dir[1] / len * 0.89, dir[2] / len * 0.89];
+        let clip_z = |m: &Mat4| (m[10] * v[2] + m[14]) / -v[2];
+        assert!(clip_z(&proj) < -1.0, "far_near=2.0 clips the invented dome corner");
+        let z_sky = clip_z(&sky);
+        assert!((-1.0..=1.0).contains(&z_sky), "sky projection keeps dome corner in clip space: {z_sky}");
+
+        // Oblique-clipped mirror projection and already-close near plane are left untouched.
+        let mut oblique = proj;
+        oblique[2] = 0.25;
+        assert!(sky_projection(&oblique, SKY_NEAR).is_none());
+        assert!(sky_projection(&sky, SKY_NEAR).is_none());
     }
 }
 

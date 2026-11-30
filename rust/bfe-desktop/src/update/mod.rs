@@ -9,6 +9,7 @@ pub mod feed;
 pub mod handoff;
 pub mod install;
 pub mod keys;
+pub mod service;
 pub mod signer;
 pub mod state;
 pub mod tree;
@@ -128,6 +129,7 @@ mod tests {
                 version: version.to_string(),
                 revision: Some("deadbeef".to_string()),
                 platforms,
+                ..Default::default()
             },
         };
         let payload_bytes = serde_json::to_vec(&payload).unwrap();
@@ -332,6 +334,84 @@ mod tests {
             "0.1.0-preview.332"
         );
 
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    /// The service the menus watch: it finds the release at start, downloads it with its
+    /// headlines, says it is ready, and starts it with the player's request when asked.
+    #[cfg(unix)]
+    #[test]
+    fn the_updater_service_downloads_says_ready_and_restarts_into_the_update() {
+        use crate::update::service::{Phase, UpdateService};
+        let work = make_temp_dir("service");
+        let http_root = work.join("http");
+        let update_root = work.join("root");
+        let boot_dir = work.join("bootstrap");
+        fs::create_dir_all(boot_dir.join("resources")).unwrap();
+        fs::write(
+            boot_dir.join("resources/bfe-release.json"),
+            r#"{"version":"0.1.0-preview.40","channel":"development-preview"}"#,
+        )
+        .unwrap();
+        let signing_key = SigningKey::from_bytes(&[0x24u8; 32]);
+        let key_id = sha256_key_id_for_test(&signing_key.verifying_key());
+        let mut keys = BTreeMap::new();
+        keys.insert(key_id.clone(), encode_spki_pem(&signing_key.verifying_key()));
+        let program = b"#!/bin/sh\necho \"$BFE_AFTER_UPDATE\" > after.txt\necho $$ > \"$BFE_LAUNCH_DIR/$BFE_LAUNCH_TOKEN\"\n";
+        write_published_release(
+            &http_root,
+            &signing_key,
+            &key_id,
+            "development-preview",
+            "preview-41",
+            "0.1.0-preview.41",
+            "linux-x64",
+            &[
+                ("bfe-client", program, 0o755),
+                ("resources/whats-new.txt", b"# made-up headlines\nThe menus say when an update comes\nOne start is enough\n", 0o644),
+                ("resources/bfe-release.json", br#"{"version":"0.1.0-preview.41","channel":"development-preview"}"#, 0o644),
+            ],
+            &[],
+        );
+        let mut env = BTreeMap::new();
+        env.insert(crate::update::service::AFTER_UPDATE_ENV.to_string(), "join:stale".to_string());
+        let ctx = UpdaterContext {
+            own_dir: boot_dir.clone(),
+            own_version: None,
+            own_channel: None,
+            root: Some(update_root.clone()),
+            feed_url: Some(format!("file://{}", http_root.display())),
+            keys,
+            platform: "linux".to_string(),
+            arch: "x64".to_string(),
+            argv: vec!["bfe-client".to_string()],
+            is_packaged: true,
+            env,
+            home: work.clone(),
+            launch_timeout_ms: 5000,
+            fetch_timeout_ms: 5000,
+            blob_timeout_ms: 5000,
+            concurrency: 2,
+            signer: None,
+        };
+        let service = UpdateService::start(ctx, true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while service.status().phase != Phase::Ready && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let status = service.status();
+        assert_eq!(status.phase, Phase::Ready, "{status:?}");
+        assert_eq!(status.running, "0.1.0-preview.40");
+        assert_eq!(status.target, "0.1.0-preview.41");
+        assert_eq!(status.notes, ["The menus say when an update comes", "One start is enough"]);
+        assert!(status.checked.is_some());
+        let progress = service.progress();
+        assert_eq!(progress.done, progress.total);
+        service.restart(Some("join:203.0.113.7:3658")).unwrap();
+        let after = fs::read_to_string(versions_dir(&update_root).join("0.1.0-preview.41/after.txt")).unwrap();
+        assert_eq!(after.trim(), "join:203.0.113.7:3658", "only the new request reaches the new version");
+        assert_eq!(read_state(&update_root).attempts.get("0.1.0-preview.41"), Some(&1));
+        drop(service);
         let _ = fs::remove_dir_all(&work);
     }
 

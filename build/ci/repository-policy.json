@@ -164,5 +164,11 @@
     "tests/fixtures/renderer-textures/opaque.ktx2",
     "tests/fixtures/renderer-textures/opaque.png",
     "tests/fixtures/video/pattern.bik"
-  ]
+  ],
+  "reviewed": {
+    "rust/bfe-script/tests/lua/30_addon_lists.luac": {
+      "blob": "73212e54243718accd930ce3bd240cb684b6ab90",
+      "reason": "compiled by the reference Lua 5.0.3 luac with the 2005 chunk settings (tests/lua/README.md) from the invented 30_addon_lists.lua beside it"
+    }
+  }
 }

@@ -670,7 +670,7 @@ pub fn sky(
     // Sky layers draw before far terrain without testing or writing depth.
     // A blended layer still stays in sky order; it is not moved behind the
     // far scene merely because its texture carries alpha.
-    let flags = F::F_PLACED | F::F_COLOR_WRITE | if blended { F::F_BLEND | 2 } else { 0 };
+    let flags = F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | if blended { F::F_BLEND | 2 } else { 0 };
     let dst = if mesh.material.blend == Blend::Additive {
         glow::ONE
     } else {
@@ -762,19 +762,19 @@ pub(crate) fn sky_swbf2(
             (s[0].is_finite() && s[1].is_finite() && (s[0] != 0. || s[1] != 0.)).then_some(s)
         });
     let (key, flags) = match mode {
-        SkyMode::Stars => ("effects/sky-stars", F::F_PLACED | F::F_COLOR_WRITE | 2),
-        SkyMode::AlphaTest => ("effects/sky-alpha-test-s2", F::F_PLACED | F::F_COLOR_WRITE | 2),
+        SkyMode::Stars => ("effects/sky-stars", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | 2),
+        SkyMode::AlphaTest => ("effects/sky-alpha-test-s2", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | 2),
         SkyMode::Blended => (
             if scroll.is_some() {
                 "effects/sky-blended-scroll-s2"
             } else {
                 "effects/sky-zero-lights-16-sky-no-point-blended-s2-plain-chunks"
             },
-            F::F_PLACED | F::F_COLOR_WRITE | F::F_BLEND | 2,
+            F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | F::F_BLEND | 2,
         ),
         SkyMode::Opaque => (
             "effects/sky-zero-lights-16-sky-no-point-s0-plain-chunks",
-            F::F_PLACED | F::F_COLOR_WRITE,
+            F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY,
         ),
     };
     let spec = programs::spec(key)?;

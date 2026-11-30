@@ -208,3 +208,28 @@ fn an_image_uploaded_at_a_new_size_gets_a_new_texture_name() {
     drop(r);
     DEVICE.with_borrow(|d| assert_eq!(d.double_delete, 0));
 }
+
+#[test]
+fn multisampled_copy_splits_mismatched_colour_and_depth_formats() {
+    let both = glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT;
+    // Invented distinct internal format ids: MSAA colour+depth mismatch must
+    // resolve colour through the source format and copy depth separately.
+    assert_eq!(
+        copy_plan(0x881A, 0x8058, both, true),
+        CopyPlan::ResolveColorThenBlit {
+            depth_mask: glow::DEPTH_BUFFER_BIT,
+        }
+    );
+    assert_eq!(
+        copy_plan(0x881A, 0x8058, glow::COLOR_BUFFER_BIT, true),
+        CopyPlan::ResolveColorThenBlit { depth_mask: 0 }
+    );
+    // Matching formats, non-MSAA copies, and depth-only copies stay a single blit.
+    assert_eq!(copy_plan(0x881A, 0x881A, both, true), CopyPlan::Direct(both));
+    assert_eq!(copy_plan(0x8058, 0x8058, both, true), CopyPlan::Direct(both));
+    assert_eq!(copy_plan(0x881A, 0x8058, both, false), CopyPlan::Direct(both));
+    assert_eq!(
+        copy_plan(0x881A, 0x8058, glow::DEPTH_BUFFER_BIT, true),
+        CopyPlan::Direct(glow::DEPTH_BUFFER_BIT)
+    );
+}

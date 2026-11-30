@@ -372,6 +372,8 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         "options-audio-panel" => "options-audio",
         bfe_interface::option_pages::PAD_SETTINGS_PAGE => "options-game",
         bfe_interface::option_pages::PAD_BUTTONS_PAGE => "options-controls",
+        // UPDATES is a page of rows like STEAM & DISCORD.
+        super::page_updates::PAGE => "options-integrations",
         id => id,
     };
     model.set_subscreen(laid_out.into());

@@ -288,6 +288,31 @@ def read_script_globals(archive, script_name, names, tool=None):
     return values
 
 
+def read_addon_listing(addme_script, tool=None):
+    """Run `bfe-script-tool addon <addme.script>`: the calls an add-on's addme script makes
+    (AddDownloadableContent) and the shell's mission lists it fills, as
+    {"calls": manifest, "lists": {list name: entries}}. Raises like read_mission_manifest."""
+    exe = Path(tool) if tool is not None else script_tool()
+    if exe is None or not exe.exists():
+        raise FileNotFoundError(
+            "BFE_SCRIPT_TOOL is not set or does not exist; reading an add-on requires bfe-script-tool"
+        )
+    prefix = script_tool_args() if tool is None else []
+    try:
+        run = subprocess.run([str(exe), *prefix, "addon", str(addme_script)],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=RECORDER_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Script reader timed out after {RECORDER_TIMEOUT_SECONDS} seconds for {addme_script}") from error
+    if run.returncode != 0:
+        detail = (run.stderr or run.stdout or "").strip()
+        raise RuntimeError(f"bfe-script-tool addon failed for {addme_script} (rc={run.returncode}): {detail}")
+    listing = json.loads(run.stdout)
+    if not isinstance(listing, dict) or not isinstance(listing.get("lists"), dict):
+        raise ValueError(f"bfe-script-tool addon for {addme_script} did not print its lists")
+    return listing
+
+
 def read_mission_manifest(mission_archive, script_name, tool=None):
     """Run `bfe-script-tool manifest <mission.lvl> <script>` and return its
     parsed JSON manifest. Raises FileNotFoundError when BFE_SCRIPT_TOOL is

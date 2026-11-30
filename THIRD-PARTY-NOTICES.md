@@ -30,6 +30,7 @@ the game, on the player's machine.
 | Component | Copyright | License |
 | --- | --- | --- |
 | bink-decoder 0.1.0, the native client's movie decoder (Bink 1 video and Bink audio), a Rust port of FFmpeg's Bink demuxer and decoders | FFmpeg's code: Copyright Konstantin Shishkov, Peter Ross and Daniel Verkamp; the port: Copyright Josh Lambert | GPL-3.0-only; the FFmpeg code it derives from is LGPL-2.1-or-later, placed under the GPL as section 3 of that license allows |
+| rar-reader 0.1.0, the mod manager's RAR reader (RAR 1.5 to 4.x and RAR 5, solid archives and multi-part sets), a safe Rust port of libarchive's RAR readers | libarchive's readers: Copyright (c) 2003-2007 Tim Kientzle, Copyright (c) 2011 Andres Mejia, Copyright (c) 2018 Grzegorz Antoniak; PPMd var.H: Dmitry Shkarin and Igor Pavlov, public domain; BLAKE2sp after Samuel Neves's reference, used under CC0 | BSD-2-Clause (the crate's LICENSE and NOTICE) |
 | [Slint](https://slint.dev) 1.18.1, compiled native menu components and FemtoVG renderer | Copyright © SixtyFPS GmbH &lt;info@slint.dev&gt; | GPL-3.0-only, selected from its offered license alternatives; full text in `licenses/Slint-GPL-3.0.txt` |
 | [Claxon](https://github.com/ruuda/claxon) 0.4.3, pure Rust FLAC decoder | Copyright 2014 Ruud van Asseldonk | Apache-2.0 (full text in `rust/audio-decode/licenses/Claxon.txt`, installed as `legal/audio-codecs/Claxon.txt`) |
 | [opus-pure](https://github.com/stephenberry/opus-pure) 0.2.2, pure Rust Opus decoder | Copyright 2026 Stephen Berry; Copyright 2026 restsend.com; Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon | BSD-3-Clause (full notices in `rust/audio-decode/licenses/Opus.txt`, installed as `legal/audio-codecs/Opus.txt`) |
@@ -143,6 +144,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `linux-raw-sys` | `0.4.15` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Dan Gohman &lt;dev@sunfishcode.online&gt; | <https://github.com/sunfishcode/linux-raw-sys> |
 | `lock_api` | `0.4.14` | MIT OR Apache-2.0 | Amanieu d'Antras &lt;amanieu@gmail.com&gt; | <https://github.com/Amanieu/parking_lot> |
 | `log` | `0.4.35` | MIT OR Apache-2.0 | The Rust Project Developers | <https://github.com/rust-lang/log> |
+| `lzma-rust2` | `0.26.0` | Apache-2.0 | The crate authors | <https://github.com/hasenbanck/lzma-rust2/> |
 | `memchr` | `2.8.3` | Unlicense OR MIT | Andrew Gallant &lt;jamslam@gmail.com&gt;, bluss | <https://github.com/BurntSushi/memchr> |
 | `memmap2` | `0.9.12` | MIT OR Apache-2.0 | Dan Burkert &lt;dan@danburkert.com&gt;, Yevhenii Reizner &lt;razrfalcon@gmail.com&gt;, The Contributors | <https://github.com/RazrFalcon/memmap2-rs> |
 | `miniz_oxide` | `0.8.9` | MIT OR Zlib OR Apache-2.0 | Frommi &lt;daniil.liferenko@gmail.com&gt;, oyvindln &lt;oyvindln@users.noreply.github.com&gt;, Rich Geldreich richgel99@gmail.com | <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide> |
@@ -162,6 +164,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `png` | `0.18.1` | MIT OR Apache-2.0 | The image-rs Developers | <https://github.com/image-rs/image-png> |
 | `polling` | `3.11.0` | Apache-2.0 OR MIT | Stjepan Glavina &lt;stjepang@gmail.com&gt;, John Nunley &lt;dev@notgull.net&gt; | <https://github.com/smol-rs/polling> |
 | `polyval` | `0.6.2` | Apache-2.0 OR MIT | RustCrypto Developers | <https://github.com/RustCrypto/universal-hashes> |
+| `ppmd-rust` | `1.5.2` | CC0-1.0 OR MIT-0 | The crate authors | <https://github.com/hasenbanck/ppmd-rust> |
 | `ppv-lite86` | `0.2.21` | MIT OR Apache-2.0 | The CryptoCorrosion Contributors | <https://github.com/cryptocorrosion/cryptocorrosion> |
 | `proc-macro2` | `1.0.107` | MIT OR Apache-2.0 | David Tolnay &lt;dtolnay@gmail.com&gt;, Alex Crichton &lt;alex@alexcrichton.com&gt; | <https://github.com/dtolnay/proc-macro2> |
 | `quick-error` | `2.0.1` | MIT/Apache-2.0 | Paul Colomiets &lt;paul@colomiets.name&gt;, Colin Kiegel &lt;kiegel@gmx.de&gt; | <http://github.com/tailhook/quick-error> |
@@ -188,6 +191,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `serde_core` | `1.0.229` | MIT OR Apache-2.0 | Erick Tryzelaar &lt;erick.tryzelaar@gmail.com&gt;, David Tolnay &lt;dtolnay@gmail.com&gt; | <https://github.com/serde-rs/serde> |
 | `serde_derive` | `1.0.229` | MIT OR Apache-2.0 | Erick Tryzelaar &lt;erick.tryzelaar@gmail.com&gt;, David Tolnay &lt;dtolnay@gmail.com&gt; | <https://github.com/serde-rs/serde> |
 | `serde_json` | `1.0.154` | MIT OR Apache-2.0 | The crate authors | <https://github.com/serde-rs/json> |
+| `sevenz-rust2` | `0.27.0` | Apache-2.0 | The crate authors | <https://github.com/hasenbanck/sevenz-rust> |
 | `sha1` | `0.10.7` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/hashes> |
 | `sha2` | `0.10.9` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/hashes> |
 | `shlex` | `2.0.1` | MIT OR Apache-2.0 | comex &lt;comexk@gmail.com&gt;, Fenhl &lt;fenhl@fenhl.net&gt;, Adrian Taylor &lt;adetaylor@chromium.org&gt;, Alex Touchet &lt;alextouchet@outlook.com&gt;, Daniel Parks &lt;dp+git@oxidized.org&gt;, Garrett Berg &lt;googberg@gmail.com&gt; | <https://github.com/comex/rust-shlex> |

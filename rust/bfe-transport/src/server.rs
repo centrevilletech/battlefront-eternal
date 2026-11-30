@@ -885,7 +885,7 @@ impl ServerEndpoint {
                 continue;
             }
             // 3. Poll live sessions for due ACKs, PTO/loss recovery, keepalive pings,
-            //    and idle-timeout closure (`IDLE_MS = 15,000 ms`).
+            //    and idle-timeout closure (`IDLE_MS = 20,000 ms`).
             let was_closed = session.connection.closed.is_some();
             {
                 let mut conn_sink = ConnSink {

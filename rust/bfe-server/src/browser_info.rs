@@ -47,7 +47,7 @@ fn no_2005_family(family: &Option<bfe_family::GameFamily>) -> bool {
 }
 
 /// Complete server browser metadata payload (`browserInfo`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +78,13 @@ pub struct BrowserInfo {
     /// Spectator view offered by this server. Absent on earlier versions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spectators: Option<String>,
+    /// The mods whose maps this server's rotation plays (docs/mods-internals.md "Online"). Absent on a
+    /// server without mods, so its reply stays as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<bfe_online::mods::ServerModInfo>,
+    /// `false` when the host forbids players' own mods; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_client_mods: Option<bool>,
 }
 
 /// Sanitizes and clips an optional string (`const clip = (value, length) => ...`).
@@ -253,10 +260,17 @@ pub fn browser_info_for_family(
     // The title the prepared game data gives the map, else the 2005 game's own title of
     // it (its prepared data names none), else its id: every listed battle has a title a
     // released client can show.
+    // A mod's map is titled as its mod names it.
+    let mods = config.rotation_mods();
+    let mod_title = |m: &str| {
+        let bare = bfe_family::swbf2::bare_map(m).unwrap_or(m);
+        mods.iter().flat_map(|r| &r.missions).find(|x| x.map == bare && !x.map_name.trim().is_empty()).map(|x| x.map_name.as_str())
+    };
     let map_name = map.as_deref().and_then(|m| {
         names
             .get(m)
             .map(String::as_str)
+            .or_else(|| mod_title(m))
             .or_else(|| bfe_family::swbf2::bare_map(m).and_then(bfe_family::swbf2::map_title))
             .and_then(|n| clip_text(Some(n), 60))
             .or_else(|| clip_text(Some(m), 60))
@@ -283,6 +297,8 @@ pub fn browser_info_for_family(
         password: config.password.as_ref().map(|_| true),
         show_names: (!config.show_names).then_some(false),
         spectators: Some(if config.world_spectators { "world" } else { "scores" }.into()),
+        mods: mods.iter().filter_map(bfe_online::mods::server_mod_info).collect(),
+        allow_client_mods: (!config.allow_client_mods).then_some(false),
     }
 }
 
@@ -321,6 +337,14 @@ impl BrowserInfo {
         if let Some(view) = &self.spectators { map.insert("spectators".into(), Value::String(view.clone())); }
         map.remove("description");
         map.remove("sponsor");
+        // A LAN reply is one datagram: each mod goes with what a player compares and is told
+        // (its id, name, version, hash and size); its authors and source come from /info.
+        if !self.mods.is_empty() {
+            let mods: Vec<Value> = self.mods.iter().take(4).map(|m| serde_json::json!({
+                "id": m.id, "name": m.name, "version": m.version, "contentHash": m.content_hash, "sizeBytes": m.size_bytes,
+            })).collect();
+            map.insert("mods".to_string(), Value::Array(mods));
+        }
         if let Some(location) = &self.location {
             map.insert("location".to_string(), Value::String(location.clone()));
         }

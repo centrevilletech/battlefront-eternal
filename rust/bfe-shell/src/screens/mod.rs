@@ -51,6 +51,9 @@ pub enum ScreenId {
     DirectConnect,
     /// Host server configuration screen (`SET GAME OPTIONS`).
     HostDialog,
+    /// `MODS`: the mod manager (featured mods, installed mods, adding a mod). The
+    /// client owns its model and keys; the shell only places it in the stack.
+    Mods,
     /// Modal notice popup (`OK`), exit confirmation (`YES` / `NO`), or
     /// 3-button hosted server close prompt.
     Popup,
@@ -71,6 +74,7 @@ impl ScreenId {
             | Self::MultiplayerList(_)
             | Self::DirectConnect
             | Self::HostDialog => "mp",
+            Self::Mods => "options",
             Self::Popup => "main",
         }
     }
@@ -160,6 +164,19 @@ pub enum PopupState {
         /// Currently highlighted button index (`0..3`).
         selected: usize,
     },
+    /// A question the client asks with one to three answers (the updater's "ready" notice and
+    /// its offer to update before a join, the What's new panel). The client learns the answer
+    /// as [`ShellAction::Choice`]; Escape answers with the last button.
+    Choice {
+        /// What the question is about, for the client (`"update-ready"`, `"update-join"` ...).
+        kind: String,
+        /// The text: a first line that names it, then plain sentences.
+        message: String,
+        /// The answers, first the one Enter takes by default (one to three).
+        buttons: Vec<String>,
+        /// The highlighted answer.
+        selected: usize,
+    },
 }
 
 /// Action returned to the host application when a shell action completes.
@@ -175,6 +192,8 @@ pub enum ShellAction {
     ExitToWindows,
     /// User decision on the 3-button `HostClosePrompt` (`0` = KeepServer, `1` = StopServer, `2` = Cancel).
     HostCloseDecision(usize),
+    /// The answer to a [`PopupState::Choice`]: its kind and the index of the button taken.
+    Choice(String, usize),
     /// `EXPORT CONTENT` or `IMPORT CONTENT` on the main menu: the client asks for the file,
     /// runs the transfer and shows its progress (`transferContent`).
     ContentTransfer(TransferKind),
@@ -182,6 +201,9 @@ pub enum ShellAction {
     /// server whose every battle needs a game not prepared): the first run for
     /// that game, then back to the menus with the content loaded again.
     AddGame(bfe_family::GameFamily),
+    /// Open YOUR GAME CONTENT to check, repair, add Enhanced Sound, or prepare
+    /// either or both games again from their copies.
+    ManageContent,
 }
 
 /// Which way a content transfer goes.
@@ -280,6 +302,8 @@ pub struct ShellApp {
     pub mp_status: Option<String>,
     /// Whether the online screen is waiting for privacy notice acceptance (`BrowserState::Notice`).
     pub mp_needs_notice: bool,
+    /// The installed mods' names and authors, for CREDITS (empty without mods: the stock text).
+    pub mod_credits: Vec<String>,
     /// Direct connect draft address (`"127.0.0.1:18451"`).
     pub direct_connect_draft: String,
     pub direct_port_draft: String,
@@ -343,6 +367,7 @@ impl ShellApp {
             mp_servers: Vec::new(),
             mp_status: None,
             mp_needs_notice: false,
+            mod_credits: Vec::new(),
             direct_connect_draft: String::new(),
             direct_port_draft: bfe_online::direct::DEFAULT_DIRECT_PORT.to_string(),
             direct_field: 0,
@@ -478,6 +503,12 @@ impl ShellApp {
         self.pending_action = Some(ShellAction::AddGame(family));
     }
 
+    /// Asks the client to open YOUR GAME CONTENT ([`ShellAction::ManageContent`]).
+    pub fn manage_content(&mut self) {
+        self.sound_queue.push("shell_menu_accept");
+        self.pending_action = Some(ShellAction::ManageContent);
+    }
+
     /// Returns the screen title for `screen` as a borrowed `&str` without
     /// heap allocation.
     pub fn screen_title_str(&self, screen: ScreenId) -> &str {
@@ -493,6 +524,7 @@ impl ShellApp {
             ScreenId::MultiplayerList(kind) => kind.as_str(),
             ScreenId::DirectConnect => "DIRECT CONNECTION",
             ScreenId::HostDialog => "SET GAME OPTIONS",
+            ScreenId::Mods => "MODS",
             ScreenId::Popup => "",
         }
     }
@@ -514,11 +546,13 @@ impl ShellApp {
                 let mut rows = vec![
                     MenuRow::enabled("sp", "SINGLEPLAYER"),
                     MenuRow::enabled("mp", "MULTIPLAYER"),
+                    MenuRow::enabled("mods", "MODS"),
                     MenuRow::enabled("replays", "REPLAYS"),
                     MenuRow::enabled("options", "OPTIONS"),
                     MenuRow::enabled("profile", "PROFILE MANAGEMENT"),
                     MenuRow::enabled("export-content", "EXPORT CONTENT"),
                     MenuRow::enabled("import-content", "IMPORT CONTENT"),
+                    MenuRow::enabled("game-content", "GAME CONTENT"),
                 ];
                 if self.game_to_add().is_some() {
                     rows.push(MenuRow::enabled("add-game", "ADD A GAME"));
@@ -696,6 +730,7 @@ impl ShellApp {
             ScreenId::MultiplayerList(MultiplayerKind::Online) => "mp-online",
             ScreenId::DirectConnect => "direct",
             ScreenId::HostDialog => "host",
+            ScreenId::Mods => "mods",
             ScreenId::Popup => "popup",
         }
     }
@@ -775,6 +810,9 @@ impl ShellApp {
             if matches!(popup, PopupState::HostClosePrompt { .. }) {
                 self.pending_action = Some(ShellAction::HostCloseDecision(2));
             }
+            if let PopupState::Choice { kind, buttons, .. } = popup {
+                self.pending_action = Some(ShellAction::Choice(kind, buttons.len().saturating_sub(1)));
+            }
             return;
         }
         // Cancelling the profile callsign editor discards any pending
@@ -837,6 +875,9 @@ impl ShellApp {
             self.sound_queue.push("shell_select_change");
             return;
         }
+        if self.step_choice(delta) {
+            return;
+        }
         if self.popup.is_some() || self.profile.editing {
             return;
         }
@@ -869,6 +910,20 @@ impl ShellApp {
         self.set_selected_row_index(screen, next_idx);
     }
 
+    /// Moves the highlight across the answers of an open [`PopupState::Choice`] (wrapping).
+    /// False when no choice is open.
+    fn step_choice(&mut self, delta: isize) -> bool {
+        let Some(PopupState::Choice { buttons, selected, .. }) = &mut self.popup else {
+            return false;
+        };
+        let count = buttons.len().max(1) as isize;
+        *selected = (((*selected as isize + delta) % count + count) % count) as usize;
+        if count > 1 {
+            self.sound_queue.push("shell_select_change");
+        }
+        true
+    }
+
     /// Moves focus horizontally (`delta = -1` or `1`) on screens with multiple
     /// columns or buttons (`ConfirmExit` popup, `HostClosePrompt`,
     /// `OptionsPage` sliders, `HostDialog` options).
@@ -884,6 +939,9 @@ impl ShellApp {
             let next = (((*selected as isize + delta) % 3) + 3) % 3;
             *selected = next as usize;
             self.sound_queue.push("shell_select_change");
+            return;
+        }
+        if self.step_choice(delta) {
             return;
         }
         let screen = self.current_screen();
@@ -997,6 +1055,9 @@ mod tests {
                 ("gcw".to_string(), era("NEW WAR", vec![mode("eli", "CHAMPIONS")]))].into_iter().collect(),
             fly: None,
             load: None,
+            mod_id: None,
+            mod_name: None,
+            mod_authors: Vec::new(),
         }
     }
 
@@ -1059,6 +1120,26 @@ mod tests {
         assert_eq!(app.game_to_add(), Some(GameFamily::Swbf1));
     }
 
+    // GAME CONTENT stays on the Main Menu even when both games are prepared
+    // and ADD A GAME is hidden, opening YOUR GAME CONTENT via ManageContent.
+    #[test]
+    fn game_content_stays_reachable_when_both_games_are_prepared() {
+        let mut browser = ServerBrowser::default();
+        let mut data = test_shell_data();
+        data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        let mut app = ShellApp::new(data, None);
+        app.handle_key("Enter", false, false, false, &mut browser);
+        let rows = app.rows_for(ScreenId::Main);
+        assert!(!rows.iter().any(|r| r.id == "add-game"));
+        let at = rows
+            .iter()
+            .position(|r| r.id == "game-content" && r.label == "GAME CONTENT" && !r.disabled)
+            .expect("GAME CONTENT must appear on Main Menu");
+        app.set_selected_row_index(ScreenId::Main, at);
+        app.accept(&mut browser);
+        assert_eq!(app.take_action(), Some(ShellAction::ManageContent));
+    }
+
     // Main menu omits PLAY NOW for every combination of prepared games (both,
     // 2004 only, 2005 only, neither) and opens with SINGLEPLAYER as the first
     // and default focused row; vertical navigation wraps cleanly across all rows.
@@ -1095,6 +1176,8 @@ mod tests {
             let rows = app.rows_for(ScreenId::Main);
             assert!(!rows.iter().any(|r| r.id == "play" || r.label == "PLAY NOW"), "{name}: PLAY NOW must be absent");
             assert_eq!(rows[0], MenuRow::enabled("sp", "SINGLEPLAYER"), "{name}: SINGLEPLAYER is top row");
+            // MODS follows the two ways to play: what a mod changes is what the player plays.
+            assert_eq!(rows[2], MenuRow::enabled("mods", "MODS"), "{name}: MODS is the third row");
             assert_eq!(app.selected_row_index(ScreenId::Main), 0, "{name}: SINGLEPLAYER is focused by default");
             assert_eq!(rows.iter().any(|r| r.id == "add-game"), expects_add, "{name}: ADD A GAME presence");
             // Up wraps from row 0 to the exit row; Down wraps back to SINGLEPLAYER.
@@ -1108,6 +1191,25 @@ mod tests {
             let sp_rows = app.rows_for(ScreenId::Singleplayer);
             assert_eq!(sp_rows[app.selected_row_index(ScreenId::Singleplayer)].id, "instant", "{name}");
         }
+    }
+
+    // MODS opens the mod manager as a screen of its own and BACK comes home to the
+    // main menu with MODS still highlighted.
+    #[test]
+    fn mods_opens_the_manager_and_back_returns_to_the_main_menu() {
+        let mut browser = ServerBrowser::default();
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.handle_key("Enter", false, false, false, &mut browser);
+        let rows = app.rows_for(ScreenId::Main);
+        let mods = rows.iter().position(|r| r.id == "mods").expect("MODS row");
+        app.set_selected_row_index(ScreenId::Main, mods);
+        app.accept(&mut browser);
+        assert_eq!(app.current_screen(), ScreenId::Mods);
+        assert_eq!(app.screen_title_str(ScreenId::Mods), "MODS");
+        assert_eq!(crate::transition::shown(&app).1.key, "mods");
+        app.back();
+        assert_eq!(app.current_screen(), ScreenId::Main);
+        assert_eq!(app.selected_row_index(ScreenId::Main), mods);
     }
 
     // Instant Action is the shared picker without the Host page: ADD MAPS adds

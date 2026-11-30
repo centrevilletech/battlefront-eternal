@@ -1021,17 +1021,47 @@ def handed_lock(path):
     return handle
 
 
+def missing_step_outputs(key, root=None):
+    """Whether a 2004 step marked done in .prepare.json is missing its core output files on disk."""
+    base = PUBLIC if root is None else Path(root)
+    if key in ("catalog", "catalog-update", "shell"):
+        try:
+            data = json.loads((base / "common" / "shell" / "shell.json").read_text())
+            return not isinstance(data, dict) or not data.get("maps")
+        except (OSError, ValueError):
+            return True
+    if key == "common":
+        try:
+            data = json.loads((base / "common" / "common.json").read_text())
+            return not isinstance(data, dict)
+        except (OSError, ValueError):
+            return True
+    if key.startswith("side:"):
+        try:
+            return not json.loads((base / "sides" / key[5:] / "units.json").read_text()).get("units")
+        except (OSError, ValueError):
+            return True
+    if key.startswith("map:"):
+        map_dir = base / "maps" / key[4:]
+        try:
+            return not ((map_dir / "map.json").stat().st_size > 0 and (map_dir / "geom.bin").stat().st_size > 0)
+        except OSError:
+            return True
+    if key.startswith("audio:"):
+        manifest = base / "audio" / "enhanced" / key[6:] / "manifest.json"
+        try:
+            return not (manifest.is_file() and manifest.stat().st_size > 0)
+        except OSError:
+            return True
+    return False
+
+
 def stale_side(key):
     """A side step that finished with no unit to show for it runs again:
     every side fields some, and SIDE\\des.lvl (the Tusken Raiders and the
     Jawas) came out empty before tools/extract.py read the classes a side's
     archive defines whatever their names."""
-    if not key.startswith("side:"):
-        return False
-    try:
-        return not json.loads((PUBLIC / "sides" / key[5:] / "units.json").read_text()).get("units")
-    except (OSError, ValueError):
-        return True
+    return key.startswith("side:") and missing_step_outputs(key)
 
 
 def plan_counts(report):
@@ -1237,6 +1267,8 @@ def main():
     parser.add_argument("--no-enhanced-sound", action="store_true", help="leave the Enhanced sound (the audio steps) out")
     parser.add_argument("--check", action="store_true", help="check the installation without writing any files")
     parser.add_argument("--maintain-sound", action="store_true", help="update prepared sound if its files changed")
+    parser.add_argument("--mod", action="store_true",
+                        help="prepare a mod's add-on maps (BFE_MOD_ADDONS) into its own folder (tools/zero_mod1.py, zero_mod2.py)")
     args = parser.parse_args()
 
     if args.check:
@@ -1244,6 +1276,8 @@ def main():
         emit("check", **report)
         return 0 if report["ok"] else 1
     prof = zero_family.profile()
+    if args.mod:
+        return prepare_mod_folder(args, prof)
     if prof.id == zero_family.SWBF2:
         from zero_outputs2 import PayloadReadError, destination_origin
         try:
@@ -1307,6 +1341,31 @@ def main():
         lock.close()
 
 
+def prepare_mod_folder(args, prof):
+    """--mod: a mod's add-on maps into the mod's own folder, beside the library and never in it
+    (tools/zero_mod2.py for the 2005 game, tools/zero_mod1.py for the 2004 game)."""
+    if not resolve(GAME, prof.side_dir).exists():
+        emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
+        return 2
+    PUBLIC.mkdir(parents=True, exist_ok=True)
+    lock = hold_lock(PUBLIC / ".prepare.lock")
+    if lock is None:
+        emit("busy", message=f"Another preparation is already running in {PUBLIC}")
+        return 3
+    try:
+        if prof.id == zero_family.SWBF2:
+            from zero_mod2 import prepare_mod
+        else:
+            from zero_mod1 import prepare_mod
+        try:
+            return prepare_mod(args)
+        except (OSError, ValueError, RuntimeError) as error:
+            emit("error", message=str(error))
+            return 1
+    finally:
+        lock.close()
+
+
 def prepare_all(args, *, stream_session=None):
     """The run itself, the output folder locked."""
     say(zero_language.found(GAME)["message"])
@@ -1332,6 +1391,10 @@ def prepare_all(args, *, stream_session=None):
     skipped = []
     off = []
 
+    verify_outputs = os.environ.get("BFE_VERIFY_OUTPUTS") == "1"
+    def needs_output_repair(key):
+        return missing_step_outputs(key) if verify_outputs else stale_side(key)
+
     # The catalog decides which maps there are, so the plan is made again
     # after it runs; finished steps are skipped either way.
     steps, _ = plan(args.jobs, stream_session=stream_session)
@@ -1345,7 +1408,7 @@ def prepare_all(args, *, stream_session=None):
             # an add-on's), or a map left out, changes what the catalog marks
             # ready and which maps have effects: those run again.
             extracting = [item for item in steps if item[0].startswith(("map:", "side:")) and item[4]
-                          and not state.done(item[0]) and not left_out(item)]
+                          and (not state.done(item[0]) or needs_output_repair(item[0])) and not left_out(item)]
             if extracting or RUN.changed:
                 for key in ("catalog-update", "environment"):
                     state.unmark(key)
@@ -1358,7 +1421,7 @@ def prepare_all(args, *, stream_session=None):
                 return False
             if args.core_only and phase != "core":
                 return False
-            if state.done(key) and not stale_side(key):
+            if state.done(key) and not needs_output_repair(key):
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="done", cached=True)
                 return False
             if left_out(item):

@@ -129,6 +129,9 @@ pub enum ProfileAnswer {
     Global { name: String, value: RecordedValue },
     /// A host function that records its call and returns `value`.
     Call { name: String, value: RecordedValue },
+    /// A global set to a new empty table before the chunk runs: the lists an
+    /// add-on's `addme` script appends its maps to exist before it runs.
+    Table { name: String },
 }
 
 /// Result of [`scan_archive`]: the host functions the archive's scripts call, and
@@ -605,6 +608,10 @@ fn install_profile_bindings(
             ProfileAnswer::Global { name, value } => {
                 let v = answer_value(vm, value)?;
                 vm.with_temp_roots(&[v], |vm| vm.set_global(name, v))?;
+            }
+            ProfileAnswer::Table { name } => {
+                let table = Value::Table(vm.create_table()?);
+                vm.with_temp_roots(&[table], |vm| vm.set_global(name, table))?;
             }
             ProfileAnswer::Call { name, value } => {
                 let name_v = Value::String(vm.intern_str(name)?);

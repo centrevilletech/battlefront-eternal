@@ -59,6 +59,11 @@ export global MpModel {
     in-out property <int> era-index: 0;
     in property <[string]> ping-options: ["ANY PING", "UNDER 50 MS", "UNDER 100 MS", "UNDER 150 MS"];
     in-out property <int> ping-index: 0;
+    // The Mods filter: offered only while a listed server runs mods (the bar is otherwise as before).
+    in property <bool> mods-filter-shown: false;
+    in property <[string]> mods-options: ["ALL SERVERS", "NO MODS", "WITH MODS"];
+    in-out property <int> mods-index: 0;
+    in-out property <bool> mods-open: false;
     in-out property <bool> hide-full: false;
     in-out property <bool> hide-empty: false;
     in property <bool> is-filtered: false;
@@ -179,6 +184,7 @@ export global MpModel {
     callback map-selected(int);
     callback era-selected(int);
     callback ping-selected(int);
+    callback mods-selected(int);
     callback toggle-hide-full();
     callback toggle-hide-empty();
     callback sort-by(int);
@@ -301,17 +307,20 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> map-w: 180px;
     property <length> era-w: 164px;
     property <length> ping-w: 128px;
+    property <length> mods-w: MpModel.mods-filter-shown ? 140px : 0px;
+    property <length> mods-gap: MpModel.mods-filter-shown ? root.filter-gap : 0px;
     property <length> toggle-full-w: full-toggle.preferred-width;
     property <length> toggle-empty-w: empty-toggle.preferred-width;
     property <length> search-x: root.source-x + root.source-w + root.filter-gap;
     property <length> search-w: max(
         110px,
-        root.inner-w - 2 * root.bar-pad-x - root.source-w - root.map-w - root.era-w - root.ping-w - root.toggle-full-w - root.toggle-empty-w - 6 * root.filter-gap
+        root.inner-w - 2 * root.bar-pad-x - root.source-w - root.map-w - root.era-w - root.ping-w - root.mods-w - root.mods-gap - root.toggle-full-w - root.toggle-empty-w - 6 * root.filter-gap
     );
     property <length> map-x: root.search-x + root.search-w + root.filter-gap;
     property <length> era-x: root.map-x + root.map-w + root.filter-gap;
     property <length> ping-x: root.era-x + root.era-w + root.filter-gap;
-    property <length> full-x: root.ping-x + root.ping-w + root.filter-gap;
+    property <length> mods-x: root.ping-x + root.ping-w + root.filter-gap;
+    property <length> full-x: root.mods-x + root.mods-w + root.mods-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
     property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
     property <length> info-h: min(300px, max(160px, 26 * Theme.vh));
@@ -901,6 +910,19 @@ export component MultiplayerScreen inherits Rectangle {
         open <=> MpModel.ping-open;
         disabled: MpModel.modal-open || clock.leaving;
         selection-changed(idx) => { MpModel.ping-selected(idx); }
+    }
+
+    if MpModel.mods-filter-shown: SelectField {
+        x: root.mods-x;
+        y: root.filters-y;
+        width: root.mods-w;
+        height: root.ctrl-h;
+        font-size: Theme.field-font-size;
+        choices: MpModel.mods-options;
+        current-index <=> MpModel.mods-index;
+        open <=> MpModel.mods-open;
+        disabled: MpModel.modal-open || clock.leaving;
+        selection-changed(idx) => { MpModel.mods-selected(idx); }
     }
         }
     }

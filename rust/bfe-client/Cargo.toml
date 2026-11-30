@@ -11,6 +11,9 @@ description = "Window, input and audio device host for the native renderer"
 # Lets a build for screen pictures stand an invented answer in for the relay service's address check
 # (`BFE_DEV_HOST_CHECK`). Never part of a release.
 host-stills = []
+# Trusts one more update key for trying the updater against a stand-in feed
+# (bfe-desktop's `update-test-key`). Never part of a release.
+update-test-key = ["bfe-desktop/update-test-key"]
 
 [dependencies]
 arrayvec = "0.7"
@@ -41,6 +44,8 @@ bfe-pose = { path = "../bfe-pose" }
 bfe-shell = { path = "../bfe-shell" }
 sha2 = "0.10"
 png = "0.18"
+# Mod card pictures published as WebP (lossy or lossless); the same decoder the renderer uses.
+image-webp = "=0.2.4"
 fontdue = "0.9"
 
 audio-control = { path = "../audio-control" }

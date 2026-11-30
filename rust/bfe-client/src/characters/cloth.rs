@@ -10,7 +10,7 @@
 //! does at the same frame rate.
 use three::Matrix4;
 
-pub(super) type V3 = [f32; 3];
+pub(crate) type V3 = [f32; 3];
 
 /// The longest time one update covers, in seconds: the game's cap on its step; a longer frame drops the rest.
 pub(super) const MAX_UPDATE: f32 = 0.039;
@@ -55,7 +55,7 @@ fn clamp_length(v: V3, max: f32) -> V3 {
 
 /// An affine transform in single precision: three axis columns and a translation.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Affine([f32; 12]);
+pub(crate) struct Affine([f32; 12]);
 impl Default for Affine {
     fn default() -> Self {
         Self([1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.])
@@ -89,14 +89,14 @@ impl Affine {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Sphere,
     Cylinder,
     Box,
 }
 /// A collision shape on a joint: `local` places it in the joint's frame.
 #[derive(Clone, Debug)]
-pub(super) struct Shape {
+pub(crate) struct Shape {
     pub joint: usize,
     pub kind: Kind,
     pub size: V3,
@@ -104,7 +104,7 @@ pub(super) struct Shape {
 }
 /// A piece's numbers from its cloth class; the defaults are the game's.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Params {
+pub(crate) struct Params {
     pub wind_speed: f32,
     pub wind_direction: V3,
     pub dampening: f32,
@@ -126,14 +126,14 @@ impl Default for Params {
 }
 /// Two vertices held at their rest distance.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Link {
+pub(crate) struct Link {
     pub a: u16,
     pub b: u16,
     pub rest: f32,
 }
 /// What a piece is: its rest shape in its own frame and how it hangs on the body.
 #[derive(Clone, Debug)]
-pub(super) struct Piece {
+pub(crate) struct Piece {
     pub parent: usize,
     pub placement: Matrix4,
     pub rest: Vec<V3>,
@@ -155,7 +155,7 @@ pub(super) struct Piece {
 }
 /// The time and the body motion one piece of one character has seen.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Clock {
+pub(crate) struct Clock {
     origin: V3,
     velocity: V3,
     acceleration: V3,
@@ -181,7 +181,7 @@ impl Clock {
     }
 }
 /// One character's particles for one piece.
-pub(super) struct Particles<'a> {
+pub(crate) struct Particles<'a> {
     pub pos: &'a mut [V3],
     pub old: &'a mut [V3],
     pub normal: &'a mut [V3],
@@ -398,7 +398,7 @@ impl Piece {
 /// What one drawn frame of a piece shows, for the trace: the drawn mesh edge longest against its
 /// rest length, how far the free vertices sit from the rest shape carried by the current pose
 /// (mean and largest), and how far they moved in the last step, all in the piece frame.
-pub(super) struct Measure {
+pub(crate) struct Measure {
     pub ratio: f32,
     pub excess: f32,
     pub edge: (u16, u16),
@@ -578,6 +578,21 @@ struct Trace {
     stretch: f32,
     excess: f32,
 }
+fn pool_geometry(
+    vertices: usize,
+    indices: usize,
+) -> Result<bfe_content_native::geometry::Geometry, String> {
+    let mut geometry = bfe_content_native::geometry::Geometry::model(
+        &serde_json::json!({"vertexCount": vertices, "vertexOffset": 0, "indexOffset": 0, "indexCount": indices}),
+        crate::session::bytes(&vec![0f32; vertices * 8]),
+        crate::session::bytes(&vec![0u32; indices]),
+    )?;
+    // Dynamic cloth slots change their active index count on every reuse; leave
+    // groups empty so draws follow geometry_count rather than the pool capacity.
+    geometry.groups.clear();
+    Ok(geometry)
+}
+
 impl Pool {
     pub fn new<'a>(
         models: impl Iterator<Item = &'a [Piece]> + Clone,
@@ -594,16 +609,7 @@ impl Pool {
         let vertices = all().map(|p| p.rest.len()).max().unwrap_or(0);
         let indices = all().map(|p| p.triangles.len() * 3).max().unwrap_or(0);
         let scratch = all().map(Piece::scratch_len).max().unwrap_or(1);
-        let mut geometry = bfe_content_native::geometry::Geometry::model(
-            &serde_json::json!({"vertexCount": vertices, "vertexOffset": 0, "indexOffset": 0, "indexCount": indices}),
-            crate::session::bytes(&vec![0f32; vertices * 8]),
-            crate::session::bytes(&vec![0u32; indices]),
-        )?;
-        geometry.groups = vec![bfe_content_native::geometry::Group {
-            first: 0,
-            count: indices,
-            material: 0,
-        }];
+        let geometry = pool_geometry(vertices, indices)?;
         let geometries = (0..instances * pieces)
             .map(|_| geometry.register(&mut bridge.r, key))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1249,5 +1255,12 @@ mod tests {
         assert!(draws.iter().all(|v| (0. ..1.).contains(v)));
         let mean = draws.iter().sum::<f32>() / draws.len() as f32;
         assert!((mean - 0.5).abs() < 0.03, "{mean}");
+    }
+    #[test]
+    fn pool_geometries_leave_groups_empty_for_dynamic_index_counts() {
+        let geometry = pool_geometry(40, 180).unwrap();
+        assert_eq!(geometry.vertices, 40);
+        assert_eq!(geometry.indices.len(), 180);
+        assert!(geometry.groups.is_empty(), "a static capacity group overrides geometry_count on reuse");
     }
 }

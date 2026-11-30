@@ -169,7 +169,7 @@ impl MasterClient {
             })?,
             None => String::new(),
         };
-        // Sign `BFE-Request-v1\n<METHOD>\n<path>\n<timestamp>\n<nonce>\n<sha256(body)>` (`headers`).
+        // Sign `<METHOD>\n<path>\n<timestamp>\n<nonce>\n<sha256(body)>` (`headers`).
         let signed = self
             .identity
             .headers(method, path, &body)

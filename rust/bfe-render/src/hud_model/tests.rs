@@ -373,3 +373,21 @@ fn the_stats_line_is_small_centred_at_the_bottom_and_not_over_a_layer() {
     h.build(0);
     assert_eq!(h.batch.count, 0);
 }
+#[test]
+fn expanded_map_keeps_classic_size_on_4_3_and_fits_widescreen() {
+    for (height, expected) in [(768., 600.), (640., 500.), (576., 450.)] {
+        let mut h = model();
+        h.input[H::HEIGHT] = height;
+        h.input[H::MAP] = 1.;
+        h.input[H::PLAYER] = 1.;
+        h.input[H::MAP_IMAGE] = 1.;
+        h.input[H::MAP_HALF] = 100.;
+        h.event(C::TOGGLE_MAP, 0., 0., 0., 0.);
+        h.build(0);
+        assert!(
+            (h.input[MAP_DRAW + M::SIZE] - expected).abs() < 1e-6,
+            "height {height}: got {}",
+            h.input[MAP_DRAW + M::SIZE]
+        );
+    }
+}

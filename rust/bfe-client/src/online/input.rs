@@ -80,6 +80,10 @@ pub struct Sender {
     records_buf: Vec<u8>,
     prev_space_state: Option<State>,
     last_sent_swbf2: Option<(f64, u32)>,
+    /// The lane each `entity-edge-ack` goes on: `events`, which every server reads. Clients up to
+    /// Preview 395 sent it as text on `state`, which servers up to Preview 395 drop, so they re-sent
+    /// results already delivered; tests set `state` to replay that wire.
+    pub(crate) edge_ack_lane: Lane,
     // The newest command's flight settings and pad, sent with its view.
     flight: Option<ClientFlightCommand>,
     pointers: [Pointer; 128],
@@ -280,6 +284,7 @@ impl Sender {
             records_buf: Vec::with_capacity(96),
             prev_space_state: None,
             last_sent_swbf2: None,
+            edge_ack_lane: Lane::Events,
             flight: None,
             pointers: [Pointer::default(); 128],
             pointer_at: 0,
@@ -1456,7 +1461,8 @@ impl Sender {
             }
         }
         // Result ACKs retire server-side edge outcomes, independently of
-        // input receipt and correction execution acknowledgements.
+        // input receipt and correction execution acknowledgements. They go on
+        // `events`, which every server reads (see `edge_ack_lane`).
         if receiver.outcomes.count != 0 {
             #[derive(Serialize)]
             struct Ack<'a> {
@@ -1477,7 +1483,7 @@ impl Sender {
                 },
             )
             .map_err(|e| e.to_string())?;
-            if endpoint.send(Lane::State, true, &bytes.values[..bytes.at]).map_err(|e| e.to_string())? {
+            if endpoint.send(self.edge_ack_lane, true, &bytes.values[..bytes.at]).map_err(|e| e.to_string())? {
                 receiver.outcomes.count = 0;
             }
         }
@@ -1676,7 +1682,7 @@ impl Sender {
                 },
             )
             .map_err(|e| e.to_string())?;
-            if send(Lane::State, true, &bytes.values[..bytes.at])? {
+            if send(self.edge_ack_lane, true, &bytes.values[..bytes.at])? {
                 receiver.outcomes.count = 0;
             }
         }
@@ -2711,6 +2717,32 @@ mod tests {
         sender.edge(4., sender.latest.unwrap().tick);
         sender.swbf2_send_with(13., &mut receiver, |_,_,_| { messages += 1; Ok(true) }).unwrap();
         assert_eq!(messages, 3);
+    }
+
+    // Results the server reported are acknowledged on `events`, which every
+    // server reads (servers up to Preview 395 drop the text on `state` that
+    // earlier clients sent), once, with the ids received.
+    #[test]
+    fn edge_results_are_acknowledged_on_the_events_lane() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        receiver.outcomes.add(7);
+        receiver.outcomes.add(9);
+        let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2));
+        sender.feedback(&mut receiver);
+        sender.tick(&Default::default(), &Default::default(), &Default::default(), &receiver, 0., 0.);
+        let mut acks = Vec::new();
+        for now in [12., 13.] {
+            sender.swbf2_send_with(now, &mut receiver, |lane, text, bytes| {
+                let message = serde_json::from_slice::<serde_json::Value>(bytes).ok().filter(|_| text);
+                if let Some(message) = message.filter(|m| m["type"] == "entity-edge-ack") { acks.push((lane, message["ids"].clone())); }
+                Ok(true)
+            }).unwrap();
+        }
+        assert_eq!(acks, [(Lane::Events, serde_json::json!([7, 9]))]);
     }
 
     // A 2005 soldier's sprint, block and roll reach the wire on foot as the

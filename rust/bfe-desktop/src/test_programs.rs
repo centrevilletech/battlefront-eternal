@@ -11,6 +11,11 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// Held by a test while it starts programs, and by a test whose file locks must be free once
+/// it drops them: a program another test starts holds a copy of every descriptor this process
+/// has open, and so every lock on one, until it runs its own program.
+pub(crate) static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Writes `text` to `path` as an executable program (mode 755) through `/bin/sh`.
 pub(crate) fn write(path: &Path, text: &[u8]) {
     let mut shell = Command::new("/bin/sh")

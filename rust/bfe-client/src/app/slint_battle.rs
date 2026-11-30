@@ -546,18 +546,85 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_map_w((layout.map[2] - layout.map[0]) as f32);
     bm.set_map_h((layout.map[3] - layout.map[1]) as f32);
 
-    let pins: Vec<BattlePinModel> = posts
-        .iter()
-        .filter(|p| p.owner == model.team && p.eligible)
-        .map(|p| {
-            let pt = battle
-                .page_battle
-                .pin_point(p, battle.spawn_ctrl.view.map_proj);
+    let metrics = battle.page_battle.map_metrics;
+    let map_rect = layout.map;
+    let label_bounds = [
+        (map_rect[0] - 24.0).max(4.0),
+        (map_rect[1] - 6.0).max(4.0),
+        (map_rect[2] + 24.0).min(layout.width - 4.0),
+        (map_rect[3] + 16.0).min(layout.height - 4.0),
+    ];
+    let font_px = metrics.label_font_logical;
+    let pad_x = (font_px * 0.45).max(5.0);
+    let pad_y = (font_px * 0.22).max(2.5);
+    let label_h = font_px * 1.28 + pad_y * 2.0;
+    let icon_r = (metrics.icon_logical * 0.55).max(9.0);
+
+    let mut post_entries = Vec::with_capacity(posts.len());
+    let mut label_inputs = Vec::with_capacity(posts.len());
+    for p in &posts {
+        let pt = battle
+            .page_battle
+            .pin_point(p, battle.spawn_ctrl.view.map_proj);
+        let eligible = p.owner == model.team && p.eligible;
+        let selected = model.post.as_deref() == Some(p.name.as_str());
+        let caption = if !p.display_name.trim().is_empty() {
+            p.display_name.to_uppercase()
+        } else {
+            p.name.to_uppercase()
+        };
+        let chars = caption.chars().count().max(1) as f64;
+        let label_w = (chars * font_px * 0.64 + pad_x * 2.0).max(font_px * 2.5);
+        let relation = if p.owner == 0 {
+            0
+        } else if p.owner == model.team {
+            1
+        } else {
+            2
+        };
+        label_inputs.push(bfe_battle_ui::spawn::LabelInput {
+            anchor: pt,
+            size: [label_w, label_h],
+            icon_radius: if selected {
+                (metrics.selected_ring_logical * 0.52).max(icon_r + 3.0)
+            } else {
+                icon_r
+            },
+            selected,
+            eligible,
+        });
+        post_entries.push((p, pt, caption, eligible, selected, relation));
+    }
+    let placed = bfe_battle_ui::spawn::place_spawn_labels(
+        &label_inputs,
+        label_bounds,
+        (font_px * 0.28).max(3.5),
+    );
+    let pins: Vec<BattlePinModel> = post_entries
+        .into_iter()
+        .zip(placed)
+        .map(|((p, pt, caption, eligible, selected, relation), pl)| {
+            let [lx0, ly0, lx1, ly1] = pl.rect;
+            let leader_x = pt[0].clamp(lx0, lx1);
+            let leader_y = pt[1].clamp(ly0, ly1);
             BattlePinModel {
                 id: p.name.as_str().into(),
+                label: caption.as_str().into(),
                 x: pt[0] as f32,
                 y: pt[1] as f32,
-                selected: model.post.as_deref() == Some(p.name.as_str()),
+                hit_size: metrics.hit_diameter_logical as f32,
+                label_x: lx0 as f32,
+                label_y: ly0 as f32,
+                label_w: (lx1 - lx0) as f32,
+                label_h: (ly1 - ly0) as f32,
+                label_font: font_px as f32,
+                label_visible: pl.visible && !caption.is_empty(),
+                leader: pl.leader,
+                leader_x: leader_x as f32,
+                leader_y: leader_y as f32,
+                eligible,
+                selected,
+                relation,
             }
         })
         .collect();

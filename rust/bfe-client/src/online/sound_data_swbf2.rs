@@ -1675,6 +1675,27 @@ fn parse_stream_manifest(raw: &[u8], fallback_name: &str) -> Result<ParsedStream
     Ok(ParsedStream { bin_name, channels, substreams, interleave, segments })
 }
 
+/// A mission's sound record: its sub-level's `sound.json`, with the mission's own parts over it
+/// where the tools wrote them (`<mission>.json`, from tools generation 15). Several maps' missions
+/// share a sub-level (the space battles), and its `sound.json` holds the map parts of whichever
+/// map was prepared last; a library prepared earlier has no own parts and reads it alone.
+fn sound_record(library: &Library, level: &str, mission: &str) -> Result<Value, String> {
+    fn parse(raw: &[u8]) -> Result<Value, String> {
+        bfe_content::json::parse(std::str::from_utf8(raw).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+    let mut record = parse(&library.read(&format!("audio/{level}/sound.json"))?)?;
+    if let Ok(raw) = library.read(&format!("audio/{level}/{mission}.json")) {
+        let own = parse(&raw).map_err(|e| format!("audio/{level}/{mission}.json: {e}"))?;
+        if let (Value::Object(shared), Value::Object(own)) = (&mut record, &own) {
+            let shared = std::rc::Rc::make_mut(shared);
+            for (key, value) in own.entries() {
+                shared.set(key.into(), value.clone());
+            }
+        }
+    }
+    Ok(record)
+}
+
 impl SoundInputs {
     fn build(mut self) -> Result<Prepared, String> {
         let library = Library::new(&self.content_root, false, 1, 0)?;
@@ -1686,10 +1707,7 @@ impl SoundInputs {
             .or(self.mission_sound_fallback.as_deref())
             .ok_or("battle has no sound bank")?;
 
-        let manifest = library.read(&format!("audio/{level}/sound.json"))?;
-        let manifest = bfe_content::json::parse(std::str::from_utf8(&manifest).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        let data = Data::new(manifest)?;
+        let data = Data::new(sound_record(&library, level, &self.mission)?)?;
         let pcm = library.read(&format!("audio/{level}/bank.bin"))?;
 
         let mut runtime = Runtime::new_for_family(1, GameFamily::Swbf2);
@@ -3202,6 +3220,26 @@ mod tests {
             section_objs.push((sec, ci));
         }
         flatten_section_class_indexed(&section_objs, name)
+    }
+
+    // A space battle reads its own map's parts over the sub-level it shares with other maps; a
+    // mission the tools wrote no own record for (an earlier library) reads the shared one alone.
+    #[test]
+    fn a_mission_reads_its_own_parts_over_its_shared_sub_level() {
+        let root = std::env::temp_dir().join(format!("bfe-own-sound-record-{}", std::process::id()));
+        let level = root.join("audio/spa1gcw");
+        std::fs::create_dir_all(&level).unwrap();
+        std::fs::write(level.join("sound.json"), br#"{"sublevel":"spa1gcw","map":"spa9","objects":[{"type":"Bus"}],"world":{"emitters":[9]}}"#).unwrap();
+        std::fs::write(level.join("spa8g_ass.json"), br#"{"sublevel":"spa1gcw","map":"spa8","world":{"emitters":[8]}}"#).unwrap();
+        let library = Library::new(&root, false, 1, 0).unwrap();
+        let own = sound_record(&library, "spa1gcw", "spa8g_ass").unwrap();
+        assert_eq!((text(own.get("map")), number(own.get("world").and_then(|w| w.get("emitters")).and_then(|e| e.at(0)))), ("spa8", 8.));
+        assert_eq!(own.get("objects").and_then(Value::as_array).map(<[Value]>::len), Some(1), "the shared configs stay");
+        let shared = sound_record(&library, "spa1gcw", "spa9g_ass").unwrap();
+        assert_eq!(text(shared.get("map")), "spa9");
+        std::fs::write(level.join("spa1g_ass.json"), b"{").unwrap();
+        assert!(sound_record(&library, "spa1gcw", "spa1g_ass").is_err(), "a damaged own record is not skipped");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // The game's default SFX, Music, Speech and Battle Speech positions scale the buses they reach:

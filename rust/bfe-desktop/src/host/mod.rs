@@ -45,6 +45,12 @@ pub const DEFAULT_READY_POLL_INTERVAL_MS: u64 = 500;
 /// Default loopback HTTP request timeout in milliseconds (`AbortSignal.timeout(3000)` in the desktop host).
 pub const DEFAULT_HTTP_TIMEOUT_MS: u64 = 3000;
 
+/// The longest `stop()` and `start()` wait for a stopping server's `/admin` to close (it closes last,
+/// after the server has unregistered from the online directory and closed its sessions).
+const STOP_WAIT: Duration = Duration::from_secs(20);
+/// How often that wait asks.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
 /// Windows `DETACHED_PROCESS` creation flag (`0x00000008`), detaching the child from the parent's console.
 pub const WINDOWS_DETACHED_PROCESS: u32 = 0x0000_0008;
 
@@ -730,7 +736,8 @@ pub struct HostStatus {
     pub active: bool,
     /// Whether `HostController::start` is currently polling for readiness (`starting` in the desktop host).
     pub starting: bool,
-    /// Service lifecycle status reported by `bfeserver` (`"setup"`, `"loading"`, `"running"`, or `"fault"`).
+    /// Service lifecycle status reported by `bfeserver` (`"setup"`, `"loading"`, `"running"`, `"fault"`, or
+    /// `"stopping"` from a stop request until its `/admin` closes; a stopping server is not `active`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// OS process identifier reported by `bfeserver` (`/admin` `pid`).
@@ -1281,6 +1288,11 @@ impl HostController {
             .get("status")
             .and_then(Value::as_str)
             .map(String::from);
+        // A server winding down after a stop is no longer running: nothing joins or attaches to it.
+        // (A server before this release answers "running" until its `/admin` closes; `stop()` waits for that.)
+        if status_str.as_deref() == Some("stopping") {
+            return HostStatus { active: false, starting, status: status_str, ..HostStatus::default() };
+        }
         let pid = admin_val
             .get("pid")
             .and_then(Value::as_u64)
@@ -1470,7 +1482,15 @@ impl HostController {
     pub fn start(&self, options: &HostOptions) -> Result<HostJoinInfo, String> {
         // Step 1: If a server is already active in `<state_root>`, attach to it instead of spawning a second `bfeserver`
         // (`const current = await status(); if (current.active) return joinInfo();` in the desktop host).
-        let current = self.status();
+        let mut current = self.status();
+        if current.status.as_deref() == Some("stopping") {
+            // A server of this folder is winding down (stopped from elsewhere, or a stop whose wait ran
+            // out): a new one must not start on its ports until it has gone.
+            if !self.wait_until_gone() {
+                return Err("The previous server is still stopping. Try again in a moment.".to_string());
+            }
+            current = self.status();
+        }
         if current.active {
             return self.join_info();
         }
@@ -1668,6 +1688,19 @@ impl HostController {
     ///
     /// Removes `<state_root>/attach.json` once the stop command is accepted.
     pub fn stop(&self) -> Result<Value, String> {
+        let resp = self.request_stop()?;
+        // The server answers before it has stopped: it still unregisters from the online directory and
+        // closes its sessions, its `/admin` last. Wait for that (bounded), so a `status()` or `start()`
+        // right after sees no server, not one about to vanish.
+        if !self.wait_until_gone() {
+            eprintln!("hosted server still answering {} s after the stop request", STOP_WAIT.as_secs());
+        }
+        Ok(resp)
+    }
+
+    /// Asks the hosted server to stop and clears the local attach state, without waiting for it to go:
+    /// for a client that exits right after (nothing will start on its ports from here).
+    fn request_stop(&self) -> Result<Value, String> {
         // Send `{"action": "stop"}` over loopback `/admin` and clear the local attach state.
         let resp = self.admin(&json!({ "action": "stop" }))?;
         let _ = fs::remove_file(self.attach_path());
@@ -1676,6 +1709,20 @@ impl HostController {
             guard.unit = None;
         }
         Ok(resp)
+    }
+
+    /// Waits, at most `STOP_WAIT`, until the hosted server's `/admin` no longer answers. Whether it went.
+    fn wait_until_gone(&self) -> bool {
+        let deadline = std::time::Instant::now() + STOP_WAIT;
+        loop {
+            if self.admin(&json!({ "action": "status" })).is_err() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(STOP_POLL);
+        }
     }
 
     /// Restarts the active match on the hosted server via `POST /admin` `{"action": "restart"}`
@@ -1754,8 +1801,9 @@ impl HostController {
                 Ok(true)
             }
             CloseChoice::StopAndQuit => {
-                // Stop the server (`host('stop')` in the desktop host) and allow the client to exit.
-                let _ = self.stop();
+                // Stop the server (`host('stop')` in the desktop host) and allow the client to exit: the
+                // client is going, so it does not wait for the server to wind down.
+                let _ = self.request_stop();
                 Ok(true)
             }
             CloseChoice::Cancel => {
@@ -2339,6 +2387,87 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fake_server_lifecycle_spawn_attach_moderation_close_and_stop() {
+        fake_server_lifecycle();
+    }
+
+    /// The fake `bfeserver` (`fake_bfeserver.py`): `stop_linger` seconds between a stop request and its
+    /// listeners closing, with `/admin` status answering `stopping` meanwhile (`"running"`: a server of an
+    /// earlier release, which said "running" until its `/admin` closed).
+    #[cfg(unix)]
+    fn fake_bfeserver(stop_linger: f64, stopping: &str) -> String {
+        include_str!("fake_bfeserver.py")
+            .replace("STOP_LINGER = 0.0", &format!("STOP_LINGER = {stop_linger:?}"))
+            .replace("STOPPING_STATUS = \"running\"", &format!("STOPPING_STATUS = {stopping:?}"))
+    }
+
+    /// A controller hosting the fake server in a fresh folder, and LAN options for it.
+    #[cfg(unix)]
+    fn fake_host(label: &str, stop_linger: f64, stopping: &str) -> (PathBuf, HostController, HostOptions) {
+        let dir = temp_test_dir(label);
+        let state_root = dir.join("state");
+        let content_root = dir.join("content");
+        create_fake_content_dir(&content_root);
+        fs::create_dir_all(&state_root).unwrap();
+        let fake_server = dir.join("fake-bfeserver.py");
+        crate::test_programs::write(&fake_server, fake_bfeserver(stop_linger, stopping).as_bytes());
+        let mut cfg = HostControllerConfig::new(state_root, content_root);
+        cfg.executable = fake_server;
+        cfg.admin_port = free_loopback_port();
+        cfg.game_port = free_loopback_port();
+        cfg.launch_outside = false;
+        cfg.ready_poll_attempts = 40;
+        cfg.ready_poll_interval = Duration::from_millis(50);
+        let opts = HostOptions {
+            name: "Test LAN Host".to_string(),
+            mode: HostMode::Lan,
+            map: "nab2".to_string(),
+            side: "rep".to_string(),
+            max_players: 12,
+            relay: RelayPolicy::Auto,
+            ..HostOptions::default()
+        };
+        (dir, HostController::new(cfg).unwrap(), opts)
+    }
+
+    /// Stop, then host again at once: the second start must not attach to the server still winding down.
+    /// The server here is one of an earlier release (it says "running" until its `/admin` closes), so this
+    /// also holds for this client hosting such a server.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_right_after_a_stop_starts_a_new_server_instead_of_attaching_to_the_stopping_one() {
+        let (dir, controller, opts) = fake_host("restart-earlier", 1.0, "running");
+        let first = controller.start(&opts).expect("start").pid.expect("pid");
+        controller.stop().expect("stop");
+        // stop() returned once the old server's `/admin` had closed: nothing of it answers any more.
+        assert!(!controller.status().active, "status() still finds the stopping server running");
+        let second = controller.start(&opts).expect("start again").pid.expect("pid");
+        assert_ne!(second, first, "start() attached to the server that was stopping");
+        controller.stop().expect("stop");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A server of this release says "stopping" from the stop request on: it is not running, and a start
+    /// (here after a stop sent from elsewhere) waits for it to go before starting a new one on its ports.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopping_server_is_not_running_and_a_start_waits_for_it_to_go() {
+        let (dir, controller, opts) = fake_host("restart-stopping", 1.0, "stopping");
+        let first = controller.start(&opts).expect("start").pid.expect("pid");
+        controller.admin(&json!({ "action": "stop" })).expect("stop request");
+        let st = controller.status();
+        assert!(!st.active);
+        assert_eq!(st.status.as_deref(), Some("stopping"));
+        let began = std::time::Instant::now();
+        let second = controller.start(&opts).expect("start after the stop").pid.expect("pid");
+        assert_ne!(second, first);
+        // It waited for the old server's listeners to close (the fake lingers a second), not failing on its ports.
+        assert!(began.elapsed() >= Duration::from_millis(500), "{:?}", began.elapsed());
+        controller.stop().expect("stop");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn fake_server_lifecycle() {
         // End-to-end test using a fake Python HTTP server script acting as `bfeserver --serve`.
         // Covers:
         // 1. Detached spawn, `config.json` (0600), `hosting.log` (0600) rotation, and readiness polling.
@@ -2359,115 +2488,7 @@ mod tests {
         // serves `/admin` on `PORT` and `/info` on `gamePort` from `config.json`, logs every command to stdout,
         // and exits cleanly when `{"action": "stop"}` is received.
         let fake_server = dir.join("fake-bfeserver.py");
-        let py_script = r#"#!/usr/bin/env python3
-import http.server
-import json
-import os
-import sys
-import threading
-import time
-
-state_dir = os.environ["BFE_STATE_DIR"]
-admin_port = int(os.environ["PORT"])
-with open(os.path.join(state_dir, "config.json"), "r", encoding="utf-8") as f:
-    cfg = json.load(f)
-game_port = int(cfg["gamePort"])
-token = "a" * 64
-token_path = os.path.join(state_dir, "operator-token")
-with open(token_path, "w", encoding="utf-8") as f:
-    f.write(token)
-os.chmod(token_path, 0o600)
-
-started_at = int(time.time() * 1000)
-stop_event = threading.Event()
-commands = []
-
-class AdminHandler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
-    def do_POST(self):
-        if self.path != "/admin":
-            self.send_response(404)
-            self.end_headers()
-            return
-        auth = self.headers.get("Authorization", "")
-        if auth != f"Bearer {token}":
-            self.send_response(401)
-            self.end_headers()
-            return
-        length = int(self.headers.get("Content-Length", "0"))
-        body = json.loads(self.rfile.read(length).decode("utf-8"))
-        action = body.get("action")
-        commands.append(body)
-        print(f"admin_action:{action}", flush=True)
-        if action == "status":
-            resp = {
-                "status": "running",
-                "tick": 120,
-                "pid": os.getpid(),
-                "startedAt": started_at,
-                "bans": [],
-                "players": [{"id": "b" * 64, "name": "PilotOne", "rtt": 12.5}],
-            }
-        elif action == "stop":
-            resp = {"ok": True}
-            print("bfeserver stopping: unregistering service and closing sessions", flush=True)
-            stop_event.set()
-        else:
-            resp = {"ok": True, "received": body}
-        payload = json.dumps(resp).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-class InfoHandler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
-    def do_GET(self):
-        if self.path != "/info":
-            self.send_response(404)
-            self.end_headers()
-            return
-        resp = {
-            "id": "c" * 64,
-            "name": cfg["name"],
-            "query": "?map=nab2&side=rep&ai=classic&seed=1&match=" + ("d" * 32),
-            "fingerprint": "bfe-content-sha256-" + ("e" * 64),
-            "content": "bfe-content-sha256-" + ("e" * 64),
-            "players": 1,
-            "maxPlayers": cfg["maxPlayers"],
-            "port": game_port,
-            "uptime": 5,
-            "battle": {
-                "map": "nab2",
-                "mapName": "Naboo: Theed",
-                "side": "rep",
-                "era": "cw",
-                "mode": "conquest",
-            },
-        }
-        payload = json.dumps(resp).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-admin_srv = http.server.ThreadingHTTPServer(("127.0.0.1", admin_port), AdminHandler)
-info_srv = http.server.ThreadingHTTPServer(("127.0.0.1", game_port), InfoHandler)
-threading.Thread(target=admin_srv.serve_forever, daemon=True).start()
-threading.Thread(target=info_srv.serve_forever, daemon=True).start()
-print("bfeserver service started; control menu: bfeserver", flush=True)
-
-while not stop_event.is_set():
-    time.sleep(0.05)
-
-admin_srv.shutdown()
-info_srv.shutdown()
-print("bfeserver stopped", flush=True)
-"#;
+        let py_script = fake_bfeserver(0.0, "running");
         crate::test_programs::write(&fake_server, py_script.as_bytes());
 
         // Pre-populate a >8 MiB log file (`LOG_ROTATE_BYTES + 1024`) to verify log truncation on `start()`
@@ -2570,13 +2591,23 @@ print("bfeserver stopped", flush=True)
         // Stop the server via `POST /admin {"action": "stop"}` and verify `<state_root>/hosting.log`
         // records the graceful shutdown and unregistration output.
         second_controller.stop().expect("stop should succeed");
-        thread::sleep(Duration::from_millis(150));
-        // Confirm `status()` reports `active: false` and `attach.json` was removed after `stop()`.
-        assert!(!second_controller.status().active);
+        // `attach.json` goes with `stop()` itself.
         assert!(second_controller.read_attach_record().is_none());
-        let log_contents = fs::read_to_string(controller.log_path()).unwrap();
+        // The server writes its last lines only once its listeners have shut down, which takes up to a second
+        // after the stop request (longer on a loaded machine): wait for them, within a bound, instead of reading
+        // the log once.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let log_contents = loop {
+            let text = fs::read_to_string(controller.log_path()).unwrap_or_default();
+            if text.contains("bfeserver stopped") || std::time::Instant::now() >= deadline {
+                break text;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
         assert!(log_contents.contains("unregistering service"));
-        assert!(log_contents.contains("bfeserver stopped"));
+        assert!(log_contents.contains("bfeserver stopped"), "no \"bfeserver stopped\" within 10 s:\n{log_contents}");
+        // Once the server has stopped, `status()` reports `active: false`.
+        assert!(!second_controller.status().active);
 
         // Clean up temporary test directory.
         let _ = fs::remove_dir_all(&dir);

@@ -11,11 +11,17 @@ use super::settings::AppSettingsStore;
 use crate::scene::Scene;
 use bfe_battle_ui::{
     shapes::{root_anchor, scale_xyz},
-    spawn::{ClassicSpawnView, MapProjection, SpawnHitTarget, SpawnModel, SpawnPostEntry},
+    spawn::{
+        spawn_map_metrics, ClassicSpawnView, MapProjection, SpawnHitTarget, SpawnMapMetrics,
+        SpawnModel, SpawnPostEntry,
+    },
 };
 use bfe_render::{
     hud as draw,
-    hud_model::{layout::HudMapDraw as M, MAP_DRAW},
+    hud_model::{
+        layout::{HudFrame as H, HudMapDraw as M, HudRing as R},
+        MAP_DRAW, RINGS,
+    },
 };
 use bfe_shell::page::{BattleLook, SpawnFacts, SpawnLayout, MAX_CLASSES};
 use glow::HasContext;
@@ -32,6 +38,8 @@ pub(super) struct PageBattle {
     class: String,
     team: u8,
     pub layout: SpawnLayout,
+    /// Resolved spawn map icon, label, and hit-target metrics for the current window and UI scale.
+    pub map_metrics: SpawnMapMetrics,
     /// Device pixels per logical pixel (the battle sets it each frame).
     pub scale: f64,
     drag: [f64; 2],
@@ -101,7 +109,9 @@ impl PageBattle {
         scene.menu_models.clear();
         scene.bridge.r.core.state.reset();
         let gpu = Some(gpu);
-        Ok(Self {
+            let layout = SpawnLayout::new(size[0] as f64, size[1] as f64, SpawnFacts::default());
+            let map_metrics = spawn_map_metrics([size[0] as f64, size[1] as f64], 1., layout.map);
+            Ok(Self {
             // The 2005 game always takes the launcher: the Classic view is the 2004 game's own screen.
             spawn: gpu.is_some() && (swbf2 || page_view(front, &settings.interface.get_string("spawnScreenView"))),
             scoreboard: gpu.is_some() && !swbf2 && page_view(front, &settings.interface.get_string("scoreboardView")),
@@ -111,7 +121,8 @@ impl PageBattle {
             was_open: false,
             class: String::new(),
             team: 0,
-            layout: SpawnLayout::new(size[0] as f64, size[1] as f64, SpawnFacts::default()),
+            layout,
+            map_metrics,
             scale: 1.,
             drag: [0.; 2],
             dt: 0.,
@@ -269,6 +280,11 @@ impl PageBattle {
             *row = class.weapons.len().clamp(1, 6).div_ceil(2) as u8;
         }
         self.layout = SpawnLayout::new(size[0] as f64, size[1] as f64, facts);
+        self.map_metrics = spawn_map_metrics(
+            [size[0] as f64 * self.scale, size[1] as f64 * self.scale],
+            self.scale,
+            self.layout.map,
+        );
         let opening = !self.was_open;
         if opening {
             eprintln!(
@@ -418,10 +434,21 @@ impl PageBattle {
         let mut m = bfe_render::interface::translate(root_anchor(ih), 512., ih * 0.5, 0.);
         m = scale_xyz(m, 1024. / 360., ih / 360., 1.);
         let values = &mut bridge.hud_model.input;
+        let saved_map_scale = values[H::MAP_SCALE];
+        let ring_count = (saved[M::RINGS] as usize).min(128);
+        let mut saved_ring_sizes = [0.; 128];
+        for (i, slot) in saved_ring_sizes.iter_mut().take(ring_count).enumerate() {
+            let o = RINGS + i * R::WORDS;
+            *slot = values[o + R::SIZE];
+            values[o + R::SIZE] = self.map_metrics.holo_icon_units;
+        }
+        values[H::MAP_SCALE] = self.map_metrics.holo_icon_units / 6.;
         values[MAP_DRAW..MAP_DRAW + M::WORDS].fill(0.);
         values[MAP_DRAW + M::MATRIX..MAP_DRAW + M::MATRIX + 16].copy_from_slice(&m);
         values[MAP_DRAW + M::SIZE] = 360.;
-        values[MAP_DRAW + M::LABELS] = 1.;
+        // Screen-space vector labels in battle.slint replace the tiny foreshortened bitmap
+        // labels that otherwise blur under the tilted disc's chromatic split and scanlines.
+        values[MAP_DRAW + M::LABELS] = 0.;
         values[MAP_DRAW + M::SPAWN] = 1.;
         values[MAP_DRAW + M::RINGS] = saved[M::RINGS];
         let mask = scene
@@ -457,6 +484,10 @@ impl PageBattle {
             .draw_to(&mut bridge.r.core, Some(gpu.target));
         bridge.r.hud.input[draw::IN_VIEWPORT..draw::IN_VIEWPORT + 2].copy_from_slice(&viewport);
         bridge.hud_model.input[MAP_DRAW..MAP_DRAW + M::WORDS].copy_from_slice(&saved);
+        bridge.hud_model.input[H::MAP_SCALE] = saved_map_scale;
+        for (i, &size) in saved_ring_sizes.iter().take(ring_count).enumerate() {
+            bridge.hud_model.input[RINGS + i * R::WORDS + R::SIZE] = size;
+        }
         unsafe {
             bridge
                 .r
@@ -486,7 +517,7 @@ impl PageBattle {
             let x = (post.position[0] - projection.map_x) / projection.map_half;
             let y = -(post.position[2] - projection.map_z) / projection.map_half;
             let p = self.rig.map_point(x, y, self.layout);
-            let reach = 12.;
+            let reach = self.map_metrics.hit_diameter_logical * 0.5;
             regions.push((
                 self.layout
                     .interface([p[0] - reach, p[1] - reach, p[0] + reach, p[1] + reach], ih),
@@ -569,7 +600,8 @@ impl PageBattle {
             let picked = model.post.as_deref() == Some(post.name.as_str());
             let own = post.owner == model.team;
             let point = self.rig.map_point(x, y, self.layout);
-            let hovered = (point[0] - self.cursor[0]).hypot(point[1] - self.cursor[1]) < 12.;
+            let hover_reach = self.map_metrics.hit_diameter_logical * 0.5;
+            let hovered = (point[0] - self.cursor[0]).hypot(point[1] - self.cursor[1]) < hover_reach;
             let target = if picked {
                 0.42
             } else if hovered {
@@ -585,6 +617,7 @@ impl PageBattle {
                 x,
                 y,
                 height: *height,
+                scale: self.map_metrics.pin_scale,
                 picked,
                 wave: self.pin_waves[index],
                 // The HUD's relation colours (GREEN, RED, LIGHT_GRAY), as the pins take

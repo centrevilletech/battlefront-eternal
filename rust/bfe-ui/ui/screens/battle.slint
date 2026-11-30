@@ -413,13 +413,76 @@ export component BattleSpawnScreen inherits Rectangle {
         }
     }
 
+    // Subtle tether lines drawn underneath all labels when decluttering nudged a label away from its post.
+    for pin in BattleModel.pins : Path {
+        visible: pin.leader && pin.label-visible && pin.label != "";
+        property <float> bx: min(pin.x, pin.leader-x);
+        property <float> by: min(pin.y, pin.leader-y);
+        property <float> bw: max(2.0, abs(pin.leader-x - pin.x));
+        property <float> bh: max(2.0, abs(pin.leader-y - pin.y));
+        x: self.bx * 1px;
+        y: self.by * 1px;
+        width: self.bw * 1px;
+        height: self.bh * 1px;
+        viewbox-x: self.bx;
+        viewbox-y: self.by;
+        viewbox-width: self.bw;
+        viewbox-height: self.bh;
+        stroke: pin.selected ? Theme.bfe-accent : pin.relation == 1 ? #6bff96.with-alpha(0.65) : pin.relation == 2 ? #ff7c7c.with-alpha(0.65) : #d8e2ee.with-alpha(0.55);
+        stroke-width: 1.25px;
+        MoveTo { x: pin.x; y: pin.y; }
+        LineTo { x: pin.leader-x; y: pin.leader-y; }
+    }
+
+    // Scaled clickable and controller-pointer hit targets centered on each eligible post.
     for pin in BattleModel.pins : TouchArea {
-        x: (pin.x - 14.0) * 1px;
-        y: (pin.y - 14.0) * 1px;
-        width: 28px;
-        height: 28px;
+        visible: pin.eligible;
+        enabled: pin.eligible;
+        x: (pin.x - pin.hit-size * 0.5) * 1px;
+        y: (pin.y - pin.hit-size * 0.5) * 1px;
+        width: pin.hit-size * 1px;
+        height: pin.hit-size * 1px;
         mouse-cursor: pointer;
         clicked => { BattleModel.select-pin(pin.id); }
+    }
+
+    // Crisp, decluttered screen-space post labels with dark backing for contrast.
+    for pin in BattleModel.pins : Rectangle {
+        visible: pin.label-visible && pin.label != "";
+        x: pin.label-x * 1px;
+        y: pin.label-y * 1px;
+        width: pin.label-w * 1px;
+        height: pin.label-h * 1px;
+        border-radius: 3px;
+        background: pin.selected ? rgba(6, 20, 14, 0.9) : rgba(6, 10, 18, 0.8);
+        border-width: pin.selected ? 1.5px : 1px;
+        border-color: pin.selected
+            ? #7affb0
+            : pin.relation == 1 ? rgba(107, 255, 150, 0.45) : pin.relation == 2 ? rgba(255, 118, 118, 0.45) : rgba(216, 226, 238, 0.35);
+
+        Text {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            text: pin.label;
+            font-family: Theme.font-family;
+            font-size: pin.label-font * 1px;
+            font-weight: pin.selected ? 900 : 700;
+            letter-spacing: 0.06 * pin.label-font * 1px;
+            color: pin.selected
+                ? #e4fff0
+                : pin.relation == 1 ? #80ffa8 : pin.relation == 2 ? #ff9494 : #e6eef8;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if pin.eligible : TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => { BattleModel.select-pin(pin.id); }
+        }
     }
 }
 

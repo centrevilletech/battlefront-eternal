@@ -359,6 +359,7 @@ fn kind(r: &Swbf2Record) -> &'static str {
     match r {
         Swbf2Record::Empty => "empty",
         Swbf2Record::Complete => "complete",
+        Swbf2Record::Upgradable => "upgradable",
         Swbf2Record::Resumable => "resumable",
         Swbf2Record::Stale(_) => "stale",
         Swbf2Record::Foreign(_) => "foreign",
@@ -542,6 +543,41 @@ fn toggling_enhanced_sound_keeps_a_completed_tree_usable() {
 
 /// What a record says must agree with what preparation, verification, export and import
 /// make of it.
+/// A complete tree of an older generation this build still plays is upgradable: it plays,
+/// exports and imports as it is, and the tools bring it up to date. One that has not finished,
+/// or one of a generation this build no longer plays, is continued as before.
+#[test]
+fn a_complete_tree_of_an_older_playable_generation_is_upgradable() {
+    let s = Scratch::new("upgradable");
+    let game = install(&s.join("game"));
+    let install = identify_install(&game).unwrap();
+    let newer = Swbf2Tools { generation: OLDEST_PLAYABLE_GENERATION + 1, ..tools() };
+    let at = |name: &str, version: u32, finished: bool| {
+        let dir = swbf2_dir(&s.join(name));
+        tree(&dir, &game, |r| {
+            r.insert("swbf2Version".into(), json!(version));
+            if !finished {
+                r.insert("complete".into(), json!(false));
+            }
+        });
+        dir
+    };
+    let older = at("older", OLDEST_PLAYABLE_GENERATION, true);
+    assert_eq!(inspect(&older, &newer, Some(&install)).unwrap(), Swbf2Record::Upgradable);
+    assert!(Swbf2Record::Upgradable.plays() && Swbf2Record::Complete.plays() && !Swbf2Record::Resumable.plays());
+    check_restored(&older, &newer).unwrap();
+    let stopped = at("stopped", OLDEST_PLAYABLE_GENERATION, false);
+    assert_eq!(inspect(&stopped, &newer, Some(&install)).unwrap(), Swbf2Record::Resumable);
+    let too_old = at("too-old", OLDEST_PLAYABLE_GENERATION - 1, true);
+    assert_eq!(inspect(&too_old, &newer, Some(&install)).unwrap(), Swbf2Record::Resumable);
+    let current = at("current", OLDEST_PLAYABLE_GENERATION + 1, true);
+    assert_eq!(inspect(&current, &newer, Some(&install)).unwrap(), Swbf2Record::Complete);
+    // A pack imports at the tools' own generation (whatever it is) or an older one this build plays.
+    let oldest = OLDEST_PLAYABLE_GENERATION;
+    assert!(importable(oldest, oldest + 1) && importable(oldest + 1, oldest + 1) && importable(GENERATION, GENERATION));
+    assert!(!importable(oldest - 1, oldest + 1) && !importable(oldest + 2, oldest + 1) && !importable(GENERATION - 1, GENERATION));
+}
+
 #[test]
 fn a_tree_whose_shared_step_left_out_the_loading_screen_or_the_battle_interface_is_not_complete() {
     let s = Scratch::new("interface");

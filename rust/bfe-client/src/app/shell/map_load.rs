@@ -49,8 +49,8 @@ impl ShellHost {
             .content_dir
             .as_deref()
             .ok_or("missing prepared content directory")?;
-        let root = crate::app::instant::content_root(root, family);
-        let lib = Library::new(root.as_ref(), false, 2048, 0)?;
+        let root = crate::app::instant::battle_root(root, family, map);
+        let lib = Library::new(&root, false, 2048, 0)?;
         let path = lib.path("common/shell/load2.json")?;
         let data = PreparedBackdrop::read(
             std::fs::File::open(path).map_err(|e| format!("2005 loading manifest: {e}"))?,
@@ -108,6 +108,7 @@ impl ShellHost {
         );
         self.release_map_load();
         self.suspend_movies();
+        self.loading_map = Some(map.to_string());
         audio.set_live(None);
         audio.set_shell(None);
         self.loading_overlay = None;

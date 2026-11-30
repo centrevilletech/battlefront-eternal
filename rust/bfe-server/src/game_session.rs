@@ -14,6 +14,13 @@ pub const SESSION_JOIN_SILENT_MS: f64 = 180_000.0;
 const CONTROL_MAX_BYTES: usize = 65_536;
 /// Interval in milliseconds between server-initiated application `ping` messages on `events`.
 const PING_INTERVAL_MS: f64 = 2_000.0;
+/// Sustained rate of `entity-edge-ack` messages read as text on the `state` lane: a 60 Hz client
+/// acknowledging on every frame fits. Clients up to Preview 395 send their acknowledgements there.
+pub const STATE_ACK_RATE_PER_SECOND: f64 = 64.0;
+/// Burst of `entity-edge-ack` messages read as text on the `state` lane.
+pub const STATE_ACK_BURST: f64 = 64.0;
+/// Largest text frame read on the `state` lane: one state datagram.
+const STATE_TEXT_MAX_BYTES: usize = 1100;
 
 /// Action emitted by [`GameSessionState`] for [`crate::udp_server::UdpGameServer`] and the world loop to execute.
 #[derive(Clone, Debug)]
@@ -58,9 +65,20 @@ pub struct GameSessionState {
     pub dropped_inputs: u64,
     /// Previous congestion state used to detect `congested -> clear` transitions for baseline resync.
     pub was_congested: bool,
+    /// Text frames on the `state` lane dropped: not an `entity-edge-ack`, or over its rate cap.
+    pub dropped_state_text: u32,
+    // Token bucket of `entity-edge-ack` messages read on the `state` lane, and when it was refilled.
+    state_ack_tokens: f64,
+    state_ack_refill_ms: f64,
     // GameSession.message permits four accepted chat lines per five seconds.
     chat_times: [f64; 4],
     chat_at: usize,
+}
+
+fn refill_tokens(tokens: &mut f64, refill_ms: &mut f64, now_ms: f64, rate: f64, burst: f64) {
+    let dt = (now_ms - *refill_ms).max(0.0) / 1000.0;
+    *refill_ms = now_ms;
+    *tokens = (*tokens + dt * rate).min(burst);
 }
 
 impl GameSessionState {
@@ -78,6 +96,9 @@ impl GameSessionState {
             rtt: None,
             dropped_inputs: 0,
             was_congested: false,
+            dropped_state_text: 0,
+            state_ack_tokens: STATE_ACK_BURST,
+            state_ack_refill_ms: now_ms,
             chat_times: [f64::NEG_INFINITY; 4],
             chat_at: 0,
         }
@@ -88,9 +109,13 @@ impl GameSessionState {
     ///
     /// Returns `false` and increments `dropped_inputs` when the client exceeds the token budget.
     pub fn take_input_token(&mut self, now_ms: f64) -> bool {
-        let dt = ((now_ms - self.last_refill_ms).max(0.0)) / 1000.0;
-        self.last_refill_ms = now_ms;
-        self.tokens = (self.tokens + dt * INPUT_RATE_PER_SECOND).min(INPUT_BURST);
+        refill_tokens(
+            &mut self.tokens,
+            &mut self.last_refill_ms,
+            now_ms,
+            INPUT_RATE_PER_SECOND,
+            INPUT_BURST,
+        );
         if self.tokens < 1.0 {
             self.dropped_inputs = self.dropped_inputs.saturating_add(1);
             return false;
@@ -154,6 +179,34 @@ impl GameSessionState {
         }
         self.last_heard_ms = now_ms;
         Some(SessionAction::ForwardInput(bytes.to_vec()))
+    }
+
+    /// Handles a text frame on the unreliable `state` lane. The only text it carries is an
+    /// `entity-edge-ack` from a client up to Preview 395 (later clients send it on `events`), read
+    /// under its own rate cap. Anything else, and an acknowledgement over the cap, is dropped and
+    /// counted, never closed: on this lane a lost acknowledgement costs one more resend of results.
+    pub fn on_state_text(&mut self, raw: &[u8], now_ms: f64) -> Option<SessionAction> {
+        if self.closed {
+            return None;
+        }
+        let ack = (raw.len() <= STATE_TEXT_MAX_BYTES)
+            .then(|| serde_json::from_slice::<Value>(raw).ok())
+            .flatten()
+            .filter(|msg| matches!(msg.get("type").and_then(Value::as_str), Some("entity-edge-ack" | "edge-ack")));
+        refill_tokens(
+            &mut self.state_ack_tokens,
+            &mut self.state_ack_refill_ms,
+            now_ms,
+            STATE_ACK_RATE_PER_SECOND,
+            STATE_ACK_BURST,
+        );
+        let Some(ack) = ack.filter(|_| self.state_ack_tokens >= 1.0) else {
+            self.dropped_state_text = self.dropped_state_text.saturating_add(1);
+            return None;
+        };
+        self.state_ack_tokens -= 1.0;
+        self.last_heard_ms = now_ms;
+        Some(SessionAction::EdgeAck(ack))
     }
 
     /// Parses and dispatches a JSON message on the reliable `events` lane
@@ -327,5 +380,25 @@ mod chat_tests {
         ] {
             assert!(session.on_events_message(bad, 200.0).is_empty(), "{bad:?}");
         }
+    }
+
+    // A released client's `entity-edge-ack`, text on the state lane, is read under its own cap
+    // (64 a second, burst 64); any other text there is dropped, and nothing closes the session.
+    #[test]
+    fn state_lane_text_is_an_edge_ack_under_its_own_cap() {
+        let mut session = GameSessionState::new("peer".into(), 0.0);
+        let ack = br#"{"type":"entity-edge-ack","epoch":1,"generation":1,"ids":[4]}"#;
+        let read = |session: &mut GameSessionState, raw: &[u8], now: f64| {
+            matches!(session.on_state_text(raw, now), Some(SessionAction::EdgeAck(m)) if m["ids"][0] == 4)
+        };
+        assert_eq!((0..70).filter(|_| read(&mut session, ack, 0.0)).count(), 64);
+        assert!(read(&mut session, ack, 1000.0 / 64.0), "a token back after a 64th of a second");
+        assert!(!read(&mut session, ack, 1000.0 / 64.0));
+        assert!(read(&mut session, ack, 1000.0 + 1000.0 / 64.0), "a full bucket after a second");
+        for other in [&br#"{"type":"chat","text":"hi","team":false}"#[..], b"not json", &[b' '; 1101][..]] {
+            assert!(!read(&mut session, other, 5000.0));
+        }
+        assert_eq!(session.dropped_state_text, 6 + 1 + 3);
+        assert!(!session.closed);
     }
 }

@@ -451,6 +451,12 @@ def write_bank(path, pcm):
     atomic_write(path, pcm, "bank", sync=True)
 
 
+# The parts of a sound record that belong to one mission and its map, which a
+# mission's own record (write_audio's own_record) carries; the sub-level's
+# configs, samples and streams stay in the shared sound.json.
+OWN_PARTS = ("sublevel", "map", "sides", "mission", "classes", "world", "names")
+
+
 def write_manifest(path, record):
     # Flushed: the start-up sound step rewrites every prepared manifest in place, and an unflushed one can be left
     # by a power cut as a right-sized file of zeros that no size check sees.
@@ -730,11 +736,18 @@ def write_streams(stream_calls, out_dir, root=None):
 
 def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_archives, common_data, out_root=PUBLIC, root=None,
                 class_sections=None, world_spans=None, *, mission_reader=read_mission_audio,
-                config_reader=config_objects, class_reader=class_sounds, manifest_writer=write_manifest):
+                config_reader=config_objects, class_reader=class_sounds, manifest_writer=write_manifest,
+                own_record=False):
     """The audio a battle loads: its sound sub-level's configs and samples,
     the streams it opens, its class sound keys, and the map's emitters.
     public/audio/index.json maps each mission (and map) to its sub-level.
-    root is the add-on folder the mission's "dc:" files are in, if any."""
+    root is the add-on folder the mission's "dc:" files are in, if any.
+    With own_record, the mission's own parts (OWN_PARTS) also go to
+    <sub-level>/<mission>.json, which only its map writes: several maps'
+    missions share a sub-level (the 2005 space battles), and the sub-level's
+    sound.json holds the parts of whichever map wrote it last."""
+    if own_record and not (mission_name.isascii() and mission_name.replace("_", "").isalnum()):
+        raise ValueError(f"A mission name that cannot name its sound record: {mission_name!r}")
     mission = mission_reader(mission_calls)
     if not mission["banks"]:
         print("  audio: the mission reads no sound archive", flush=True)
@@ -842,6 +855,8 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         "names": names,
     }
     manifest_writer(out_dir / "sound.json", manifest)
+    if own_record:
+        manifest_writer(out_dir / f"{mission_name}.json", {key: manifest[key] for key in OWN_PARTS})
     # The index is every map's: a map's one shared read-modify-write, under
     # a lock held only for it (tools/prepare.py runs maps side by side).
     index_path = out_root / "index.json"

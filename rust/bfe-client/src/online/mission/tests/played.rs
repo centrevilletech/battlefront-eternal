@@ -64,12 +64,18 @@ struct Player {
     rough: bool,
     states: u64,
     due: VecDeque<(Instant, bool, Vec<u8>, f64)>,
+    /// Bytes received on every lane, and the `entity-edge-results` messages and their bytes.
+    received: usize,
+    results: [usize; 2],
 }
 
 impl Player {
     fn join(server: &LocalDedicatedServer, root: &std::path::Path, key: &std::path::Path, delay: Duration) -> Self {
-        let address = format!("127.0.0.1:{}", server.port);
-        let (reply, mut selection, mut endpoint) = info::prepare(&address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).unwrap();
+        Self::join_at(&format!("127.0.0.1:{}", server.port), root, key, delay)
+    }
+
+    fn join_at(address: &str, root: &std::path::Path, key: &std::path::Path, delay: Duration) -> Self {
+        let (reply, mut selection, mut endpoint) = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).unwrap();
         assert!(!selection.sits_out(), "a client with the map plays it");
         let query = bfe_family::swbf2::content_query(&reply.query, &selection.map).unwrap();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
@@ -106,7 +112,7 @@ impl Player {
         receiver.network.borrow_mut().check_records(Box::new(Checks::new(joined.plan.clone(), replay.swbf2_classes.clone())));
         receiver.swbf2_plan = Some(joined.plan.clone());
         for (text, bytes, now) in held.drain() { receiver.message(text, &bytes, now); }
-        Self { endpoint, receiver, sender, replay, ceiling_applied: false, started: false, next: Instant::now(), delay, rough: false, states: 0, due: VecDeque::new() }
+        Self { endpoint, receiver, sender, replay, ceiling_applied: false, started: false, next: Instant::now(), delay, rough: false, states: 0, due: VecDeque::new(), received: 0, results: [0; 2] }
     }
 
     /// Takes what has arrived and, every sixtieth of a second, sends the
@@ -122,8 +128,13 @@ impl Player {
         &mut self,
         command: impl FnOnce(&Receiver) -> (ClientCommand, ClientLook, ClientFlightCommand),
     ) -> bool {
-        let Self { endpoint, receiver, sender, replay, ceiling_applied, due, delay, rough, states, .. } = self;
+        let Self { endpoint, receiver, sender, replay, ceiling_applied, due, delay, rough, states, received, results, .. } = self;
         endpoint.pump(&mut |lane, text, bytes, now| if text || lane == Lane::State {
+            *received += bytes.len();
+            if text && bytes.windows(21).any(|w| w == b"\"entity-edge-results\"") {
+                results[0] += 1;
+                results[1] += bytes.len();
+            }
             let mut late = *delay;
             if !text && *rough {
                 *states += 1;
@@ -1597,4 +1608,67 @@ fn two_clients_on_hero_assault_drive_wire_only_hero_audio_late_join_and_cleanup(
 fn a_hosted_space_assault_ends_at_its_own_score_limit() {
     let out = hosted("space-own", "swbf2/spa6:cw:ass", "classic", serde_json::json!({}), Duration::from_secs(1500));
     assert!(ended(&out) && out.server_end.is_some() && out.gaps == 0, "{out:?}");
+}
+
+/// What re-sent edge results cost one client of a busy 2005 battle: a real client joined to a hosted battle
+/// (`BFE_EDGE_ACK_MAP`, default Tatooine Conquest, Enhanced bots), spawned, pressing fire every sixth of a second and
+/// jumping every two seconds for `BFE_EDGE_ACK_SECONDS` (default 60) from when it first lives. It acknowledges results
+/// on `state`, as clients up to Preview 395 did, then on `events`. With `BFE_EDGE_ACK_SERVER` (host:port of a server
+/// hosting that battle from the same prepared content, such as a released bfeserver) it plays that server instead.
+/// Prints the `entity-edge-results` and all bytes the client received a second.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn edge_result_resends_per_client_by_acknowledgement_lane() {
+    let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let map = std::env::var("BFE_EDGE_ACK_MAP").unwrap_or("swbf2/tat2:gcw:con".into());
+    let seconds = std::env::var("BFE_EDGE_ACK_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60u32);
+    let external = std::env::var("BFE_EDGE_ACK_SERVER").ok();
+    let lanes = match std::env::var("BFE_EDGE_ACK_LANES").as_deref() { Ok("state") => vec![Lane::State], Ok("events") => vec![Lane::Events], _ => vec![Lane::State, Lane::Events] };
+    let press = |action: ClientAction| 1u32 << action as u8;
+    for lane in lanes {
+        let dir = std::env::temp_dir().join(format!("bfe-client-edge-ack-{lane:?}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = external.is_none().then(|| {
+            let identity = ServerIdentity::load(&dir).unwrap();
+            let mut config = ServerConfig::from_json_value(&serde_json::json!({"rotation": [map], "ai": "enhanced"})).unwrap();
+            config.data = root.to_string_lossy().into_owned();
+            (config.game_port, config.discovery, config.gate, config.auto_spawn, config.auto_assign_teams) = (Some(0), false, bfe_test_gate::OPEN, true, true);
+            LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap()
+        });
+        let address = external.clone().unwrap_or_else(|| format!("127.0.0.1:{}", server.as_ref().unwrap().port));
+        let mut player = Player::join_at(&address, &root, &dir.join("one.key"), Duration::ZERO);
+        player.sender.edge_ack_lane = lane;
+        let (start, mut frame) = (Instant::now(), 0u32);
+        // When the soldier first lived, with the counters then.
+        let mut since: Option<(Instant, usize, [usize; 2], _)> = None;
+        while start.elapsed() < Duration::from_secs((seconds + 120).into()) {
+            if !player.turn(|r| {
+                frame += 1;
+                let mut command = ClientCommand::default();
+                if r.own.alive && frame % 10 == 0 { command.primary_count = 1; }
+                if r.own.alive && frame % 120 == 60 { command.actions |= press(ClientAction::Jump); }
+                (command, ClientLook { x: if frame % 4 == 0 { 3. } else { 0. }, y: 0. })
+            }) { continue; }
+            player.receiver.publications.clear();
+            if since.is_none() && player.receiver.own.alive {
+                since = Some((Instant::now(), player.received, player.results, player.sender.fire_edges));
+            }
+            if since.is_some_and(|(at, ..)| at.elapsed() >= Duration::from_secs(seconds.into())) { break; }
+        }
+        let (at, received, results, fired) = since.expect("the player spawned");
+        let wall = at.elapsed().as_secs_f64();
+        let fired = player.sender.fire_edges - fired;
+        eprintln!(
+            "EDGE-ACK lane={lane:?} server={} map={map} | {wall:.1} s from first spawn | fire edges {fired} | entity-edge-results {:.1}/s, {:.0} B/s | all received {:.0} B/s",
+            if external.is_some() { address.as_str() } else { "this tree" },
+            (player.results[0] - results[0]) as f64 / wall,
+            (player.results[1] - results[1]) as f64 / wall,
+            (player.received - received) as f64 / wall,
+        );
+        assert!(fired > 0 && player.results[0] > results[0], "the player fired and was told the results");
+        drop(player);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

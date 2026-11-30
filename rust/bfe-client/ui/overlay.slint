@@ -52,6 +52,15 @@ import {
     LoadingPageOverlay
 } from "screens/ia.slint";
 import {
+    ModsModel,
+    ModRowItem,
+    ModCardItem,
+    ModFact,
+    ModStep,
+    ModsScreen,
+    ModsSheetOverlay
+} from "screens/mods.slint";
+import {
     SetupModel,
     SetupScreen,
     SetupFactItem,
@@ -77,6 +86,7 @@ export {
     BattlePauseActionModel
 } from "screens/battle.slint";
 export { IaModel } from "screens/ia.slint";
+export { ModsModel, ModRowItem, ModCardItem, ModFact, ModStep } from "screens/mods.slint";
 export {
     SetupModel,
     SetupFactItem,
@@ -134,6 +144,8 @@ export component GameUi inherits Window {
     in property <[MenuRowItem]> rows: [];
     in property <int> selected-row: 0;
     in property <string> version-text: "";
+    // The updater's line under the version line on the main menu (app/updates.rs).
+    in property <string> update-text: "";
     // Moving between screens (motion.slint): the screen being left stays drawn while it leaves,
     // with what it showed when the move began (each screen has its own rows, and only the screen
     // shown is brought up to date); it takes no input.
@@ -189,6 +201,7 @@ export component GameUi inherits Window {
         || MpModel.direct-active
         || MpModel.password-active
         || MpModel.notice-active
+        || ((root.active-screen == "mods" || ModsModel.join-open) && ModsModel.sheet != "")
         || (root.active-screen == "options" && OptionsModel.modal-open);
     out property <bool> screen-ported: root.active-screen == "gate"
         || root.active-screen == "main"
@@ -197,6 +210,7 @@ export component GameUi inherits Window {
         || root.active-screen == "sp"
         || root.active-screen == "ia"
         || root.active-screen == "host"
+        || root.active-screen == "mods"
         || MpModel.browser-active;
 
     callback gate-unlocked();
@@ -275,6 +289,7 @@ export component GameUi inherits Window {
             rows: root.rows;
             selected-index: self.live && root.popup-open ? -1 : root.selected-row;
             version-text: root.version-text;
+            update-text: root.update-text;
             use-underlay: true;
             row-selected(idx) => { if (self.live) { root.row-selected(idx); } }
             row-activated(idx) => { if (self.live) { root.row-activated(idx); } }
@@ -315,6 +330,13 @@ export component GameUi inherits Window {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             z: MpModel.browser-active ? 0 : -1;
             visible: true;
+        }
+
+        // The mod manager: a screen of its own, moving in and out as the others do.
+        if root.shows("mods"): ModsScreen {
+            z: root.depth("mods");
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            use-underlay: true;
         }
 
         // A screen of its own: it moves in and out as the others do.
@@ -424,6 +446,10 @@ export component GameUi inherits Window {
         if root.shell-visible && !root.gameplay: OnlineNoticeModal {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             closing: !MpModel.notice-active && root.dialog-closing == "notice";
+        }
+
+        if root.shell-visible && !root.gameplay && (root.active-screen == "mods" || ModsModel.join-open) && ModsModel.sheet != "": ModsSheetOverlay {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
         // The popup's dim fades in over 0.2 s and out over 0.22 s (its colour, not an opacity: an opacity

@@ -15,9 +15,11 @@ use std::path::{Path, PathBuf};
 pub struct Swbf2Found {
     /// The copies found, the one to prepare first.
     pub installs: Vec<GameInstall>,
-    /// The content folder holds a complete 2005 tree: ready to play.
+    /// The content folder holds a 2005 tree ready to play: complete, or of an older generation
+    /// this build plays with no copy of the game here to bring it up to date.
     pub prepared: bool,
-    /// A preparation was started there and did not finish; the tools continue it.
+    /// A preparation was started there and did not finish, or a tree of an older generation has
+    /// a copy of the game here: the tools continue it.
     pub resumable: bool,
 }
 
@@ -58,10 +60,18 @@ pub fn find_swbf2(
     let record = swbf2_tree::locate(content_root)
         .ok()
         .and_then(|tree| swbf2_tree::inspect(&tree.dir, &tools, None).ok());
+    found_from(record, installs)
+}
+
+/// What a tree's record means at a start: an older generation this build plays is brought up
+/// to date by itself when a copy of the game is found, and plays as it is when none is (a tree
+/// imported from a pack).
+fn found_from(record: Option<Swbf2Record>, installs: Vec<GameInstall>) -> Swbf2Found {
+    let upgradable = record == Some(Swbf2Record::Upgradable);
     Swbf2Found {
+        prepared: record == Some(Swbf2Record::Complete) || upgradable && installs.is_empty(),
+        resumable: record == Some(Swbf2Record::Resumable) || upgradable && !installs.is_empty(),
         installs,
-        prepared: record == Some(Swbf2Record::Complete),
-        resumable: record == Some(Swbf2Record::Resumable),
     }
 }
 
@@ -70,7 +80,7 @@ pub fn find_swbf2(
 pub struct PreparedGames {
     /// Prepared 2004 content is at the content folder itself.
     pub swbf1: bool,
-    /// A complete 2005 tree is at `<content folder>/swbf2/.content`.
+    /// A 2005 tree that plays is at `<content folder>/swbf2/.content`.
     pub swbf2: bool,
 }
 
@@ -101,7 +111,7 @@ pub fn prepared_games(content_root: &Path, tools_dir: Option<&Path>) -> Prepared
             swbf2_tree::locate(content_root)
                 .ok()
                 .and_then(|tree| swbf2_tree::inspect(&tree.dir, &tools, None).ok())
-                == Some(Swbf2Record::Complete)
+                .is_some_and(|found| found.plays())
         });
     PreparedGames { swbf1, swbf2 }
 }
@@ -214,6 +224,22 @@ pub fn ran_out_of_space(lines: &[String], error: Option<&str>) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // A tree of an older generation this build plays plays as it is with no copy of the game
+    // (a pack's), and with one it is brought up to date by itself at the start.
+    #[test]
+    fn an_older_playable_tree_plays_and_updates_when_the_game_is_found() {
+        let copy = GameInstall { dir: "/games/swbf2".into(), family: GameFamily::Swbf2, source: "steam".into(), how: "Steam".into(), chosen: false };
+        let pack_only = found_from(Some(Swbf2Record::Upgradable), Vec::new());
+        assert!(pack_only.prepared && !pack_only.continues());
+        let with_copy = found_from(Some(Swbf2Record::Upgradable), vec![copy.clone()]);
+        assert!(!with_copy.prepared && with_copy.continues());
+        let complete = found_from(Some(Swbf2Record::Complete), vec![copy.clone()]);
+        assert!(complete.prepared && !complete.continues());
+        let stopped = found_from(Some(Swbf2Record::Resumable), vec![copy]);
+        assert!(!stopped.prepared && stopped.continues());
+        assert!(!found_from(Some(Swbf2Record::Resumable), Vec::new()).prepared);
+    }
 
     #[test]
     fn the_estimate_grows_with_the_game_it_prepares() {

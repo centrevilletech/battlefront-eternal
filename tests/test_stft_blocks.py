@@ -187,7 +187,9 @@ class BlockSpectraTests(unittest.TestCase):
             _, _, whole = signal.stft(x, 48000, nperseg=n, noverlap=noverlap, boundary=boundary)
             plan = zero_stft.Plan(x, n, noverlap, boundary)
             self.assertEqual(plan.count, whole.shape[1])
-            for size in (zero_stft.BLOCK, 37, 1):
+            # Block sizes on the frame grid only: an odd-sized block pairs its frames differently from the whole
+            # transform and rounds differently on ARM64 (tools/zero_stft.py).
+            for size in (zero_stft.BLOCK, 40, zero_stft.GRID):
                 parts = np.concatenate([Z for _, Z in plan.blocks(size)], axis=1)
                 self.assertEqual(parts.tobytes(), np.ascontiguousarray(whole).tobytes(), (length, n, boundary, size))
 
@@ -198,11 +200,26 @@ class BlockSpectraTests(unittest.TestCase):
             _, _, Z = signal.stft(x, 48000, nperseg=n, noverlap=noverlap)
             Z = Z * rng.uniform(0.2, 1.0, Z.shape)
             _, whole = signal.istft(Z, 48000, nperseg=n, noverlap=noverlap)
-            for size in (zero_stft.BLOCK, 53):
+            for size in (zero_stft.BLOCK, 56):
                 out = zero_stft.Overlap(Z.shape[1], n, noverlap)
                 for a in range(0, Z.shape[1], size):
                     out.add(a, Z[:, a:a + size])
                 self.assertEqual(out.result().tobytes(), whole.tobytes(), (length, n, size))
+
+    def test_blocks_off_the_frame_grid_are_refused(self):
+        x = np.random.default_rng(7).standard_normal(20_000)
+        plan = zero_stft.Plan(x, 1024, 768)
+        self.assertGreater(plan.count, 3 * zero_stft.GRID)
+        with self.assertRaises(ValueError):
+            list(plan.blocks(37))
+        with self.assertRaises(ValueError):
+            plan.frames(1, 1 + zero_stft.GRID)
+        with self.assertRaises(ValueError):
+            plan.frames(0, 3)
+        plan.frames(zero_stft.GRID, plan.count)  # the last block may be any length
+        out = zero_stft.Overlap(plan.count, 1024, 768)
+        with self.assertRaises(ValueError):
+            out.add(3, plan.frames(0, zero_stft.GRID))
 
     def test_denoise_is_the_same_to_the_bit(self):
         for seconds, rate, seed in ((9.3, 22050, 1), (4.1, 44100, 2)):

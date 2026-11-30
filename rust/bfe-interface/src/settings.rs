@@ -503,14 +503,46 @@ impl SettingDefault {
 /// All 60 keys and defaults from `DEFAULTS`, in exact source order.
 /// Settings of the 2005 game a complete record writes only once the player changes them, so a
 /// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 6] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 7] = [
     "bloomSwbf2",
     "saberEffects",
     "fieldOfView",
     "vehicleFieldOfView",
     "flightFieldOfView",
     "weaponFieldOfView",
+    "interfaceScale",
 ];
+
+/// Resolves the effective logical UI scale factor from physical window dimensions,
+/// compositor display scale, and the `interfaceScale` setting (`"auto"` or a step
+/// such as `"0.75"`, `"1"`, `"1.25"`, `"1.5"`, `"1.75"`, `"2"`).
+///
+/// Under `"auto"`, windows up to 1080 lines tall at display scale 1 keep `1.0` so
+/// 4:3 and 16:9 1080p layouts keep their exact proportions, while HiDPI compositor
+/// scales and unscaled high-resolution panels above 1080p scale proportionally.
+pub fn effective_interface_scale(phys_size: [i32; 2], display_scale: f64, setting: &str) -> f64 {
+    let phys_w = phys_size[0].max(1) as f64;
+    let phys_h = phys_size[1].max(1) as f64;
+    let display = if display_scale.is_finite() && display_scale > 0.0 {
+        display_scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
+    let max_safe = (phys_w / 640.0).min(phys_h / 400.0).max(1.0);
+    let auto_scale = display.max((phys_h / 1080.0).max(1.0));
+    let chosen = if setting.is_empty() || setting.eq_ignore_ascii_case("auto") {
+        auto_scale
+    } else if let Ok(v) = setting.parse::<f64>() {
+        if v.is_finite() && v > 0.0 {
+            v
+        } else {
+            auto_scale
+        }
+    } else {
+        auto_scale
+    };
+    chosen.clamp(0.75, max_safe)
+}
 
 /// 2005 looks a profile takes from its video preset until the player chooses one, and
 /// writes only once they differ from the preset's (engine exhaust, rockets).
@@ -519,7 +551,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 68] = [
+pub const DEFAULTS: [SettingDefault; 69] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -618,6 +650,8 @@ pub const DEFAULTS: [SettingDefault; 68] = [
     SettingDefault::s("viewDistance", "original"),
     // 37b. Full-screen output resolution (`"desktop"`, or `"WxH"`: one of the monitor's modes).
     SettingDefault::s("displayMode", "desktop"),
+    // 37c. Interface scale (`"auto"` follows display scale and high-resolution panels, or a manual step).
+    SettingDefault::s("interfaceScale", "auto"),
     // 38. Distant terrain mesh density (`"full"` or `"reduced"`).
     SettingDefault::s("farTerrain", "full"),
     // 39. Ground/vehicle mouse sensitivity slider (`0.5..10.0`, neutral `5.0`).
@@ -1589,10 +1623,49 @@ mod tests {
         assert_eq!(reset.get_string("aiMode"), "enhanced");
     }
 
+    #[test]
+    fn interface_scale_defaults_to_auto_stays_unwritten_and_scales_high_density_screens() {
+        let mut s = Settings::new();
+        assert_eq!(s.get_string("interfaceScale"), "auto");
+        assert!(!s.to_desktop_snapshot().values.contains_key("interfaceScale"));
+
+        s.set("interfaceScale", "1.5");
+        assert_eq!(s.get_string("interfaceScale"), "1.5");
+        assert_eq!(
+            s.to_desktop_snapshot().values.get("interfaceScale"),
+            Some(&serde_json::Value::String("1.5".to_string()))
+        );
+
+        s.set("interfaceScale", "auto");
+        assert!(!s.to_desktop_snapshot().values.contains_key("interfaceScale"));
+
+        // Invalid saved type falls back to `"auto"`.
+        let odd = Settings::from_json_str(r#"{"complete":true,"values":{"interfaceScale":99}}"#);
+        assert_eq!(odd.get_string("interfaceScale"), "auto");
+
+        // Auto keeps 720p, 960x720, 4:3 1080p, and 16:9 1080p at 1.0x.
+        for size in [[960, 720], [1280, 720], [1440, 1080], [1920, 1080]] {
+            assert!((effective_interface_scale(size, 1.0, "auto") - 1.0).abs() < 1e-6);
+        }
+        // High-density 2560x1600 scales automatically at 1x, 1.5x, and 2x compositor scale.
+        assert!((effective_interface_scale([2560, 1600], 1.0, "auto") - (1600.0 / 1080.0)).abs() < 1e-6);
+        assert!((effective_interface_scale([2560, 1600], 1.5, "auto") - 1.5).abs() < 1e-6);
+        assert!((effective_interface_scale([2560, 1600], 2.0, "auto") - 2.0).abs() < 1e-6);
+        // 4K at scale 1 lifts to 2.0x (1920x1080 logical).
+        assert!((effective_interface_scale([3840, 2160], 1.0, "auto") - 2.0).abs() < 1e-6);
+        // Manual steps override auto and clamp safely on small windows.
+        assert!((effective_interface_scale([2560, 1600], 2.0, "1.25") - 1.25).abs() < 1e-6);
+        assert!((effective_interface_scale([1920, 1080], 1.0, "0.75") - 0.75).abs() < 1e-6);
+        assert!((effective_interface_scale([640, 480], 2.0, "auto") - 1.0).abs() < 1e-6);
+        assert!((effective_interface_scale([1280, 720], 1.0, "2") - 1.8).abs() < 1e-6);
+        // Invalid scale inputs fall back safely.
+        assert!((effective_interface_scale([1920, 1080], f64::NAN, "bogus") - 1.0).abs() < 1e-6);
+    }
+
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 68);
+        assert_eq!(DEFAULTS.len(), 69);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

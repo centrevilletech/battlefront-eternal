@@ -486,6 +486,30 @@ class Export(unittest.TestCase):
             doc = export_map("syn1", archive=source, out=tmp / "maps")
             self.assertIsNone(doc["bin"])
             self.assertFalse((folder / "ai-nav.bin").exists())
+            self.assertEqual(doc["source"]["path"], "syn1.lvl", "standalone archive records file name, never an absolute path")
+
+    def test_mod_archives_in_different_profiles_produce_identical_ai_nav(self):
+        import os
+        from unittest import mock
+        payload = archive(plan(), world("w", hint("2", "a")), paths(path("p", square())))
+        with tempfile.TemporaryDirectory(prefix="bfe_host_leak_nav_") as tmp:
+            tmp = Path(tmp)
+            outputs = []
+            for profile in ("profile_alpha", "profile_beta"):
+                addon = tmp / profile / "mods" / "syn-mod" / "source" / "wrap" / "syn1"
+                lvl = addon / "Data" / "_lvl_pc" / "syn1" / "syn1.lvl"
+                lvl.parent.mkdir(parents=True)
+                (addon / "addme.script").write_bytes(b"ucfb")
+                lvl.write_bytes(payload)
+                out_dir = tmp / profile / "out" / "maps"
+                with mock.patch.dict(os.environ, {"BFE_MOD_ADDONS": str(addon)}):
+                    doc = export_map("syn1", archive=lvl, out=out_dir)
+                raw = (out_dir / "syn1" / "ai-nav.json").read_text(encoding="utf-8")
+                self.assertEqual(doc["source"]["path"], "AddOn/syn1/Data/_lvl_pc/syn1/syn1.lvl")
+                self.assertNotIn("bfe_host_leak_nav_", raw)
+                self.assertNotIn(str(Path.home()), raw)
+                outputs.append(raw)
+            self.assertEqual(outputs[0], outputs[1], "two profiles preparing the same mod must produce byte-identical ai-nav.json")
 
     def test_cli_summary_and_exit_status(self):
         with tempfile.TemporaryDirectory() as tmp:

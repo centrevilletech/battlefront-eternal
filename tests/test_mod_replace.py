@@ -1,0 +1,343 @@
+"""Replacement mod preparation helpers (tools/zero_mod_replace.py, zero_mod2.py,
+zero_mod1.py): virtual GameData overlay without mutating the game, extra Locl
+string archive merging, SHA-aware manifest delta pruning, sound bank impact
+detection, and overlay inventory receipts. Nothing retail: all archives,
+manifests and textures are invented here."""
+
+import json
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import zero_addon  # noqa: E402
+import zero_family  # noqa: E402
+import zero_mod1  # noqa: E402
+import zero_mod2  # noqa: E402
+import zero_mod_replace  # noqa: E402
+from zero_hash import fnv1a  # noqa: E402
+
+
+def touch(path, data=b"x"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def write_json(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, indent=1, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def chunk(tag, body):
+    pad = b"\0" * (-len(body) % 4)
+    return tag + struct.pack("<I", len(body)) + body + pad
+
+
+def make_locl_archive(tables):
+    """Build a minimal ucfb archive containing one Locl chunk per (language, {key: text})."""
+    parts = []
+    for lang, entries in tables:
+        name_body = lang.encode("ascii") + b"\0"
+        body = bytearray()
+        for key, text in entries.items():
+            encoded = text.encode("utf-16-le") + b"\0\0"
+            size = 6 + len(encoded)
+            body += struct.pack("<IH", fnv1a(key), size) + encoded
+        parts.append(chunk(b"Locl", chunk(b"NAME", name_body) + chunk(b"BODY", bytes(body))))
+    return chunk(b"ucfb", b"".join(parts))
+
+
+class VirtualGameOverlay(unittest.TestCase):
+    def test_swbf2_virtual_game_replaces_case_insensitively_and_skips_menu_only_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game/GameData/data/_lvl_pc"
+            touch(root / "game/GameData/BattlefrontII.exe", b"exe")
+            touch(game / "SIDE/qrk.lvl", b"stock-army")
+            touch(game / "load/bay1.lvl", b"stock-load")
+            touch(game / "ingame.lvl", b"stock-ingame")
+            touch(game / "shell.lvl", b"stock-shell")
+
+            mod_side = touch(root / "mod/qrk.lvl", b"mod-army")
+            mod_ingame = touch(root / "mod/ingame.lvl", b"mod-ingame")
+            mod_shell = touch(root / "mod/shell.lvl", b"mod-shell")
+            mod_movie = touch(root / "mod/pre-movie.mvs", b"mod-movie")
+
+            replaces_file = write_json(root / "replaces.json", {
+                "side/qrk.lvl": str(mod_side),
+                "ingame.lvl": str(mod_ingame),
+                "shell.lvl": str(mod_shell),
+                "movies/pre-movie.mvs": str(mod_movie),
+            })
+            with mock.patch.dict(os.environ, {zero_addon.MOD_REPLACES: str(replaces_file)}):
+                self.assertTrue(zero_addon.is_mod_run())
+                loaded = zero_mod_replace.load_replaces()
+
+            prof = zero_family.profile(zero_family.SWBF2)
+            virt_root, virt_lvl = zero_mod_replace.build_virtual_game(game, loaded, prof, root / "scratch")
+            self.assertEqual((virt_lvl / "SIDE/qrk.lvl").read_bytes(), b"mod-army")
+            # Entry names, not exists(): a case-insensitive file system answers "side" for "SIDE".
+            self.assertNotIn("side", [entry.name for entry in virt_lvl.iterdir()],
+                             "matched existing SIDE folder without duplicating")
+            self.assertEqual((virt_lvl / "ingame.lvl").read_bytes(), b"mod-ingame")
+            self.assertEqual((virt_lvl / "load/bay1.lvl").read_bytes(), b"stock-load")
+            self.assertEqual((virt_lvl / "shell.lvl").read_bytes(), b"stock-shell", "2005 shell.lvl is left untouched")
+            self.assertFalse((virt_lvl / "movies/pre-movie.mvs").exists())
+            self.assertTrue((virt_root / "GameData/BattlefrontII.exe").exists())
+            # Retail game stays completely untouched.
+            self.assertEqual((game / "SIDE/qrk.lvl").read_bytes(), b"stock-army")
+
+    def test_swbf1_virtual_game_maps_bare_common_and_shell_to_active_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game/GameData/Data/_LVL_PC"
+            touch(game / "Common/ENG/common.lvl", b"stock-common")
+            touch(game / "Shell/ENG/shell.lvl", b"stock-shell")
+            touch(game / "SIDE/qrk.lvl", b"stock-side")
+            mod_common = touch(root / "mod/common.lvl", b"mod-common")
+            mod_shell = touch(root / "mod/shell.lvl", b"mod-shell")
+
+            prof = zero_family.profile(zero_family.SWBF1)
+            _, virt_lvl = zero_mod_replace.build_virtual_game(
+                game,
+                {"common.lvl": mod_common, "shell.lvl": mod_shell},
+                prof,
+                root / "scratch",
+            )
+            self.assertEqual((virt_lvl / "Common/ENG/common.lvl").read_bytes(), b"mod-common")
+            self.assertEqual((virt_lvl / "Shell/ENG/shell.lvl").read_bytes(), b"mod-shell")
+            self.assertEqual((game / "Common/ENG/common.lvl").read_bytes(), b"stock-common")
+
+
+class ExtraStringsAndPruning(unittest.TestCase):
+    def test_extra_locl_archive_merges_into_common_and_hud_languages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, pub = root / "base", root / "pub"
+            h_existing = f"{fnv1a('common.existing'):08x}"
+            h_added = f"{fnv1a('mod.extra.label'):08x}"
+            write_json(base / "common/common.json", {
+                "family": "swbf2",
+                "language": "english",
+                "strings": {h_existing: "Original"},
+            })
+            write_json(base / "common/hud/core/oldhash/english.json", {h_existing: "Original"})
+            write_json(base / "common/hud/presentation.json", {
+                "languages": {"english": "core/oldhash/english.json"},
+                "textures": {},
+            })
+            archive = touch(
+                root / "mod/custom_strings.lvl",
+                make_locl_archive([
+                    ("english", {"mod.extra.label": "Extra English", "common.existing": "Updated"}),
+                    ("french", {"mod.extra.label": "Extra French"}),
+                ]),
+            )
+
+            used = zero_mod_replace.merge_extra_strings(
+                {"custom_strings.lvl": archive}, pub, base, zero_family.SWBF2
+            )
+            self.assertEqual(used, ["custom_strings.lvl"])
+
+            common = json.loads((pub / "common/common.json").read_bytes())
+            self.assertEqual(common["strings"][h_added], "Extra English")
+            self.assertEqual(common["strings"][h_existing], "Updated")
+
+            pres = json.loads((pub / "common/hud/presentation.json").read_bytes())
+            self.assertIn("english", pres["languages"])
+            self.assertIn("french", pres["languages"])
+            eng_table = json.loads((pub / "common/hud" / pres["languages"]["english"]).read_bytes())
+            self.assertEqual(eng_table, {h_existing: "Updated", h_added: "Extra English"})
+            fre_table = json.loads((pub / "common/hud" / pres["languages"]["french"]).read_bytes())
+            self.assertEqual(fre_table, {h_added: "Extra French"})
+
+    def test_prune_manifest_deltas_drops_sha_identical_hud_and_load_art_and_keeps_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, pub = root / "base", root / "pub"
+
+            # Base library manifests & files.
+            write_json(base / "audio/index.json", {"maps": {"bay1": "bay1cw", "bay2": "bay2cw"}, "missions": {"bay1c_con": "bay1cw"}})
+            write_json(base / "firstperson/manifest.json", {
+                "animsData": "anims.bin",
+                "banks": {"fp_base": {"offset": 0}},
+                "rigs": {"rig_a": {"mesh": "a"}, "rig_b": {"mesh": "b"}},
+                "classes": {"qrk_rifle": {"rig": "rig_a"}},
+                "thirdPersonOnly": {},
+                "textures": {"arm_a": "textures/arm_a.png"},
+            })
+            touch(base / "common/hud/ingame/oldsha/same.png", b"same-hud-png")
+            touch(base / "common/hud/ingame/oldsha/changed.png", b"old-hud-png")
+            write_json(base / "common/hud/presentation.json", {
+                "trees": {"1playerhud": "ingame/oldsha/1playerhud.json"},
+                "textures": {"same": "ingame/oldsha/same.png", "changed": "ingame/oldsha/changed.png"},
+                "meshes": {"m_same": "same", "m_changed": "changed"},
+                "bounds": {"same": [0, 0, 1, 1]},
+                "languages": {},
+            })
+            touch(base / "common/hud/ingame/oldsha/1playerhud.json", b'{"file":"1playerhud"}')
+
+            touch(base / "common/shell/load/bay1/oldsha/pic1.png", b"same-load")
+            touch(base / "common/shell/load/bay2/oldsha/pic2.png", b"old-load-2")
+            write_json(base / "common/shell/load2.json", {
+                "display": {"fallbackPicture": "load/bay1/oldsha/pic1.png", "tipsBox": {"texture": "load/bay1/oldsha/pic1.png"},
+                            "progressBar": {"ledTexture": "load/bay1/oldsha/pic1.png"}},
+                "maps": {
+                    "bay1": {"nameKey": "mapname.name.bay1", "pictures": ["load/bay1/oldsha/pic1.png"]},
+                    "bay2": {"nameKey": "mapname.name.bay2", "pictures": ["load/bay2/oldsha/pic2.png"]},
+                },
+                "language": "english",
+                "languages": {"english": {"tips": {"t": [{"key": "t.1", "text": "old"}]}, "titles": {"bay1": "Bay 1"}, "label": "Loading"}},
+            })
+            write_json(base / "common/common.json", {
+                "family": "swbf2", "language": "english",
+                "strings": {"11111111": "same", "22222222": "old"},
+                "textures": {"t1": "textures/t1.png"},
+                "animSkeletons": ["skel_a"],
+            })
+
+            # Prepared mod outputs (under new archive SHAs, mostly identical except targeted changes).
+            write_json(pub / "audio/index.json", {"maps": {"bay1": "bay1cw", "bay2": "bay2cw"}, "missions": {"bay1c_con": "bay1cw"}})
+            write_json(pub / "firstperson/manifest.json", {
+                "animsData": "anims.bin",
+                "banks": {"fp_base": {"offset": 0}},
+                "rigs": {"rig_a": {"mesh": "a"}, "rig_b": {"mesh": "b-mod"}},
+                "classes": {"qrk_rifle": {"rig": "rig_b"}},
+                "thirdPersonOnly": {},
+                "textures": {"arm_a": "textures/arm_a.png", "arm_b": "textures/arm_b.png"},
+            })
+            touch(pub / "firstperson/textures/arm_b.png", b"new-arm")
+
+            touch(pub / "common/hud/ingame/newsha/same.png", b"same-hud-png")
+            touch(pub / "common/hud/ingame/newsha/changed.png", b"new-hud-png")
+            touch(pub / "common/hud/ingame/newsha/added.png", b"added-hud-png")
+            touch(pub / "common/hud/ingame/newsha/1playerhud.json", b'{"file":"1playerhud"}')
+            write_json(pub / "common/hud/presentation.json", {
+                "trees": {"1playerhud": "ingame/newsha/1playerhud.json"},
+                "textures": {
+                    "same": "ingame/newsha/same.png",
+                    "changed": "ingame/newsha/changed.png",
+                    "added": "ingame/newsha/added.png",
+                },
+                "meshes": {"m_same": "same", "m_changed": "changed", "m_added": "added"},
+                "bounds": {"same": [0, 0, 1, 1], "added": [0, 0, 2, 2]},
+                "languages": {},
+            })
+
+            touch(pub / "common/shell/load/bay1/newsha/pic1.png", b"same-load")
+            touch(pub / "common/shell/load/bay2/newsha/pic2.png", b"mod-load-2")
+            write_json(pub / "common/shell/load2.json", {
+                "display": {"fallbackPicture": "load/bay1/newsha/pic1.png", "tipsBox": {"texture": "load/bay1/newsha/pic1.png"},
+                            "progressBar": {"ledTexture": "load/bay1/newsha/pic1.png"}},
+                "maps": {
+                    "bay1": {"nameKey": "mapname.name.bay1", "pictures": ["load/bay1/newsha/pic1.png"]},
+                    "bay2": {"nameKey": "mapname.name.bay2", "pictures": ["load/bay2/newsha/pic2.png"]},
+                },
+                "language": "english",
+                "languages": {"english": {"tips": {"t": [{"key": "t.1", "text": "old"}]}, "titles": {"bay1": "Bay 1", "bay2": "Bay Two"}, "label": "Loading"}},
+            })
+            write_json(pub / "common/common.json", {
+                "family": "swbf2", "language": "english",
+                "strings": {"11111111": "same", "22222222": "new"},
+                "textures": {"t1": "textures/t1.png"},
+                "animSkeletons": ["skel_a", "skel_b"],
+            })
+
+            zero_mod_replace.prune_manifest_deltas(pub, base, zero_family.SWBF2)
+
+            self.assertFalse((pub / "audio/index.json").exists(), "unchanged audio index is removed")
+
+            fp = json.loads((pub / "firstperson/manifest.json").read_bytes())
+            self.assertNotIn("banks", fp, "unchanged banks dropped when anims.bin is absent")
+            self.assertEqual(fp["rigs"], {"rig_b": {"mesh": "b-mod"}})
+            self.assertEqual(fp["classes"], {"qrk_rifle": {"rig": "rig_b"}})
+            self.assertEqual(fp["textures"], {"arm_b": "textures/arm_b.png"})
+
+            pres = json.loads((pub / "common/hud/presentation.json").read_bytes())
+            self.assertNotIn("trees", pres, "byte-identical tree dropped despite new archive SHA")
+            self.assertFalse((pub / "common/hud/ingame/newsha/same.png").exists())
+            self.assertEqual(sorted(pres["textures"]), ["added", "changed"])
+            self.assertEqual(pres["meshes"], {"m_added": "added", "m_changed": "changed"})
+            self.assertEqual(pres["bounds"], {"added": [0, 0, 2, 2]})
+
+            load2 = json.loads((pub / "common/shell/load2.json").read_bytes())
+            self.assertNotIn("display", load2, "byte-identical display dropped despite new archive SHA")
+            self.assertEqual(list(load2["maps"]), ["bay2"])
+            self.assertFalse((pub / "common/shell/load/bay1/newsha/pic1.png").exists())
+            self.assertTrue((pub / "common/shell/load/bay2/newsha/pic2.png").is_file())
+            self.assertEqual(load2["languages"], {"english": {"titles": {"bay2": "Bay Two"}}})
+
+            common = json.loads((pub / "common/common.json").read_bytes())
+            self.assertEqual(common, {"animSkeletons": ["skel_b"], "strings": {"22222222": "new"}})
+
+
+class ClassificationAndInventory(unittest.TestCase):
+    def test_swbf2_and_swbf1_replacement_planning_and_inventory(self):
+        plan2 = zero_mod2.classify_replaces({
+            "side/qrk.lvl": Path("qrk.lvl"),
+            "bay/bay1.lvl": Path("bay1.lvl"),
+            "load/bay1.lvl": Path("load_bay1.lvl"),
+            "ingame.lvl": Path("ingame.lvl"),
+            "sound/cw.lvl": Path("cw.lvl"),
+            "extra_strings.lvl": Path("extra_strings.lvl"),
+        })
+        self.assertEqual(plan2["sides"], ["qrk"])
+        self.assertEqual(plan2["worlds"], ["bay1"])
+        self.assertTrue(plan2["common"] and plan2["hud"] and plan2["loading"] and plan2["firstperson"] and plan2["sound"])
+        self.assertEqual(plan2["extra_strings"], ["extra_strings.lvl"])
+
+        plan1 = zero_mod1.classify_replaces({
+            "side/qrk.lvl": Path("qrk.lvl"),
+            "common/eng/common.lvl": Path("common.lvl"),
+            "shell/eng/shell.lvl": Path("shell.lvl"),
+            "sound/shell.lvl": Path("shell_snd.lvl"),
+            "bay/bay1.lvl": Path("bay1.lvl"),
+        })
+        self.assertEqual(plan1["sides"], ["qrk"])
+        self.assertEqual(plan1["worlds"], ["bay1"])
+        self.assertTrue(plan1["common"] and plan1["shell_common"] and plan1["shell_catalog"] and plan1["shell_audio"])
+
+        notes = zero_mod_replace.no_effect_notes(
+            {"shell.lvl": Path("a"), "custom_gc_10.lvl": Path("d"), "movies/intro.mvs": Path("b"), "v1.3patch_strings.lvl": Path("c")},
+            zero_family.SWBF2,
+            contributed_strings=["v1.3patch_strings.lvl"],
+        )
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(any("custom_gc_10.lvl" in n for n in notes))
+        self.assertTrue(any("movies/intro.mvs" in n for n in notes))
+        self.assertEqual(zero_mod2.clean_unit_name("all_inf_bothan\x00 "), "all_inf_bothan")
+        self.assertEqual(zero_mod2.clean_unit_name("\x00"), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, pub = root / "base", root / "pub"
+            write_json(base / "audio/index.json", {
+                "maps": {"bay1": "bay1cw", "bay2": "bay2gcw"},
+                "missions": {"bay1c_con": "bay1cw", "bay2g_con": "bay2gcw"},
+            })
+            self.assertEqual(
+                zero_mod_replace.sound_affected_maps({"sound/bay.lvl": Path("x")}, base, {fnv1a("bay1cw")}),
+                ["bay1"],
+            )
+            self.assertEqual(
+                zero_mod_replace.sound_affected_maps({"sound/common.bnk": Path("x")}, base, set()),
+                ["bay1", "bay2"],
+            )
+
+            touch(pub / ".prepare-mod.json", b"{}")
+            touch(pub / "sides/qrk/units.json", b"{}")
+            touch(pub / "audio/bay1cw/sound.json", b"{}")
+            touch(pub / "audio/streams/cw_music.bin", b"data")
+            files, banks = zero_mod_replace.overlay_inventory(pub)
+            self.assertEqual(files, ["audio/bay1cw/sound.json", "audio/streams/cw_music.bin", "sides/qrk/units.json"])
+            self.assertEqual(banks, ["bay1cw"])
+
+
+if __name__ == "__main__":
+    unittest.main()

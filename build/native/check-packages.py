@@ -177,11 +177,22 @@ def smoke_python(root: Path, platform: str, tools_subdir: str = 'resources/tools
         raise RuntimeError(f'Bundled Python check failed ({proc.returncode}): {proc.stderr or proc.stdout}')
 
 
+# A client built to try the updater against a stand-in feed (cargo feature update-test-key)
+# trusts a key that is not the release key: such a build is never packaged.
+TEST_KEY_MARKER = b'bfe-update-test-key-build'
+
+
+def refuse_test_key(binary: Path) -> None:
+    if TEST_KEY_MARKER in binary.read_bytes():
+        raise RuntimeError(f'{binary} was built with the update-test-key feature and trusts a test update key')
+
+
 def check_staged_dir(staged_dir: Path, platform: str) -> None:
     is_windows = platform.startswith('win32-')
     manifest = verify_tree_manifest(staged_dir, staged_dir / 'resources' / 'bfe-tree.json', allow_extra_root=set())
     client_bin = staged_dir / ('bfe-client.exe' if is_windows else 'bfe-client')
     server_bin = staged_dir / ('bfeserver.exe' if is_windows else 'bfeserver')
+    refuse_test_key(client_bin)
     smoke_binary(client_bin, 'staged bfe-client')
     if 'server_executable' in manifest:
         smoke_binary(server_bin, 'staged bfeserver')
@@ -413,6 +424,7 @@ def sign_macos(*args: str) -> None:
 
 def check_macos_app(app: Path, platform: str, notarized: bool = False, run_programs: bool = True) -> dict:
     contents = app / 'Contents'
+    refuse_test_key(contents / 'MacOS' / 'bfe-client')
     with (contents / 'Info.plist').open('rb') as handle:
         info = plistlib.load(handle)
     expected = {

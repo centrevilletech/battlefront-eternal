@@ -17,6 +17,13 @@ same work a few hundred frames at a time:
 
 Both follow the legacy scipy functions line by line (scipy 1.18, the
 toolchain's); tests/test_stft_blocks.py checks them against scipy itself.
+
+Blocks keep scipy's batching: scipy's FFT transforms several frames at once
+with vector instructions and the frame left over at the end on its own, and on
+some processors (ARM64) the two paths round differently. A block that starts on
+a multiple of GRID frames, and is a multiple of GRID long unless it ends the
+signal, groups every frame exactly as the whole transform does, so the bits
+match on every processor; frames() and Overlap.add() refuse other blocks.
 """
 
 import inspect
@@ -27,6 +34,14 @@ from scipy import signal
 
 # Frames worked on at a time: about 16 MB of spectrum for a 2048-point frame.
 BLOCK = 512
+# Blocks start on a multiple of this many frames (see above): wider than any vector of doubles the FFT uses.
+GRID = 8
+
+
+def check_block(a, b, count):
+    """A block of frames a..b of `count` groups its frames as the whole transform does."""
+    if a % GRID or (b - a) % GRID and b != count:
+        raise ValueError(f"block {a}..{b} of {count} frames is off the {GRID}-frame grid")
 
 
 def window(nperseg):
@@ -58,6 +73,7 @@ class Plan:
 
     def frames(self, a, b):
         """Columns a..b of the whole STFT (bins by frames, laid out as scipy's)."""
+        check_block(a, b, self.count)
         part = self.x[a * self.step:(b - 1) * self.step + self.n]
         segments = np.lib.stride_tricks.sliding_window_view(part, window_shape=self.n, axis=-1)[0::self.step]
         result = self.win * segments
@@ -66,6 +82,8 @@ class Plan:
         return result.T
 
     def blocks(self, size=BLOCK):
+        if size % GRID:
+            raise ValueError(f"block size {size} is not a multiple of {GRID} frames")
         for a in range(0, self.count, size):
             b = min(self.count, a + size)
             yield a, self.frames(a, b)
@@ -80,12 +98,14 @@ class Overlap:
         self.step = nperseg - noverlap
         self.win = window(nperseg)
         length = nperseg + (count - 1) * self.step
+        self.count = count
         self.x = np.zeros(length)
         # The window's sum of squares is the same for every signal of this length: share it.
         self.norm = norm if norm is not None else np.zeros(length)
         self.own_norm = norm is None
 
     def add(self, a, spectrum):
+        check_block(a, a + np.shape(spectrum)[-1], self.count)
         xsubs = sp_fft.irfft(np.asarray(spectrum) + 0j, axis=-2, n=self.n)[..., :self.n, :]
         xsubs *= self.win.sum()
         for i in range(xsubs.shape[-1]):

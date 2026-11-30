@@ -46,7 +46,7 @@ use bfe_family::GameFamily;
 
 pub mod awards;
 pub mod hero_award;
-pub(crate) mod hero_health;
+pub mod hero_health;
 mod conquest;
 pub mod events;
 pub mod objects;

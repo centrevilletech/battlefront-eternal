@@ -60,7 +60,7 @@ pub fn launcher_script(executable: &Path) -> String {
         "#!/bin/sh".to_string(),
         format!("{MARKER}; it follows the AppImage when it moves."),
         "current=\"${XDG_DATA_HOME:-$HOME/.local/share}/battlefront-eternal/current/battlefront-eternal\"".to_string(),
-        "if [ -x \"$current\" ]; then exec \"$current\" \"$@\"; fi".to_string(),
+        format!("if [ -x \"$current\" ]; then BFE_APPIMAGE='{quoted}' exec \"$current\" \"$@\"; fi"),
         format!("exec '{quoted}' \"$@\""),
         String::new(),
     ]
@@ -185,7 +185,9 @@ mod tests {
         assert_eq!(first, Outcome { icon: true, entry: true, command: Some(true) });
         let entry = fs::read_to_string(data.join("applications/battlefront-eternal.desktop")).unwrap();
         assert!(entry.contains("Exec=\"") && entry.contains("My \\\"Games\\\"/Battlefront-Eternal.AppImage\" %U"));
-        assert!(fs::read_to_string(bin.join("battlefront")).unwrap().contains(MARKER));
+        let command_text = fs::read_to_string(bin.join("battlefront")).unwrap();
+        assert!(command_text.contains(MARKER));
+        assert!(command_text.contains("BFE_APPIMAGE="));
         assert_eq!(integrate(&appimage, &icon, &data, &bin).unwrap(), Outcome { icon: false, entry: false, command: Some(false) });
 
         fs::write(bin.join("battlefront"), "#!/bin/sh\necho mine\n").unwrap();

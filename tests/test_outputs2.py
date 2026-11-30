@@ -197,12 +197,22 @@ class InventoryTests(unittest.TestCase):
             index.unlink()
             self.assertFalse(products.first_person_complete(root, products.inventory(root)["common"]))
 
-    def test_an_older_generation_prepares_its_maps_again_and_its_armies_when_they_predate_the_hull_rigs(self):
-        from zero_mission2 import HULL_RIGS_VERSION, MAPS_CURRENT_VERSION, still_done
-        done = ["map:alpha", "side:north", "effects:alpha", "common", "audio:alphabank"]
-        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION - 1), ["effects:alpha", "common", "audio:alphabank"])
-        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION), ["map:alpha", "effects:alpha", "common", "audio:alphabank"])
-        self.assertEqual(still_done(done, HULL_RIGS_VERSION), ["side:north", "effects:alpha", "common", "audio:alphabank"])
+    def test_an_older_generation_prepares_again_only_what_each_later_generation_changed(self):
+        from zero_mission2 import HULL_RIGS_VERSION, MAPS_CURRENT_VERSION, OWN_SOUND_VERSION, still_done
+        done = ["map:alpha", "map:spa6", "map:spa60", "side:north", "effects:alpha", "common", "audio:alphabank"]
+        kept = ["effects:alpha", "common", "audio:alphabank"]
+        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION - 1), kept)
+        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION), ["map:alpha", "map:spa60"] + kept)
+        # Maps and armies stay; only the maps whose missions share a sound sub-level are prepared again.
+        self.assertEqual(still_done(done, HULL_RIGS_VERSION), ["map:alpha", "map:spa60", "side:north"] + kept)
+        self.assertEqual(still_done(done, OWN_SOUND_VERSION), done)
+
+    def test_a_mission_sound_record_needs_a_plain_mission_name(self):
+        import zero_sound
+        for name in ("../spa6c_ass", "spa6c ass", "spa6c.ass", ""):
+            with self.assertRaises(ValueError):
+                zero_sound.write_audio("spa6", name, [], [], b"", [], b"", own_record=True)
+        self.assertEqual(set(zero_sound.OWN_PARTS) & {"objects", "samples", "streams"}, set())
 
     def test_ownership_before_any_write(self):
         from zero_mission2 import PREPARED_VERSION

@@ -617,6 +617,22 @@ fn class_property<'a>(record: &'a Source, key: &str) -> Option<&'a str> {
         })
 }
 
+/// A class the preparation lists as seen from behind (a mod's soldier whose first-person arms
+/// neither the game nor its add-on holds), or one that is no soldier (a mod's walker naming a
+/// cockpit: first-person rigs are soldiers' arms), has no first-person binding rather than
+/// stopping the battle; every other failure to bind stays an error.
+fn seen_from_behind_unless_bound(
+    found: Result<Option<ClassBinding>, String>,
+    key: &str,
+    soldier: bool,
+    third_person_only: &Value,
+) -> Result<Option<ClassBinding>, String> {
+    match found {
+        Err(_) if !soldier || third_person_only.get(key).is_some() => Ok(None),
+        other => other,
+    }
+}
+
 fn resolve_class_binding(
     key: &str,
     registry: usize,
@@ -1002,7 +1018,7 @@ impl Prepared {
             let side = defs.names.text(class.side).to_ascii_lowercase();
             let cname = defs.names.text(class.name).to_ascii_lowercase();
             let key = format!("{side}/{cname}");
-            if let Some(binding) = resolve_class_binding(
+            let found = resolve_class_binding(
                 &key,
                 reg_id as usize,
                 &class.record,
@@ -1010,7 +1026,9 @@ impl Prepared {
                 rigs_obj,
                 &rig_names,
                 &bank_names,
-            )? {
+            );
+            let soldier = matches!(class.record.get("base").and_then(Source::as_str), Some("soldier" | "walkerdroid"));
+            if let Some(binding) = seen_from_behind_unless_bound(found, &key, soldier, &manifest["thirdPersonOnly"])? {
                 classes[reg_id as usize] = Some(binding);
             }
         }
@@ -3226,5 +3244,11 @@ mod tests {
             &bank_names,
         )
         .is_err());
+        let broken = || resolve_class_binding("native/broken", 8, &unknown, &classes_obj, rigs_obj, &rig_names, &bank_names);
+        let listed = json!({"native/broken": "first-person arms are not in the game or the add-on"});
+        assert!(seen_from_behind_unless_bound(broken(), "native/broken", true, &listed).unwrap().is_none());
+        assert!(seen_from_behind_unless_bound(broken(), "native/broken", true, &json!({})).is_err());
+        assert!(seen_from_behind_unless_bound(broken(), "native/broken", true, &Value::Null).is_err());
+        assert!(seen_from_behind_unless_bound(broken(), "native/broken", false, &Value::Null).unwrap().is_none());
     }
 }

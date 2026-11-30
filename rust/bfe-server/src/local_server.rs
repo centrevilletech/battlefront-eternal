@@ -1,7 +1,7 @@
 //! Local dedicated server orchestrator.
 
 use crate::browser_info::{browser_info, map_names_for, BrowserInfo};
-use crate::config::{check_content, check_state_budget, ServerConfig};
+use crate::config::{check_state_budget, ServerConfig};
 use crate::identity::ServerIdentity;
 use crate::lan::LanDiscoveryResponder;
 use crate::udp_server::{UdpGameServer, WorldPeerEvent};
@@ -841,7 +841,7 @@ impl LocalDedicatedServer {
             MatchStart::New(token) => token,
             MatchStart::Announced { family, token, .. } => {
                 config.gate.require(family).map_err(|err| err.to_string())?;
-                let checked = check_content(&config.data, &config.rotation, &config.ai, config.gate)?;
+                let checked = config.check()?;
                 start.query(checked.family, &checked.first_query, config)?;
                 Some(token)
             }
@@ -866,8 +866,9 @@ impl LocalDedicatedServer {
         let _ = on_score;
         // Validate outbound per-peer state budget (`checkStateBudget`).
         let state_bytes_per_second = check_state_budget(Some(config.state_bytes_per_second))?;
-        // Verify prepared content manifest and map rotation (`checkContent`).
-        let checked = check_content(&config.data, &config.rotation, &config.ai, config.gate)?;
+        // Verify prepared content manifest and map rotation (`checkContent`); a battle on an
+        // enabled mod's map is played from the mod's prepared root.
+        let checked = config.check()?;
         match checked.family {
             bfe_family::GameFamily::Swbf1 => {
                 Self::released_start_with_match_token(config, identity, is_banned, match_token, port, state_bytes_per_second, checked)
@@ -904,6 +905,8 @@ impl LocalDedicatedServer {
         let max_players = config.max_players.unwrap_or(64);
         let max_per_addr = config.max_players_per_address.unwrap_or(8);
         let game_port = config.game_port.unwrap_or(18451);
+        // A battle on a mod's map names the mod to a player whose data differs.
+        let battle_mod = checked.battle_mod.clone();
 
         let bind_udp = |port: u16| {
             UdpGameServer::bind(
@@ -919,6 +922,7 @@ impl LocalDedicatedServer {
             .map(|mut udp| {
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
+                udp.battle_mod = battle_mod.clone();
                 udp
             })
         };
@@ -929,6 +933,7 @@ impl LocalDedicatedServer {
                 u.fingerprint = fp.clone();
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
+                u.battle_mod = battle_mod.clone();
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
             }
@@ -1136,6 +1141,8 @@ impl LocalDedicatedServer {
         let max_players = config.max_players.unwrap_or(64);
         let max_per_addr = config.max_players_per_address.unwrap_or(8);
         let game_port = config.game_port.unwrap_or(18451);
+        // A battle on a mod's map names the mod to a player whose data differs.
+        let battle_mod = checked.battle_mod.clone();
 
         let bind_udp = |port: u16| {
             UdpGameServer::bind(
@@ -1151,6 +1158,7 @@ impl LocalDedicatedServer {
             .map(|mut udp| {
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
+                udp.battle_mod = battle_mod.clone();
                 udp
             })
         };
@@ -1161,6 +1169,7 @@ impl LocalDedicatedServer {
                 u.fingerprint = fp.clone();
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
+                u.battle_mod = battle_mod.clone();
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
             }

@@ -19,6 +19,10 @@ enum Kind {
     ImportFile,
     /// Where to save the export (`showSaveDialog` in `runContentTransfer`).
     ExportFile,
+    /// A mod's archive for the mod manager (`.zip`, `.7z`, `.rar`).
+    ModArchive,
+    /// A mod's unpacked folder for the mod manager.
+    ModFolder,
 }
 
 /// The archive name the client build proposes for an export.
@@ -63,10 +67,20 @@ pub fn import_file() -> Receiver<Result<Option<PathBuf>, String>> {
 pub fn export_file() -> Receiver<Result<Option<PathBuf>, String>> {
     request(|reply| Request::Choose(Kind::ExportFile, reply))
 }
+/// The open dialog for a mod's archive, starting in the downloads folder.
+pub fn mod_archive() -> Receiver<Result<Option<PathBuf>, String>> {
+    request(|reply| Request::Choose(Kind::ModArchive, reply))
+}
+/// The folder dialog for a mod's unpacked folder, starting in the downloads folder.
+pub fn mod_folder() -> Receiver<Result<Option<PathBuf>, String>> {
+    request(|reply| Request::Choose(Kind::ModFolder, reply))
+}
+const MOD_ARCHIVE_TITLE: &str = "Add a mod: choose its archive";
+const MOD_FOLDER_TITLE: &str = "Add a mod: choose its folder";
 
 /// The user's downloads folder (`app.getPath("downloads")`): `XDG_DOWNLOAD_DIR`, the
 /// `user-dirs.dirs` entry, or `~/Downloads`.
-fn downloads_dir() -> Option<PathBuf> {
+pub(super) fn downloads_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_DOWNLOAD_DIR") {
         return Some(PathBuf::from(dir));
     }
@@ -166,6 +180,8 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
             Kind::Folder => TITLE,
             Kind::ImportFile => "Import prepared game content",
             Kind::ExportFile => "Export prepared game content",
+            Kind::ModArchive => MOD_ARCHIVE_TITLE,
+            Kind::ModFolder => MOD_FOLDER_TITLE,
         })
         .unwrap();
         // GTK_FILE_CHOOSER_ACTION_OPEN = 0, SAVE = 1, SELECT_FOLDER = 2.
@@ -173,9 +189,9 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
             title.as_ptr(),
             std::ptr::null_mut(),
             match kind {
-                Kind::ImportFile => 0,
+                Kind::ImportFile | Kind::ModArchive => 0,
                 Kind::ExportFile => 1,
-                Kind::Folder => 2,
+                Kind::Folder | Kind::ModFolder => 2,
             },
             if kind == Kind::ExportFile {
                 c"_Save"
@@ -190,7 +206,7 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
         }
         modal(dialog, 1);
         // The filters: `.bfepack` for an export, `.bfepack` and `.zip` for an import.
-        if kind != Kind::Folder {
+        if !matches!(kind, Kind::Folder | Kind::ModFolder) {
             let new_filter: libloading::Symbol<unsafe extern "C" fn() -> *mut c_void> = gtk
                 .get(b"gtk_file_filter_new\0")
                 .map_err(|e| e.to_string())?;
@@ -207,6 +223,11 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
             if kind == Kind::ExportFile {
                 set_name(filter, c"Battlefront Eternal content".as_ptr());
                 add_pattern(filter, c"*.bfepack".as_ptr());
+            } else if kind == Kind::ModArchive {
+                set_name(filter, c"Mod archives".as_ptr());
+                add_pattern(filter, c"*.zip".as_ptr());
+                add_pattern(filter, c"*.7z".as_ptr());
+                add_pattern(filter, c"*.rar".as_ptr());
             } else {
                 set_name(filter, c"Battlefront Eternal content export".as_ptr());
                 add_pattern(filter, c"*.bfepack".as_ptr());
@@ -214,8 +235,8 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
             }
             add_filter(dialog, filter);
         }
-        let start = if kind == Kind::ExportFile {
-            downloads_dir().map(PathBuf::into_os_string)
+        let start = if matches!(kind, Kind::ExportFile | Kind::ModArchive | Kind::ModFolder) {
+            downloads_dir().filter(|dir| dir.is_dir()).map(PathBuf::into_os_string).or_else(|| std::env::var_os("HOME"))
         } else {
             std::env::var_os("HOME")
         };
@@ -264,6 +285,11 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
             let start = downloads_dir().map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
             format!("{prelude}$d=New-Object System.Windows.Forms.SaveFileDialog; $d.Title='Export prepared game content'; $d.Filter='Battlefront Eternal content|*.bfepack'; $d.FileName='{EXPORT_NAME}'; $d.InitialDirectory='{start}'; $d.OverwritePrompt=$true; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
         }
+        Kind::ModArchive => {
+            let start = downloads_dir().map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
+            format!("{prelude}$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='{MOD_ARCHIVE_TITLE}'; $d.Filter='Mod archives|*.zip;*.7z;*.rar'; $d.InitialDirectory='{start}'; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
+        }
+        Kind::ModFolder => format!("{prelude}$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='{MOD_FOLDER_TITLE}'; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.SelectedPath)}}"),
     };
     let output = hidden_powershell()
         .args(["-NoProfile", "-STA", "-Command", &script])
@@ -311,6 +337,8 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
                 .unwrap_or_default();
             format!("POSIX path of (choose file name with prompt \"Export prepared game content\" default name {}{place})", applescript_text(EXPORT_NAME))
         }
+        Kind::ModArchive => format!("POSIX path of (choose file with prompt {} of type {{\"zip\", \"7z\", \"rar\"}})", applescript_text(MOD_ARCHIVE_TITLE)),
+        Kind::ModFolder => format!("POSIX path of (choose folder with prompt {})", applescript_text(MOD_FOLDER_TITLE)),
     };
     Ok(applescript(&expression)?.filter(|path| !path.is_empty()).map(PathBuf::from))
 }

@@ -139,6 +139,7 @@ pub(super) struct Pin {
     pub x: f64,
     pub y: f64,
     pub height: f64,
+    pub scale: f64,
     pub picked: bool,
     pub wave: f64,
     pub color: [f64; 3],
@@ -732,8 +733,9 @@ impl Gpu {
             l[L::OPACITY] = opacity;
             l
         };
+        let s = pin.scale.clamp(1.0, 2.2);
         let pulse = if pin.picked { 1. + 0.18 * (t * 5.).sin() } else { 1. };
-        let half_w = 0.02 * if pin.picked { 1.5 } else { 1. };
+        let half_w = 0.02 * s * if pin.picked { 1.5 } else { 1. };
         let h = (pin.height * pulse).max(1e-3);
         let look = color(&self.pin.look, 1.);
         // The plane's x across, its y (the light's foot to its tip) out of the disc.
@@ -749,7 +751,7 @@ impl Gpu {
             world.multiply(&m);
             self.pin.simple(bridge, count, &world, v, p, &look);
         }
-        let dot = if pin.picked { 0.08 } else { 0.045 };
+        let dot = (if pin.picked { 0.08 } else { 0.045 }) * s;
         let mut m = root;
         m.scale(&V::new(dot, dot, 1.));
         self.pin_dot.simple(bridge, count, &m, v, p, &color(&self.pin_dot.look, 1.));
@@ -758,6 +760,7 @@ impl Gpu {
             let mut turn = Matrix4::default();
             turn.make_rotation_z(t * 1.6);
             m.multiply(&turn);
+            m.scale(&V::new(s, s, 1.));
             self.pin_ring.simple(bridge, count, &m, v, p, &color(&self.pin_ring.look, 0.9));
         }
         if pin.wave < 0.7 {

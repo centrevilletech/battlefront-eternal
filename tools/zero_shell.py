@@ -428,6 +428,29 @@ def textures_in(data):
                     yield cstr_at(data, *name)
 
 
+def _movie_archive_name(source, install, mod_folders):
+    """The movie archive's path as manifest.json records it: relative to the
+    install root, else AddOn/<name>/... under a mod add-on folder, else its
+    file name (never an absolute host path)."""
+    raw = Path(source)
+    logical = raw.parent.resolve() / raw.name
+    resolved = raw.resolve()
+    install_resolved = install.resolve()
+    for candidate, root in ((raw, install), (logical, install_resolved), (resolved, install_resolved)):
+        try:
+            return candidate.relative_to(root).as_posix()
+        except ValueError:
+            pass
+    for mod_name, mod_folder in mod_folders:
+        folder_resolved = mod_folder.resolve()
+        for candidate, root in ((raw, mod_folder), (logical, folder_resolved), (resolved, folder_resolved)):
+            try:
+                return f"AddOn/{mod_name}/{candidate.relative_to(root).as_posix()}"
+            except ValueError:
+                pass
+    return raw.name
+
+
 def write_movie_index(catalog, game=GAME, public=PUBLIC):
     """movies/manifest.json: each movie's name, its name hash, and where its Bink file is in the
     game's archives (the shell's, or an add-on's), with its size, frames and rate. Nothing is decoded:
@@ -436,15 +459,14 @@ def write_movie_index(catalog, game=GAME, public=PUBLIC):
     out = public / "common" / "shell" / "movies"
     out.mkdir(parents=True, exist_ok=True)
     install = game.parents[2]
+    from zero_addon import mod_add_ons
+    mod_folders = [(add_on.name, add_on.folder) for add_on in mod_add_ons()]
     movies = {}
     for name, movie in catalog.items():
         source = Path(movie.get("archive") or archives(game)["movies"])
         with open(source, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
             info = bink_info(data, movie["offset"])
-        try:
-            archive = source.relative_to(install).as_posix()
-        except ValueError:
-            archive = str(source)
+        archive = _movie_archive_name(source, install, mod_folders)
         movies[name] = {
             "hash": hexname(movie["hash"]), "width": info["width"], "height": info["height"],
             "frames": info["frames"], "fps": info["fps"], "duration": info["duration"], "audio": bool(info["audio"]),

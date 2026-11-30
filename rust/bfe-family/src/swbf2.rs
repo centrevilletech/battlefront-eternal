@@ -162,6 +162,17 @@ impl Entry {
             "rep"
         }
     }
+
+    /// The era a battle of this entry's query reads: its own, or for an entry that
+    /// left it empty the era of the side it starts on ([`Entry::side`]), which
+    /// [`content_query`] adds to its content query.
+    pub fn played_era(&self) -> &'static str {
+        if self.side() == "all" {
+            "gcw"
+        } else {
+            "cw"
+        }
+    }
 }
 
 /// The 2005 game's own title of each of its maps (`mapname.name.<map>` in its
@@ -228,6 +239,16 @@ mod tests {
         assert_eq!(["con", "ctf", "1flag", "eli", "ass", "hunt", "xl"].map(mode_name),
             ["Conquest", "2-flag CTF", "1-flag CTF", "Assault", "Assault", "Hunt", "XL"].map(Some));
         assert_eq!(mode_name("duel"), None);
+    }
+
+    // An entry's era as its content query reads it: its own, or its side's.
+    #[test]
+    fn the_played_era_is_the_one_the_content_query_reads() {
+        assert_eq!(Entry::parse_complete("swbf2/tat2:gcw:eli").unwrap().played_era(), "gcw");
+        assert_eq!(Entry::parse_complete("swbf2/tat2:cw:con").unwrap().played_era(), "cw");
+        let entry = Entry::parse_complete("swbf2/spa6::ass").unwrap();
+        let query = format!("?map={}&side={}&seed=1&mode={}", entry.qualified_map(), entry.side(), entry.mode);
+        assert_eq!(content_query(&query, &entry.map).unwrap(), format!("?map=spa6&side=rep&seed=1&mode=ass&era={}", entry.played_era()));
     }
 
     #[test]

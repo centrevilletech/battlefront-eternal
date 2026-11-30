@@ -5,10 +5,14 @@
 //! list <archive.lvl>
 //! manifest [--global NAME=VALUE]... [--answer NAME=VALUE]... <mission.lvl> <script>
 //! globals <archive.lvl> <script> <NAME>...
+//! addon <addme.script>
 //! ```
 //!
 //! `globals` runs only the script's top-level chunk and prints the named globals it
 //! set as one JSON object, in the manifest's value encoding.
+//!
+//! `addon` runs an add-on's `addme` script against empty mission lists and prints
+//! `{"calls": <its calls, as a manifest>, "lists": <the lists it filled>}`.
 //!
 //! `--global` sets a global before the chunk runs; `--answer` makes a host call return
 //! a value (recorded, not listed as unresolved). VALUE is `nil`, `true`, `false`, a
@@ -30,7 +34,11 @@ fn print_usage() {
         "  bfe-script-tool manifest [--global NAME=VALUE]... [--answer NAME=VALUE]... <mission.lvl> <script>"
     );
     eprintln!("  bfe-script-tool globals <archive.lvl> <script> <NAME>...");
+    eprintln!("  bfe-script-tool addon <addme.script>");
 }
+
+/// The shell's lists an add-on's `addme` script appends its maps to.
+const ADDON_LISTS: [&str; 2] = ["sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents"];
 
 /// `NAME=VALUE` with VALUE `nil`, `true`, `false`, a number, or text.
 fn parse_answer(arg: &str) -> Result<(String, RecordedValue), String> {
@@ -147,6 +155,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let json = globals_to_json_bounded(&values, RecorderLimits::default().max_output_bytes)
                 .map_err(|e| format!("failed to serialize globals of '{}': {e}", args[2]))?;
             print!("{json}");
+            Ok(())
+        }
+        "addon" => {
+            if args.len() != 2 {
+                print_usage();
+                return Err("`addon` expects one argument: <addme.script>".to_string());
+            }
+            let data = read_bounded_file(&args[1], archive_limits.max_input_bytes)?;
+            let archive = ScriptArchive::parse_with_limits(&data, archive_limits)
+                .map_err(|e| format!("failed to parse '{}': {e}", args[1]))?;
+            let script = archive
+                .scripts()
+                .first()
+                .map(|s| s.name.clone())
+                .ok_or_else(|| format!("'{}' holds no script", args[1]))?;
+            let options = || RecorderOptions {
+                answers: ADDON_LISTS.iter().map(|name| ProfileAnswer::Table { name: name.to_string() }).collect(),
+                ..RecorderOptions::default()
+            };
+            let manifest = record_manifest_with_config(&archive, &script, options())
+                .map_err(|e| format!("failed to run '{script}': {e}"))?;
+            let names: Vec<String> = ADDON_LISTS.iter().map(|s| s.to_string()).collect();
+            let values = record_globals(&archive, &script, &names, options())
+                .map_err(|e| format!("failed to run '{script}': {e}"))?;
+            let limit = recorder_limits.max_output_bytes;
+            let manifest = manifest
+                .to_json_pretty_bounded(limit)
+                .map_err(|e| format!("failed to serialize the calls of '{script}': {e}"))?;
+            let lists = globals_to_json_bounded(&values, limit)
+                .map_err(|e| format!("failed to serialize the lists of '{script}': {e}"))?;
+            println!("{{\"calls\": {manifest}, \"lists\": {lists}}}");
             Ok(())
         }
         other => {

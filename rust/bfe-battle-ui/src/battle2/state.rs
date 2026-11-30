@@ -403,6 +403,16 @@ pub struct Flag<'a> {
     /// Its class's small-map picture (empty for none) and size.
     pub icon: &'a str,
     pub icon_scale: f32,
+    /// Projected viewport position [0..1, 0..1] for the on-screen world marker above a
+    /// carrier's head or dropped flag (none when behind the camera or off screen).
+    #[serde(default)]
+    pub screen: Option<[f32; 2]>,
+    /// Camera distance in metres to the flag's 3D marker anchor.
+    #[serde(default)]
+    pub screen_distance: f32,
+    /// Seconds remaining until a dropped flag returns home (none when not dropped or infinite).
+    #[serde(default)]
+    pub home_in: Option<f32>,
 }
 
 /// A small-map marker the mission script set, as the player's team sees it.

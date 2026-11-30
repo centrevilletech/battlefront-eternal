@@ -221,6 +221,32 @@ impl Live {
             }
         }
         core.state.reset();
+        // Bind the 2005 command post icon into HudModel's FLAG slot so the shared
+        // spawn hologram draws command post rings on 2005 maps too.
+        let cp_icon_name = screens
+            .catalog
+            .layout
+            .named("player1mapkey_CPIcon")
+            .map_or("hud_flag_icon", |w| w.bitmap.as_str());
+        if let Some(id) = art.handle(cp_icon_name).or_else(|| art.handle("hud_flag_icon")) {
+            let cp_asset = scene.bridge.hud_model.asset(id);
+            if cp_asset.texture >= 0
+                && scene
+                    .bridge
+                    .hud_model
+                    .asset(bfe_render::hud_model::layout::HudArt::HUD_FLAG_ICON)
+                    .texture
+                    < 0
+            {
+                scene.bridge.hud_model_asset(
+                    bfe_render::hud_model::layout::HudArt::HUD_FLAG_ICON,
+                    cp_asset.texture,
+                    cp_asset.width,
+                    cp_asset.height,
+                    cp_asset.ready,
+                );
+            }
+        }
         // The spawn launcher's hologram map draws the HUD's map with the mission's own picture.
         if let (Some(id), Some(replicas)) = (map_asset, scene.online.as_mut()) {
             eprintln!("launcher map: picture {id}, map {:?}, chart {}", replicas.hud.map, scene.flight_chart.is_some());
@@ -228,7 +254,13 @@ impl Live {
                 (Some(map), _) => map[4] = f64::from(id),
                 (None, Some(chart)) => {
                     let half = chart.half[0].max(chart.half[1]);
-                    replicas.hud.map = Some([chart.center[0], chart.center[1], half, 1., f64::from(id)]);
+                    replicas.hud.map = Some([
+                        chart.center[0],
+                        chart.center[1],
+                        half,
+                        bfe_battle_ui::spawn::DEFAULT_POST_MAP_SCALE,
+                        f64::from(id),
+                    ]);
                 }
                 (None, None) => {}
             }

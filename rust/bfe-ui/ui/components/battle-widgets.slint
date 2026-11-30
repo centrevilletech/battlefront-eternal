@@ -64,9 +64,22 @@ export struct BattleClassModel {
 
 export struct BattlePinModel {
     id: string,
+    label: string,
     x: float,
     y: float,
+    hit-size: float,
+    label-x: float,
+    label-y: float,
+    label-w: float,
+    label-h: float,
+    label-font: float,
+    label-visible: bool,
+    leader: bool,
+    leader-x: float,
+    leader-y: float,
+    eligible: bool,
     selected: bool,
+    relation: int, // 0 neutral, 1 friendly, 2 enemy
 }
 
 export struct BattleScorePlayerModel {

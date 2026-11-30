@@ -74,6 +74,8 @@ struct Adapter {
     // The window's size as its last resize gave it (asking the window is a round trip to
     // the X server every time on X11), shared with the underlay copy.
     size: Rc<Cell<winit::dpi::PhysicalSize<u32>>>,
+    /// Active UI scale factor (display scale or interfaceScale setting).
+    effective_scale: Cell<f64>,
     /// Suppresses forwarding Slint's internal dirty mark back to `winit::Window::request_redraw`
     /// during our own `render_pass`, so the host loop's `FramePacer` / `WaitUntil` controls pacing.
     suppress_redraw: Cell<bool>,
@@ -133,14 +135,15 @@ impl WindowAdapterInternal for Adapter {
             }
             InputMethodRequest::Enable(p) | InputMethodRequest::Update(p) => {
                 self.window.set_ime_allowed(true);
+                let s = self.effective_scale.get();
                 self.window.set_ime_cursor_area(
-                    winit::dpi::LogicalPosition::new(
-                        p.cursor_rect_origin.x as f64,
-                        p.cursor_rect_origin.y as f64,
+                    winit::dpi::PhysicalPosition::new(
+                        p.cursor_rect_origin.x as f64 * s,
+                        p.cursor_rect_origin.y as f64 * s,
                     ),
-                    winit::dpi::LogicalSize::new(
-                        p.cursor_rect_size.width as f64,
-                        p.cursor_rect_size.height as f64,
+                    winit::dpi::PhysicalSize::new(
+                        p.cursor_rect_size.width as f64 * s,
+                        p.cursor_rect_size.height as f64 * s,
                     ),
                 );
             }
@@ -277,6 +280,7 @@ pub(super) struct SlintHost {
     battle_actions: Rc<RefCell<Vec<super::slint_battle::BattleUiAction>>>,
     battle_lists: super::slint_battle::BattleLists,
     ia_actions: super::slint_ia::IaActionQueue,
+    mods_ui: super::slint_mods::ModsUi,
     was_profile_editing: bool,
     /// `BFE_UI_TRACE`: the shell's state as last logged (a scripted walk of the menus reads it).
     ui_trace: Option<(std::time::Instant, String)>,
@@ -316,6 +320,7 @@ impl SlintHost {
             cursor_requests: Cell::new(0),
             ime_requests: Cell::new(0),
             size: window_size.clone(),
+            effective_scale: Cell::new(window.scale_factor().max(0.5)),
             suppress_redraw: Cell::new(false),
         });
         let pending: Pending = Default::default();
@@ -345,6 +350,7 @@ impl SlintHost {
         super::slint_battle::register_battle_callbacks(&root, &battle_actions);
         let battle_lists = super::slint_battle::BattleLists::new(&root);
         let ia_actions = super::slint_ia::register_ia(&root);
+        let mods_ui = super::slint_mods::register(&root);
         {
             let theme = root.global::<Theme>();
             theme.on_format_label(|text, uppercase| bfe_ui::format_label(&text, uppercase).into());
@@ -500,6 +506,7 @@ impl SlintHost {
             battle_actions,
             battle_lists,
             ia_actions,
+            mods_ui,
             was_profile_editing: false,
             ui_trace: std::env::var_os("BFE_UI_TRACE").map(|_| (std::time::Instant::now(), String::new())),
             last_shell_dropdown: false,
@@ -541,9 +548,20 @@ impl SlintHost {
         self.quit.load(Ordering::Acquire)
     }
     // The native framebuffer stays physical. Slint alone receives logical UI
-    // dimensions, including compositor changes while the window is already open.
+    // dimensions, including compositor and interfaceScale changes while the window is open.
+    pub fn set_scale_factor(&mut self, scale: f64) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        if (self.adapter.effective_scale.get() - scale).abs() > 1e-4 {
+            self.adapter.effective_scale.set(scale);
+            self.resize();
+        }
+    }
     pub fn resize(&mut self) {
-        let scale = self.adapter.window.scale_factor() as f32;
+        let scale = self.adapter.effective_scale.get() as f32;
         let s = self.adapter.window.inner_size();
         self.adapter.size.set(s);
         self.root
@@ -644,6 +662,7 @@ impl SlintHost {
             super::slint_ia::sync_ia(&self.root, &self.ia_actions, shell, &mut self.pictures, false);
             // The shell's multiplayer screens are not on screen while a battle loads, runs or is hosted.
             self.hide_mp();
+            super::slint_mods::hide(&self.root);
             self.motion.hide(&self.root, shell);
             return;
         }
@@ -685,6 +704,7 @@ impl SlintHost {
             ScreenId::Singleplayer => "sp",
             ScreenId::InstantAction => "ia",
             ScreenId::HostDialog => "host",
+            ScreenId::Mods => "mods",
             _ => "other",
         };
         if self.root.get_active_screen().as_str() != screen_str {
@@ -699,6 +719,9 @@ impl SlintHost {
         if self.root.get_version_text().as_str() != shell.app.version_text {
             self.root
                 .set_version_text(shell.app.version_text.as_str().into());
+        }
+        if self.root.get_update_text().as_str() != shell.update_line {
+            self.root.set_update_text(shell.update_line.as_str().into());
         }
 
         if matches!(id, ScreenId::Main | ScreenId::Profile) {
@@ -722,6 +745,15 @@ impl SlintHost {
             }
         } else if matches!(id, ScreenId::Options | ScreenId::OptionsPage(_)) {
             super::slint_options::sync(&self.root, shell, &self.options_models);
+        }
+        if let Some(mods) = shell.mods.as_mut().filter(|m| id == ScreenId::Mods || m.join.is_some()) {
+            mods.poll();
+            for page in std::mem::take(&mut mods.open_pages) {
+                super::open_page(&page);
+            }
+            super::slint_mods::sync(&self.root, &mut self.mods_ui, mods);
+        } else {
+            super::slint_mods::hide(&self.root);
         }
 
         let editing = shell.app.profile.editing;
@@ -799,6 +831,22 @@ impl SlintHost {
                     .set_popup_cancel_label(buttons[2].as_str().into());
                 self.root.set_popup_selected_button(*selected as i32);
             }
+            // One to three answers in the box's own order: the first, then a middle one when
+            // there are three, then the last in the cancel place.
+            Some(PopupState::Choice {
+                message,
+                buttons,
+                selected,
+                ..
+            }) => {
+                let label = |i: usize| buttons.get(i).map(String::as_str).unwrap_or("");
+                self.root.set_popup_open(true);
+                self.root.set_popup_message(message.as_str().into());
+                self.root.set_popup_accept_label(label(0).into());
+                self.root.set_popup_middle_label(if buttons.len() == 3 { label(1) } else { "" }.into());
+                self.root.set_popup_cancel_label(if buttons.len() >= 2 { label(buttons.len() - 1) } else { "" }.into());
+                self.root.set_popup_selected_button(*selected as i32);
+            }
             _ => {
                 self.root.set_popup_open(false);
             }
@@ -821,6 +869,27 @@ impl SlintHost {
         );
         transition = transition.or(
             super::slint_ia::drain_ia(&self.ia_actions, shell, settings, audio_router));
+        if let Some(mods) = shell.mods.as_mut() {
+            if super::slint_mods::drain(&self.mods_ui, mods) == super::mods_manager::Outcome::Leave {
+                shell.leave_mods(settings);
+                transition = transition.or(shell.flush_events(settings, audio_router));
+            }
+        }
+        if let Some(mods) = shell.mods.as_mut() {
+            for page in std::mem::take(&mut mods.open_pages) {
+                super::open_page(&page);
+            }
+        }
+        // A Get and join finished: on to the server; answered without getting: the sheet goes.
+        if let Some(launch) = shell.mods.as_mut().and_then(|m| m.join_ready.take()) {
+            shell.mods = None;
+            shell.refresh_mod_maps(settings);
+            shell.note_mods_off(&launch, settings);
+            return Some(ShellTransition::StartOnline(launch));
+        }
+        if shell.mods.as_ref().is_some_and(|m| m.join.is_none() && m.sheet.is_none()) && shell.app.current_screen() != ScreenId::Mods {
+            shell.mods = None;
+        }
         let pending: Vec<UiAction> = self.actions.borrow_mut().drain(..).collect();
         if pending.is_empty() {
             return transition;
@@ -904,6 +973,9 @@ impl SlintHost {
                             },
                         ) => *selected_yes = index == 0,
                         Some(PopupState::HostClosePrompt { selected, .. }) => *selected = index,
+                        Some(PopupState::Choice { selected, buttons, .. }) => {
+                            *selected = index.min(buttons.len().saturating_sub(1))
+                        }
                         _ => {}
                     }
                     shell.handle_key("Enter", settings, audio_router)
@@ -1064,7 +1136,7 @@ impl SlintHost {
                     .dispatch_event(UiEvent::WindowActiveChanged(*f));
             }
             WindowEvent::CursorMoved { position, .. } if !locked => {
-                let s = self.adapter.window.scale_factor();
+                let s = self.adapter.effective_scale.get();
                 self.cursor_position =
                     slint::LogicalPosition::new((position.x / s) as f32, (position.y / s) as f32);
                 self.root.window().dispatch_event(UiEvent::PointerMoved {
@@ -1126,7 +1198,7 @@ impl SlintHost {
                 let (x, y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (*x * 40., *y * 40.),
                     MouseScrollDelta::PixelDelta(p) => {
-                        let s = self.adapter.window.scale_factor();
+                        let s = self.adapter.effective_scale.get();
                         ((p.x / s) as f32, (p.y / s) as f32)
                     }
                 };
@@ -1391,6 +1463,7 @@ fn ui_state(shell: &ShellHost) -> String {
         Some(bfe_shell::screens::PopupState::ConfirmExit { .. }) => "confirm-exit",
         Some(bfe_shell::screens::PopupState::OnlineNotice { .. }) => "online-notice",
         Some(bfe_shell::screens::PopupState::HostClosePrompt { .. }) => "host-close",
+        Some(bfe_shell::screens::PopupState::Choice { kind, .. }) => kind.as_str(),
     };
     let message = match &app.popup {
         Some(bfe_shell::screens::PopupState::Notice { message }) => message.lines().next().unwrap_or(""),

@@ -327,7 +327,7 @@ fn admit_swbf2_from_sources(
     let mut cache = BatchCache::new();
     for (instance,desc) in &placements {
         let base = desc["base"].as_str().unwrap_or("");
-        if mode == 1 && (matches!(base, "armedbuilding" | "powerupstation" | "commandpost" | "trap")
+        if mode == 1 && (matches!(base, "armedbuilding" | "powerupstation" | "commandpost" | "trap" | "flag")
             || swbf2_destructible_look(base, desc["destroyed"]["model"].is_string()))
             || mode == 2 && base != "armedbuilding" {
             continue;
@@ -1058,5 +1058,85 @@ mod tests {
         .err()
         .unwrap();
         assert!(err_nw.contains("weights"), "unexpected missing weights error: {err_nw}");
+    }
+
+    #[test]
+    fn swbf2_live_mode_excludes_flag_placements_from_static_scenery() {
+        let collision = MapCollision::load(&[], &[], &[], &[], &[]).unwrap();
+        let props = bfe_content::json::parse(
+            r#"{
+                "models": {
+                    "invented_pole": {
+                        "parts": [{"texture": "t", "flags": 1}],
+                        "bones": [{"name": "root", "parent": -1, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
+                        "box": [[0,0,0],[1,1,1]],
+                        "sphere": [0.5,0.5,0.5,1.0]
+                    },
+                    "invented_crate": {
+                        "parts": [{"texture": "t", "flags": 1}],
+                        "bones": [{"name": "root", "parent": -1, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
+                        "box": [[0,0,0],[1,1,1]],
+                        "sphere": [0.5,0.5,0.5,1.0]
+                    }
+                },
+                "instances": [
+                    {
+                        "name": "flag_home",
+                        "base": "flag",
+                        "model": "invented_pole",
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 12,2,-4,1]
+                    },
+                    {
+                        "name": "crate_01",
+                        "base": "prop",
+                        "model": "invented_crate",
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 3,0,5,1]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let data = vec![
+            0.0f32, 0., 0., 0., 1., 0., 0., 0.,
+            1.0,    0., 0., 0., 1., 0., 1., 0.,
+            0.0,    1., 0., 0., 1., 0., 0., 1.,
+        ];
+        let mut pack = ModelMap::default();
+        for model in ["invented_pole", "invented_crate"] {
+            let rec = props
+                .get("models")
+                .unwrap()
+                .get(model)
+                .unwrap()
+                .get("parts")
+                .unwrap()
+                .at(0)
+                .unwrap()
+                .clone();
+            pack.set(
+                model,
+                std::rc::Rc::new(vec![ModelPart {
+                    record: rec,
+                    data: data.clone(),
+                    index: vec![0, 1, 2],
+                    sphere_center: bfe_content::three::Vector3::new(0.5, 0.5, 0.0),
+                    sphere_radius: 1.0,
+                }]),
+            );
+        }
+        // Live battle admission (mode 1) keeps static crates but leaves flags to live flag rendering.
+        let live = admit_swbf2_from_sources(
+            Some(&props),
+            Some(&pack),
+            None,
+            &collision,
+            None,
+            None,
+            1,
+            None,
+        )
+        .unwrap();
+        assert_eq!(live.parts.len(), 1);
+        assert_eq!(live.parts[0].model, "invented_crate");
     }
 }

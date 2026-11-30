@@ -23,18 +23,29 @@ MAPS_CURRENT_VERSION = 13
 # with multi-bone hard skins intact (sides/<side>/craftrigs.*): an army
 # prepared before it is prepared again.
 HULL_RIGS_VERSION = 14
+# The generation from which each mission writes its own sound record beside the
+# sub-level record it shares (audio/<sub-level>/<mission>.json): the maps whose
+# missions share a sub-level with another map's are prepared again, and only
+# they. (Effect packs of an older generation are rebuilt by their own check,
+# zero_fx2.pack_current, whatever the generation.)
+OWN_SOUND_VERSION = 15
+# The maps whose missions share a sound sub-level with another map's: the
+# Galactic Civil War space battles share spa1gcw, the Clone Wars ones spa2cw.
+SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
 
 
 def still_done(done, version):
-    """The finished steps a preparation of an older generation keeps: every map
-    unless it is already at MAPS_CURRENT_VERSION (and again for generations
-    past HULL_RIGS_VERSION), and every army when it predates HULL_RIGS_VERSION."""
-    redo = []
-    if version < MAPS_CURRENT_VERSION or version >= HULL_RIGS_VERSION:
-        redo.append("map:")
+    """The finished steps a preparation of an older generation keeps, by a named
+    rule for each later generation: every map unless it predates
+    MAPS_CURRENT_VERSION, every army unless it predates HULL_RIGS_VERSION, and
+    the maps of SHARED_SOUND_MAPS unless they are at OWN_SOUND_VERSION."""
+    prefixes = []
+    if version < MAPS_CURRENT_VERSION:
+        prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
-        redo.append("side:")
-    return [key for key in done if not key.startswith(tuple(redo))]
+        prefixes.append("side:")
+    again = {f"map:{map_id}" for map_id in SHARED_SOUND_MAPS} if version < OWN_SOUND_VERSION else set()
+    return [key for key in done if not key.startswith(tuple(prefixes)) and key not in again]
 # The two battles proven first; they are prepared before the rest of the game's list.
 OPENING_MISSIONS = {"tat2": "tat2g_eli", "spa6": "spa6c_ass"}
 # The shell's mission list script and the globals it declares: Instant Action's and multiplayer's lists, and
@@ -43,8 +54,23 @@ MISSION_LIST = ("missionlist", "shell.lvl")
 LIST_GLOBALS = ("sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents", "gMapModes", "gMapEras")
 
 
+def mission_archive(map_id=None):
+    """The mission.lvl holding a map's missions: in a mod's preparation the mod's add-on whose folder holds
+    the map's world (its first add-on otherwise), else the game's."""
+    from zero_addon import mod_add_ons
+    from zero_paths import child
+    archives = [(add_on, child(add_on.root, "mission.lvl")) for add_on in mod_add_ons()]
+    archives = [(add_on, path) for add_on, path in archives if path]
+    if not archives:
+        return resolve(GAME, "mission.lvl")
+    for add_on, path in archives:
+        if map_id and child(add_on.root, map_id[:3], f"{map_id}.lvl"):
+            return path
+    return archives[0][1]
+
+
 def opening_manifest(map_id, script=None):
-    return read_mission_manifest(resolve(GAME, "mission.lvl"), script or OPENING_MISSIONS[map_id])
+    return read_mission_manifest(mission_archive(map_id), script or OPENING_MISSIONS[map_id])
 
 
 def list_missions(tables):
@@ -139,6 +165,8 @@ def data_files(manifest):
             continue
         args = call["args"]
         path, _, suffix = args[0].replace("\\", "/").lower().partition(";")
+        # An add-on's mission names its own files "dc:...": the same places in its folder.
+        path = path[3:] if path.startswith("dc:") else path
         names = ([suffix] if suffix else []) + [s.lower() for s in args[1:] if isinstance(s, str)]
         yield path, names
 
@@ -326,6 +354,11 @@ def prepare_opening(args, *, initializing=False):
         state.data["done"] = []
     elif version != PREPARED_VERSION:
         state.data["done"] = still_done(state.data["done"], version)
+    # Unify any legacy generation-14 gameplay JSONs (pre-393 soldier weapon
+    # channels and the four lowercased ODF spellings) in place via atomic rename
+    # so untouched maps and sides converge to generation 15 without re-extracting.
+    import zero_normalize2
+    zero_normalize2.normalize_swbf2_tree(PUBLIC)
     prior = state.data.get("outputs")
     if not isinstance(prior, dict):
         prior = {}
@@ -394,8 +427,11 @@ def prepare_opening(args, *, initializing=False):
             emit("error", message=str(error))
             return 1
         for side, names in sides.items():
+            side_key = f"side:{side}"
+            if state.done(side_key) and not zero_normalize2.side_products_current(PUBLIC / "sides" / side):
+                state.data["done"].remove(side_key)
             args_for_side = [v for name in dict.fromkeys(names) for v in ("--unit", name)]
-            steps.append(step(f"side:{side}", "core", side, 3, True,
+            steps.append(step(side_key, "core", side, 3, True,
                               lambda s=side, flags=args_for_side: run_core("extract.py", "--only", "side", "--side", s, *flags)))
         def common_and_first_person():
             work = here.work

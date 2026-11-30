@@ -258,6 +258,7 @@ pub struct Filters {
     pub ping: PingFilter,
     pub hide_full: bool,
     pub hide_empty: bool,
+    pub mods: crate::mods::ModsFilter,
 }
 
 impl Default for Filters {
@@ -270,6 +271,7 @@ impl Default for Filters {
             ping: PingFilter::Any,
             hide_full: false,
             hide_empty: false,
+            mods: crate::mods::ModsFilter::All,
         }
     }
 }
@@ -284,6 +286,7 @@ impl Filters {
             || self.ping != PingFilter::Any
             || self.hide_full
             || self.hide_empty
+            || self.mods != crate::mods::ModsFilter::All
     }
 }
 
@@ -297,6 +300,7 @@ pub enum FilterUpdate {
     Ping(PingFilter),
     HideFull(bool),
     HideEmpty(bool),
+    Mods(crate::mods::ModsFilter),
 }
 
 // High-level lifecycle state of the server browser table (`this.state` in
@@ -708,6 +712,21 @@ pub struct ServerEntry {
     /// Views the host offers to authenticated spectators.
     #[serde(default, skip_serializing_if = "Spectators::unavailable", deserialize_with = "Spectators::read")]
     pub spectators: Spectators,
+    /// Optional active mods advertised by this server. Omitted by unmodded servers.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::mods::deserialize_server_mods"
+    )]
+    pub mods: Vec<crate::mods::ServerModInfo>,
+    /// Optional server switch that forbids client-side cosmetic mods when `Some(false)`.
+    #[serde(
+        rename = "allowClientMods",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::mods::deserialize_optional_bool"
+    )]
+    pub allow_client_mods: Option<bool>,
 }
 
 impl ServerEntry {
@@ -1122,6 +1141,19 @@ impl ServerBrowser {
         if self.filters.hide_empty && server.players == 0 {
             return false;
         }
+        match self.filters.mods {
+            crate::mods::ModsFilter::All => {}
+            crate::mods::ModsFilter::ClassicOnly => {
+                if !server.mods.is_empty() {
+                    return false;
+                }
+            }
+            crate::mods::ModsFilter::ModdedOnly => {
+                if server.mods.is_empty() {
+                    return false;
+                }
+            }
+        }
         true
     }
 
@@ -1300,6 +1332,11 @@ impl ServerBrowserService for ServerBrowser {
             FilterUpdate::HideEmpty(v) => {
                 let changed = self.filters.hide_empty != v;
                 self.filters.hide_empty = v;
+                changed
+            }
+            FilterUpdate::Mods(v) => {
+                let changed = self.filters.mods != v;
+                self.filters.mods = v;
                 changed
             }
         };

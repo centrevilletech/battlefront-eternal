@@ -171,14 +171,20 @@ def identifier(name):
 
 
 def sources(game, map_id, assets):
+    import zero_addon
     family = profile(SWBF2)
     paths = [(family.map_relpath(map_id), assets["layers"])]
     paths.extend((family.side_relpath(identifier(side)), names) for side, names in assets["sides"].items())
+    # A mod's preparation reads its map and its own armies from its add-ons (tools/zero_addon.py).
+    found = {}
+    if zero_addon.mod_add_ons():
+        found[paths[0][0]] = zero_addon.map_archive(map_id, game)
+        found.update((family.side_relpath(side), zero_addon.side_archive(side, game)) for side in assets["sides"])
     if assets["sky"]:
         paths.append((f"{family.planet_folder(map_id)}/spa_sky.lvl", [assets["sky"]]))
     result = []
     for rel, names in paths:
-        path = game_path(game, *Path(rel).parts)
+        path = found.get(rel) if found.get(rel) and found[rel].is_file() else game_path(game, *Path(rel).parts)
         if path is None:
             raise FileNotFoundError(rel)
         data = read_archive(path)

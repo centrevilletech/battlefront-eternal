@@ -9,7 +9,7 @@ use bfe_desktop::{
     },
     update::{
         feed::{join_url, normalize_channel, verify_envelope},
-        handoff::{boot_handoff_or_continue, schedule_background_check},
+        handoff::boot_handoff_or_continue,
         keys::{default_keys, FEED},
         version::is_newer,
     },
@@ -59,8 +59,8 @@ pub fn run_bounded_update_check(
         return UpdateCheckOutcome::UpToDate;
     }
 
-    // Schedule the background update check and normalize the release channel (`"stable"`, `"beta"`, etc.).
-    schedule_background_check();
+    // The background checks and downloads are the updater service's (app/updates.rs), started
+    // by the caller once the window exists; here only the channel is read for the log line.
 
     let env_map: BTreeMap<String, String> = env::vars().collect();
     let channel = normalize_channel(Some(&store.desktop.update_channel)).to_string();
@@ -209,6 +209,17 @@ pub enum StartupContentState {
     },
 }
 
+/// The window exists and draws: says so to a version that started this one (`BFE_LAUNCH_TOKEN`,
+/// the hand-off and the restart into an update wait for it) and schedules the 10-second update
+/// settlement. Once per run; every frame of the start-up screens calls it.
+pub fn window_up() {
+    static LAUNCH_LIFECYCLE: std::sync::Once = std::sync::Once::new();
+    LAUNCH_LIFECYCLE.call_once(|| {
+        bfe_desktop::launch::ready();
+        bfe_desktop::launch::schedule_settle();
+    });
+}
+
 /// Where the release that last updated a content folder's sound files is recorded, in the user
 /// folder: `{"content": <folder>, "release": <version>}`.
 const SOUND_MARK_FILE: &str = "sound-maintenance.json";
@@ -299,6 +310,18 @@ impl StartupContentState {
             .is_file()
             .then_some(tools_dir.as_path());
 
+        // Clean up any leftover sibling staging folders from an interrupted re-preparation.
+        bfe_desktop::reprepare::cleanup_stale_staging(&store.paths.managed_content_dir);
+        if let Some(dir) = store
+            .desktop
+            .chosen_content_dir
+            .as_deref()
+            .or(store.desktop.content_dir.as_deref())
+            .map(Path::new)
+        {
+            bfe_desktop::reprepare::cleanup_stale_staging(dir);
+        }
+
         // A saved library takes priority over other copies found on this computer.
         // The 2004 discovery below cannot recognize a library holding only the 2005 game.
         let saved = store.desktop.chosen_content_dir.as_deref()
@@ -306,6 +329,11 @@ impl StartupContentState {
             .map(Path::new);
         if let Some(dir) = saved {
             if !is_usable_content_dir(dir) && super::games::prepared_games(dir, tools_opt).swbf2 {
+                if let Ok(changed) = bfe_desktop::reprepare::normalize_swbf2_library_in_place(dir) {
+                    if changed > 0 {
+                        eprintln!("game content: normalized {changed} legacy 2005 file(s) in place");
+                    }
+                }
                 return Self::Ready(dir.to_path_buf());
             }
         }
@@ -361,10 +389,30 @@ impl StartupContentState {
                         setup.back = Some(content.dir);
                         return Self::FirstRun(Box::new(setup));
                     }
+                    if swbf2.prepared {
+                        if let Ok(changed) =
+                            bfe_desktop::reprepare::normalize_swbf2_library_in_place(&content.dir)
+                        {
+                            if changed > 0 {
+                                eprintln!(
+                                    "game content: normalized {changed} legacy 2005 file(s) in place"
+                                );
+                            }
+                        }
+                    }
                     return Self::Ready(content.dir);
                 }
                 // One game ready is enough for the menu: the other is added from there.
                 if swbf2.prepared {
+                    if let Ok(changed) =
+                        bfe_desktop::reprepare::normalize_swbf2_library_in_place(&root)
+                    {
+                        if changed > 0 {
+                            eprintln!(
+                                "game content: normalized {changed} legacy 2005 file(s) in place"
+                            );
+                        }
+                    }
                     return Self::Ready(root);
                 }
                 if let Some(install) = res.install {
@@ -379,7 +427,7 @@ impl StartupContentState {
                     setup.resume = resume;
                     return Self::FirstRun(Box::new(setup));
                 }
-                if !swbf2.installs.is_empty() && res.mode != StartupMode::Outdated {
+                if !swbf2.installs.is_empty() {
                     let mut setup = super::first_run::Setup::confirm_games(Vec::new(), swbf2.installs, store);
                     setup.resume = resume;
                     return Self::FirstRun(Box::new(setup));
@@ -428,6 +476,11 @@ impl StartupContentState {
     ) -> Result<Self, String> {
         use super::sound_stage::{self, Next};
         let family = queue.running;
+        if queue.rebuild_beside && queue.staging.is_none() {
+            bfe_desktop::reprepare::cleanup_stale_staging(target_dir);
+            let stage = bfe_desktop::reprepare::create_staging_dir(target_dir, family)?;
+            queue.staging = Some(stage);
+        }
         // After a sound stage the system ended, the stage runs narrower; at the floor the
         // Enhanced sound is left out for now and the game plays the Classic sound.
         let mut width = 1.;
@@ -441,17 +494,29 @@ impl StartupContentState {
                 }
             }
         }
-        let mut options = super::first_run::options_for(family, game_dir, target_dir, store, false);
+        let write_dir = queue.staging.as_deref().unwrap_or(target_dir);
+        let mut options = super::first_run::options_for(family, game_dir, write_dir, store, false);
+        if queue.from_manage && queue.resumed {
+            options.env.insert("BFE_VERIFY_OUTPUTS".into(), "1".into());
+        }
         if width < 1. {
             eprintln!("Enhanced sound stage at {width} of its width after a run the system ended");
             options.env.insert(sound_stage::WIDTH_ENV.into(), width.to_string());
         }
         // Spawn the background preparation pipeline and record its initial snapshot.
-        let session = PrepareSession::start_with_timings(
+        let session = match PrepareSession::start_with_timings(
             options,
             Some(store.paths.timings_file.clone()),
             Some(store.paths.prepare_log_file.clone()),
-        )?;
+        ) {
+            Ok(session) => session,
+            Err(err) => {
+                if let Some(stage) = queue.staging.take() {
+                    let _ = std::fs::remove_dir_all(stage);
+                }
+                return Err(err);
+            }
+        };
         let latest = session
             .snapshot
             .lock()
@@ -461,7 +526,9 @@ impl StartupContentState {
             family,
             Some(game_dir.to_string_lossy().into_owned()),
         );
-        store.desktop.preparing_content_dir = Some(target_dir.to_string_lossy().into_owned());
+        if queue.staging.is_none() {
+            store.desktop.preparing_content_dir = Some(target_dir.to_string_lossy().into_owned());
+        }
         let _ = store.save_desktop();
         Ok(Self::Preparing {
             session,
@@ -476,13 +543,7 @@ impl StartupContentState {
     /// Polls any running background `PrepareSession` without blocking.
     /// Returns `Some(ready_dir)` once preparation reaches a playable/complete state.
     pub fn poll(&mut self, store: &mut AppSettingsStore) -> Option<PathBuf> {
-        // Once the window exists and the first frame enters `poll`, signal launch
-        // readiness (`BFE_LAUNCH_TOKEN`) and schedule the 10-second update settlement.
-        static LAUNCH_LIFECYCLE: std::sync::Once = std::sync::Once::new();
-        LAUNCH_LIFECYCLE.call_once(|| {
-            bfe_desktop::launch::ready();
-            bfe_desktop::launch::schedule_settle();
-        });
+        window_up();
 
         if let Self::Searching(rx) = self {
             if let Ok((state, desktop)) = rx.try_recv() {
@@ -621,25 +682,47 @@ impl StartupContentState {
         super::pace::learn(&mut queue.book, latest, family);
         super::pace::save_book(&store.paths.user_data, &queue.book);
 
-        // Transition to `Self::Ready` once preparation completes and `target_dir` is usable.
+        // Transition to `Self::Ready` once preparation completes and `write_dir` is usable.
+        let write_dir = queue.staging.as_deref().unwrap_or(target_dir);
+        let tools_res = super::settings::application_resources().map(|r| r.join("tools"));
+        let tools_fallback = store.paths.project_root.join("tools");
+        let tools_opt = tools_res
+            .as_deref()
+            .filter(|d| d.join("content-version.json").is_file())
+            .or_else(|| {
+                tools_fallback
+                    .join("content-version.json")
+                    .is_file()
+                    .then_some(tools_fallback.as_path())
+            });
         let complete = match family {
             bfe_family::GameFamily::Swbf1 => {
                 let current = bfe_desktop::prepare::checkout_content_version().is_ok_and(|version| {
                     bfe_desktop::prepare::prepared_content_current(
-                        bfe_desktop::prepare::read_prepare_state(Some(target_dir)).as_ref(),
+                        bfe_desktop::prepare::read_prepare_state(Some(write_dir)).as_ref(),
                         &version,
                     )
                 });
-                latest.complete && current && is_usable_content_dir(target_dir)
+                latest.complete && current && is_usable_content_dir(write_dir)
             }
             bfe_family::GameFamily::Swbf2 => {
-                let tools = super::settings::application_resources().map(|r| r.join("tools"));
-                latest.complete && super::games::prepared_games(target_dir, tools.as_deref().or(Some(&store.paths.project_root.join("tools")))).swbf2
+                latest.complete && super::games::prepared_games(write_dir, tools_opt).swbf2
             }
         };
         if complete {
             let ready = target_dir.clone();
             let mut queue = std::mem::take(queue);
+            if let Some(stage_dir) = queue.staging.take() {
+                if let Err(err) = bfe_desktop::reprepare::commit_staged_family(
+                    &stage_dir, &ready, family, tools_opt,
+                ) {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    let mut setup = super::first_run::Setup::failure(err, None, latest.logs.clone());
+                    setup.back = queue.back.clone();
+                    *self = Self::FirstRun(Box::new(setup));
+                    return None;
+                }
+            }
             queue.done.push(family);
             if family == bfe_family::GameFamily::Swbf1 {
                 store.desktop.chosen_content_dir = Some(ready.to_string_lossy().into_owned());
@@ -654,6 +737,7 @@ impl StartupContentState {
                 queue.shown_left = None;
                 queue.shown_fraction = 0.;
                 let done = queue.done.clone();
+                let back = queue.back.clone();
                 match Self::start_games(queue, &game, &ready, store) {
                     Ok(state) => *self = state,
                     Err(error) => {
@@ -663,6 +747,7 @@ impl StartupContentState {
                         );
                         setup.message = Some(plain_failure(&error));
                         setup.retry = vec![(next, game)];
+                        setup.back = back;
                         *self = Self::FirstRun(Box::new(setup));
                     }
                 }
@@ -684,13 +769,15 @@ impl StartupContentState {
                 store.desktop.enhanced_sound = Some(false);
                 let target = target_dir.clone();
                 let mut queue = std::mem::take(queue);
+                let back = queue.back.clone();
                 queue.sound_left_out = true;
                 queue.resumed = true;
                 queue.shown_left = None;
                 match Self::start_games(queue, &game, &target, store) {
                     Ok(state) => *self = state,
                     Err(error) => {
-                        let setup = super::first_run::Setup::failure(plain_failure(&error), Some(game), Vec::new());
+                        let mut setup = super::first_run::Setup::failure(plain_failure(&error), Some(game), Vec::new());
+                        setup.back = back;
                         *self = Self::FirstRun(Box::new(setup));
                     }
                 }
@@ -698,11 +785,15 @@ impl StartupContentState {
             }
         }
         // Surface preparation failures or cancellations on the loader screen.
-        let msg = super::first_run::failure_message_for(target_dir, family, latest);
+        let msg = super::first_run::failure_message_for(write_dir, family, latest);
+        if let Some(stage_dir) = queue.staging.take() {
+            let _ = std::fs::remove_dir_all(stage_dir);
+        }
+        let back = queue.back.clone();
         let game = latest.game.as_ref().map(PathBuf::from);
         let mut retry: Vec<(bfe_family::GameFamily, PathBuf)> = game.iter().map(|g| (family, g.clone())).collect();
         retry.extend(queue.next.iter().map(|(f, g, _)| (*f, g.clone())));
-        let setup = if super::games::ran_out_of_space(&latest.logs, latest.error.as_deref()) {
+        let mut setup = if super::games::ran_out_of_space(&latest.logs, latest.error.as_deref()) {
             let mut setup = super::first_run::Setup::stopped_with(
                 super::first_run::StopKind::Space {
                     game: family,
@@ -732,8 +823,38 @@ impl StartupContentState {
             setup.failed_snapshot = Some(Box::new(latest.clone()));
             setup
         };
+        setup.back = back;
         *self = Self::FirstRun(Box::new(setup));
         None
+    }
+
+    /// Cancels an active preparation cleanly, removing any beside-and-swap staging
+    /// folder so the existing library stays untouched and playable.
+    /// Returns `(back_content_root, from_manage, had_staging)`.
+    pub fn cancel_preparing(
+        &mut self,
+        store: &mut AppSettingsStore,
+    ) -> Option<(Option<PathBuf>, bool, bool)> {
+        let Self::Preparing {
+            session,
+            queue,
+            sound,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        session.cancel();
+        sound.finish();
+        let had_staging = queue.staging.is_some();
+        if let Some(stage_dir) = queue.staging.take() {
+            let _ = std::fs::remove_dir_all(stage_dir);
+        }
+        if had_staging {
+            store.desktop.preparing_content_dir = None;
+            let _ = store.save_desktop();
+        }
+        Some((queue.back.clone(), queue.from_manage, had_staging))
     }
 }
 

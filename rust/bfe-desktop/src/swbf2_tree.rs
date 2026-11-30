@@ -939,10 +939,15 @@ pub enum Swbf2Record {
     /// lists is there at its recorded size (and hash, where it records one): ready to play,
     /// verify, export and import.
     Complete,
+    /// A tree that would be [`Swbf2Record::Complete`] but for its older generation, one this
+    /// build still plays (from [`OLDEST_PLAYABLE_GENERATION`]): it plays, verifies for export
+    /// and imports as it is, and the tools bring it up to date, rebuilding only what that
+    /// generation changed, when the game is found.
+    Upgradable,
     /// A preparation of this copy that the tools continue: one that has not finished, one of
-    /// an older generation (the tools bring it up to date), one recorded before the tools kept
-    /// an inventory, or one whose listed files are not all there. The tools rebuild every step
-    /// whose files are missing or not listed.
+    /// a generation this build no longer plays (the tools bring it up to date), one recorded
+    /// before the tools kept an inventory, or one whose listed files are not all there. The
+    /// tools rebuild every step whose files are missing or not listed.
     Resumable,
     /// Anything else (prepared files without a record, an unreadable or foreign record,
     /// other versions, a future generation or one that is not a positive whole number,
@@ -956,11 +961,18 @@ pub enum Swbf2Record {
 }
 
 impl Swbf2Record {
+    /// Whether the tree plays, exports, moves and imports as it is: complete, of this
+    /// generation or an older one this build plays.
+    pub fn plays(&self) -> bool {
+        matches!(self, Swbf2Record::Complete | Swbf2Record::Upgradable)
+    }
+
     /// Why a tree is not [`Swbf2Record::Complete`], in a few words.
     pub fn reason(&self) -> &str {
         match self {
             Swbf2Record::Empty => "nothing is prepared",
             Swbf2Record::Complete => "complete",
+            Swbf2Record::Upgradable => "complete, prepared by earlier tools",
             Swbf2Record::Resumable => "the preparation has not finished, or some of its files are missing",
             Swbf2Record::Stale(why) | Swbf2Record::Foreign(why) => why,
         }
@@ -1098,9 +1110,11 @@ fn classify(
             return stale("prepared from another copy of the game");
         }
     }
-    // An older generation is brought up to date by the tools; a record from before the tools
-    // kept an inventory has every step rebuilt that lists nothing.
-    if generation < tools.generation {
+    // An older generation is brought up to date by the tools; one this build still plays is
+    // checked like a current one and plays meanwhile. A record from before the tools kept an
+    // inventory has every step rebuilt that lists nothing.
+    let older = generation < tools.generation;
+    if older && generation < OLDEST_PLAYABLE_GENERATION {
         return Ok(Swbf2Record::Resumable);
     }
     let outputs = match fields.get("outputs") {
@@ -1186,7 +1200,7 @@ fn classify(
             }
         }
     }
-    Ok(Swbf2Record::Complete)
+    Ok(if older { Swbf2Record::Upgradable } else { Swbf2Record::Complete })
 }
 
 fn first_person_listed(ops: &Ops, dir: &Path, listed: &[Listed]) -> Checked<bool> {
@@ -1294,6 +1308,16 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
 /// The generation from which the shared step also writes the loading screen and the battle
 /// interface: without them the menus offer no 2005 battle and a battle has no HUD.
 const INTERFACE_GENERATION: u32 = 12;
+
+/// The oldest generation this build plays as it is ([`Swbf2Record::Upgradable`]): what
+/// Preview 395 prepared. A tree of an older one is prepared again before it plays.
+pub const OLDEST_PLAYABLE_GENERATION: u32 = 14;
+
+/// Whether a 2005 tree recorded at `generation` imports with tools of generation `tools`: their
+/// own, or an older one this build plays, which lands [`Swbf2Record::Upgradable`].
+pub fn importable(generation: u32, tools: u32) -> bool {
+    generation == tools || (OLDEST_PLAYABLE_GENERATION..tools).contains(&generation)
+}
 
 /// The shared step's loading screen and battle interface, listed and not empty.
 fn interface_listed(files: &[Listed]) -> bool {
@@ -2022,7 +2046,7 @@ pub fn complete_session(content_root: &Path, tools: &Swbf2Tools) -> Result<Swbf2
     };
     let tree = locate_with(&ops, content_root).map_err(Problem::message)?;
     let found = inspect(&tree.dir, tools, None)?;
-    if found != Swbf2Record::Complete {
+    if !found.plays() {
         return Err(not_complete(&found));
     }
     let lock = match lock_existing(&ops, &tree).map_err(|e| e.message().to_string())? {
@@ -2031,7 +2055,7 @@ pub fn complete_session(content_root: &Path, tools: &Swbf2Tools) -> Result<Swbf2
     };
     confirm_lock(&ops, content_root, &tree, &lock).map_err(|e| e.message().to_string())?;
     let found = inspect(&tree.dir, tools, None)?;
-    if found != Swbf2Record::Complete {
+    if !found.plays() {
         return Err(not_complete(&found));
     }
     Ok(Swbf2Session { tree, lock })
@@ -2047,7 +2071,7 @@ pub fn record_state(dir: &Path) -> Option<PrepareState> {
 /// installed copy needed.
 pub fn check_restored(dir: &Path, tools: &Swbf2Tools) -> Result<(), String> {
     match inspect(dir, tools, None)? {
-        Swbf2Record::Complete => Ok(()),
+        Swbf2Record::Complete | Swbf2Record::Upgradable => Ok(()),
         found => Err(format!(
             "The imported 2005 content is not complete: {}.",
             found.reason()

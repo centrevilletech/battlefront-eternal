@@ -21,6 +21,12 @@ is found, cataloged and extracted like the stock maps, whatever its name.
 An add-on whose own files can't be read (tools/prepare.py checks each one
 before a run) is left out of the run: BFE_SKIP_ADDONS names it, and then
 none of the functions here returns it or anything of its.
+
+A mod's preparation (tools/zero_mod2.py, docs/mods-internals.md) names the mod's own
+add-on folders, which live beside the prepared library and never in the
+game's folder, in BFE_MOD_ADDONS. They are add-ons like the installed ones,
+a "dc:" path with no add-on given is looked for in them, and the armies its
+missions read with "dc:" (BFE_MOD_SIDES) are its own before the game's.
 """
 
 import os
@@ -47,6 +53,39 @@ def skipped():
     return {name.strip().lower() for name in os.environ.get("BFE_SKIP_ADDONS", "").split(",") if name.strip()}
 
 
+# A mod's add-on folders (separated by os.pathsep), the armies its missions read from them, and
+# the folder holding an army a mission reads from both the game and its add-on, as one archive.
+MOD_ADDONS = "BFE_MOD_ADDONS"
+MOD_SIDES = "BFE_MOD_SIDES"
+MOD_SIDE_DIR = "BFE_MOD_SIDE_DIR"
+MOD_REPLACES = "BFE_MOD_REPLACES"
+
+
+def is_mod_run():
+    """Whether this run is preparing a mod (add-on maps, replacements, or both)."""
+    return bool(mod_add_ons() or os.environ.get(MOD_REPLACES, "").strip())
+
+
+def mod_add_ons():
+    """The mod's own add-on folders (BFE_MOD_ADDONS) in the order named: those with addme.script and
+    their game files beside it."""
+    prof = zero_family.profile()
+    found = []
+    for raw in os.environ.get(MOD_ADDONS, "").split(os.pathsep):
+        if not raw.strip():
+            continue
+        entry = Path(raw)
+        script, root = child(entry, prof.addon_script), child(entry, *prof.addon_data_subpath)
+        if script and root:
+            found.append(AddOn(entry.name.lower(), entry, root, script))
+    return found
+
+
+def mod_sides():
+    """The armies a mod's missions read with "dc:" (BFE_MOD_SIDES, lower case, separated by commas)."""
+    return {name.strip().lower() for name in os.environ.get(MOD_SIDES, "").split(",") if name.strip()}
+
+
 def add_ons(game=GAME, everything=False):
     """The installed add-ons in name order: (name, folder, its Data/_LVL_PC,
     its addme.script). game is the stock Data/_LVL_PC; the add-ons are in
@@ -65,7 +104,7 @@ def add_ons(game=GAME, everything=False):
         script, root = child(entry, prof.addon_script), child(entry, *prof.addon_data_subpath)
         if script and root and entry.name.lower() not in left_out:
             found.append(AddOn(entry.name.lower(), entry, root, script))
-    return found
+    return found + mod_add_ons()
 
 
 def data_file(path, root=None, game=GAME):
@@ -77,6 +116,10 @@ def data_file(path, root=None, game=GAME):
     if path[:3].lower() == "dc:":
         path, base = path[3:], root
     parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if base is None and parts:
+        # A mod's mission names its own files without saying whose: its add-ons'.
+        found = (child(add_on.root, *parts) for add_on in mod_add_ons())
+        return next((path for path in found if path), None)
     return child(base, *parts) if base is not None and parts else None
 
 
@@ -139,6 +182,14 @@ def side_archive(side, game=GAME):
     """A side's archive, SIDE/<side>.lvl: the game's, else an add-on's own
     army (Jabba's Palace's Gamorreans are Side/gam.lvl)."""
     prof = zero_family.profile()
+    if side.lower() in mod_sides():
+        joined = os.environ.get(MOD_SIDE_DIR, "").strip()
+        if joined and (Path(joined) / f"{side.lower()}.lvl").is_file():
+            return Path(joined) / f"{side.lower()}.lvl"
+        for add_on in mod_add_ons():
+            found = child(add_on.root, prof.side_dir, f"{side}.lvl")
+            if found:
+                return found
     stock = Path(game) / prof.side_dir / f"{side}.lvl"
     if stock.exists():
         return stock

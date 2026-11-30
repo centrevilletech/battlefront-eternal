@@ -95,7 +95,7 @@ impl UpdaterContext {
     /// macOS: who has to have signed a build that updates the running app, read from the
     /// app's own signature unless the context names it. An error means that signature could
     /// not be read; no update is then fetched or started.
-    fn required_signer(&self, plat: &str) -> Result<Signer, String> {
+    pub(crate) fn required_signer(&self, plat: &str) -> Result<Signer, String> {
         match (&self.signer, bundle_of(&self.own_dir)) {
             (Some(signer), _) => Ok(signer.clone()),
             (None, Some(bundle)) if plat.starts_with("darwin-") => signer_of(&bundle),
@@ -137,7 +137,7 @@ impl UpdaterContext {
         }
     }
 
-    fn resolve_active(&self) -> Option<ResolvedUpdaterEnv> {
+    pub(crate) fn resolve_active(&self) -> Option<ResolvedUpdaterEnv> {
         if self.env.get("BFE_DISABLE_UPDATES").map(|s| s.as_str()) == Some("1")
             || self.env.get("BFE_NO_UPDATE").map(|s| s.as_str()) == Some("1")
         {
@@ -199,14 +199,15 @@ impl UpdaterContext {
     }
 }
 
-struct ResolvedUpdaterEnv {
-    own_version: String,
-    own_channel: String,
-    root: PathBuf,
-    plat: &'static str,
-    feed_url: String,
-    bootstrap_dir: PathBuf,
-    bootstrap_version: String,
+/// What a release build of the client knows about its own updates (none for a source build).
+pub(crate) struct ResolvedUpdaterEnv {
+    pub(crate) own_version: String,
+    pub(crate) own_channel: String,
+    pub(crate) root: PathBuf,
+    pub(crate) plat: &'static str,
+    pub(crate) feed_url: String,
+    pub(crate) bootstrap_dir: PathBuf,
+    pub(crate) bootstrap_version: String,
 }
 
 /// Outcome returned by [`hand_off`].
@@ -218,6 +219,71 @@ pub struct HandoffOutcome {
     pub handed_off: bool,
     /// Installed version that took over execution when `handed_off` is `true`.
     pub target: Option<InstalledVersion>,
+}
+
+/// Why [`start_candidate`] did not start a version.
+enum NotStarted {
+    /// This app's own signature cannot be read (macOS): nothing can be checked, so nothing is
+    /// started; this copy goes on as it is.
+    OwnSignature(String),
+    /// The version is not a build signed by the developer of this app: it was removed and set aside.
+    Refused(String),
+    /// It was started and did not show its window (it exited, or took too long).
+    Failed(String),
+}
+
+/// Starts the installed version `candidate` with this process's arguments and environment
+/// (plus `extra_env`) and waits for its first frame. macOS: only a build signed by the
+/// developer of this app is started. The attempt is counted (two unconfirmed attempts set a
+/// version aside, `update/state.rs`).
+fn start_candidate(
+    ctx: &UpdaterContext,
+    resolved: &ResolvedUpdaterEnv,
+    candidate: &InstalledVersion,
+    extra_env: &[(String, String)],
+) -> Result<(), NotStarted> {
+    // macOS: whatever put this version into the folder, it is started only as a build
+    // signed by the developer of this app (update/signer.rs). The check at installation
+    // already refused anything else that came through the channel; this one costs a
+    // fraction of a second and also covers a folder that something else wrote into.
+    let signer = ctx.required_signer(resolved.plat).map_err(NotStarted::OwnSignature)?;
+    let checked = match &signer {
+        Signer::Anyone => Ok(()),
+        // The version's own bundle, never one nested inside it: the signature that is
+        // checked has to seal everything the version runs from.
+        Signer::Requirement(_) => version_bundle(&candidate.dir, &candidate.executable)
+            .ok_or_else(|| "its program is not directly in the MacOS folder of the version's own app bundle".to_string())
+            .and_then(|bundle| check_bundle(&bundle, &signer)),
+    };
+    if let Err(reason) = checked {
+        let _ = record_bad(&resolved.root, &candidate.version);
+        let _ = std::fs::remove_dir_all(&candidate.dir);
+        return Err(NotStarted::Refused(reason));
+    }
+
+    let _ = record_attempt(&resolved.root, &candidate.version);
+    let mut env = ctx.env.clone();
+    for (key, value) in extra_env {
+        env.insert(key.clone(), value.clone());
+    }
+    let result = launch_version(&LaunchOptions {
+        target: LaunchTarget {
+            version: candidate.version.clone(),
+            dir: candidate.dir.clone(),
+            executable: candidate.executable.clone(),
+        },
+        args: passed_arguments(&ctx.argv, ctx.is_packaged),
+        env,
+        bootstrap_dir: Some(resolved.bootstrap_dir.clone()),
+        bootstrap_version: Some(resolved.bootstrap_version.clone()),
+        root: resolved.root.clone(),
+        timeout_ms: ctx.launch_timeout_ms,
+    });
+    if result.ok {
+        return Ok(());
+    }
+    let detail = result.detail.as_deref().map(|d| format!(": {d}")).unwrap_or_default();
+    Err(NotStarted::Failed(format!("{}{detail}", result.reason)))
 }
 
 /// Checks `<root>/versions` for a newer eligible version than the running build.
@@ -238,91 +304,64 @@ pub fn hand_off(ctx: &UpdaterContext) -> HandoffOutcome {
         ) else {
             break;
         };
-
-        // macOS: whatever put this version into the folder, it is started only as a build
-        // signed by the developer of this app (update/signer.rs). The check at installation
-        // already refused anything else that came through the channel; this one costs a
-        // fraction of a second and also covers a folder that something else wrote into.
-        let signer = match ctx.required_signer(resolved.plat) {
-            Ok(signer) => signer,
-            Err(reason) => {
+        let log = |message: String| append_update_log(&resolved.root, Some(&resolved.own_version), &message);
+        match start_candidate(ctx, &resolved, &candidate, &[]) {
+            Ok(()) => {
+                log(format!("handed off to {}", candidate.version));
+                return HandoffOutcome {
+                    handed_off: true,
+                    target: Some(candidate),
+                };
+            }
+            Err(NotStarted::OwnSignature(reason)) => {
                 // This app's own signature cannot be read: nothing is wrong with the
                 // candidate, and nothing can be checked. This copy starts as it is.
-                append_update_log(
-                    &resolved.root,
-                    Some(&resolved.own_version),
-                    &format!("no hand-off to {}: {reason}", candidate.version),
-                );
+                log(format!("no hand-off to {}: {reason}", candidate.version));
                 break;
             }
-        };
-        let checked = match &signer {
-            Signer::Anyone => Ok(()),
-            // The version's own bundle, never one nested inside it: the signature that is
-            // checked has to seal everything the version runs from.
-            Signer::Requirement(_) => version_bundle(&candidate.dir, &candidate.executable)
-                .ok_or_else(|| "its program is not directly in the MacOS folder of the version's own app bundle".to_string())
-                .and_then(|bundle| check_bundle(&bundle, &signer)),
-        };
-        if let Err(reason) = checked {
-            let _ = record_bad(&resolved.root, &candidate.version);
-            let _ = std::fs::remove_dir_all(&candidate.dir);
-            append_update_log(
-                &resolved.root,
-                Some(&resolved.own_version),
-                &format!(
-                    "not starting {}: it is not a build signed by the developer of this app ({reason}); removed",
-                    candidate.version
-                ),
-            );
-            continue;
+            Err(NotStarted::Refused(reason)) => log(format!(
+                "not starting {}: it is not a build signed by the developer of this app ({reason}); removed",
+                candidate.version
+            )),
+            Err(NotStarted::Failed(reason)) => log(format!("handoff to {} failed ({reason})", candidate.version)),
         }
-
-        let _ = record_attempt(&resolved.root, &candidate.version);
-        let result = launch_version(&LaunchOptions {
-            target: LaunchTarget {
-                version: candidate.version.clone(),
-                dir: candidate.dir.clone(),
-                executable: candidate.executable.clone(),
-            },
-            args: passed_arguments(&ctx.argv, ctx.is_packaged),
-            env: ctx.env.clone(),
-            bootstrap_dir: Some(resolved.bootstrap_dir.clone()),
-            bootstrap_version: Some(resolved.bootstrap_version.clone()),
-            root: resolved.root.clone(),
-            timeout_ms: ctx.launch_timeout_ms,
-        });
-
-        if result.ok {
-            append_update_log(
-                &resolved.root,
-                Some(&resolved.own_version),
-                &format!("handed off to {}", candidate.version),
-            );
-            return HandoffOutcome {
-                handed_off: true,
-                target: Some(candidate),
-            };
-        }
-
-        let detail = result
-            .detail
-            .as_deref()
-            .map(|d| format!(": {d}"))
-            .unwrap_or_default();
-        append_update_log(
-            &resolved.root,
-            Some(&resolved.own_version),
-            &format!(
-                "handoff to {} failed ({}{})",
-                candidate.version, result.reason, detail
-            ),
-        );
     }
 
     HandoffOutcome {
         handed_off: false,
         target: None,
+    }
+}
+
+/// Starts the installed `version` from a running client that will exit once it is up: the
+/// relaunch that takes a player into an update without quitting. `extra_env` reaches the new
+/// version only (what it should do once it is up, `update/service.rs`). Ok means the new
+/// version's window is up and this process should end now; an error says why it did not
+/// start, and this process carries on.
+pub fn start_version(ctx: &UpdaterContext, version: &str, extra_env: &[(String, String)]) -> Result<(), String> {
+    let resolved = ctx.resolve_active().ok_or("this build does not update itself")?;
+    let candidate = installed_versions(&resolved.root, Some(resolved.plat))
+        .into_iter()
+        .find(|v| v.version == version)
+        .ok_or_else(|| format!("{version} is not installed"))?;
+    let log = |message: String| append_update_log(&resolved.root, Some(&resolved.own_version), &message);
+    match start_candidate(ctx, &resolved, &candidate, extra_env) {
+        Ok(()) => {
+            log(format!("restarted into {version}"));
+            Ok(())
+        }
+        Err(NotStarted::OwnSignature(reason)) => {
+            log(format!("no restart into {version}: {reason}"));
+            Err(reason)
+        }
+        Err(NotStarted::Refused(reason)) => {
+            log(format!("not starting {version}: it is not a build signed by the developer of this app ({reason}); removed"));
+            Err(reason)
+        }
+        Err(NotStarted::Failed(reason)) => {
+            log(format!("restart into {version} failed ({reason})"));
+            Err(reason)
+        }
     }
 }
 
@@ -478,6 +517,8 @@ where
                 concurrency: ctx.concurrency,
                 timeout_ms: ctx.blob_timeout_ms,
                 signer,
+                meter: None,
+                cancel: None,
             },
             on_progress,
         )?;

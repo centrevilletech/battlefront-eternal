@@ -234,6 +234,8 @@ pub struct ClassicSpawnView {
     pub hide_pointer: bool,
     /// World-to-minimap projection parameters for command post hit-testing and ring sizing.
     pub map_proj: MapProjection,
+    /// Optional expanded command post hit diameter in interface units (`0.0` falls back to `map_proj.post_icon_size`).
+    pub post_hit_size: f64,
     /// Resolved texture asset handles (`border_3_pieces`, `headerbutton*`, `opaque_rect`, etc.).
     pub assets: BattleUiAssets,
     /// Cached layout for the most recent `(height, fh)` pair.
@@ -272,6 +274,7 @@ impl ClassicSpawnView {
             spin_rate: SPIN_START,
             hide_pointer: false,
             map_proj: MapProjection::default(),
+            post_hit_size: 0.0,
             assets: BattleUiAssets::default(),
             cached_layout: None,
             rings: Vec::with_capacity(16),
@@ -1015,7 +1018,7 @@ impl ClassicSpawnView {
 
         // 4. Test eligible command post icons owned by the picked team on the tactical spawn map.
         let place = spawn_map_place(height);
-        let half = self.map_proj.post_icon_size * 0.5;
+        let half = self.map_proj.post_icon_size.max(self.post_hit_size) * 0.5;
         for post in port.posts(model.team) {
             if post.owner != model.team || !post.eligible {
                 continue;

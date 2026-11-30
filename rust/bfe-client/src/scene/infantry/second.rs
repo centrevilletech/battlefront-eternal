@@ -67,7 +67,6 @@ impl Second {
         cue: f64,
         dt: f64,
         piloting: bool,
-        bridge: &mut Bridge,
     ) {
         let state = state
             .second
@@ -78,13 +77,21 @@ impl Second {
         state
             .arms
             .frame(receiver, replay.displayed.as_ref(), world, cue, dt);
-        state
-            .arms
-            .present_flash(&mut resources.lights, &mut resources.combat.particles, bridge);
+    }
+
+    fn present_ordnance_and_flash<S>(
+        shared: &mut S,
+        ordnance: impl FnOnce(&mut S),
+        flash: impl FnOnce(&mut S),
+    ) {
+        // Ordnance calls particles.begin(), which clears model rows and resets
+        // view draws to 0; emit the first-person muzzle flash after it.
+        ordnance(shared);
+        flash(shared);
     }
 
     fn ordnance(
-        state: &Admission,
+        state: &mut Admission,
         resources: &mut Replicas,
         receiver: &Receiver,
         replay: &Replay,
@@ -94,9 +101,18 @@ impl Second {
     ) {
         let state = state
             .second
-            .as_ref()
+            .as_mut()
             .expect("2005 presentation selected at admission");
-        resources.present_infantry_ordnance(receiver, replay, characters, dt, bridge, &state.arms);
+        let mut shared = (&mut state.arms, resources, bridge);
+        Self::present_ordnance_and_flash(
+            &mut shared,
+            |(arms, resources, bridge)| {
+                resources.present_infantry_ordnance(receiver, replay, characters, dt, bridge, arms);
+            },
+            |(arms, resources, bridge)| {
+                arms.present_flash(&mut resources.lights, &mut resources.combat.particles, bridge);
+            },
+        );
     }
 
     pub(super) async fn admit(
@@ -258,6 +274,13 @@ impl Scene {
                 let hidden = piloting || resources.cameras.hides_infantry(receiver, camera, scale);
                 characters.network(receiver, replay, resources, hidden);
                 resources.present_swbf2_powers(receiver, characters, dt.min(8. / 60.));
+                resources.present_swbf2_flags(
+                    receiver,
+                    characters,
+                    self.spectator.is_some(),
+                    hidden,
+                    &mut self.bridge,
+                );
             }
             let scope_view = if receiver.own.remote.is_some() {
                 camera.first_person
@@ -292,7 +315,6 @@ impl Scene {
                 cue,
                 dt,
                 piloting,
-                &mut self.bridge,
             );
             resources.capture_shot_scene(receiver, replay, camera);
             if let (false, Some(characters)) = (fixed, &self.characters) {
@@ -306,7 +328,7 @@ impl Scene {
             }
             let ordnance_timer = self.bridge.r.core.profile.clock();
             Second::ordnance(
-                &self.infantry,
+                &mut self.infantry,
                 resources,
                 receiver,
                 replay,
@@ -513,5 +535,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn first_person_muzzle_flash_survives_particle_batch_reset() {
+        // Invented view-draw and model-row counters mimicking particles.begin()
+        // clearing stale frame rows and flash_view() queuing a VIEW_MODEL draw.
+        let mut frame_state = (3usize, 5usize);
+        Second::present_ordnance_and_flash(
+            &mut frame_state,
+            |state| *state = (0, 0),
+            |state| {
+                state.0 += 1;
+                state.1 += 1;
+            },
+        );
+        assert_eq!(frame_state, (1, 1));
     }
 }

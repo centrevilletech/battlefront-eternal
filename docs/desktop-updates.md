@@ -16,32 +16,65 @@ is refreshed only when a release changes what preparation produces.
    version starts with the same arguments and this one exits once its window
    is up. The installed package stays as it is (the Debian package, the
    AppImage or the Windows installation) and serves as the fallback.
-2. **Check** (in the background, a few seconds after start). The client asks
-   the release feed of its channel
-   (`downloads/updates/development-preview.json`) for the newest release.
-   Offline, or with the feed unreachable, nothing changes.
-3. **Install.** Files of the new release that any build on this computer
+2. **Check** (at once, then every half hour while the game runs, and when the
+   player picks CHECK NOW in Options, UPDATES). The client asks the release
+   feed of its channel (`downloads/updates/development-preview.json`) for the
+   newest release. A release without a build for this computer yet (the Mac
+   build is signed after the others) counts as nothing new: the client never
+   offers an update its platform cannot have. Offline, or with the feed
+   unreachable, the game plays on and says so in one line; it tries again
+   after a minute, then five, then every half hour.
+3. **Download.** Files of the new release that any build on this computer
    already has are reused by SHA-256 from `resources/bfe-tree.json` (hard
-   links on Linux, copies on Windows); the rest are downloaded from the
-   content-addressed blob store (`downloads/updates/blobs/<aa>/<sha256>.zst`),
-   decompressed with Zstandard and checked against their SHA-256 and size. On
-   a native build where the Python and FFmpeg toolchain has not changed, an
-   update downloads only the changed `bfe-client` and `bfeserver` binaries and
-   manifest metadata rather than a full installer. The game keeps running;
-   the new version is taken at the next start (step 1).
-4. **Healthy.** About 10 seconds after its window is up a version counts as
+   links between versions on Linux, copies otherwise); the rest are downloaded
+   from the content-addressed blob store
+   (`downloads/updates/blobs/<aa>/<sha256>.zst`), decompressed with Zstandard
+   and checked against their SHA-256 and size. On a native build where the
+   Python and FFmpeg toolchain has not changed, an update downloads only the
+   changed `bfe-client` and `bfeserver` binaries and manifest metadata (about
+   35 MB) rather than a full installer. No download starts while a battle
+   runs.
+4. **Into the new version, in the same start.** When the check at start finds
+   a newer release, the start-up screen shows the download (UPDATING TO
+   PREVIEW N, megabytes and time left, the release's headlines); once it is
+   verified the game starts the new version itself, with the same arguments,
+   and leaves when the new window is up. PLAY NOW on that screen opens the
+   menus instead. An update found while the menus are open is offered in a
+   small dialog (RESTART NOW or LATER); otherwise it starts by itself at the
+   next start (step 1). If the new version does not come up, the running one
+   carries on and says so.
+5. **Healthy.** About 10 seconds after its window is up a version counts as
    healthy. Linux launchers are pointed at it (`current`), and versions
    nothing needs are deleted.
-5. **Refresh game data.** Before opening the menu, check imported and local
+6. **Refresh game data.** Before opening the menu, check imported and local
    prepared data against the new client's content generations. Stale data is
    rebuilt automatically from the installed original game. Verified imported
    checkpoints preserve unaffected work. Without an installed source, the
    loader offers to attach it or import an updated export. A failed refresh
    stays on the loader for retry; it does not open a match with stale data.
 
-Updates are applied only at boot, never during a match. A hosted server
-keeps running from the version that started it, through updates, until it
-stops; that version is kept until then.
+Updates never interrupt a match. A hosted server keeps running from the
+version that started it, through updates, until it stops; that version is
+kept until then.
+
+## What the player sees
+
+- The main menu has a line above the version line: up to date, checking,
+  downloading (with megabytes), ready, or a short reason it is paused.
+- Options, UPDATES: the version, what the updater does, when it last looked,
+  CHECK NOW, RESTART NOW when an update is ready, the coming release's
+  headlines, AUTOMATIC UPDATES (on by default; off, the game updates only when
+  the player checks) and how the game was installed.
+- A join refused because the server runs a newer version offers UPDATE AND
+  JOIN: the download with its progress, the restart, and the new version
+  joins that server by itself (passed to it in the `BFE_AFTER_UPDATE`
+  environment variable, never on the command line, which released builds
+  check strictly).
+- After an update, a What's new panel shows the release's headlines once
+  (recorded in `whats-new.json` in the user data folder). The headlines are
+  `build/native/whats-new.txt`, shipped in every build as
+  `resources/whats-new.txt`; a release not installed yet has that file read
+  through its verified manifest.
 
 ## Where updates live
 
@@ -52,9 +85,12 @@ stops; that version is kept until then.
 | macOS | `~/Library/Application Support/Battlefront Eternal/updates` |
 
 Inside: `versions/<version>/` (complete installs, each with its
-`.bfe-install.json` record written last), `state.json` (launch attempts,
-failed and healthy versions), `launches/` (window-up markers), `current`
-(Linux: a link to the newest healthy version) and `update.log`.
+`.bfe-install.json` record written last), `staging/<version>/` (a download
+in progress, with `<version>.parts/` for partly fetched blobs and
+`<version>.lock`, held by the one copy of the game that downloads it),
+`state.json` (launch attempts, failed and healthy versions), `launches/`
+(window-up markers), `current` (Linux: a link to the newest healthy version)
+and `update.log`.
 
 Settings, identities, prepared game data and the hosted server's state
 stay in the user data folder (`~/.config/Battlefront Eternal`,
@@ -186,9 +222,21 @@ execution.
   `downloads/updates/blobs/<aa>/<sha256>.zst`, named by the SHA-256 of
   their contents. Each download is decompressed, hashed and sized before
   it is used; nothing unverified is ever renamed into place.
-- A release is installed in a staging folder that becomes the version
-  folder in one rename, so an interrupted or cancelled update leaves
-  nothing behind. Free space is checked first.
+- A release is gathered in a staging folder that becomes the version
+  folder in one rename, after every file, the record and the folders were
+  written to the disk, so a version folder is complete or does not exist,
+  even after a power cut. An interrupted download (the game closed, the
+  connection dropped, the computer stopped) is resumed by the next attempt:
+  files whose hash checks are kept and a partly fetched blob is asked for
+  from the byte where it stopped (`Range`); a download gives up only after
+  three attempts that bring nothing, and a blob whose contents do not match
+  is fetched once more. Free space is checked first and a full disk is said
+  in one line. Staging folders nobody works on are removed.
+- Builds made with the cargo feature `update-test-key` trust one more key,
+  given when the build is made (`BFE_UPDATE_TEST_KEY_PEM`), so the updater
+  can be tried against a local stand-in feed. No release build enables it,
+  and `build/native/check-packages.py` refuses a package whose client
+  carries it.
 
 The private key stays on the release host and is never in this repository.
 Keep a copy offline: without it no installed client accepts another update.
@@ -209,6 +257,8 @@ ship a release signed with the old key, then switch.
   version a hosted server runs from. Everything else in `versions/` goes.
 - `BFE_NO_UPDATE=1` starts the executable as it is, without hand-off or
   check. Deleting the `versions` folder returns to the installed package.
+- `BFE_UPDATE_CHECK_EVERY_MS` shortens the half hour between checks (for
+  trying the updater).
 
 ## Game data
 

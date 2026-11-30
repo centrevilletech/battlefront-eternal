@@ -332,6 +332,9 @@ mod tests {
             eras,
             fly: None,
             load: None,
+            mod_id: None,
+            mod_name: None,
+            mod_authors: Vec::new(),
         }
     }
 

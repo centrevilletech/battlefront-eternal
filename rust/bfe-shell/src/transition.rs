@@ -528,6 +528,7 @@ pub fn shown(app: &ShellApp) -> (ScreenId, MotionScreen) {
         // The browser is one screen whichever list it shows.
         ScreenId::Multiplayer | ScreenId::MultiplayerList(_) => screen("mp", "mp"),
         ScreenId::HostDialog => screen("host", "host"),
+        ScreenId::Mods => screen("mods", "mods"),
         ScreenId::Popup | ScreenId::DirectConnect => screen("main", "main"),
     };
     (id, motion)

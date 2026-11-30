@@ -20,6 +20,13 @@ const ALERT_TICKS: u32 = 150;
 /// (2005 detonators, mines and dispensers: InitialSalvoDelay 0.25 to 0.51 s).
 const THROW_RELEASE_TICKS: u32 = 60;
 
+/// How far health may fall between two rows `ticks` apart without a hit: a hero given to a player loses health
+/// every tick for its lifetime, which the battle takes off directly, not as damage, so it starts no flinch; one
+/// point more covers the wire's rounding of health to whole points.
+fn lifetime_fall(ticks: u32) -> f64 {
+    bfe_sim::battle::rules::hero_health::LIFETIME_DEBIT_PER_SECOND * f64::from(ticks) / 60. + 1.
+}
+
 /// The player's own soldier while this client predicts him, and after it. His
 /// poses are of the prediction's ticks, ahead of all the server has said of
 /// him, so nothing he does waits for it, and he stands where the prediction
@@ -126,6 +133,8 @@ pub(super) struct Clocks {
     pub choke: Option<u32>,
     /// The tumble/recovery phase of this life, as the battle last published it.
     pub tumble: Option<TumblePose>,
+    /// How the newest published swing is caught up with (`Swing`).
+    pub swing: Swing,
 }
 pub(super) struct Event {
     pub owner: (u32, u32),
@@ -342,7 +351,7 @@ impl Clocks {
                 self.contact_impact = None;
                 self.shot_from = None;
                 self.refresh_alert(tick);
-            } else if row[r::HEALTH] < self.health {
+            } else if row[r::HEALTH] < self.health - lifetime_fall(tick.saturating_sub(self.last.unwrap_or(tick))) {
                 self.event(Action::Hit, tick);
             } else if row[r::FIRE_COUNTER] != self.fire && !self.throwing(tick) {
                 // The round a throw lets go of is counted too: it is the
@@ -476,6 +485,37 @@ pub(super) fn published_combo(s: &mut State, pose: &MeleePose) {
     if let Some((clip, time)) = pose.reaction_at(tick) {
         s.contact_clip = Some(clip);
         s.anim_time = time;
+    }
+}
+
+/// How fast a swing first drawn part way in plays until it is back on the battle's clock.
+pub(super) const SWING_CATCH_UP: f64 = 2.;
+/// A swing drawn more than this far in when first seen (a late joiner, a long held guard) is shown where it is.
+const SWING_CATCH_LIMIT: f64 = 0.5;
+
+/// A swing first drawn part way in starts from its first frame and plays at `SWING_CATCH_UP` times its speed until
+/// it is where the battle has it. The player's own hero is drawn ahead of the server, so his swings come back
+/// already begun (a tenth of a second on a LAN, a fifth at 80 ms), and any hero's arrives up to a publication late.
+/// The drawn clip never runs ahead of the battle's and is on it after as long as it was behind; a looping state
+/// (an idle) has no start to show and is left as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Swing {
+    key: Option<(u16, f64)>,
+    first: f64,
+    behind: f64,
+}
+impl Swing {
+    /// The clip time to draw `pose` at `tick`, where the battle has it at `battle` seconds.
+    pub fn time(&mut self, pose: &MeleePose, tick: u32, battle: f64) -> f64 {
+        let tick = f64::from(tick);
+        if self.key != Some((pose.state, pose.origin)) {
+            self.key = Some((pose.state, pose.origin));
+            self.first = tick;
+            let once = pose.loop_mode != bfe_sim::combat::combo::LoopMode::Wrap;
+            self.behind = if once && battle <= SWING_CATCH_LIMIT { battle.max(0.) } else { 0. };
+        }
+        let caught = (tick - self.first).max(0.) / 60. * (SWING_CATCH_UP - 1.);
+        (battle - (self.behind - caught).max(0.)).max(0.)
     }
 }
 
@@ -685,6 +725,35 @@ mod tests {
         published_combo(&mut s, &guard);
         assert_eq!((s.combo, s.contact_clip), (Some(5), Some(11)));
         assert!((s.anim_time - 2.5 / 60.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_swing_first_seen_part_way_in_starts_at_its_first_frame_and_catches_up() {
+        use bfe_sim::combat::combo::LoopMode;
+        // An invented swing of 0.9 s that began at tick 40, first seen at tick 52 (0.2 s in).
+        let pose = MeleePose { state: 3, origin: 40., loop_mode: LoopMode::None, clip_len: 0.9, blades_off: 0, reaction: None, swing_turn: 0. };
+        let mut swing = Swing::default();
+        let mut last = -1.;
+        for tick in 52..80u32 {
+            let battle = pose.anim_time(f64::from(tick));
+            let drawn = swing.time(&pose, tick, battle);
+            if tick == 52 { assert_eq!(drawn, 0., "drawn from its first frame"); }
+            assert!(drawn <= battle + 1e-12 && drawn >= last, "never ahead of the battle, never backwards: {tick} {drawn} {battle}");
+            // Twice as fast until caught up, 0.2 s after it was first seen (tick 64), then on the battle's clock.
+            if tick <= 64 { assert!((drawn - 2. * f64::from(tick - 52) / 60.).abs() < 1e-9, "{tick} {drawn}"); }
+            if tick >= 64 { assert!((drawn - battle).abs() < 1e-9, "{tick} {drawn} {battle}"); }
+            last = drawn;
+        }
+        // The next state starts its own catch-up; a looping idle, or a state seen long after it began, is left as it is.
+        let next = MeleePose { state: 4, origin: 78., ..pose };
+        assert_eq!(swing.time(&next, 81, next.anim_time(81.)), 0.);
+        let idle = MeleePose { state: 0, origin: 10., loop_mode: LoopMode::Wrap, clip_len: 2., ..pose };
+        assert_eq!(swing.time(&idle, 82, idle.anim_time(82.)), idle.anim_time(82.));
+        let held = MeleePose { state: 6, origin: 0., ..pose };
+        assert_eq!(swing.time(&held, 90, 0.85), 0.85);
+        // A swing seen at its first tick is drawn exactly as published.
+        let fresh = MeleePose { state: 7, origin: 100., ..pose };
+        for tick in 100..110u32 { assert_eq!(swing.time(&fresh, tick, fresh.anim_time(f64::from(tick))), fresh.anim_time(f64::from(tick))); }
     }
 
     #[test]
@@ -932,6 +1001,28 @@ mod tests {
         // Taking up another weapon starts it again.
         assert!(clocks.state(&row, 360, 1, &class).alert);
         assert!(!clocks.state(&row, 510, 1, &class).alert);
+    }
+
+    #[test]
+    fn a_heros_lifetime_starts_no_flinch_but_a_hit_does() {
+        let class = generated_class();
+        // Two seconds of the lifetime, exact (Instant Action) and rounded to whole points (the wire), every tick
+        // and every third tick: never a hit.
+        for (every, rounded) in [(1, false), (1, true), (3, false), (3, true)] {
+            let mut clocks = Clocks::default();
+            let mut row = [0.; r::STRIDE];
+            for tick in (10..=130).step_by(every) {
+                let health = 1200. - f64::from(tick - 10) * 10. / 60.;
+                row[r::HEALTH] = if rounded { health.round() } else { health };
+                clocks.state(&row, tick, 0, &class);
+                assert_eq!(clocks.action, None, "every {every} rounded {rounded} at {tick}");
+            }
+            // A blow on top of the lifetime is a hit.
+            row[r::HEALTH] -= 30.;
+            let tick = 130 + every as u32;
+            clocks.state(&row, tick, 0, &class);
+            assert_eq!(clocks.action, Some((Action::Hit, tick)));
+        }
     }
 
     #[test]

@@ -120,6 +120,28 @@ pub fn child_environment(opts: &ChildEnvOptions) -> BTreeMap<String, String> {
             env.insert("BFE_APPIMAGE".to_string(), appimage);
         }
     }
+    // Strip the AppImage mount/extraction directory and any paths beneath it so the
+    // child version never references paths that disappear when the AppImage exits.
+    if let Some(appdir) = env.remove("APPDIR").filter(|v| !v.is_empty()) {
+        let prefix = appdir.trim_end_matches('/');
+        let nested = format!("{prefix}/");
+        for key in ["PATH", "LD_LIBRARY_PATH"] {
+            if let Some(val) = env.get(key).cloned() {
+                let kept: Vec<&str> = val
+                    .split(':')
+                    .filter(|entry| {
+                        let clean = entry.trim_end_matches('/');
+                        clean != prefix && !clean.starts_with(&nested)
+                    })
+                    .collect();
+                if kept.is_empty() {
+                    env.remove(key);
+                } else {
+                    env.insert(key.to_string(), kept.join(":"));
+                }
+            }
+        }
+    }
     env
 }
 
@@ -717,6 +739,15 @@ mod tests {
     fn child_environment_preserves_bootstrap() {
         let mut base = BTreeMap::new();
         base.insert("APPIMAGE".to_string(), "/opt/bfe.AppImage".to_string());
+        base.insert("APPDIR".to_string(), "/tmp/.mount_bfe123".to_string());
+        base.insert(
+            "PATH".to_string(),
+            "/tmp/.mount_bfe123/usr/bin:/usr/local/bin:/usr/bin".to_string(),
+        );
+        base.insert(
+            "LD_LIBRARY_PATH".to_string(),
+            "/tmp/.mount_bfe123/usr/lib:/tmp/.mount_bfe123".to_string(),
+        );
 
         let env1 = child_environment(&ChildEnvOptions {
             base_env: base,
@@ -737,6 +768,12 @@ mod tests {
             env1.get("BFE_APPIMAGE").map(|s| s.as_str()),
             Some("/opt/bfe.AppImage")
         );
+        assert!(!env1.contains_key("APPDIR"));
+        assert_eq!(
+            env1.get("PATH").map(|s| s.as_str()),
+            Some("/usr/local/bin:/usr/bin")
+        );
+        assert!(!env1.contains_key("LD_LIBRARY_PATH"));
 
         // Second hop preserves original bootstrap values while updating launch token.
         let env2 = child_environment(&ChildEnvOptions {

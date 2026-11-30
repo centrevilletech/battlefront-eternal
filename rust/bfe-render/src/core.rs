@@ -131,6 +131,26 @@ pub(crate) struct Geometry<C: HasContext> {
     pub(crate) short: bool,
 }
 
+impl<C: HasContext> Geometry<C> {
+    pub(crate) fn set_index_count(&mut self, count: usize) {
+        let count = count.min(i32::MAX as usize) as i32;
+        self.index_count = count;
+        // A single whole-mesh group tracks the active index prefix as dynamic
+        // geometries (such as pooled character cloth) shrink or grow on reuse.
+        if let [(0, group_count)] = self.groups.as_mut_slice() {
+            *group_count = count;
+        }
+    }
+
+    pub(crate) fn draw_range(&self, group: usize, use_groups: bool) -> (i32, i32) {
+        if !use_groups || self.groups.is_empty() {
+            (0, self.index_count)
+        } else {
+            self.groups.get(group).copied().unwrap_or((0, self.index_count))
+        }
+    }
+}
+
 // What a phase counts. The first five are what the client has always read
 // (the near phase's world and instanced draws, its instances, program
 // switches and GL calls); each pass's draws follow, in pass order.
@@ -712,7 +732,11 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
     // geometries retain their indexed-triangle default.
     // A native dynamic descriptor retains its allocated index storage while
     // changing the admitted draw prefix, as CrowdShadows.pack formerly did.
-    pub fn geometry_count(&mut self,id:u32,count:usize){if let Some(g)=self.geometries.get_mut(id as usize){g.index_count=count.min(i32::MAX as usize) as i32;}}
+    pub fn geometry_count(&mut self, id: u32, count: usize) {
+        if let Some(g) = self.geometries.get_mut(id as usize) {
+            g.set_index_count(count);
+        }
+    }
 
     pub fn geometry_primitive(&mut self, g: u32, mode: u32, first: i32, indexed: bool, width: f32) {
         let geo = &mut self.geometries[g as usize];
@@ -809,7 +833,8 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, data, glow::DYNAMIC_DRAW);
             gl.bind_vertex_array(None);
         }
-        geo.index_count = data.len() as i32 / geo.index_bytes;
+        let count = (data.len() as i32 / geo.index_bytes).max(0) as usize;
+        geo.set_index_count(count);
         self.stats.gl_calls += 4;
     }
 
@@ -1201,10 +1226,9 @@ mod teardown_tests {
     unsafe extern "system" fn image(_: u32, _: i32, _: i32, _: i32, _: i32, _: i32, _: u32, _: u32, _: *const c_void) {}
     unsafe extern "system" fn parameter(_: u32, _: u32, _: i32) {}
 
-    #[test]
-    fn dropping_the_renderer_deletes_every_object_it_made() {
+    fn synthetic_gl() -> glow::Context {
         // SAFETY: each address has the signature glow expects; only this thread calls them.
-        let gl = unsafe {
+        unsafe {
             glow::Context::from_loader_function(|name| match name {
                 "glGetString" => string as *const c_void,
                 "glGetIntegerv" => integer as *const c_void,
@@ -1218,8 +1242,12 @@ mod teardown_tests {
                 "glTexParameteri" => parameter as *const c_void,
                 _ => std::ptr::null(),
             })
-        };
-        let mut core = Core::new(gl, NoMulti, 4, 4);
+        }
+    }
+
+    #[test]
+    fn dropping_the_renderer_deletes_every_object_it_made() {
+        let mut core = Core::new(synthetic_gl(), NoMulti, 4, 4);
         let g = core.add_geometry();
         core.geometry_buffer(g, &[0; 16]);
         let buffer = unsafe { core.gl.create_buffer().unwrap() };
@@ -1235,5 +1263,33 @@ mod teardown_tests {
             assert!(d.live.is_empty(), "still alive: {:?}", d.live);
             assert_eq!(d.double, 0);
         });
+    }
+
+    #[test]
+    fn geometry_count_updates_a_single_whole_mesh_group_for_reused_draws() {
+        let mut core = Core::new(synthetic_gl(), NoMulti, 4, 4);
+
+        // A pooled dynamic geometry registered with one capacity group shrinks
+        // and grows its drawn range when smaller or larger meshes reuse it.
+        let pooled = core.add_geometry();
+        core.geometry_group(pooled, 0, 120);
+        core.geometry_count(pooled, 36);
+        assert_eq!(core.geometries[pooled as usize].draw_range(0, true), (0, 36));
+        assert_eq!(core.geometries[pooled as usize].draw_range(0, false), (0, 36));
+        core.geometry_count(pooled, 90);
+        assert_eq!(core.geometries[pooled as usize].draw_range(0, true), (0, 90));
+
+        // A group-less dynamic geometry also draws its active index count.
+        let ungrouped = core.add_geometry();
+        core.geometry_count(ungrouped, 24);
+        assert_eq!(core.geometries[ungrouped as usize].draw_range(0, true), (0, 24));
+
+        // A multi-group static mesh retains its individual material ranges.
+        let static_mesh = core.add_geometry();
+        core.geometry_group(static_mesh, 0, 30);
+        core.geometry_group(static_mesh, 30, 60);
+        core.geometry_count(static_mesh, 90);
+        assert_eq!(core.geometries[static_mesh as usize].draw_range(0, true), (0, 30));
+        assert_eq!(core.geometries[static_mesh as usize].draw_range(1, true), (30, 60));
     }
 }

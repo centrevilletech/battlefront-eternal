@@ -170,6 +170,7 @@ pub(super) fn observed<R>(
     slot_icons: [&str; 2],
     cockpit: Option<&super::flight::Cockpit<'_>>,
     camera: Option<&crate::scene::View>,
+    flag_anchors: &[[f32; 3]],
     seated: super::ground::Seated,
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
@@ -274,8 +275,14 @@ pub(super) fn observed<R>(
     let flags: SmallVec<[_; 4]> = observed
         .flags()
         .iter()
-        .map(|g| {
+        .enumerate()
+        .map(|(i, g)| {
             let at = [g.position[0] as f32, g.position[2] as f32];
+            let anchor = flag_anchors.get(i).copied().unwrap_or_else(|| {
+                let lift = if g.carrier.is_some() { 2.35 } else { 0.95 };
+                [g.position[0] as f32, (g.position[1] + lift) as f32, g.position[2] as f32]
+            });
+            let projected = camera.and_then(|cam| name_point(cam, anchor));
             Flag {
                 team: g.team,
                 map: point(projection, at, at),
@@ -284,6 +291,9 @@ pub(super) fn observed<R>(
                 dropped: g.dropped,
                 icon: if observed.map_hidden { "" } else { g.map_icon.as_deref().unwrap_or("") },
                 icon_scale: g.map_scale.unwrap_or(1.) as f32,
+                screen: projected.map(|(xy, _)| xy),
+                screen_distance: projected.map_or(0.0, |(_, dist)| dist as f32),
+                home_in: g.home_in.map(|secs| secs as f32),
             }
         })
         .collect();

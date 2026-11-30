@@ -13,6 +13,7 @@ content-addressed update payload packer (build/native/update-payload.py):
     resources/
       bfe-tree.json
       bfe-release.json           (when build/bfe-release.json is present)
+      whats-new.txt              (the release's headlines, build/native/whats-new.txt)
       tools/
         *.py
         content-version.json
@@ -354,6 +355,13 @@ def stage_tree(
     assets_dst = resources / 'assets'
     shutil.copytree(assets_src, assets_dst, symlinks=True)
     populate_hicolor_icons(assets_dst / 'icons' / 'hicolor', repo_root)
+
+    # The release's headlines: the game shows them after it updates, and the version before it
+    # reads them through the release's manifest to say what the update brings.
+    notes_src = repo_root / 'build' / 'native' / 'whats-new.txt'
+    if notes_src.is_file():
+        shutil.copy2(notes_src, resources / 'whats-new.txt')
+        (resources / 'whats-new.txt').chmod(0o644)
 
     rel_src = release_json if release_json is not None else (repo_root / 'build' / 'bfe-release.json')
     if rel_src and rel_src.is_file():

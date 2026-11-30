@@ -187,15 +187,25 @@ never enters it. The client hello keeps `protocol`, `profile`, `simulation`,
 
 The server's admission of a 2005 match runs in this order:
 
-1. A protocol, profile or simulation mismatch gets the existing version
+1. The transport's own limits: a server at its session limit ("The server
+   is full.") or too many sessions from one IPv4 address or IPv6 `/64`
+   ("Too many players are connected from your network."), close code 4.
+2. A protocol, profile or simulation mismatch gets the existing version
    refusal (close code 3).
-2. Ban and capacity (close code 4).
-3. A hello without `battle`, or one naming another match (including another
+3. On a server with a password, a hello without `password` ("This server
+   needs a password.") or with the wrong one ("Wrong password."), close
+   code 4. A password check (`"check": true`) that gets this far is answered
+   "Password accepted." with close code 4 and is never admitted.
+4. A banned identity, close code 4.
+5. Capacity, close code 4: "The server is full." for a player, and for a
+   spectator an unknown view, a world view the server does not allow, or
+   all 8 spectator slots taken.
+6. A hello without `battle`, or one naming another match (including another
    match of the same selection): close code 4 with reason `match-changed`.
    A malformed request: close code 2.
-4. A required revision the client does not read: close code 3 with the
-   update text of rule 3 above.
-5. The role. A client whose `content` is the match's verified digest plays.
+7. A required revision the client does not read: close code 3 with the
+   update text of revision rule 3 above.
+8. The role. A client whose `content` is the match's verified digest plays.
    Any other client sits the battle out: `missing-content` without a digest,
    `content-mismatch` with another one. An operator's configured content
    label never stands in for the digest.

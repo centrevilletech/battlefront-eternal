@@ -126,6 +126,40 @@ class MovieArchiveTests(unittest.TestCase):
                 self.assertFalse({"file", "settings", "bytes", "kind"} & set(entry))
             self.assertEqual(sorted(p.name for p in out.iterdir()), ["manifest.json"], "nothing decoded or encoded; the old copy gone")
 
+    def test_mod_movie_index_records_portable_relative_paths(self):
+        import os
+        data = mvs([(fnv1a('syn1fly'), bink(size=200), 0)])
+        with tempfile.TemporaryDirectory(prefix="bfe_host_leak_mov_") as tmp:
+            root = Path(tmp)
+            game = root / "Game" / "GameData" / "Data" / "_LVL_PC"
+            game.mkdir(parents=True)
+            manifests = []
+            for profile in ("profile_alpha", "profile_beta"):
+                addon = root / profile / "mods" / "syn-mod" / "source" / "wrap" / "syn1"
+                movie_file = addon / "Data" / "_lvl_pc" / "Movies" / "syn1.mvs"
+                movie_file.parent.mkdir(parents=True)
+                (addon / "addme.script").write_bytes(b"ucfb")
+                movie_file.write_bytes(data)
+                index = movie_index(data)
+                catalog = {"syn1fly": {**index[0], "file": "syn1fly.bik", "archive": str(movie_file)}}
+                public = root / profile / "public"
+                with mock.patch.dict(os.environ, {"BFE_MOD_ADDONS": str(addon)}):
+                    manifest = write_movie_index(catalog, game=game, public=public)
+                raw = (public / "common" / "shell" / "movies" / "manifest.json").read_text(encoding="utf-8")
+                self.assertEqual(manifest["movies"]["syn1fly"]["source"]["archive"], "AddOn/syn1/Data/_lvl_pc/Movies/syn1.mvs")
+                self.assertNotIn("bfe_host_leak_mov_", raw)
+                self.assertNotIn(str(Path.home()), raw)
+                manifests.append(raw)
+            self.assertEqual(manifests[0], manifests[1])
+            loose = root / "outside" / "loose.mvs"
+            loose.parent.mkdir(parents=True)
+            loose.write_bytes(data)
+            loose_manifest = write_movie_index(
+                {"syn1fly": {**movie_index(data)[0], "file": "syn1fly.bik", "archive": str(loose)}},
+                game=game, public=root / "loose_public",
+            )
+            self.assertEqual(loose_manifest["movies"]["syn1fly"]["source"]["archive"], "loose.mvs")
+
     def test_a_bad_offset_is_an_error(self):
         data = bytearray(mvs([(1, bink(size=64), 0)]))
         data[data.index(b'BIKi')] = ord('X')

@@ -155,6 +155,11 @@ def resolve_fpm_archive(game_dir, source):
         return None, None
     segs[-1] = segs[-1] if segs[-1].lower().endswith(".lvl") else f"{segs[-1]}.lvl"
     resolved = _find_case_insensitive(game_dir, ["fpm", *segs])
+    if resolved is None:
+        # A mod's soldiers can carry first-person arms in its add-ons (tools/zero_mod2.py).
+        import zero_addon
+        found = (_find_case_insensitive(add_on.root, ["fpm", *segs]) for add_on in zero_addon.mod_add_ons())
+        resolved = next((path for path in found if path), None)
     return resolved, model_name
 
 
@@ -780,16 +785,23 @@ def _collect_classes_from_prepared(public_dir, side_filter=None):
 
 def _collect_classes_from_archives(game_dir, sides_units):
     """Read class records directly from `ingame.lvl` and `side/<side>.lvl` archives."""
+    import zero_addon
     ingame_path = _find_case_insensitive(game_dir, ["ingame.lvl"])
     shared = []
     if ingame_path and ingame_path.is_file():
         data = read_resource(ingame_path)
         shared.append((data, _all_sections(data)))
+    # A mod's armies come from its add-ons and take parent classes from the game's armies its
+    # missions read (tools/zero_mod2.py).
+    mod = zero_addon.is_mod_run()
+    for parent in (p for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if mod and p.strip()):
+        data = read_resource(Path(parent))
+        shared.append((data, _all_sections(data)))
 
     records = {}
     for side, wanted in sides_units.items():
         side_l = side.lower()
-        side_path = _find_case_insensitive(game_dir, ["side", f"{side_l}.lvl"])
+        side_path = zero_addon.side_archive(side_l, game_dir) if mod else _find_case_insensitive(game_dir, ["side", f"{side_l}.lvl"])
         if not side_path or not side_path.is_file():
             raise ValueError(f"missing requested first-person side archive {side_l}")
         sdata = read_resource(side_path)
@@ -955,6 +967,10 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
 
         archive_path, model_name = resolve_fpm_archive(game_dir, spec["source"])
         if archive_path is None or not archive_path.is_file():
+            if os.environ.get("BFE_MOD_ADDONS") or os.environ.get("BFE_MOD_REPLACES"):
+                # A mod's soldier whose arms neither the game nor the add-on holds is seen from behind.
+                third_person_only[class_key] = f"first-person arms {spec['source']} are not in the game or the add-on"
+                continue
             raise ValueError(f"{class_key}: missing archive for {spec['source']}")
 
         cache_key = str(archive_path)

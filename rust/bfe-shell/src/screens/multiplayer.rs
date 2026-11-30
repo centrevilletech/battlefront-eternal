@@ -909,6 +909,12 @@ impl ShellApp {
                     }
                     self.pending_action = Some(ShellAction::HostCloseDecision(selected));
                 }
+                PopupState::Choice { kind, buttons, selected, .. } => {
+                    self.popup = None;
+                    let last = buttons.len().saturating_sub(1);
+                    self.sound_queue.push(if selected == last && last > 0 { "shell_menu_cancel" } else { "shell_menu_accept" });
+                    self.pending_action = Some(ShellAction::Choice(kind, selected.min(last)));
+                }
             }
             return;
         }
@@ -957,6 +963,10 @@ impl ShellApp {
                         self.sound_queue.push("shell_menu_enter");
                         self.push_screen(ScreenId::Multiplayer);
                     }
+                    "mods" => {
+                        self.sound_queue.push("shell_menu_enter");
+                        self.push_screen(ScreenId::Mods);
+                    }
                     "replays" => {
                         self.sound_queue.push("shell_menu_enter");
                         self.pending_action = Some(ShellAction::OpenReplays);
@@ -980,6 +990,10 @@ impl ShellApp {
                                 TransferKind::Import
                             },
                         ));
+                    }
+                    // GAME CONTENT: verify, repair, add Enhanced Sound, or prepare again.
+                    "game-content" => {
+                        self.manage_content();
                     }
                     // ADD A GAME: the first run for the game the player has not prepared.
                     "add-game" => {
@@ -1043,9 +1057,13 @@ impl ShellApp {
                     // `CREDITS` opens a notice popup describing Battlefront Eternal.
                     "credits" => {
                         self.sound_queue.push("shell_menu_enter");
-                        self.popup = Some(PopupState::Notice {
-                            message: "BATTLEFRONT ETERNAL\nA fan-made mod for the Steam versions of\nStar Wars: Battlefront (2004) and Battlefront II (2005).\nBattlefront II support is planned.".to_string(),
-                        });
+                        let mut message = "BATTLEFRONT ETERNAL\nA fan-made mod for the Steam versions of\nStar Wars: Battlefront (2004) and Battlefront II (2005).\nBattlefront II support is planned.".to_string();
+                        // The installed mods' authors are credited here too.
+                        if !self.mod_credits.is_empty() {
+                            message.push_str("\n\nMODS\n");
+                            message.push_str(&self.mod_credits.join("\n"));
+                        }
+                        self.popup = Some(PopupState::Notice { message });
                     }
                     _ => {}
                 }
@@ -1163,6 +1181,8 @@ impl ShellApp {
             ScreenId::DirectConnect => self.submit_direct(false),
             // `HostDialog`: Enter starts the hosted session with the form's choices.
             ScreenId::HostDialog => self.execute_host(),
+            // The mod manager's keys are the client's (it owns the manager's model).
+            ScreenId::Mods => {}
             ScreenId::Popup => {}
         }
     }
