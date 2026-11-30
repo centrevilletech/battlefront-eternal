@@ -457,13 +457,22 @@ def remove_map(map_id):
 EXTRACTION_MB = {"swbf1": 500, "swbf2": 350}
 
 
-def extraction_workers(jobs, free=None, total=None):
+def extraction_workers(jobs, free=None, total=None, running=0):
     """Extractions side by side: as many as the cores allow, at most six, that the tools' memory
-    (tool_budget: what is free, at most the ceiling) holds at EXTRACTION_MB each; at least two,
-    jobs permitting. The 2005 game's extractions ran two at a time on every computer before (when
-    each held its archives, up to 2.3 GB)."""
+    holds at EXTRACTION_MB each; at least two, jobs permitting. The tools' memory: what is free now
+    and what the `running` extractions were planned at (no longer free, but theirs), less the
+    smallest reserve (zero_memory.RESERVE_MIN), at most the ceiling. An extraction is short and its
+    archives are mapped from the files (only its private memory counts): the eighth of the computer
+    the sound stage keeps free held a 12-core computer with 2.6 GB free to two maps at a time, while
+    the effects packs beside them ran twelve at once (2005, 529 s of which 360 s two at a time).
+    The 2005 game's extractions ran two at a time on every computer before (when each held its
+    archives, up to 2.3 GB)."""
     per = EXTRACTION_MB["swbf2" if zero_family.is_swbf2() else "swbf1"] * zero_memory.MB
-    return max(min(2, jobs), min(jobs, tool_budget(jobs, free, total) // per, 6))
+    if free is None:
+        free = zero_memory.available()
+    room = zero_memory.UNKNOWN if free is None else free + running * per - zero_memory.RESERVE_MIN
+    budget = min(max(512 * zero_memory.MB, room), ceiling(jobs))
+    return max(min(2, jobs), min(jobs, budget // per, 6))
 
 
 def step(key, phase, label, weight, available, action, after=(), cores=1, maps=(), group=None):
@@ -862,7 +871,7 @@ def run_steps(steps, jobs, finish, workers=None):
         while pending or running:
             used = sum(needs(item)["cores"] for item, _ in running.values())
             extractions = sum(1 for item, _ in running.values() if batch_of(item[0]))
-            limit = extraction_workers(jobs) if workers is None else workers
+            limit = extraction_workers(jobs, running=extractions) if workers is None else workers
             # Twice the equal split: an extraction spends part of its time in Python, so encoders a little
             # over the cores keep them busy (one each left a third of them idle).
             TEXTURE_SHARE[0] = max(2, 2 * jobs // max(1, limit))

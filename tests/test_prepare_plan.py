@@ -305,6 +305,19 @@ class TexturesLaterTests(unittest.TestCase):
             self.assertFalse(prepare.textures_later(SimpleNamespace(core_only=False)))
 
 
+class ExtractionMemoryTests(unittest.TestCase):
+    def test_a_computer_with_little_free_memory_still_runs_several_maps(self):
+        GB = prepare.zero_memory.GB
+        with unittest.mock.patch.object(prepare.zero_family, "is_swbf2", return_value=True):
+            # The 12-core player computer with 2.6 GB free of 16 GB ran its 2005 maps two at a time.
+            self.assertEqual(prepare.extraction_workers(12, free=int(2.6 * GB), total=16 * GB), 4)
+            # Those running count as the tools' own, not as taken: the same answer with two running.
+            running = 2 * prepare.EXTRACTION_MB["swbf2"] * prepare.zero_memory.MB
+            self.assertEqual(prepare.extraction_workers(12, free=int(2.6 * GB) - running, total=16 * GB, running=2), 4)
+            # Nearly nothing free: two, as always.
+            self.assertEqual(prepare.extraction_workers(12, free=GB, total=16 * GB), 2)
+
+
 class ImportMigrationTests(unittest.TestCase):
     def test_old_maps_are_rebuilt_without_reextracting_armies_or_audio(self):
         import json
