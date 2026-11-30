@@ -37,11 +37,14 @@ segments, loops and fades.
 import argparse
 import json
 import mmap
+import os
 import struct
 import subprocess
 import sys
+import threading
 import zlib
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import zero_addon
@@ -172,8 +175,11 @@ def write_picture(path, width, height, rgba):
         return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
 
     header = struct.pack(">IIBBBBB", width, height, 8, 2 if opaque else 6, 0, 0, 0)
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    # Through a file of its own, so a stopped run never leaves a cut picture that a later one keeps.
+    part = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.part")
+    part.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
                      + chunk(b"IEND", b""))
+    os.replace(part, path)
 
 
 # ---------------------------------------------------------------- text
@@ -708,14 +714,30 @@ def write_load_pictures(screen, maps, game=GAME, public=PUBLIC):
         if entry["planetTexture"]:
             names.add(Path(entry["planetTexture"]).stem)
         wanted.setdefault(resolve(game, zero_family.profile().load_dir, f"{map_id}.lvl"), set()).update(names)
-    written = []
-    for archive, names in wanted.items():
-        missing = {name for name in names if not (out / f"{name}.png").exists()}
-        if not missing or not archive.exists():
-            continue
+    def write_from(archive, missing):
+        done = []
         for name, (width, height, rgba) in textures_named(archive.read_bytes(), missing).items():
             write_picture(out / f"{name}.png", width, height, rgba)
-            written.append(name)
+            done.append(name)
+        return done
+
+    work = []
+    claimed = set()
+    for archive, names in wanted.items():
+        # A picture two archives hold (the galaxy) is written from the first, as before.
+        missing = {name for name in names if not (out / f"{name}.png").exists()} - claimed
+        if missing and archive.exists():
+            work.append((archive, missing))
+            claimed |= missing
+    # Every map's pictures side by side: the catalog runs alone at the start, and decoding and
+    # compressing them let go of the interpreter.
+    with ThreadPoolExecutor(max(1, min(len(work), os.cpu_count() or 1))) as pool:
+        written = [name for done in pool.map(lambda item: write_from(*item), work) for name in done]
+    # A name its first archive did not hold after all: from the next that does, in order.
+    for archive, names in wanted.items():
+        missing = {name for name in names if not (out / f"{name}.png").exists()}
+        if missing and archive.exists():
+            written += write_from(archive, missing)
     return written
 
 
