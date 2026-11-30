@@ -87,6 +87,24 @@ def finite(value):
     return n
 
 
+# One number as C's scanf %f takes it: leading white space skipped, then the longest decimal number.
+SCANNED_NUMBER = re.compile(r"\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)")
+
+
+def scanned_numbers(text, count):
+    """The first `count` numbers of `text` as the game reads an attachment offset ("%f %f %f"): each
+    number ends where its digits do, so "-3.0961-3.2369 -2.2966" (an Imperial TIE fighter's contrail,
+    two numbers run together) is three numbers. Raises ValueError when fewer than `count` are there."""
+    numbers, pos = [], 0
+    while len(numbers) < count:
+        match = SCANNED_NUMBER.match(text, pos)
+        if not match:
+            raise ValueError(f"needs {count} numbers: {text!r}")
+        numbers.append(finite(match[1]))
+        pos = match.end()
+    return numbers
+
+
 def read_config(data, start, end):
     """Check the bounds of each scope before the shared config reader enters it."""
     pending = [(start, end, 0)]
@@ -405,10 +423,10 @@ def mounting_points(classes, rigs, skipped=None):
                     continue
                 shift = IDENTITY.copy()
                 if "AttachOffset" in fields:
-                    offset = [finite(v) for v in fields["AttachOffset"].split()]
-                    if len(offset) != 3:
-                        raise ValueError("attachment offset needs three coordinates")
-                    shift[12:15] = offset
+                    try:
+                        shift[12:15] = scanned_numbers(fields["AttachOffset"], 3)
+                    except ValueError as error:
+                        raise ValueError(f"attachment offset needs three coordinates ({error})") from None
                 for key in ("StartPercent", "StopPercent", "EffectScale", "InheritVelocity",
                             "EffectMinScale", "EffectMaxScale", "EffectScaleStart", "EffectMinSpeed"):
                     if key in fields:
