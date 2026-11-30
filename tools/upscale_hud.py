@@ -60,6 +60,19 @@ def make(common, output, name, relative, scale, before):
     return relative, {"file": filename, "width": image.width, "height": image.height, "sha256": digest}
 
 
+# Atlases made at once: each holds its 4x image and the encoder's buffers (a 1024x1024 font page is 64 MB
+# enlarged), so a few at a time whatever the cores (fifty at once took the shared step from 208 MB to 1.3 GB).
+MOST_AT_ONCE = 4
+
+
+def usable_cores():
+    """The cores this process may run on (its CPU set where the system says), not every core there is."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
 def convert(common, scale=4, jobs=None):
     common = Path(common)
     data = json.loads((common / "common.json").read_text())
@@ -72,7 +85,7 @@ def convert(common, scale=4, jobs=None):
     wanted = [(name, data["textures"][name]) for name in sorted(names) if data["textures"].get(name)]
     manifest = {"version": 1, "scale": scale, "textures": {}}
     # Pillow lets go of the interpreter while it resizes and encodes: the atlases are made side by side.
-    with ThreadPoolExecutor(max(1, jobs or os.cpu_count() or 1)) as pool:
+    with ThreadPoolExecutor(max(1, jobs or min(MOST_AT_ONCE, usable_cores()))) as pool:
         made = list(pool.map(lambda item: make(common, output, *item, scale, before), wanted))
     for relative, record in made:
         manifest["textures"][relative] = record
@@ -85,6 +98,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--common", type=Path, default=Path("public/common"))
     parser.add_argument("--scale", type=int, choices=(2, 4), default=4)
-    parser.add_argument("--jobs", type=int, help="atlases made at once (default: one per core)")
+    parser.add_argument("--jobs", type=int, help="atlases made at once (default: one per core, at most MOST_AT_ONCE)")
     args = parser.parse_args()
     convert(args.common, args.scale, args.jobs)

@@ -700,6 +700,18 @@ def loading_screen(entries, locl):
     return screen, maps
 
 
+# Pictures decoded and compressed at once (each holds its decoded image and the decoder's tables).
+PICTURES_AT_ONCE = 8
+
+
+def usable_cores():
+    """The cores this process may run on (its CPU set where the system says), not every core there is."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
 def write_load_pictures(screen, maps, game=GAME, public=PUBLIC):
     """The loading screen's pictures: the simple backdrop, and each map's
     planet and stage pictures from Load/<map>.lvl (the galaxy, which every
@@ -731,7 +743,7 @@ def write_load_pictures(screen, maps, game=GAME, public=PUBLIC):
             claimed |= missing
     # Every map's pictures side by side: the catalog runs alone at the start, and decoding and
     # compressing them let go of the interpreter.
-    with ThreadPoolExecutor(max(1, min(len(work), os.cpu_count() or 1))) as pool:
+    with ThreadPoolExecutor(max(1, min(len(work), PICTURES_AT_ONCE, usable_cores()))) as pool:
         written = [name for done in pool.map(lambda item: write_from(*item), work) for name in done]
     # A name its first archive did not hold after all: from the next that does, in order.
     for archive, names in wanted.items():

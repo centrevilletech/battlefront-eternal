@@ -38,7 +38,6 @@ import argparse
 import hashlib
 import math
 import json
-import os
 import re
 import struct
 from concurrent.futures import ThreadPoolExecutor
@@ -484,7 +483,7 @@ def loading_screen(lvl_pc, language="english"):
 
 def write_loading_screen(lvl_pc, out, language="english"):
     """Publish complete source-qualified pictures before replacing load2.json."""
-    from zero_shell import write_picture
+    from zero_shell import PICTURES_AT_ONCE, usable_cores, write_picture
 
     sets = picture_sets(lvl_pc)
     screen = _loading_screen(lvl_pc, language, sets)
@@ -512,7 +511,7 @@ def write_loading_screen(lvl_pc, out, language="english"):
         return rel
 
     # Hundreds of pictures at full compression: side by side (compressing lets go of the interpreter).
-    with ThreadPoolExecutor(max(1, min(len(pictures), os.cpu_count() or 1))) as pool:
+    with ThreadPoolExecutor(max(1, min(len(pictures), PICTURES_AT_ONCE, usable_cores()))) as pool:
         written = list(pool.map(write_one, pictures))
     if set(written) != wanted:
         raise ConfigError("missing referenced loading pictures")
