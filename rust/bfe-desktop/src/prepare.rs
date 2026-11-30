@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -647,6 +648,36 @@ pub fn create_snapshot() -> PrepareSnapshot {
 }
 
 /// Appends one line to the run's log file, when there is one.
+/// The first line of a preparation's log: the program's version, the system, the cores, the
+/// free space where the content goes and when the run started (Unix seconds, as the tools'
+/// events count time). Nothing about the player.
+pub fn run_header(content_dir: &Path) -> String {
+    let version = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .and_then(|dir| crate::launch::read_release_info(&dir).version)
+        .unwrap_or_else(|| "development build".into());
+    let cores = thread::available_parallelism().map_or(0, usize::from);
+    let mut at = content_dir;
+    while !at.exists() {
+        match at.parent() {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    let free = fs4::available_space(at)
+        .map(|bytes| format!("{:.1} GB free", bytes as f64 / 1_073_741_824.))
+        .unwrap_or_else(|_| "free space unknown".into());
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |d| d.as_secs_f64());
+    format!(
+        "Battlefront Eternal {version} on {} {}, {cores} logical cores, content drive {free}, started {started:.0}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
 fn log_line(log: &Option<Arc<Mutex<fs::File>>>, line: &str) {
     if let Some(file) = log {
         if let Ok(mut file) = file.lock() {
@@ -1393,6 +1424,10 @@ pub struct PrepareSession {
     /// Receiver that yields a cloned [`PrepareSnapshot`] after each event.
     pub events: Receiver<PrepareSnapshot>,
     child: Arc<Mutex<Option<Child>>>,
+    /// Set once the tools have exited and their output is read: the 2005 tree's lock is released.
+    exited: Arc<AtomicBool>,
+    /// The run's log (`logs/prepare.log`), where the client adds what it saw ([`PrepareSession::note`]).
+    log: Option<Arc<Mutex<fs::File>>>,
 }
 
 impl PrepareSession {
@@ -1542,6 +1577,10 @@ impl PrepareSession {
             fs::create_dir_all(path.parent()?).ok()?;
             fs::File::create(path).ok().map(|file| Arc::new(Mutex::new(file)))
         });
+        // What a stranger's log needs first: this program's version, the system, its cores and
+        // the room on the drive the content goes to (the tools' first line adds the system's
+        // version, memory and the drive's kind).
+        log_line(&log, &run_header(&opts.content_dir));
         log_line(
             &log,
             &format!(
@@ -1589,6 +1628,7 @@ impl PrepareSession {
 
         let stderr_snapshot = Arc::clone(&snapshot);
         let stderr_log = log.clone();
+        let session_log = log.clone();
         let stderr_reader = thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 log_line(&stderr_log, &line);
@@ -1599,6 +1639,8 @@ impl PrepareSession {
         });
         let snap_clone = Arc::clone(&snapshot);
         let child_wait = Arc::clone(&child_arc);
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&exited);
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
@@ -1651,6 +1693,7 @@ impl PrepareSession {
             drop(held_lock);
             // Preserve the final diagnostic lines before publishing failure.
             let _ = stderr_reader.join();
+            exited_flag.store(true, Ordering::Release);
             if let Ok(mut snap) = snap_clone.lock() {
                 if let Some(Ok(status)) = result {
                     if !status.success()
@@ -1681,7 +1724,21 @@ impl PrepareSession {
             snapshot,
             events: rx,
             child: child_arc,
+            exited,
+            log: session_log,
         })
+    }
+
+    /// Whether the tools have exited and their last output is read (the 2005 tree's lock with
+    /// them): another run may start in the same folder.
+    pub fn exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
+    }
+
+    /// Adds a line of the client's own to the run's log (what it saw: a run past its time, one
+    /// that stopped reporting, the player's PLAY NOW).
+    pub fn note(&self, line: &str) {
+        log_line(&self.log, &format!("client: {line}"));
     }
 
     /// Terminates the running `prepare.py` process if it is still active.
@@ -1696,6 +1753,20 @@ impl PrepareSession {
                 // PID identifies only the preparation tree owned by this session.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGTERM);
+                }
+                // Windows ends only the process it is asked to: the tools' own workers (the sound
+                // service, its encoders) would live on, writing and holding files in the folder.
+                // taskkill ends the whole tree.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = Command::new("taskkill")
+                        .args(["/T", "/F", "/PID", &child.id().to_string()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                        .status();
                 }
                 let _ = child.kill();
             }
