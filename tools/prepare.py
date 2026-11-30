@@ -58,6 +58,17 @@ is complete when the game's own content is. A failed add-on sound step
 (audio) or effects (environment) leaves only that part out. Every run tries
 them again.
 
+BFE_DEFER_EXTRAS=1 in the environment leaves every optional step ("extra":
+the Enhanced sound, the KTX2 textures) for a later run and finishes the record
+as complete without them: the desktop app's PLAY NOW, once the core is done.
+The Enhanced sound is recorded as missing (extras), so a later run adds it.
+BFE_LOW_PRIORITY=1 runs the tools at a lower priority (below normal on
+Windows, niceness 10 elsewhere); the steps they start inherit it.
+
+The first line a run prints describes the computer (system, cores, memory,
+free disk and the drive's kind where cheaply known) for a prepare.log a player
+sends.
+
 --check looks at the installation and stops there, writing nothing: one
 "check" event (tools/prepare_check.py), with how much a run would prepare
 (counts) for the desktop app's estimate.
@@ -1260,7 +1271,82 @@ def maintain_sound(args, *, locked=False):
             lock.close()
 
 
+def deferring_extras():
+    """The desktop app asked for the core only, finished as complete (PLAY NOW): the optional steps
+    wait for a later run."""
+    return os.environ.get("BFE_DEFER_EXTRAS") == "1"
+
+
+def lower_priority():
+    """BFE_LOW_PRIORITY=1: this process and every tool it starts run below normal priority."""
+    if os.environ.get("BFE_LOW_PRIORITY") != "1":
+        return
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            BELOW_NORMAL_PRIORITY_CLASS = 0x4000
+            kernel = ctypes.windll.kernel32
+            kernel.SetPriorityClass(kernel.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
+        else:
+            os.nice(10)
+    except (OSError, AttributeError, ValueError):
+        pass
+
+
+def drive_kind(path):
+    """The kind of drive `path` is on, where the system says cheaply: "SSD" or "HDD" on Linux (the
+    block device's rotational flag), the drive type on Windows ("fixed", "removable", "network"),
+    else None."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            root = os.path.splitdrive(os.path.abspath(path))[0] + "\\"
+            kinds = {2: "removable", 3: "fixed", 4: "network", 5: "optical", 6: "RAM disk"}
+            return kinds.get(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)))
+        if sys.platform.startswith("linux"):
+            device = os.stat(path).st_dev
+            base = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}")
+            for folder in (base, base.resolve().parent):
+                flag = folder / "queue" / "rotational"
+                if flag.is_file():
+                    return "HDD" if flag.read_text().strip() == "1" else "SSD"
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
+def describe_computer():
+    """One line on the computer for a stranger's prepare.log: system and its version, cores,
+    memory, free disk where the output goes and the drive's kind. Nothing personal."""
+    import platform
+    gb = 1024 ** 3
+    parts = [f"{platform.system()} {platform.release()} ({platform.version()}, {platform.machine()})",
+             f"Python {platform.python_version()}", f"{os.cpu_count() or '?'} cores"]
+    try:
+        total, free = zero_memory.memory()
+    except Exception:  # noqa: BLE001 - a description must never stop the run
+        total, free = None, None
+    if total:
+        parts.append(f"memory {total / gb:.1f} GB" + (f", {free / gb:.1f} GB free" if free else ""))
+    folder = PUBLIC
+    while not folder.exists() and folder.parent != folder:
+        folder = folder.parent
+    try:
+        parts.append(f"disk {shutil.disk_usage(folder).free / gb:.1f} GB free")
+    except OSError:
+        pass
+    kind = drive_kind(folder)
+    if kind:
+        parts.append(f"drive {kind}")
+    return "computer: " + ", ".join(parts)
+
+
 def main():
+    lower_priority()
+    try:
+        say(describe_computer())
+    except Exception as error:  # noqa: BLE001 - a description must never stop the run
+        say(f"computer: not described ({error})")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--core-only", action="store_true", help="stop once the game is playable")
@@ -1270,6 +1356,9 @@ def main():
     parser.add_argument("--mod", action="store_true",
                         help="prepare a mod's add-on maps (BFE_MOD_ADDONS) into its own folder (tools/zero_mod1.py, zero_mod2.py)")
     args = parser.parse_args()
+    if deferring_extras():
+        # The Enhanced sound waits with the rest of the optional work; the record says it is missing.
+        args.no_enhanced_sound = True
 
     if args.check:
         report = check_install(args.jobs)
@@ -1430,6 +1519,10 @@ def prepare_all(args, *, stream_session=None):
             if args.no_enhanced_sound and key.startswith("audio:"):
                 if attempt:
                     off.append(key)
+                emit("step", key=key, label=label, phase=phase, weight=weight, status="off")
+                return False
+            if deferring_extras() and phase != "core":
+                # PLAY NOW: the textures wait for a later run, like the Enhanced sound above.
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="off")
                 return False
             if not available:
