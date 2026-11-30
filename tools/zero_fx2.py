@@ -188,6 +188,18 @@ def identifier(name):
     return name
 
 
+# The archives and class tables one run has read: a run prepares every mission of a map (__main__), and
+# its missions read the same archives.
+ARCHIVES = {}
+CLASSES = {}
+
+
+def archive(path):
+    if path not in ARCHIVES:
+        ARCHIVES[path] = read_archive(path)
+    return ARCHIVES[path]
+
+
 def sources(game, map_id, assets):
     import zero_addon
     family = profile(SWBF2)
@@ -205,7 +217,7 @@ def sources(game, map_id, assets):
         path = found.get(rel) if found.get(rel) and found[rel].is_file() else game_path(game, *Path(rel).parts)
         if path is None:
             raise FileNotFoundError(rel)
-        data = read_archive(path)
+        data = archive(path)
         # A map without a requested layer uses its root alone. A side without
         # individual package names is loaded whole.
         sections = package_sections(data, names)
@@ -213,7 +225,7 @@ def sources(game, map_id, assets):
             sections = sections[:1]
         result.append((data, sections))
     for path in family.shared_archive_paths(game):
-        data = read_archive(path)
+        data = archive(path)
         result.append((data, list(iter_all_archives(data))))
     return result
 
@@ -589,7 +601,7 @@ def write_pack(game, root, map_id, manifest):
     assets = mission_assets(manifest, identifier(map_id))
     archives = sources(game, map_id, assets)
     definitions, model_nodes, rigs, texture_nodes = resources(archives)
-    catalog = class_catalog(archives)
+    catalog = class_catalog(archives, CLASSES)
     world, spans = archives[0]
     instances = [obj for start, end in spans for tag, b, e in chunks(world, start, end) if tag == b"wrld"
                  for obj in instance_records(world, b, e, property_name)]
@@ -745,7 +757,9 @@ def add_step(steps, state, root, map_id, mission, action):
 if __name__ == "__main__":
     from ktx2 import encode_optional
     from zero_paths import GAME, PUBLIC
-    pack = write_pack(GAME, PUBLIC, sys.argv[1], json.loads(Path(sys.argv[2]).read_bytes()))
-    # The compressed copies of the pack's textures, made once the pack is in place: never inside its
-    # temporary folder, whose files are gone when it is (optional, as for the map's own textures).
-    encode_optional([pack])
+    # zero_fx2.py MAP MANIFEST...: the effect pack of each mission of the map, in one run.
+    for manifest in sys.argv[2:]:
+        pack = write_pack(GAME, PUBLIC, sys.argv[1], json.loads(Path(manifest).read_bytes()))
+        # The compressed copies of the pack's textures, made once the pack is in place: never inside its
+        # temporary folder, whose files are gone when it is (optional, as for the map's own textures).
+        encode_optional([pack])

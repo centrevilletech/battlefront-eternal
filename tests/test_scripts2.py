@@ -559,7 +559,8 @@ class StopAndResumeTests(unittest.TestCase):
             if tool == "zero_fp2.py":
                 return first_person_files(out)
             if tool == "zero_fx2.py":
-                return write_effect_pack(out, args[0], json.loads(Path(args[1]).read_bytes())["script"])
+                # One run writes the pack of every mission of the map.
+                return all(write_effect_pack(out, args[0], json.loads(Path(p).read_bytes())["script"]) for p in args[1:])
             stage = args[args.index("--only") + 1]
             if stage == "common":
                 ran.append("common")

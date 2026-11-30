@@ -284,15 +284,6 @@ def step_sizes(game, manifests_by_map):
     return sizes
 
 
-def first_failure(results):
-    """Run steps in order and stop at one that fails: its result, or the last one's."""
-    result = None
-    for result in results:
-        if not result:
-            return result
-    return result
-
-
 class Staged:
     """A step's result and the working folder its products wait in until they are installed."""
 
@@ -406,7 +397,7 @@ def prepare_opening(args, *, initializing=False):
                 missions = [manifest["script"] for manifest in manifests]
                 effect_records[f"effects:{map_id}"] = add_effect_step(
                     steps, state, PUBLIC, map_id, missions[0] if len(missions) == 1 else missions,
-                    lambda m=map_id, ps=tuple(paths): first_failure(run_core("zero_fx2.py", m, str(p)) for p in ps),
+                    lambda m=map_id, ps=tuple(paths): run_core("zero_fx2.py", m, *map(str, ps)),
                 )
                 inputs[map_id] = hashlib.sha256(b"\n".join(encoded)).hexdigest()
                 missions_of[key] = []
