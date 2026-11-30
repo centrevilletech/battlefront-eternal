@@ -1015,7 +1015,7 @@ READ = {}
 def read_once(path, digest=False):
     """path's text (or with digest, its SHA-256), read again only once the file has changed."""
     stat = path.stat()
-    key = (str(path), digest)
+    key = (path, digest)
     seen = READ.get(key)
     if seen is not None and seen[0] == (stat.st_ino, stat.st_mtime_ns, stat.st_size):
         return seen[1]
