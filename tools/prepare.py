@@ -1333,6 +1333,12 @@ def main():
     # Each texture is encoded once a run, whichever step meets it first (tools/ktx2.py shared_copies).
     texture_copies = PUBLIC / ".locks" / "ktx2"
     os.environ["BFE_KTX2_CACHE"] = os.fspath(texture_copies)
+    # Every tool a step starts is a new interpreter: the desktop app runs them without writing compiled
+    # code (its own folders may not be writable), so each compiled the tools again (0.2 s a tool, 1.7 s
+    # a sound worker). The run keeps it in its own folder instead, made by the first tool to need it.
+    compiled = PUBLIC / ".locks" / "pycache"
+    os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+    os.environ["PYTHONPYCACHEPREFIX"] = os.fspath(compiled)
     try:
         if prof.id == zero_family.SWBF2:
             from zero_mission2 import prepare_opening
@@ -1352,7 +1358,8 @@ def main():
                 result = prepare_all(args, stream_session=session)
         return result
     finally:
-        shutil.rmtree(texture_copies, ignore_errors=True)
+        for folder in (texture_copies, compiled):
+            shutil.rmtree(folder, ignore_errors=True)
         lock.close()
 
 
