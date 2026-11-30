@@ -526,6 +526,15 @@ def sound_plan(jobs, free=None, total=None, width=None, held=None):
     return max(1, round(jobs * width)), room
 
 
+def sound_most(jobs, width=None, held=None):
+    """The most the sound service's memory may widen to as memory frees up after it started (other
+    steps beside it ending): sound_plan's share of the ceiling, as if all of that were free."""
+    width = zero_memory.width() if width is None else width
+    if held is None:
+        held = zero_memory.own_private() + SOUND_SERVICE_MB * zero_memory.MB
+    return max(256 * zero_memory.MB, int((ceiling(jobs) - held) * width))
+
+
 class SoundStage:
     """The battles' Enhanced sound, made by one enhance_audio.py --serve process for the whole stage:
     one pool of workers within the tools' memory (sound_plan, worked out when the service starts,
@@ -556,6 +565,7 @@ class SoundStage:
         self.share = 1  # 2, then 4, after the system ended a service for memory
         self.halved = None  # the service the share was last halved for
         self.idle = None
+        self.most = 0  # the most the running service's memory may widen to (sound_most)
 
     def plan_streams(self):
         """enhance_audio.py --plan-streams, once: so the battles may start in any order."""
@@ -572,6 +582,8 @@ class SoundStage:
         """The service's process, reading battles on its standard input."""
         command = [sys.executable, "-u", str(TOOLS / "enhance_audio.py"), "--serve", "--jobs", str(workers),
                    "--memory-mb", str(memory // zero_memory.MB)]
+        if self.most > memory:
+            command += ["--memory-most-mb", str(self.most // zero_memory.MB)]
         say("$ " + " ".join(command[2:]))
         return subprocess.Popen(command, cwd=TOOLS.parent, env=dict(os.environ, BFE_STEP_PROGRESS="1"),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -588,6 +600,7 @@ class SoundStage:
             workers, memory = sound_plan(self.jobs)
             workers = max(1, workers // self.share)
             memory = max(256 * zero_memory.MB, memory // self.share)
+            self.most = max(memory, sound_most(self.jobs) // self.share)
             free = zero_memory.available()
             say(f"Enhanced sound: {workers} workers within {memory // zero_memory.MB} MB"
                 + (f" ({free // zero_memory.MB} MB free)" if free is not None else ""))
