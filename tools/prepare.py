@@ -200,6 +200,9 @@ class State:
         # for a battle must not leave it looking unfinished.
         keep = (os.environ.get("BFE_KEEP_COMPLETE") == "1" and self.data.get("complete") is True
                 and self.data.get("done") == loaded_done)
+        # The menu's background run keeps the record complete: an optional step it cannot do leaves
+        # the sound Classic (recorded as missing), never the game unprepared.
+        self.kept = keep
         if not keep:
             for key in ("complete", "finished", "failed", "failures", "skipped", "addOnFailures"):
                 self.data.pop(key, None)
@@ -1537,7 +1540,8 @@ def prepare_all(args, *, stream_session=None):
                 return False
             if not available:
                 if attempt:
-                    skipped.append(key)
+                    if not (state.kept and phase != "core"):
+                        skipped.append(key)
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="unavailable")
                 return False
             return True
@@ -1566,8 +1570,11 @@ def prepare_all(args, *, stream_session=None):
                     RUN.leave_out(map_id, key, reason, state)
             else:
                 status = "failed"
-                failed.append(key)
-                failures.append({"key": key, "label": label, "reason": why(result)})
+                if state.kept and phase != "core":
+                    say(f"optional step {key} failed, left for a later run: {why(result)}")
+                else:
+                    failed.append(key)
+                    failures.append({"key": key, "label": label, "reason": why(result)})
             emit("step", key=key, label=label, phase=phase, weight=weight, status=status,
                  seconds=round(time.time() - started, 1))
 
@@ -1587,8 +1594,11 @@ def prepare_all(args, *, stream_session=None):
     # and add-on maps left out don't count against it. extras says whether
     # the folder has the Enhanced sound (left out by choice, and not there
     # from an earlier run) and how many steps adding it takes.
+    # A background run that kept the record complete counts the battles it could not enhance too.
+    sound_missing = len(off) + (sum(1 for item in steps if item[0].startswith("audio:") and item[0] not in off
+                                    and not state.done(item[0]) and not left_out(item)) if state.kept else 0)
     state.save(finished=time.time(), failed=failed, failures=failures, skipped=skipped, complete=not args.core_only,
-               extras={"enhancedSound": not off, "soundSteps": len(off)}, addOnFailures=RUN.failures)
+               extras={"enhancedSound": not sound_missing, "soundSteps": sound_missing}, addOnFailures=RUN.failures)
     if not args.core_only:
         maintain_sound(args, locked=True)
     emit("finished", failed=failed, failures=failures, addOnFailures=RUN.failures)
