@@ -884,8 +884,8 @@ mod tests {
                             Variant::new(stereo.clone(), 0., "5.1", Some("music")),
                             Variant::new(stereo, 0., "7.1", Some("music"))];
         let assets = Assets::new(segments, variants);
-        for (variant, channels) in [(0, 2), (1, 6), (2, 8)] {
-            let request = Request { voice: 0, generation: variant as u64 + 1, segment: 0, part: 0, sample: 10,
+        for (variant, generation, channels) in [(0, 1, 2), (1, 2, 6), (2, 3, 8)] {
+            let request = Request { voice: 0, generation, segment: 0, part: 0, sample: 10,
                                     operation: 1, variant };
             assert!(assets.request(request));
             let start = std::time::Instant::now();
