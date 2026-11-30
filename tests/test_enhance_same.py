@@ -71,5 +71,32 @@ class SameNumbersTests(unittest.TestCase):
                     self.assertEqual(new_db, old_db)
 
 
+@unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
+class ReadOnceTests(unittest.TestCase):
+    def test_a_record_is_read_again_only_once_it_has_changed(self):
+        import os
+        import tempfile
+        from unittest import mock
+        import enhance_audio as audio
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "0xa1.json"
+            path.write_text('{"a": 1}')
+            reads = []
+            real = Path.read_text
+            with mock.patch.object(Path, "read_text", lambda self, *a, **k: reads.append(self) or real(self, *a, **k)):
+                self.assertEqual(audio.read_once(path), '{"a": 1}')
+                self.assertEqual(audio.read_once(path), '{"a": 1}')
+                self.assertEqual(len(reads), 1)
+                # Replaced by another battle's writer (a new file renamed over it): read again.
+                part = path.with_suffix(".part")
+                part.write_text('{"a": 22}')
+                part.replace(path)
+                self.assertEqual(audio.read_once(path), '{"a": 22}')
+                self.assertEqual(len(reads), 2)
+            sha = audio.read_once(path, digest=True)
+            os.utime(path, ns=(1, 1))
+            self.assertEqual(audio.read_once(path, digest=True), sha)
+
+
 if __name__ == "__main__":
     unittest.main()

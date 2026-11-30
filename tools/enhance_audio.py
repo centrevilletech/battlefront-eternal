@@ -997,11 +997,32 @@ def report_files(report, root):
     return [Path(root) / report["file"]] if report.get("file") else []
 
 
+# What this process read of the shared records and samples, by path, as long as the file (its
+# identity, time and size) stays the same: every 2005 battle looks over the records and samples it shares with the others
+# (an era's voice in about 17 battles), and on Windows reading a file the preparation has just written
+# costs milliseconds each.
+READ = {}
+
+
+def read_once(path, digest=False):
+    """path's text (or with digest, its SHA-256), read again only once the file has changed."""
+    stat = path.stat()
+    key = (str(path), digest)
+    seen = READ.get(key)
+    if seen is not None and seen[0] == (stat.st_ino, stat.st_mtime_ns, stat.st_size):
+        return seen[1]
+    value = hashlib.sha256(path.read_bytes()).hexdigest() if digest else path.read_text()
+    if len(READ) > 50000:
+        READ.clear()
+    READ[key] = ((stat.st_ino, stat.st_mtime_ns, stat.st_size), value)
+    return value
+
+
 def current_entry(path, kind, loop):
     """The record at path when it was made by this version with these
     settings; else None."""
     try:
-        entry = json.loads(path.read_text())
+        entry = json.loads(read_once(path))
     except (OSError, ValueError):
         return None
     if entry.get("version") != VERSION or entry.get("kind") != kind or entry.get("loop") != loop:
@@ -1028,7 +1049,7 @@ def cached_report(path, kind, loop, root=None, source=None):
         return None
     if source and (entry.get("sourceSha256") != source or entry.get("flacBytes") != files[0].stat().st_size):
         return None
-    if is_swbf2() and report.get("file") and entry.get("flacSha256") != hashlib.sha256(files[0].read_bytes()).hexdigest():
+    if is_swbf2() and report.get("file") and entry.get("flacSha256") != read_once(files[0], digest=True):
         return None
     return report
 
