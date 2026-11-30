@@ -70,6 +70,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import tempfile
 import traceback
@@ -87,19 +88,56 @@ OUT = PUBLIC / "enhanced"
 RATE = 48000
 VERSION = 1
 
-try:
-    import numpy as np
-    import soundfile as sf
-    import soxr
-    from scipy import signal
-except ImportError as error:  # pragma: no cover - optional dependencies
-    print(f"enhance_audio needs the optional packages in tools/requirements-audio.txt ({error})", file=sys.stderr)
+import importlib  # noqa: E402
+import importlib.util  # noqa: E402
+
+_MISSING = [name for name in ("numpy", "soundfile", "soxr", "scipy") if importlib.util.find_spec(name) is None]
+if _MISSING:  # pragma: no cover - optional dependencies
+    print(f"enhance_audio needs the optional packages in tools/requirements-audio.txt (no {', '.join(_MISSING)})",
+          file=sys.stderr)
     sys.exit(2)
+
+
+class Later:
+    """A module imported the first time something of it is used, which then takes this one's place
+    in the tool's names. The service never uses numpy, scipy, soxr or soundfile itself, and a worker
+    needs only what its items do: on Windows their first import is many seconds (each library file
+    scanned once), paid by the service and every worker at its start before."""
+
+    def __init__(self, module, name):
+        self._module, self._name = module, name
+
+    def __getattr__(self, attribute):
+        module = importlib.import_module(self._module)
+        globals()[self._name] = module
+        return getattr(module, attribute)
+
+
+np = Later("numpy", "np")
+sf = Later("soundfile", "sf")
+soxr = Later("soxr", "soxr")
+signal = Later("scipy.signal", "signal")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import zero_memory  # noqa: E402
-import zero_stft  # noqa: E402
-from zero_sound import decode_xbox_adpcm  # noqa: E402
+
+zero_stft = Later("zero_stft", "zero_stft")
+
+
+def decode_xbox_adpcm(raw, channels):
+    """zero_sound.decode_xbox_adpcm, imported (with numpy) when the first segment is decoded."""
+    from zero_sound import decode_xbox_adpcm as decode
+    return decode(raw, channels)
+
+
+def load_libraries():
+    """Every library the items use, imported now: before a pool forks its workers (they then share
+    them with this process), or to have a worker ready for any item."""
+    for name in ("np", "sf", "soxr", "signal", "zero_stft"):
+        value = globals()[name]
+        if isinstance(value, Later):
+            value.__getattr__("__name__")
+    import zero_sound  # noqa: F401
 
 # What one item needs while it is made, from measured peaks (2005 streams, 29 Nov 2026, the sound
 # shaped a block of frames at a time): a worker's own interpreter and libraries; the chain's arrays
@@ -2005,7 +2043,9 @@ def serve(args, limit):
               + (f", the next waiting for memory ({'the memory free now' if state['held'] == 'free' else 'the limit'})"
                  if state["held"] else "")
               + (f", {free // zero_memory.MB} MB free (lowest {state['lowest'] // zero_memory.MB} MB)" if free is not None else "")
-              + f", an item ended {state['idle']:.0f} s ago", flush=True)
+              + f", an item ended {state['idle']:.0f} s ago" + (starting[0].status() if starting else ""), flush=True)
+
+    starting = []  # the workers' start (WorkersUp), once the pool exists
 
     import multiprocessing
     total, free = zero_memory.memory()
@@ -2028,8 +2068,10 @@ def serve(args, limit):
 
     # Workers past those the start's limit runs start only once items need them (where workers are
     # fresh processes; a forked pool starts them all, sharing the service's memory).
+    if multiprocessing.get_start_method() == "fork":
+        load_libraries()  # before the workers fork: they share them with this process
     with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(service_workers(args.jobs, most, args.least)) as pool:
-        workers_up(pool, workers)
+        starting.append(WorkersUp(pool, workers))
         zero_memory.run_groups(pool, arrivals, ended, limit, most=service_workers(args.jobs, most, args.least), report=heartbeat,
                                grow=grow if most > limit else None, least=max(1, min(args.least, args.jobs)))
     return 0
@@ -2047,21 +2089,40 @@ def service_workers(jobs, limit, least=None):
 LEAST = 3
 
 
-def workers_up(pool, jobs, patience=60.):
-    """Every worker started before the first battle's items, and said in the log: how many answered and
-    how long they took, or after `patience` seconds how many have not yet (the service goes on; its
-    minute lines then say whether anything moves). A worker that never starts can no longer pass for
-    a service at work."""
-    started = time.monotonic()
-    answers = [pool.submit(os.getpid) for _ in range(jobs)]
-    done, waiting = first_of(answers, timeout=patience)
-    seconds = time.monotonic() - started
-    if waiting:
-        print(f"Enhanced sound: {len(done)} of {jobs} workers answered after {seconds:.0f} s, still waiting for the others",
-              flush=True)
-        return
-    print(f"Enhanced sound: workers answering after {seconds:.1f} s "
-          f"({len({answer.result() for answer in done})} of {jobs} so far)", flush=True)
+def ready():
+    """A worker's first task: the items' libraries loaded; its process id."""
+    load_libraries()
+    return os.getpid()
+
+
+class WorkersUp:
+    """Every worker started at once, each loading the libraries as its first task, and nothing waits
+    for them: the first battle's items go to whichever is ready first. The log says when the first is
+    ready and when all are (and the minute lines, until then, how many are): a worker that never
+    starts can no longer pass for a service at work."""
+
+    def __init__(self, pool, jobs):
+        self.jobs, self.started, self.done, self.pids = jobs, time.monotonic(), 0, set()
+        self.lock = threading.Lock()
+        for _ in range(jobs):
+            pool.submit(ready).add_done_callback(self._answer)
+
+    def _answer(self, future):
+        with self.lock:
+            self.done += 1
+            if future.exception() is None:
+                self.pids.add(future.result())
+            seconds = time.monotonic() - self.started
+            if self.done == 1:
+                print(f"Enhanced sound: first worker ready after {seconds:.1f} s", flush=True)
+            if self.done == self.jobs:
+                print(f"Enhanced sound: workers ready after {seconds:.1f} s ({len(self.pids)} of {self.jobs} "
+                      f"answered, the rest busy already)", flush=True)
+
+    def status(self):
+        """'' once all answered, else how many have."""
+        with self.lock:
+            return "" if self.done == self.jobs else f", workers ready {self.done} of {self.jobs}"
 
 
 def main():
