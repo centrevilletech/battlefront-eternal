@@ -170,15 +170,16 @@ impl World for NativeWorld<'_, '_> {
         let world = f3::collision_world_in(&self.w.units);
         let flags = &self.w.movement.flags_mut()[..collision.worlds[world].order.len()];
         let gathered = &mut f3::recon_services_in(&mut self.w.units).gathered;
-        crate::collision::spheres::gather(
+        crate::collision::spheres::gather_masked(
             collision,
             world,
             a(center),
             radius,
             None,
             None,
-            -1,
+            None,
             flags,
+            bfe_content::collision::mask::SOLDIER,
             gathered,
         );
         out.clear();

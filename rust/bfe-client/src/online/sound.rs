@@ -2697,11 +2697,22 @@ impl Sound {
             else {
                 continue;
             };
-            let Some(display) = self.wire_displays.get(&(slot, gen)).copied() else {
-                continue;
-            };
-            let Some(melee) = display.melee else {
-                continue;
+            let predicted_melee = (emitter == OWN)
+                .then(|| prediction.filter(|p| p.ahead()).and_then(|p| p.swbf2_melee()))
+                .flatten();
+            let (melee_state, blades_off, tumbling) = if let Some(pm) = predicted_melee {
+                let tumbling = prediction
+                    .and_then(|p| p.swbf2_state())
+                    .is_some_and(|s| s.tumble.is_some());
+                (pm.state, pm.blades_off, tumbling)
+            } else {
+                let Some(display) = self.wire_displays.get(&(slot, gen)).copied() else {
+                    continue;
+                };
+                let Some(melee) = display.melee else {
+                    continue;
+                };
+                (melee.state, melee.blades_off, display.tumble.is_some())
             };
             let existing = self.hero_saber_tracks.iter().position(|t| {
                 t.is_some_and(|tr| tr.slot == slot && tr.generation == gen)
@@ -2711,7 +2722,7 @@ impl Sound {
             seen[idx] = true;
             let state_hash = hero_class
                 .state_hashes
-                .get(usize::from(melee.state))
+                .get(usize::from(melee_state))
                 .copied()
                 .unwrap_or(0);
             let thrown = self.wire_active_throws.contains(&(slot, gen));
@@ -2723,11 +2734,11 @@ impl Sound {
                 emitter,
                 slot,
                 gen,
-                display.tumble.is_some(),
+                tumbling,
                 thrown,
                 active_combo,
             );
-            let lit_mask = if global_on { !melee.blades_off & 0x0f } else { 0 };
+            let lit_mask = if global_on { !blades_off & 0x0f } else { 0 };
             let next = HeroSaberTrack {
                 emitter,
                 slot,

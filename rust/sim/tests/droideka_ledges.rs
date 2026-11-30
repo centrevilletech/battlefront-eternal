@@ -333,3 +333,114 @@ fn guards_against_a_teleport_and_an_endless_push() {
         last = p;
     }
 }
+
+fn swbf2_parts() -> DroidekaParts {
+    let mut p = parts();
+    p.def.swbf2 = Some(droideka::Swbf2DroidekaDef {
+        ball_spin_scale: 1.0,
+        ball_stopped_turn_speed: 2.5,
+        ball_sprint_turn_speed: 1.0,
+        ball_sprint_speed_boost: 2.0,
+        ball_jump_height: 1.27,
+        ball_jump_forward_boost: 1.25,
+        energy_bar: 100.0,
+        energy_restore: 10.0,
+        energy_restore_idle: 15.0,
+        energy_drain_sprint: 30.0,
+        energy_min_sprint: 30.0,
+        energy_cost_jump: 30.0,
+    });
+    p
+}
+
+fn swbf2_droideka(p: [f64; 3], yaw: f64) -> Unit {
+    let mut u = droideka(p, yaw);
+    let d = body_mut(&mut u);
+    // 2005 ODF: BallMoveSpeed 6.0 * BallSpinScale 1.0 = 6.0, TurnThreshold 30 deg.
+    d.max_spin = 6.0;
+    d.turn_threshold = 30.0_f64.to_radians();
+    u
+}
+
+#[test]
+fn swbf2_droideka_uses_ball_spin_scale_traction_for_speed_ramps_and_kerbs() {
+    let mut world = Course::new().floor(0.0);
+    let mut parts = swbf2_parts();
+    let mut unit = swbf2_droideka([0., 0., 0.], 0.0);
+    // Fold using crouch (KeyC Deploy in 2005).
+    let mut state = droideka::Swbf2DroidekaState::full(parts.def.swbf2.as_ref());
+    let mut fold = MoveInput { crouch: true, ..Default::default() };
+    for _ in 0..60 {
+        droideka::tick_input_with_sprint(0, &mut unit, &fold, false, &mut state, DT, &mut world, &mut parts);
+        fold.crouch = false;
+    }
+    assert_eq!(body(&unit).mode, 12.0, "2005 crouch key folds the droideka");
+
+    // Normal roll: BallRadius / BallSpinScale = 0.65 -> ~7.8 m/s (with hardcoded 0.325 it was ~3.9 m/s).
+    let start_z = body(&unit).position[2];
+    for _ in 0..120 {
+        droideka::tick_input_with_sprint(0, &mut unit, &ahead(), false, &mut state, DT, &mut world, &mut parts);
+    }
+    let dist_2s = body(&unit).position[2] - start_z;
+    assert!(dist_2s > 13.0, "2005 normal roll covered {dist_2s:.2} m in 2 s (expected > 13 m)");
+
+    // Sprint roll: BallSprintSpeedBoost = 2.0 -> > 22 m in 2 s and drains energy.
+    let sprint_start = body(&unit).position[2];
+    for _ in 0..120 {
+        droideka::tick_input_with_sprint(0, &mut unit, &ahead(), true, &mut state, DT, &mut world, &mut parts);
+    }
+    let sprint_dist = body(&unit).position[2] - sprint_start;
+    assert!(sprint_dist > 24.0, "2005 sprint roll covered {sprint_dist:.2} m in 2 s (expected > 24 m)");
+    assert!(state.energy < 50.0, "sprinting drained energy to {}", state.energy);
+
+    // Rolls smoothly up a 26-degree ramp (tan(26 deg) ~= 0.4877).
+    let slope = 0.4877325885658614;
+    let mut ramp = Course::new().terrain(0.0, slope);
+    let mut u_ramp = swbf2_droideka([0., 0., 0.], 0.0);
+    let mut st = droideka::Swbf2DroidekaState::full(parts.def.swbf2.as_ref());
+    body_mut(&mut u_ramp).mode = 12.0;
+    for _ in 0..120 {
+        droideka::tick_input_with_sprint(0, &mut u_ramp, &ahead(), false, &mut st, DT, &mut ramp, &mut parts);
+    }
+    assert!(body(&u_ramp).position[1] > 4.0 && body(&u_ramp).grounded, "rolled up 26 deg ramp: {:?}", body(&u_ramp).position);
+}
+
+#[test]
+fn swbf2_droideka_ball_jump_reaches_odf_height_and_turn_threshold_respects_degrees() {
+    let mut world = Course::new().floor(0.0);
+    let mut s2_parts = swbf2_parts();
+    let mut unit = swbf2_droideka([0., 0., 0.], 0.0);
+    body_mut(&mut unit).mode = 12.0;
+    let mut state = droideka::Swbf2DroidekaState::full(s2_parts.def.swbf2.as_ref());
+    // Settle on ground, then press jump once.
+    for _ in 0..5 {
+        droideka::tick_input_with_sprint(0, &mut unit, &MoveInput::default(), false, &mut state, DT, &mut world, &mut s2_parts);
+    }
+    assert!(body(&unit).grounded);
+    let mut peak_y = 0.0f64;
+    let mut jump = MoveInput { jump: true, ..Default::default() };
+    for _ in 0..60 {
+        droideka::tick_input_with_sprint(0, &mut unit, &jump, false, &mut state, DT, &mut world, &mut s2_parts);
+        jump.jump = false;
+        let y = body(&unit).position[1];
+        if y > peak_y {
+            peak_y = y;
+        }
+    }
+    assert!((1.15..=1.35).contains(&peak_y), "2005 ball jump peak_y={peak_y:.3} m (ODF BallJumpHeight=1.27)");
+    assert!(state.energy < 90.0, "jump spent EnergyCostJump");
+
+    // 2005 TurnThreshold = 30.0 (degrees) parsed via droideka_body does not fire turn clip on a 5-deg turn.
+    let odf2005 = bfe_content::json::parse_bytes(br#"{"base":"walkerdroid","TurnThreshold":30.0}"#).unwrap();
+    let body2005 = bfe_sim::units::class::droideka_body(&odf2005, 0.0, 0.0);
+    assert!((body2005.turn_threshold - 30.0_f64.to_radians()).abs() < 1e-9);
+    let odf2004 = bfe_content::json::parse_bytes(br#"{"base":"walkerdroid","TurnThreshold":0.5}"#).unwrap();
+    let body2004 = bfe_sim::units::class::droideka_body(&odf2004, 0.0, 0.0);
+    assert_eq!(body2004.turn_threshold, 0.5);
+
+    // 2004 droideka ignores crouch (does not fold on crouch).
+    let mut p2004 = parts();
+    let mut u2004 = droideka([0., 0., 0.], 0.0);
+    droideka::tick_input(0, &mut u2004, &MoveInput { crouch: true, ..Default::default() }, DT, &mut world, &mut p2004);
+    assert_eq!(body(&u2004).mode, 0.0, "2004 droideka ignores crouch");
+}

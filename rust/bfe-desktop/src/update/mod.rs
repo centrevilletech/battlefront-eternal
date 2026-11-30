@@ -671,4 +671,114 @@ mod tests {
 
         let _ = fs::remove_dir_all(&work);
     }
+
+    #[test]
+    fn debian_package_install_defers_updates_to_package_manager() {
+        use crate::update::service::{Phase, UpdateService};
+        let work = make_temp_dir("deb-defer");
+        let http_root = work.join("http");
+        let update_root = work.join("root");
+        let signing_key = SigningKey::from_bytes(&[0x33u8; 32]);
+        let key_id = sha256_key_id_for_test(&signing_key.verifying_key());
+        let mut keys = BTreeMap::new();
+        keys.insert(key_id.clone(), encode_spki_pem(&signing_key.verifying_key()));
+        write_published_release(
+            &http_root,
+            &signing_key,
+            &key_id,
+            "development-preview",
+            "preview-42",
+            "0.1.0-preview.42",
+            "linux-x64",
+            &[
+                ("bfe-client", b"#!/bin/sh\nexit 0\n", 0o755),
+                ("resources/whats-new.txt", b"Package manager handles .deb updates\n", 0o644),
+                ("resources/bfe-release.json", br#"{"version":"0.1.0-preview.42","channel":"development-preview"}"#, 0o644),
+            ],
+            &[],
+        );
+
+        let mut env = BTreeMap::new();
+        env.insert("BFE_BOOTSTRAP_DIR".to_string(), "/opt/Battlefront Eternal".to_string());
+        let ctx = UpdaterContext {
+            own_dir: PathBuf::from("/opt/Battlefront Eternal"),
+            own_version: Some("0.1.0-preview.41".to_string()),
+            own_channel: Some("development-preview".to_string()),
+            root: Some(update_root.clone()),
+            feed_url: Some(format!("file://{}", http_root.display())),
+            keys: keys.clone(),
+            platform: "linux".to_string(),
+            arch: "x64".to_string(),
+            argv: vec!["bfe-client".to_string()],
+            is_packaged: true,
+            env,
+            home: work.clone(),
+            launch_timeout_ms: 5000,
+            fetch_timeout_ms: 5000,
+            blob_timeout_ms: 5000,
+            concurrency: 2,
+            signer: None,
+        };
+        assert!(ctx.is_package_managed());
+
+        // AppImages launched from /opt are still AppImages, not system packages.
+        let mut appimage_ctx = ctx.clone();
+        appimage_ctx.env.insert("APPIMAGE".to_string(), "/opt/Battlefront-Eternal.AppImage".to_string());
+        assert!(!appimage_ctx.is_package_managed());
+
+        // Even if a stale version exists under versions/, a .deb install must not hand off.
+        let stale = versions_dir(&update_root).join("0.1.0-preview.42");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("bfe-client"), b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(
+            stale.join(INSTALL_RECORD),
+            r#"{"version":"0.1.0-preview.42","platform":"linux-x64","executable":"bfe-client","files":[]}"#,
+        )
+        .unwrap();
+        assert!(!hand_off(&ctx).handed_off);
+        let _ = fs::remove_dir_all(&update_root);
+
+        // check_and_install reports PackageManaged and does not touch versions/ or staging/.
+        let outcome = check_and_install::<fn(InstallProgress)>(&ctx, None);
+        assert_eq!(
+            outcome,
+            CheckOutcome::PackageManaged { version: "0.1.0-preview.42".to_string() }
+        );
+        assert!(!update_root.join("versions").exists());
+        assert!(!update_root.join("staging").exists());
+
+        // UpdateService surfaces Phase::PackageManaged with headlines and refuses restart.
+        let service = UpdateService::start(ctx.clone(), true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while service.status().phase != Phase::PackageManaged && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let status = service.status();
+        assert_eq!(status.phase, Phase::PackageManaged, "{status:?}");
+        assert!(status.package_managed);
+        assert_eq!(status.target, "0.1.0-preview.42");
+        assert_eq!(status.notes, ["Package manager handles .deb updates"]);
+        assert!(status.line.contains("Debian package"), "{}", status.line);
+        assert!(service.restart(None).is_err());
+        assert!(!update_root.join("versions").exists());
+        assert!(!update_root.join("staging").exists());
+        drop(service);
+
+        // settle_with skips writing state.json when running directly from /opt.
+        let settle = settle_with(&SettleOptions {
+            own_dir: PathBuf::from("/opt/Battlefront Eternal"),
+            own_version: Some("0.1.0-preview.41".to_string()),
+            own_channel: Some("development-preview".to_string()),
+            root: Some(update_root.clone()),
+            bootstrap_version: None,
+            platform: "linux".to_string(),
+            arch: "x64".to_string(),
+            env: BTreeMap::new(),
+            home: work.clone(),
+        });
+        assert!(!settle.settled);
+        assert!(!update_root.join("state.json").exists());
+
+        let _ = fs::remove_dir_all(&work);
+    }
 }

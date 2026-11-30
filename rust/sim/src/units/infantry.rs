@@ -160,13 +160,13 @@ struct Hero {
 }
 
 /// A held level establishes an edge only after a release or a press in this life.
-#[derive(Default)]
-struct LifeButtons {
-    armed: u8,
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct LifeButtons {
+    pub(crate) armed: u8,
 }
 
 impl LifeButtons {
-    fn input(&mut self, controls: Controls, forward: f64, right: f64) -> ComboInput {
+    pub(crate) fn input(&mut self, controls: Controls, forward: f64, right: f64) -> ComboInput {
         let block = combo::ComboButton::FireSecondary.bit();
         let held = (controls.melee_held & !block) | if controls.block { block } else { 0 };
         let pressed =
@@ -318,12 +318,104 @@ pub fn turn_model(
     })
 }
 
-fn melee_machine(
+/// The melee weapon specification of a class record's melee weapon, by the
+/// rule the authoritative bind reads it: the combo hash, the damage edge
+/// count and scales from the weapon's own fields, and each blade's length
+/// and width. A client that loads a combo machine with anything less (one
+/// edge by default) refuses every hero whose attacks name a second blade.
+fn melee_spec(weapon: &Value, binding: &Value) -> Result<WeaponMeleeSpec, String> {
+    let hash = binding
+        .get("combo")
+        .and_then(Value::as_str)
+        .ok_or("missing melee combo")?;
+    let mut spec = WeaponMeleeSpec {
+        combo_hash: u32::from_str_radix(hash, 16).map_err(|_| "invalid melee combo")?,
+        ..Default::default()
+    };
+    if let Some(n) = pairs(weapon).find(|(key, _)| key.eq_ignore_ascii_case("NumDamageEdges")) {
+        spec.num_edges = n.1.parse().map_err(|_| "invalid melee edge count")?;
+    }
+    for (slot, key) in [
+        "PersonScale",
+        "AnimalScale",
+        "DroidScale",
+        "VehicleScale",
+        "BuildingScale",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some((_, v)) = pairs(weapon)
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        {
+            spec.damage_scales[slot] = v.parse().map_err(|_| format!("invalid {key}"))?;
+        }
+    }
+    if let Some((_, v)) = pairs(weapon)
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case("ShieldScale"))
+    {
+        spec.shield_scale = v.parse().map_err(|_| "invalid shield scale")?;
+    }
+    let blades = bfe_pose::character::array(weapon, "saberHilts")
+        .iter()
+        .flat_map(|h| bfe_pose::character::array(h, "blades"));
+    let blade_count = blades.clone().count();
+    for (i, blade) in blades.enumerate() {
+        let edge = spec.edges.get_mut(i).ok_or("too many blade sockets")?;
+        for (field, key, out) in [
+            ("length", "LightSaberLength", &mut edge.default_length),
+            ("width", "LightSaberWidth", &mut edge.default_width),
+        ] {
+            if let Some(value) = blade.get(field).and_then(Value::as_f64) {
+                *out = value;
+            } else if let Some((_, v)) = pairs(weapon)
+                .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                .nth(i)
+                .or_else(|| pairs(weapon).find(|(k, _)| k.eq_ignore_ascii_case(key)))
+            {
+                *out = v.parse().map_err(|_| format!("invalid blade {field}"))?;
+            }
+        }
+    }
+    // Edges that draw no blade follow the blades and the body-joint fire
+    // points, as the blade pose orders them, with the numbers they give.
+    let attached = pairs(weapon).filter(|(k, _)| k.eq_ignore_ascii_case("AttachedFirePoint")).count();
+    for (i, bladeless) in bfe_pose::character::array(weapon, "bladelessEdges").iter().enumerate() {
+        let edge = spec.edges.get_mut(blade_count + attached + i).ok_or("too many blade sockets")?;
+        for (field, out) in [("length", &mut edge.default_length), ("width", &mut edge.default_width)] {
+            if let Some(value) = bladeless.get(field) {
+                *out = value.as_f64().ok_or_else(|| format!("invalid blade {field}"))?;
+            }
+        }
+    }
+    let mut edge: usize = 0;
+    for (key, value) in pairs(weapon) {
+        if key.eq_ignore_ascii_case("FirePointName")
+            || key.eq_ignore_ascii_case("AttachedFirePoint")
+        {
+            edge += 1;
+        } else if let Some(slot) = edge
+            .checked_sub(1_usize)
+            .and_then(|i| spec.edges.get_mut(i))
+        {
+            if key.eq_ignore_ascii_case("DamageEdgeLength") {
+                slot.default_length = value.parse().map_err(|_| "invalid damage edge length")?;
+            } else if key.eq_ignore_ascii_case("DamageEdgeWidth") {
+                slot.default_width = value.parse().map_err(|_| "invalid damage edge width")?;
+            }
+        }
+    }
+    Ok(spec)
+}
+
+pub fn melee_machine(
     record: &Value,
     side: &str,
     read_file: impl Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<Option<ComboMachine>, String> {
-    let Some((_weapon, binding)) = bfe_pose::character::array(record, "weapons")
+    let Some((weapon, binding)) = bfe_pose::character::array(record, "weapons")
         .iter()
         .find_map(|weapon| {
             bfe_pose::character::array(weapon, "comboBindings")
@@ -334,14 +426,7 @@ fn melee_machine(
     else {
         return Ok(None);
     };
-    let hash = binding
-        .get("combo")
-        .and_then(Value::as_str)
-        .ok_or("missing melee combo")?;
-    let spec = WeaponMeleeSpec {
-        combo_hash: u32::from_str_radix(hash, 16).map_err(|_| "invalid melee combo")?,
-        ..Default::default()
-    };
+    let spec = melee_spec(weapon, binding)?;
     let bytes = read_file(&format!("sides/{side}/combos.json")).ok_or("missing melee machines")?;
     let timing = binding
         .get("clipTiming")
@@ -918,89 +1003,7 @@ fn melee(
     else {
         return Ok(None);
     };
-    let hash = binding
-        .get("combo")
-        .and_then(Value::as_str)
-        .ok_or("missing melee combo")?;
-    let mut spec = WeaponMeleeSpec {
-        combo_hash: u32::from_str_radix(hash, 16).map_err(|_| "invalid melee combo")?,
-        ..Default::default()
-    };
-    if let Some(n) = pairs(weapon).find(|(key, _)| key.eq_ignore_ascii_case("NumDamageEdges")) {
-        spec.num_edges = n.1.parse().map_err(|_| "invalid melee edge count")?;
-    }
-    for (slot, key) in [
-        "PersonScale",
-        "AnimalScale",
-        "DroidScale",
-        "VehicleScale",
-        "BuildingScale",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if let Some((_, v)) = pairs(weapon)
-            .rev()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        {
-            spec.damage_scales[slot] = v.parse().map_err(|_| format!("invalid {key}"))?;
-        }
-    }
-    if let Some((_, v)) = pairs(weapon)
-        .rev()
-        .find(|(k, _)| k.eq_ignore_ascii_case("ShieldScale"))
-    {
-        spec.shield_scale = v.parse().map_err(|_| "invalid shield scale")?;
-    }
-    let blades = bfe_pose::character::array(weapon, "saberHilts")
-        .iter()
-        .flat_map(|h| bfe_pose::character::array(h, "blades"));
-    let blade_count = blades.clone().count();
-    for (i, blade) in blades.enumerate() {
-        let edge = spec.edges.get_mut(i).ok_or("too many blade sockets")?;
-        for (field, key, out) in [
-            ("length", "LightSaberLength", &mut edge.default_length),
-            ("width", "LightSaberWidth", &mut edge.default_width),
-        ] {
-            if let Some(value) = blade.get(field).and_then(Value::as_f64) {
-                *out = value;
-            } else if let Some((_, v)) = pairs(weapon)
-                .filter(|(k, _)| k.eq_ignore_ascii_case(key))
-                .nth(i)
-                .or_else(|| pairs(weapon).find(|(k, _)| k.eq_ignore_ascii_case(key)))
-            {
-                *out = v.parse().map_err(|_| format!("invalid blade {field}"))?;
-            }
-        }
-    }
-    // Edges that draw no blade follow the blades and the body-joint fire
-    // points, as the blade pose orders them, with the numbers they give.
-    let attached = pairs(weapon).filter(|(k, _)| k.eq_ignore_ascii_case("AttachedFirePoint")).count();
-    for (i, bladeless) in bfe_pose::character::array(weapon, "bladelessEdges").iter().enumerate() {
-        let edge = spec.edges.get_mut(blade_count + attached + i).ok_or("too many blade sockets")?;
-        for (field, out) in [("length", &mut edge.default_length), ("width", &mut edge.default_width)] {
-            if let Some(value) = bladeless.get(field) {
-                *out = value.as_f64().ok_or_else(|| format!("invalid blade {field}"))?;
-            }
-        }
-    }
-    let mut edge: usize = 0;
-    for (key, value) in pairs(weapon) {
-        if key.eq_ignore_ascii_case("FirePointName")
-            || key.eq_ignore_ascii_case("AttachedFirePoint")
-        {
-            edge += 1;
-        } else if let Some(slot) = edge
-            .checked_sub(1_usize)
-            .and_then(|i| spec.edges.get_mut(i))
-        {
-            if key.eq_ignore_ascii_case("DamageEdgeLength") {
-                slot.default_length = value.parse().map_err(|_| "invalid damage edge length")?;
-            } else if key.eq_ignore_ascii_case("DamageEdgeWidth") {
-                slot.default_width = value.parse().map_err(|_| "invalid damage edge width")?;
-            }
-        }
-    }
+    let spec = melee_spec(weapon, binding)?;
     let bytes = files
         .read(&format!("sides/{side}/combos.json"))
         .ok_or("missing melee machines")?;
@@ -3771,6 +3774,28 @@ mod input_tests {
         pred.step(&model, 1.0, 0.0, false, false, press, 0.0, dt);
         assert!(pred.movement.roll.is_some());
         assert_eq!(pred.scale(&model), tuning.roll.turn);
+    }
+
+    #[test]
+    fn a_two_bladed_heros_machine_loads_for_the_client() {
+        // An invented twin-blade saber: its only attack swings the second
+        // blade (edge 1), and the weapon names two damage edges, as the
+        // double-bladed and twin-saber heroes' weapons do.
+        let combos = br#"{"abcd1234":{"nameHash":"abcd1234","states":[{"name":"IDLE","children":[{"key":"Duration","values":[0.5]},{"key":"Attack","children":[{"key":"Edge","values":[1]},{"key":"DamageTime","values":[0,0.2]}]}]}]}}"#.to_vec();
+        let record = |edges: &str| {
+            bfe_content::json::parse(&format!(
+                r#"{{"weapons":[{{"properties":[["NumDamageEdges","{edges}"]],"comboBindings":[{{"mode":"melee","combo":"abcd1234","clipTiming":{{}}}}]}}]}}"#
+            ))
+            .unwrap()
+        };
+        let read = |_: &str| Some(combos.clone());
+        let machine = melee_machine(&record("2"), "zed", read)
+            .expect("two-edged machine loads")
+            .expect("a melee binding gives a machine");
+        assert_eq!(machine.states.len(), 1);
+        let refused = melee_machine(&record("1"), "zed", |_: &str| Some(combos.clone()))
+            .expect_err("one edge cannot carry a second-blade attack");
+        assert!(refused.contains("invalid attack edge"), "{refused}");
     }
 
     #[test]

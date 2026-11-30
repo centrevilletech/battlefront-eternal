@@ -67,7 +67,7 @@ struct Queries {
 impl Cast for Queries {
     fn cast(&mut self, origin: Vector3, direction: Vector3, far: f64, _: bool) -> Option<f64> {
         let ray = bfe_sim::collision::Ray { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z };
-        self.collision.borrow_mut().ray_hit(self.world, ray, far, self.ignored).map(|(_, h)| h.distance)
+        self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::SOLDIER).map(|(_, h)| h.distance)
     }
 }
 fn view_rotation(view: &crate::scene::View) -> Quaternion {
@@ -563,7 +563,7 @@ impl Cameras {
         if let Some((_, hit)) =
             self.collision
                 .borrow_mut()
-                .ray_hit(self.world, ray, x[g::REACH], self.ignored)
+                .ray_hit_masked(self.world, ray, x[g::REACH], self.ignored, bfe_content::collision::mask::ORDNANCE)
         {
             x[g::WALL] = 1.;
             x[g::WALL_DISTANCE] = hit.distance;

@@ -158,7 +158,7 @@
     "clippy::should_implement_trait": 3,
     "clippy::single_range_in_vec_init": 5,
     "clippy::suspicious_assignment_formatting": 8,
-    "clippy::too_many_arguments": 127,
+    "clippy::too_many_arguments": 124,
     "clippy::type_complexity": 25,
     "clippy::unnecessary_cast": 161,
     "clippy::unnecessary_get_then_check": 2,

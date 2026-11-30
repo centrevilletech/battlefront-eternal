@@ -111,6 +111,16 @@ pub struct InstalledMod {
     pub missing_requires: Vec<String>,
 }
 
+impl InstalledMod {
+    /// Whether this mod has add-on maps or preparable replacements whose
+    /// prepared overlay for the current generation is not ready yet.
+    pub fn needs_prepare(&self) -> bool {
+        let preparable = !self.record.addon_dirs.is_empty()
+            || detect::has_preparable_replacements(&self.record.replaces, self.record.game);
+        preparable && !self.prepared_ready
+    }
+}
+
 /// Two or more enabled mods replacing the same file: shown, never guessed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1959,5 +1969,65 @@ echo '@@{"event":"finished"}'
         let left: Vec<_> = fs::read_dir(&ctx.mods_dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "removing all mods clears overlay cache too: {left:?}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn installed_mod_needs_prepare_covers_addons_and_preparable_replacements() {
+        let base_record = |id: &str, game: GameFamily, addons: &[&str], replaces: &[&str]| ModRecord {
+            schema: MOD_RECORD_SCHEMA,
+            id: id.into(),
+            name: id.into(),
+            version: "1.0".into(),
+            authors: vec!["Author".into()],
+            game,
+            kinds: vec![ModKind::Side],
+            source_url: None,
+            page_url: None,
+            archive_sha256: None,
+            archive_bytes: 1.0,
+            licence: None,
+            description: String::new(),
+            addon_dirs: addons.iter().map(|s| (*s).to_string()).collect(),
+            data_roots: Vec::new(),
+            missions: Vec::new(),
+            replaces: replaces
+                .iter()
+                .map(|t| ModReplacement { kind: ModKind::Side, target: (*t).to_string() })
+                .collect(),
+            problems: Vec::new(),
+            requires: Vec::new(),
+            prepared_hash: None,
+            prepared_generation: None,
+            prepared_bytes: 0.0,
+            local_picture: None,
+            installed_at: None,
+        };
+        let make = |record: ModRecord, prepared_ready: bool| InstalledMod {
+            impact: record.impact(),
+            record,
+            enabled: false,
+            order: None,
+            prepared_ready,
+            picture_path: None,
+            dir: PathBuf::new(),
+            missing_requires: Vec::new(),
+        };
+
+        let addon = make(base_record("glass-canyon", GameFamily::Swbf2, &["GLC"], &[]), false);
+        assert!(addon.needs_prepare());
+        assert!(!make(addon.record.clone(), true).needs_prepare());
+
+        let rep = make(base_record("cobalt-sides", GameFamily::Swbf2, &[], &["side/rep.lvl"]), false);
+        assert!(rep.needs_prepare());
+        assert!(!make(rep.record.clone(), true).needs_prepare());
+
+        let swbf1_rep = make(base_record("quarry-sides", GameFamily::Swbf1, &[], &["side/cis.lvl"]), false);
+        assert!(swbf1_rep.needs_prepare());
+
+        let menu_only = make(base_record("menu-skin", GameFamily::Swbf2, &[], &["shell.lvl"]), false);
+        assert!(!menu_only.needs_prepare());
+
+        let empty = make(base_record("empty-pack", GameFamily::Swbf2, &[], &[]), false);
+        assert!(!empty.needs_prepare());
     }
 }

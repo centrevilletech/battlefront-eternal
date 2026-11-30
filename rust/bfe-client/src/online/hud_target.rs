@@ -438,7 +438,7 @@ fn clear(collision: &mut CollisionOwner, world: u32, from: [f64; 3], to: [f64; 3
         return true;
     }
     let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: d[0] / length, dy: d[1] / length, dz: d[2] / length };
-    match collision.ray_hit(world, ray, length, -1) {
+    match collision.ray_hit_masked(world, ray, length, -1, bfe_content::collision::mask::ORDNANCE) {
         None => true,
         Some((body, hit)) => body == sight.body || (sight.reach > 0. && hit.distance >= length - sight.reach),
     }

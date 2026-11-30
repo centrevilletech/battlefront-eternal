@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-34`. Preview 394 used protocol 5
-and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-35`. Preview 396 used protocol 5
+and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-34` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-35` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -944,10 +944,12 @@ The client and server ship together on protocol 5. The additional Battlefront II
 records carry flag state, hero offers and melee contacts. Simulation
 `bfe-sim-32` included the changed Battlefront II navigation, command post
 times, vehicle values, doors, bots and specialist unlocks; `bfe-sim-33` added
-the 2005 bots' aim and the Space craft's landed height; `bfe-sim-34` adds the
+the 2005 bots' aim and the Space craft's landed height; `bfe-sim-34` added the
 2005 hulls' routes by size, the soldiers' straight steering at their next point,
 the home flag taken from its stand, and Space bombs that fall at 9.8 m/s² times
-their class's `Gravity` while Space bolts and missiles fly without falling. Older release
+their class's `Gravity` while Space bolts and missiles fly without falling;
+`bfe-sim-35` adds the 2005 collision barriers applying only to the mover kind
+they were made for, and the 2005 droideka's own rolling rules. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

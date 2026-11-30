@@ -348,6 +348,21 @@ pub struct ScoreRow<'a> {
     pub ping: Option<u16>,
 }
 
+/// Stock 2005 Team Stats row order: Player Points descending, kills descending,
+/// deaths ascending, local player ahead of tied bots, then slot ascending.
+pub fn compare_score_rows(
+    a: &ScoreRow<'_>,
+    b: &ScoreRow<'_>,
+    local: u32,
+) -> std::cmp::Ordering {
+    b.score
+        .cmp(&a.score)
+        .then_with(|| b.kills.cmp(&a.kills))
+        .then_with(|| a.deaths.cmp(&b.deaths))
+        .then_with(|| (b.player == local).cmp(&(a.player == local)))
+        .then_with(|| a.player.cmp(&b.player))
+}
+
 #[derive(serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AimRelation {
     #[default]
@@ -588,5 +603,30 @@ mod tests {
         assert_eq!(FlagCounts::of(&flags, 9), FlagCounts { enemy_carried: 1, friend_dropped: 1, friend_carried: 1, ..FlagCounts::default() });
         let mine = [Flag { carried_by_player: true, ..flag(9, Some(5), false) }, flag(0, None, false)];
         assert_eq!(FlagCounts::of(&mine, 5), FlagCounts { enemy_carried: 1, player_carried: true, ..FlagCounts::default() });
+    }
+
+    #[test]
+    fn score_rows_sort_by_points_kills_deaths_local_and_slot() {
+        let row = |player, score, kills, deaths| ScoreRow {
+            player,
+            team: 3,
+            name: "Row",
+            score,
+            kills,
+            deaths,
+            assists: 0,
+            ping: None,
+        };
+        let mut rows = [
+            row(1, 10, 4, 2),
+            row(2, 10, 4, 2),
+            row(3, 10, 4, 1),
+            row(4, 10, 5, 8),
+            row(5, 14, 1, 9),
+            row(0, 10, 4, 2),
+        ];
+        rows.sort_unstable_by(|a, b| compare_score_rows(a, b, 2));
+        let slots: Vec<u32> = rows.iter().map(|r| r.player).collect();
+        assert_eq!(slots, [5, 4, 3, 2, 0, 1]);
     }
 }

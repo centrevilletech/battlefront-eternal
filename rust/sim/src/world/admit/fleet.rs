@@ -87,7 +87,7 @@ impl VehicleWorld for ColdWorld<'_> {
         let flags = self.world.movement.flags_mut();
         let enabled: Vec<u8> = candidates[..count].iter().map(|&k| flags[k as usize]).collect();
         let c = &mut self.world.collision;
-        let (code, hit) = crate::collision::world_cast_ray_in(&mut c.state, self.kernel, &ray, far, v8math::hypot(direction.x, direction.z), &candidates[..count], &enabled);
+        let (code, hit) = crate::collision::world_cast_ray_masked(&mut c.state, self.kernel, &ray, far, v8math::hypot(direction.x, direction.z), &candidates[..count], &enabled, bfe_content::collision::mask::VEHICLE);
         if code == crate::collision::MISS { return None; }
         Some(Hit { distance: hit.distance, point: Vector3::new(hit.px, hit.py, hit.pz), normal: Vector3::new(hit.nx, hit.ny, hit.nz),
             terrain: code == crate::collision::TERRAIN, body: (code >= 0).then_some(code as BodyId) })
@@ -132,6 +132,9 @@ fn shape_tree(world: &mut World, shape: &BodyTriangles, with_polygons: bool) -> 
     let tree = world.collision.tree(positions, &shape.indices, &bvh);
     if with_polygons {
         world.collision.tree_polygon_ids(tree, shape.polygons.len() as u32).copy_from_slice(&shape.polygons);
+    }
+    if !shape.masks.is_empty() {
+        world.collision.set_tree_masks(tree, &shape.masks);
     }
     tree
 }
@@ -292,6 +295,9 @@ fn construct_swbf2_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), Adm
             let bvh = build_bvh(Positions::F32(&shape.positions), &shape.indices);
             let tree = world.collision.tree(id, &shape.indices, &bvh);
             world.collision.tree_polygon_ids(tree, shape.polygons.len() as u32).copy_from_slice(&shape.polygons);
+            if !shape.masks.is_empty() {
+                world.collision.set_tree_masks(tree, &shape.masks);
+            }
             let moving = u32::from(prop.world_animated);
             let body = world.collision.body_new(tree, moving);
             if body < 0 { return Err(error("the collision world has no room for a prop")); }
@@ -820,6 +826,9 @@ fn construct_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), AdmitErro
             let bvh = build_bvh(Positions::F32(&shape.positions), &shape.indices);
             let tree = world.collision.tree(id, &shape.indices, &bvh);
             world.collision.tree_polygon_ids(tree, shape.polygons.len() as u32).copy_from_slice(&shape.polygons);
+            if !shape.masks.is_empty() {
+                world.collision.set_tree_masks(tree, &shape.masks);
+            }
             let body = world.collision.body_new(tree, 0);
             if body < 0 { return Err(error("the collision world has no room for a prop")); }
             serial += 1.0;

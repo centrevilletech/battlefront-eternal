@@ -441,7 +441,7 @@ impl World for Environment<'_> {
         for i in 0..n {
             self.enabled[i] = self.flags[self.candidates[i] as usize];
         }
-        let (kind, h) = collision::world_cast_ray_in(
+        let (kind, h) = collision::world_cast_ray_masked(
             self.collision,
             self.world,
             &ray,
@@ -449,6 +449,7 @@ impl World for Environment<'_> {
             v8math::hypot(direction.x, direction.z),
             &self.candidates[..n],
             &self.enabled[..n],
+            bfe_content::collision::mask::SOLDIER,
         );
         (kind != collision::MISS).then(|| Hit {
             distance: h.distance,
@@ -469,15 +470,16 @@ impl World for Environment<'_> {
         self.cast(from, ray, length).is_some_and(|h| h.distance < length - 0.05)
     }
     fn gather(&mut self, center: Vector3, radius: f64, out: &mut Vec<Triangle>) {
-        collision::spheres::gather(
+        collision::spheres::gather_masked(
             self.collision,
             self.world,
             [center.x, center.y, center.z],
             radius,
             None,
             None,
-            -1,
+            None,
             self.flags,
+            bfe_content::collision::mask::SOLDIER,
             self.gathered,
         );
         // Capacity is content-sized before admission. A dense overlap keeps

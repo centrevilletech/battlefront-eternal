@@ -504,6 +504,9 @@ fn droideka_class_id(world: &mut World, cx: &mut super::rows::Cx, parts: &super:
     let call = units::call(F3DroidekaClass::WORDS,|r,h|row.put(r,h));
     super::sequence::args(world,&call)?;
     let id = crate::units::module::units_droideka_class_in(world);
+    if cx.battle.family == bfe_content::GameFamily::Swbf2 {
+        crate::units::module::units_droideka_swbf2_in(world, id, crate::units::droideka::Swbf2DroidekaDef::from_odf(&parts.def));
+    }
     cx.ids.classes.push((name,id as f64)); cx.returned.push(("units_droideka_class",id as f64));
     calls.push((stage,"units_droideka_class",call));
     Ok(id)

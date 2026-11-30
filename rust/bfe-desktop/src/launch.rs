@@ -302,7 +302,8 @@ pub fn launch_version(opts: &LaunchOptions) -> LaunchOutcome {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
     // An executable written moments ago can be reported busy (ETXTBSY) while another thread of this process is
@@ -610,7 +611,9 @@ pub fn settle_with(opts: &SettleOptions) -> SettleOutcome {
             removed: Vec::new(),
         };
     };
-    if disabled {
+    if disabled
+        || crate::update::handoff::is_package_managed_path(&opts.platform, &opts.env, &opts.own_dir)
+    {
         return SettleOutcome {
             settled: false,
             removed: Vec::new(),
@@ -656,6 +659,14 @@ pub fn settle_with(opts: &SettleOptions) -> SettleOutcome {
             &root_dir,
             Some(&version),
             &format!("pruned old versions: {}", removed.join(", ")),
+        );
+    }
+    let cleaned_staging = crate::update::install::clean_staging_on_settle(&root_dir, &version);
+    if !cleaned_staging.is_empty() {
+        append_update_log(
+            &root_dir,
+            Some(&version),
+            &format!("cleaned leftover staging: {}", cleaned_staging.join(", ")),
         );
     }
 
@@ -966,6 +977,59 @@ mod tests {
             let link = fs::read_link(root.join("current")).unwrap();
             assert_eq!(link, PathBuf::from("versions/0.1.0-preview.332"));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settle_cleans_legacy_staging_folders_and_keeps_newer_resumable_staging() {
+        let root = make_temp_dir("settle-staging");
+        let own_dir = versions_dir(&root).join("0.1.0-preview.396");
+        fs::create_dir_all(own_dir.join("resources")).unwrap();
+        fs::write(
+            own_dir.join("resources/bfe-release.json"),
+            r#"{"version":"0.1.0-preview.396","channel":"development-preview"}"#,
+        )
+        .unwrap();
+
+        let staging = root.join("staging");
+        let legacy_396 = staging.join("0.1.0-preview.396-41234");
+        let legacy_395 = staging.join("0.1.0-preview.395-10001");
+        let stale_locked_396 = staging.join("0.1.0-preview.396");
+        let newer_resumable_397 = staging.join("0.1.0-preview.397");
+        let newer_parts_397 = staging.join("0.1.0-preview.397.parts");
+        fs::create_dir_all(&legacy_396).unwrap();
+        fs::write(legacy_396.join("partial.bin"), b"leftover-from-395").unwrap();
+        fs::create_dir_all(&legacy_395).unwrap();
+        fs::create_dir_all(&stale_locked_396).unwrap();
+        fs::create_dir_all(staging.join("0.1.0-preview.396.parts")).unwrap();
+        fs::write(staging.join("0.1.0-preview.396.lock"), b"").unwrap();
+        fs::create_dir_all(&newer_resumable_397).unwrap();
+        fs::create_dir_all(&newer_parts_397).unwrap();
+        fs::write(staging.join("0.1.0-preview.397.lock"), b"").unwrap();
+
+        let outcome = settle_with(&SettleOptions {
+            own_dir,
+            own_version: None,
+            own_channel: None,
+            root: Some(root.clone()),
+            bootstrap_version: None,
+            platform: "linux".to_string(),
+            arch: "x64".to_string(),
+            env: BTreeMap::new(),
+            home: root.clone(),
+        });
+        assert!(outcome.settled);
+        assert!(!legacy_396.exists(), "legacy 395-style staging for settled version must be removed");
+        assert!(!legacy_395.exists(), "legacy staging for older version must be removed");
+        assert!(!stale_locked_396.exists(), "unlocked staging for settled version must be removed");
+        assert!(!staging.join("0.1.0-preview.396.lock").exists());
+        assert!(newer_resumable_397.exists(), "newer resumable staging must be preserved");
+        assert!(newer_parts_397.exists(), "newer resumable parts must be preserved");
+
+        let log = fs::read_to_string(root.join("update.log")).unwrap();
+        assert!(log.contains("cleaned leftover staging:"), "{log}");
+        assert!(log.contains("0.1.0-preview.396-41234"), "{log}");
 
         let _ = fs::remove_dir_all(&root);
     }

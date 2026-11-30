@@ -1,8 +1,21 @@
 use super::paint::{Painter, WHITE};
-use super::{Action, BattleView, Caption, Hit, Menu, Outcome, Phase, Response, Style};
+use super::{
+    compare_score_rows, Action, BattleView, Caption, Hit, Menu, Outcome, Phase, Response, Style,
+    Team,
+};
 use crate::BattleUiSurface;
 use bfe_render::{hud_model2::catalog::Catalog, interface::UV};
 use std::path::Path;
+
+const MAX_TEAM_ROWS: usize = 128;
+
+fn team_headline(t: &Team<'_>) -> i32 {
+    if t.show_score {
+        t.score
+    } else {
+        t.reinforcements.unwrap_or(t.score)
+    }
+}
 
 struct Area {
     rect: [f64; 4],
@@ -209,7 +222,7 @@ fn scoreboard(
             1,
             3,
             WHITE,
-            format_args!("{}", t.score),
+            format_args!("{}", team_headline(t)),
         );
         let mut left = 14.;
         for (right, key) in columns {
@@ -264,9 +277,20 @@ fn scoreboard(
     }
     for (i, t) in v.teams.iter().enumerate() {
         let x = 26. + i as f64 * 492.;
-        let all = v.scores.iter().filter(|r| r.team == t.id);
-        let offset = m.board_offset.min(all.clone().count().saturating_sub(rows));
-        for (j, r) in all.skip(offset).take(rows).enumerate() {
+        let mut order = [0usize; MAX_TEAM_ROWS];
+        let mut count = 0;
+        for (idx, r) in v.scores.iter().enumerate() {
+            if r.team == t.id && count < MAX_TEAM_ROWS {
+                order[count] = idx;
+                count += 1;
+            }
+        }
+        order[..count].sort_unstable_by(|a, b| {
+            compare_score_rows(&v.scores[*a], &v.scores[*b], v.player).then_with(|| a.cmp(b))
+        });
+        let offset = m.board_offset.min(count.saturating_sub(rows));
+        for (j, &idx) in order[..count].iter().skip(offset).take(rows).enumerate() {
+            let r = &v.scores[idx];
             let y = 243. + j as f64 * row;
             if r.player == v.player {
                 let mut c = p.style.accent;

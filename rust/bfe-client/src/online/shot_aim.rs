@@ -41,7 +41,7 @@ impl Scene {
         if !(1.0..=60.).contains(&reach) { return false; }
         dir.normalize();
         let ray = Ray { ox:start.x, oy:start.y, oz:start.z, dx:dir.x, dy:dir.y, dz:dir.z };
-        if self.collision.borrow_mut().ray_hit(self.world, ray, reach, -1).is_some() { return false; }
+        if self.collision.borrow_mut().ray_hit_masked(self.world, ray, reach, -1, bfe_content::collision::mask::ORDNANCE).is_some() { return false; }
         !self.targets.iter().any(|(id, shape)| *id != own && *id != target && segment_shape(&start, &dir, reach, shape).is_some())
     }
     pub fn new(collision: Collision, world: u32, classes: Vec<Class>) -> Shared {
@@ -58,7 +58,7 @@ impl Scene {
         if !aim.needs_reach {aim.from=aim.eye;}
         let from = aim.from; let dir = aim.basis.direction;
         let ray = Ray {ox:from.x,oy:from.y,oz:from.z,dx:dir.x,dy:dir.y,dz:dir.z};
-        let mut reach = self.collision.borrow_mut().ray_hit(self.world, ray, 60., -1).map_or(60., |(_, hit)| hit.distance);
+        let mut reach = self.collision.borrow_mut().ray_hit_masked(self.world, ray, 60., -1, bfe_content::collision::mask::ORDNANCE).map_or(60., |(_, hit)| hit.distance);
         let mut target = None;
         for (id, shape) in &self.targets {
             if *id == own.id as u32 { continue; }
@@ -84,7 +84,7 @@ impl Scene {
         let eye = Vector3::new(feet.x, feet.y + height, feet.z);
         let (from, dir) = bfe_presentation::aim::camera_line::<V8>(feet, yaw, pitch, eye, (!eyes).then_some(&stand));
         let ray = Ray {ox:from.x,oy:from.y,oz:from.z,dx:dir.x,dy:dir.y,dz:dir.z};
-        let mut reach = self.collision.borrow_mut().ray_hit(self.world, ray, REACH, -1).map_or(REACH, |(_, hit)| hit.distance);
+        let mut reach = self.collision.borrow_mut().ray_hit_masked(self.world, ray, REACH, -1, bfe_content::collision::mask::ORDNANCE).map_or(REACH, |(_, hit)| hit.distance);
         for (target, shape) in &self.targets {
             if *target == id { continue; }
             if let Some(distance) = segment_shape(&from, &dir, reach, shape) { reach = reach.min(distance); }

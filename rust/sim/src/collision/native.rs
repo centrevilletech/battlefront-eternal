@@ -133,6 +133,7 @@ impl CollisionOwner {
             indexed: true,
             indirect: tree.indirect,
             polygons,
+            masks: Vec::new(),
         });
         Ok((self.state.trees.len() - 1) as u32)
     }

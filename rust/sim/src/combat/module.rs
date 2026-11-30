@@ -443,7 +443,7 @@ impl CombatWorld for JsWorld<'_, '_> {
     }
 
     fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, static_only: bool) -> Option<CastHit> {
-        return crate::units::native::cast_static_in(self.w, crate::units::f3::collision_world_in(&self.w.units), origin, direction, far, static_only).map(|h| CastHit {
+        return crate::units::native::cast_static_masked_in(self.w, crate::units::f3::collision_world_in(&self.w.units), origin, direction, far, static_only, bfe_content::collision::mask::ORDNANCE).map(|h| CastHit {
             distance: h.distance,
             point: h.point,
             normal: h.normal,

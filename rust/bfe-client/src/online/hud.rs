@@ -1158,10 +1158,10 @@ impl Hud {
     }
 
     /// A class's health, by registry id.
-    pub(super) fn class_health(&self, class: usize) -> f64 {
+    pub(crate) fn class_health(&self, class: usize) -> f64 {
         self.max_health.get(class).copied().unwrap_or(300.)
     }
-    pub(super) fn class_shield(&self, class: usize) -> f64 {
+    pub(crate) fn class_shield(&self, class: usize) -> f64 {
         self.shield_max.get(class).copied().unwrap_or(0.)
     }
     /// How a team looks to the viewer's: 0 neutral, 1 friendly, 2 enemy, 3

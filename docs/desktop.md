@@ -1127,11 +1127,17 @@ boxes take letters from the directional pad.
 
 Each game has its own default layout, after its console controls: for
 example, in Battlefront II the left stick click sprints (a ground vehicle
-boosts), the bottom face button brakes a vehicle and Back shows the map on a
-tap and the scoreboard while held. **Options > Controller Options** sets the
+boosts), the bottom face button brakes a vehicle, West reloads on foot,
+the right and left shoulders cycle primary and secondary weapons in line
+with the right and left triggers, and Back shows the map on a tap and
+the scoreboard while held. **Options > Controller Options** sets the
 stick dead zone, look sensitivity, response curve and acceleration, invert
-look, vibration and aim assist, and **Button Layout** changes any button per
+look, vibration (`Off`, `Low`, `Medium`, `High`), aim assist and menu
+confirm button (bottom or right face button, for Nintendo-style menu
+confirmation), and **Button Layout** changes any button per
 game and seat: choose a row and press the new button (the two buttons swap).
+Existing custom rebinds stay preserved across updates; untouched defaults
+follow the current layout.
 The default player saves changes in `controller-settings.json` in the user
 data directory; additional named players keep separate files under
 `controllers/`. Nothing is written until a setting changes. In Battlefront II
@@ -1142,12 +1148,15 @@ over a visible enemy on foot, gently follows the target while moving and
 bends a primary shot toward it within a small cone. Online it only slows the
 stick, and only on servers that allow it (`padAimAssist`, off by default).
 The mouse uses its normal look and shot direction in every mode. Vibration
-works on Linux and Windows. The default layouts of both games are drawn in
-[controllers.md](controllers.md).
+works on Linux (including Switch Pro via `hid-nintendo`) and Windows (Switch
+Pro rumble on Windows uses Steam Input); every pulse is bounded and stops
+on pause, death, leaving a battle, focus loss or disconnect. The default
+layouts of both games are drawn in [controllers.md](controllers.md).
 
-So far the controller support has been played with a virtual Xbox controller
-on Linux; real controllers on Windows, macOS and the Steam Deck have not been
-tried yet.
+So far the controller support has been played with virtual Xbox and Nintendo
+Switch Pro controllers on Linux (including kernel `EV_FF` rumble tests);
+real physical controllers on Linux, Windows, macOS and the Steam Deck have
+not been tried yet.
 
 ## Steam and Discord
 

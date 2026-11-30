@@ -183,11 +183,14 @@ pub fn droideka_body(def: &Value, root_index: f64, max_fly_height: f64) -> Droid
         .unwrap_or(1.8);
     let stand = camera_def(def).sections[0];
     let aimer = crate::rig::droideka_guns::aimer_of(def);
+    let raw_turn = num_or(def, "TurnThreshold", 0.5);
+    // 2004 ODFs write TurnThreshold in radians (0.5); 2005 ODFs write degrees (30.0).
+    let turn_threshold = if raw_turn > std::f64::consts::PI { raw_turn.to_radians() } else { raw_turn };
     Droideka {
         max_turn: num_or(def, "MaxTurnSpeed", 2.0),
         pitch_limits: [(pitch[0] * std::f64::consts::PI) / 180.0, (pitch[1] * std::f64::consts::PI) / 180.0],
         speed: num_or(def, "AnimationSpeed", 1.0),
-        turn_threshold: num_or(def, "TurnThreshold", 0.5),
+        turn_threshold,
         ball_radius: num_or(def, "BallRadius", 0.65),
         max_spin: num_or(def, "BallMoveSpeed", 10.0) * num_or(def, "BallSpinScale", 2.0),
         max_ball_slope: v8math::cos((num_or(def, "MaxBallAngle", 35.0) * std::f64::consts::PI) / 180.0),

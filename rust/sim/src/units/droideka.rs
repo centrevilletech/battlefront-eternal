@@ -87,6 +87,61 @@ const TELEPORT: f64 = 100.0;
 const HEADROOM: f64 = 1.5;
 const UP: Vector3 = Vector3 { x: 0.0, y: 1.0, z: 0.0 };
 
+/// 2005 droideka movement tuning read from its unit definition.
+/// Absent (`None`) for 2004 battles, leaving 2004 droideka simulation bit-identical.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swbf2DroidekaDef {
+    pub ball_spin_scale: f64,
+    pub ball_stopped_turn_speed: f64,
+    pub ball_sprint_turn_speed: f64,
+    pub ball_sprint_speed_boost: f64,
+    pub ball_jump_height: f64,
+    pub ball_jump_forward_boost: f64,
+    pub energy_bar: f64,
+    pub energy_restore: f64,
+    pub energy_restore_idle: f64,
+    pub energy_drain_sprint: f64,
+    pub energy_min_sprint: f64,
+    pub energy_cost_jump: f64,
+}
+
+impl Swbf2DroidekaDef {
+    pub fn from_odf(def: &bfe_content::Value) -> Self {
+        let num = |key: &str, fallback: f64| {
+            let v = bfe_content::js::to_number(def.get(key));
+            if v.is_finite() && def.get(key).is_some_and(|x| !matches!(x, bfe_content::Value::Null)) { v } else { fallback }
+        };
+        let spin_scale = num("BallSpinScale", 1.0);
+        Self {
+            ball_spin_scale: if spin_scale > 0.0 { spin_scale } else { 1.0 },
+            ball_stopped_turn_speed: num("BallStoppedTurnSpeed", 2.5),
+            ball_sprint_turn_speed: num("BallSprintTurnSpeed", 1.0),
+            ball_sprint_speed_boost: num("BallSprintSpeedBoost", 2.0),
+            ball_jump_height: num("BallJumpHeight", 1.27),
+            ball_jump_forward_boost: num("BallJumpForwardBoost", 1.25),
+            energy_bar: num("EnergyBar", 100.0),
+            energy_restore: num("EnergyRestore", 10.0),
+            energy_restore_idle: num("EnergyRestoreIdle", 15.0),
+            energy_drain_sprint: num("EnergyDrainSprint", 30.0),
+            energy_min_sprint: num("EnergyMinSprint", 30.0),
+            energy_cost_jump: num("EnergyCostJump", 30.0),
+        }
+    }
+}
+
+/// Per-body 2005 droideka stamina and sprint state.
+#[derive(Clone, Copy, Debug)]
+pub struct Swbf2DroidekaState {
+    pub energy: f64,
+    pub sprinting: bool,
+}
+
+impl Swbf2DroidekaState {
+    pub fn full(def: Option<&Swbf2DroidekaDef>) -> Self {
+        Self { energy: def.map_or(100.0, |s| s.energy_bar), sprinting: false }
+    }
+}
+
 /// What a droideka's tick reads of its class's ODF definition (`def`),
 /// None where the class leaves a key unset (`??` takes the default then).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -96,6 +151,7 @@ pub struct DroidekaDef {
     pub ball_max_lean: Option<f64>,
     pub ball_acceleration: Option<f64>,
     pub ball_rolling_friction: Option<f64>,
+    pub swbf2: Option<Swbf2DroidekaDef>,
 }
 
 /// A droideka's clips by mode (CLIPS: `clips.get(name)`).
@@ -218,6 +274,22 @@ pub fn tick(id: u32, unit: &mut Unit, dt: f64, world: &mut dyn UnitsWorld, parts
 /// The same body tick with a caller's input, without changing Unit.input.
 /// The local player's input is separate from his unit's intent/input rows.
 pub fn tick_input(id: u32, unit: &mut Unit, input: &crate::gen::MoveInput, dt: f64, world: &mut dyn UnitsWorld, parts: &mut DroidekaParts) {
+    let mut unused = Swbf2DroidekaState::full(parts.def.swbf2.as_ref());
+    tick_input_with_sprint(id, unit, input, false, &mut unused, dt, world, parts);
+}
+
+/// Droideka tick with 2005 ball sprint control and per-body stamina state.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_input_with_sprint(
+    id: u32,
+    unit: &mut Unit,
+    input: &crate::gen::MoveInput,
+    sprint_held: bool,
+    swbf2_state: &mut Swbf2DroidekaState,
+    dt: f64,
+    world: &mut dyn UnitsWorld,
+    parts: &mut DroidekaParts,
+) {
     let def = parts.def;
     let clips = parts.clips.clone();
     let d = body(unit);
@@ -227,6 +299,12 @@ pub fn tick_input(id: u32, unit: &mut Unit, input: &crate::gen::MoveInput, dt: f
     d.state_time += dt;
     d.collision_damage = 0.0;
     let dead = d.dead;
+    if dead {
+        if let Some(s2) = &def.swbf2 {
+            swbf2_state.energy = s2.energy_bar;
+            swbf2_state.sprinting = false;
+        }
+    }
     let mv = if dead { 0.0 } else { or_zero(input.forward) };
     let strafe = if dead { 0.0 } else { or_zero(input.right) };
     // The strafe keys turn it, and the mouse.
@@ -241,8 +319,9 @@ pub fn tick_input(id: u32, unit: &mut Unit, input: &crate::gen::MoveInput, dt: f
         turn = 0.0;
     }
 
-    // Fold, or unfold where there is room.
-    if input.r#use && !dead {
+    // Fold, or unfold where there is room. In 2005, crouch (KeyC) is the Deploy toggle.
+    let toggle_deploy = input.r#use || (def.swbf2.is_some() && input.crouch);
+    if toggle_deploy && !dead {
         let mode = body(unit).mode;
         if mode == BALL {
             if room_to_stand(body(unit), world) {
@@ -268,8 +347,15 @@ pub fn tick_input(id: u32, unit: &mut Unit, input: &crate::gen::MoveInput, dt: f
         }
     }
     if d.mode == BALL {
-        ball_move(d, &def, dt, mv, turn, mouse_turn);
+        ball_move(d, &def, dt, mv, turn, mouse_turn, sprint_held, !dead && input.jump, swbf2_state);
     } else {
+        if let Some(s2) = &def.swbf2 {
+            swbf2_state.sprinting = false;
+            if !dead {
+                let restore = if mv.abs() < 1e-3 { s2.energy_restore_idle } else { s2.energy_restore };
+                swbf2_state.energy = clamp(swbf2_state.energy + restore * dt, 0.0, s2.energy_bar);
+            }
+        }
         walk_move(id, unit, dt, mv, turn, mouse_turn, world, &clips);
     }
 
@@ -398,15 +484,60 @@ fn advance(id: u32, unit: &mut Unit, dt: f64, mv: f64, moving: bool, world: &mut
 /// at BallAcceleration times the throttle squared, signed as the throttle,
 /// and each contact of the collision pass takes BallRollingFriction off it;
 /// what it rolls on sets its velocity there.
-fn ball_move(d: &mut Droideka, def: &DroidekaDef, dt: f64, mv: f64, turn: f64, mouse_turn: f64) {
-    let rate = def.ball_turn_speed.unwrap_or(2.0);
+#[allow(clippy::too_many_arguments)]
+fn ball_move(
+    d: &mut Droideka,
+    def: &DroidekaDef,
+    dt: f64,
+    mv: f64,
+    turn: f64,
+    mouse_turn: f64,
+    sprint_held: bool,
+    jump_pressed: bool,
+    swbf2_state: &mut Swbf2DroidekaState,
+) {
+    let (rate, spin_cap) = if let Some(s2) = &def.swbf2 {
+        let wants_sprint = sprint_held && mv > 0.0;
+        if wants_sprint && (swbf2_state.sprinting || swbf2_state.energy >= s2.energy_min_sprint) && swbf2_state.energy > 0.0 {
+            swbf2_state.sprinting = true;
+            swbf2_state.energy = v8math::max(0.0, swbf2_state.energy - s2.energy_drain_sprint * dt);
+            if swbf2_state.energy <= 0.0 {
+                swbf2_state.sprinting = false;
+            }
+        } else {
+            swbf2_state.sprinting = false;
+            let restore = if mv.abs() < 1e-3 { s2.energy_restore_idle } else { s2.energy_restore };
+            swbf2_state.energy = clamp(swbf2_state.energy + restore * dt, 0.0, s2.energy_bar);
+        }
+        let rate = if swbf2_state.sprinting {
+            s2.ball_sprint_turn_speed
+        } else if mv.abs() < 1e-3 && d.spin.abs() < 0.5 {
+            s2.ball_stopped_turn_speed
+        } else {
+            def.ball_turn_speed.unwrap_or(2.0)
+        };
+        let cap = if swbf2_state.sprinting { d.max_spin * s2.ball_sprint_speed_boost } else { d.max_spin };
+        (rate, cap)
+    } else {
+        (def.ball_turn_speed.unwrap_or(2.0), d.max_spin)
+    };
     d.aim_yaw -= turn * rate * dt + mouse_turn;
-    let target_lean = deg_to_rad(def.ball_max_lean.unwrap_or(10.0)) * turn * (d.spin / d.max_spin).abs();
+    let target_lean = deg_to_rad(def.ball_max_lean.unwrap_or(10.0)) * turn * (d.spin / spin_cap).abs();
     d.lean += (target_lean - d.lean) * (1.0 - v8math::exp(-12.0 * dt));
     let acceleration = def.ball_acceleration.unwrap_or(100.0);
     let push = if mv < 0.0 { -acceleration } else { acceleration } * mv * mv;
-    d.spin = clamp(d.spin + push * dt, -d.max_spin, d.max_spin);
+    d.spin = clamp(d.spin + push * dt, -d.max_spin, spin_cap);
     d.roll += d.spin * dt;
+    if let Some(s2) = &def.swbf2 {
+        if jump_pressed && d.grounded && s2.ball_jump_height > 0.0 && swbf2_state.energy >= s2.energy_cost_jump {
+            swbf2_state.energy = v8math::max(0.0, swbf2_state.energy - s2.energy_cost_jump);
+            swbf2_state.sprinting = false;
+            d.velocity[1] = (2.0 * GRAVITY * s2.ball_jump_height).sqrt();
+            d.velocity[0] *= s2.ball_jump_forward_boost;
+            d.velocity[2] *= s2.ball_jump_forward_boost;
+            d.grounded = false;
+        }
+    }
 }
 
 /// collide(dt): the collision pass over the move since the last pass (the
@@ -438,6 +569,7 @@ fn collide(id: u32, d: &mut Droideka, def: &DroidekaDef, dt: f64, world: &mut dy
         forward: Vector3 { x: sin, y: 0.0, z: cos },
         right: Vector3 { x: cos, y: 0.0, z: -sin },
         friction: def.ball_rolling_friction.unwrap_or(50.0) * dt,
+        traction: def.swbf2.as_ref().map_or(TRACTION, |s2| r / s2.ball_spin_scale),
         slope: if ball { d.max_ball_slope } else { GROUND },
     };
     let mut step = v3(d.position);
@@ -492,6 +624,8 @@ struct Pass {
     right: Vector3,
     /// Spin a contact takes off the ball.
     friction: f64,
+    /// m/s of ball velocity per unit of spin (BallRadius / BallSpinScale).
+    traction: f64,
     /// normal.y above which a contact is ground.
     slope: f64,
 }
@@ -622,7 +756,7 @@ impl Pass {
         }
         if n.y > self.slope {
             // Rolling on it: along it as the spin turns the ball.
-            self.velocity.cross_vectors(&self.right, &n).multiply_scalar(TRACTION * self.spin);
+            self.velocity.cross_vectors(&self.right, &n).multiply_scalar(self.traction * self.spin);
             self.ground = n;
         } else if n.y < 0.0 {
             // Under it: pushed along it, clear of the ground and of the

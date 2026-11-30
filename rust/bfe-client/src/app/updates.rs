@@ -104,10 +104,10 @@ impl UpdateUi {
         Self {
             seen: service.generation(),
             ready_at_start: status.phase == Phase::Ready,
+            gate: if skip || status.package_managed { Gate::Released } else { Gate::Deciding },
             status,
             service,
             started: Instant::now(),
-            gate: if skip { Gate::Released } else { Gate::Deciding },
             failed_since: None,
             asked: String::new(),
             offered: String::new(),
@@ -359,6 +359,8 @@ impl UpdateUi {
             Phase::Ready => format!("{target} IS READY: RESTART TO UPDATE"),
             Phase::Failed if short => "UPDATE PAUSED: IT IS TRIED AGAIN BY ITSELF".to_string(),
             Phase::CannotInstall if short => "UPDATES CANNOT INSTALL: SEE OPTIONS, UPDATES".to_string(),
+            Phase::PackageManaged if short => format!("{target} IS OUT: USE PACKAGE MANAGER"),
+            Phase::PackageManaged => format!("{target} IS OUT: UPDATE VIA PACKAGE MANAGER"),
             Phase::Failed | Phase::CannotInstall => "PAUSED".to_string(),
         }
     }
@@ -481,6 +483,7 @@ impl UpdateUi {
             Phase::UpToDate if !self.status.not_yet_here.is_empty() => not_yet_here_text(&self.status.not_yet_here),
             Phase::UpToDate => "NO NEWER VERSION YET\n\nThe newest version published for this computer runs already. The server may run a test build; try again later.".to_string(),
             Phase::Failed | Phase::CannotInstall => format!("UPDATE PAUSED\n\n{}", self.status.line),
+            Phase::PackageManaged => format!("UPDATE WITH YOUR PACKAGE MANAGER\n\n{}", self.status.line),
             Phase::Ready | Phase::Waiting => format!("{target} IS READY\n\nThe game restarts into it and joins the server."),
         };
         PopupState::Choice { kind: JOIN_WAIT.to_string(), message: body, buttons: vec!["CANCEL".to_string()], selected: 0 }
@@ -510,6 +513,18 @@ impl UpdateUi {
         let target = display_version(&self.status.target);
         let first = format!("THIS SERVER RUNS A NEWER VERSION OF BATTLEFRONT ETERNAL\n\nThis game is {running}.");
         let (message, offer) = match self.status.phase {
+            Phase::PackageManaged => (
+                format!(
+                    "{first} {target} is out. This copy was installed as a Debian package: update it with your package manager or download the new .deb."
+                ),
+                false,
+            ),
+            _ if self.status.package_managed => (
+                format!(
+                    "{first} This copy was installed as a Debian package: update it with your package manager or download the new .deb."
+                ),
+                false,
+            ),
             Phase::Ready => (format!("{first} {target} is downloaded and ready: the game restarts into it in a few seconds and joins the server."), true),
             Phase::Downloading | Phase::Verifying | Phase::Waiting => {
                 (format!("{first} {target} is downloading now; when it is in, the game restarts into it and joins the server."), true)
@@ -555,6 +570,7 @@ impl UpdateUi {
             Phase::Ready => "READY TO START",
             Phase::Failed => "PAUSED",
             Phase::CannotInstall => "CANNOT INSTALL",
+            Phase::PackageManaged => "UPDATE VIA PACKAGE MANAGER",
         };
         rows.push(OptionRow::info("status", "STATUS", status));
         let target = display_version(&s.target).to_uppercase();
@@ -586,7 +602,7 @@ impl UpdateUi {
             rows.push(OptionRow::action("restart", "RESTART NOW", &format!("START {target}"), &note, "update-restart"));
         }
         let note = match s.phase {
-            Phase::Failed | Phase::CannotInstall => s.line.to_uppercase(),
+            Phase::Failed | Phase::CannotInstall | Phase::PackageManaged => s.line.to_uppercase(),
             _ if !s.set_aside.is_empty() => format!(
                 "{} DID NOT START ON THIS COMPUTER AND WAS SET ASIDE. THE NEXT VERSION INSTALLS AS USUAL",
                 display_version(&s.set_aside).to_uppercase()
@@ -605,15 +621,22 @@ impl UpdateUi {
                 rows.push(OptionRow::info("note", &short, ""));
             }
         }
+        let automatic_note = if s.package_managed {
+            if automatic {
+                "THE GAME CHECKS FOR NEW VERSIONS AT START AND EVERY HALF HOUR; INSTALL UPDATES WITH YOUR PACKAGE MANAGER"
+            } else {
+                "THE GAME CHECKS ONLY WHEN YOU ASK"
+            }
+        } else if automatic {
+            "THE GAME LOOKS FOR UPDATES AT START AND EVERY HALF HOUR, AND NEVER DURING A BATTLE"
+        } else {
+            "THE GAME UPDATES ONLY WHEN YOU CHECK"
+        };
         let mut automatic_row = OptionRow::action(
             "automatic",
             "AUTOMATIC UPDATES",
             if automatic { "ON" } else { "OFF" },
-            if automatic {
-                "THE GAME LOOKS FOR UPDATES AT START AND EVERY HALF HOUR, AND NEVER DURING A BATTLE"
-            } else {
-                "THE GAME UPDATES ONLY WHEN YOU CHECK"
-            },
+            automatic_note,
             "update-automatic",
         );
         automatic_row.choice = true;
@@ -769,8 +792,8 @@ fn installed_as(ctx: &UpdaterContext) -> (&'static str, &'static str) {
     let text = boot.to_string_lossy().replace('\\', "/");
     if ctx.env.contains_key("APPIMAGE") || ctx.env.contains_key("BFE_APPIMAGE") || text.contains("/appimage_extracted_") || text.starts_with("/tmp/.mount_") {
         ("APPIMAGE", "UPDATES INSTALL IN YOUR USER FOLDER; THE APPIMAGE ITSELF IS NEVER CHANGED")
-    } else if text.starts_with("/opt/") || text.starts_with("/usr/") {
-        ("DEBIAN PACKAGE", "UPDATES INSTALL IN YOUR USER FOLDER WITHOUT A PASSWORD; THE PACKAGE MANAGER CAN UPDATE IT TOO")
+    } else if ctx.is_package_managed() {
+        ("DEBIAN PACKAGE", "UPDATES ARE INSTALLED BY YOUR PACKAGE MANAGER OR A NEW .DEB PACKAGE")
     } else if text.contains(".app/Contents/MacOS") {
         ("MACOS APP", "UPDATES ARE CHECKED AGAINST THE APP'S OWN SIGNATURE BEFORE THEY START")
     } else if cfg!(windows) {
@@ -879,5 +902,33 @@ mod tests {
         assert!(ui.join_after.is_some());
         assert!(matches!(after_accept, Some(PopupState::Choice { ref kind, ref message, .. })
             if kind == JOIN_WAIT && message.contains("joins the server")));
+    }
+
+    #[test]
+    fn debian_package_ui_defers_cleanly_to_package_manager() {
+        let mut ui = UpdateUi::start(Path::new(""), true, true);
+        ui.status.running = "0.1.0-preview.396".into();
+        ui.status.target = "0.1.0-preview.397".into();
+        ui.status.package_managed = true;
+        ui.status.phase = Phase::PackageManaged;
+        ui.status.line = "Installed as a Debian package: update with your package manager or download the new .deb.".into();
+        ui.installed_as = ("DEBIAN PACKAGE", "UPDATES ARE INSTALLED BY YOUR PACKAGE MANAGER OR A NEW .DEB PACKAGE");
+
+        assert!(ui.startup_view().is_none(), "package-managed install must not block startup");
+        assert_eq!(ui.menu_line(), "PREVIEW 397 IS OUT: USE PACKAGE MANAGER");
+        assert!(ui.dialog_due(true).is_none(), "must not pop up an in-app restart prompt");
+
+        let rows = ui.options_rows(true);
+        assert!(rows.iter().any(|r| r.id == "status" && r.value == "UPDATE VIA PACKAGE MANAGER"));
+        assert!(!rows.iter().any(|r| r.id == "restart"), "must not offer RESTART NOW");
+        assert!(rows.iter().any(|r| r.id == "installed" && r.value == "DEBIAN PACKAGE"));
+
+        let newer = crate::online::info::version_mismatch("bfe-sim-9999");
+        let popup = ui.join_refused(&newer, None);
+        assert!(matches!(
+            popup,
+            Some(PopupState::Choice { ref kind, ref message, ref buttons, .. })
+                if kind == JOIN && buttons == &["OK"] && message.contains("Debian package")
+        ));
     }
 }

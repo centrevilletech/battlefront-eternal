@@ -71,6 +71,8 @@ pub struct Sender {
     inputs: WireInputs,
     // Whether the last command held block on foot (a 2005 battle only).
     block_down: bool,
+    // Combo buttons held on foot in the previous command of this life (2005 battle only).
+    swbf2_melee_held: u8,
     /// What a 2005 soldier holds and taps beyond his next command.
     pub soldier: SoldierInput,
     /// Whether the player is holding Use (`E`), forwarded in Space `PILOT` controls.
@@ -113,6 +115,8 @@ pub struct Sender {
     /// What the online replay's restored 2005 state says about the soldier's look rate, as of the replay's
     /// last frame (see [`Sender::note_replayed_state`]). None in 2004 battles and in Instant Action.
     replayed: Option<ReplayedLook>,
+    /// Combo look turn factor from the online replay's predicted 2005 melee state (`1.0` when idle or absent).
+    replayed_combo_turn: f64,
     // Instant Action's lead: one tick above the local world's next tick,
     // raised a tick when the world takes a command late.
     local: bool,
@@ -278,6 +282,7 @@ impl Sender {
             flight_actions,
             inputs,
             block_down: false,
+            swbf2_melee_held: 0,
             soldier: SoldierInput::default(),
             use_held: false,
             pilot_buf: Vec::with_capacity(64),
@@ -333,6 +338,7 @@ impl Sender {
             turns: Vec::new(),
             swbf2_models: Vec::new(),
             replayed: None,
+            replayed_combo_turn: 1.0,
         }
     }
 }
@@ -424,6 +430,10 @@ impl Sender {
             tumbling: s.is_tumble_look(),
         });
     }
+    /// The online replay's predicted 2005 melee combo look turn factor (`None` resets to `1.0`).
+    pub fn note_replayed_melee(&mut self, turn_factor: Option<f64>) {
+        self.replayed_combo_turn = turn_factor.unwrap_or(1.0);
+    }
     /// The sender of a battle of `inputs`' game (a 2004 battle by default).
     pub fn with_inputs(turns: &[ClassTurn], inputs: WireInputs) -> Self {
         Self { turns: turns.to_vec(), ..Self::for_inputs(inputs) }
@@ -466,6 +476,8 @@ impl Sender {
             // Each life starts with block released: a control still held
             // sends its press again in the new life.
             self.block_down = false;
+            self.swbf2_melee_held = 0;
+            self.replayed_combo_turn = 1.0;
             self.latest = None;
             self.backup = None;
             self.prev_space_state = None;
@@ -836,7 +848,10 @@ impl Sender {
             None => self.replayed.map_or((false, false, false), |r| (r.sprinting, r.rolling, r.tumbling)),
         };
         let tumbling = tumbling || own.air == Air::Thrown as u8 + 1;
-        let combo_turn = sample.map_or(1.0, |s| if s.tumble.is_some() { 1.0 } else { s.turn_factor });
+        let combo_turn = sample.map_or(
+            if tumbling { 1.0 } else { self.replayed_combo_turn },
+            |s| if s.tumble.is_some() { 1.0 } else { s.turn_factor },
+        );
         Some(bfe_sim::units::infantry::look_turn_scale(
             scales, posture, air, sprinting, rolling, tumbling, combo_turn,
         ))
@@ -997,11 +1012,12 @@ impl Sender {
         if let Some(lock) = self.inputs.lock_action().filter(|_| self.soldier.lock_pressed && !flying && receiver.own.mount.is_none()) {
             self.edge(0., tick)[e::ACTION] = lock as f64;
         }
+        let on_foot = !flying && receiver.own.mount.is_none();
+        let block_was = self.block_down;
+        let block_held = on_foot && c.held & (1 << crate::generated_input::ClientHeld::Block as u32) != 0;
+        let block_tapped = on_foot && self.soldier.block_pressed;
         if let Some((press, release)) = self.inputs.block_actions() {
-            let on_foot = !flying && receiver.own.mount.is_none();
-            let block = on_foot && c.held & (1 << crate::generated_input::ClientHeld::Block as u32) != 0;
-            let tapped = on_foot && self.soldier.block_pressed;
-            let edges: &[usize] = match (self.block_down, block, tapped) {
+            let edges: &[usize] = match (block_was, block_held, block_tapped) {
                 (false, true, _) => &[press],
                 (false, false, true) => &[press, release],
                 (true, true, true) => &[release, press],
@@ -1012,11 +1028,65 @@ impl Sender {
             for &edge in edges {
                 self.edge(0., tick)[e::ACTION] = edge as f64;
             }
-            self.block_down = block;
+            self.block_down = block_held;
         }
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
+        let mut melee_held = 0u8;
+        let mut melee_pressed = 0u8;
+        let mut offhand_pressed = false;
+        if on_foot {
+            use crate::generated_input::{ClientAction, ClientHeld};
+            use bfe_sim::combat::combo::ComboButton::{Crouch, Fire, Jump, Reload, Sprint};
+            if c.held & (1 << ClientHeld::Space as u32) != 0 {
+                melee_held |= Jump.bit();
+            }
+            if self.soldier.crouch {
+                melee_held |= Crouch.bit();
+            }
+            if c.held & (1 << ClientHeld::Sprint as u32) != 0 {
+                melee_held |= Sprint.bit();
+            }
+            if self.soldier.reload {
+                melee_held |= Reload.bit();
+            }
+            melee_pressed = melee_held & !self.swbf2_melee_held;
+            let act = c.actions & allowed;
+            if act & (1 << ClientAction::Jump as u32) != 0 {
+                melee_pressed |= Jump.bit();
+            }
+            if act & (1 << ClientAction::Crouch as u32) != 0 {
+                melee_pressed |= Crouch.bit();
+            }
+            if act & (1 << ClientAction::Reload as u32) != 0 {
+                melee_pressed |= Reload.bit();
+            }
+            let fire_pressed = fires[..fc].iter().any(|f| f.button == 0 && f.pressed && !f.held);
+            let fire_released = fires[..fc].iter().any(|f| f.button == 0 && !f.pressed && !f.held);
+            let fire_down = fire_pressed
+                || (c.held & (1 << ClientHeld::Primary as u32) != 0 && !fire_released);
+            if fire_down {
+                melee_held |= Fire.bit();
+            }
+            if fire_pressed {
+                melee_pressed |= Fire.bit();
+            }
+            offhand_pressed = fires[..fc].iter().any(|f| f.button == 1 && f.pressed && !f.held);
+        }
+        self.swbf2_melee_held = if on_foot { melee_held } else { 0 };
+        let swbf2_controls = bfe_sim::units::infantry::Controls {
+            sprint: on_foot && (c.held & (1u32 << crate::generated_input::ClientHeld::Sprint as u32) != 0),
+            roll: on_foot && (c.actions & allowed & (1u32 << ROLL) != 0),
+            block: on_foot && (block_held || block_tapped),
+            block_pressed: on_foot && ((!block_was && block_held) || block_tapped),
+            hold_to_block: on_foot && self.soldier.hold_to_block,
+            offhand_pressed,
+            lock_pressed: on_foot && self.soldier.lock_pressed,
+            melee_held,
+            melee_pressed,
+        };
+        self.history.set_swbf2_controls(state.sequence, swbf2_controls);
         self.counted += look.x * self.mouse_scale / receiver.own.zoom.max(1.);
         if look.x != 0. || look.y != 0. {
             if self.pointer_count == 128 {

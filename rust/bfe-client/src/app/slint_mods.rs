@@ -284,7 +284,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
         .iter()
         .map(|m| {
             let r = &m.record;
-            let needs_prep = super::mods_manager::record_needs_prepare(r) && !m.prepared_ready;
+            let needs_prep = m.needs_prepare();
             let game_ready = mgr.prepared[usize::from(r.game == GameFamily::Swbf2)];
             let (status, warn) = if !game_ready {
                 ("GAME NOT PREPARED", true)
@@ -627,13 +627,13 @@ fn sync_detail(
         for p in &r.problems {
             list.push(warn("PROBLEM", p.clone()));
         }
-        if super::mods_manager::record_needs_prepare(r) && !m.prepared_ready {
-            let msg = if r.addon_dirs.is_empty() {
+        if m.needs_prepare() {
+            let note = if r.addon_dirs.is_empty() {
                 "Its replacement files need preparing before they can be played: choose PREPARE below."
             } else {
                 "Its maps need preparing before they can be played: choose PREPARE below."
             };
-            list.push(warn("NOT PREPARED", msg.to_string()));
+            list.push(warn("NOT PREPARED", note.to_string()));
         }
         let mut size = Vec::new();
         if r.archive_bytes > 0.0 {

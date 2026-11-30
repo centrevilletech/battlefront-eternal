@@ -182,6 +182,7 @@ impl Session {
                     ball_max_lean: r.optional()?,
                     ball_acceleration: r.optional()?,
                     ball_rolling_friction: r.optional()?,
+                    swbf2: None,
                 };
                 let mut clips = ModeClips::default();
                 for slot in &mut clips.by_mode {
@@ -284,6 +285,68 @@ impl Session {
         Ok(can_fire)
     }
 
+    /// Coupled 2005 hero tick for client prediction, calling the same combo and
+    /// profiled movement step the authority runs (`step_soldier_combo_and_move_carrying`).
+    pub(crate) fn step_swbf2_combo(
+        &mut self,
+        collision: &mut State,
+        step: ComboStep<'_>,
+        combo_state: &mut crate::combat::combo::ComboState,
+        move_state: &mut crate::movement::soldier::swbf2::State,
+    ) -> Result<(crate::combat::combo::StepOutput, bool), &'static str> {
+        if self.kind != Some(0) {
+            return Err(INVALID);
+        }
+        let UnitBody::Soldier(s) = &mut self.unit.soldier else {
+            return Err(INVALID);
+        };
+        let m = &mut self.mover;
+        m.world = step.world;
+        load_class(m, s);
+        load_body(m, s, step.ignored.into());
+        m.set_prediction_scratch(0.0, V3::ZERO, false);
+        let base = profile_input(&self.unit.input, true);
+        let mut scene = Scene {
+            s: collision,
+            world: step.world,
+            flags: step.flags,
+            gathered: &mut self.gathered,
+            caches: &mut self.caches,
+            ground_cache: &mut self.ground,
+        };
+        let (out, permission) = crate::combat::combo::step_soldier_combo_and_move_carrying(
+            step.machine,
+            combo_state,
+            step.combo_input,
+            m,
+            move_state,
+            step.tuning,
+            &base,
+            step.actions,
+            &mut scene,
+            step.dt,
+            step.carrying,
+        )
+        .map_err(|e| e.message())?;
+        if step.dt == 0.0 {
+            return Ok((out, permission));
+        }
+        store_body(s, m, step.dt);
+        update_kick(&mut self.combat, &mut self.unit, step.dt);
+        Ok((out, permission))
+    }
+}
+
+pub(crate) struct ComboStep<'a> {
+    pub world: usize,
+    pub ignored: i32,
+    pub flags: &'a [u8],
+    pub dt: f64,
+    pub machine: &'a crate::combat::combo::ComboMachine,
+    pub combo_input: &'a crate::combat::combo::ComboInput,
+    pub tuning: &'a crate::movement::soldier::swbf2::Tuning,
+    pub actions: crate::movement::soldier::swbf2::Actions,
+    pub carrying: bool,
 }
 
 struct ActorWorld<'a> {
@@ -310,7 +373,7 @@ impl UnitsWorld for ActorWorld<'_> {
         for i in 0..n {
             self.enabled[i] = self.flags[self.candidates[i] as usize];
         }
-        let (code, h) = collision::world_cast_ray_in(
+        let (code, h) = collision::world_cast_ray_masked(
             self.collision,
             self.world,
             &ray,
@@ -318,6 +381,7 @@ impl UnitsWorld for ActorWorld<'_> {
             v8math::hypot(direction.x, direction.z),
             &self.candidates[..n],
             &self.enabled[..n],
+            bfe_content::collision::mask::SOLDIER,
         );
         (code != MISS).then(|| CastHit {
             point: Vector3::new(h.px, h.py, h.pz),
@@ -334,15 +398,16 @@ impl UnitsWorld for ActorWorld<'_> {
         cache: usize,
         visit: &mut dyn FnMut(bool, f64, &[Vector3; 3]),
     ) {
-        spheres::gather(
+        spheres::gather_masked(
             self.collision,
             self.world,
             [c.x, c.y, c.z],
             radius,
             None,
             Some(&mut self.caches[cache]),
-            -1,
+            None,
             self.flags,
+            bfe_content::collision::mask::SOLDIER,
             self.gathered,
         );
         for p in self.gathered.list() {

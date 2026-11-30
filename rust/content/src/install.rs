@@ -35,6 +35,8 @@ pub trait CollisionKernel {
     /// tree_new over `positions` with its index (empty: none), indirect
     /// buffer and roots.
     fn tree(&mut self, positions: usize, index: &[u32], tree: &BvhTree) -> u32;
+    /// Per-triangle collision masks (bfe_content::collision::mask) on a tree.
+    fn tree_masks(&mut self, _tree: u32, _masks: &[u8]) {}
     /// world_new(tree, terrain, grid).
     fn world(&mut self, tree: u32, terrain: i32, grid: i32) -> u32;
     /// set_new and its bounds and polygon numbers.
@@ -80,6 +82,9 @@ pub async fn install_stepped<F: std::future::Future>(
     let building_positions = k.positions(&col.positions);
     pause().await;
     let buildings_tree = k.tree(building_positions, &col.indices, buildings);
+    if !col.masks.is_empty() {
+        k.tree_masks(buildings_tree, &col.masks);
+    }
     pause().await;
     let terrain_tree = match (terrain, col.terrain_indices.is_empty()) {
         (Some(t), false) => {
@@ -215,6 +220,9 @@ mod stepped_tests {
         fn tree(&mut self, positions: usize, index: &[u32], tree: &BvhTree) -> u32 {
             self.note(format!("tree {positions} {} {}", index.len(), tree.indirect.len()))
         }
+        fn tree_masks(&mut self, tree: u32, masks: &[u8]) {
+            self.note(format!("masks {tree} {}", masks.len()));
+        }
         fn world(&mut self, tree: u32, terrain: i32, grid: i32) -> u32 {
             self.note(format!("world {tree} {terrain} {grid}"))
         }
@@ -290,5 +298,15 @@ mod stepped_tests {
         };
         assert_eq!(straight.as_deref(), Some("the terrain has triangles but no tree"));
         assert_eq!(stepped.err(), straight);
+    }
+
+    #[test]
+    fn non_empty_collision_masks_are_installed_on_the_buildings_tree() {
+        let mut col = map(false);
+        col.masks = vec![crate::collision::mask::VEHICLE].into();
+        let tree = BvhTree::default();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let installed = install(&mut Recorder(Rc::clone(&log), 0), &col, &tree, None).unwrap();
+        assert!(log.borrow().iter().any(|c| c.starts_with(&format!("masks {} 1", installed.buildings))), "{:?}", log.borrow());
     }
 }

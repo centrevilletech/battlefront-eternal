@@ -430,6 +430,8 @@ impl World for Client {
         self.sender.preview(&self.receiver);
         self.sender.ease_walker_turn(&self.receiver, self.dt);
         self.replay.frame(&self.receiver, &self.sender);
+        self.sender.note_replayed_state(self.replay.body.as_ref().and_then(|_| self.replay.swbf2_state()));
+        self.sender.note_replayed_melee(self.replay.body.as_ref().and_then(|_| self.replay.swbf2_melee()).map(|m| m.turn_factor));
         self.replay.present(alpha, self.dt, &self.sender.history.loose, &self.receiver.own);
         crate::app::trace_own_aim(&self.receiver, &self.sender, &self.replay);
         let mut own = self.receiver.own;

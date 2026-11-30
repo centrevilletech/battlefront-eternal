@@ -108,6 +108,9 @@ impl Props {
                 let geometry = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&shape.positions), &shape.indices);
                 let tree = collision.tree(positions, &shape.indices, &geometry);
                 collision.state.trees[tree as usize].polygons.extend_from_slice(&shape.polygons);
+                if !shape.masks.is_empty() {
+                    collision.set_tree_masks(tree, &shape.masks);
+                }
                 let body = collision.body_new(tree, u32::from(prop.world_animated));
                 if body < 0 {
                     return Err("the collision world has no room for a prop".into());

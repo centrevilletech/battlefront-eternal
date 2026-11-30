@@ -1165,6 +1165,11 @@ impl Characters {
             } else {
                 None
             };
+            let ahead_melee = if local.is_none() && ahead.is_some() {
+                replay.and_then(|r| r.swbf2_melee())
+            } else {
+                None
+            };
             if let Some(local) = local {
                 slot.clocks.note_jump_count(local.jump_count, tick, row[r::STATE] as u8);
             } else if let Some(swbf2) = ahead_swbf2 {
@@ -1217,6 +1222,15 @@ impl Characters {
                 // presenter's action (a hit flinch or a death) and of nothing else.
                 if state.combo.is_some() { state.anim_time = local.anim_time; state.blades_off = local.blades_off; state.swing_turn = local.swing_turn; }
                 if let Some((clip,time)) = local.saber.and_then(|s| s.reaction) {
+                    state.contact_clip = Some(clip);
+                    state.anim_time = time;
+                }
+            } else if let Some(melee) = ahead_melee {
+                state.combo = Some(usize::from(melee.state));
+                state.anim_time = melee.anim_time;
+                state.blades_off = melee.blades_off;
+                state.swing_turn = melee.swing_turn;
+                if let Some((clip, time)) = slot.clocks.melee.and_then(|p| p.reaction_at(f64::from(state.tick))) {
                     state.contact_clip = Some(clip);
                     state.anim_time = time;
                 }

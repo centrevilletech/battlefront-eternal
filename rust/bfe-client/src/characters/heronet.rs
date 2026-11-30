@@ -463,6 +463,7 @@ fn frame(c: &mut Client, now: f64, truth: &Truth, hits: &[Hit], idle: &HashMap<u
     c.sender.preview(&c.receiver);
     c.replay.frame(&c.receiver, &c.sender);
     c.sender.note_replayed_state(c.replay.body.as_ref().and_then(|_| c.replay.swbf2_state()));
+    c.sender.note_replayed_melee(c.replay.body.as_ref().and_then(|_| c.replay.swbf2_melee()).map(|m| m.turn_factor));
     c.replay.present(alpha, dt, &c.sender.history.loose, &c.receiver.own);
     if let Some(body) = &c.replay.displayed { c.sender.yaw = body.aim_yaw; c.sender.pitch = body.aim_pitch; }
     c.chars.present_records(&c.receiver, Some(&c.replay), None, false);

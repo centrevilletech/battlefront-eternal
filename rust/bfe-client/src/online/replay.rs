@@ -64,6 +64,7 @@ pub struct History {
     flights: [ClientFlightCommand; COMMANDS],
     use_held: [bool; COMMANDS],
     space_sent: [bool; COMMANDS],
+    swbf2_controls: [bfe_sim::units::infantry::Controls; COMMANDS],
     at: usize,
     count: usize,
     pub refused: u64,
@@ -75,6 +76,8 @@ pub struct History {
     flight_held: u32,
     // The last acknowledged Space pilot controls for `held_generation`.
     held_pilot: bfe_sim::space::local::PilotControls,
+    // The last acknowledged held 2005 soldier controls for `held_generation`.
+    held_swbf2_controls: bfe_sim::units::infantry::Controls,
     // The newest command sent had the primary trigger down, and its life.
     firing: bool,
     firing_generation: f64,
@@ -88,6 +91,7 @@ impl Default for History {
             flights: std::array::from_fn(|_| ClientFlightCommand::default()),
             use_held: [false; COMMANDS],
             space_sent: [false; COMMANDS],
+            swbf2_controls: [bfe_sim::units::infantry::Controls::default(); COMMANDS],
             at: 0,
             count: 0,
             refused: 0,
@@ -95,6 +99,7 @@ impl Default for History {
             held_generation: -1.,
             flight_held: 0,
             held_pilot: bfe_sim::space::local::PilotControls::default(),
+            held_swbf2_controls: bfe_sim::units::infantry::Controls::default(),
             firing: false,
             firing_generation: -1.,
         }
@@ -109,6 +114,7 @@ impl History {
         self.held_generation = -1.;
         self.flight_held = 0;
         self.held_pilot = bfe_sim::space::local::PilotControls::default();
+        self.held_swbf2_controls = bfe_sim::units::infantry::Controls::default();
         self.firing = false;
         self.firing_generation = -1.;
     }
@@ -117,9 +123,23 @@ impl History {
             self.held = self.rows[self.at].held;
             if self.held_generation != self.rows[self.at].generation {
                 self.held_pilot = bfe_sim::space::local::PilotControls::default();
+                self.held_swbf2_controls = bfe_sim::units::infantry::Controls::default();
             }
             self.held_generation = self.rows[self.at].generation;
             self.flight_held = self.flights[self.at].held;
+            let c = self.swbf2_controls[self.at];
+            let primary_held = self.rows[self.at].held & (1 << bfe_sim::gen::ClientHeld::Primary as u8) != 0;
+            self.held_swbf2_controls = bfe_sim::units::infantry::Controls {
+                sprint: c.sprint,
+                block: c.block,
+                hold_to_block: c.hold_to_block,
+                melee_held: if primary_held {
+                    c.melee_held
+                } else {
+                    c.melee_held & !bfe_sim::combat::combo::ComboButton::Fire.bit()
+                },
+                ..Default::default()
+            };
             if self.space_sent[self.at] {
                 self.held_pilot = crate::local::space::controls(
                     &self.rows[self.at],
@@ -210,7 +230,32 @@ impl History {
         self.flights[at] = flight.clone();
         self.use_held[at] = use_held;
         self.space_sent[at] = false;
+        self.swbf2_controls[at] = bfe_sim::units::infantry::Controls::default();
         self.count += 1;
+    }
+    /// Attach the exact 2005 soldier controls produced for the command with `sequence`.
+    pub fn set_swbf2_controls(&mut self, sequence: f64, controls: bfe_sim::units::infantry::Controls) {
+        for n in (0..self.count).rev() {
+            let idx = (self.at + n) % COMMANDS;
+            if self.rows[idx].sequence == sequence {
+                self.swbf2_controls[idx] = controls;
+                return;
+            }
+        }
+    }
+    /// Held-only 2005 controls of the newest acknowledged command in `generation`.
+    pub fn held_swbf2_controls(&self, generation: f64) -> bfe_sim::units::infantry::Controls {
+        if self.held_generation == generation {
+            self.held_swbf2_controls
+        } else {
+            bfe_sim::units::infantry::Controls::default()
+        }
+    }
+    pub(super) fn write_swbf2_controls(&self, out: &mut Vec<bfe_sim::units::infantry::Controls>) {
+        out.clear();
+        for n in 0..self.count {
+            out.push(self.swbf2_controls[(self.at + n) % COMMANDS]);
+        }
     }
     pub fn newest_sequence(&self) -> u32 {
         if self.count == 0 {
@@ -375,6 +420,10 @@ pub struct Replay {
     /// A 2005 battle's class tuning by class id, read from this client's
     /// copy of the matched content by the rule the server's admission uses.
     pub swbf2_classes: Vec<Option<bfe_sim::movement::soldier::swbf2::Tuning>>,
+    /// Per-class 2005 melee combo machines for own-hero prediction.
+    swbf2_melee_machines: Vec<Option<bfe_sim::combat::combo::ComboMachine>>,
+    /// Retained per-frame scratch copying pending 2005 controls without allocating.
+    swbf2_cmd_controls: Vec<bfe_sim::units::infantry::Controls>,
     /// A soldier class of a 2005 battle whose numbers this client's content
     /// does not give (the earliest in the class list), and why: such a client
     /// cannot take part.
@@ -555,12 +604,30 @@ impl Replay {
         let mounted = Box::new(super::checkpoint::Mounted::new(&defs, &mut owner, None, &buildings)?);
         owner.reserve_native(4096, 32);
         // A 2005 battle's soldier classes, by the rule its admission reads them.
-        let (mut swbf2_classes, mut swbf2_refused) = (Vec::new(), None);
+        let (mut swbf2_classes, mut swbf2_melee_machines, mut swbf2_refused) = (Vec::new(), Vec::new(), None);
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
             swbf2_classes = vec![None; defs.registry.classes.len() + 1];
+            swbf2_melee_machines = vec![None; defs.registry.classes.len() + 1];
             for c in &defs.classes {
                 match bfe_sim::movement::soldier::swbf2::classes::of_class(&content.content, &defs, c) {
-                    Some(Ok(tuning)) => if let Some(slot) = c.registry_id.and_then(|id| swbf2_classes.get_mut(id as usize)) { *slot = Some(tuning) },
+                    Some(Ok(tuning)) => {
+                        if let Some(id) = c.registry_id {
+                            if let Some(slot) = swbf2_classes.get_mut(id as usize) {
+                                *slot = Some(tuning);
+                            }
+                            let side = defs.names.text(c.side);
+                            if let (Some(slot), Ok(Some(machine))) = (
+                                swbf2_melee_machines.get_mut(id as usize),
+                                bfe_sim::units::infantry::melee_machine(
+                                    &c.record,
+                                    side,
+                                    |path| content.textures.read(path).ok(),
+                                ),
+                            ) {
+                                *slot = Some(machine);
+                            }
+                        }
+                    }
                     Some(Err(why)) if swbf2_refused.is_none() => swbf2_refused = Some((defs.names.text(c.name).to_string(), why)),
                     _ => {}
                 }
@@ -596,6 +663,8 @@ impl Replay {
             owner,
             classes,
             swbf2_classes,
+            swbf2_melee_machines,
+            swbf2_cmd_controls: Vec::with_capacity(COMMANDS),
             swbf2_refused,
             words: Vec::with_capacity(16384),
             class: usize::MAX,
@@ -643,6 +712,11 @@ impl Replay {
     }
     /// A 2005 soldier's predicted energy, sprint and roll.
     pub fn swbf2_state(&self) -> Option<&bfe_sim::movement::soldier::swbf2::State> { self.owner.swbf2_state() }
+    /// A 2005 hero's predicted melee combo state, clip clock, blade mask, swing turn, and turn factor.
+    pub fn swbf2_melee(&self) -> Option<bfe_sim::client::PredictedMelee> {
+        self.body.as_ref()?;
+        self.owner.swbf2_melee()
+    }
     /// The player's own shots are shown from this client's own firing (the
     /// replayed arsenal, or a droideka's held trigger), so the world's
     /// record of each is not shown again. A body drawn from a local battle's
@@ -958,6 +1032,24 @@ impl Replay {
             ..Default::default()
         };
         frame.put(x, &mut Vec::new());
+        if self.owner.swbf2_state().is_some() {
+            sender.history.write_swbf2_controls(&mut self.swbf2_cmd_controls);
+            let slot = r.own.id as u32;
+            let life = r.own.generation as u32;
+            let display = r.swbf2_combat_display(slot, life);
+            let throw = r.swbf2_throw(slot, life);
+            let authority = bfe_sim::client::Swbf2MeleeAuthority {
+                summary_tick: r.swbf2_summary_tick(),
+                melee: display.and_then(|d| d.melee),
+                choked: display.is_some_and(|d| d.choked.is_some()),
+                saber_locked: throw.is_some_and(|t| t.press.is_some() || t.launch.is_some()),
+            };
+            self.owner.set_swbf2_frame_inputs(
+                sender.history.held_swbf2_controls(r.own.generation),
+                &self.swbf2_cmd_controls,
+                Some(authority),
+            );
+        }
         self.owner.predict_session(x, &mut collision.state)?;
         self.predicted_zoom = Some(self.owner.zoom());
         if self.owner.output.len() >= ClientResult::WORDS {
@@ -1059,6 +1151,12 @@ impl Replay {
                 Some(tuning) => {
                     self.owner.configure_actor_for_family(&[0.], bfe_family::GameFamily::Swbf2)?;
                     self.owner.configure_swbf2(tuning)?;
+                    let machine = self
+                        .swbf2_melee_machines
+                        .get(r.own.class)
+                        .and_then(Option::as_ref)
+                        .cloned();
+                    self.owner.configure_swbf2_melee(machine);
                 }
                 None => self.owner.configure_actor_for_family(&[0.], bfe_family::GameFamily::Swbf1)?,
             }
@@ -1553,5 +1651,62 @@ mod walker_gun_tests {
         assert_eq!(guns.next(26., 227., 233.), 26.);
         guns.clear();
         assert_eq!(guns.next(0., 300., 301.), 0.);
+    }
+}
+
+#[cfg(test)]
+mod swbf2_controls_history_tests {
+    use super::*;
+    use bfe_sim::combat::combo::ComboButton;
+    use bfe_sim::units::infantry::Controls;
+
+    #[test]
+    fn history_keeps_held_controls_masks_tap_fire_and_resets_on_new_life() {
+        let mut h = History::default();
+        let fire = ComboButton::Fire.bit();
+        let sprint = ComboButton::Sprint.bit();
+
+        // Single-tick fire tap (Primary bit off in `held`) while holding Sprint.
+        let tap_cmd = ClientCommand {
+            held: 1 << bfe_sim::gen::ClientHeld::Sprint as u8,
+            ..ClientCommand::default()
+        };
+        h.push(&tap_cmd, &ClientLook::default(), &ClientFlightCommand::default(), 10., 1., 1.);
+        h.set_swbf2_controls(
+            1.,
+            Controls {
+                sprint: true,
+                melee_held: sprint | fire,
+                melee_pressed: fire,
+                roll: true,
+                ..Controls::default()
+            },
+        );
+        let mut out = Vec::new();
+        h.write_swbf2_controls(&mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].melee_held, sprint | fire);
+        assert_eq!(out[0].melee_pressed, fire);
+        assert!(out[0].roll);
+
+        // Acknowledging seq 1 preserves held Sprint, clears one-shot edges, and masks unheld tap Fire.
+        h.acknowledge(1.);
+        let held = h.held_swbf2_controls(1.);
+        assert!(held.sprint);
+        assert_eq!(held.melee_held, sprint);
+        assert_eq!(held.melee_pressed, 0);
+        assert!(!held.roll);
+        // A different life sees cleared held controls.
+        assert_eq!(h.held_swbf2_controls(2.).melee_held, 0);
+
+        // Held Primary stays set in `held_swbf2_controls` after acknowledgement.
+        let hold_cmd = ClientCommand {
+            held: 1 << bfe_sim::gen::ClientHeld::Primary as u8,
+            ..ClientCommand::default()
+        };
+        h.push(&hold_cmd, &ClientLook::default(), &ClientFlightCommand::default(), 11., 1., 2.);
+        h.set_swbf2_controls(2., Controls { melee_held: fire, ..Controls::default() });
+        h.acknowledge(2.);
+        assert_eq!(h.held_swbf2_controls(1.).melee_held, fire);
     }
 }

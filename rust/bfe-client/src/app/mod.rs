@@ -34,7 +34,7 @@ mod host_check;
 mod host_watch;
 mod content_manage;
 mod first_run;
-mod gamepad;
+pub(crate) mod gamepad;
 pub mod games;
 mod pace;
 pub(crate) mod instant;
@@ -3600,6 +3600,7 @@ impl StandaloneWindowApp {
                         }
                     };
                     drop(hitch_step);
+                    self.pad.drain_battle_rumble(battle, self.focused);
                     let hitch_ui = bfe_render::hitch::span("interface sync");
                     if let Some(ui) = &mut self.slint_ui {
                         ui.drain_battle_actions(battle, &mut self.settings);

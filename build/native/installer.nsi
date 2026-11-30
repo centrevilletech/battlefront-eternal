@@ -147,10 +147,12 @@ Section "Uninstall"
   ; server state) untouched. Skip when invoked with /updated during an upgrade.
   ${GetParameters} $R0
   ${UnStrStr} $R1 $R0 "/updated"
-  StrCmp $R1 "" 0 +7
+  StrCmp $R1 "" 0 skip_update_cleanup
     RMDir /r "$LOCALAPPDATA\Battlefront Eternal\versions"
+    RMDir /r "$LOCALAPPDATA\Battlefront Eternal\staging"
     RMDir /r "$LOCALAPPDATA\Battlefront Eternal\launches"
     Delete "$LOCALAPPDATA\Battlefront Eternal\state.json"
     Delete "$LOCALAPPDATA\Battlefront Eternal\update.log"
     RMDir "$LOCALAPPDATA\Battlefront Eternal"
+  skip_update_cleanup:
 SectionEnd

@@ -5,6 +5,7 @@
 //! effect handles themselves use a finite [`gilrs::ff::Repeat::For`] safety
 //! backstop (never `Repeat::Infinitely`) so the motors still stop if the main
 //! loop stalls.
+pub(crate) mod events;
 use gilrs::{
     ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks},
     GamepadId, Gilrs,
@@ -12,7 +13,7 @@ use gilrs::{
 use std::time::{Duration, Instant};
 
 /// Hard upper bound on any single rumble pulse in seconds.
-pub(super) const MAX_PULSE_SECS: f32 = 0.60;
+pub(crate) const MAX_PULSE_SECS: f32 = 0.60;
 /// Maximum number of overlapping pulses tracked at once.
 const MAX_PULSES: usize = 16;
 /// While a pulse stays active, refresh the hardware safety backstop this often.
@@ -30,7 +31,7 @@ const BASE_MAGNITUDE: u16 = 0x1000;
 const SHUTDOWN_FLUSH_MS: u32 = 65;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Motors {
+pub(crate) struct Motors {
     pub strong: u16,
     pub weak: u16,
 }
@@ -108,11 +109,7 @@ impl RumbleMixer {
     /// Enqueues a bounded rumble pulse. Non-finite, zero-length, or zero-strength
     /// requests are ignored; durations above [`MAX_PULSE_SECS`] are clamped.
     pub fn push(&mut self, motors: Motors, duration_secs: f32) {
-        if self.gain <= 0.0 || !duration_secs.is_finite() || duration_secs <= 0.0 {
-            return;
-        }
-        let scaled = motors.scaled(self.gain);
-        if scaled.is_zero() {
+        if self.gain <= 0.0 || !duration_secs.is_finite() || duration_secs <= 0.0 || motors.is_zero() {
             return;
         }
         let remaining_s = duration_secs.min(MAX_PULSE_SECS);
@@ -124,17 +121,25 @@ impl RumbleMixer {
                 .min_by(|(_, a), (_, b)| a.remaining_s.total_cmp(&b.remaining_s))
             {
                 self.pulses[idx] = Pulse {
-                    motors: scaled,
+                    motors,
                     remaining_s,
                 };
             }
         } else {
             self.pulses.push(Pulse {
-                motors: scaled,
+                motors,
                 remaining_s,
             });
         }
         self.watchdog_s = self.watchdog_s.max(remaining_s).min(MAX_PULSE_SECS);
+    }
+
+    /// Replaces any running pulses with one bounded pulse (used for death so prior
+    /// cues stop immediately and one firm pulse plays before silence).
+    pub fn replace_with(&mut self, motors: Motors, duration_secs: f32) {
+        self.pulses.clear();
+        self.watchdog_s = 0.0;
+        self.push(motors, duration_secs);
     }
 
     /// Advances active pulses and watchdog timers by `dt_secs` without writing yet.
@@ -163,6 +168,7 @@ impl RumbleMixer {
             self.pulses
                 .iter()
                 .fold(Motors::ZERO, |acc, p| acc.max(p.motors))
+                .scaled(self.gain)
         };
 
         if desired.is_zero() {

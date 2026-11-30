@@ -167,6 +167,7 @@ pub struct Replicas {
     pub cameras: Box<super::cameras::Cameras>,
     pub combat: Box<super::combat::Combat>,
     pub sound: Box<super::sound::Sound>,
+    pub(crate) rumble_feed: crate::app::gamepad::rumble::events::BattleFeed,
     pub presented: presented::Presented,
     pub arcs: Box<super::lightning::Arcs>,
     jets: Box<super::jetpacks::Jetpacks>,
@@ -744,6 +745,11 @@ impl Replicas {
             })
             .collect();
         sound.ahead = (guns.ahead.clone(), guns.ids.clone());
+        let rumble_feed = crate::app::gamepad::rumble::events::BattleFeed::new(
+            &defs,
+            guns.ahead.clone(),
+            guns.ids.clone(),
+        );
         let (collision, world) = (resources.collision.clone(), resources.world);
         let space_fleet = crate::local::flight_view::Fleet::load(
             content,
@@ -851,6 +857,7 @@ impl Replicas {
             hidden_crew: Vec::with_capacity(64),
             own: (0, 0),
             guns,
+            rumble_feed,
             // The defaults, until the player's settings arrive.
             soft: true,
             tick: 0.,
