@@ -790,16 +790,26 @@ ENGINE_BASES = {
 }
 
 
-def class_catalog(sources):
-    """Loaded definitions take precedence. Only ancestor ODFs enter from unloaded packages."""
+def class_catalog(sources, memo=None):
+    """Loaded definitions take precedence. Only ancestor ODFs enter from unloaded packages.
+    memo: a dict kept by a caller that reads the same archives for several missions (each archive's
+    classes are read once; the entries are shared, never changed)."""
     from ucfb import iter_all_archives
     loaded = {tag: {} for tag in ENGINE_BASES}
     other = {tag: {} for tag in ENGINE_BASES}
     for data, selected in sources:
         included = set(selected)
-        rest = (span for span in iter_all_archives(data) if span not in included)
-        for spans, catalog in ((selected, loaded), (rest, other)):
-            for tag, classes in read_all_classes(data, spans).items():
+        rest = tuple(span for span in iter_all_archives(data) if span not in included)
+        for spans, catalog in ((tuple(selected), loaded), (rest, other)):
+            if memo is None:
+                read = read_all_classes(data, spans)
+            else:
+                key = (id(data), spans)
+                if key not in memo:
+                    # The archive is kept with its classes, so its id names it while the memo lives.
+                    memo[key] = (data, read_all_classes(data, spans))
+                read = memo[key][1]
+            for tag, classes in read.items():
                 for name, entry in classes.items():
                     catalog[tag].setdefault(name.lower(), {"name": name, **entry})
     for tag, classes in loaded.items():

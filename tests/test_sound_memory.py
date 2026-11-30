@@ -225,6 +225,59 @@ class RunGroupsTests(unittest.TestCase):
         self.assertIsNone(ended[fine])
         self.assertEqual(fine.results, ["vo1"])
 
+    def test_the_log_learns_how_long_items_waited_for_memory_and_why(self):
+        # Room for one item beside the reserve: the second waits for the free memory, not the limit.
+        tally = Tally(lambda item: item[0])
+        group = Group([(500, 0.2), (500, 0.2)], tally)
+        run_groups([group], 2000, free=lambda: 700 * MB, keep=300 * MB)
+        self.assertEqual(tally.most, 500)
+        self.assertGreater(group.held, 0.1)
+        self.assertAlmostEqual(group.held_free, group.held)
+        # The limit holds it back: the free memory is not the cause.
+        limited = Group([(500, 0.2), (500, 0.2)], Tally(lambda item: item[0]))
+        run_groups([limited], 600)
+        self.assertGreater(limited.held, 0.1)
+        self.assertEqual(limited.held_free, 0.)
+
+    def test_every_run_of_an_item_is_counted_once_but_not_for_a_group_that_shares_it(self):
+        spent = []
+        shared = lambda item: item if item.startswith("vo") else None  # noqa: E731
+        first = Group(["vo1", "music1"], Tally(lambda item: 1), key=shared)
+        second = Group(["vo1"], first.work, key=shared)
+        first.spent = lambda item, result: spent.append(("first", item))
+        second.spent = lambda item, result: spent.append(("second", item))
+        run_groups([first, second], GB, workers=2)
+        self.assertEqual(sorted(spent), [("first", "music1"), ("first", "vo1")])
+        self.assertEqual(second.results, ["vo1"])
+
+    def test_a_limit_planned_while_memory_was_short_widens_as_it_frees_up(self):
+        tally = Tally(lambda item: item[0])
+        group = Group([(500, 0.15)] * 4, tally)
+        asked = []
+
+        def grow(used):
+            asked.append(used)
+            return 2000 * MB if len(asked) > 1 else 500 * MB
+        with ThreadPoolExecutor(4) as pool:
+            zero_memory.run_groups(pool, lambda block, given=[[group]]: given.pop() if given else None,
+                                   lambda group, error: None, 500 * MB, most=4, free=lambda: None, keep=0, poll=0.01,
+                                   grow=grow, regrow=0.)
+        self.assertEqual(len(group.results), 4)
+        self.assertGreaterEqual(tally.most, 1500)
+        self.assertEqual(asked[0], 0)
+
+    def test_a_stage_that_runs_says_so_about_every_interval(self):
+        states = []
+        group = Group([(1, 0.25)] * 4, Tally(lambda item: 1))
+        with ThreadPoolExecutor(2) as pool:
+            zero_memory.run_groups(pool, lambda block, given=[[group]]: given.pop() if given else None,
+                                   lambda group, error: None, GB, most=2, free=lambda: 3 * GB, keep=0, poll=0.01,
+                                   report=states.append, every=0.1)
+        self.assertGreaterEqual(len(states), 2)
+        self.assertEqual(states[0]["groups"], 1)
+        self.assertEqual((states[0]["free"], states[0]["lowest"]), (3 * GB, 3 * GB))
+        self.assertTrue(all(state["running"] <= 2 and state["idle"] < 1 for state in states))
+
     def test_a_lost_worker_fails_every_group_in_hand(self):
         from concurrent.futures.process import BrokenProcessPool
 
@@ -309,6 +362,21 @@ class SoundPlanTests(unittest.TestCase):
         self.assertEqual(self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=1, held=512 * MB),
                          (8, int(1.5 * GB)))
         self.assertGreater(self.prepare.zero_memory.own_private(fallback=0), 0)
+
+    def test_a_plan_made_while_memory_was_short_may_widen_to_the_ceiling(self):
+        # The second stuck player: 12 cores, 2.6 GB free of 16 GB beside the textures: 256 MB now,
+        # the ceiling's 3 GB once memory frees up.
+        self.assertEqual(self.prepare.sound_plan(12, free=int(2.6 * GB), total=16 * GB, width=1, held=400 * MB),
+                         (12, 256 * MB))
+        self.assertEqual(self.prepare.sound_most(12, width=1, held=0), 3 * GB)
+        self.assertEqual(self.prepare.sound_most(12, width=0.5, held=0), int(1.5 * GB))
+        stage = self.prepare.SoundStage(12)
+        stage.most = 3 * GB
+        with mock.patch.object(self.prepare.subprocess, "Popen") as popen, mock.patch.object(self.prepare, "say"):
+            stage.start(12, 256 * MB)
+        command = popen.call_args[0][0]
+        self.assertEqual(command[command.index("--memory-mb") + 1], "256")
+        self.assertEqual(command[command.index("--memory-most-mb") + 1], "3072")
 
     def test_many_cores_plan_within_their_ceiling(self):
         self.assertEqual(self.prepare.sound_plan(24, free=13 * GB, total=16 * GB, width=1, held=0), (24, 6 * GB))
@@ -554,6 +622,18 @@ def hold_lock(root, stream, key, ready, release):
     with enhance_audio.segment_lock(Path(root), stream, key):
         ready.set()
         release.wait(20)
+
+
+class ServiceWorkersTests(unittest.TestCase):
+    @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
+    def test_the_service_starts_no_more_workers_than_its_memory_runs_items(self):
+        import enhance_audio
+        # The two stuck players' plans: 12 cores within 256 MB runs one item at a time, so one worker;
+        # 20 within 4320 MB keeps all 20.
+        self.assertEqual(enhance_audio.service_workers(12, 256 * MB), 1)
+        self.assertEqual(enhance_audio.service_workers(20, 4320 * MB), 20)
+        self.assertEqual(enhance_audio.service_workers(8, 1876 * MB), 8)
+        self.assertEqual(enhance_audio.service_workers(4, 0), 1)
 
 
 class SharedWorkTests(unittest.TestCase):

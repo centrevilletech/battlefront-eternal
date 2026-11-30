@@ -32,6 +32,17 @@ OWN_SOUND_VERSION = 15
 # The maps whose missions share a sound sub-level with another map's: the
 # Galactic Civil War space battles share spa1gcw, the Clone Wars ones spa2cw.
 SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
+# The order the core steps start in, as cores and memory allow (the plan the screen lists keeps its
+# own): the long ones first, so none is left running alone at the end. The armies (four of them 30-70 s
+# on four cores) used to come last; the shared step starts as soon as a core is free beside the maps,
+# and the effect packs, short since each map's missions share their textures, fill the cores at the end.
+RUN_ORDER = ("side:", "map:", "common", "effects:")
+
+
+def run_order(item):
+    key = item[0]
+    return next((i for i, kind in enumerate(RUN_ORDER) if key == kind or kind.endswith(":") and key.startswith(kind)),
+                len(RUN_ORDER))
 
 
 def still_done(done, version):
@@ -284,15 +295,6 @@ def step_sizes(game, manifests_by_map):
     return sizes
 
 
-def first_failure(results):
-    """Run steps in order and stop at one that fails: its result, or the last one's."""
-    result = None
-    for result in results:
-        if not result:
-            return result
-    return result
-
-
 class Staged:
     """A step's result and the working folder its products wait in until they are installed."""
 
@@ -416,7 +418,7 @@ def prepare_opening(args, *, initializing=False):
                 missions = [manifest["script"] for manifest in manifests]
                 effect_records[f"effects:{map_id}"] = add_effect_step(
                     steps, state, PUBLIC, map_id, missions[0] if len(missions) == 1 else missions,
-                    lambda m=map_id, ps=tuple(paths): first_failure(run_core("zero_fx2.py", m, str(p)) for p in ps),
+                    lambda m=map_id, ps=tuple(paths): run_core("zero_fx2.py", m, *map(str, ps)),
                 )
                 inputs[map_id] = hashlib.sha256(b"\n".join(encoded)).hexdigest()
                 missions_of[key] = []
@@ -626,7 +628,7 @@ def prepare_opening(args, *, initializing=False):
                     shutil.rmtree(work, ignore_errors=True)
             finish(item, result, started)
 
-        core = [s for s in pending if s[1] == "core"]
+        core = sorted((s for s in pending if s[1] == "core"), key=run_order)
         if pending:
             state.save(complete=keep)
         if core:

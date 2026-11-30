@@ -684,17 +684,28 @@ def map_sound_world(map_data, known, materials=None, spans=None):
     return out
 
 
+# The streams this run wrote: (folder, name) -> (the sound file they came from, their segment count).
+WRITTEN_STREAMS = {}
+# The sound files streams were read from this run, with what each holds.
+STREAM_FILES = {}
+
+
 def write_streams(stream_calls, out_dir, root=None):
     """Each opened stream's data as stored, and its segment index. root is
-    the add-on folder a mission's "dc:" streams are in."""
+    the add-on folder a mission's "dc:" streams are in. A stream this run wrote
+    from the same file is not written again (a 2005 map step writes the sound of each of its missions,
+    and an era's missions open the same streams)."""
     import zero_family
     reuse = not zero_family.is_swbf2()
     out_dir.mkdir(parents=True, exist_ok=True)
     written = {}
-    cache = {}
     for file, name in stream_calls:
         path = sound_file(file, root)
         if name in written or not path.exists():
+            continue
+        done = WRITTEN_STREAMS.get((Path(out_dir), name))
+        if done and done[0] == Path(path) and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
+            written[name] = done[1]
             continue
         # Written by another map's extraction already (the era's voice-over
         # is every battle's): the same bytes, so keep them. Maps extract side
@@ -707,11 +718,12 @@ def write_streams(stream_calls, out_dir, root=None):
                 continue
             except (OSError, ValueError, KeyError):
                 pass
-        if path not in cache:
-            cache[path] = (read_archive(path),)
-        (data,) = cache[path]
+        if path not in STREAM_FILES:
+            data = read_archive(path)
+            STREAM_FILES[path] = (data, archive_contents(data))
+        data, contents = STREAM_FILES[path]
         want = fnv1a(name)
-        for stream in archive_contents(data)["streams"]:
+        for stream in contents["streams"]:
             head = stream["head"]
             if head.get("Name") != want or not stream["data"]:
                 continue
@@ -731,6 +743,7 @@ def write_streams(stream_calls, out_dir, root=None):
             write_text_lf(temporary, json.dumps(index))
             replace_durably(temporary, out_dir / f"{name}.json")
             written[name] = len(index["segments"])
+            WRITTEN_STREAMS[(Path(out_dir), name)] = (Path(path), written[name])
     return written
 
 

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -292,6 +293,37 @@ class PlanTests(unittest.TestCase):
         for key in ("catalog", "common", "shell", "audio:bes1cw", "catalog-update"):
             self.assertIsNone(prepare.batch_of(key))
 
+
+
+class TexturesLaterTests(unittest.TestCase):
+    def test_the_core_leaves_the_ktx2_copies_only_when_the_textures_step_runs(self):
+        from types import SimpleNamespace
+        with unittest.mock.patch.object(prepare, "ktx_ok", return_value=True):
+            self.assertTrue(prepare.textures_later(SimpleNamespace(core_only=False)))
+            self.assertFalse(prepare.textures_later(SimpleNamespace(core_only=True)))
+        with unittest.mock.patch.object(prepare, "ktx_ok", return_value=False):
+            self.assertFalse(prepare.textures_later(SimpleNamespace(core_only=False)))
+
+
+class ExtractionMemoryTests(unittest.TestCase):
+    def test_a_computer_with_little_free_memory_still_runs_several_maps(self):
+        GB = prepare.zero_memory.GB
+        with unittest.mock.patch.object(prepare.zero_family, "is_swbf2", return_value=True):
+            # The 12-core player computer with 2.6 GB free of 16 GB ran its 2005 maps two at a time.
+            self.assertEqual(prepare.extraction_workers(12, free=int(2.6 * GB), total=16 * GB), 4)
+            # Those running count as the tools' own, not as taken: the same answer with two running.
+            running = 2 * prepare.EXTRACTION_MB["swbf2"] * prepare.zero_memory.MB
+            self.assertEqual(prepare.extraction_workers(12, free=int(2.6 * GB) - running, total=16 * GB, running=2), 4)
+            # Nearly nothing free: two, as always.
+            self.assertEqual(prepare.extraction_workers(12, free=GB, total=16 * GB), 2)
+
+
+class RunOrderTests(unittest.TestCase):
+    def test_the_2005_core_starts_the_armies_first_and_the_effect_packs_last(self):
+        import zero_mission2
+        keys = ["effects:tat2", "map:tat2", "effects:cor1", "map:cor1", "side:rep", "side:all", "common"]
+        ordered = [item[0] for item in sorted(([key] for key in keys), key=zero_mission2.run_order)]
+        self.assertEqual(ordered, ["side:rep", "side:all", "map:tat2", "map:cor1", "common", "effects:tat2", "effects:cor1"])
 
 
 class ImportMigrationTests(unittest.TestCase):

@@ -23,7 +23,9 @@ Steps (keys in brackets), each after the ones it needs:
 9. [audio:<sub>]    after catalog-update: the Enhanced sound per battle (tools/enhance_audio.py;
                     needs numpy, scipy, soundfile and soxr, and ffmpeg)
 10. [textures]      after everything that writes textures: KTX2 copies (tools/ktx2.py;
-                    needs KTX-Software's `ktx`)
+                    needs KTX-Software's `ktx`). The steps before leave them to it
+                    (BFE_TEXTURES_LATER), so the game plays from the PNGs until it is done;
+                    each texture is encoded once a run (BFE_KTX2_CACHE)
 
 The movies are not converted: the catalog step lists where each one is in the
 game's own archives, and the client plays the Bink files from there.
@@ -486,13 +488,22 @@ def remove_map(map_id):
 EXTRACTION_MB = {"swbf1": 500, "swbf2": 350}
 
 
-def extraction_workers(jobs, free=None, total=None):
+def extraction_workers(jobs, free=None, total=None, running=0):
     """Extractions side by side: as many as the cores allow, at most six, that the tools' memory
-    (tool_budget: what is free, at most the ceiling) holds at EXTRACTION_MB each; at least two,
-    jobs permitting. The 2005 game's extractions ran two at a time on every computer before (when
-    each held its archives, up to 2.3 GB)."""
+    holds at EXTRACTION_MB each; at least two, jobs permitting. The tools' memory: what is free now
+    and what the `running` extractions were planned at (no longer free, but theirs), less the
+    smallest reserve (zero_memory.RESERVE_MIN), at most the ceiling. An extraction is short and its
+    archives are mapped from the files (only its private memory counts): the eighth of the computer
+    the sound stage keeps free held a 12-core computer with 2.6 GB free to two maps at a time, while
+    the effects packs beside them ran twelve at once (2005, 529 s of which 360 s two at a time).
+    The 2005 game's extractions ran two at a time on every computer before (when each held its
+    archives, up to 2.3 GB)."""
     per = EXTRACTION_MB["swbf2" if zero_family.is_swbf2() else "swbf1"] * zero_memory.MB
-    return max(min(2, jobs), min(jobs, tool_budget(jobs, free, total) // per, 6))
+    if free is None:
+        free = zero_memory.available()
+    room = zero_memory.UNKNOWN if free is None else free + running * per - zero_memory.RESERVE_MIN
+    budget = min(max(512 * zero_memory.MB, room), ceiling(jobs))
+    return max(min(2, jobs), min(jobs, budget // per, 6))
 
 
 def step(key, phase, label, weight, available, action, after=(), cores=1, maps=(), group=None):
@@ -557,6 +568,15 @@ def sound_plan(jobs, free=None, total=None, width=None, held=None):
     return max(1, round(jobs * width)), room
 
 
+def sound_most(jobs, width=None, held=None):
+    """The most the sound service's memory may widen to as memory frees up after it started (other
+    steps beside it ending): sound_plan's share of the ceiling, as if all of that were free."""
+    width = zero_memory.width() if width is None else width
+    if held is None:
+        held = zero_memory.own_private() + SOUND_SERVICE_MB * zero_memory.MB
+    return max(256 * zero_memory.MB, int((ceiling(jobs) - held) * width))
+
+
 class SoundStage:
     """The battles' Enhanced sound, made by one enhance_audio.py --serve process for the whole stage:
     one pool of workers within the tools' memory (sound_plan, worked out when the service starts,
@@ -587,6 +607,7 @@ class SoundStage:
         self.share = 1  # 2, then 4, after the system ended a service for memory
         self.halved = None  # the service the share was last halved for
         self.idle = None
+        self.most = 0  # the most the running service's memory may widen to (sound_most)
 
     def plan_streams(self):
         """enhance_audio.py --plan-streams, once: so the battles may start in any order."""
@@ -603,6 +624,8 @@ class SoundStage:
         """The service's process, reading battles on its standard input."""
         command = [sys.executable, "-u", str(TOOLS / "enhance_audio.py"), "--serve", "--jobs", str(workers),
                    "--memory-mb", str(memory // zero_memory.MB)]
+        if self.most > memory:
+            command += ["--memory-most-mb", str(self.most // zero_memory.MB)]
         say("$ " + " ".join(command[2:]))
         return subprocess.Popen(command, cwd=TOOLS.parent, env=dict(os.environ, BFE_STEP_PROGRESS="1"),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -619,6 +642,7 @@ class SoundStage:
             workers, memory = sound_plan(self.jobs)
             workers = max(1, workers // self.share)
             memory = max(256 * zero_memory.MB, memory // self.share)
+            self.most = max(memory, sound_most(self.jobs) // self.share)
             free = zero_memory.available()
             say(f"Enhanced sound: {workers} workers within {memory // zero_memory.MB} MB"
                 + (f" ({free // zero_memory.MB} MB free)" if free is not None else ""))
@@ -821,9 +845,18 @@ def plan(jobs, maps=None, locals_of=None, sublevels=None, add_on_maps=None, *, s
                               else sound.run(sublevel, *stream_args),
                               after=after, cores=sound_step_cores(jobs), maps=(map_id,) if add_on else (),
                               group=("sound", sound.at_once)))
-    steps.append(step("textures", "extra", "Compressing textures", 8, ktx_ok(), lambda: run_tool("ktx2.py", "--jobs", audio_jobs(jobs)),
+    # Every pack's textures, the core steps having left them for it (textures_later): an encoder per core,
+    # beside the sound steps once the game is playable.
+    steps.append(step("textures", "extra", "Compressing textures", 8, ktx_ok(), lambda: run_tool("ktx2.py", "--jobs", jobs),
                       after=("map:", "side:", "common", "shell", "environment", "hud"), cores=audio_jobs(jobs)))
     return steps, bool(maps)
+
+
+def textures_later(args):
+    """Whether the core steps leave the KTX2 copies to the textures step: when it runs in this preparation
+    (an encoder is there and the run goes past the core). The copies are optional (the game loads the PNGs
+    without them) and were most of a map step's time: the game is playable that much sooner."""
+    return ktx_ok() and not args.core_only
 
 
 def environment(maps, add_on_maps=()):
@@ -882,7 +915,7 @@ def run_steps(steps, jobs, finish, workers=None):
         while pending or running:
             used = sum(needs(item)["cores"] for item, _ in running.values())
             extractions = sum(1 for item, _ in running.values() if batch_of(item[0]))
-            limit = extraction_workers(jobs) if workers is None else workers
+            limit = extraction_workers(jobs, running=extractions) if workers is None else workers
             # Twice the equal split: an extraction spends part of its time in Python, so encoders a little
             # over the cores keep them busy (one each left a third of them idle).
             TEXTURE_SHARE[0] = max(2, 2 * jobs // max(1, limit))
@@ -1434,6 +1467,15 @@ def main():
     if lock is None:
         emit("busy", message=f"Another preparation is already running in {PUBLIC}")
         return 3
+    # Each texture is encoded once a run, whichever step meets it first (tools/ktx2.py shared_copies).
+    texture_copies = PUBLIC / ".locks" / "ktx2"
+    os.environ["BFE_KTX2_CACHE"] = os.fspath(texture_copies)
+    # Every tool a step starts is a new interpreter: the desktop app runs them without writing compiled
+    # code (its own folders may not be writable), so each compiled the tools again (0.2 s a tool, 1.7 s
+    # a sound worker). The run keeps it in its own folder instead, made by the first tool to need it.
+    compiled = PUBLIC / ".locks" / "pycache"
+    os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+    os.environ["PYTHONPYCACHEPREFIX"] = os.fspath(compiled)
     try:
         if prof.id == zero_family.SWBF2:
             from zero_mission2 import prepare_opening
@@ -1453,6 +1495,8 @@ def main():
                 result = prepare_all(args, stream_session=session)
         return result
     finally:
+        for folder in (texture_copies, compiled):
+            shutil.rmtree(folder, ignore_errors=True)
         lock.close()
 
 
@@ -1501,6 +1545,11 @@ def prepare_all(args, *, stream_session=None):
         if "shell" in damaged:
             state.unmark("shell")
     leave_out_checked(report, state)
+    # The core steps leave the KTX2 copies to the textures step (textures_later), which must then run again
+    # whenever one of them does (a map prepared this time, an add-on's army).
+    later = textures_later(args)
+    os.environ["BFE_TEXTURES_LATER"] = "1" if later else "0"
+    writing = []
     failed = []
     failures = []
     skipped = []
@@ -1536,6 +1585,8 @@ def prepare_all(args, *, stream_session=None):
                 return False
             if args.core_only and phase != "core":
                 return False
+            if key == "textures" and writing:
+                state.unmark(key)
             if state.done(key) and not needs_output_repair(key):
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="done", cached=True)
                 return False
@@ -1557,6 +1608,8 @@ def prepare_all(args, *, stream_session=None):
                         skipped.append(key)
                 emit("step", key=key, label=label, phase=phase, weight=weight, status="unavailable")
                 return False
+            if later and phase == "core" and key not in ("catalog", "catalog-update"):
+                writing.append(key)
             return True
 
         def finish(item, result, started):
