@@ -406,7 +406,11 @@ impl StartupContentState {
                     // A 2005 preparation stopped before it finished continues by itself, as a 2004
                     // one does: its copy is checked and prepared without a question, then the
                     // menu opens with both games.
-                    if swbf2.continues() {
+                    // (One the player left to the menu's background work, PLAY NOW with both games, is
+                    // continued there instead.)
+                    if swbf2.continues()
+                        && !super::optional_later::queued_for(&store.paths.user_data, &content.dir, bfe_family::GameFamily::Swbf2)
+                    {
                         let mut setup = super::first_run::Setup::confirm_games(Vec::new(), swbf2.installs, store);
                         setup.resume = true;
                         setup.only = Some(bfe_family::GameFamily::Swbf2);
@@ -745,11 +749,39 @@ impl StartupContentState {
                 let target = target_dir.clone();
                 let mut queue = std::mem::take(queue);
                 let back = queue.back.clone();
-                if !queue.next.is_empty() {
-                    eprintln!("preparation: PLAY NOW leaves {} for later (ADD A GAME in the menu)",
-                        queue.next.iter().map(|(f, _, _)| f.as_str()).collect::<Vec<_>>().join(", "));
-                    queue.next.clear();
+                // The games chosen after this one are prepared in the background in the menus
+                // (a re-preparation beside the library leaves them to YOUR GAME CONTENT).
+                let core_done = super::first_run::core_ready(latest);
+                let mut later: Vec<(bfe_family::GameFamily, PathBuf)> = queue.next.drain(..).map(|(f, g, _)| (f, g)).collect();
+                if !core_done {
+                    // PLAY NOW with an earlier game ready: this one goes to the background too.
+                    later.insert(0, (queue.running, game.clone()));
                 }
+                if queue.staging.is_none() {
+                    for (family, copy) in &later {
+                        super::optional_later::queue_game(&store.paths.user_data, &target, *family, copy);
+                        store.desktop.set_game_dir_for(*family, Some(copy.to_string_lossy().into_owned()));
+                    }
+                } else if !later.is_empty() {
+                    eprintln!("preparation: PLAY NOW leaves {} for YOUR GAME CONTENT",
+                        later.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", "));
+                }
+                if !later.is_empty() {
+                    eprintln!("preparation: {} continue in the background in the menus",
+                        later.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", "));
+                }
+                if !core_done {
+                    // Nothing of this game to record: the menu opens with the games already ready.
+                    if let Some(stage) = queue.staging.take() {
+                        bfe_desktop::reprepare::discard_staging(&stage);
+                    }
+                    store.desktop.preparing_content_dir = None;
+                    let _ = store.save_desktop();
+                    record_sound_update(&target, store);
+                    *self = Self::Ready(target.clone());
+                    return Some(target);
+                }
+                let _ = store.save_desktop();
                 queue.play_now = false;
                 queue.deferring = true;
                 queue.resumed = true;
@@ -895,6 +927,7 @@ impl StartupContentState {
                 }
             }
             queue.done.push(family);
+            super::optional_later::unqueue(&store.paths.user_data, &ready, family);
             // What is left for later: the menu finishes it ([`super::optional_later`]).
             if queue.deferring {
                 super::optional_later::remember(&store.paths.user_data, &ready, family);
@@ -1018,7 +1051,9 @@ impl StartupContentState {
         if queue.play_now || queue.deferring {
             return true;
         }
-        if !super::first_run::core_ready(latest) {
+        // The core of this game is done, or an earlier game of the queue is ready (a first run:
+        // this one then continues in the background).
+        if !super::first_run::core_ready(latest) && !super::first_run::earlier_game_ready(queue) {
             return false;
         }
         session.note("PLAY NOW: stopping the optional work; the finished core is recorded as complete next");

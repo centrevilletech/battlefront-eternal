@@ -1455,6 +1455,13 @@ pub fn core_ready(snapshot: &PrepareSnapshot) -> bool {
     !core.is_empty() && core.iter().all(finished) && optional_left && snapshot.finished_at.is_none()
 }
 
+/// Whether an earlier game of this first run is ready to play while this one prepares: PLAY NOW
+/// opens it, and this one continues in the background in the menus (not for a re-preparation
+/// beside the library, whose games YOUR GAME CONTENT runs).
+pub fn earlier_game_ready(queue: &PrepQueue) -> bool {
+    !queue.done.is_empty() && queue.staging.is_none() && !queue.rebuild_beside && !queue.from_manage
+}
+
 /// What the preparing screen's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrepAction {
@@ -1475,7 +1482,7 @@ pub fn preparing_actions(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> Vec<(
     }
     // Once the core is done there is nothing to cancel that would not throw it away: the one way
     // on is the game (Escape and CANCEL's key do the same), the optional work waiting.
-    let mut actions = vec![if core_ready(snapshot) {
+    let mut actions = vec![if core_ready(snapshot) || earlier_game_ready(queue) {
         ("PLAY NOW", PrepAction::PlayNow)
     } else {
         ("CANCEL", PrepAction::Cancel)
@@ -1605,20 +1612,27 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
     };
     if ready {
         v.help = READY_HELP.into();
+    } else if earlier_game_ready(queue) {
+        let ready_now = queue.done.iter().map(|f| game_name(*f)).collect::<Vec<_>>().join(" and ");
+        v.help = format!(
+            "{ready_now} is ready. PLAY NOW starts it; {} keeps preparing in the background while you are in the menus.",
+            game_name(queue.running)
+        );
     }
+    let playable = ready || earlier_game_ready(queue);
     match queue.slow {
         Slow::No => {}
         Slow::Overrun => {
             v.help = format!(
                 "This is taking longer than expected on this computer. {}",
-                if ready { READY_SLOW } else { STILL_WORKING }
+                if playable { READY_SLOW } else { STILL_WORKING }
             );
         }
         Slow::Stalled => {
             v.help = format!(
                 "Nothing has reported progress for {}. {}",
                 clock(STALL_SECONDS),
-                if ready { READY_SLOW } else { STILL_WORKING }
+                if playable { READY_SLOW } else { STILL_WORKING }
             );
         }
     }
@@ -2796,6 +2810,31 @@ mod tests {
         let queue = PrepQueue { running: bfe_family::GameFamily::Swbf1, play_now: true, ..Default::default() };
         assert!(preparing_actions(&core_done_snapshot("running"), &queue).is_empty());
         assert_eq!(preparing_view(&core_done_snapshot("running"), &queue).title, "STARTING BATTLEFRONT (2004)");
+    }
+
+    /// Both games chosen: once the 2004 game is ready, the 2005 game's preparation offers PLAY NOW
+    /// before its own core is done, and says it keeps preparing in the background.
+    #[test]
+    fn with_an_earlier_game_ready_play_now_leaves_the_next_to_the_background() {
+        let mut snap = core_done_snapshot("pending");
+        snap.steps[2].status = "running".into();
+        let queue = PrepQueue {
+            running: bfe_family::GameFamily::Swbf2,
+            done: vec![bfe_family::GameFamily::Swbf1],
+            ..Default::default()
+        };
+        assert!(!core_ready(&snap) && earlier_game_ready(&queue));
+        let view = preparing_view(&snap, &queue);
+        assert_eq!(view.actions, vec!["PLAY NOW".to_string()]);
+        assert_eq!(
+            view.help,
+            "Battlefront (2004) is ready. PLAY NOW starts it; Battlefront II (2005) keeps preparing in the background while you are in the menus."
+        );
+        assert!(!view.title.contains("READY TO PLAY"), "{}", view.title);
+        // A re-preparation beside the library keeps its CANCEL: YOUR GAME CONTENT runs its games.
+        let rebuild = PrepQueue { rebuild_beside: true, from_manage: true, ..queue };
+        assert!(!earlier_game_ready(&rebuild));
+        assert_eq!(preparing_view(&snap, &rebuild).actions, vec!["CANCEL".to_string()]);
     }
 
     #[test]

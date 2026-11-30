@@ -437,6 +437,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         sound_session: None,
         later: None,
         later_resting: false,
+        later_reload: None,
         sound_content: None,
         menu_after_add: false,
         updates,
@@ -538,14 +539,22 @@ fn open_page(url: &str) {
     }
 }
 
+/// The command that shows a folder in the system's file browser: Explorer on Windows, Finder on
+/// macOS, the desktop's own file manager elsewhere.
+fn folder_command(dir: &Path) -> std::process::Command {
+    #[cfg(target_os = "windows")]
+    let mut command = std::process::Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("/usr/bin/open");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(dir);
+    command
+}
+
 /// Opens a folder in the system's file browser.
 fn open_folder(dir: &Path) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
-    }
-    #[cfg(not(target_os = "windows"))]
-    open_page(&dir.to_string_lossy());
+    let _ = folder_command(dir).spawn();
 }
 
 thread_local! {
@@ -601,6 +610,8 @@ struct StandaloneWindowApp {
     /// The optional work ended without finishing this session (or was far too slow before): the
     /// menu does not start it again until the next start.
     later_resting: bool,
+    /// A game prepared in the background is in: the menu reloads with it once, at the main menu.
+    later_reload: Option<PathBuf>,
     sound_content: Option<PathBuf>,
     /// ADD A GAME opened the first run from the main menu: when the menus are loaded again,
     /// they open on the main menu, not on the title screen.
@@ -1110,9 +1121,16 @@ impl StandaloneWindowApp {
                 }
                 return;
             };
-            let (family, folder) = (later.family, later.content.clone());
+            let (family, folder, whole) = (later.family, later.content.clone(), later.whole);
             self.later = None;
-            if finished {
+            if finished && whole {
+                // The queued game's core is in: it joins the menu (reloaded once, at the main
+                // menu), and its optional work follows in the background like the first game's.
+                eprintln!("optional work: {} prepared in the background; the menu shows it next", family.as_str());
+                optional_later::unqueue(&self.settings.paths.user_data, &folder, family);
+                optional_later::remember(&self.settings.paths.user_data, &folder, family);
+                self.later_reload = Some(folder);
+            } else if finished {
                 eprintln!("optional work: {} finished in the background", family.as_str());
                 optional_later::forget(&self.settings.paths.user_data, &folder, family);
                 startup::record_sound_update(&folder, &self.settings);
@@ -1125,25 +1143,50 @@ impl StandaloneWindowApp {
         let Some(content) = content else {
             return;
         };
-        if self.later_resting || sound_stage::was_slow(&self.settings.paths.user_data) {
+        // A queued game that is in now joins the menu: once, at the main menu with nothing open.
+        if self.later_reload.is_some() {
+            let at_main = self.shell.as_ref().is_some_and(|shell| {
+                shell.app.popup.is_none() && matches!(shell.app.current_screen(), ScreenId::Main)
+            });
+            if at_main {
+                if let Some(folder) = self.later_reload.take() {
+                    eprintln!("optional work: reloading the menu with the game prepared in the background");
+                    self.menu_after_add = true;
+                    self.state = AppState::StartupLoader(StartupContentState::Ready(folder));
+                }
+            }
             return;
         }
-        let Some(family) = optional_later::pending(&self.settings.paths.user_data, &content).first().copied() else {
+        if self.later_resting {
             return;
-        };
-        let Some(game) = self.settings.desktop.game_dir_for(family).map(PathBuf::from) else {
-            self.later_resting = true;
-            return;
+        }
+        let user_data = self.settings.paths.user_data.clone();
+        // A queued game first (the player chose it), its core only; then the optional work, unless
+        // the sound stage was far too slow on this computer.
+        let (family, game, whole) = if let Some((family, game)) = optional_later::queued(&user_data, &content).first().cloned() {
+            (family, game, true)
+        } else {
+            if sound_stage::was_slow(&user_data) {
+                return;
+            }
+            let Some(family) = optional_later::pending(&user_data, &content).first().copied() else {
+                return;
+            };
+            let Some(game) = self.settings.desktop.game_dir_for(family).map(PathBuf::from) else {
+                self.later_resting = true;
+                return;
+            };
+            (family, game, false)
         };
         let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
         options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
-        options.env.insert("BFE_KEEP_COMPLETE".into(), "1".into());
+        options.env.insert(if whole { "BFE_DEFER_EXTRAS" } else { "BFE_KEEP_COMPLETE" }.into(), "1".into());
         let log = self.settings.paths.prepare_log_file.with_file_name(optional_later::LOG);
         match bfe_desktop::prepare::PrepareSession::start_with_timings(options, None, Some(log)) {
             Ok(session) => {
-                eprintln!("optional work: {} continues in the background", family.as_str());
+                eprintln!("optional work: {} continues in the background{}", family.as_str(), if whole { " (whole game)" } else { "" });
                 let latest = bfe_desktop::prepare::create_snapshot();
-                self.later = Some(optional_later::Later { session, latest, family, content, heard: Instant::now() });
+                self.later = Some(optional_later::Later { session, latest, family, content, heard: Instant::now(), whole });
             }
             Err(error) => {
                 eprintln!("optional work: {} could not start: {error}", family.as_str());
@@ -3202,8 +3245,19 @@ impl StandaloneWindowApp {
                     }
                     _ => {}
                 }
+                // `BFE_GATE_PLAY_NOW=1`: PLAY NOW as soon as the core is done, as a player would.
+                let play_now = std::env::var("BFE_GATE_PLAY_NOW").is_ok_and(|v| v == "1")
+                    && matches!(&self.state, AppState::StartupLoader(StartupContentState::Preparing { latest, queue, .. })
+                        if first_run::core_ready(latest) && !queue.play_now && !queue.deferring);
+                if play_now {
+                    gate.save_shell_shot(shell, "00-first-run-play-now.png")?;
+                    eprintln!("[gate] PLAY NOW at core done");
+                }
                 if let Some(index) = press {
                     self.first_run_action(index);
+                }
+                if play_now {
+                    self.cancel_preparing();
                 }
             }
             // A preparation stopped before it finished continues by itself once its copies are
@@ -4093,5 +4147,37 @@ impl Drop for StandaloneWindowApp {
         if let Some(window) = &self.window {
             self.display_mode.restore(window);
         }
+    }
+}
+
+#[cfg(test)]
+mod preparing_help_tests {
+    use super::*;
+
+    /// OPEN LOG FOLDER starts the system's own file browser on the logs folder.
+    #[test]
+    fn open_log_folder_names_the_system_file_browser_and_the_folder() {
+        let dir = Path::new("logs-folder");
+        let command = folder_command(dir);
+        let expected = if cfg!(target_os = "windows") {
+            "explorer.exe"
+        } else if cfg!(target_os = "macos") {
+            "/usr/bin/open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(command.get_program(), expected);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [dir.as_os_str()]);
+    }
+
+    /// COPY DETAILS' text reaches the system clipboard and reads back the same (needs a desktop
+    /// session: run it with `--ignored` where one exists, under Wine with a display for Windows).
+    #[test]
+    #[ignore = "needs a desktop clipboard"]
+    fn copy_details_text_reaches_the_system_clipboard() {
+        let text = "Battlefront Eternal preparation details\nLog file: C:\\Users\\Player\\AppData\\Roaming\\Battlefront Eternal\\logs\\prepare.log\nline two";
+        assert!(copy_text(text), "the clipboard could not be written");
+        let read = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text());
+        assert_eq!(read.map(|t| t.replace("\r\n", "\n")).ok().as_deref(), Some(text));
     }
 }

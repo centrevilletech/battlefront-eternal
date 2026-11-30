@@ -451,7 +451,7 @@ impl GateDriver {
     pub fn step_shell(
         &mut self,
         shell: &mut ShellHost,
-        _settings: &mut AppSettingsStore,
+        settings: &mut AppSettingsStore,
     ) -> Result<Option<ShellTransition>, String> {
         self.phase_frames += 1;
         let elapsed = self.phase_started.elapsed().as_secs_f64();
@@ -459,7 +459,10 @@ impl GateDriver {
         match self.phase {
             GatePhase::GateScreen => {
                 // Capture `02-gate.png` on the click-to-continue screen, then unlock into Main Menu.
-                if self.phase_frames >= 8 && elapsed >= 0.25 {
+                // `BFE_GATE_MENU_FIRST=<seconds>`: stay in the menus that long first (the work left
+                // for later runs there, and the battle then stops it).
+                let menu_first = std::env::var("BFE_GATE_MENU_FIRST").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+                if self.phase_frames >= 8 && elapsed >= menu_first.max(0.25) {
                     self.save_shell_shot(shell, "02-gate.png")?;
                     shell.app.unlock_gate();
                     self.transition_to(GatePhase::Launch);
@@ -517,8 +520,24 @@ impl GateDriver {
                 }
             }
             GatePhase::Menu => {
+                // `BFE_GATE_WAIT_LATER=<seconds>`: stay in the menus while the optional work PLAY NOW
+                // left for later finishes there (at most that long), then end.
+                let wait = std::env::var("BFE_GATE_WAIT_LATER").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+                let later = shell.content_dir.as_deref().is_some_and(|content| {
+                    !super::optional_later::pending(&settings.paths.user_data, content).is_empty()
+                });
+                if later && elapsed < wait {
+                    if self.phase_frames % 600 == 0 {
+                        eprintln!("[gate] waiting in the menus for the optional work ({elapsed:.0} s)");
+                    }
+                    return Ok(None);
+                }
                 // Back in the menus after quitting: the run is over.
                 if self.phase_frames >= 8 && elapsed >= 0.25 {
+                    if wait > 0. {
+                        eprintln!("[gate] menus after the battle: optional work {} after {elapsed:.0} s",
+                            if later { "still running" } else { "finished" });
+                    }
                     self.transition_to(GatePhase::Finished);
                     return Ok(Some(ShellTransition::Exit));
                 }
