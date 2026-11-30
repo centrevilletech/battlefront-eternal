@@ -40,7 +40,7 @@ from zero_model import (
     collect_models,
     swbf2_surface,
 )
-from zero_paths import GAME, PUBLIC, read_archive, resolve, write_text_lf
+from zero_paths import GAME, PUBLIC, read_archive as map_file, resolve, write_text_lf
 from zero_saber import bladeless_edges, saber_hilts
 from zero_scripts2 import script_chain, script_index, write_if_changed
 import zero_swbf2
@@ -111,6 +111,17 @@ PLAYABLE_SIDE_BASES = frozenset({
     "droid",
 })
 
+# The archives one run has mapped and the classes read from them: a map step reads the same map, armies and
+# shared archives for its geometry and again for each mission's sound.
+MAPPED = {}
+CLASSES = {}
+
+
+def read_archive(path):
+    key = os.fspath(path)
+    if key not in MAPPED:
+        MAPPED[key] = map_file(path)
+    return MAPPED[key]
 
 
 # Classes whose model the side step also writes as a rig (craftrigs.*): the
@@ -350,7 +361,7 @@ def _collect_section_resources(archives_with_sections):
             c_meshes.setdefault(k.lower(), v)
         for k, v in prim_shapes(data, sections=sections).items():
             p_shapes.setdefault(k.lower(), v)
-    classes = zero_swbf2.class_catalog(archives_with_sections)
+    classes = zero_swbf2.class_catalog(archives_with_sections, CLASSES)
     return models, far_models, skeletons, textures, c_meshes, p_shapes, classes
 
 
@@ -1875,7 +1886,8 @@ def write_mission_audio(map_id, manifest, sides):
             sources.append((read_archive(path), ()))
     result = write_audio(map_id, manifest["script"], calls, sides, data, armies, ingame,
                          class_sections=sources, world_spans=world_spans, mission_reader=zero_sound2.mission_audio,
-                         config_reader=zero_sound2.config_objects, class_reader=zero_sound2.class_sounds,
+                         config_reader=zero_sound2.config_objects,
+                         class_reader=lambda *read: zero_sound2.class_sounds(*read, memo=CLASSES),
                          own_record=True)
     if result is None:
         raise ValueError(f"{map_id}: could not extract the mission's sound bank")

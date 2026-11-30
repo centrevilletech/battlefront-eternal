@@ -88,8 +88,8 @@ WarmUpSoundFadeInTime WarmUpSoundFadeOutTime BarrelSoundFadeInTime BarrelSoundFa
 _LABELS = {f"{fnv1a(key):08x}": key for key in _SOUND_KEYS}
 
 
-def class_sounds(_archives, known, sections):
-    catalog = class_catalog(sections)
+def class_sounds(_archives, known, sections, memo=None):
+    catalog = class_catalog(sections, memo)
     result = {}
     for tag, classes in catalog.items():
         own = {}
