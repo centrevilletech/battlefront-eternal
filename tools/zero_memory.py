@@ -28,6 +28,7 @@ how many sound steps run at once and their workers.
 
 import os
 import sys
+import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, wait
 from concurrent.futures.process import BrokenProcessPool
@@ -237,7 +238,7 @@ def width():
     return min(1.0, value) if value > 0 else 1.0
 
 
-def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None, poll=0.25):
+def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None, poll=0.25, report=None, every=60.):
     """Runs groups of items (a battle's sound) through pool as they come, in order: a group's items
     after those of the groups before it, so one group's last items run beside the next one's first.
     The next item starts only when the cost of those running plus its own fits limit and (when free()
@@ -258,7 +259,15 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
     (error None) or with what failed: an item's error fails its own group, once its running items
     end, and the others go on (an item followed by others hands its place to the first of them). A
     broken pool (a worker the system ended) fails every group in hand and ends the run with that
-    error."""
+    error.
+
+    So that one log says where a stage's time went: a group's spent(item, result), when it has one,
+    is called with each result its item's own run gave (before done); its `held` counts the seconds
+    its item at the head of the queue waited for memory while a worker was free, `held_free` the part
+    of them the memory free now (not the limit) held it back. report(state), when given, is called
+    about every `every` seconds with what the run is doing (a dict: running, queued, groups, held:
+    None, "limit" or "free", free: the last reading, lowest: the lowest, idle: seconds since an item
+    last ended)."""
     keep = reserve() if keep is None else keep
     pending = deque()
     running = {}
@@ -267,6 +276,15 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
     followers = {}  # key -> [(group, item)] waiting for the leader's result
     used = beside = 0  # beside: the planned memory of items started beside one that waited
     closed = False
+    readings = {"free": None, "lowest": None}
+    last_end = last_report = time.monotonic()
+
+    def free_now():
+        room = free()
+        if room is not None:
+            readings["free"] = room
+            readings["lowest"] = room if readings["lowest"] is None else min(readings["lowest"], room)
+        return room
 
     def key_of(group, item):
         return group.key(item) if hasattr(group, "key") else None
@@ -309,6 +327,7 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
                 else:
                     for group in arrived:
                         group.queued, group.running, group.error = len(group.items), 0, None
+                        group.held = group.held_free = 0.
                         groups.append(group)
                         for item in group.items:
                             key = key_of(group, item)
@@ -331,18 +350,22 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
             # do may start beside it, but only within the room it leaves itself (beside), so it starts
             # as soon as the large items before it end.
             waiting = None
+            held = None  # (the group, "limit" or "free") of the first item waiting for memory
             at = 0
             while at < len(pending) and at < LOOKAHEAD and (not running or len(running) < most):
                 group, item = pending[at]
                 need = group.cost(item)
                 if running:
                     fits = used + need <= limit and (waiting is None or beside + need <= limit - waiting)
+                    cause = "limit"
                     if fits:
-                        room = free()
+                        room = free_now()
                         fits = room is None or room - need >= keep
+                        cause = "free"
                     if not fits:
                         if waiting is None:
                             waiting = need
+                            held = (group, cause)
                         at += 1
                         continue
                 del pending[at]
@@ -357,7 +380,23 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
                 if closed and not groups:
                     return
                 continue
-            finished, _ = wait(running, timeout=None if closed else poll, return_when=FIRST_COMPLETED)
+            if held is not None and len(running) >= most:
+                held = None  # every worker is busy: nothing waits for memory alone
+            before = time.monotonic()
+            finished, _ = wait(running, timeout=poll if not closed else every if report else None,
+                               return_when=FIRST_COMPLETED)
+            now = time.monotonic()
+            if held is not None:
+                held[0].held += now - before
+                if held[1] == "free":
+                    held[0].held_free += now - before
+            if finished:
+                last_end = now
+            if report is not None and now - last_report >= every:
+                last_report = now
+                report({"running": len(running), "queued": len(pending) + sum(map(len, followers.values())),
+                        "groups": len(groups), "held": held[1] if held else None, "free": readings["free"],
+                        "lowest": readings["lowest"], "idle": now - last_end})
             for future in finished:
                 group, item, need, around = running.pop(future)
                 used -= need
@@ -374,6 +413,8 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
                     if group.error is None:
                         fail(group, error)
                     continue
+                if hasattr(group, "spent"):
+                    group.spent(item, result)
                 if group.error is not None:
                     if key is not None:
                         promote(key)

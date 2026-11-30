@@ -225,6 +225,43 @@ class RunGroupsTests(unittest.TestCase):
         self.assertIsNone(ended[fine])
         self.assertEqual(fine.results, ["vo1"])
 
+    def test_the_log_learns_how_long_items_waited_for_memory_and_why(self):
+        # Room for one item beside the reserve: the second waits for the free memory, not the limit.
+        tally = Tally(lambda item: item[0])
+        group = Group([(500, 0.2), (500, 0.2)], tally)
+        run_groups([group], 2000, free=lambda: 700 * MB, keep=300 * MB)
+        self.assertEqual(tally.most, 500)
+        self.assertGreater(group.held, 0.1)
+        self.assertAlmostEqual(group.held_free, group.held)
+        # The limit holds it back: the free memory is not the cause.
+        limited = Group([(500, 0.2), (500, 0.2)], Tally(lambda item: item[0]))
+        run_groups([limited], 600)
+        self.assertGreater(limited.held, 0.1)
+        self.assertEqual(limited.held_free, 0.)
+
+    def test_every_run_of_an_item_is_counted_once_but_not_for_a_group_that_shares_it(self):
+        spent = []
+        shared = lambda item: item if item.startswith("vo") else None  # noqa: E731
+        first = Group(["vo1", "music1"], Tally(lambda item: 1), key=shared)
+        second = Group(["vo1"], first.work, key=shared)
+        first.spent = lambda item, result: spent.append(("first", item))
+        second.spent = lambda item, result: spent.append(("second", item))
+        run_groups([first, second], GB, workers=2)
+        self.assertEqual(sorted(spent), [("first", "music1"), ("first", "vo1")])
+        self.assertEqual(second.results, ["vo1"])
+
+    def test_a_stage_that_runs_says_so_about_every_interval(self):
+        states = []
+        group = Group([(1, 0.25)] * 4, Tally(lambda item: 1))
+        with ThreadPoolExecutor(2) as pool:
+            zero_memory.run_groups(pool, lambda block, given=[[group]]: given.pop() if given else None,
+                                   lambda group, error: None, GB, most=2, free=lambda: 3 * GB, keep=0, poll=0.01,
+                                   report=states.append, every=0.1)
+        self.assertGreaterEqual(len(states), 2)
+        self.assertEqual(states[0]["groups"], 1)
+        self.assertEqual((states[0]["free"], states[0]["lowest"]), (3 * GB, 3 * GB))
+        self.assertTrue(all(state["running"] <= 2 and state["idle"] < 1 for state in states))
+
     def test_a_lost_worker_fails_every_group_in_hand(self):
         from concurrent.futures.process import BrokenProcessPool
 
