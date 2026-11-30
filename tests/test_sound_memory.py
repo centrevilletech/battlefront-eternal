@@ -3,7 +3,6 @@
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -598,21 +597,11 @@ class SameSoundTests(unittest.TestCase):
 
             def wait(self):
                 return 0
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(self.audio, "encoder_process", Encoder):
+        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", Encoder):
             self.audio.write_opus(Path(directory) / "pulse.opus", y)
             self.assertEqual((Path(directory) / "pulse.opus").read_bytes(), b"opus")
         whole = self.np.clip(self.np.asarray(y, dtype=self.np.float32), -1, 1).T.tobytes()
         self.assertEqual(bytes(fed), whole)
-
-    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
-    def test_an_encoder_takes_its_samples_through_its_pipe(self):
-        # On Windows the pipe is this process's own, 1 MB; seconds of samples, more than it holds.
-        t = self.np.arange(48000 * 12) / 48000
-        y = self.np.array([0.3 * self.np.sin(2 * self.np.pi * 440 * t)])
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "tone.opus"
-            self.audio.write_opus(path, y)
-            self.assertTrue(self.audio.complete_opus(path, y.shape[-1]))
 
     def test_a_long_music_segment_is_planned_to_need_more_than_a_short_line(self):
         index = {"channels": 2, "substreams": 1, "segments": {"long": [0, 1, 154 * 44100, 44100],

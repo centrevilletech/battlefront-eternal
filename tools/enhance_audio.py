@@ -888,36 +888,6 @@ def write_opus(path, y):
     write_opus_from(path, y.shape[0], y.shape[-1], lambda start, end: y[:, start:end])
 
 
-# The pipe to an encoder on Windows: 1 MB, as Linux's are 64 KB; Python's own are 4 KB there, and
-# every few seconds of sound passed through one waited on the encoder hundreds of times.
-ENCODER_PIPE = 1 << 20
-
-
-def encoder_process(command):
-    """The encoder's process, its standard input a pipe this process writes the samples into."""
-    if os.name != "nt":
-        return subprocess.Popen(command, stdin=subprocess.PIPE)
-    import _winapi
-    import msvcrt
-    read, write = _winapi.CreatePipe(None, ENCODER_PIPE)  # neither end inheritable
-    reader = msvcrt.open_osfhandle(read, os.O_RDONLY)
-    try:
-        writer = open(msvcrt.open_osfhandle(write, 0), "wb")
-    except BaseException:
-        _winapi.CloseHandle(write)
-        os.close(reader)
-        raise
-    try:
-        process = subprocess.Popen(command, stdin=reader)  # the child gets its own copy of the read end
-    except BaseException:
-        writer.close()
-        raise
-    finally:
-        os.close(reader)
-    process.stdin = writer
-    return process
-
-
 def write_opus_from(path, channels, frames, chunk):
     """write_opus of `channels` rows of `frames` samples that chunk(start, end) hands over a few
     seconds at a time (the surround layouts are made that way instead of whole)."""
@@ -933,7 +903,7 @@ def write_opus_from(path, channels, frames, chunk):
     try:
         # The interleaved 32-bit samples go in a few seconds at a time: the same bytes as one
         # whole copy of the stream, without holding two more copies of it.
-        with encoder_process([*cmd, str(part)]) as encoder:
+        with subprocess.Popen([*cmd, str(part)], stdin=subprocess.PIPE) as encoder:
             try:
                 for start in range(0, frames, OPUS_CHUNK):
                     piece = np.clip(np.asarray(chunk(start, min(frames, start + OPUS_CHUNK)), dtype=np.float32), -1, 1)
