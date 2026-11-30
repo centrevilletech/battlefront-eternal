@@ -118,7 +118,7 @@ CLASSES = {}
 
 
 def read_archive(path):
-    key = os.fspath(path)
+    key = Path(path)
     if key not in MAPPED:
         MAPPED[key] = map_file(path)
     return MAPPED[key]

@@ -703,8 +703,8 @@ def write_streams(stream_calls, out_dir, root=None):
         path = sound_file(file, root)
         if name in written or not path.exists():
             continue
-        done = WRITTEN_STREAMS.get((os.fspath(out_dir), name))
-        if done and done[0] == os.fspath(path) and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
+        done = WRITTEN_STREAMS.get((Path(out_dir), name))
+        if done and done[0] == Path(path) and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
             written[name] = done[1]
             continue
         # Written by another map's extraction already (the era's voice-over
@@ -743,7 +743,7 @@ def write_streams(stream_calls, out_dir, root=None):
             write_text_lf(temporary, json.dumps(index))
             replace_durably(temporary, out_dir / f"{name}.json")
             written[name] = len(index["segments"])
-            WRITTEN_STREAMS[(os.fspath(out_dir), name)] = (os.fspath(path), written[name])
+            WRITTEN_STREAMS[(Path(out_dir), name)] = (Path(path), written[name])
     return written
 
 
