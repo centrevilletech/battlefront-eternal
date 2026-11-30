@@ -1137,6 +1137,7 @@ impl StandaloneWindowApp {
         };
         let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
         options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
+        options.env.insert("BFE_KEEP_COMPLETE".into(), "1".into());
         let log = self.settings.paths.prepare_log_file.with_file_name(optional_later::LOG);
         match bfe_desktop::prepare::PrepareSession::start_with_timings(options, None, Some(log)) {
             Ok(session) => {

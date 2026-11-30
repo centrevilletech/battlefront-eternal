@@ -64,6 +64,9 @@ as complete without them: the desktop app's PLAY NOW, once the core is done.
 The Enhanced sound is recorded as missing (extras), so a later run adds it.
 BFE_LOW_PRIORITY=1 runs the tools at a lower priority (below normal on
 Windows, niceness 10 elsewhere); the steps they start inherit it.
+BFE_KEEP_COMPLETE=1 (the menu's background run of the optional work) keeps a
+complete record complete while the run goes on, so a run stopped for a battle
+does not leave the game looking unfinished; the end of the run records as usual.
 
 The first line a run prints describes the computer (system, cores, memory,
 free disk and the drive's kind where cheaply known) for a prepare.log a player
@@ -160,6 +163,7 @@ class State:
             self.data = json.loads(path.read_text())
         except (OSError, ValueError):
             self.data = {}
+        loaded_done = list(self.data.get("done", [])) if isinstance(self.data.get("done"), list) else None
         if self.data.get("version") != STATE_VERSION or self.data.get("game") != str(GAME):
             self.data = {"version": STATE_VERSION, "game": str(GAME), "done": []}
         if self.data.get("mapImportVersion") != MAP_IMPORT_VERSION:
@@ -190,9 +194,15 @@ class State:
             self.data["done"] = [key for key in self.data["done"] if key not in ADD_ON_STEPS]
             self.data["addOns"] = installed
             self.data["skippedAddOns"] = skipped
-        # A run in progress is not complete, whatever the last one recorded.
-        for key in ("complete", "finished", "failed", "failures", "skipped", "addOnFailures"):
-            self.data.pop(key, None)
+        # A run in progress is not complete, whatever the last one recorded; except the menu's
+        # background run of the optional work (BFE_KEEP_COMPLETE=1) on a record that was complete
+        # and needs no step of its core again: the game plays from it meanwhile, and a run stopped
+        # for a battle must not leave it looking unfinished.
+        keep = (os.environ.get("BFE_KEEP_COMPLETE") == "1" and self.data.get("complete") is True
+                and self.data.get("done") == loaded_done)
+        if not keep:
+            for key in ("complete", "finished", "failed", "failures", "skipped", "addOnFailures"):
+                self.data.pop(key, None)
 
     def done(self, key):
         return key in self.data["done"]
