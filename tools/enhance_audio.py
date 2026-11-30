@@ -1938,9 +1938,13 @@ def serve(args, limit):
                 if not (PUBLIC / name / "sound.json").exists():
                     raise FileNotFoundError(f"no {PUBLIC / name / 'sound.json'}: run tools/extract.py first")
                 session = Path(request["session"]) if request.get("session") else None
+                started = time.monotonic()
                 battle = Battle(name, data, session, named=True)
                 battle.plan = f" (service: {plan})"
                 battles.append(battle)
+                battle.say(f"taken: {battle.made['segment']} stream segments and {battle.made['sample']} samples to make, "
+                           f"{battle.reused['segment'] + battle.reused['sample']} made before "
+                           f"(looked over in {time.monotonic() - started:.1f} s)")
             except Exception as error:  # noqa: BLE001 - that battle fails, the service goes on
                 ended(name, error)
 
@@ -1957,12 +1961,30 @@ def serve(args, limit):
     import multiprocessing
     total, free = zero_memory.memory()
     plan = f"{args.jobs} workers within {limit // zero_memory.MB} MB"
-    print(f"Enhanced sound service: {plan} ({multiprocessing.get_start_method()}), "
+    print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}), "
           + (f"{free // zero_memory.MB} MB free of {total // zero_memory.MB} MB, " if free and total else "")
           + f"{zero_memory.reserve() // zero_memory.MB} MB kept free", flush=True)
     with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(args.jobs) as pool:
+        workers_up(pool, args.jobs)
         zero_memory.run_groups(pool, arrivals, ended, limit, most=args.jobs, report=heartbeat)
     return 0
+
+
+def workers_up(pool, jobs, patience=60.):
+    """Every worker started before the first battle's items, and said in the log: how many answered and
+    how long they took, or after `patience` seconds how many have not yet (the service goes on; its
+    minute lines then say whether anything moves). A worker that never starts can no longer pass for
+    a service at work."""
+    started = time.monotonic()
+    answers = [pool.submit(os.getpid) for _ in range(jobs)]
+    done, waiting = first_of(answers, timeout=patience)
+    seconds = time.monotonic() - started
+    if waiting:
+        print(f"Enhanced sound: {len(done)} of {jobs} workers answered after {seconds:.0f} s, still waiting for the others",
+              flush=True)
+        return
+    print(f"Enhanced sound: workers up in {seconds:.1f} s ({len({answer.result() for answer in done})} processes)",
+          flush=True)
 
 
 def main():
