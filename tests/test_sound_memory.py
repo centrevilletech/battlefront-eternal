@@ -250,6 +250,22 @@ class RunGroupsTests(unittest.TestCase):
         self.assertEqual(sorted(spent), [("first", "music1"), ("first", "vo1")])
         self.assertEqual(second.results, ["vo1"])
 
+    def test_a_limit_planned_while_memory_was_short_widens_as_it_frees_up(self):
+        tally = Tally(lambda item: item[0])
+        group = Group([(500, 0.15)] * 4, tally)
+        asked = []
+
+        def grow(used):
+            asked.append(used)
+            return 2000 * MB if len(asked) > 1 else 500 * MB
+        with ThreadPoolExecutor(4) as pool:
+            zero_memory.run_groups(pool, lambda block, given=[[group]]: given.pop() if given else None,
+                                   lambda group, error: None, 500 * MB, most=4, free=lambda: None, keep=0, poll=0.01,
+                                   grow=grow, regrow=0.)
+        self.assertEqual(len(group.results), 4)
+        self.assertGreaterEqual(tally.most, 1500)
+        self.assertEqual(asked[0], 0)
+
     def test_a_stage_that_runs_says_so_about_every_interval(self):
         states = []
         group = Group([(1, 0.25)] * 4, Tally(lambda item: 1))
@@ -346,6 +362,21 @@ class SoundPlanTests(unittest.TestCase):
         self.assertEqual(self.prepare.sound_plan(8, free=11 * GB, total=16 * GB, width=1, held=512 * MB),
                          (8, int(1.5 * GB)))
         self.assertGreater(self.prepare.zero_memory.own_private(fallback=0), 0)
+
+    def test_a_plan_made_while_memory_was_short_may_widen_to_the_ceiling(self):
+        # The second stuck player: 12 cores, 2.6 GB free of 16 GB beside the textures: 256 MB now,
+        # the ceiling's 3 GB once memory frees up.
+        self.assertEqual(self.prepare.sound_plan(12, free=int(2.6 * GB), total=16 * GB, width=1, held=400 * MB),
+                         (12, 256 * MB))
+        self.assertEqual(self.prepare.sound_most(12, width=1, held=0), 3 * GB)
+        self.assertEqual(self.prepare.sound_most(12, width=0.5, held=0), int(1.5 * GB))
+        stage = self.prepare.SoundStage(12)
+        stage.most = 3 * GB
+        with mock.patch.object(self.prepare.subprocess, "Popen") as popen, mock.patch.object(self.prepare, "say"):
+            stage.start(12, 256 * MB)
+        command = popen.call_args[0][0]
+        self.assertEqual(command[command.index("--memory-mb") + 1], "256")
+        self.assertEqual(command[command.index("--memory-most-mb") + 1], "3072")
 
     def test_many_cores_plan_within_their_ceiling(self):
         self.assertEqual(self.prepare.sound_plan(24, free=13 * GB, total=16 * GB, width=1, held=0), (24, 6 * GB))

@@ -238,7 +238,8 @@ def width():
     return min(1.0, value) if value > 0 else 1.0
 
 
-def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None, poll=0.25, report=None, every=60.):
+def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None, poll=0.25, report=None, every=60.,
+               grow=None, regrow=5.):
     """Runs groups of items (a battle's sound) through pool as they come, in order: a group's items
     after those of the groups before it, so one group's last items run beside the next one's first.
     The next item starts only when the cost of those running plus its own fits limit and (when free()
@@ -267,8 +268,13 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
     of them the memory free now (not the limit) held it back. report(state), when given, is called
     about every `every` seconds with what the run is doing (a dict: running, queued, groups, held:
     None, "limit" or "free", free: the last reading, lowest: the lowest, idle: seconds since an item
-    last ended)."""
+    last ended, limit: the limit now).
+
+    grow(used), when given, is asked at most every `regrow` seconds for the limit now (used: the
+    planned memory of the items running): a stage planned while other work held memory widens as
+    that work gives it back."""
     keep = reserve() if keep is None else keep
+    grown = 0.
     pending = deque()
     running = {}
     groups = []
@@ -349,6 +355,9 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
             # In order; when the first waiting item does not fit beside those running, later ones that
             # do may start beside it, but only within the room it leaves itself (beside), so it starts
             # as soon as the large items before it end.
+            if grow is not None and time.monotonic() - grown >= regrow:
+                grown = time.monotonic()
+                limit = grow(used)
             waiting = None
             held = None  # (the group, "limit" or "free") of the first item waiting for memory
             at = 0
@@ -396,7 +405,7 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
                 last_report = now
                 report({"running": len(running), "queued": len(pending) + sum(map(len, followers.values())),
                         "groups": len(groups), "held": held[1] if held else None, "free": readings["free"],
-                        "lowest": readings["lowest"], "idle": now - last_end})
+                        "lowest": readings["lowest"], "idle": now - last_end, "limit": limit})
             for future in finished:
                 group, item, need, around = running.pop(future)
                 used -= need

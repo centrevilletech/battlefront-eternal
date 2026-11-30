@@ -1959,7 +1959,8 @@ def serve(args, limit):
         """A line in the preparation's log about every minute while the stage runs: one player's log
         then says whether it moves, and if not what it waits for."""
         free = state["free"]
-        print(f"Enhanced sound: {state['running']} items running, {state['queued']} queued in {state['groups']} battles"
+        print(f"Enhanced sound: {state['running']} items running within {state['limit'] // zero_memory.MB} MB, "
+              f"{state['queued']} queued in {state['groups']} battles"
               + (f", the next waiting for memory ({'the memory free now' if state['held'] == 'free' else 'the limit'})"
                  if state["held"] else "")
               + (f", {free // zero_memory.MB} MB free (lowest {state['lowest'] // zero_memory.MB} MB)" if free is not None else "")
@@ -1967,15 +1968,29 @@ def serve(args, limit):
 
     import multiprocessing
     total, free = zero_memory.memory()
+    # The limit the service was given is what was free when it started, beside whatever else ran
+    # then (textures, the HUD); it widens towards `most` as that memory comes back (grow).
+    most = max(limit, args.memory_most_mb * zero_memory.MB)
     workers = service_workers(args.jobs, limit)
-    plan = f"{workers} workers within {limit // zero_memory.MB} MB"
+    plan = f"{workers} worker{'s' if workers != 1 else ''} within {limit // zero_memory.MB} MB"
     print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}"
           + (f", {args.jobs} asked" if workers < args.jobs else "") + "), "
+          + (f"up to {service_workers(args.jobs, most)} within {most // zero_memory.MB} MB as memory frees up, " if most > limit else "")
           + (f"{free // zero_memory.MB} MB free of {total // zero_memory.MB} MB, " if free and total else "")
           + f"{zero_memory.reserve() // zero_memory.MB} MB kept free", flush=True)
-    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(workers) as pool:
+
+    def grow(used):
+        """The limit as the memory free now allows: what is free plus what the running items are
+        planned to hold, less the reserve; never under the start's plan, never over `most`."""
+        room = zero_memory.available()
+        return limit if room is None else max(limit, min(most, zero_memory.budget(room + used)))
+
+    # Workers past those the start's limit runs start only once items need them (where workers are
+    # fresh processes; a forked pool starts them all, sharing the service's memory).
+    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(service_workers(args.jobs, most)) as pool:
         workers_up(pool, workers)
-        zero_memory.run_groups(pool, arrivals, ended, limit, most=workers, report=heartbeat)
+        zero_memory.run_groups(pool, arrivals, ended, limit, most=service_workers(args.jobs, most), report=heartbeat,
+                               grow=grow if most > limit else None)
     return 0
 
 
@@ -2011,6 +2026,7 @@ def main():
     parser.add_argument("--stream-session", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--repair-streams", action="store_true", help="repair incomplete prepared Opus streams")
     parser.add_argument("--limit", type=int, default=0, help="process only this many items of each kind (a quick look)")
+    parser.add_argument("--memory-most-mb", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--memory-mb", type=int, default=0,
                         help="the memory its workers may plan with (default: what is free, less a reserve)")
     parser.add_argument("--plan-streams", nargs="+", metavar="BATTLE", help=argparse.SUPPRESS)
