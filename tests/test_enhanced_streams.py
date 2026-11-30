@@ -169,9 +169,11 @@ class EnhancedStreamsTests(unittest.TestCase):
             _, _, report = audio.segment_job(args)
             self.assertEqual(set(report["files"]), {"stereo"})
             self.assertEqual(sorted(path.name for path in (root / "streams" / "chime").glob("*.opus")), ["note.opus"])
-            # The upmix is no longer planned for: a music segment costs what a stereo stream does.
+            # The upmix is no longer planned for.
             long = {"channels": 2, "segments": {"tune": [0, 1, 129 * 48000, 48000]}}
-            self.assertEqual(audio.segment_bytes(long, "tune", "music"), audio.segment_bytes(long, "tune", "ambience"))
+            with mock.patch.object(audio, "SURROUND", ("5.1", "7.1")):
+                upmixed = audio.segment_bytes(long, "tune", "music")
+            self.assertEqual(upmixed - audio.segment_bytes(long, "tune", "music"), int(2.5 * 129 * audio.zero_memory.MB))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
     def test_music_made_before_with_its_surround_copies_is_kept_and_not_made_again(self):

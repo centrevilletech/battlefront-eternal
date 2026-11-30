@@ -106,8 +106,12 @@ from zero_sound import decode_xbox_adpcm  # noqa: E402
 # per second of each channel at 48 kHz (a 191 s four-channel stream peaked at 0.93 GB once the 48 kHz
 # originals were no longer kept beside the results); and a stereo music segment's surround signals
 # per second (a 154 s track at 0.83 GB). Each a little over what was measured.
+# Music without its surround copies, measured again 30 Nov 2026 (a 129 s stereo track 477 MB over an
+# idle worker, 1.85 MB a channel-second; a 120 s four-channel map stream 581 MB, 1.21): music's
+# chain holds more per channel-second than the rest, which the upmix's share used to cover.
 ITEM_MB = 160
-CHANNEL_SECOND_MB = 1.1
+CHANNEL_SECOND_MB = 1.25
+MUSIC_CHANNEL_SECOND_MB = 2.0
 UPMIX_SECOND_MB = 2.5
 # In a worker, what the item it is making waited for (seconds, another job's lock) and the encoder
 # processes it started: reported with its result (made()) for the battle's line in the log.
@@ -116,7 +120,7 @@ ITEM = {"lock": 0., "processes": 0}
 
 def item_bytes(seconds, channels, music=False):
     """The memory an item of `seconds` and `channels` is planned to need while it is made."""
-    mb = ITEM_MB + CHANNEL_SECOND_MB * channels * max(0., seconds)
+    mb = ITEM_MB + (MUSIC_CHANNEL_SECOND_MB if music else CHANNEL_SECOND_MB) * channels * max(0., seconds)
     if music and channels == 2 and SURROUND:
         mb += UPMIX_SECOND_MB * max(0., seconds)
     return int(mb * zero_memory.MB)

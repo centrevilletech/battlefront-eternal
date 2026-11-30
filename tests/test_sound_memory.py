@@ -366,8 +366,9 @@ class SoundPlanTests(unittest.TestCase):
     def test_a_plan_made_while_memory_was_short_may_widen_to_the_ceiling(self):
         # The second stuck player: 12 cores, 2.6 GB free of 16 GB beside the textures: 256 MB now,
         # the ceiling's 3 GB once memory frees up.
+        # Its own 240 MB are already gone from the 2.6 GB free: only the service's 160 MB come off it.
         self.assertEqual(self.prepare.sound_plan(12, free=int(2.6 * GB), total=16 * GB, width=1, held=400 * MB),
-                         (12, 256 * MB))
+                         (12, int(2.6 * GB) - 2 * GB - 160 * MB))
         self.assertEqual(self.prepare.sound_most(12, width=1, held=0), 3 * GB)
         self.assertEqual(self.prepare.sound_most(12, width=0.5, held=0), int(1.5 * GB))
         stage = self.prepare.SoundStage(12)
@@ -611,6 +612,8 @@ class SameSoundTests(unittest.TestCase):
             long = self.audio.segment_bytes(index, "long", "music")
             short = self.audio.segment_bytes(index, "short", "voice")
         self.assertGreater(upmixed, 829 * MB)  # what a 154 s track with its surround copies was measured to need
+        # Stereo only: a 129 s track measured 477 MB over a 100 MB idle worker, so 154 s about 670 MB.
+        self.assertGreater(long, 670 * MB)
         self.assertGreater(long, 2 * short)
         self.assertLess(short, 300 * MB)
 
