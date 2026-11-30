@@ -134,6 +134,8 @@ pub struct OptionsContext {
     pub has_online: bool,
     /// When true, shows the desktop `STEAM & DISCORD` integrations row on the top `OPTIONS` screen.
     pub has_integrations: bool,
+    /// When true, shows the desktop `GAME CONTENT` row on the top `OPTIONS` screen.
+    pub has_content: bool,
     /// When true, shows the `CREDITS` row on the top `OPTIONS` screen.
     pub has_credits: bool,
     /// Row layout applied to the top-level `OPTIONS` menu screen.
@@ -174,6 +176,7 @@ impl Default for OptionsContext {
             // Front-end shell shows `ONLINE OPTIONS` and `CREDITS`.
             has_online: true,
             has_integrations: false,
+            has_content: false,
             has_credits: true,
             // Classic 40-degree `ifs_opt_top` row layout on a `1024x768` surface.
             top_layout: TOP_LAYOUT,
@@ -280,7 +283,22 @@ pub fn options_menu(ctx: &OptionsContext) -> MenuScreen {
     int_row.hidden = !ctx.has_integrations;
     row_items.push(int_row);
 
-    // Row 7: `CREDITS` (`ifs.credits.title`), hidden during an active battle.
+    // Row 7: desktop `UPDATES` (the version, the updater's state, CHECK NOW), beside the other
+    // desktop row and hidden with it during a battle.
+    let mut updates_row = RowItem::enabled("updates", "UPDATES", Some(WidgetAction::Named("updates".to_string())));
+    updates_row.hidden = !ctx.has_integrations;
+    row_items.push(updates_row);
+
+    // Row 8: desktop `GAME CONTENT` (check, repair, add Enhanced Sound, prepare again).
+    let mut content_row = RowItem::enabled(
+        "content",
+        "GAME CONTENT",
+        Some(WidgetAction::Named("content".to_string())),
+    );
+    content_row.hidden = !ctx.has_content;
+    row_items.push(content_row);
+
+    // Row 9: `CREDITS` (`ifs.credits.title`), hidden during an active battle.
     let mut credits_row = RowItem::enabled(
         "credits",
         say(strings, Some("ifs.credits.title"), "CREDITS"),
@@ -1386,16 +1404,18 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            // The browser build's 31 video options in its order, the native RESOLUTION second,
-            // the four field of view rows and their reset after it, and LIGHT BLOOM after BLOOM AND GLOW.
-            assert_eq!(opts.items.len(), 38);
+            // The browser build's 31 video options in its order, the native RESOLUTION and
+            // INTERFACE SCALE next, the four field of view rows and their reset after them,
+            // and LIGHT BLOOM after BLOOM AND GLOW.
+            assert_eq!(opts.items.len(), 39);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "displayMode");
-            assert_eq!(opts.items[2].id, "fieldOfView");
-            assert_eq!(opts.items[6].id, FIELD_OF_VIEW_RESET);
+            assert_eq!(opts.items[2].id, "interfaceScale");
+            assert_eq!(opts.items[3].id, "fieldOfView");
+            assert_eq!(opts.items[7].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[37].id, "deathCamera");
+            assert_eq!(opts.items[38].id, "deathCamera");
         } else {
             return Err("expected Options widget on videoPage".into());
         }
@@ -1430,5 +1450,37 @@ mod tests {
             return Err("expected bindings list on controlsPage".into());
         }
         Ok(())
+    }
+
+    #[test]
+    fn options_menu_includes_game_content_on_frontend_and_hides_it_in_battle() {
+        let ctx = OptionsContext {
+            has_content: true,
+            ..OptionsContext::default()
+        };
+        let screen = options_menu(&ctx);
+        let Some(Widget::Rows(rows)) = screen.widget("options") else {
+            panic!("expected options rows");
+        };
+        let row = rows
+            .rows
+            .iter()
+            .find(|r| r.id == "content")
+            .expect("GAME CONTENT row present on front-end");
+        assert!(!row.hidden);
+        assert_eq!(row.label, "GAME CONTENT");
+        assert_eq!(row.action, Some(WidgetAction::Named("content".to_string())));
+
+        let battle_ctx = OptionsContext {
+            in_battle: true,
+            has_content: false,
+            ..OptionsContext::default()
+        };
+        let battle_screen = options_menu(&battle_ctx);
+        let Some(Widget::Rows(brows)) = battle_screen.widget("options") else {
+            panic!("expected battle options rows");
+        };
+        let brow = brows.rows.iter().find(|r| r.id == "content").unwrap();
+        assert!(brow.hidden);
     }
 }

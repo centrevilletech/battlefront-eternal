@@ -173,7 +173,7 @@ impl Pacing {
     /// once it completes; the finished future is dropped first (polled again
     /// after a failure it would panic).
     fn steps<T>(&mut self, opening: &mut Steps<T>, pace: Pace) -> Option<Result<T, String>> {
-        let frame_started = std::time::Instant::now();
+        let frame_started = crate::loading_work::clock::now();
         // The window's own time since the last display steps: drawing, and
         // waiting for the display (long only when the window is unseen).
         let waited = self.steps_ended.take().map_or(0., |ended| frame_started.saturating_duration_since(ended).as_secs_f64());
@@ -194,19 +194,19 @@ impl Pacing {
             .map(|s| frame_started + std::time::Duration::from_secs_f64(s));
         let _frame = crate::loading_work::deadline(deadline);
         loop {
-            let started = std::time::Instant::now();
+            let started = crate::loading_work::clock::now();
             crate::loading_work::take_idle();
             crate::loading_work::ledger::poll_starts();
             let polled = crate::loading_work::poll(future.as_mut());
             let from = crate::loading_work::resumed_at();
             let to = crate::loading_work::suspended_at();
-            let ms = started.elapsed().as_secs_f64() * 1000.;
+            let ms = crate::loading_work::clock::now().saturating_duration_since(started).as_secs_f64() * 1000.;
             self.display_ms += ms;
             if ms > 33. {
                 eprintln!("battle loading: display step {ms:.0} ms from {from} to {to}");
             }
             let Poll::Ready(result) = polled else {
-                let now = std::time::Instant::now();
+                let now = crate::loading_work::clock::now();
                 let ended = if crate::loading_work::take_idle() {
                     crate::loading_work::ledger::waited();
                     true
@@ -488,16 +488,21 @@ mod tests {
 
     #[test]
     fn the_window_stops_its_steps_at_the_frame_budget_and_runs_them_out_when_due() {
+        // The pacing clock moves only by the steps' own 1 ms each: the same frames on any machine.
+        let _clock = crate::loading_work::clock::hold();
         let mut pacing = Pacing::default();
         let mut opening = stepped(120);
         let mut frames = 0;
         let mut spent = 0.;
         let result = loop {
             frames += 1;
-            let began = std::time::Instant::now();
+            let began = crate::loading_work::clock::now();
             pacing.frame(visible(60.));
+            // This frame's budget as the window works it out: the median of the last eight frames'
+            // drawing (no time passes between frames on the held clock, so nothing was waited).
+            let budget = frame_budget(visible(60.), pacing.typical(), pacing.typical(), 0., median(pacing.overrun)).unwrap();
             let result = pacing.steps(&mut opening, visible(60.));
-            let took = began.elapsed().as_secs_f64();
+            let took = crate::loading_work::clock::now().saturating_duration_since(began).as_secs_f64();
             spent += took;
             if let Some(result) = result {
                 break result;
@@ -506,12 +511,14 @@ mod tests {
             // never before the earlier build's whole budget.
             assert!(took < 1. / 60. + 25. * MS, "frame {frames}: {took} s");
             assert!(took >= STEP_BUDGET, "frame {frames}: {took} s");
+            // Exactly: the first checkpoint at or past the budget (steps of 1 ms).
+            assert!(took >= budget - 1e-9 && took < budget + MS + 1e-9, "frame {frames}: {took} s against {budget} s");
         };
         assert_eq!(result, Ok(120));
         assert!(opening.is_none());
-        // At least 120 ms of steps (a host's 1 ms sleeps may take longer), at
-        // about 13 ms a frame and never less than 10 ms: several steps a frame,
-        // so the count follows the time the steps took, not a fixed number.
+        // 120 ms of steps, at about 13 ms a frame and never less than 10 ms:
+        // several steps a frame, so the count follows the time the steps
+        // took, not a fixed number.
         assert!(spent >= 120. * MS, "{spent} s");
         assert!(frames > 1 && f64::from(frames) <= spent / STEP_BUDGET + 1., "{frames} frames in {spent} s");
         // Once the loading screen's length is over, the rest runs in one frame.
@@ -554,7 +561,8 @@ mod tests {
                     count.item((0, 0.));
                 }
                 crate::loading_work::checkpoint().await;
-                std::thread::sleep(std::time::Duration::from_millis(ms.into()));
+                // The item's work: exactly `ms` on a held pacing clock.
+                crate::loading_work::clock::pass(std::time::Duration::from_millis(ms.into()));
             }
             Ok(items)
         }))
@@ -577,6 +585,7 @@ mod tests {
     fn with_time_to_spare_a_long_step_is_split_and_without_it_runs_as_the_earlier_build_ran_it() {
         // Plenty of the fixed length left over the items left: the 60 ms step
         // is drawn through.
+        let _clock = crate::loading_work::clock::hold();
         crate::loading_work::ledger::begin();
         let mut opening = one_earlier_step(12, 5, true);
         assert!(frames_to_finish(&mut opening, visible(60.)) >= 3);
@@ -595,6 +604,7 @@ mod tests {
     fn where_the_work_still_to_come_is_unknown_the_window_draws_no_more_than_the_earlier_build() {
         // However much of the fixed length is left, a step whose work left is
         // not known runs as the earlier build ran it.
+        let _clock = crate::loading_work::clock::hold();
         crate::loading_work::ledger::begin();
         let mut opening = one_earlier_step(12, 5, false);
         assert_eq!(frames_to_finish(&mut opening, visible(60.)), 1);
@@ -607,15 +617,13 @@ mod tests {
         // item): it ended a frame after every three items (12 ms, past its
         // 10 ms). The window ends frames there at most as often, whatever the
         // time left.
+        // Each item takes exactly 4 ms on a held pacing clock: a hosted
+        // runner's 4 ms sleep can take 11 ms, which put every yield point at
+        // the earlier build's 10 ms edge, where the machine's speed decided a frame.
+        let _clock = crate::loading_work::clock::hold();
         crate::loading_work::ledger::begin();
-        // Each item spins for its 4 ms rather than sleeping: a hosted runner's
-        // 4 ms sleep can take 11 ms, which put every yield point at the earlier
-        // build's 10 ms edge, where the two clocks' small offset decided a frame.
         fn item() {
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(4);
-            while std::time::Instant::now() < until {
-                std::hint::spin_loop();
-            }
+            crate::loading_work::clock::pass(std::time::Duration::from_millis(4));
         }
         let mut opening: Steps<u32> = Some(Box::pin(async {
             let mut budget = crate::loading_work::Budget::new();
@@ -629,18 +637,22 @@ mod tests {
         frames_to_finish(&mut opening, tight);
         let (mine, earlier, spared) = crate::loading_work::ledger::counts();
         assert!(earlier >= 8 && mine <= earlier && spared == 0, "{mine} frames against {earlier}");
+        // Exactly: a frame of the earlier build every three items (12 ms).
+        assert_eq!(earlier, 10);
     }
 
     #[test]
     fn waiting_on_another_thread_ends_the_frame_at_once() {
+        // On a held pacing clock: the frame ends without waiting out any of its budget.
+        let _clock = crate::loading_work::clock::hold();
         let mut pacing = Pacing::default();
         let mut opening: Steps<u32> = Some(Box::pin(async {
             crate::loading_work::idle().await;
             Ok(1)
         }));
-        let began = std::time::Instant::now();
+        let began = crate::loading_work::clock::now();
         assert_eq!(pacing.steps(&mut opening, visible(60.)), None);
-        assert!(began.elapsed().as_secs_f64() < 5. * MS);
+        assert!(crate::loading_work::clock::now().saturating_duration_since(began).as_secs_f64() < 5. * MS);
         assert_eq!(pacing.steps(&mut opening, visible(60.)), Some(Ok(1)));
         // Nothing to step: no frame is counted.
         assert_eq!(pacing.steps(&mut opening, visible(60.)), None);

@@ -126,7 +126,8 @@ pub enum WorldPeerEvent {
         revision: u16,
         body: Value,
     },
-    /// A client acknowledged reliable entity-edge results (`entity-edge-ack`).
+    /// A client acknowledged reliable entity-edge results (`entity-edge-ack`, on `events`, or as text on
+    /// `state` from a client up to Preview 395).
     EdgeAck {
         id: String,
         message: Value,
@@ -304,6 +305,8 @@ struct PollSink<'a, F: FnMut(&str) -> bool> {
     world_spectators: bool,
     /// The password a joining player must give, when the server has one.
     password: Option<&'a crate::config::Password>,
+    /// The mod whose map the battle is on, as a player is told it (`UdpGameServer::battle_mod`).
+    battle_mod: Option<&'a str>,
     is_banned: &'a mut F,
     admitted: Vec<(u32, ClientInfo, SocketAddr, f64, Option<&'static str>)>,
     messages: Vec<(u32, Lane, bool, Vec<u8>)>,
@@ -356,6 +359,15 @@ pub fn version_refusal(protocol: usize, profile: &str, simulation: &str) -> Stri
         ),
         None => format!("Your game and this server are different versions{versions}."),
     }
+}
+
+/// The refusal of a player whose game data differs from a battle on a mod's map: the mod's
+/// name, version and authors (`credit`), and what to do.
+pub fn mod_refusal(credit: &str) -> String {
+    format!(
+        "This battle is on a map from the mod {credit}. Your game does not have that mod in the server's \
+         version. Get it from the server's Mods, then join again."
+    )
 }
 
 /// The `match` announcement of the next battle: `query` and `delayMs`, as released for
@@ -416,10 +428,13 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
         hello
     }
 
-    /// Evaluates handshake admission policy (`server.admit` in `startUdpServer`):
-    /// 1. Wire compatibility (`protocol`, `profile`, `simulation`) and content digest check (`CLOSE_CODE.VERSION`).
-    /// 2. Local and global ban check (`CLOSE_CODE.REJECTED`, `"You are banned from this server."`).
-    /// 3. Player capacity check (`CLOSE_CODE.REJECTED`, `"The server is full."`).
+    /// Evaluates handshake admission policy, after the transport's session and per-network limits:
+    /// 1. Wire compatibility (`protocol`, `profile`, `simulation`), and for a 2004 battle the content digest
+    ///    unless the client asks to sit out (`close_code::VERSION`).
+    /// 2. The password, when the server has one, and a password check, answered and never admitted.
+    /// 3. Local and global ban check (`close_code::REJECTED`, `"You are banned from this server."`).
+    /// 4. Spectator view and slots, or player capacity (`close_code::REJECTED`, `"The server is full."`).
+    /// 5. A 2005 battle: the match the client names and the record revisions it reads.
     fn on_admit(&mut self, client: &ClientInfo, _remote: SocketAddr) -> AdmitDecision {
         let hello = &client.hello;
         let hello_protocol = hello.get("protocol").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -445,8 +460,12 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
             // client of this version that asks to sit it out in that role.
             // Reject clients running a mismatched wire protocol, snapshot profile, simulation build, or content pack.
             if !version || !content && !asks_to_sit_out(hello) {
-                // Earlier games show this text as it is, so it says which side is out of date.
-                let reason = version_refusal(hello_protocol, hello_profile, hello_sim);
+                // Earlier games show this text as it is, so it says which side is out of date;
+                // a battle on a mod's map names the mod a player of this version lacks.
+                let reason = match self.battle_mod.filter(|_| version) {
+                    Some(credit) => mod_refusal(credit),
+                    None => version_refusal(hello_protocol, hello_profile, hello_sim),
+                };
                 return AdmitDecision::reject(close_code::VERSION as u64, &reason);
             }
         } else if !version {
@@ -594,6 +613,9 @@ pub struct UdpGameServer {
     pub content: String,
     /// `bfe-content-sha256-...` digest verified during `on_admit`.
     pub fingerprint: String,
+    /// The mod whose map the running battle is on, as a player is told it (name, version,
+    /// authors); a player of this version whose data differs is refused with it named.
+    pub battle_mod: Option<String>,
     /// The active battle's game and mode, as its hellos and announcements name it.
     pub battle: Selection,
     /// The active 2005 match, named in its signed hello; None for a 2004 battle.
@@ -673,6 +695,7 @@ impl UdpGameServer {
             state_bytes_per_second,
             content,
             fingerprint,
+            battle_mod: None,
             battle: Selection::swbf1(),
             descriptor: None,
             pending_match: None,
@@ -887,6 +910,7 @@ impl UdpGameServer {
                 active_spectators: self.peers.len() - active_players,
                 world_spectators: self.world_spectators,
                 password: self.password.as_ref(),
+                battle_mod: self.battle_mod.as_deref(),
                 is_banned: &mut is_banned,
                 admitted: Vec::new(),
                 messages: Vec::new(), message_budget: HashMap::new(),
@@ -1118,6 +1142,20 @@ impl UdpGameServer {
                             id: peer_id.clone(),
                             bytes,
                         });
+                    }
+                } else if text && lane == Lane::State {
+                    // A client up to Preview 395 sends its `entity-edge-ack` here, as text: read under
+                    // its own rate cap, like the same message on `events`.
+                    if connected.sitting_out.is_some() {
+                        connected.peer.metrics.record_drop("state");
+                        continue;
+                    }
+                    match connected.session.on_state_text(&payload, now_ms) {
+                        Some(SessionAction::EdgeAck(message)) => events.push(WorldPeerEvent::EdgeAck {
+                            id: peer_id.clone(),
+                            message,
+                        }),
+                        _ => connected.peer.metrics.record_drop("state"),
                     }
                 } else if text && lane == Lane::Events {
                     // Enforce the 32 messages/sec control rate limit (`GameSession.control`).
@@ -1675,15 +1713,39 @@ mod admission_tests {
     }
 
     fn admit_with(case: &Case, descriptor: Option<&Descriptor>, password: Option<&crate::config::Password>) -> AdmitDecision {
+        admit_on(case, descriptor, password, None)
+    }
+
+    fn admit_on(case: &Case, descriptor: Option<&Descriptor>, password: Option<&crate::config::Password>, battle_mod: Option<&str>) -> AdmitDecision {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let banned = case.banned;
         let mut is_banned = |_: &str| banned;
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-            fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: case.active, password, is_banned: &mut is_banned,
+            fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: case.active, password, battle_mod, is_banned: &mut is_banned,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let client = ClientInfo { id: [7; 32], id_hex: "07".repeat(32), public_key: String::new(), hello: case.hello.clone() };
         sink.on_admit(&client, "127.0.0.1:9".parse().unwrap())
+    }
+
+    // A 2004 battle on a mod's map refuses a player of this version whose data differs with the
+    // mod named, admits one with the server's digest, and tells an older game what it always did.
+    #[test]
+    fn a_battle_on_a_mods_map_names_the_mod_a_player_lacks() {
+        let credit = "Coruscant: City 1.1 by Rends";
+        let hello = |content: &str, protocol: usize| serde_json::json!({"protocol": protocol, "profile": network_contract::PROFILE,
+            "simulation": network_contract::SIMULATION, "content": content});
+        let case = |hello: Value| Case { hello, banned: false, active: 0 };
+        let lacking = case(hello("bfe-content-sha256-other", network_contract::PROTOCOL));
+        let refused = admit_on(&lacking, None, None, Some(credit));
+        assert!(!refused.accept);
+        assert_eq!(refused.reason, mod_refusal(credit));
+        assert!(refused.reason.contains("Coruscant: City 1.1 by Rends"));
+        let holding = case(hello(FINGERPRINT, network_contract::PROTOCOL));
+        assert!(admit_on(&holding, None, None, Some(credit)).accept);
+        let older = case(hello("bfe-content-sha256-other", network_contract::PROTOCOL - 1));
+        assert!(admit_on(&older, None, None, Some(credit)).reason.contains("older"), "a version gap is said as before");
+        assert_eq!(admit_on(&lacking, None, None, None).reason, version_refusal(network_contract::PROTOCOL, network_contract::PROFILE, network_contract::SIMULATION));
     }
 
     #[test]
@@ -1693,7 +1755,7 @@ mod admission_tests {
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
             content: CONTENT, fingerprint: FINGERPRINT, descriptor: None, max_players: 8, active_players: 0,
             active_spectators: 0, world_spectators: false,
-            password: None, is_banned: &mut |_| false, admitted: Vec::new(), messages: Vec::new(),
+            password: None, battle_mod: None, is_banned: &mut |_| false, admitted: Vec::new(), messages: Vec::new(),
             message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let remote = SocketAddr::from(([127, 0, 0, 1], 18451));
         for seed in [1, 2] {
@@ -1722,7 +1784,7 @@ mod admission_tests {
         let mut sink = PollSink {
             socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
             fingerprint: FINGERPRINT, descriptor: None, max_players: 1, active_players: 1,
-            active_spectators: 0, world_spectators: false, password: None, is_banned: &mut no,
+            active_spectators: 0, world_spectators: false, password: None, battle_mod: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new(),
         };
         let mut client = ClientInfo { id: [1; 32], id_hex: "01".repeat(32), public_key: String::new(), hello: hello.clone() };
@@ -1947,7 +2009,7 @@ mod admission_tests {
         let match_ = eli(WRITES);
         for (descriptor, keys) in [(None, 5), (Some(&match_), 6)] {
             let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-                fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, is_banned: &mut no,
+                fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
                 admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
             let hello = sink.on_hello();
             assert_eq!(hello.as_object().unwrap().len(), keys);
@@ -1971,7 +2033,7 @@ mod admission_tests {
             records: Table::of(&table) };
         let label = "l".repeat(4_000);
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
-            fingerprint: FINGERPRINT, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, is_banned: &mut no,
+            fingerprint: FINGERPRINT, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let answer = sink.on_hello();
         let length = serde_json::to_vec(&answer).unwrap().len();

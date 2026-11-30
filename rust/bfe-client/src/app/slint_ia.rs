@@ -25,6 +25,8 @@ pub(super) enum IaAction {
     SetupStepped(i32, i32),
     /// A settings slider moved to a fraction of its range (row, fraction).
     SetupMoved(i32, f32),
+    /// CLASSIC ONLY on the Instant Action screen (offered while a mod is installed).
+    ClassicToggled,
 }
 
 /// The list models behind the Instant Action screens. Each lives as long as the screens and is set
@@ -98,6 +100,10 @@ pub(super) fn register_ia(root: &GameUi) -> IaActionQueue {
     {
         let q = queue.clone();
         ia.on_sp_back(move || q.borrow_mut().push(IaAction::Back));
+    }
+    {
+        let q = queue.clone();
+        ia.on_classic_toggled(move || q.borrow_mut().push(IaAction::ClassicToggled));
     }
     // The shared picker: each callback is one `IaControl`.
     let index = |idx: i32| idx.max(0) as usize;
@@ -181,6 +187,20 @@ pub(super) fn sync_ia(
 
     let ia = root.global::<IaModel>();
     let backdrop = shell.map_load_text();
+    let loading = backdrop.is_some() || shell.loading_overlay.is_some();
+    let (label, credit) = match (&shell.session_note, shell.loading_mod_credit()) {
+        (_, Some(credit)) if loading => ("A MOD", credit),
+        (Some(note), None) if loading => ("YOUR MODS", note.clone()),
+        _ => ("A MOD", String::new()),
+    };
+    if ia.get_loading_credit().as_str() != credit {
+        ia.set_loading_credit(credit.into());
+    }
+    if ia.get_loading_credit_label().as_str() != label {
+        ia.set_loading_credit_label(label.into());
+    }
+    ia.set_mods_installed(shell.mod_status.0 > 0);
+    ia.set_classic_only(shell.mod_status.1);
     ia.set_map_loading(backdrop.is_some());
     if let Some((place, title, tip, word)) = backdrop {
         ia.set_loading_visible(!shell_visible);
@@ -254,6 +274,10 @@ pub(super) fn drain_ia(
                 shell.handle_key("Enter", settings, audio_router)
             }
             IaAction::Back => shell.handle_key("Escape", settings, audio_router),
+            IaAction::ClassicToggled => {
+                shell.toggle_classic_only(settings);
+                shell.flush_events(settings, audio_router)
+            }
             IaAction::Setup(control) => {
                 shell.app.ia_control(control);
                 shell.flush_events(settings, audio_router)
@@ -295,7 +319,13 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
         .iter()
         .map(|m| if m.any_playable() { vec![m.name.clone()] } else { vec![m.name.clone(), "NOT YET".to_string()] })
         .collect();
-    sync_cells(&models.maps, &models.maps_shown, rows);
+    // A mod's maps follow the game's own, together, each with a MOD badge (its mod is named below).
+    let badges: Vec<String> = maps.iter().map(|m| mod_badge(app, m.family, &m.id)).collect();
+    if badges.iter().all(String::is_empty) {
+        sync_cells(&models.maps, &models.maps_shown, rows);
+    } else {
+        sync_badged(&models.maps, &models.maps_shown, rows, &badges);
+    }
     ia.set_setup_map_index(picker.map.min(maps.len().saturating_sub(1)) as i32);
     ia.set_setup_all_maps(picker.all);
     let modes: Vec<PickTick> = picker
@@ -314,6 +344,19 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
         (host::game_name(picker.family).to_string(), host::catalog_note(picker.family).to_string())
     } else {
         picker::description(picker, &maps)
+    };
+    // A mod's map says whose it is.
+    let line = match maps.get(picker.map).and_then(|m| app.data.maps.iter().find(|s| s.family == m.family && s.id == m.id)) {
+        Some(shown) if shown.mod_name.is_some() => {
+            let by = super::mods_manager::byline(&shown.mod_authors);
+            let credit = format!(
+                "From the mod {}{}.",
+                shown.mod_name.as_deref().unwrap_or(""),
+                if by.is_empty() { String::new() } else { format!(", {by}") }
+            );
+            if line.trim().is_empty() { credit } else { format!("{line} {credit}") }
+        }
+        _ => line,
     };
     ia.set_setup_desc_title(title.into());
     ia.set_setup_desc_line(line.into());
@@ -371,6 +414,45 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
             .collect();
         sync_rows(&models.settings, &settings);
     }
+}
+
+/// The badge of a mod's map in the list (its mod and authors are in the description below): "MOD";
+/// nothing for the game's own maps.
+fn mod_badge(app: &ShellApp, family: bfe_family::GameFamily, id: &str) -> String {
+    let is_mod = app.data.maps.iter().any(|m| m.family == family && m.id == id && m.mod_id.is_some());
+    if is_mod { "MOD".to_string() } else { String::new() }
+}
+
+/// `sync_cells` with a badge per row (the badge is kept with the cells it was shown with).
+fn sync_badged(model: &VecModel<ListEntry>, shown: &RefCell<Vec<Vec<String>>>, rows: Vec<Vec<String>>, badges: &[String]) {
+    use slint::Model;
+    let mut shown = shown.borrow_mut();
+    for (row, (cells, badge)) in rows.iter().zip(badges).enumerate() {
+        let mut key = cells.clone();
+        key.push(format!("\u{1}{badge}"));
+        if shown.get(row) == Some(&key) {
+            continue;
+        }
+        let entry = ListEntry {
+            cells: slint::ModelRc::new(VecModel::from(cells.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
+            badge: badge.as_str().into(),
+            disabled: false,
+        };
+        if row < model.row_count() {
+            model.set_row_data(row, entry);
+        } else {
+            model.push(entry);
+        }
+        if row < shown.len() {
+            shown[row] = key;
+        } else {
+            shown.push(key);
+        }
+    }
+    for row in (rows.len()..model.row_count()).rev() {
+        model.remove(row);
+    }
+    shown.truncate(rows.len());
 }
 
 /// The settings values as the page shows them (Map Playlist follows the playlist's order).

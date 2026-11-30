@@ -245,6 +245,7 @@ pub(super) enum MpAction {
     MapSelected(i32),
     EraSelected(i32),
     PingSelected(i32),
+    ModsSelected(i32),
     ToggleHideFull,
     ToggleHideEmpty,
     SortBy(i32),
@@ -339,6 +340,12 @@ impl SlintHost {
             mp.on_ping_selected(move |idx| {
                 q.borrow_mut()
                     .push(UiAction::Mp(MpAction::PingSelected(idx)));
+            });
+        }
+        {
+            let q = actions.clone();
+            mp.on_mods_selected(move |idx| {
+                q.borrow_mut().push(UiAction::Mp(MpAction::ModsSelected(idx)));
             });
         }
         {
@@ -561,7 +568,7 @@ impl SlintHost {
     pub(super) fn browser_list_open(&self) -> bool {
         let mp = self.root.global::<MpModel>();
         mp.get_browser_active()
-            && (mp.get_source_open() || mp.get_map_open() || mp.get_era_open() || mp.get_ping_open())
+            && (mp.get_source_open() || mp.get_map_open() || mp.get_era_open() || mp.get_ping_open() || mp.get_mods_open())
     }
 
     /// Closes the server browser's lists (Escape, or the browser leaving the window).
@@ -571,10 +578,13 @@ impl SlintHost {
         mp.set_map_open(false);
         mp.set_era_open(false);
         mp.set_ping_open(false);
+        mp.set_mods_open(false);
     }
 
+    /// A text field of the multiplayer screens, or the mod manager's link field, holds the keys.
     pub(super) fn mp_text_focused(&self) -> bool {
         self.root.global::<MpModel>().get_any_input_focused()
+            || self.root.global::<super::slint_ui::ModsModel>().get_link_focused()
     }
 
     /// The shell is not drawn (a battle is loading, running or being hosted): none of the multiplayer
@@ -770,6 +780,15 @@ impl SlintHost {
             .unwrap_or(0);
         mp.set_ping_index(ping_idx as i32);
 
+        // The Mods filter appears once a listed server runs mods (or while it is set).
+        let mods_idx = match filters.mods {
+            bfe_online::ModsFilter::All => 0,
+            bfe_online::ModsFilter::ClassicOnly => 1,
+            bfe_online::ModsFilter::ModdedOnly => 2,
+        };
+        mp.set_mods_index(mods_idx);
+        mp.set_mods_filter_shown(mods_idx != 0 || browser.inner.servers().iter().any(|s| !s.mods.is_empty()));
+
         mp.set_hide_full(filters.hide_full);
         mp.set_hide_empty(filters.hide_empty);
         mp.set_is_filtered(filters.is_filtered());
@@ -891,7 +910,8 @@ impl SlintHost {
                 .into(),
                 country: country_of(s).into(),
                 compatible: is_compat,
-                tag: join_tag(join).into(),
+                // A server running mods says so (an unmodded server's row is as before).
+                tag: if join_tag(join).is_empty() && !s.mods.is_empty() { "MODS".into() } else { join_tag(join).into() },
                 games: games_text.into(),
                 locked: s.password,
             });
@@ -1304,6 +1324,15 @@ impl SlintHost {
                     .copied()
                     .unwrap_or(PingFilter::Any);
                 sh.browser.set_filter(FilterUpdate::Ping(ping));
+                sh.sync_page_browser();
+            }
+            MpAction::ModsSelected(idx) => {
+                let mods = match idx {
+                    1 => bfe_online::ModsFilter::ClassicOnly,
+                    2 => bfe_online::ModsFilter::ModdedOnly,
+                    _ => bfe_online::ModsFilter::All,
+                };
+                sh.browser.set_filter(FilterUpdate::Mods(mods));
                 sh.sync_page_browser();
             }
             MpAction::ToggleHideFull => {

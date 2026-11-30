@@ -429,6 +429,40 @@ class SchedulerTests(unittest.TestCase):
         self.assertIsNone(prepare.progress_of("samples 12 made"))
         self.assertEqual(prepare.progress_of('@@{"event": "progress", "progress": 1.5}'), 1.)
 
+    def test_missing_step_outputs_flags_absent_or_empty_files(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Catalog / shell missing -> flagged; present with maps -> ok.
+            self.assertTrue(prepare.missing_step_outputs("catalog", root))
+            (root / "common" / "shell").mkdir(parents=True)
+            (root / "common" / "shell" / "shell.json").write_text(json.dumps({"maps": [{"id": "zz1"}]}))
+            self.assertFalse(prepare.missing_step_outputs("catalog", root))
+            # Common missing -> flagged; valid JSON -> ok.
+            self.assertTrue(prepare.missing_step_outputs("common", root))
+            (root / "common" / "common.json").write_text("{}")
+            self.assertFalse(prepare.missing_step_outputs("common", root))
+            # Side missing or empty units -> flagged; non-empty units -> ok.
+            self.assertTrue(prepare.missing_step_outputs("side:qq", root))
+            (root / "sides" / "qq").mkdir(parents=True)
+            (root / "sides" / "qq" / "units.json").write_text(json.dumps({"units": []}))
+            self.assertTrue(prepare.missing_step_outputs("side:qq", root))
+            (root / "sides" / "qq" / "units.json").write_text(json.dumps({"units": ["qq_trooper"]}))
+            self.assertFalse(prepare.missing_step_outputs("side:qq", root))
+            # Map missing geom.bin or empty -> flagged; both non-empty -> ok.
+            self.assertTrue(prepare.missing_step_outputs("map:zz1", root))
+            (root / "maps" / "zz1").mkdir(parents=True)
+            (root / "maps" / "zz1" / "map.json").write_text("{}")
+            (root / "maps" / "zz1" / "geom.bin").write_bytes(b"")
+            self.assertTrue(prepare.missing_step_outputs("map:zz1", root))
+            (root / "maps" / "zz1" / "geom.bin").write_bytes(b"mesh")
+            self.assertFalse(prepare.missing_step_outputs("map:zz1", root))
+            # Enhanced audio manifest missing -> flagged; non-empty -> ok.
+            self.assertTrue(prepare.missing_step_outputs("audio:zz1a", root))
+            (root / "audio" / "enhanced" / "zz1a").mkdir(parents=True)
+            (root / "audio" / "enhanced" / "zz1a" / "manifest.json").write_text("{}")
+            self.assertFalse(prepare.missing_step_outputs("audio:zz1a", root))
+
 
 if __name__ == "__main__":
     unittest.main()

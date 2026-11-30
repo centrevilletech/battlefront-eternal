@@ -153,7 +153,9 @@ impl HudModel {
         }
         if self.expanded {
             let m = self.at(0.5, 0.5, false);
-            self.write_map_draw(m, 600., true, false, true, 0);
+            let h = self.input[H::HEIGHT];
+            let fit = if h > 0. { (h * (600. / 768.)).min(600.) } else { 600. };
+            self.write_map_draw(m, fit, true, false, true, 0);
             self.battlefield();
             return;
         }
@@ -272,7 +274,14 @@ impl HudModel {
                 } else {
                     self.map_point(self.input[o + P::X], self.input[o + P::Z], size)
                 };
-                self.text(m, x, y + icon / 2., id, 0, self.post_color(o, spawn), 2, 0.5, 0.);
+                if mini {
+                    self.text(m, x, y + icon / 2., id, 0, self.post_color(o, spawn), 2, 0.5, 0.);
+                } else {
+                    let scale = if spawn { 0.65 } else { 0.72 };
+                    let ly = y + icon / 2. + 1.;
+                    self.text(m, x + 1., ly + 1., id, 0, [0., 0., 0., 0.85], 2, scale, 0.);
+                    self.text(m, x, ly, id, 0, self.post_color(o, spawn), 2, scale, 0.);
+                }
             }
         }
     }

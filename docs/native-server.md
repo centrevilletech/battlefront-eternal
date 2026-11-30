@@ -26,13 +26,13 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `name` | `"Battlefront Eternal server"` | Public server title (up to 80 characters) |
 | `engine` | `""` | Accepted for compatibility with existing configs and ignored |
 | `data` | `""` | Path to prepared game content root (`BFE_DATA_DIR` overrides). 2004 (`swbf1`) prepared files live directly under `data` (`maps/`, `sides/`, `common/`, `audio/`); 2005 (`swbf2`) files live under `data/swbf2/.content/` |
-| `rotation` | `["swbf1/nab2:rep:conquest"]` | Map rotation entries (`swbf1/<map>:<side>:<mode>`). An entry starting with `swbf2/` names a Battlefront II (2005) battle (`swbf2/<map>:<era>:<mode>`), played from the 2005 data under `data/swbf2/.content/`; a playlist may mix entries of both games. The installer can prepare either game or both. You can also copy the app's prepared `swbf2/.content` folder there. A new server with only Battlefront II data starts with the first playable mission in its library |
+| `rotation` | `["swbf1/nab2:rep:conquest"]` | Map rotation entries (`swbf1/<map>:<side>:<mode>`). An entry starting with `swbf2/` names a Battlefront II (2005) battle (`swbf2/<map>:<era>:<mode>`), played from the 2005 data under `data/swbf2/.content/`. An entry may leave the era empty (`swbf2/tat2::eli`): it plays the first era, `cw` then `gcw`, with a mission of that mode, and `/info` and the online directory list it with that era; a playlist may mix entries of both games. The installer can prepare either game or both. You can also copy the app's prepared `swbf2/.content` folder there. A new server with only Battlefront II data starts with the first playable mission in its library |
 | `master` | `"https://online.battlefronteternal.com"` | Online directory master URL (`BFE_MASTER_URL` overrides) |
 | `onlineNoticeAccepted` | `false` | Enables master registration and global ban fetches (`BFE_ACCEPT_ONLINE=1` overrides) |
 | `relayPolicy` | `"auto"` | `"auto"`, `"never"`, or `"always"` (`BFE_RELAY_POLICY` overrides) |
 | `honorGlobalBans` | `true` | Consults the master's signed ban list during admission |
-| `maxPlayers` | `32` | Maximum concurrent connected players (`1..=64`) |
-| `maxPlayersPerAddress` | `4` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix |
+| `maxPlayers` | `64` | Maximum concurrent connected players (`1..=64`) |
+| `maxPlayersPerAddress` | `8` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix |
 | `stateBytesPerSecond` | `100000` | Per-peer outgoing state budget in bytes/s (`16384..=1048576`) |
 | `autoSpawn` | `false` | Spawns newly joined players immediately |
 | `padAimAssist` | `false` | Allows controller reticle slowdown on a visible enemy for players who enable it. Online shots always use ordinary server hit rules. |
@@ -92,7 +92,9 @@ listener.
   replies with sanitized server metadata (`description` and `sponsor` stripped).
 - **Online master and signaling**: `OnlineServer` probes reflexive UDP endpoints
   via STUN (`rfc8489`), registers `/v1/servers` (`POST`/`PUT`/`DELETE`) with
-  signed canonical envelopes (`BFE-MASTER-V1`), refreshes heartbeats every `20`
+  requests signed by the server identity (an Ed25519 signature over the method,
+  path, time, nonce and body hash, sent as `x-bfe-key`, `x-bfe-time`,
+  `x-bfe-nonce` and `x-bfe-signature`), refreshes heartbeats every `20`
   seconds across IPv4 and IPv6 address families, and connects to `/v1/signal`
   over WebSocket (`tungstenite` + `rustls`) to answer `offer`, `candidate`, and
   `matchProbe` messages and schedule UDP hole-punch bursts (`0, 40, 100, 200,
@@ -115,9 +117,15 @@ heap allocations on the transport packet path.
 `OperatorHttpServer` binds loopback TCP port `PORT` (default `18450`):
 
 - `GET /healthz`: unauthenticated JSON readiness probe reporting `ok`,
-  `service` (`"bfeserver"`), `status` (`"setup"`, `"loading"`, `"running"`, or
-  `"fault"`), `multiplayerReady`, `tick`, `error`, and `networkContract`.
-  `ok` is false only in a fault.
+  `service` (`"bfeserver"`), `status` (`"setup"`, `"loading"`, `"running"`,
+  `"fault"`, or `"stopping"`), `multiplayerReady`, `tick`, `error`, and
+  `networkContract`. `ok` is false only in a fault. `"stopping"` holds from a
+  stop request (`stop` below, or `SIGINT`/`SIGTERM`) until the operator
+  endpoint closes, last, after the server has left the online directory and
+  closed its sessions; the desktop host counts a stopping server as not running
+  and starts a new one on the same ports only once the endpoint has closed.
+  (Servers up to Preview 395 answer `"running"` until the endpoint closes; the
+  host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
   actions (`status`, `kick`, `ban`, `unban`, `stats`, `message`, `restart`,
   `stop`) backed by `operator.sqlite` (`bans`, `scores`, and `audit` tables in

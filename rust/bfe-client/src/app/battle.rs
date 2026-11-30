@@ -226,7 +226,9 @@ impl OnlineAdmission {
         let why = if self.launch.spectate { Why::Spectator } else if self.gate.plays(self.selection.family) { Why::NoMap } else { Why::Unavailable };
         let client = crate::online::lobby_client::LobbyClient::connect(self.endpoint, expected);
         let recording=record.and_then(|dir|crate::online::recording::Scores::create(dir,&self.selection,&self.server_info).map_err(|e|eprintln!("Score recording unavailable: {e}")).ok());
-        let mut session=SitOut::new(client,self.target,self.server_info.query,why);session.recording=recording;
+        // A battle on a server's mod map the player lacks names the mod.
+        let needs_mod=bfe_online::mods::mod_for_map(&self.server_info.mods,&self.selection.map).map(|m|m.name.clone());
+        let mut session=SitOut::new(client,self.target,self.server_info.query,why);session.recording=recording;session.needs_mod=needs_mod;
         Ok((session,self.launch))
     }
 }
@@ -1307,8 +1309,8 @@ impl BattleController {
         {
             return Err("invalid map name".into());
         }
-        let root = super::instant::content_root(content_dir, family);
-        let content_dir = root.as_ref();
+        let root = super::instant::battle_root(content_dir, family, &map_id);
+        let content_dir = root.as_path();
         if family == GameFamily::Swbf2 {
             use bfe_content_native::setup::{Ai, BattleOptions};
             use bfe_sim::world::admit::mission::{MissionPreferences, MissionSelection};
@@ -1569,9 +1571,10 @@ impl BattleController {
 
         crate::loading_work::frame().await;
         let replay_camera = playback.as_ref().map(|_| camera.position);
-        let leaving = super::leaving::LeavingFeed::load(&super::instant::content_root(content_dir, family), &map_id);
+        let battle_root = super::instant::battle_root(content_dir, family, &map_id);
+        let leaving = super::leaving::LeavingFeed::load(&battle_root, &map_id);
         let mut battle = Self::finish_init(
-            &super::instant::content_root(content_dir, family),
+            &battle_root,
             BattleAuthority::InstantAction {
                 request,
                 playlist_index,
@@ -1670,7 +1673,8 @@ impl BattleController {
             )?;
             on_map(selection.family, &selection.map);
             let mut selection = selection;
-            let graphics = online_scene(content_dir, &server_info, &mut selection, textures)?;
+            let root = crate::online::info::session_root(content_dir, &server_info, &selection);
+            let graphics = online_scene(&root, &server_info, &mut selection, textures)?;
             return Ok(OnlineAdmission {
                 launch,
                 target: format!("{}{id}", crate::online::info::LISTED),
@@ -1758,7 +1762,9 @@ impl BattleController {
             }
         };
 
-        let graphics = online_scene(content_dir, &server_info, &mut selection, textures)?;
+        // A battle on a server's mod map reads the player's copy of that mod.
+        let root = crate::online::info::session_root(content_dir, &server_info, &selection);
+        let graphics = online_scene(&root, &server_info, &mut selection, textures)?;
         Ok(OnlineAdmission {
             launch,
             target,
@@ -1806,7 +1812,8 @@ impl BattleController {
         let (map, era) = chosen.display(&launch.map, &launch.era);
         let map_id = map.value().to_owned();
         let era = era.value().to_owned();
-        let root = super::instant::content_root(content_dir, chosen.family);
+        let session = crate::online::info::session_root(content_dir, &server_info, &chosen);
+        let root = super::instant::content_root(&session, chosen.family);
 
         // Load the 3D scene and HUD replicas for the server's active mission query.
         let mut graphics=graphics;
@@ -3256,7 +3263,7 @@ impl BattleController {
             }
             screen.set_theme(&self.pause_page.theme);
             screen.apply_bindings(&settings.interface);
-            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,&view,
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32)
         } else {false};
@@ -3474,7 +3481,17 @@ impl BattleController {
                 super::slint_battle::sync_spawn_hotspots(self);
                 return;
             }
+            let saved_map_scale = self.scene.bridge.hud_model.input[H::MAP_SCALE];
+            let (classic_icon, classic_hit, _) = bfe_battle_ui::spawn::classic_map_metrics(
+                [self.size[0] as f64, self.size[1] as f64],
+                saved_map_scale,
+                fh,
+            );
+            self.spawn_ctrl.view.map_proj.post_icon_size = classic_icon;
+            self.spawn_ctrl.view.post_hit_size = classic_hit;
+            self.scene.bridge.hud_model.input[H::MAP_SCALE] = classic_icon / 6.;
             self.scene.bridge.hud_model.build(0);
+            self.scene.bridge.hud_model.input[H::MAP_SCALE] = saved_map_scale;
             self.draw_spawn_team_emblems();
             if let Some(replicas) = &self.scene.online {
                 let mut surface = HudBatchSurface {

@@ -701,6 +701,8 @@ reclaimed memory.
 ```text
 bfe-script-tool list <archive.lvl>
 bfe-script-tool manifest [--global NAME=VALUE]... [--answer NAME=VALUE]... <mission.lvl> <script>
+bfe-script-tool globals <archive.lvl> <script> <NAME>...
+bfe-script-tool addon <addme.script>
 ```
 
 - `list` prints every `scr_` script name in `<archive.lvl>`, one per line, in
@@ -714,6 +716,15 @@ bfe-script-tool manifest [--global NAME=VALUE]... [--answer NAME=VALUE]... <miss
   `VALUE` is `nil`, `true`, `false`, a number, or any other text as a string.
   The library takes the same answers as `RecorderOptions::answers`
   (`ProfileAnswer::Global` and `ProfileAnswer::Call`).
+- `globals` runs only the script's top-level chunk and prints the named globals
+  it set, as one JSON object in the manifest's value encoding.
+- `addon` runs an add-on's `addme` script the way the game's shell does, with
+  the shell's two mission lists (`sp_missionselect_listbox_contents` and
+  `mp_missionselect_listbox_contents`) set to empty tables first
+  (`ProfileAnswer::Table`), and prints `{"calls": <manifest>, "lists": <the
+  lists it filled>}`: the missions it declares (`AddDownloadableContent`) and
+  the entries it adds to Instant Action and multiplayer. A mod's preparation
+  reads its missions this way (docs/mods-internals.md).
 
 The `"pc-fresh"` profile answers `OpenAudioStream(...) -> 1, 2, ...` (the public
 API documentation describes it returning a handle that later calls use) and

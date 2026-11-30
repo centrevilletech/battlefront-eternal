@@ -37,7 +37,7 @@ fn browser_rows_cost_no_allocation_per_frame() {
     let contract = ServerContract::current();
     let maps: Vec<ShellMap> = [(GameFamily::Swbf1, "bes2"), (GameFamily::Swbf2, "kam1"), (GameFamily::Swbf1, "kam1")]
         .into_iter()
-        .map(|(family, id)| ShellMap { family, id: id.into(), name: id.into(), title_resolved: true, name_key: None, extracted: Some(true), eras: Default::default(), fly: None, load: None })
+        .map(|(family, id)| ShellMap { family, id: id.into(), name: id.into(), title_resolved: true, name_key: None, extracted: Some(true), eras: Default::default(), fly: None, load: None, mod_id: None, mod_name: None, mod_authors: Vec::new() })
         .collect();
     for filter in ["all", "kam1", "swbf2/kam1", "swbf9/kam1"] {
         let mut browser = ServerBrowser::default();

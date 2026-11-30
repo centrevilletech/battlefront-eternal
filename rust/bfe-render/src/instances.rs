@@ -383,7 +383,7 @@ impl<C: HasContext> InstancePass<C> {
                 // Mirrored objects' faces wind the other way (three's frontFaceCW).
                 state.front_face(gl, stats, if key[4] & 16 != 0 { glow::CW } else { glow::CCW });
                 gl.bind_vertex_array(Some(geo.vao));
-                let (start, count) = if key[5] == 0 || geo.groups.is_empty() { (0, geo.index_count) } else { geo.groups[key[2] as usize] };
+                let (start, count) = geo.draw_range(key[2] as usize, key[5] != 0);
                 gl.draw_elements_instanced(glow::TRIANGLES, count, geo.index_type, start * geo.index_bytes, (j - i) as i32);
                 core.profile.draw(count.max(0) as u64,(j-i) as u64,1);
                 stats.gl_calls += 3;

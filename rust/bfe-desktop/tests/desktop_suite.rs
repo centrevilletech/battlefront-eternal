@@ -1999,6 +1999,7 @@ fn update_versions_feed_signatures_payload_slots_and_rollback_work() {
                         total_size: None,
                     },
                 )]),
+                ..Default::default()
             },
         };
         let payload_bytes = serde_json::to_vec(&payload).unwrap();

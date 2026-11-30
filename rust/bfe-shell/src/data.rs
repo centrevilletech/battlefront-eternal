@@ -220,6 +220,15 @@ pub struct ShellMap {
     pub fly: Option<MovieClip>,
     /// Optional loading screen planet and stage zoom sequence (`readMapLoad`).
     pub load: Option<MapLoad>,
+    /// The mod a map comes from (docs/mods-internals.md); none for the game's own maps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_id: Option<String>,
+    /// The mod's name, shown with the map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_name: Option<String>,
+    /// The mod's authors, credited with the map.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mod_authors: Vec<String>,
 }
 
 impl ShellMap {
@@ -855,6 +864,9 @@ pub fn read_maps(maps: Option<&Value>, strings: &BTreeMap<String, String>) -> Ve
                 eras,
                 fly,
                 load,
+                mod_id: None,
+                mod_name: None,
+                mod_authors: Vec::new(),
             }
         })
         .collect()
@@ -1247,14 +1259,21 @@ pub fn swbf2_pictures(content_dir: &Path) -> BTreeMap<String, String> {
 /// none. Sorted by title. Empty when the 2005 game is not prepared, or not
 /// completely (no loading screen data, `common/shell/load2.json`).
 pub fn swbf2_maps(content_dir: &Path) -> Vec<ShellMap> {
-    let dir = swbf2_dir(content_dir);
+    swbf2_maps_from(content_dir, content_dir)
+}
+
+/// Like [`swbf2_maps`], reading map folders from `maps_root` (the prepared library) and
+/// shared strings/loading catalogs from `shared_root` (a replacement overlay, when enabled).
+pub fn swbf2_maps_from(maps_root: &Path, shared_root: &Path) -> Vec<ShellMap> {
+    let shared = swbf2_dir(shared_root);
     // A battle of the 2005 game opens on its loading screen: without its data
     // the game is not completely prepared and none of its maps is offered.
-    if !dir.join("common/shell/load2.json").is_file() {
+    if !shared.join("common/shell/load2.json").is_file() {
         return Vec::new();
     }
-    let Ok(folders) = std::fs::read_dir(dir.join("maps")) else { return Vec::new() };
-    let common: Option<Value> = std::fs::read(dir.join("common/common.json")).ok()
+    let maps_base = swbf2_dir(maps_root);
+    let Ok(folders) = std::fs::read_dir(maps_base.join("maps")) else { return Vec::new() };
+    let common: Option<Value> = std::fs::read(shared.join("common/common.json")).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let strings = common.as_ref().and_then(|c| c.get("strings")).and_then(Value::as_object);
     let mut maps = Vec::new();
@@ -1263,22 +1282,34 @@ pub fn swbf2_maps(content_dir: &Path) -> Vec<ShellMap> {
         if !folder.path().join("map.json").is_file() {
             continue;
         }
-        let Ok(scripts) = std::fs::read_dir(folder.path().join("scripts")) else { continue };
-        let mut eras: BTreeMap<String, MapEraInfo> = BTreeMap::new();
-        for script in scripts.flatten() {
-            let name = script.file_name();
-            let Some((era, mode)) = name.to_str().and_then(|n| n.strip_suffix(".json")).and_then(|n| n.split_once('-')) else { continue };
-            if !matches!(era, "cw" | "gcw") || mode.is_empty() {
-                continue;
+        let mut script_dirs = vec![folder.path().join("scripts")];
+        if shared != maps_base {
+            let extra = shared.join("maps").join(&id).join("scripts");
+            if extra.is_dir() {
+                script_dirs.push(extra);
             }
-            let info = eras.entry(era.to_string()).or_insert_with(|| MapEraInfo {
-                extracted: Some(true),
-                teams: if era == "cw" { vec!["rep".into(), "cis".into()] } else { vec!["all".into(), "imp".into()] },
-                label: Some(swbf2_string(strings, &format!("common.era.{era}")).unwrap_or(era).to_ascii_uppercase()),
-                ..MapEraInfo::default()
-            });
-            let label = swbf2_string(strings, &swbf2_mode_key(mode)).unwrap_or(mode).to_ascii_uppercase();
-            info.modes.push(MapMode { code: mode.to_string(), label });
+        }
+        let mut eras: BTreeMap<String, MapEraInfo> = BTreeMap::new();
+        for scripts_dir in script_dirs {
+            let Ok(scripts) = std::fs::read_dir(scripts_dir) else { continue };
+            for script in scripts.flatten() {
+                let name = script.file_name();
+                let Some((era, mode)) = name.to_str().and_then(|n| n.strip_suffix(".json")).and_then(|n| n.split_once('-')) else { continue };
+                if !matches!(era, "cw" | "gcw") || mode.is_empty() {
+                    continue;
+                }
+                let info = eras.entry(era.to_string()).or_insert_with(|| MapEraInfo {
+                    extracted: Some(true),
+                    teams: if era == "cw" { vec!["rep".into(), "cis".into()] } else { vec!["all".into(), "imp".into()] },
+                    label: Some(swbf2_string(strings, &format!("common.era.{era}")).unwrap_or(era).to_ascii_uppercase()),
+                    ..MapEraInfo::default()
+                });
+                if info.modes.iter().any(|m| m.code == mode) {
+                    continue;
+                }
+                let label = swbf2_string(strings, &swbf2_mode_key(mode)).unwrap_or(mode).to_ascii_uppercase();
+                info.modes.push(MapMode { code: mode.to_string(), label });
+            }
         }
         if eras.is_empty() {
             continue;
@@ -1297,6 +1328,9 @@ pub fn swbf2_maps(content_dir: &Path) -> Vec<ShellMap> {
             eras,
             fly: None,
             load: None,
+            mod_id: None,
+            mod_name: None,
+            mod_authors: Vec::new(),
         });
     }
     maps.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
@@ -1343,6 +1377,17 @@ pub fn swbf2_texts(content_dir: &Path, maps: &[ShellMap]) -> Swbf2Texts {
 /// preparation). Files under `content_dir`, by `<family>/<map>`; a map whose
 /// picture is not on disk has none.
 pub fn map_pictures(content_dir: &Path, maps: &[ShellMap], swbf2: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    map_pictures_from(content_dir, content_dir, maps, swbf2)
+}
+
+/// Like [`map_pictures`], reading 2004 pictures under `swbf1_dir` and 2005 pictures
+/// under `swbf2_root` (each may be an overlaid shell content root).
+pub fn map_pictures_from(
+    swbf1_dir: &Path,
+    swbf2_root: &Path,
+    maps: &[ShellMap],
+    swbf2: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut keep = |family: GameFamily, id: &str, path: std::path::PathBuf| {
         if path.is_file() {
@@ -1351,16 +1396,62 @@ pub fn map_pictures(content_dir: &Path, maps: &[ShellMap], swbf2: &BTreeMap<Stri
     };
     for map in maps.iter().filter(|m| m.family == GameFamily::Swbf1) {
         if let Some(stage) = map.load.as_ref().and_then(|load| load.stages.last()) {
-            keep(GameFamily::Swbf1, &map.id, content_dir.join(stage.url.trim_start_matches('/')));
+            keep(GameFamily::Swbf1, &map.id, swbf1_dir.join(stage.url.trim_start_matches('/')));
         }
     }
-    let game = swbf2_dir(content_dir);
+    let game = swbf2_dir(swbf2_root);
     for map in maps.iter().filter(|m| m.family == GameFamily::Swbf2) {
         if let Some(rel) = swbf2.get(&map.id) {
             keep(GameFamily::Swbf2, &map.id, game.join(rel));
         }
     }
     out
+}
+
+/// Adds the maps of the enabled, prepared mods under `mods_dir` (docs/mods-internals.md) to `data`:
+/// each read from its mod's own content root (a 2004 one's menu catalog, a 2005 one's
+/// maps), named and credited from the mod's record, with the missions the mod offers
+/// playable. A map already listed is kept as it is. Nothing changes with no mod installed
+/// or "Classic only" on.
+pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path) {
+    for record in bfe_content::mods::enabled_prepared(mods_dir, GameFamily::Swbf1, None) {
+        let Some(root) = record.active_prepared_dir(mods_dir) else { continue };
+        let own: std::collections::BTreeSet<&str> = record.missions.iter().map(|m| m.map.as_str()).collect();
+        let Ok(bytes) = bfe_content::files::read_file(&root.join("common/shell/shell.json"), 64 * 1024 * 1024) else {
+            continue;
+        };
+        let Ok(shell) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        let maps = read_maps(shell.get("maps"), &data.strings);
+        for mut map in maps.into_iter().filter(|m| m.family == GameFamily::Swbf1 && own.contains(m.id.as_str())) {
+            if data.maps.iter().any(|m| m.family == map.family && m.id == map.id) {
+                continue;
+            }
+            map.mod_id = Some(record.id.clone());
+            map.mod_name = Some(record.name.clone());
+            map.mod_authors = record.authors.clone();
+            data.maps.push(map);
+        }
+    }
+    for record in bfe_content::mods::enabled_prepared(mods_dir, GameFamily::Swbf2, None) {
+        let Some(root) = record.active_prepared_dir(mods_dir) else { continue };
+        let own: std::collections::BTreeSet<&str> = record.missions.iter().map(|m| m.map.as_str()).collect();
+        for mut map in swbf2_maps(&root).into_iter().filter(|m| own.contains(m.id.as_str())) {
+            if data.maps.iter().any(|m| m.family == map.family && m.id == map.id) {
+                continue;
+            }
+            if let Some(mission) = record.missions.iter().find(|m| m.map == map.id && !m.map_name.trim().is_empty()) {
+                map.name = mission.map_name.clone();
+                map.title_resolved = true;
+            }
+            map.mod_id = Some(record.id.clone());
+            map.mod_name = Some(record.name.clone());
+            map.mod_authors = record.authors.clone();
+            data.maps.push(map);
+        }
+        let offered = record.missions.iter().map(|m| m.id.clone());
+        let playable = swbf2_playable(&root).unwrap_or_default();
+        data.later_playable.get_or_insert_with(Default::default).extend(offered.filter(|id| playable.contains(id)));
+    }
 }
 
 /// Prepared Battlefront II missions available in the Instant Action and host menus.
@@ -1396,19 +1487,30 @@ pub fn try_load_shell_data_from_dir(content_dir: &Path) -> Result<ShellData, Str
 /// the shell can still boot with fallback defaults before extraction completes.
 /// Mirrors `loadShellData`.
 pub fn load_shell_data_from_dir(content_dir: &Path) -> ShellData {
+    load_shell_data_from_roots(content_dir, content_dir, content_dir)
+}
+
+/// Loads shell data when either game uses an overlaid shell root: 2004 manifests and
+/// pictures come from `swbf1_dir`, 2005 shared strings/loading/missions come from
+/// `swbf2_root`, and 2005 prepared map folders come from `base_content_dir`.
+pub fn load_shell_data_from_roots(
+    base_content_dir: &Path,
+    swbf1_dir: &Path,
+    swbf2_root: &Path,
+) -> ShellData {
     let read_json = |rel: &str| -> Option<Value> {
-        let bytes = std::fs::read(content_dir.join(rel)).ok()?;
+        let bytes = std::fs::read(swbf1_dir.join(rel)).ok()?;
         serde_json::from_slice(&bytes).ok()
     };
     let shell = read_json("common/shell/shell.json");
     let common = read_json("common/common.json");
     let raster = read_json("common/raster-hud/manifest.json");
     let mut data = read_shell_data(shell.as_ref(), common.as_ref(), raster.as_ref());
-    data.maps.extend(swbf2_maps(content_dir));
-    data.later_texts = swbf2_texts(content_dir, &data.maps);
-    data.later_playable = swbf2_playable(content_dir);
-    data.swbf2_pictures = swbf2_pictures(content_dir);
-    data.map_pictures = map_pictures(content_dir, &data.maps, &data.swbf2_pictures);
+    data.maps.extend(swbf2_maps_from(base_content_dir, swbf2_root));
+    data.later_texts = swbf2_texts(swbf2_root, &data.maps);
+    data.later_playable = swbf2_playable(swbf2_root);
+    data.swbf2_pictures = swbf2_pictures(swbf2_root);
+    data.map_pictures = map_pictures_from(swbf1_dir, swbf2_root, &data.maps, &data.swbf2_pictures);
     data
 }
 
@@ -1416,6 +1518,69 @@ pub fn load_shell_data_from_dir(content_dir: &Path) -> ShellData {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_enabled_2004_mods_maps_join_the_list_from_its_menu_catalog() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-mods1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let catalog = json!({"maps": [{"id": "qq1", "name": "QUARRY: CITY", "extracted": true,
+            "eras": {"cw": {"teams": ["rep", "cis"], "attacker": 1, "mission": "qq1c", "extracted": true}}},
+            {"id": "nab2", "name": "THEED", "extracted": false, "eras": {}}]});
+        let shell = mods.join("quarry/prepared/16/common/shell/shell.json");
+        std::fs::create_dir_all(shell.parent().unwrap()).unwrap();
+        std::fs::write(&shell, catalog.to_string()).unwrap();
+        let record = json!({"id": "quarry", "name": "Quarry City", "authors": ["Invented Author"], "game": "swbf1",
+            "preparedGeneration": 16, "missions": [{"id": "swbf1/qq1:cw:conquest", "map": "qq1", "mapName": "QUARRY: CITY",
+            "era": "cw", "mode": "conquest", "script": "qq1c"}]});
+        std::fs::write(mods.join("quarry/bfe-mod.json"), record.to_string()).unwrap();
+        std::fs::write(mods.join("state.json"), r#"{"enabled":["quarry"]}"#).unwrap();
+        let mut data = ShellData::default();
+        add_mod_maps(&mut data, &mods);
+        assert_eq!(data.maps.len(), 1, "only the mod's own maps");
+        let map = &data.maps[0];
+        assert_eq!((map.family, map.id.as_str(), map.name.as_str()), (GameFamily::Swbf1, "qq1", "QUARRY: CITY"));
+        assert_eq!((map.mod_id.as_deref(), map.mod_name.as_deref()), (Some("quarry"), Some("Quarry City")));
+        assert!(data.later_playable.is_none(), "2004 maps need no 2005 mission list");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_enabled_mods_maps_join_the_list_under_its_name() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let game = mods.join("glade/prepared/14/swbf2/.content");
+        let write = |rel: &str, body: &str| {
+            let path = game.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write("common/shell/load2.json", "{}");
+        write("maps/qq1/map.json", "{}");
+        write("maps/qq1/scripts/cw-con.json", "{}");
+        write("missions.json", r#"{"version":2,"missions":[{"id":"swbf2/qq1:cw:con","map":"qq1","era":"cw","mode":"con","script":"qq1c_con","prepared":true}]}"#);
+        let record = json!({"id": "glade", "name": "Glade Pack", "authors": ["Invented Author"], "game": "swbf2",
+            "preparedGeneration": 14, "missions": [{"id": "swbf2/qq1:cw:con", "map": "qq1", "mapName": "Glade Ridge",
+            "era": "cw", "mode": "con", "script": "qq1c_con"}]});
+        std::fs::write(mods.join("glade/bfe-mod.json"), record.to_string()).unwrap();
+        let mut data = ShellData::default();
+        add_mod_maps(&mut data, &mods);
+        assert!(data.maps.is_empty(), "installed but not enabled: nothing listed");
+        std::fs::write(mods.join("state.json"), r#"{"enabled":["glade"]}"#).unwrap();
+        add_mod_maps(&mut data, &mods);
+        assert_eq!(data.maps.len(), 1);
+        let map = &data.maps[0];
+        assert_eq!((map.id.as_str(), map.name.as_str()), ("qq1", "Glade Ridge"));
+        assert_eq!((map.mod_id.as_deref(), map.mod_name.as_deref()), (Some("glade"), Some("Glade Pack")));
+        assert_eq!(map.mod_authors, vec!["Invented Author".to_string()]);
+        assert!(data.later_playable.as_ref().unwrap().contains("swbf2/qq1:cw:con"));
+        std::fs::write(mods.join("state.json"), r#"{"enabled":["glade"],"classicOnly":true}"#).unwrap();
+        let mut classic = ShellData::default();
+        add_mod_maps(&mut classic, &mods);
+        assert!(classic.maps.is_empty() && classic.later_playable.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     // A 2005 mission is offered when the preparation says it plays and does not
     // say it cannot be drawn yet; a file older than the `drawn` mark keeps every
@@ -1460,6 +1625,7 @@ mod tests {
         let map = |family, id: &str, load| ShellMap {
             family, id: id.into(), name: id.to_uppercase(), title_resolved: true, name_key: None,
             extracted: Some(true), eras: BTreeMap::new(), fly: None, load,
+            mod_id: None, mod_name: None, mod_authors: Vec::new(),
         };
         let maps = [
             map(GameFamily::Swbf1, "far1", Some(MapLoad { planet: None, planet_key: None,
@@ -1664,5 +1830,54 @@ mod tests {
         );
         assert_eq!(data.fonts["gamefont_medium"].glyphs[0].len(), 11);
         Ok(())
+    }
+
+    #[test]
+    fn overlaid_shell_roots_keep_both_games_maps_and_apply_each_games_overrides() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-overlay-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let base = root.join("base");
+        let ov1 = root.join("ov1");
+        let ov2 = root.join("ov2");
+        let write = |p: std::path::PathBuf, text: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+
+        // Base has both games prepared.
+        let name_key = bfe_content::zero_hash::fnv1a_hex("mapname.name.zz1");
+        let desc_key = bfe_content::zero_hash::fnv1a_hex("mapname.description.zz1");
+        write(base.join("common/shell/shell.json"), r#"{"maps":[{"id":"qq1","name":"BASE QUARRY","extracted":true,"eras":{"cw":{"teams":["rep","cis"],"extracted":true}}}]}"#);
+        write(base.join("common/common.json"), r#"{"strings":{"mapname.name.qq1":"BASE QUARRY"}}"#);
+        write(base.join("common/raster-hud/manifest.json"), r#"{"textures":{}}"#);
+        write(base.join("swbf2/.content/maps/zz1/map.json"), "{}");
+        write(base.join("swbf2/.content/maps/zz1/scripts/cw-con.json"), "{}");
+        write(base.join("swbf2/.content/common/shell/load2.json"), r#"{"maps":{"zz1":{"pictures":["load/base.png"]}}}"#);
+        write(base.join("swbf2/.content/common/shell/load/base.png"), "base");
+        write(base.join("swbf2/.content/common/common.json"), &json!({"strings":{&name_key:"Base Peak",&desc_key:"Base Peak\nStock line"}}).to_string());
+
+        // 2004 shell overlay has no swbf2/.content folder and renames qq1 via nameKey/common.json.
+        write(ov1.join("common/shell/shell.json"), r#"{"maps":[{"id":"qq1","nameKey":"mapname.name.qq1","extracted":true,"eras":{"cw":{"teams":["rep","cis"],"extracted":true}}}]}"#);
+        write(ov1.join("common/common.json"), r#"{"strings":{"mapname.name.qq1":"MOD QUARRY","ui.custom":"MOD STRING"}}"#);
+        write(ov1.join("common/raster-hud/manifest.json"), r#"{"textures":{}}"#);
+
+        // 2005 shell overlay has no maps/ folder and overrides zz1's title, text and loading picture.
+        write(ov2.join("swbf2/.content/common/shell/load2.json"), r#"{"maps":{"zz1":{"pictures":["load/mod.png"]}}}"#);
+        write(ov2.join("swbf2/.content/common/shell/load/mod.png"), "mod");
+        write(ov2.join("swbf2/.content/common/common.json"), &json!({"strings":{&name_key:"Mod Peak",&desc_key:"Mod Peak\nMod line"}}).to_string());
+
+        // Without separate roots, loading from ov1 alone would drop 2005 maps.
+        assert!(load_shell_data_from_dir(&ov1).maps.iter().all(|m| m.family == GameFamily::Swbf1));
+
+        let data = load_shell_data_from_roots(&base, &ov1, &ov2);
+        let m1 = data.maps.iter().find(|m| m.family == GameFamily::Swbf1 && m.id == "qq1").expect("2004 map");
+        let m2 = data.maps.iter().find(|m| m.family == GameFamily::Swbf2 && m.id == "zz1").expect("2005 map kept");
+        assert_eq!(m1.name, "MOD QUARRY");
+        assert_eq!(data.strings.get("ui.custom").map(String::as_str), Some("MOD STRING"));
+        assert_eq!(m2.name, "MOD PEAK");
+        assert_eq!(data.later_texts.maps.get("zz1"), Some(&("Mod Peak".to_string(), "Mod line".to_string())));
+        assert!(data.map_pictures.get("swbf2/zz1").is_some_and(|p| p.ends_with("load/mod.png")));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

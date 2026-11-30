@@ -1082,6 +1082,33 @@ impl World {
     }
 }
 
+impl World {
+    /// Test support for the client's headless duel probe: every living hero's melee pose at wire tick `tick`.
+    pub fn probe_melee(&self, tick: f64, mut visit: impl FnMut(u32, f64, crate::wire::melee::MeleePose)) {
+        if let Some(infantry) = self.units.infantry.as_deref() {
+            infantry.melee_poses(&self.sim.store, tick, &mut visit);
+        }
+    }
+    /// Test support for the client's headless duel probe: stand the soldier in `slot` at `at`, facing `yaw`, at rest.
+    pub fn probe_place(&mut self, slot: u32, at: [f64; 3], yaw: f64) -> bool {
+        let refs: Vec<_> = self.sim.store.unit.iter().filter(|(r, u)| identity(*r, u).slot == slot && !u.removed).map(|(r, _)| r).collect();
+        for r in refs {
+            if let Some(u) = self.sim.store.unit.get_mut(r) {
+                if let UnitBody::Soldier(b) = &mut u.soldier {
+                    b.position = at;
+                    b.previous = at;
+                    b.settled = at;
+                    b.velocity = [0.; 3];
+                    b.aim_yaw = yaw;
+                    b.air = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -497,7 +497,7 @@ fn authentication_and_replay_checks_cannot_advance_a_valid_packet_away() {
 
     // Flip the final bit of the AEAD authentication tag so decryption fails.
     // Because `Replay::accepts` is checked before opening and `Replay::accept` is only
-    // called after ChaCha20-Poly1305 verification succeeds, an attacker forging or
+    // called after AES-256-GCM verification succeeds, an attacker forging or
     // corrupting a packet with sequence number N cannot burn N in the sliding window.
     let (packet, _) = p.server_obs.packets.pop().expect("emitted state packet");
     let mut bad = packet.clone();

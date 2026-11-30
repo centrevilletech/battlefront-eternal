@@ -446,6 +446,7 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "i-slint-core",
+ "image-webp",
  "jsrt",
  "libloading",
  "objc2 0.5.3",
@@ -504,10 +505,15 @@ dependencies = [
  "flate2",
  "fs4",
  "getrandom 0.2.17",
+ "image-webp",
  "libc",
+ "lzma-rust2",
+ "png",
+ "rar-reader",
  "same-file",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "sha2",
  "tempfile",
  "ureq",
@@ -3186,6 +3192,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c7861572250348d13073a9035c6a83f3e583ec9a76a65ce92f338fe1107d8f5"
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4105,6 +4117,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ppmd-rust"
+version = "1.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd4acc8d264ea385db64ccfdcdfd5909ee9eda0975666723d59f3bfec80b3611"
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4249,6 +4267,11 @@ name = "range-alloc"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
+
+[[package]]
+name = "rar-reader"
+version = "0.1.0"
+source = "git+https://github.com/centrevilletech/rar-reader?rev=8dcf66ab6b5a94b49bdffef077047595c6d994c6#8dcf66ab6b5a94b49bdffef077047595c6d994c6"
 
 [[package]]
 name = "raw-window-handle"
@@ -4646,6 +4669,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sevenz-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e668242e054ba8b7360918104c30c6685bdedf847909a784cf267d002f40a6a"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "js-sys",
+ "lzma-rust2",
+ "ppmd-rust",
+ "wasm-bindgen",
 ]
 
 [[package]]

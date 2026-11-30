@@ -18,6 +18,9 @@ fn app() -> ShellApp {
         .into(),
         fly: None,
         load: None,
+        mod_id: None,
+        mod_name: None,
+        mod_authors: Vec::new(),
     };
     let mut app = ShellApp::new(
         ShellData {
@@ -185,6 +188,9 @@ fn host_screen_offers_only_battles_of_a_playable_game() {
         eras: [("gcw".into(), MapEraInfo::default())].into(),
         fly: None,
         load: None,
+        mod_id: None,
+        mod_name: None,
+        mod_authors: Vec::new(),
     };
     let mut app = ShellApp::new(
         ShellData {

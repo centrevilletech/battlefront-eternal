@@ -35,7 +35,7 @@ use bfe_render::{
 };
 use bfe_shell::{
     audio::ShellAudioMixer,
-    data::{load_shell_data_from_dir, ShellData},
+    data::{load_shell_data_from_roots, ShellData},
     launch::{BattleRequest, GameFamily},
     loading::{planet_name, LoadingTimeline, LookId},
     loading2::{loading_screen_for, LoadingScreenKind},
@@ -207,12 +207,16 @@ pub enum ShellTransition {
     /// User decision on the 3-button hosted server close dialog (`0` = KeepRunning,
     /// `1` = StopAndQuit, `2` = Cancel).
     HostCloseDecision(usize),
+    /// The answer to a question the client asked (`PopupState::Choice`): its kind and button.
+    Choice(String, usize),
     /// Close the application (`EXIT TO <system>` confirmed).
     Exit,
     /// `EXPORT CONTENT` or `IMPORT CONTENT` on the main menu.
     ContentTransfer(bfe_shell::screens::TransferKind),
     /// Find and prepare one game, then back to the menus (`StandaloneWindowApp::add_game`).
     AddGame(bfe_family::GameFamily),
+    /// Open YOUR GAME CONTENT from the main menu or Options (`StandaloneWindowApp::open_game_content`).
+    ManageContent,
 }
 
 /// Asynchronous server browser refresh payload (`(refresh_token, Result<Vec<ServerEntry>, String>)`).
@@ -633,6 +637,16 @@ fn planet_overlay(kind: LoadingScreenKind, planet: &str, word: &str) -> Option<(
 
 pub struct ShellHost {
     pub(super) replay_browser: Option<super::replay_browser::Browser>,
+    /// The mod manager while MODS is open (made when the screen opens, dropped when it closes).
+    pub(super) mods: Option<super::mods_manager::ModsManager>,
+    /// Installed mods at a glance (how many, Classic only), read when content loads and when
+    /// the manager closes, so no screen reads the disk per frame.
+    pub(super) mod_status: (usize, bool),
+    /// The map a battle is loading, for its mod's credit on the loading screen.
+    pub(super) loading_map: Option<String>,
+    /// Said once per server on its loading screen: the player's mods turned off for the session.
+    pub(super) session_note: Option<String>,
+    told_mods_off: std::collections::BTreeSet<String>,
     /// The front end's movies for 2004 (`swbf1`), in the player's own game archives.
     pub(super) movie_library: bfe_shell::movies::MovieLibrary,
     pub movies: bfe_shell::movies::MoviePlayer,
@@ -691,6 +705,11 @@ pub struct ShellHost {
     pub app: ShellApp,
     pub page: bfe_shell::page::Page,
     pub steam_offer: SteamOfferState,
+    /// The main menu's update line under the version line (app/updates.rs): empty, or what the
+    /// updater does ("DOWNLOADING PREVIEW 396: 12 OF 31 MB").
+    pub update_line: String,
+    /// An Options > UPDATES request for the window app ("updates", "update-check" ...).
+    pub update_request: Option<String>,
     blur: super::page_blur::PageBlur,
     /// Last rendered menu target, used to recognize a double click.
     last_page_click: Option<(bfe_shell::page::Hit, Instant)>,
@@ -790,6 +809,7 @@ impl ShellHost {
         let gpu_renderer = unsafe { core.gl.get_parameter_string(glow::RENDERER) };
         let mut opt_ctx = OptionsContext::default();
         opt_ctx.has_integrations = true;
+        opt_ctx.has_content = true;
         opt_ctx.gpu_renderer = gpu_renderer.clone();
         opt_ctx.surface_height = interface_surface.height;
         opt_ctx.viewport = Some([size[0].max(1) as u32, size[1].max(1) as u32]);
@@ -818,6 +838,11 @@ impl ShellHost {
         core.state.reset();
         let mut host = Self {
             replay_browser: None,
+            mods: None,
+            mod_status: (0, false),
+            loading_map: None,
+            session_note: None,
+            told_mods_off: std::collections::BTreeSet::new(),
             movie_library: Default::default(),
             movies: Default::default(),
             right_movies: Default::default(),
@@ -846,6 +871,8 @@ impl ShellHost {
             batch: Batch::new(),
             page: bfe_shell::page::Page::new(Font::default(), Font::default()),
             steam_offer: SteamOfferState::default(),
+            update_line: String::new(),
+            update_request: None,
             last_page_click: None,
             fonts,
             textures,
@@ -962,11 +989,26 @@ impl ShellHost {
         let mut retired = std::mem::take(&mut self.content_textures);
         retired.extend(self.stage_map.take().into_iter().flat_map(|(_, made)| made));
         let made = std::cell::RefCell::new(Vec::new());
-        let family_dir = bfe_content::layout::family_dir(
+        let mods_dir = settings.paths.user_data.join("mods");
+        let swbf1_root = bfe_content::mods::shell_content_root(
+            &mods_dir,
             content_dir,
             bfe_family::GameFamily::Swbf1,
+            None,
         );
-        let data = load_shell_data_from_dir(&family_dir);
+        let swbf2_root = bfe_content::mods::shell_content_root(
+            &mods_dir,
+            content_dir,
+            bfe_family::GameFamily::Swbf2,
+            None,
+        );
+        let family_dir = bfe_content::layout::family_dir(
+            &swbf1_root,
+            bfe_family::GameFamily::Swbf1,
+        );
+        let mut data = load_shell_data_from_roots(content_dir, &family_dir, &swbf2_root);
+        // Enabled mods' maps join the 2005 list under their mods' names (docs/mods-internals.md).
+        bfe_shell::data::add_mod_maps(&mut data, &mods_dir);
         let mut lib = Library::new(&family_dir, false, 4096, 0)?;
 
         // Deduplicate texture uploads by relative asset URL.
@@ -1109,9 +1151,10 @@ impl ShellHost {
         self.interface_surface = shell_textures_to_interface_surface(&self.textures, self.layout_size);
         let mut opt_ctx = OptionsContext::default();
         opt_ctx.has_integrations = true;
+        opt_ctx.has_content = true;
         opt_ctx.gpu_renderer = self.gpu_renderer.clone();
         if bfe_family::GameFamily::Swbf2.is_available() {
-            opt_ctx.swbf2_control_strings = super::control_strings::load(content_dir);
+            opt_ctx.swbf2_control_strings = super::control_strings::load(&swbf2_root);
         }
         opt_ctx.strings = data
             .strings
@@ -1158,6 +1201,7 @@ impl ShellHost {
         self.backdrop.start(&self.movie_library,&mut self.movies,&mut self.right_movies);
         self.movie_clock = std::time::Instant::now();
         self.app = app;
+        self.read_mod_status(&settings.paths.user_data.join("mods"));
         self.content_dir = Some(content_dir.to_path_buf());
         self.frames = 0;
         self.content_textures = made.into_inner();
@@ -1241,6 +1285,7 @@ impl ShellHost {
         // The in-battle hub offers only the four pages (no online, Steam and Discord, or credits rows).
         ctx.has_online = false;
         ctx.has_integrations = false;
+        ctx.has_content = false;
         ctx.has_credits = false;
         ctx.has_audio_panel = true;
         ctx.audio_output = crate::online::sound_output::details();
@@ -1278,6 +1323,11 @@ impl ShellHost {
         if let Some(action) = self.options_ctrl.last_named_action.take() {
             if action == "integrations" {
                 self.open_integrations(settings);
+            } else if action == "updates" || action.starts_with("update-") {
+                // Options > UPDATES and its rows: the window app holds the updater (app/updates.rs).
+                self.update_request = Some(action);
+            } else if action == "content" {
+                self.app.manage_content();
             } else if action == "discord-cycle" {
                 self.step_discord_detail(settings, false);
             } else if action == "steam-offer" {
@@ -1592,9 +1642,10 @@ impl ShellHost {
             self.textures.loading_stages.clear();
             self.textures.by_name.remove(bfe_shell::render::LOADING_BACKDROP);
             if let Some(root) = &self.content_dir {
-                let family_dir = bfe_content::layout::family_dir(
+                let family_dir = crate::app::instant::battle_root(
                     root,
                     bfe_family::GameFamily::Swbf1,
+                    map_id,
                 );
                 if let Ok(mut images) = Library::new(&family_dir, false, 4096, 0) {
                     let made = Self::upload_stages(&mut self.core, &mut images, map.as_ref(), self.app.data.load.backdrop.as_deref(), &mut self.textures);
@@ -1619,12 +1670,14 @@ impl ShellHost {
             return;
         }
         eprintln!("battle loading: the server runs map={map_id}; loading pictures follow it");
+        self.loading_map = Some(map_id.to_string());
         self.load_map_pictures(map_id);
     }
 
     pub fn prepare_map_loading(&mut self, map_id: &str, audio_router: &SharedAudioRouter) {
         self.release_map_load();
         self.suspend_movies();
+        self.loading_map = Some(map_id.to_string());
         self.load_map_pictures(map_id);
         self.loading_text = self
             .app
@@ -2057,6 +2110,7 @@ impl ShellHost {
                     self.replay_browser = Some(super::replay_browser::Browser::open(settings,self.content_dir.clone()));
                 }
                 ShellAction::LaunchBattle(req) => {
+                    self.session_note = None;
                     return Some(ShellTransition::StartInstantAction(req));
                 }
                 ShellAction::LaunchMultiplayer(mp) => {
@@ -2065,10 +2119,18 @@ impl ShellHost {
                             host_options_from_shell(&self.app.host_config);
                         return Some(ShellTransition::StartHost(host_opts, mp));
                     }
+                    // A server that needs mods this player lacks asks first (Get and join);
+                    // otherwise record once per server which of the player's mods are off there.
+                    if self.prepare_online_mods(&mp, settings) {
+                        return None;
+                    }
                     return Some(ShellTransition::StartOnline(mp));
                 }
                 ShellAction::HostCloseDecision(idx) => {
                     return Some(ShellTransition::HostCloseDecision(idx));
+                }
+                ShellAction::Choice(kind, idx) => {
+                    return Some(ShellTransition::Choice(kind, idx));
                 }
                 ShellAction::ExitToWindows => {
                     return Some(ShellTransition::Exit);
@@ -2079,9 +2141,206 @@ impl ShellHost {
                 ShellAction::AddGame(family) => {
                     return Some(ShellTransition::AddGame(family));
                 }
+                ShellAction::ManageContent => {
+                    return Some(ShellTransition::ManageContent);
+                }
             }
         }
         None
+    }
+
+    fn resolve_join_server(&self, mp: &MultiplayerLaunch) -> Option<(String, String, bfe_family::GameFamily, Vec<bfe_online::ServerModInfo>, bool)> {
+        if let Some(server) = self.browser.inner.servers().iter().find(|s| s.id == mp.server_id) {
+            let family = bfe_online::browser::current_game(server).unwrap_or(bfe_family::GameFamily::Swbf1);
+            return Some((
+                server.id.clone(),
+                server.name.clone(),
+                family,
+                server.mods.clone(),
+                server.allow_client_mods != Some(false),
+            ));
+        }
+        for target in mp.direct_targets() {
+            if let Ok(info) = crate::online::info::Server::read(&target) {
+                let key = if info.id.is_empty() { target.clone() } else { info.id.clone() };
+                let name = if info.name.is_empty() { target } else { info.name.clone() };
+                let family = info.selection().map(|s| s.family).unwrap_or(bfe_family::GameFamily::Swbf1);
+                return Some((key, name, family, info.mods, info.allow_client_mods != Some(false)));
+            }
+        }
+        None
+    }
+
+    /// Joining `mp`'s server: runs the engine's `effective_session_mods`. When the server runs
+    /// mods this player lacks or holds in another version, the manager comes up over the browser
+    /// with the Get and join sheet (returns `true`); otherwise records the once-per-server
+    /// notice for any of the player's mods turned off for the session.
+    fn prepare_online_mods(&mut self, mp: &MultiplayerLaunch, settings: &AppSettingsStore) -> bool {
+        self.session_note = None;
+        let Some((key, name, family, server_mods, allow_client_mods)) = self.resolve_join_server(mp) else {
+            return false;
+        };
+        if server_mods.is_empty() && (self.mod_status.0 == 0 || self.mod_status.1) {
+            return false;
+        }
+        let prepared = [
+            self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf1),
+            self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf2),
+        ];
+        let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), prepared);
+        if !server_mods.is_empty()
+            && !cfg!(test)
+            && !bfe_desktop::mods::catalogue::catalogue_cache_path(&ctx.mods_dir).is_file()
+        {
+            let source = std::env::var("BFE_MODS_CATALOGUE").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            match source.as_deref() {
+                Some(path) if !path.starts_with("https://") => {}
+                other => {
+                    let _ = ctx.fetch_catalogue(other);
+                }
+            }
+        }
+        let Ok(plan) = ctx.effective_session_mods(family, &server_mods, allow_client_mods) else {
+            return false;
+        };
+        if !plan.missing.is_empty() {
+            let mut manager = super::mods_manager::ModsManager::new(ctx, prepared);
+            manager.open_join(super::mods_manager::JoinGate { launch: mp.clone(), server: name, plan });
+            self.mods = Some(manager);
+            return true;
+        }
+        self.record_mods_off_note(&key, server_mods.is_empty(), allow_client_mods, &plan.auto_disabled_names);
+        false
+    }
+
+    /// Records the once-per-server mods-off notice after a Get and join finishes.
+    pub(super) fn note_mods_off(&mut self, mp: &MultiplayerLaunch, settings: &AppSettingsStore) {
+        self.session_note = None;
+        let Some((key, _, family, server_mods, allow_client_mods)) = self.resolve_join_server(mp) else {
+            return;
+        };
+        let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), [true, true]);
+        if let Ok(plan) = ctx.effective_session_mods(family, &server_mods, allow_client_mods) {
+            self.record_mods_off_note(&key, server_mods.is_empty(), allow_client_mods, &plan.auto_disabled_names);
+        }
+    }
+
+    fn record_mods_off_note(&mut self, server_key: &str, unmodded: bool, allow_client_mods: bool, disabled: &[String]) {
+        if disabled.is_empty() || !self.told_mods_off.insert(server_key.to_string()) {
+            return;
+        }
+        let names = match disabled {
+            [a] => a.clone(),
+            [a, b] => format!("{a} and {b}"),
+            [a, b, c] => format!("{a}, {b} and {c}"),
+            many => format!("{}, {} and {} more", many[0], many[1], many.len() - 2),
+        };
+        let verb = if disabled.len() == 1 { "is" } else { "are" };
+        let reason = if !allow_client_mods {
+            "it forbids client mods"
+        } else if unmodded {
+            "it plays the game as released"
+        } else {
+            "this server does not play it"
+        };
+        let reason = if !unmodded && allow_client_mods && disabled.len() > 1 {
+            "this server does not play them"
+        } else {
+            reason
+        };
+        self.session_note = Some(format!("{names} {verb} off for this server: {reason}. Back when you leave."));
+    }
+
+    /// Makes the mod manager when MODS opens and drops it when the screen is gone (it stays
+    /// while a Get and join sheet is up over the server browser).
+    pub(super) fn sync_mods(&mut self, settings: &AppSettingsStore) {
+        if self.mods.as_ref().is_some_and(|m| m.join.is_some()) {
+            return;
+        }
+        let open = self.app.stack.contains(&ScreenId::Mods);
+        if open && self.mods.is_none() {
+            let prepared = [
+                self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf1),
+                self.app.data.maps.iter().any(|m| m.family == bfe_family::GameFamily::Swbf2),
+            ];
+            let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), prepared);
+            self.mods = Some(super::mods_manager::ModsManager::new(ctx, prepared));
+        } else if !open {
+            if let Some(mods) = self.mods.take() {
+                mods.cancel_all();
+            }
+        }
+    }
+
+    /// BACK from the mod manager: home to the main menu, with Instant Action's mod maps and
+    /// CREDITS following what the player turned on or off.
+    pub(super) fn leave_mods(&mut self, settings: &AppSettingsStore) {
+        if self.app.current_screen() == ScreenId::Mods {
+            self.app.back();
+        }
+        if let Some(mods) = self.mods.take() {
+            mods.cancel_all();
+        }
+        self.refresh_mod_maps(settings);
+    }
+
+    /// CLASSIC ONLY from outside the manager (Instant Action): turned over, lists refreshed.
+    pub(super) fn toggle_classic_only(&mut self, settings: &AppSettingsStore) {
+        let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), [true, true]);
+        let _ = ctx.set_classic_only(!ctx.classic_only());
+        self.refresh_mod_maps(settings);
+        self.app.sound_queue.push("shell_menu_accept");
+    }
+
+    /// The enabled mods' maps in the shell's lists again (none with Classic only on).
+    pub(super) fn refresh_mod_maps(&mut self, settings: &AppSettingsStore) {
+        let mods_dir = settings.paths.user_data.join("mods");
+        self.app.data.maps.retain(|m| m.mod_id.is_none());
+        bfe_shell::data::add_mod_maps(&mut self.app.data, &mods_dir);
+        self.app.ia_setup_settle();
+        self.read_mod_status(&mods_dir);
+    }
+
+    /// How many mods are installed, whether Classic only is on, and the credits line of each.
+    pub(super) fn read_mod_status(&mut self, mods_dir: &Path) {
+        let records = bfe_desktop::mods::scan_installed_records(mods_dir).unwrap_or_default();
+        let classic = !records.is_empty()
+            && bfe_desktop::mods::read_mod_state(mods_dir).is_ok_and(|s| s.for_profile(None).classic_only);
+        self.mod_status = (records.len(), classic);
+        self.app.mod_credits = records
+            .iter()
+            .map(|r| {
+                let by = super::mods_manager::byline(&r.authors);
+                if by.is_empty() { r.name.clone() } else { format!("{}, {by}", r.name) }
+            })
+            .collect();
+    }
+
+    /// "<mod> by <authors>" while a mod's map loads; nothing for the game's own maps.
+    pub(super) fn loading_mod_credit(&self) -> Option<String> {
+        let map = self.loading_map.as_deref()?;
+        let id = map.rsplit('/').next().unwrap_or(map);
+        let id = id.split(':').next().unwrap_or(id);
+        let shown = self.app.data.maps.iter().find(|m| m.id.eq_ignore_ascii_case(id) && m.mod_id.is_some())?;
+        let name = shown.mod_name.clone()?;
+        let by = super::mods_manager::byline(&shown.mod_authors);
+        Some(if by.is_empty() { name } else { format!("{name} {by}") })
+    }
+
+    /// A file or folder dropped onto the window in the menus: the mod manager looks at it.
+    pub(super) fn drop_mod(&mut self, path: PathBuf, settings: &AppSettingsStore) {
+        if !matches!(self.app.current_screen(), ScreenId::Main | ScreenId::Mods) || self.app.popup.is_some() {
+            return;
+        }
+        if self.app.current_screen() == ScreenId::Main {
+            self.app.push_screen(ScreenId::Mods);
+        }
+        self.sync_mods(settings);
+        if let Some(mods) = self.mods.as_mut() {
+            if mods.sheet.is_none() {
+                mods.inspect_path(path);
+            }
+        }
     }
 
     /// Handles a keyboard input event in the front-end shell.
@@ -2121,6 +2380,23 @@ impl ShellHost {
         }
         if std::env::var_os("BFE_MENU_INPUT_TRACE").is_some() {
             eprintln!("[menu input] {:?} key={key:?}", self.app.current_screen());
+        }
+        // A Get and join sheet over the server browser holds the keys until it is answered.
+        if let Some(mods) = self.mods.as_mut().filter(|m| m.join.is_some()) {
+            mods.key(key, shift);
+            if mods.join.is_none() && mods.join_ready.is_none() && mods.sheet.is_none() && mods.open_pages.is_empty() {
+                self.mods = None;
+            }
+            return self.flush_events(settings, audio_router);
+        }
+        // The mod manager owns its keys (a pad's buttons arrive as these keys too).
+        if self.app.current_screen() == ScreenId::Mods && self.app.popup.is_none() && !self.app.profile.editing {
+            self.sync_mods(settings);
+            let outcome = self.mods.as_mut().map(|m| m.key(key, shift));
+            if outcome == Some(super::mods_manager::Outcome::Leave) {
+                self.leave_mods(settings);
+            }
+            return self.flush_events(settings, audio_router);
         }
         if let Some(choice) = self.page.discord_key(key) {
             if let Some(detail) = choice {
@@ -2183,6 +2459,11 @@ impl ShellHost {
             && self.app.popup.is_none()
             && !self.app.profile.editing
         {
+            // Tab (a pad's Y) is CLASSIC ONLY there while a mod is installed.
+            if key == "Tab" && !shift && self.mod_status.0 > 0 {
+                self.toggle_classic_only(settings);
+                return self.flush_events(settings, audio_router);
+            }
             self.app.ia_setup_key(key);
             return self.flush_events(settings, audio_router);
         }
@@ -2201,6 +2482,10 @@ impl ShellHost {
                 self.step_discord_detail(settings, key == "ArrowLeft");
                 return self.flush_events(settings, audio_router);
             }
+            if matches!(key, "ArrowLeft" | "ArrowRight") && self.updates_page_open() && self.updates_row_selected("automatic") {
+                self.update_request = Some("update-automatic".to_string());
+                return self.flush_events(settings, audio_router);
+            }
             self.options_ctrl.on_key_down(key, shift);
             self.flush_options_controller(settings);
             return self.flush_events(settings, audio_router);
@@ -2216,6 +2501,7 @@ impl ShellHost {
                 .is_some_and(|row| row.id == "refresh");
         self.app
             .handle_key(key, false, false, false, &mut self.browser);
+        self.sync_mods(settings);
         // The key that lifts the title gate is consumed: the main menu opens with SINGLEPLAYER
         // highlighted and acts on the next key only.
         if !matches!(prev_screen, ScreenId::Options | ScreenId::OptionsPage(_))
@@ -2379,6 +2665,9 @@ impl ShellHost {
                         Some(bfe_shell::screens::PopupState::HostClosePrompt {
                             selected, ..
                         }) => *selected = index,
+                        Some(bfe_shell::screens::PopupState::Choice { selected, buttons, .. }) => {
+                            *selected = index.min(buttons.len().saturating_sub(1))
+                        }
                         _ => {}
                     }
                     self.app.accept(&mut self.browser);
@@ -2439,6 +2728,9 @@ impl ShellHost {
             }
             if let Some(PopupState::ConfirmExit { selected_yes, .. }) = &mut self.app.popup {
                 *selected_yes = local_x < 5.0;
+            }
+            if let Some(PopupState::Choice { selected, buttons, .. }) = &mut self.app.popup {
+                *selected = if local_x < 5.0 { 0 } else { buttons.len().saturating_sub(1) };
             }
         } else if self.app.current_screen() != ScreenId::Gate
             && iy < 690.0

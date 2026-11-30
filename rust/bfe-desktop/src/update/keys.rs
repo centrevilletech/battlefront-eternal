@@ -45,8 +45,21 @@ pub fn default_keys() -> BTreeMap<String, String> {
     for (id, pem) in KEYS {
         map.insert((*id).to_string(), (*pem).to_string());
     }
+    #[cfg(feature = "update-test-key")]
+    if let Some(pem) = option_env!("BFE_UPDATE_TEST_KEY_PEM") {
+        if let Ok(key) = parse_verifying_key(pem) {
+            std::hint::black_box(&TEST_KEY_MARKER);
+            map.insert(key_id_from_verifying_key(&key), pem.to_string());
+        }
+    }
     map
 }
+
+/// Carried by a build that trusts the test key (feature `update-test-key`), so a package check
+/// can refuse it (`build/native/check-packages.py`).
+#[cfg(feature = "update-test-key")]
+#[used]
+static TEST_KEY_MARKER: [u8; 25] = *b"bfe-update-test-key-build";
 
 /// Encodes a 32-byte Ed25519 verifying key as 44-byte SubjectPublicKeyInfo DER.
 pub fn encode_spki_der(verifying_key: &VerifyingKey) -> [u8; 44] {

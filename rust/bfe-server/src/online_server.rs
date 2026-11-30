@@ -261,6 +261,9 @@ impl OnlineServer {
             None => ((self.browser)(), self.content.clone(), self.config.rotation.clone()),
         };
         drop(battle);
+        // The directory lists entries with all three parts: a 2005 entry that left its era empty is
+        // listed with the era its battle plays.
+        let rotation: Vec<String> = rotation.iter().map(|entry| crate::config::played_entry(&self.config.data, entry)).collect();
         let games = crate::config::published_games(&rotation);
         let mut obj = serde_json::json!({
             "name": self.config.name,

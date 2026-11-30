@@ -52,10 +52,11 @@ pub use options::{
 pub use popup::{confirm_popup, key_popup, ok_popup, KeyCaptureModal, KeyCaptureOutcome};
 pub use screen::{MenuScreen, ScreenFocus};
 pub use settings::{
-    classify_gpu, default_for, performance_preset, BattleSizeCap, CpuInfo, DefaultVal,
-    DesktopSettingsSnapshot, GpuInfo, PerformancePreset, SettingDefault, SettingValue, Settings,
-    ShadowPreset, ANTIALIASING, BATTLE_SIZES, DEFAULTS, PERFORMANCE_PRESETS, PHYSICS_RATES,
-    PRESET_KEYS, RENDER_SCALE_MIN, SHADOW_PRESETS, VIEW_DISTANCES, WATER_QUALITIES, WORLD_SETTINGS,
+    classify_gpu, default_for, effective_interface_scale, performance_preset, BattleSizeCap,
+    CpuInfo, DefaultVal, DesktopSettingsSnapshot, GpuInfo, PerformancePreset, SettingDefault,
+    SettingValue, Settings, ShadowPreset, ANTIALIASING, BATTLE_SIZES, DEFAULTS,
+    PERFORMANCE_PRESETS, PHYSICS_RATES, PRESET_KEYS, RENDER_SCALE_MIN, SHADOW_PRESETS,
+    VIEW_DISTANCES, WATER_QUALITIES, WORLD_SETTINGS,
 };
 // Re-export geometric shapes, sound cues, 3D interface coordinate space, stack, surface, theme, and widgets.
 pub use shapes::{inside_quad, nine_slice, nine_slice_fixed, wrap_lines, NineSlicePiece};

@@ -138,14 +138,20 @@ const LINEAR: &str = r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag"
 fn image(size: [i32; 2], format: u32, data_type: u32) -> String {
     json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":format,"dataType":data_type,"srgb":false,"renderTarget":true}).to_string()
 }
+// A copy of the near scene takes the scene's own colour format: a multisampled
+// half-float scene resolves only into a half-float copy on OpenGL ES and
+// stricter drivers, otherwise the blit fails and the water reads black.
+fn scene_copy_image(size: [i32; 2], wide: bool) -> String {
+    image(size, 1023, if wide { 1016 } else { 1009 })
+}
 fn target_desc(size: [i32; 2], colour: u32, depth: Option<u32>) -> String {
     json!({"width":size[0],"height":size[1],"color":colour,"depth":depth,"depthBuffer":depth.is_none(),"stencil":depth.is_some(),"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string()
 }
 
-// A render target with an RGBA8 colour image (a WebGLRenderTarget), and its
-// depth: a buffer, or a texture the passes read.
-fn target(resources: &mut Resources, bridge: &mut Bridge, size: [i32; 2], with_depth_texture: bool) -> Result<(Target, Option<(u32, u32, u32)>), String> {
-    let source = resources.source(&image(size, 1023, 1009))?;
+// A render target with an RGBA8 or RGBA16F colour image (a WebGLRenderTarget),
+// and its depth: a buffer, or a texture the passes read.
+fn target(resources: &mut Resources, bridge: &mut Bridge, size: [i32; 2], with_depth_texture: bool, wide: bool) -> Result<(Target, Option<(u32, u32, u32)>), String> {
+    let source = resources.source(&scene_copy_image(size, wide))?;
     let sample = resources.sample(source, LINEAR)?;
     let depth = if with_depth_texture {
         // The canvas holds depth and stencil together, and a copy between
@@ -173,15 +179,15 @@ fn target(resources: &mut Resources, bridge: &mut Bridge, size: [i32; 2], with_d
 /// (the fountains' basin water): target, colour (source, sample, texture),
 /// depth (source, sample, texture).
 pub(crate) type SceneCopy = (u32, [u32; 3], [u32; 3]);
-pub(crate) fn scene_copy(resources: &mut Resources, bridge: &mut Bridge, size: [i32; 2]) -> Result<SceneCopy, String> {
-    let (colour, depth) = target(resources, bridge, size, true)?;
+pub(crate) fn scene_copy(resources: &mut Resources, bridge: &mut Bridge, size: [i32; 2], wide: bool) -> Result<SceneCopy, String> {
+    let (colour, depth) = target(resources, bridge, size, true, wide)?;
     let depth = depth.ok_or("scene copy without depth")?;
     Ok((colour.target, [colour.source, colour.sample, colour.texture], [depth.0, depth.1, depth.2]))
 }
-/// The copy follows the window's size.
-pub(crate) fn scene_copy_resize(resources: &mut Resources, bridge: &mut Bridge, copy: &SceneCopy, size: [i32; 2]) -> Result<(), String> {
+/// The copy follows the window's size and the scene's colour format.
+pub(crate) fn scene_copy_resize(resources: &mut Resources, bridge: &mut Bridge, copy: &SceneCopy, size: [i32; 2], wide: bool) -> Result<(), String> {
     let (target, colour, depth) = copy;
-    resources.source_desc(colour[0], &image(size, 1023, 1009))?;
+    resources.source_desc(colour[0], &scene_copy_image(size, wide))?;
     resources.source_desc(depth[0], &image(size, 1027, 1020))?;
     resources.resize_target(*target, &target_desc(size, colour[1], Some(depth[1])))?;
     for (sample, texture) in [(colour[1], colour[2]), (depth[1], depth[2])] {
@@ -259,6 +265,7 @@ pub struct WaterHost {
     mirror_far: Option<Target>,
     surface: Option<Surface>,
     canvas: [i32; 2],
+    wide: bool,
     reflected: bool,
     // The effect-list rows this host appended last frame: where they began
     // and where the list ended, so a frame drawn again without the list
@@ -348,7 +355,7 @@ impl WaterHost {
             "maskFallback": mask,
         }));
         let source = bridge.water_source(&data.to_string(), ocean)?[0] as u32;
-        let (mirror, _) = target(resources, bridge, MIRROR_SIZE, false)?;
+        let (mirror, _) = target(resources, bridge, MIRROR_SIZE, false, false)?;
         let mut host = Self {
             data: data.clone(),
             state: crate::online::water::from_data(data),
@@ -368,6 +375,7 @@ impl WaterHost {
             mirror_far: None,
             surface: None,
             canvas: size,
+            wide: false,
             reflected: false,
             appended: None,
             ocean: None,
@@ -494,9 +502,20 @@ impl WaterHost {
             self.surface = Some(self.surface_target(resources, bridge)?);
         }
         if self.mode["planar"].as_bool().unwrap_or(false) && self.mirror_far.is_none() {
-            self.mirror_far = Some(target(resources, bridge, MIRROR_SIZE, false)?.0);
+            self.mirror_far = Some(target(resources, bridge, MIRROR_SIZE, false, false)?.0);
         }
         Ok(())
+    }
+
+    /// Whether the near scene's colour image is half-float, which the water's
+    /// scene copy follows so multisampled blits match formats.
+    pub fn set_scene_wide(&mut self, bridge: &mut Bridge, resources: &mut Resources, wide: bool) -> Result<(), String> {
+        if self.wide == wide {
+            return Ok(());
+        }
+        self.wide = wide;
+        let size = self.canvas;
+        self.resize(bridge, resources, size)
     }
 
     /// Omit this host's surfaces from the mirrored near scene.
@@ -505,7 +524,7 @@ impl WaterHost {
     }
 
     fn surface_target(&self, resources: &mut Resources, bridge: &mut Bridge) -> Result<Surface, String> {
-        let (colour, depth) = target(resources, bridge, self.canvas, true)?;
+        let (colour, depth) = target(resources, bridge, self.canvas, true, self.wide)?;
         let (depth_source, depth_sample, depth_texture) = depth.ok_or("scene copy without depth")?;
         Ok(Surface { colour, depth_source, depth_sample, depth_texture })
     }
@@ -522,7 +541,7 @@ impl WaterHost {
     pub fn resize(&mut self, bridge: &mut Bridge, resources: &mut Resources, size: [i32; 2]) -> Result<(), String> {
         self.canvas = size;
         if let Some(surface) = &mut self.surface {
-            resources.source_desc(surface.colour.source, &image(size, 1023, 1009))?;
+            resources.source_desc(surface.colour.source, &scene_copy_image(size, self.wide))?;
             resources.source_desc(surface.depth_source, &image(size, 1027, 1020))?;
             resources.resize_target(surface.colour.target, &target_desc(size, surface.colour.sample, Some(surface.depth_sample)))?;
             surface.colour.size = size;
@@ -1119,5 +1138,19 @@ impl bfe_environment::shore::Queries for NoShore {
     }
     fn exposed(&mut self, _: f64, _: f64, _: f64) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_water_scene_copy_matches_the_scenes_colour_format() {
+        let wide: Value = serde_json::from_str(&scene_copy_image([9, 5], true)).unwrap();
+        let plain: Value = serde_json::from_str(&scene_copy_image([9, 5], false)).unwrap();
+        assert_eq!((wide["format"].as_f64(), wide["dataType"].as_f64()), (Some(1023.), Some(1016.)));
+        assert_eq!((plain["format"].as_f64(), plain["dataType"].as_f64()), (Some(1023.), Some(1009.)));
+        assert_eq!((wide["width"].as_f64(), wide["height"].as_f64(), wide["renderTarget"].as_bool()), (Some(9.), Some(5.), Some(true)));
     }
 }

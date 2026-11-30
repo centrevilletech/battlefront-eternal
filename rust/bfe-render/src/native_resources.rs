@@ -39,9 +39,30 @@ struct Sample {
 }
 struct Target {
     desc: TargetDesc,
+    color_format: u32,
     faces: Vec<glow::Framebuffer>,
     msaa: Option<glow::Framebuffer>,
     buffers: Vec<glow::Renderbuffer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyPlan {
+    // Source and destination can blit in one call.
+    Direct(u32),
+    // Multisampled colour formats differ: resolve colour within the source's
+    // own format, convert into the destination, and blit depth separately so
+    // a colour-format mismatch never discards scene depth.
+    ResolveColorThenBlit { depth_mask: u32 },
+}
+
+fn copy_plan(source_format: u32, dest_format: u32, mask: u32, multisampled: bool) -> CopyPlan {
+    if multisampled && (mask & glow::COLOR_BUFFER_BIT) != 0 && source_format != dest_format {
+        CopyPlan::ResolveColorThenBlit {
+            depth_mask: mask & !glow::COLOR_BUFFER_BIT,
+        }
+    } else {
+        CopyPlan::Direct(mask)
+    }
 }
 
 /// The creating GL context stays current on this thread through cleanup.
@@ -825,6 +846,7 @@ impl GpuResources {
         let depth_format = depth_format(desc.stencil, depth_type);
         let mut target = Target {
             desc: desc.clone(),
+            color_format,
             faces: Vec::new(),
             msaa: None,
             buffers: Vec::new(),
@@ -1059,25 +1081,75 @@ impl GpuResources {
     pub fn copy(&mut self, source: u32, dest: u32, mask: u32) -> Result<(), String> {
         let a = self.target_ref(source)?;
         let b = self.target_ref(dest)?;
+        let resolved = a.faces.first().copied();
+        let dest_fb = b.faces.first().copied();
         unsafe {
-            self.gl.bind_framebuffer(
-                glow::READ_FRAMEBUFFER,
-                a.msaa.or_else(|| a.faces.first().copied()),
-            );
-            self.gl
-                .bind_framebuffer(glow::DRAW_FRAMEBUFFER, b.faces.first().copied());
-            self.gl.blit_framebuffer(
-                0,
-                0,
-                a.desc.width,
-                a.desc.height,
-                0,
-                0,
-                b.desc.width,
-                b.desc.height,
-                mask,
-                glow::NEAREST,
-            );
+            match copy_plan(a.color_format, b.color_format, mask, a.msaa.is_some()) {
+                CopyPlan::Direct(m) => {
+                    self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, a.msaa.or(resolved));
+                    self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, dest_fb);
+                    self.gl.blit_framebuffer(
+                        0,
+                        0,
+                        a.desc.width,
+                        a.desc.height,
+                        0,
+                        0,
+                        b.desc.width,
+                        b.desc.height,
+                        m,
+                        glow::NEAREST,
+                    );
+                }
+                CopyPlan::ResolveColorThenBlit { depth_mask } => {
+                    if let (Some(msaa), Some(single)) = (a.msaa, resolved) {
+                        self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(msaa));
+                        self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(single));
+                        self.gl.blit_framebuffer(
+                            0,
+                            0,
+                            a.desc.width,
+                            a.desc.height,
+                            0,
+                            0,
+                            a.desc.width,
+                            a.desc.height,
+                            glow::COLOR_BUFFER_BIT,
+                            glow::NEAREST,
+                        );
+                        self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(single));
+                        self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, dest_fb);
+                        self.gl.blit_framebuffer(
+                            0,
+                            0,
+                            a.desc.width,
+                            a.desc.height,
+                            0,
+                            0,
+                            b.desc.width,
+                            b.desc.height,
+                            glow::COLOR_BUFFER_BIT,
+                            glow::NEAREST,
+                        );
+                        if depth_mask != 0 {
+                            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(msaa));
+                            self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, dest_fb);
+                            self.gl.blit_framebuffer(
+                                0,
+                                0,
+                                a.desc.width,
+                                a.desc.height,
+                                0,
+                                0,
+                                b.desc.width,
+                                b.desc.height,
+                                depth_mask,
+                                glow::NEAREST,
+                            );
+                        }
+                    }
+                }
+            }
         }
         self.bind_current()
     }

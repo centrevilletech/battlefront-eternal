@@ -1,0 +1,1363 @@
+// The mod manager (main menu: MODS): Featured, Installed and Add, and the sheet
+// that confirms an install, shows its progress, asks before a removal or says
+// what went wrong. Built from the shared components and Theme tokens only; the
+// client's model (`slint_mods.rs`) owns every value and every key.
+import { Theme, ControlState, MenuSound } from "../theme.slint";
+import { Motion, MotionClock } from "../motion.slint";
+import { Surface } from "../components/surface.slint";
+import { Interaction } from "../components/interaction.slint";
+import { PageText, TextRole } from "../components/typography.slint";
+import { PageButton, ButtonVariant } from "../components/button.slint";
+import { TabStrip, PageTab } from "../components/tab.slint";
+import { InputField } from "../components/field.slint";
+import { BackdropMovies } from "../components/media.slint";
+import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
+
+// One installed mod as its row shows it.
+export struct ModRowItem {
+    id: string,
+    name: string,
+    byline: string,
+    kinds: string,
+    size: string,
+    status: string,
+    status-warn: bool,
+    enabled: bool,
+    order: string,
+    mark: string,
+    game: string,
+    has-picture: bool,
+    picture: image,
+    can-move-up: bool,
+    can-move-down: bool,
+    conflict: bool,
+}
+
+// One featured mod as its card shows it. `state-kind`: 0 one-click install, 1 installed,
+// 2 get it from its page, 3 installing now, 4 waiting for its download, 5 coming (not loadable yet).
+export struct ModCardItem {
+    id: string,
+    name: string,
+    byline: string,
+    size: string,
+    adds: string,
+    needs: string,
+    state: string,
+    state-kind: int,
+    tested: string,
+    tested-kind: int,
+    mark: string,
+    game: string,
+    has-picture: bool,
+    picture: image,
+}
+
+export struct ModFact { label: string, value: string, warn: bool }
+export struct ModStep { label: string, state: int }
+
+export global ModsModel {
+    in property <bool> active: false;
+    // 0 FEATURED, 1 INSTALLED, 2 ADD A MOD.
+    in property <int> tab: 1;
+    in property <string> installed-badge: "";
+    in property <[string]> games: ["BATTLEFRONT II", "BATTLEFRONT"];
+    in property <int> game-index: 0;
+    // Where the keys are: 0 tab strip (tabs then the game choices), 1 Classic only, 2 list or cards,
+    // 3 add controls, 4 footer, 5 card detail. `focus-index` is the item in that zone and
+    // `focus-action` the control of the selected row (0 switch, 1 earlier, 2 later, 3 remove).
+    in property <int> focus-zone: 2;
+    in property <int> focus-index: 0;
+    in property <int> focus-action: 0;
+    in property <bool> classic-only: false;
+    in property <bool> classic-available: true;
+    in property <string> classic-line: "";
+
+    in property <[ModRowItem]> rows;
+    in property <int> selected-row: 0;
+    in property <string> empty-title: "";
+    in property <string> empty-line: "";
+    in property <string> empty-action: "";
+
+    // The detail panel: the selected installed mod, or the featured mod opened.
+    in property <string> detail-name: "";
+    in property <string> detail-byline: "";
+    in property <string> detail-badge: "";
+    in property <int> detail-badge-kind: 0;
+    in property <string> detail-text: "";
+    in property <[ModFact]> detail-facts;
+    in property <bool> detail-has-picture: false;
+    in property <image> detail-picture;
+    in property <string> detail-mark: "";
+    in property <string> detail-game: "";
+    in property <string> detail-page: "";
+    in property <string> detail-primary: "";
+    in property <bool> detail-primary-disabled: false;
+
+    in property <[ModCardItem]> cards;
+    in property <int> selected-card: 0;
+    in property <int> card-columns: 3;
+    in property <bool> card-detail-open: false;
+    in property <string> featured-note: "";
+    in property <bool> featured-note-warn: false;
+
+    in-out property <string> link-draft: "";
+    in-out property <bool> link-focused: false;
+    in property <string> add-note: "";
+    in property <bool> add-note-warn: false;
+    in property <string> formats-line: "";
+    in property <string> drop-line: "";
+
+    in property <string> status: "";
+    in property <bool> status-warn: false;
+    // A featured mod's page is open and its file is awaited in the Downloads folder.
+    in property <string> waiting-title: "";
+    in property <string> waiting-text: "";
+    in property <string> middle-label: "";
+    in property <string> right-label: "";
+    in property <bool> right-disabled: false;
+
+    // The sheet over the manager: "" none, "confirm", "progress", "message", "remove".
+    in property <string> sheet: "";
+    // The sheet is up over the server browser (Get and join), not over the manager.
+    in property <bool> join-open: false;
+    in property <string> sheet-eyebrow: "";
+    in property <string> sheet-title: "";
+    in property <string> sheet-text: "";
+    in property <[ModFact]> sheet-facts;
+    in property <[string]> sheet-warnings;
+    in property <[ModStep]> sheet-steps;
+    in property <float> sheet-fraction: 0;
+    in property <bool> sheet-indeterminate: false;
+    in property <string> sheet-detail: "";
+    in property <string> sheet-eta: "";
+    in property <bool> sheet-error: false;
+    in property <string> sheet-accept: "";
+    in property <string> sheet-cancel: "";
+    in property <int> sheet-button: 0;
+    in property <bool> sheet-has-picture: false;
+    in property <image> sheet-picture;
+    in property <string> sheet-mark: "";
+    // Rises by one for every frame a progress sheet is shown, for its moving stripe.
+    in property <int> sheet-tick: 0;
+
+    callback tab-chosen(int);
+    callback game-chosen(int);
+    callback classic-toggled();
+    callback row-selected(int);
+    callback row-toggled(int);
+    callback row-moved(int, int);
+    callback row-removed(int);
+    callback card-selected(int);
+    callback card-activated(int);
+    callback card-primary(int);
+    callback detail-primary-activated();
+    callback detail-page-opened();
+    callback detail-closed();
+    callback pick-archive();
+    callback pick-folder();
+    callback link-edited(string);
+    callback link-submitted(string);
+    callback empty-acted();
+    callback footer-activated(int);
+    callback sheet-chosen(int);
+}
+
+// A picture, or with none (not fetched yet, offline, none published) a quiet placeholder:
+// the game's mark in the corner and the mod's initials, never a broken image.
+component ModPicture inherits Rectangle {
+    in property <bool> has-picture: false;
+    in property <image> picture;
+    in property <string> mark: "";
+    in property <string> game: "";
+    in property <bool> dim: false;
+    // No clip here: a rounded clip draws through a cached layer that could keep showing the
+    // previous mod's initials; the picture's `cover` fit stays inside its frame by itself.
+    background: Theme.bfe-list-bg;
+    border-radius: root.has-picture ? 0px : Theme.bf2 ? 6px : Theme.bf1 ? 2px : 0px;
+    if !root.has-picture: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: @linear-gradient(135deg, Theme.bfe-row-line 0%, transparent 55%, rgba(0, 0, 0, 0.35) 100%);
+    }
+    if !root.has-picture: Text {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        text: root.mark;
+        font-family: Theme.font-family;
+        font-size: min(parent.height * 0.42, parent.width * 0.22);
+        font-weight: 800;
+        letter-spacing: 0.08 * self.font-size;
+        color: Theme.bfe-text-faint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.has-picture: Image {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        source: root.picture;
+        image-fit: cover;
+        opacity: root.dim ? 0.45 : 1;
+    }
+    if root.game != "": Rectangle {
+        x: 6px; y: 6px;
+        width: game-text.preferred-width + 10px;
+        height: game-text.preferred-height + 4px;
+        background: Theme.bfe-pill-bg;
+        border-color: Theme.bfe-pill-border;
+        border-width: 1px;
+        border-radius: Theme.bf2 ? 4px : 0px;
+        game-text := Text {
+            text: root.game;
+            font-family: Theme.font-family;
+            font-size: max(9px, min(12px, root.height * 0.1));
+            font-weight: 700;
+            letter-spacing: 0.1 * self.font-size;
+            color: Theme.bfe-text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    border-width: Theme.bfe-preview-border.width;
+    border-color: Theme.bfe-preview-border.color;
+}
+
+// A small framed label: the tested result, a state, a problem.
+component ModChip inherits Rectangle {
+    in property <string> text;
+    // 0 plain, 1 good, 2 caution, 3 problem, 4 accent.
+    in property <int> kind: 0;
+    // Set when drawn over artwork so the label stays readable over light pictures.
+    in property <bool> solid: false;
+    property <color> ink: root.kind == 1 ? Theme.ping-bar-q4 : root.kind == 2 ? Theme.ping-bar-q2
+        : root.kind == 3 ? Theme.tag-warn-ink : root.kind == 4 ? Theme.bfe-accent : Theme.bfe-text-dim;
+    visible: root.text != "";
+    preferred-width: label.preferred-width + 12px;
+    preferred-height: label.preferred-height + 4px;
+    width: self.preferred-width;
+    height: self.preferred-height;
+    border-width: 1px;
+    border-color: root.solid && root.kind == 0 ? Theme.bfe-pill-border : root.ink;
+    border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 2px : 0px;
+    background: root.solid ? Theme.bfe-pill-bg : root.ink.transparentize(0.88);
+    label := Text {
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: max(10px, min(12px, 1.25 * Theme.vh));
+        font-weight: 700;
+        letter-spacing: 0.1 * self.font-size;
+        color: root.solid && root.kind == 0 ? Theme.bfe-text : root.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The on/off switch of an installed mod; drawn larger than the filter toggles.
+component ModSwitch inherits Interaction {
+    in property <bool> on: false;
+    in property <bool> lit: false;
+    property <length> size: max(16px, min(22px, 2.3 * Theme.vh));
+    preferred-width: 2.6 * root.size;
+    preferred-height: 1.4 * root.size;
+    width: self.preferred-width;
+    height: self.preferred-height;
+    accessible-role: switch;
+    accessible-checked: root.on;
+    opacity: root.disabled ? Theme.disabled-opacity : 1;
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        border-radius: self.height / 2;
+        background: root.on ? Theme.bfe-accent : rgba(255, 255, 255, 0.14);
+        border-width: root.lit ? 2px : 0px;
+        border-color: Theme.bfe-value-focus;
+        animate background { duration: Theme.tab-duration; }
+        Rectangle {
+            x: root.on ? parent.width - self.width - 0.2 * root.size : 0.2 * root.size;
+            y: (parent.height - self.height) / 2;
+            width: root.size;
+            height: root.size;
+            border-radius: self.height / 2;
+            background: Theme.bfe-text;
+            animate x { duration: Theme.tab-duration; easing: cubic-bezier(0.2, 0.8, 0.2, 1.3); }
+        }
+    }
+}
+
+// A square control of a row (earlier, later, remove): a glyph in a frame, lit when focused.
+component ModRowButton inherits Interaction {
+    in property <string> glyph;
+    in property <bool> lit: false;
+    in property <bool> danger: false;
+    in property <bool> backed: false;
+    property <length> size: max(26px, min(34px, 3.4 * Theme.vh));
+    preferred-width: root.size;
+    preferred-height: root.size;
+    width: self.preferred-width;
+    height: self.preferred-height;
+    opacity: root.disabled ? 0.28 : 1;
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        border-radius: Theme.bf2 ? 6px : Theme.bf1 ? 2px : 0px;
+        background: root.lit ? Theme.bfe-list-selected : root.hovered ? Theme.bfe-list-hover : root.backed ? Theme.bfe-pill-bg : transparent;
+        border-width: root.lit ? 2px : 1px;
+        border-color: root.lit ? Theme.bfe-value-focus : root.backed ? Theme.bfe-pill-border : Theme.bfe-row-line;
+        Text {
+            text: root.glyph;
+            font-family: Theme.font-family;
+            font-size: 0.5 * root.size;
+            font-weight: 800;
+            color: root.danger && (root.lit || root.hovered) ? Theme.tag-warn-ink : Theme.bfe-text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component ModRow inherits Interaction {
+    in property <ModRowItem> item;
+    in property <bool> current: false;
+    in property <bool> keys-here: false;
+    in property <int> action: 0;
+    in property <bool> classic: false;
+    callback toggled();
+    callback moved(int);
+    callback removed();
+    focus-on-hover: false;
+    property <length> pad: max(8px, 0.8 * Theme.vw);
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: root.current ? Theme.bfe-list-selected : root.hovered ? Theme.bfe-list-hover : transparent;
+        border-radius: Theme.bf2 ? 8px : 0px;
+        border-width: root.current && root.keys-here && root.action == 0 ? 0px : 0px;
+    }
+    Rectangle {
+        x: 0px; y: parent.height - 1px; width: parent.width; height: 1px;
+        background: Theme.bfe-row-line;
+    }
+    if root.current: Rectangle {
+        x: 0px;
+        y: Theme.bf2 ? 4px : 0px;
+        width: 3px;
+        height: parent.height - (Theme.bf2 ? 8px : 0px);
+        background: Theme.bfe-accent;
+    }
+    pic := ModPicture {
+        x: root.pad;
+        y: 6px;
+        height: parent.height - 12px;
+        width: self.height * 16 / 9;
+        has-picture: root.item.has-picture;
+        picture: root.item.picture;
+        mark: root.item.mark;
+        dim: !root.item.enabled || root.classic;
+    }
+    property <length> controls-w: switch.width + 3 * up.width + 3 * 6px + 10px;
+    VerticalLayout {
+        x: pic.x + pic.width + root.pad;
+        y: 0px;
+        width: root.width - self.x - root.controls-w - 2 * root.pad;
+        height: root.height;
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.item.name;
+                font-family: Theme.font-family;
+                font-size: Theme.list-font-size * 1.08;
+                font-weight: 700;
+                color: root.item.enabled && !root.classic ? Theme.bfe-text : Theme.bfe-text-dim;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            ModChip { text: root.item.status; kind: root.item.status-warn ? 3 : 0; y: (parent.height - self.height) / 2; }
+            if root.item.conflict: ModChip { text: "CONFLICT"; kind: 2; }
+        }
+        Text {
+            text: root.item.byline;
+            font-family: Theme.font-family;
+            font-size: Theme.note-font-size;
+            font-weight: 500;
+            color: Theme.bfe-text-dim;
+            overflow: elide;
+        }
+        Text {
+            text: root.item.kinds + (root.item.size != "" ? "  \u{00b7}  " + root.item.size : "") + (root.item.order != "" ? "  \u{00b7}  " + root.item.order : "");
+            font-family: Theme.font-family;
+            font-size: Theme.note-font-size * 0.92;
+            font-weight: 500;
+            color: Theme.bfe-text-faint;
+            overflow: elide;
+        }
+    }
+    switch := ModSwitch {
+        x: root.width - root.controls-w - root.pad + 4px;
+        y: (root.height - self.height) / 2;
+        on: root.item.enabled;
+        lit: root.current && root.keys-here && root.action == 0;
+        focus-on-hover: false;
+        disabled: root.classic;
+        activated => { root.toggled(); }
+    }
+    up := ModRowButton {
+        x: switch.x + switch.width + 10px;
+        y: (root.height - self.height) / 2;
+        glyph: "\u{25b2}";
+        disabled: !root.item.can-move-up || root.classic;
+        lit: root.current && root.keys-here && root.action == 1;
+        focus-on-hover: false;
+        activated => { root.moved(-1); }
+    }
+    down := ModRowButton {
+        x: up.x + up.width + 6px;
+        y: (root.height - self.height) / 2;
+        glyph: "\u{25bc}";
+        disabled: !root.item.can-move-down || root.classic;
+        lit: root.current && root.keys-here && root.action == 2;
+        focus-on-hover: false;
+        activated => { root.moved(1); }
+    }
+    ModRowButton {
+        x: down.x + down.width + 6px;
+        y: (root.height - self.height) / 2;
+        glyph: "\u{2715}";
+        danger: true;
+        lit: root.current && root.keys-here && root.action == 3;
+        focus-on-hover: false;
+        activated => { root.removed(); }
+    }
+}
+
+// The right-hand panel: a picture, the credits, what it adds and replaces, conflicts and problems.
+component ModDetail inherits Surface {
+    in property <bool> opaque: false;
+    in property <bool> show-primary: false;
+    in property <bool> primary-lit: false;
+    in property <bool> page-lit: false;
+    in property <bool> close-lit: false;
+    in property <bool> closable: false;
+    property <length> pad: max(12px, 1.4 * Theme.vw);
+    // Wide: the picture on the left and the words beside it; narrow: one above the other.
+    property <bool> wide: root.width > 860px;
+    chamfer: 0px;
+    fill: root.opaque ? Theme.bfe-dialog-bg : Theme.bfe-panel-bg;
+    big := ModPicture {
+        x: root.pad; y: root.pad;
+        width: root.wide ? (root.width - 3 * root.pad) * 0.44 : root.width - 2 * root.pad;
+        height: root.wide ? self.width * 9 / 16 : min(self.width * 9 / 16, root.height * 0.28);
+        has-picture: ModsModel.detail-has-picture;
+        picture: ModsModel.detail-picture;
+        mark: ModsModel.detail-mark;
+        game: ModsModel.detail-game;
+    }
+    if root.closable: ModRowButton {
+        x: root.width - root.pad - self.width - 6px;
+        y: root.pad + 6px;
+        glyph: "\u{2715}";
+        lit: root.close-lit;
+        backed: !root.wide;
+        focus-on-hover: false;
+        activated => { ModsModel.detail-closed(); }
+    }
+    scroll := Flickable {
+        x: root.wide ? big.x + big.width + root.pad : root.pad;
+        y: root.wide ? root.pad : big.y + big.height + 1.2 * Theme.vh;
+        width: root.width - self.x - root.pad - (root.wide && root.closable ? 44px : 0px);
+        height: root.height - self.y - root.pad - (root.show-primary ? Theme.button-small-height + 1.2 * Theme.vh : 0px);
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            width: scroll.width - 6px;
+            spacing: 0.7 * Theme.vh;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: ModsModel.detail-name;
+                    font-family: Theme.font-family;
+                    font-size: Theme.heading-font-size * 1.15;
+                    font-weight: 800;
+                    color: Theme.bfe-text;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                ModChip { text: ModsModel.detail-badge; kind: ModsModel.detail-badge-kind; }
+            }
+            if ModsModel.detail-byline != "": Text {
+                text: ModsModel.detail-byline;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size;
+                font-weight: 600;
+                color: Theme.bfe-accent;
+                wrap: word-wrap;
+            }
+            if ModsModel.detail-text != "": Text {
+                text: ModsModel.detail-text;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size;
+                font-weight: 500;
+                color: Theme.bfe-text-dim;
+                wrap: word-wrap;
+            }
+            for fact in ModsModel.detail-facts: VerticalLayout {
+                spacing: 1px;
+                padding-top: 0.4 * Theme.vh;
+                Text {
+                    text: fact.label;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size * 0.85;
+                    font-weight: 800;
+                    letter-spacing: 0.16 * self.font-size;
+                    color: fact.warn ? Theme.ping-bar-q2 : Theme.bfe-text-faint;
+                }
+                Text {
+                    text: fact.value;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    font-weight: 500;
+                    color: fact.warn ? Theme.tag-warn-ink : Theme.bfe-text;
+                    wrap: word-wrap;
+                }
+            }
+            if ModsModel.detail-page != "": Interaction {
+                height: page-text.preferred-height + 8px;
+                focus-on-hover: false;
+                activated => { ModsModel.detail-page-opened(); }
+                page-text := Text {
+                    x: 0px; y: 4px; width: parent.width;
+                    text: "\u{2197}  " + ModsModel.detail-page;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    font-weight: 600;
+                    color: root.page-lit || parent.hovered ? Theme.bfe-value-focus : Theme.bfe-accent;
+                    overflow: elide;
+                }
+                Rectangle {
+                    x: 0px; y: parent.height - 2px;
+                    width: page-text.preferred-width;
+                    height: root.page-lit ? 2px : 0px;
+                    background: Theme.bfe-value-focus;
+                }
+            }
+        }
+    }
+    if scroll.content-height > scroll.height + 6px: Rectangle {
+        x: scroll.x + scroll.width - 3px;
+        y: scroll.y + clamp(-scroll.content-y / max(1px, scroll.content-height - scroll.height), 0, 1) * (scroll.height - self.height);
+        width: 3px;
+        height: max(24px, scroll.height * scroll.height / max(1px, scroll.content-height));
+        background: Theme.bfe-scroll;
+    }
+    if root.show-primary: PageButton {
+        x: root.width - root.pad - self.width;
+        y: root.height - root.pad - self.height;
+        label: ModsModel.detail-primary;
+        variant: ButtonVariant.small;
+        disabled: ModsModel.detail-primary-disabled;
+        highlighted: root.primary-lit;
+        focus-on-hover: false;
+        activated => { ModsModel.detail-primary-activated(); }
+    }
+}
+
+component ModCard inherits Interaction {
+    in property <ModCardItem> item;
+    in property <bool> current: false;
+    focus-on-hover: false;
+    property <length> pad: max(8px, 0.7 * Theme.vw);
+    Surface {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        chamfer: Theme.eternal ? 14px : 0px;
+        fill: root.current ? Theme.bfe-dialog-bg : Theme.bfe-panel-bg;
+        edge: { width: root.current ? 2px : Theme.bfe-panel-border.width,
+            color: root.current ? Theme.bfe-value-focus : root.hovered ? Theme.bfe-class-hover-border : Theme.bfe-panel-border.color };
+    }
+    pic := ModPicture {
+        x: root.pad; y: root.pad;
+        width: root.width - 2 * root.pad;
+        height: min(self.width * 9 / 16, max(72px, root.height - 122px));
+        has-picture: root.item.has-picture;
+        picture: root.item.picture;
+        mark: root.item.mark;
+        game: root.item.game;
+    }
+    ModChip {
+        x: pic.x + pic.width - self.width - 6px;
+        y: pic.y + 6px;
+        text: root.item.tested;
+        kind: root.item.tested-kind == 0 ? 1 : root.item.tested-kind == 1 ? 2 : 0;
+        solid: true;
+    }
+    property <length> text-w: root.width - 2 * root.pad;
+    name-text := Text {
+        x: root.pad; y: pic.y + pic.height + 0.8 * Theme.vh;
+        width: root.text-w;
+        text: root.item.name;
+        font-family: Theme.font-family;
+        font-size: Theme.list-font-size * 1.05;
+        font-weight: 800;
+        color: Theme.bfe-text;
+        overflow: elide;
+    }
+    by-text := Text {
+        x: root.pad; y: name-text.y + name-text.preferred-height + 1px;
+        width: root.text-w;
+        text: root.item.byline;
+        font-family: Theme.font-family;
+        font-size: Theme.note-font-size * 0.92;
+        font-weight: 600;
+        color: Theme.bfe-accent;
+        overflow: elide;
+    }
+    chip := ModChip {
+        x: root.width - root.pad - self.width;
+        y: root.height - root.pad - self.height;
+        text: root.item.state;
+        kind: root.item.state-kind == 0 || root.item.state-kind == 4 ? 4 : root.item.state-kind == 1 ? 1 : 0;
+    }
+    needs-text := Text {
+        x: root.pad;
+        y: chip.y - self.height - 3px;
+        width: root.text-w;
+        height: root.item.needs == "" ? 0px : self.preferred-height;
+        visible: root.item.needs != "";
+        text: root.item.needs;
+        font-family: Theme.font-family;
+        font-size: Theme.note-font-size * 0.88;
+        font-weight: 700;
+        color: root.item.state-kind == 5 ? Theme.bfe-text-faint : Theme.ping-bar-q2;
+        overflow: elide;
+    }
+    Text {
+        x: root.pad; y: chip.y; height: chip.height;
+        width: chip.x - root.pad - 8px;
+        text: root.item.size;
+        font-family: Theme.font-family;
+        font-size: Theme.note-font-size * 0.92;
+        font-weight: 600;
+        color: Theme.bfe-text-faint;
+        vertical-alignment: center;
+    }
+    // What it adds, in the room left between the credits and the foot: whole lines, never spilled.
+    property <length> adds-line: Theme.note-font-size * 0.92 * Theme.font-natural-line;
+    Rectangle {
+        x: root.pad; y: by-text.y + by-text.preferred-height + 4px;
+        width: root.text-w;
+        height: max(0px, floor((needs-text.y - self.y - 2px) / root.adds-line) * root.adds-line);
+        clip: true;
+        Text {
+            x: 0px; y: 0px; width: parent.width;
+            text: root.item.adds;
+            font-family: Theme.font-family;
+            font-size: Theme.note-font-size * 0.92;
+            font-weight: 500;
+            color: Theme.bfe-text-dim;
+            wrap: word-wrap;
+            vertical-alignment: top;
+        }
+    }
+}
+
+component ClassicBar inherits Interaction {
+    in property <bool> lit: false;
+    focus-on-hover: false;
+    activated => { ModsModel.classic-toggled(); }
+    Surface {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        chamfer: 0px;
+        fill: ModsModel.classic-only ? Theme.bfe-row-focus : Theme.bfe-panel-bg;
+        edge: { width: root.lit ? 2px : Theme.bfe-panel-border.width, color: root.lit ? Theme.bfe-value-focus : Theme.bfe-panel-border.color };
+    }
+    sw := ModSwitch {
+        x: max(12px, 1.2 * Theme.vw);
+        y: (parent.height - self.height) / 2;
+        on: ModsModel.classic-only;
+        lit: false;
+        disabled: !ModsModel.classic-available;
+        focus-on-hover: false;
+        activated => { ModsModel.classic-toggled(); }
+    }
+    VerticalLayout {
+        x: sw.x + sw.width + max(10px, 1 * Theme.vw);
+        y: 0px;
+        width: root.width - self.x - 12px;
+        height: root.height;
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: "CLASSIC ONLY";
+            font-family: Theme.font-family;
+            font-size: Theme.heading-font-size;
+            font-weight: 800;
+            letter-spacing: 0.18 * self.font-size;
+            color: ModsModel.classic-only ? Theme.bfe-accent : Theme.bfe-text;
+        }
+        Text {
+            text: ModsModel.classic-line;
+            font-family: Theme.font-family;
+            font-size: Theme.note-font-size;
+            font-weight: 500;
+            color: Theme.bfe-text-dim;
+            overflow: elide;
+        }
+    }
+}
+
+component InstalledBody inherits Rectangle {
+    property <length> gap: max(10px, 1.2 * Theme.vw);
+    property <bool> narrow: root.width < 760px;
+    property <length> classic-h: max(52px, min(72px, 7.2 * Theme.vh));
+    property <length> list-w: root.narrow ? root.width : (root.width - root.gap) * 0.6;
+    property <length> row-h: max(58px, min(92px, 9.2 * Theme.vh));
+    ClassicBar {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: root.classic-h;
+        lit: ModsModel.focus-zone == 1;
+    }
+    list := Surface {
+        x: 0px;
+        y: root.classic-h + root.gap;
+        width: ModsModel.rows.length == 0 ? root.width : root.list-w;
+        height: root.height - self.y;
+        chamfer: 0px;
+        if ModsModel.rows.length == 0: VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            alignment: center;
+            padding: 3 * Theme.vw;
+            spacing: 1.2 * Theme.vh;
+            Text {
+                text: ModsModel.empty-title;
+                font-family: Theme.font-family;
+                font-size: Theme.heading-font-size * 1.2;
+                font-weight: 800;
+                letter-spacing: 0.12 * self.font-size;
+                color: Theme.bfe-text;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: ModsModel.empty-line;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size;
+                font-weight: 500;
+                color: Theme.bfe-text-dim;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if ModsModel.empty-action != "": HorizontalLayout {
+                alignment: center;
+                PageButton {
+                    label: ModsModel.empty-action;
+                    variant: ButtonVariant.small;
+                    highlighted: ModsModel.focus-zone == 2;
+                    focus-on-hover: false;
+                    activated => { ModsModel.empty-acted(); }
+                }
+            }
+        }
+        rows-view := Flickable {
+            x: 0px; y: 0px;
+            width: parent.width;
+            height: parent.height;
+            content-height: ModsModel.rows.length * root.row-h;
+            // The selected row stays in view: its foot when rows fit, its head when one does not.
+            content-y: min(0px, max(-(self.content-height - self.height),
+                root.row-h > self.height ? -ModsModel.selected-row * root.row-h : -(ModsModel.selected-row + 1) * root.row-h + self.height));
+            interactive: false;
+            for item[index] in ModsModel.rows: ModRow {
+                x: 0px;
+                y: index * root.row-h;
+                width: rows-view.width;
+                height: root.row-h;
+                item: item;
+                current: index == ModsModel.selected-row;
+                keys-here: ModsModel.focus-zone == 2;
+                action: ModsModel.focus-action;
+                classic: ModsModel.classic-only;
+                activated => { ModsModel.row-selected(index); }
+                toggled => { ModsModel.row-toggled(index); }
+                moved(delta) => { ModsModel.row-moved(index, delta); }
+                removed => { ModsModel.row-removed(index); }
+            }
+        }
+        if rows-view.content-height > rows-view.height: Rectangle {
+            x: parent.width - 5px;
+            y: clamp(-rows-view.content-y / max(1px, rows-view.content-height - rows-view.height), 0, 1) * (rows-view.height - self.height);
+            width: 3px;
+            height: max(24px, rows-view.height * rows-view.height / max(1px, rows-view.content-height));
+            background: Theme.bfe-scroll;
+        }
+    }
+    if !root.narrow && ModsModel.rows.length > 0: ModDetail {
+        x: list.width + root.gap;
+        y: list.y;
+        width: root.width - self.x;
+        height: list.height;
+    }
+}
+
+component FeaturedBody inherits Rectangle {
+    property <length> gap: max(10px, 1.1 * Theme.vw);
+    property <length> note-h: ModsModel.featured-note != "" ? note.preferred-height + 0.8 * Theme.vh : 0px;
+    property <int> cols: ModsModel.card-columns;
+    property <length> card-w: (root.width - (root.cols - 1) * root.gap) / max(1, root.cols);
+    property <length> card-h: min(root.card-w * 9 / 16 + max(118px, 15 * Theme.vh), max(210px, root.height - root.note-h - 4px));
+    property <int> rows-count: (ModsModel.cards.length + root.cols - 1) / max(1, root.cols);
+    property <int> current-row: ModsModel.selected-card / max(1, root.cols);
+    note := Text {
+        x: 0px; y: 0px; width: root.width;
+        visible: ModsModel.featured-note != "";
+        text: ModsModel.featured-note;
+        font-family: Theme.font-family;
+        font-size: Theme.note-font-size;
+        font-weight: 600;
+        color: ModsModel.featured-note-warn ? Theme.bfe-note : Theme.bfe-text-dim;
+        wrap: word-wrap;
+    }
+    if ModsModel.cards.length == 0: VerticalLayout {
+        x: 0px; y: root.note-h; width: root.width; height: root.height - root.note-h;
+        alignment: center;
+        spacing: 1.2 * Theme.vh;
+        Text {
+            text: ModsModel.empty-title;
+            font-family: Theme.font-family;
+            font-size: Theme.heading-font-size * 1.2;
+            font-weight: 800;
+            color: Theme.bfe-text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: ModsModel.empty-line;
+            font-family: Theme.font-family;
+            font-size: Theme.note-font-size;
+            font-weight: 500;
+            color: Theme.bfe-text-dim;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    grid := Flickable {
+        x: 0px; y: root.note-h;
+        width: root.width;
+        height: root.height - root.note-h;
+        interactive: false;
+        content-height: root.rows-count * (root.card-h + root.gap);
+        content-y: min(0px, max(-(self.content-height - self.height),
+            root.card-h + root.gap > self.height ? -root.current-row * (root.card-h + root.gap) : -(root.current-row + 1) * (root.card-h + root.gap) + self.height));
+        for card[index] in ModsModel.cards: ModCard {
+            x: mod(index, root.cols) * (root.card-w + root.gap);
+            y: floor(index / root.cols) * (root.card-h + root.gap);
+            width: root.card-w;
+            height: root.card-h;
+            item: card;
+            current: index == ModsModel.selected-card && (ModsModel.focus-zone == 2 || ModsModel.card-detail-open);
+            activated => { ModsModel.card-activated(index); }
+            pointer-entered => { ModsModel.card-selected(index); }
+        }
+    }
+    if grid.content-height > grid.height: Rectangle {
+        x: root.width - 4px;
+        y: grid.y + clamp(-grid.content-y / max(1px, grid.content-height - grid.height), 0, 1) * (grid.height - self.height);
+        width: 3px;
+        height: max(24px, grid.height * grid.height / max(1px, grid.content-height));
+        background: Theme.bfe-scroll;
+    }
+    if ModsModel.card-detail-open: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        background: Theme.dialog-backdrop;
+        TouchArea { clicked => { ModsModel.detail-closed(); } }
+        ModDetail {
+            x: (parent.width - self.width) / 2;
+            y: 0px;
+            width: min(parent.width, max(560px, parent.width * 0.72));
+            height: parent.height;
+            show-primary: true;
+            closable: true;
+            opaque: true;
+            primary-lit: ModsModel.focus-zone == 5 && ModsModel.focus-index == 0;
+            page-lit: ModsModel.focus-zone == 5 && ModsModel.focus-index == 1;
+            close-lit: ModsModel.focus-zone == 5 && ModsModel.focus-index == 2;
+            TouchArea {}
+        }
+    }
+}
+
+component AddBody inherits Rectangle {
+    property <length> gap: max(10px, 1.4 * Theme.vh);
+    add-scroll := Flickable {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        content-height: notes-col.y + notes-col.preferred-height;
+        property <length> drop-h: max(drop-col.preferred-height, min(root.height * 0.50, 320px));
+        drop := Surface {
+            x: 0px; y: 0px; width: add-scroll.width; height: add-scroll.drop-h;
+            chamfer: Theme.eternal ? 18px : 0px;
+            fill: Theme.bfe-panel-bg;
+            // The frame of the drop area: a second, inner line in the accent.
+            Rectangle {
+                x: 10px; y: 10px; width: parent.width - 20px; height: parent.height - 20px;
+                border-width: 1px;
+                border-color: Theme.bfe-accent.transparentize(0.45);
+                border-radius: Theme.bf2 ? 10px : Theme.bf1 ? 3px : 0px;
+            }
+            drop-col := VerticalLayout {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                alignment: center;
+                padding-top: 18px;
+                padding-bottom: 18px;
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: max(4px, 0.9 * Theme.vh);
+                Text {
+                    text: "\u{2913}";
+                    font-size: max(22px, min(48px, 5 * Theme.vh));
+                    color: Theme.bfe-accent;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "DROP A MOD HERE";
+                    font-family: Theme.font-family;
+                    font-size: Theme.heading-font-size * 1.25;
+                    font-weight: 800;
+                    letter-spacing: 0.2 * self.font-size;
+                    color: Theme.bfe-text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: ModsModel.drop-line;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    font-weight: 500;
+                    color: Theme.bfe-text-dim;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 1.2 * Theme.vw;
+                    padding-top: max(4px, 0.6 * Theme.vh);
+                    PageButton {
+                        label: "CHOOSE AN ARCHIVE";
+                        variant: ButtonVariant.small;
+                        highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 0;
+                        focus-on-hover: false;
+                        activated => { ModsModel.pick-archive(); }
+                    }
+                    PageButton {
+                        label: "CHOOSE A FOLDER";
+                        variant: ButtonVariant.small;
+                        highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 1;
+                        focus-on-hover: false;
+                        activated => { ModsModel.pick-folder(); }
+                    }
+                }
+            }
+        }
+        link := Surface {
+            x: 0px; y: drop.height + root.gap;
+            width: add-scroll.width;
+            height: link-col.preferred-height;
+            chamfer: 0px;
+            link-col := VerticalLayout {
+                x: 0px; y: 0px; width: parent.width;
+                padding: max(12px, 1.2 * Theme.vw);
+                spacing: 0.8 * Theme.vh;
+                Text {
+                    text: "OR PASTE A LINK TO THE MOD'S DOWNLOAD";
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    font-weight: 800;
+                    letter-spacing: 0.16 * self.font-size;
+                    color: Theme.bfe-text-faint;
+                }
+                Rectangle {
+                    height: max(Theme.field-height, Theme.button-small-height);
+                    get-button := PageButton {
+                        x: parent.width - self.width;
+                        y: (parent.height - self.height) / 2;
+                        label: "GET";
+                        variant: ButtonVariant.small;
+                        highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 3;
+                        focus-on-hover: false;
+                        activated => { ModsModel.link-submitted(ModsModel.link-draft); }
+                    }
+                    field := InputField {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        width: get-button.x - 1 * Theme.vw;
+                        height: Theme.field-height;
+                        text <=> ModsModel.link-draft;
+                        placeholder: "https://";
+                        font-size: Theme.field-font-size;
+                        visual-state: self.focused ? ControlState.focused : ModsModel.focus-zone == 3 && ModsModel.focus-index == 2 ? ControlState.focused : ControlState.idle;
+                        edited(text) => { ModsModel.link-edited(text); }
+                        accepted(text) => { ModsModel.link-submitted(text); }
+                        changed focused => { ModsModel.link-focused = self.focused; }
+                    }
+                }
+            }
+        }
+        notes-col := VerticalLayout {
+            x: 0px; y: link.y + link.height + root.gap;
+            width: add-scroll.width;
+            spacing: 0.6 * Theme.vh;
+            if ModsModel.add-note != "": Text {
+                text: ModsModel.add-note;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size;
+                font-weight: 600;
+                color: ModsModel.add-note-warn ? Theme.tag-warn-ink : Theme.bfe-note;
+                wrap: word-wrap;
+            }
+            Text {
+                text: ModsModel.formats-line;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size * 0.92;
+                font-weight: 500;
+                color: Theme.bfe-text-faint;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component ModsScreen inherits Rectangle {
+    in property <bool> use-underlay: true;
+    property <bool> tabs-lit: ModsModel.focus-zone == 0;
+    property <bool> compact-strip: frame.body-width < 760px;
+    BackdropMovies {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        use-underlay: root.use-underlay;
+    }
+    frame := ScreenFrame {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        title: "MODS";
+        layout: ScreenLayout.wide;
+        footer-focus-on-hover: false;
+        left-label: "BACK";
+        middle-label: ModsModel.middle-label;
+        right-label: ModsModel.right-label;
+        right-disabled: ModsModel.right-disabled;
+        left-highlighted: ModsModel.focus-zone == 4 && ModsModel.focus-index == 0;
+        middle-highlighted: ModsModel.focus-zone == 4 && ModsModel.focus-index == 1;
+        right-highlighted: ModsModel.focus-zone == 4 && ModsModel.focus-index == 2;
+        left-activated => { ModsModel.footer-activated(0); }
+        middle-activated => { ModsModel.footer-activated(1); }
+        right-activated => { ModsModel.footer-activated(2); }
+
+        property <length> status-h: (ModsModel.status != "" ? 1.8 * Theme.note-font-size : 0px)
+            + (ModsModel.waiting-title != "" ? banner.height + 0.8 * Theme.vh : 0px);
+        tabs := TabStrip {
+            x: 0px; y: 0px; width: frame.body-width;
+            PageTab {
+                label: "FEATURED";
+                selected-tab: ModsModel.tab == 0;
+                focus-on-hover: false;
+                visual-state: root.tabs-lit && ModsModel.focus-index == 0 ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
+                activated => { ModsModel.tab-chosen(0); }
+            }
+            PageTab {
+                label: "INSTALLED";
+                badge: ModsModel.installed-badge;
+                selected-tab: ModsModel.tab == 1;
+                focus-on-hover: false;
+                visual-state: root.tabs-lit && ModsModel.focus-index == 1 ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
+                activated => { ModsModel.tab-chosen(1); }
+            }
+            PageTab {
+                label: "ADD A MOD";
+                selected-tab: ModsModel.tab == 2;
+                focus-on-hover: false;
+                visual-state: root.tabs-lit && ModsModel.focus-index == 2 ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
+                activated => { ModsModel.tab-chosen(2); }
+            }
+        }
+        // The game the Featured and Installed tabs show: at the strip's right end,
+        // or on its own row below on narrow windows so it never collides with the tabs.
+        if ModsModel.tab != 2: HorizontalLayout {
+            width: self.preferred-width;
+            height: self.preferred-height;
+            x: root.compact-strip ? 0px : frame.body-width - self.width;
+            y: root.compact-strip ? tabs.height + 6px : (tabs.height - 2px - self.height) / 2;
+            spacing: 4px;
+            for game[gi] in ModsModel.games: Interaction {
+                focus-on-hover: false;
+                width: game-label.preferred-width + 22px;
+                height: game-label.preferred-height + 10px;
+                property <bool> chosen: gi == ModsModel.game-index;
+                property <bool> lit: root.tabs-lit && ModsModel.focus-index == 3 + gi;
+                activated => { ModsModel.game-chosen(gi); }
+                Rectangle {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    background: parent.chosen ? Theme.bfe-dialog-bg : parent.hovered ? Theme.bfe-list-hover : Theme.bfe-pill-bg;
+                    border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 3px : 0px;
+                    border-width: parent.lit ? 2px : 1px;
+                    border-color: parent.lit ? Theme.bfe-value-focus : parent.chosen ? Theme.bfe-accent : Theme.bfe-row-line;
+                }
+                game-label := Text {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    text: game;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    font-weight: 700;
+                    letter-spacing: 0.12 * self.font-size;
+                    color: parent.chosen ? Theme.bfe-text : Theme.bfe-text-dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        property <length> body-y: tabs.height + (root.compact-strip && ModsModel.tab != 2 ? 36px : 0px) + 1.4 * Theme.vh;
+        property <length> body-h: frame.body-height - self.body-y - self.status-h;
+        if ModsModel.tab == 0: FeaturedBody {
+            x: 0px; y: parent.body-y; width: frame.body-width; height: parent.body-h;
+        }
+        if ModsModel.tab == 1: InstalledBody {
+            x: 0px; y: parent.body-y; width: frame.body-width; height: parent.body-h;
+        }
+        if ModsModel.tab == 2: AddBody {
+            x: (frame.body-width - self.width) / 2; y: parent.body-y;
+            width: min(frame.body-width, 980px); height: parent.body-h;
+        }
+        banner := Surface {
+            visible: ModsModel.waiting-title != "";
+            x: 0px;
+            y: frame.body-height - self.height - (ModsModel.status != "" ? 1.8 * Theme.note-font-size : 0px);
+            width: frame.body-width;
+            height: banner-col.preferred-height;
+            chamfer: 0px;
+            fill: Theme.bfe-row-focus;
+            edge: { width: 1px, color: Theme.bfe-accent };
+            // A dot that breathes while the folder is watched.
+            Rectangle {
+                x: max(12px, 1.2 * Theme.vw);
+                y: (parent.height - self.height) / 2;
+                width: 10px; height: 10px;
+                border-radius: 5px;
+                background: Theme.bfe-accent.transparentize(0.6 * abs(mod(ModsModel.sheet-tick, 90) - 45) / 45);
+            }
+            banner-col := VerticalLayout {
+                x: max(12px, 1.2 * Theme.vw) + 22px;
+                width: parent.width - self.x - 12px;
+                padding-top: 0.8 * Theme.vh;
+                padding-bottom: 0.8 * Theme.vh;
+                spacing: 2px;
+                Text {
+                    text: ModsModel.waiting-title;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    font-weight: 800;
+                    letter-spacing: 0.16 * self.font-size;
+                    color: Theme.bfe-accent;
+                    overflow: elide;
+                }
+                Text {
+                    text: ModsModel.waiting-text;
+                    font-family: Theme.font-family;
+                    font-size: Theme.note-font-size;
+                    font-weight: 500;
+                    color: Theme.bfe-text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if ModsModel.status != "": Text {
+            x: 0px; y: frame.body-height - 1.8 * Theme.note-font-size;
+            width: frame.body-width; height: 1.8 * Theme.note-font-size;
+            text: ModsModel.status;
+            font-family: Theme.font-family;
+            font-size: Theme.note-font-size;
+            font-weight: 600;
+            color: ModsModel.status-warn ? Theme.tag-warn-ink : Theme.bfe-note;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// The sheet: one surface for "about to install", progress, a question before removing, and errors.
+export component ModsSheetOverlay inherits Rectangle {
+    background: Theme.popup-backdrop;
+    TouchArea {}
+    property <length> pad: max(16px, 2.2 * Theme.vw);
+    box := Surface {
+        property <int> made-popup: -1;
+        init => { self.made-popup = Motion.popups; }
+        property <float> pop: self.made-popup == Motion.popups ? Motion.popup-in : 1;
+        transform-scale: 0.94 + 0.06 * min(1, self.pop);
+        fade: min(1, self.pop);
+        width: min(820px, 94 * Theme.vw);
+        height: min(parent.height - 6 * Theme.vh, col.preferred-height);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        fill: Theme.bfe-dialog-bg;
+        col := VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding: root.pad;
+            spacing: 1.2 * Theme.vh;
+            HorizontalLayout {
+                spacing: root.pad;
+                if ModsModel.sheet-has-picture || ModsModel.sheet-mark != "": ModPicture {
+                    width: min(240px, 28 * Theme.vw);
+                    height: self.width * 9 / 16;
+                    has-picture: ModsModel.sheet-has-picture;
+                    picture: ModsModel.sheet-picture;
+                    mark: ModsModel.sheet-mark;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0.4 * Theme.vh;
+                    if ModsModel.sheet-eyebrow != "": Text {
+                        text: ModsModel.sheet-eyebrow;
+                        font-family: Theme.font-family;
+                        font-size: Theme.note-font-size * 0.9;
+                        font-weight: 800;
+                        letter-spacing: 0.22 * self.font-size;
+                        color: ModsModel.sheet-error ? Theme.tag-warn-ink : Theme.bfe-accent;
+                    }
+                    Text {
+                        text: ModsModel.sheet-title;
+                        font-family: Theme.font-family;
+                        font-size: Theme.popup-font-size * 1.15;
+                        font-weight: 800;
+                        letter-spacing: 0.04 * self.font-size;
+                        color: Theme.bfe-text;
+                        wrap: word-wrap;
+                    }
+                    if ModsModel.sheet-text != "": Text {
+                        text: ModsModel.sheet-text;
+                        font-family: Theme.font-family;
+                        font-size: Theme.note-font-size * 1.05;
+                        font-weight: 500;
+                        color: Theme.bfe-text-dim;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if ModsModel.sheet-facts.length > 0 || ModsModel.sheet-warnings.length > 0: sheet-scroll := Flickable {
+                height: min(sheet-body.preferred-height, max(84px, root.height * 0.42));
+                content-height: sheet-body.preferred-height;
+                sheet-body := VerticalLayout {
+                    width: sheet-scroll.width - 6px;
+                    spacing: 0.9 * Theme.vh;
+                    if ModsModel.sheet-facts.length > 0: GridLayout {
+                        spacing-horizontal: 1.6 * Theme.vw;
+                        spacing-vertical: 0.6 * Theme.vh;
+                        for fact[fi] in ModsModel.sheet-facts: Rectangle {
+                            row: fi;
+                            col: 0;
+                            height: max(fact-label.preferred-height, fact-value.preferred-height);
+                            fact-label := Text {
+                                x: 0px; y: 0px; width: min(170px, 22 * Theme.vw);
+                                text: fact.label;
+                                font-family: Theme.font-family;
+                                font-size: Theme.note-font-size * 0.88;
+                                font-weight: 800;
+                                letter-spacing: 0.16 * self.font-size;
+                                color: Theme.bfe-text-faint;
+                                wrap: word-wrap;
+                            }
+                            fact-value := Text {
+                                x: fact-label.width + 12px; y: 0px; width: parent.width - self.x;
+                                text: fact.value;
+                                font-family: Theme.font-family;
+                                font-size: Theme.note-font-size * 1.02;
+                                font-weight: 500;
+                                color: fact.warn ? Theme.tag-warn-ink : Theme.bfe-text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    for warning in ModsModel.sheet-warnings: Text {
+                        text: "\u{26a0}  " + warning;
+                        font-family: Theme.font-family;
+                        font-size: Theme.note-font-size;
+                        font-weight: 600;
+                        color: Theme.ping-bar-q2;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if ModsModel.sheet == "progress": VerticalLayout {
+                spacing: 0.9 * Theme.vh;
+                HorizontalLayout {
+                    spacing: 6px;
+                    for step in ModsModel.sheet-steps: VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            height: 3px;
+                            background: step.state == 2 ? Theme.bfe-accent : step.state == 1 ? Theme.bfe-value-focus : step.state == 3 ? Theme.tag-warn-ink : Theme.bfe-row-line;
+                        }
+                        Text {
+                            text: step.label;
+                            font-family: Theme.font-family;
+                            font-size: Theme.note-font-size * 0.82;
+                            font-weight: 800;
+                            letter-spacing: 0.12 * self.font-size;
+                            color: step.state == 0 ? Theme.bfe-text-faint : step.state == 3 ? Theme.tag-warn-ink : Theme.bfe-text;
+                            overflow: elide;
+                        }
+                    }
+                }
+                track := Rectangle {
+                    height: max(10px, 1.2 * Theme.vh);
+                    background: Theme.bfe-ticket-track;
+                    border-radius: Theme.bfe-track-radius;
+                    // The stripe's ends, kept inside the track (no clip: see ModPicture).
+                    property <float> head: mod(ModsModel.sheet-tick, 120) / 120 * 1.3 - 0.3;
+                    if !ModsModel.sheet-indeterminate: Rectangle {
+                        x: 0px; y: 0px;
+                        width: parent.width * clamp(ModsModel.sheet-fraction, 0, 1);
+                        height: parent.height;
+                        background: ModsModel.sheet-error ? Theme.tag-warn-ink : Theme.bfe-accent;
+                        border-radius: Theme.bfe-track-radius;
+                        animate width { duration: 180ms; }
+                    }
+                    if ModsModel.sheet-indeterminate: Rectangle {
+                        x: parent.width * max(0, parent.head);
+                        y: 0px;
+                        width: parent.width * max(0, min(1, parent.head + 0.3) - max(0, parent.head));
+                        height: parent.height;
+                        background: @linear-gradient(90deg, transparent 0%, Theme.bfe-accent 50%, transparent 100%);
+                    }
+                }
+                HorizontalLayout {
+                    Text {
+                        text: ModsModel.sheet-detail;
+                        font-family: Theme.font-family;
+                        font-size: Theme.note-font-size;
+                        font-weight: 500;
+                        color: Theme.bfe-text-dim;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: ModsModel.sheet-eta;
+                        font-family: Theme.font-family;
+                        font-size: Theme.note-font-size;
+                        font-weight: 700;
+                        color: Theme.bfe-text;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 1.2 * Theme.vw;
+                padding-top: 0.6 * Theme.vh;
+                if ModsModel.sheet-cancel != "": PageButton {
+                    label: ModsModel.sheet-cancel;
+                    variant: ButtonVariant.small;
+                    highlighted: ModsModel.sheet-button == 1;
+                    focus-on-hover: false;
+                    accept-sound: MenuSound.back;
+                    activated => { ModsModel.sheet-chosen(1); }
+                }
+                if ModsModel.sheet-accept != "": PageButton {
+                    label: ModsModel.sheet-accept;
+                    variant: ButtonVariant.small;
+                    highlighted: ModsModel.sheet-button == 0;
+                    focus-on-hover: false;
+                    activated => { ModsModel.sheet-chosen(0); }
+                }
+            }
+        }
+    }
+}

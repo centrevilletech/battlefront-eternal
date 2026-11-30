@@ -26,6 +26,7 @@ pub(super) fn draw(
             !b.reticle.is_empty() || !b.slots.iter().flatten().any(|s| s.kind == SlotKind::Saber)
         });
     names(p, v);
+    flag_world_marks(p, v);
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
@@ -142,6 +143,55 @@ fn names(p: &mut Painter<'_>, v: &BattleView<'_>) {
         let mut color = team_color(tag.friendly);
         color[3] *= f64::from(tag.alpha);
         p.set_line(setting, at, [0., 0.], color, format_args!("{}", tag.name));
+    }
+}
+
+/// On-screen world flag indicators: the downward triangle (`hud_target_flag_onscreen`) above
+/// another carrier's head in the carrier's team color, and the return countdown above a
+/// dropped flag in the flag's team color.
+fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>) {
+    if v.flags.is_empty() {
+        return;
+    }
+    p.place(CENTRE);
+    let setting = Setting {
+        font: "gamefont_small",
+        align: 2,
+        valign: 1,
+        shadow: true,
+        scale: 1.,
+        spacing: super::paint::TEXT_SPACING,
+    };
+    for flag in v.flags {
+        let Some(screen) = flag.screen else {
+            continue;
+        };
+        let at = p.viewport_point([f64::from(screen[0]), f64::from(screen[1])]);
+        let t = ((f64::from(flag.screen_distance) - 15.0) / 65.0).clamp(0.0, 1.0);
+        let scale = 1.0 - 0.5 * t;
+        let w = 34.0 * scale;
+        let h = 40.0 * scale;
+        if let Some(carrier_team) = flag.carrier_team {
+            if flag.carried_by_player {
+                continue;
+            }
+            let mut color = team_color(carrier_team == v.team);
+            color[3] = 0.9;
+            p.icon([at[0] - w * 0.5, at[1] - h, w, h], "hud_target_flag_onscreen", color);
+        } else if flag.dropped {
+            let mut color = if flag.team == 0 {
+                [1.0, 0.85, 0.25, 0.95]
+            } else {
+                team_color(flag.team == v.team)
+            };
+            color[3] = 0.95;
+            if let Some(secs) = flag.home_in.filter(|s| s.is_finite() && *s > 0.0) {
+                let count = secs.ceil() as u32;
+                p.set_line(setting, at, [0., 0.], color, format_args!("{count}"));
+            } else {
+                p.icon([at[0] - w * 0.5, at[1] - h, w, h], "hud_target_flag_onscreen", color);
+            }
+        }
     }
 }
 

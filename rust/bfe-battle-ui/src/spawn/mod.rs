@@ -10,6 +10,7 @@
 pub mod controller;
 pub mod input;
 pub mod layout;
+pub mod map_scale;
 pub mod model;
 pub mod policy;
 pub mod view;
@@ -19,6 +20,12 @@ pub use input::{SpawnHitTarget, SpawnInput, SpawnInputAction, TAB_REPEAT};
 pub use layout::{
     classic_layout, spawn_layout_for_family, ClassSlotLayout, ClassicSpawnLayout, COMMIT_WAIT,
     SLOTS,
+};
+pub use map_scale::{
+    classic_map_metrics, place_spawn_labels, spawn_map_metrics, LabelInput, PlacedLabel,
+    SpawnMapMetrics, DEFAULT_POST_MAP_SCALE, MAX_HIT_PHYS, MAX_ICON_PHYS, MAX_LABEL_FONT_PHYS,
+    MAX_RING_PHYS, MIN_HIT_LOGICAL, MIN_HIT_PHYS, MIN_ICON_PHYS, MIN_LABEL_FONT_PHYS,
+    MIN_RING_PHYS,
 };
 pub use model::{
     choose_frontline_post, human_entry, queue_human_command, CameraShot, HumanCommand,

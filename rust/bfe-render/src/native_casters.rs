@@ -221,11 +221,7 @@ impl Casters {
                 output.fill(0.);
                 output[S::D_PROGRAM] = program.id as f64;
                 output[S::D_GEOMETRY] = row[I::REC_GEOMETRY];
-                let (first, indices) = geometry
-                    .groups
-                    .get(group)
-                    .copied()
-                    .unwrap_or((0, geometry.index_count));
+                let (first, indices) = geometry.draw_range(group, true);
                 output[S::D_START] = first as f64;
                 output[S::D_COUNT] = indices as f64;
                 output[S::D_SIDE] = (row[I::REC_FLAGS] as u32 & 3) as f64;

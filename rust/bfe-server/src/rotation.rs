@@ -1,7 +1,7 @@
 //! rotate's playlist position, fresh match token and admission deadline.
 //! Scheduling is cold: keep the finished world visible until its delay expires.
 use bfe_server::{
-    config::{check_families, entry_has_content, names_swbf2, query_for_rotation_family, rotation_family, with_ai_settings, with_friendly_fire, ServerConfig},
+    config::{check_families, entry_has_content_with, names_swbf2, played_entry, query_for_rotation_family, rotation_family, with_ai_settings, with_friendly_fire, ServerConfig},
     local_server::{random_match_hex, with_match_param},
 };
 use std::time::{Duration, Instant};
@@ -31,7 +31,8 @@ fn present_from(config: &ServerConfig, first: usize) -> usize {
         return first;
     }
     let order = (0..rotation.len()).map(|step| (first + step) % rotation.len());
-    let Some(index) = order.clone().find(|index| entry_has_content(&config.data, &rotation[*index], &config.ai)) else {
+    let mods = config.mods_path();
+    let Some(index) = order.clone().find(|index| entry_has_content_with(&config.data, &mods, &rotation[*index], &config.ai)) else {
         return first;
     };
     for passed in order.take_while(|at| *at != index) {
@@ -71,6 +72,8 @@ impl Rotation {
         let index = present_from(config, (self.index + usize::from(advance)) % config.rotation.len());
         let mut active = config.clone();
         active.rotation.rotate_left(index);
+        // The battle and its announcement name the era a 2005 entry that left it empty plays.
+        active.rotation[0] = played_entry(&active.data, &active.rotation[0]);
         let family = rotation_family(&active.rotation[0]);
         check_families(&active.rotation[..1], active.gate)?;
         let token = random_match_hex();

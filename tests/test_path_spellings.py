@@ -49,6 +49,13 @@ LITERALS = (
 # (module, text on the site's source line) -> why the host spelling is
 # correct there. Every entry must match a live site; see the test.
 ALLOWED = {
+    ("zero_mod2", "MOD_SIDE_DIR] = str(joined)"):
+        "the folder of a mod run's joined army archives, handed to the steps "
+        "it starts in their environment; never written into a prepared file",
+    ("zero_mod2", "os.pathsep.join(str(p) for p in parents"):
+        "the game's army archives a mod's armies take parent classes from, "
+        "handed to the steps in their environment; never written into a "
+        "prepared file",
     ("enhance_audio", "loop, str(OUT), digest)"):
         "a worker-process job tuple naming this machine's absolute output "
         "folder; the worker opens it as a path and it is never written "

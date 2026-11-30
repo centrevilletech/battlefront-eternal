@@ -60,7 +60,7 @@ Steam versions of both originals are the reference for behavior. Multiplayer is 
 | Official services are run by the project, and anyone can run their own | The master's web endpoints sit behind an ordinary HTTPS reverse proxy; the relay uses separate ports; capacity and abuse limits remain necessary |
 | MULTIPLAYER offers LAN and ONLINE | Also direct connect by address, as the original had; the original's screens and strings where they fit |
 | The server browser shows whether this player connects directly or through a relay | Today it shows the server's relay policy; planned: per-player path checks, explicit unchecked/checking states, actual active path shown while connected |
-| ONLINE lists servers from a master server at `online.battlefronteternal.com`; settings can point at any other | The master also does signaling, player identity and relay credentials; a client can list several masters and merge them |
+| ONLINE lists servers from a master server at `online.battlefronteternal.com`; settings can point at any other | The master also does signaling, player identity and relay credentials; planned: a client listing several masters and merging them |
 | The master is open source, ships as a Docker container, and runs HTTPS over IPv4 and IPv6 from day one | Its own public repository; a Compose file behind an HTTPS reverse proxy, plus a compatible relay stack |
 | Linux dedicated servers: one install, runs as a service, a menu instead of config files | `bfeserver`: a native Rust service running the client's own simulation, a systemd service, with a numbered setup menu (`bfeserver` with no arguments); the fuller menu below is planned |
 | Direct connections to a public IPv4 or IPv6 address; otherwise through `relay.battlefronteternal.com` | Native encrypted UDP (BFE-UDP/1, protocol 5) replaced WebRTC; direct, hole punching, then relay |
@@ -379,8 +379,8 @@ server first, with bounded background checks for visible rows; do not allocate
 relay sessions for the entire list. A direct ping alone does not prove the
 authenticated game connection will work. Mark DIRECT or RELAY only once the
 transport confirms a usable path; cache results briefly and invalidate them
-when either endpoint or the local network changes. A master reachability result
-or relay policy is only a hint.
+when either endpoint or the local network changes. A listed endpoint (the master
+does not check it) or relay policy is only a hint.
 
 GAME INFO would show Direct (IPv4/IPv6) or Relay (relay location, when
 available), and the measured round trip over that path. Hole-punched
@@ -419,7 +419,6 @@ flowchart LR
   R["Relay: relay.battlefronteternal.com"]
   C -->|"HTTPS list and details, WSS signaling"| M
   S -->|"HTTPS register and heartbeat, WSS signaling"| M
-  M -.->|"UDP reachability probe"| S
   C ==>|"Encrypted datagrams, direct IPv4 or IPv6"| S
   C ==>|"Encrypted datagrams, relayed"| R
   R ==>|"relayed"| S
@@ -486,7 +485,7 @@ not positions. This section adds what the network changes.
   2005 movement rule from it.
 - **Everyone else** is interpolated between received snapshots on a playout
   clock that follows measured jitter.
-- **Snapshot rate**: 30 Hz online (every second simulation tick) against the
+- **Snapshot rate**: 20 Hz online (every third simulation tick) against the
   60 Hz simulation, each snapshot delta-encoded against the last one the
   client acknowledged
   ([docs/snapshot-delta-design.md](docs/snapshot-delta-design.md)). Rendering
@@ -640,8 +639,8 @@ Required behavior, as implemented:
 
 One transport interface separates this choice from the simulation and wire
 schema (`rust/bfe-transport`). The relay path works through coturn because only
-the server (or a client launched with `relay=always`) speaks TURN, over a UDP
-allocation; the other end sends plain UDP to the relayed address. TURN over TCP
+the server speaks TURN, over a UDP allocation; the client sends plain UDP to the
+relayed address. TURN over TCP
 or TLS for networks that block UDP is not implemented on the native transport;
 those players cannot join until it is.
 
@@ -654,9 +653,10 @@ reached:
   that differs from its own address.
 - **IPv6**: its global addresses. It advertises the stable one, not the
   temporary privacy addresses, which rotate.
-- **Reachability**: after the server registers, the master probes each
-  advertised address and port from outside and reports whether IPv4 and IPv6
-  are reachable.
+- **Reachability**: the master lists the addresses a server advertises without
+  probing them (each listed endpoint says `verified: false`); whether a path
+  works is found by connecting. An outside probe of each advertised address is
+  planned.
 - **Home routers**: automatic port mapping (PCP, then NAT-PMP, then UPnP) is
   planned. Today an operator opens the game port (UDP and TCP 18451 by default,
   see [docs/native-udp-transport.md](docs/native-udp-transport.md)) or sets the
@@ -664,7 +664,7 @@ reached:
   upstream carrier NAT; relay fallback remains required.
 
 Then the native transport's connect tries, at once (the initial authentic
-handshake reply wins, direct paths given a 60 ms lead):
+handshake reply wins):
 
 1. **Direct**, over whichever address family both sides have. IPv6 often works
    where IPv4 sits behind carrier-grade NAT.
@@ -1132,7 +1132,7 @@ explicit.
 | `DELETE /v1/servers/{id}` | Clean shutdown |
 | `GET /v1/servers` | The list: compact, cached, with an ETag |
 | `GET /v1/servers/{id}` | Details: players, rotation, rules, sponsor |
-| `GET /v1/whoami` | The caller's address as the master sees it; `v4.` and `v6.` host names give each family |
+| `GET /v1/whoami` | The caller's address as the master sees it |
 | `WSS /v1/signal` | Connection rendezvous/signaling. Servers keep one open |
 | `POST /v1/relay-credentials` | Short-lived credentials for the chosen relay |
 | `POST /v1/reports` | Report a player or a server |
@@ -1148,9 +1148,9 @@ servers.
 - A server can list only addresses that answered the probe, or the address it
   connects from. Otherwise anyone could list a victim's address and aim every
   client's pings at it. Master server lists have been abused that way.
-- The master probes only registering addresses, and slowly. It must not
-  become a traffic cannon itself.
-- Rate limits per IPv4 address and per IPv6 /64 and /56, since one machine
+- The master does not probe addresses today; the planned probe must reach only
+  registering addresses, and slowly, so it never becomes a traffic cannon itself.
+- Rate limits per IPv4 address and per IPv6 /64, since one machine
   can have billions of IPv6 addresses. There's a cap on servers per address,
   raised for verified operators such as hosting companies.
 - A server is its key, not its address. Favorites and bans survive address
@@ -1160,8 +1160,9 @@ servers.
 
 ### Federation
 
-The client keeps a list of masters, official first, and merges what they
-list; a server can register with several. GameSpy's shutdown in 2014 took the
+Today the client and a server each use one master, the official one unless
+settings name another (`BFE_MASTER_URL`). Planned: a client list of masters,
+official first, merged, and a server registering with several. GameSpy's shutdown in 2014 took the
 original's online play with it. If the official service ever goes away, the
 game keeps working with any community master.
 

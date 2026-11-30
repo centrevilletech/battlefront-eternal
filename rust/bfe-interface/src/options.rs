@@ -350,6 +350,17 @@ pub fn choices_of(spec: &OptionSpec) -> &'static [ChoiceItem] {
     spec.choices
 }
 
+/// Interface scale choices (`interfaceScale`).
+const CHOICES_INTERFACE_SCALE: [ChoiceItem; 7] = [
+    ChoiceItem::s("auto", "AUTOMATIC"),
+    ChoiceItem::s("0.75", "75%"),
+    ChoiceItem::s("1", "100%"),
+    ChoiceItem::s("1.25", "125%"),
+    ChoiceItem::s("1.5", "150%"),
+    ChoiceItem::s("1.75", "175%"),
+    ChoiceItem::s("2", "200%"),
+];
+
 /// Frame rate cap choices (`frameLimit` / `FPS("DISPLAY")`).
 const CHOICES_FRAME_LIMIT: [ChoiceItem; 6] = [
     // Paced to the display's native refresh rate (`"0"` -> `"DISPLAY"`).
@@ -626,7 +637,7 @@ impl OptionSpec {
 }
 
 /// All 57 option specifications in exact `src/menus/options.js` order.
-pub const OPTIONS: [OptionSpec; 66] = [
+pub const OPTIONS: [OptionSpec; 67] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -791,6 +802,16 @@ pub const OPTIONS: [OptionSpec; 66] = [
         ApplyMode::Live,
         None,
         &CHOICES_DISPLAY_MODE,
+    ),
+    // 14b2. `interfaceScale`: logical UI scale (`auto` follows display scale and high-density panels).
+    OptionSpec::choice(
+        "interfaceScale",
+        "video",
+        "INTERFACE SCALE",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_INTERFACE_SCALE,
     ),
     // 14c. `fieldOfView`: the degrees a 16:9 window shows across a soldier's chase view (`65..120`).
     // Default: `81`, both games' 4:3 view keeping its height on a wider window; 65 is the
@@ -1412,7 +1433,7 @@ pub const OPTIONS: [OptionSpec; 66] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 66] = [
+pub const OPTION_KEYS: [&str; 67] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1431,6 +1452,7 @@ pub const OPTION_KEYS: [&str; 66] = [
     // 14..26: Video quality preset, frame pacing, upscaling, shadows, textures, water, and distance.
     "performancePreset",
     "displayMode",
+    "interfaceScale",
     "fieldOfView",
     "vehicleFieldOfView",
     "flightFieldOfView",
@@ -1571,6 +1593,7 @@ pub fn option_note(
         }
         .to_string(),
         "fieldOfView" => "DEGREES ACROSS A 16:9 SCREEN. 81 IS THE GAME VIEW, WIDER ON WIDE SCREENS".to_string(),
+        "interfaceScale" => "AUTOMATIC FOLLOWS DISPLAY SCALE AND KEEPS HIGH-DENSITY SCREENS READABLE".to_string(),
         "vehicleFieldOfView" => "100%: EACH VEHICLE AND TURRET AS THE GAME HAS IT".to_string(),
         "flightFieldOfView" => "100%: EACH STARFIGHTER AS THE GAME HAS IT".to_string(),
         "weaponFieldOfView" => "OFF: YOUR WEAPON KEEPS ITS OWN SIZE IN FIRST PERSON".to_string(),
@@ -1703,7 +1726,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 68);
+        assert_eq!(DEFAULTS.len(), 69);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

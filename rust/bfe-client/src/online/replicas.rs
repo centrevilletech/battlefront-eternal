@@ -201,6 +201,7 @@ pub struct Replicas {
     pub buildings: super::buildings::Buildings,
     pub animated: super::animated_props::Animated,
     pub items: Box<super::items::Views>,
+    pub flags: Box<super::flags::Flags>,
     models: Vec<Model>,
     classes: Vec<Option<usize>>,
     can_repair: Vec<bool>,
@@ -698,6 +699,7 @@ impl Replicas {
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         let items = Box::new(super::items::Views::new(content, bridge, textures, resources.collision.clone(), resources.world, wire_bounds).await?);
+        let flags = Box::new(super::flags::Flags::new(content, family, bridge, textures, renderer)?);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         let turrets = Box::new(super::turrets::Turrets::new(content, bridge, textures, &combat.effect_names, registry.classes.len() + 1).await?);
@@ -867,6 +869,7 @@ impl Replicas {
             buildings,
             animated,
             items,
+            flags,
             models,
             classes,
             can_repair,
@@ -1754,6 +1757,28 @@ impl Replicas {
             mission.flash_blast_lights(self.tick, |position, rgb, radius, duration| lights.flash(position, rgb, radius, duration));
         }
     }
+    /// Update live 2005 CTF flag models, cloth banners, and lights after 2005 characters are posed.
+    pub(crate) fn present_swbf2_flags(
+        &mut self,
+        receiver: &Receiver,
+        characters: &mut crate::characters::Characters,
+        spectator: bool,
+        own_first_person: bool,
+        bridge: &mut Bridge,
+    ) {
+        self.flags.present(
+            receiver,
+            characters,
+            &self.characters,
+            &self.hud,
+            &self.hulls,
+            &self.light,
+            &mut self.lights,
+            spectator,
+            own_first_person,
+            bridge,
+        );
+    }
     /// Lightning arcs for a 2005 battle whose soldiers live in `Characters` rather than `Units`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_swbf2_arcs(
@@ -2024,10 +2049,13 @@ impl Replicas {
     pub fn haze_drawn(&self) -> bool {
         self.combat.particles.haze_drawn()
     }
-    /// Whether the scene's colour image is half-float: the heat haze's copy
-    /// of the scene is made the same kind.
+    /// Whether the scene's colour image is half-float: the heat haze's, blur
+    /// particles' and fountains' copies of the scene are made the same kind.
     pub fn set_scene_wide(&mut self, wide: bool) {
         self.combat.particles.haze_scene_wide(wide);
+        if let Some(fountains) = &mut self.fountains {
+            fountains.set_scene_wide(wide);
+        }
     }
     // ShieldBubble.facts for a slot's droideka, from its drawn body.
     fn shield_facts(&self, slot: usize) -> super::shields::Facts {
@@ -2514,6 +2542,7 @@ impl Replicas {
         let (records, bones) = self.animated.append(bridge, records, bones);
         crate::shadows::limit_distance(&mut bridge.r.core.input, first, records, 70.);
         let (records, bones) = self.items.append(bridge, records, bones);
+        let (records, bones) = self.flags.append(bridge, records, bones);
         self.combat.append(bridge, records, bones)
     }
 }

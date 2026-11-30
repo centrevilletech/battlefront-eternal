@@ -95,7 +95,7 @@ impl StormHost {
             let dst = if mesh.material.blend == Blend::Additive {glow::ONE} else {glow::ONE_MINUS_SRC_ALPHA};
             let blend = [glow::FUNC_ADD,glow::FUNC_ADD,glow::SRC_ALPHA,dst,glow::SRC_ALPHA,dst];
             let mut layer = item(bridge, "effects/storm-horizon-blended-s2", &mesh.geometry,
-                mesh.material.texture.map(|id| textures[id]), 2 | far::F_BLEND, &blend,
+                mesh.material.texture.map(|id| textures[id]), 2 | far::F_BLEND | far::F_SKY, &blend,
                 -100000. + mesh.material.record["skyLayer"].as_f64().unwrap_or(0.), slot)?;
             layer.follow = serde_json::from_value(mesh.material.record["skyFollow"].clone()).ok();
             horizon.push(layer);

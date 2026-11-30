@@ -3,6 +3,7 @@
 from collections import defaultdict
 import hashlib
 import json
+import os
 import math
 import re
 
@@ -49,7 +50,7 @@ def vehicle_sections(cls, catalog):
             marker = SECTION_MARKERS.get(key.lower())
             if marker and (marker != "BuildingSection" or value.lower() != "body"):
                 break
-            if armed_building and re.fullmatch(r"WeaponName\d*", key):
+            if armed_building and re.fullmatch(r"weaponname\d*", key, re.IGNORECASE):
                 break
         else:
             return None
@@ -211,9 +212,9 @@ def _mounts(sections, geometry, models, weapons):
                 chunk_model = value.lower().removesuffix(".msh")
             elif key in {"DamageEffect", "ThrustEffect", "ContrailEffect"}:
                 anchors.pop(key.removesuffix("Effect") + "AttachPoint", None)
-            if key == "WeaponSection":
+            if key.lower() == "weaponsection":
                 slot, aimer, barrel = value, 0, 0
-            elif match := re.fullmatch(r"WeaponName(\d*)", key):
+            elif match := re.fullmatch(r"weaponname(\d*)", key, re.IGNORECASE):
                 weapon(match[1] or slot)["class"] = value.lower()
             elif key == "NextAimer":
                 aimer, barrel = aimer + 1, 0
@@ -299,7 +300,7 @@ def vehicle_pack(classes, catalog, rigs, shape_table, mesh_table, sources):
         for key, value in props:
             if key == "ChunkGeometryName" and value:
                 names.add(value.lower().removesuffix(".msh"))
-            if re.fullmatch(r"WeaponName\d*", key) and value.lower() not in weapons:
+            if re.fullmatch(r"weaponname\d*", key, re.IGNORECASE) and value.lower() not in weapons:
                 cls_weapon = resolve_class("wpnc", value, catalog)
                 weapons[value.lower()] = _props(cls_weapon) if cls_weapon else []
 
@@ -316,10 +317,24 @@ def vehicle_pack(classes, catalog, rigs, shape_table, mesh_table, sources):
                      "meshes": [i for i, row in enumerate(geom["meshes"]) if value.lower() in
                                 {"collisionmesh", (row["node"] or "").lower()}]})
         cls = classes[name]
-        result[name] = {"base": cls["engineBase"], "model": geometry, "collisionModel": collision,
-                        "properties": cls["props"], "vehicleSections": sections, "collisionSelections": selectors,
-                        **_mounts(sections, geometry, models, weapons)}
+        entry = {"base": cls["engineBase"], "model": geometry, "collisionModel": collision,
+                 "properties": cls["props"], "vehicleSections": sections, "collisionSelections": selectors,
+                 **_mounts(sections, geometry, models, weapons)}
+        if (os.environ.get("BFE_MOD_ADDONS") or os.environ.get("BFE_MOD_REPLACES")) and not fire_points_placed(entry):
+            # A mod's map can place a vehicle whose class only another army's archive holds, without
+            # the model the mission never loads: the game creates no such object (tools/zero_mod2.py).
+            print(f"vehicle {name}: left out, its model is not in the archives the missions read", flush=True)
+            continue
+        result[name] = entry
     return {"family": "swbf2", "version": 1, "classes": result, "models": models}
+
+
+def fire_points_placed(entry):
+    """Every fire point of every seat weapon has a place on the vehicle (a matrix or an offset)."""
+    points = entry.get("points") or []
+    return all(points[i].get("matrix") is not None or points[i].get("offset") is not None
+               for seat in entry.get("seats") or [] for weapon in seat.get("weapons") or []
+               for i in weapon.get("firePoints") or [] if i < len(points))
 
 
 PACK_PATH = "vehicles/vehicles.json"

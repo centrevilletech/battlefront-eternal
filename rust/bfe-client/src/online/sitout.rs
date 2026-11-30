@@ -39,6 +39,9 @@ pub struct SitOut {
     /// The battle query this connection joined.
     pub query: String,
     pub why: Why,
+    /// The server's mod that adds the battle's map, when that is what the player lacks
+    /// (docs/mods-internals.md "Online"): the screen names it.
+    pub needs_mod: Option<String>,
     probe: Option<Probe>,
     // When the join turned out to be for a match the server no longer runs.
     changed_at: Option<f64>,
@@ -46,7 +49,7 @@ pub struct SitOut {
 
 impl SitOut {
     pub fn new(client: LobbyClient, target: String, query: String, why: Why) -> Self {
-        Self { recording:None,client, target, query, why, probe: None, changed_at: None }
+        Self { recording:None,client, target, query, why, needs_mod: None, probe: None, changed_at: None }
     }
 
     /// Pumps the connection and follows the server. `Ok(Some(next))` once the
@@ -112,13 +115,53 @@ impl SitOut {
             }
             return "Spectating scores   [F6] Play".into();
         }
-        format_message(
+        let line = format_message(
             self.client.game(),
             self.why,
             self.client.lobby.notice.as_ref().map(|n| n.reason),
             self.client.lobby.next.is_some(),
+        );
+        match (&self.needs_mod, self.why) {
+            (Some(name), Why::NoMap | Why::OtherData) => mod_message(name, self.client.lobby.next.is_some()),
+            _ => line,
+        }
+    }
+
+    /// True when this sit-out is due to a stock game content fingerprint mismatch
+    /// rather than a missing map, a missing mod, or intentional spectating.
+    pub fn is_content_mismatch(&self) -> bool {
+        self.needs_mod.is_none()
+            && (matches!(self.why, Why::OtherData)
+                || matches!(
+                    self.client.lobby.notice.as_ref().map(|n| n.reason),
+                    Some(Reason::ContentMismatch)
+                ))
+    }
+
+    /// Plain-language explanation shown when jumping from a content-mismatch
+    /// sit-out into YOUR GAME CONTENT (or leaving back to the server browser).
+    pub fn mismatch_notice(&self) -> String {
+        let game = match self.client.game() {
+            GameFamily::Swbf1 => "Battlefront (2004)",
+            GameFamily::Swbf2 => "Battlefront II (2005)",
+        };
+        format!(
+            "Your copy of {game} was prepared differently from this server's. Check or repair your content below, prepare again from your game copy, or import a matching content pack."
         )
     }
+}
+
+/// The sit-out line of a battle on a mod's map the player lacks: the mod's name, cut to fit
+/// the loading screen's line.
+fn mod_message(name: &str, announced: bool) -> String {
+    const ROOM: usize = 20;
+    let shown: String = if name.chars().count() > ROOM {
+        format!("{}...", name.chars().take(ROOM - 3).collect::<String>().trim_end())
+    } else {
+        name.to_string()
+    };
+    let next = if announced { "Next soon." } else { "Joining next." };
+    format!("SITTING OUT: needs mod {shown}. {next}")
 }
 
 fn format_message(
@@ -128,12 +171,21 @@ fn format_message(
     announced: bool,
 ) -> String {
     let data = match game { GameFamily::Swbf1 => game.title(), GameFamily::Swbf2 => "Battlefront II" };
+    let mismatch = matches!(why, Why::OtherData)
+        || matches!((why, notice_reason), (Why::NoMap, Some(Reason::ContentMismatch)));
     let why = match (why, notice_reason) {
         (Why::Spectator, _) => return "Spectating scores   [F6] Play".into(),
         (Why::Unavailable, _) => format!("{data} unavailable"),
         (Why::OtherData, _) | (Why::NoMap, Some(Reason::ContentMismatch)) => format!("other {data} data"),
         (Why::NoMap, _) => format!("no {data} map"),
     };
+    if mismatch {
+        let hint = match game {
+            GameFamily::Swbf1 => "[C] Content",
+            GameFamily::Swbf2 => "[C] Fix content",
+        };
+        return format!("SITTING OUT: {why}. {hint}");
+    }
     let next = if announced { "Next soon." } else { "Joining next." };
     format!("SITTING OUT: {why}. {next}")
 }
@@ -158,6 +210,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    // A battle on a mod's map the player lacks names the mod, cut to fit the same line.
+    #[test]
+    fn a_sit_out_for_a_missing_mod_names_it_within_the_line() {
+        assert_eq!(mod_message("Coruscant: City", false), "SITTING OUT: needs mod Coruscant: City. Joining next.");
+        for announced in [false, true] {
+            let line = mod_message("Ultimate Battlefront: The Clone Wars Edition", announced);
+            assert!(line.starts_with("SITTING OUT: needs mod Ultimate Battlefr..."), "{line}");
+            assert!(line.chars().count() <= 58, "too long ({}): {line}", line.chars().count());
         }
     }
 }

@@ -225,6 +225,7 @@ impl Page {
                     Some(PopupState::Notice { .. }) => 1,
                     Some(PopupState::ConfirmExit { .. }) => 2,
                     Some(PopupState::HostClosePrompt { .. }) => 3,
+                    Some(PopupState::Choice { .. }) => 6,
                 }
             },
         )

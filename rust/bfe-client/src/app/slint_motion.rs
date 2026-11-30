@@ -130,7 +130,7 @@ fn options_page(shell: &ShellHost) -> Option<(&'static str, usize)> {
         "options-video" => "options:video",
         "options-audio" | "options-audio-panel" => "options:audio",
         "options-controls" | bfe_interface::option_pages::PAD_BUTTONS_PAGE => "options:controls",
-        "options-integrations" => "options:integrations",
+        "options-integrations" | super::page_updates::PAGE => "options:integrations",
         _ => "options:page",
     };
     Some((key, base))

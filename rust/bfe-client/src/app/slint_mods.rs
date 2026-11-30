@@ -1,0 +1,942 @@
+//! Projects the mod manager (`mods_manager.rs`) into the `ModsModel` global and
+//! turns the screen's callbacks into the manager's actions. The lists live as long
+//! as the screen host and are only edited (`slint_models::sync_rows`), so a row
+//! keeps its hover and a click in progress from frame to frame.
+
+use super::mods_manager::{
+    byline, entry_coming, entry_display_name, entry_shown_size, game_label, game_tag, https_url,
+    initials, kinds_label, Fact, ModsManager, Outcome, Sheet, Tab, GAMES,
+};
+use super::slint_models::sync_rows;
+use super::slint_ui::{GameUi, ModCardItem, ModFact, ModRowItem, ModStep, ModsModel, Theme};
+use bfe_desktop::mods::{size_text, CatalogueEntry, CatalogueTestStatus};
+use bfe_family::GameFamily;
+use slint::{ComponentHandle, Image, SharedString, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+pub(super) enum ModsAction {
+    Tab(usize),
+    Game(usize),
+    Classic,
+    RowSelected(usize),
+    RowToggled(usize),
+    RowMoved(usize, i32),
+    RowRemoved(usize),
+    CardSelected(usize),
+    CardActivated(usize),
+    DetailPrimary,
+    DetailPage,
+    DetailClosed,
+    PickArchive,
+    PickFolder,
+    LinkEdited(String),
+    LinkSubmitted(String),
+    EmptyActed,
+    Footer(usize),
+    Sheet(usize),
+}
+
+pub(super) struct ModsUi {
+    actions: Rc<RefCell<Vec<ModsAction>>>,
+    rows: Rc<VecModel<ModRowItem>>,
+    cards: Rc<VecModel<ModCardItem>>,
+    detail_facts: Rc<VecModel<ModFact>>,
+    sheet_facts: Rc<VecModel<ModFact>>,
+    sheet_warnings: Rc<VecModel<SharedString>>,
+    sheet_steps: Rc<VecModel<ModStep>>,
+    games: Rc<VecModel<SharedString>>,
+    /// Decoded pictures by file; at most one file is decoded per frame.
+    images: HashMap<PathBuf, Option<Image>>,
+}
+
+pub(super) fn register(root: &GameUi) -> ModsUi {
+    let model = root.global::<ModsModel>();
+    let ui = ModsUi {
+        actions: Rc::new(RefCell::new(Vec::new())),
+        rows: Rc::new(VecModel::default()),
+        cards: Rc::new(VecModel::default()),
+        detail_facts: Rc::new(VecModel::default()),
+        sheet_facts: Rc::new(VecModel::default()),
+        sheet_warnings: Rc::new(VecModel::default()),
+        sheet_steps: Rc::new(VecModel::default()),
+        games: Rc::new(VecModel::default()),
+        images: HashMap::new(),
+    };
+    model.set_rows(ui.rows.clone().into());
+    model.set_cards(ui.cards.clone().into());
+    model.set_detail_facts(ui.detail_facts.clone().into());
+    model.set_sheet_facts(ui.sheet_facts.clone().into());
+    model.set_sheet_warnings(ui.sheet_warnings.clone().into());
+    model.set_sheet_steps(ui.sheet_steps.clone().into());
+    sync_rows(&ui.games, &GAMES.iter().map(|g| SharedString::from(game_label(*g))).collect::<Vec<_>>());
+    model.set_games(ui.games.clone().into());
+
+    let index = |i: i32| i.max(0) as usize;
+    macro_rules! on {
+        ($name:ident, |$a:ident| $make:expr) => {{
+            let q = ui.actions.clone();
+            model.$name(move |$a| q.borrow_mut().push($make));
+        }};
+        ($name:ident, $make:expr) => {{
+            let q = ui.actions.clone();
+            model.$name(move || q.borrow_mut().push($make));
+        }};
+    }
+    on!(on_tab_chosen, |i| ModsAction::Tab(index(i)));
+    on!(on_game_chosen, |i| ModsAction::Game(index(i)));
+    on!(on_classic_toggled, ModsAction::Classic);
+    on!(on_row_selected, |i| ModsAction::RowSelected(index(i)));
+    on!(on_row_toggled, |i| ModsAction::RowToggled(index(i)));
+    {
+        let q = ui.actions.clone();
+        model.on_row_moved(move |i, d| q.borrow_mut().push(ModsAction::RowMoved(index(i), d)));
+    }
+    on!(on_row_removed, |i| ModsAction::RowRemoved(index(i)));
+    on!(on_card_selected, |i| ModsAction::CardSelected(index(i)));
+    on!(on_card_activated, |i| ModsAction::CardActivated(index(i)));
+    on!(on_card_primary, |i| ModsAction::CardActivated(index(i)));
+    on!(on_detail_primary_activated, ModsAction::DetailPrimary);
+    on!(on_detail_page_opened, ModsAction::DetailPage);
+    on!(on_detail_closed, ModsAction::DetailClosed);
+    on!(on_pick_archive, ModsAction::PickArchive);
+    on!(on_pick_folder, ModsAction::PickFolder);
+    on!(on_link_edited, |s| ModsAction::LinkEdited(s.to_string()));
+    on!(on_link_submitted, |s| ModsAction::LinkSubmitted(s.to_string()));
+    on!(on_empty_acted, ModsAction::EmptyActed);
+    on!(on_footer_activated, |i| ModsAction::Footer(index(i)));
+    on!(on_sheet_chosen, |i| ModsAction::Sheet(index(i)));
+    ui
+}
+
+/// Applies what the screen reported. `Leave` when the player chose BACK.
+pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager) -> Outcome {
+    let pending: Vec<ModsAction> = ui.actions.borrow_mut().drain(..).collect();
+    let mut outcome = Outcome::Stay;
+    for action in pending {
+        // A sheet takes every click until it is answered.
+        if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_)) {
+            continue;
+        }
+        match action {
+            ModsAction::Tab(i) => {
+                mgr.set_tab(match i {
+                    0 => Tab::Featured,
+                    2 => Tab::Add,
+                    _ => Tab::Installed,
+                });
+            }
+            ModsAction::Game(i) => mgr.set_game(GAMES[i.min(1)]),
+            ModsAction::Classic => {
+                mgr.zone = super::mods_manager::Zone::Classic;
+                mgr.toggle_classic();
+            }
+            ModsAction::RowSelected(i) => {
+                mgr.row = i;
+                mgr.zone = super::mods_manager::Zone::List;
+            }
+            ModsAction::RowToggled(i) => mgr.toggle_row(i),
+            ModsAction::RowMoved(i, d) => mgr.move_row(i, d),
+            ModsAction::RowRemoved(i) => mgr.ask_remove(i),
+            ModsAction::CardSelected(i) => {
+                if !mgr.card_detail {
+                    mgr.card = i;
+                }
+            }
+            ModsAction::CardActivated(i) => {
+                mgr.card = i;
+                mgr.card_detail = true;
+                mgr.zone = super::mods_manager::Zone::Detail;
+                mgr.detail_cursor = 0;
+            }
+            ModsAction::DetailPrimary => {
+                let card = mgr.card;
+                mgr.card_primary(card);
+            }
+            ModsAction::DetailPage => mgr.open_detail_page(),
+            ModsAction::DetailClosed => {
+                mgr.card_detail = false;
+                mgr.zone = super::mods_manager::Zone::List;
+            }
+            ModsAction::PickArchive => mgr.pick(false),
+            ModsAction::PickFolder => mgr.pick(true),
+            ModsAction::LinkEdited(s) => mgr.link_draft = s,
+            ModsAction::LinkSubmitted(s) => {
+                mgr.link_draft = s.clone();
+                mgr.submit_link(&s);
+            }
+            ModsAction::EmptyActed => mgr.set_tab(Tab::Featured),
+            ModsAction::Footer(i) => {
+                if mgr.footer_activate(i) == Outcome::Leave {
+                    outcome = Outcome::Leave;
+                }
+            }
+            ModsAction::Sheet(i) => mgr.sheet_choose(i),
+        }
+    }
+    outcome
+}
+
+fn facts(list: &[Fact]) -> Vec<ModFact> {
+    list.iter()
+        .map(|f| ModFact { label: f.label.as_str().into(), value: f.value.as_str().into(), warn: f.warn })
+        .collect()
+}
+
+impl ModsUi {
+    /// The decoded picture of `path`, decoding at most one new file per frame (`budget`).
+    fn image(&mut self, path: Option<&Path>, budget: &mut bool) -> Option<Image> {
+        let path = path?;
+        if let Some(known) = self.images.get(path) {
+            return known.clone();
+        }
+        if !*budget {
+            return None;
+        }
+        *budget = false;
+        let image = load_picture(path);
+        self.images.insert(path.to_path_buf(), image.clone());
+        image
+    }
+}
+
+/// A card picture from disk: PNG and JPEG through Slint, WebP (lossy or lossless) decoded here.
+fn load_picture(path: &Path) -> Option<Image> {
+    let bytes = std::fs::read(path).ok()?;
+    if !(bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")) {
+        return Image::load_from_path(path).ok();
+    }
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(&bytes)).ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return None;
+    }
+    let count = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    let alpha = decoder.has_alpha();
+    let mut rgba = vec![0u8; count];
+    let len = if alpha { count } else { count / 4 * 3 };
+    decoder.read_image(&mut rgba[..len]).ok()?;
+    if !alpha {
+        for i in (0..count / 4).rev() {
+            let rgb = [rgba[3 * i], rgba[3 * i + 1], rgba[3 * i + 2]];
+            rgba[4 * i..4 * i + 3].copy_from_slice(&rgb);
+            rgba[4 * i + 3] = 255;
+        }
+    }
+    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
+    Some(Image::from_rgba8(buffer))
+}
+
+fn set_text(current: SharedString, next: &str, set: impl FnOnce(SharedString)) {
+    if current.as_str() != next {
+        set(next.into());
+    }
+}
+
+/// Projects the manager into `ModsModel` (only while the screen is up).
+pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
+    let model = root.global::<ModsModel>();
+    model.set_active(true);
+    let mut budget = true;
+    let theme = root.global::<Theme>();
+    // Cards per row from the window's width: two on a small window, up to five on an ultrawide one.
+    let body = (theme.get_viewport_width() - 2.0 * (theme.get_viewport_width() * 0.03).clamp(20.0, 56.0)).min(1680.0);
+    mgr.card_columns = ((body / 290.0).floor() as usize).clamp(2, 5);
+    model.set_card_columns(mgr.card_columns as i32);
+
+    model.set_tab(mgr.tab.index());
+    model.set_game_index(GAMES.iter().position(|g| *g == mgr.game).unwrap_or(0) as i32);
+    model.set_focus_zone(mgr.zone.index());
+    let focus_index = match mgr.zone {
+        super::mods_manager::Zone::Tabs => mgr.tab_cursor,
+        super::mods_manager::Zone::Add => mgr.add_cursor,
+        super::mods_manager::Zone::Footer => mgr.footer,
+        super::mods_manager::Zone::Detail => mgr.detail_cursor,
+        _ => 0,
+    };
+    model.set_focus_index(focus_index as i32);
+    model.set_focus_action(mgr.action as i32);
+    model.set_classic_only(mgr.classic_only);
+    model.set_classic_available(!mgr.installed.is_empty() || mgr.classic_only);
+    set_text(
+        model.get_classic_line(),
+        if mgr.installed.is_empty() && !mgr.classic_only {
+            "No mods installed: both games play exactly as released."
+        } else if mgr.classic_only {
+            "On: both games play exactly as released. Your mods stay installed for when you turn it off."
+        } else {
+            "Turn on to play both games exactly as released, every mod off. Your mods stay installed."
+        },
+        |s| model.set_classic_line(s),
+    );
+    let count = mgr.installed.len();
+    set_text(model.get_installed_badge(), &if count > 0 { count.to_string() } else { String::new() }, |s| model.set_installed_badge(s));
+
+    // Installed rows of the game shown.
+    let enabled_of_game: Vec<u32> = mgr.shown_rows().iter().filter_map(|m| m.order).collect();
+    let first_order = enabled_of_game.iter().min().copied();
+    let last_order = enabled_of_game.iter().max().copied();
+    // Each row as it shows, with the picture file it still needs decoded.
+    let rows_src: Vec<(ModRowItem, Option<PathBuf>)> = mgr
+        .shown_rows()
+        .iter()
+        .map(|m| {
+            let r = &m.record;
+            let needs_prep = super::mods_manager::record_needs_prepare(r) && !m.prepared_ready;
+            let game_ready = mgr.prepared[usize::from(r.game == GameFamily::Swbf2)];
+            let (status, warn) = if !game_ready {
+                ("GAME NOT PREPARED", true)
+            } else if !r.problems.is_empty() {
+                ("PROBLEM", true)
+            } else if needs_prep {
+                ("NOT PREPARED", true)
+            } else {
+                ("", false)
+            };
+            let bytes = r.archive_bytes.max(r.prepared_bytes);
+            let item = ModRowItem {
+                id: r.id.as_str().into(),
+                name: r.name.as_str().into(),
+                byline: byline(&r.authors).into(),
+                kinds: kinds_label(&r.kinds).into(),
+                size: if bytes > 0.0 { size_text(bytes).into() } else { SharedString::new() },
+                status: status.into(),
+                status_warn: warn,
+                enabled: m.enabled,
+                order: match m.order {
+                    Some(o) if !r.replaces.is_empty() => format!("Load order {}", o + 1).into(),
+                    _ => SharedString::new(),
+                },
+                mark: initials(&r.name).into(),
+                game: SharedString::new(),
+                has_picture: false,
+                picture: Image::default(),
+                can_move_up: m.enabled && m.order.is_some() && m.order != first_order,
+                can_move_down: m.enabled && m.order.is_some() && m.order != last_order,
+                conflict: !mgr.conflicts_of(&r.id).is_empty(),
+            };
+            (item, m.picture_path.clone())
+        })
+        .collect();
+    let mut rows = Vec::with_capacity(rows_src.len());
+    for (mut item, picture) in rows_src {
+        if let Some(image) = ui.image(picture.as_deref(), &mut budget) {
+            item.has_picture = true;
+            item.picture = image;
+        }
+        rows.push(item);
+    }
+    sync_rows(&ui.rows, &rows);
+    model.set_selected_row(mgr.row as i32);
+
+    // Empty states.
+    let (empty_title, empty_line, empty_action) = match mgr.tab {
+        Tab::Installed => {
+            let other = mgr.installed.len() - mgr.shown_rows().len();
+            if let Some(err) = &mgr.error_text {
+                ("YOUR MODS COULD NOT BE READ".to_string(), format!("{err} Your games are not affected."), String::new())
+            } else if other > 0 {
+                (
+                    format!("NO {} MODS YET", game_label(mgr.game)),
+                    format!(
+                        "You have {other} {} mod{} installed: choose {} at the top right to see {}.",
+                        game_label(other_game(mgr.game)),
+                        if other == 1 { "" } else { "s" },
+                        game_label(other_game(mgr.game)),
+                        if other == 1 { "it" } else { "them" }
+                    ),
+                    String::new(),
+                )
+            } else {
+                (
+                    "NO MODS YET".to_string(),
+                    "Mods add maps, armies and sounds made by players. Pick one from Featured, or drop a mod you downloaded onto this window."
+                        .to_string(),
+                    "SEE FEATURED MODS".to_string(),
+                )
+            }
+        }
+        Tab::Featured => {
+            if mgr.catalogue_loading && mgr.catalogue.is_empty() {
+                ("FETCHING THE FEATURED MODS".to_string(), "One moment.".to_string(), String::new())
+            } else if mgr.catalogue.is_empty() {
+                (
+                    "THE FEATURED LIST IS NOT HERE".to_string(),
+                    "It is fetched from battlefronteternal.com and could not be reached. Mods you already have can still be added from ADD A MOD.".to_string(),
+                    String::new(),
+                )
+            } else {
+                (
+                    format!("NO FEATURED {} MODS YET", game_label(mgr.game)),
+                    "The list grows as mods are tested with this game. Choose the other game at the top right.".to_string(),
+                    String::new(),
+                )
+            }
+        }
+        Tab::Add => (String::new(), String::new(), String::new()),
+    };
+    set_text(model.get_empty_title(), &empty_title, |s| model.set_empty_title(s));
+    set_text(model.get_empty_line(), &empty_line, |s| model.set_empty_line(s));
+    set_text(model.get_empty_action(), &empty_action, |s| model.set_empty_action(s));
+
+    // Featured cards of the game shown.
+    let installing = mgr.installing_id().map(str::to_string);
+    let cards_src: Vec<(CatalogueEntry, Option<PathBuf>)> = {
+        let entries: Vec<CatalogueEntry> = mgr.shown_cards().into_iter().cloned().collect();
+        entries
+            .into_iter()
+            .map(|e| {
+                let pic = e.picture_url.clone().and_then(|u| mgr.picture_for(&u));
+                (e, pic)
+            })
+            .collect()
+    };
+    let mut cards = Vec::with_capacity(cards_src.len());
+    for (e, pic) in &cards_src {
+        let image = ui.image(pic.as_deref(), &mut budget);
+        let (state, kind) = if mgr.is_installed(&e.id) {
+            ("INSTALLED", 1)
+        } else if installing.as_deref() == Some(e.id.as_str()) {
+            ("INSTALLING", 3)
+        } else if mgr.waiting_for(&e.id) {
+            ("WAITING FOR THE FILE", 4)
+        } else if entry_coming(e).is_some() {
+            ("COMING", 5)
+        } else if e.is_one_click() {
+            ("INSTALL", 0)
+        } else {
+            ("FROM ITS PAGE", 2)
+        };
+        let (tested, tested_kind) = tested_chip(e.test_status);
+        let needs = mgr.missing_requirements(e);
+        let needs = if let Some(reason) = entry_coming(e) {
+            format!("Coming: needs {reason}")
+        } else if !needs.is_empty() {
+            format!("Needs {}", needs.iter().map(entry_display_name).collect::<Vec<_>>().join(", "))
+        } else {
+            String::new()
+        };
+        let adds = if !e.adds.is_empty() { e.adds.join("; ") } else { e.description.clone() };
+        // A card shows the start of it; the detail shows all of it.
+        let adds = match adds.char_indices().nth(240) {
+            Some((cut, _)) => format!("{}...", adds[..cut].trim_end()),
+            None => adds,
+        };
+        cards.push(ModCardItem {
+            id: e.id.as_str().into(),
+            name: entry_display_name(e).into(),
+            byline: byline(&e.authors).into(),
+            size: size_line(e).into(),
+            adds: adds.into(),
+            needs: needs.into(),
+            state: state.into(),
+            state_kind: kind,
+            tested: tested.into(),
+            tested_kind,
+            mark: initials(&e.name).into(),
+            game: game_tag(e.game).into(),
+            has_picture: image.is_some(),
+            picture: image.unwrap_or_default(),
+        });
+    }
+    sync_rows(&ui.cards, &cards);
+    model.set_selected_card(mgr.card as i32);
+    model.set_card_detail_open(mgr.card_detail);
+    let (note, note_warn) = match (&mgr.catalogue_note, mgr.catalogue_loading) {
+        (Some((n, w)), _) => (n.clone(), *w),
+        (None, true) if !mgr.catalogue.is_empty() => ("Checking for an updated list...".to_string(), false),
+        _ => (String::new(), false),
+    };
+    set_text(model.get_featured_note(), &note, |s| model.set_featured_note(s));
+    model.set_featured_note_warn(note_warn);
+
+    sync_detail(&model, ui, mgr, &cards_src, &mut budget);
+
+    // Add tab.
+    if !model.get_link_focused() && model.get_link_draft().as_str() != mgr.link_draft {
+        model.set_link_draft(mgr.link_draft.as_str().into());
+    }
+    let (add_note, add_warn) = mgr.add_note.clone().unwrap_or_default();
+    set_text(model.get_add_note(), &add_note, |s| model.set_add_note(s));
+    model.set_add_note_warn(add_warn);
+    set_text(
+        model.get_drop_line(),
+        "A mod's archive or its unpacked folder, straight from your downloads. Nothing is installed until you see what it adds.",
+        |s| model.set_drop_line(s),
+    );
+    set_text(
+        model.get_formats_line(),
+        "Reads .zip, .7z and .rar archives and folders, at any depth. Program files (.exe, .dll) are never installed or run.",
+        |s| model.set_formats_line(s),
+    );
+
+    let (waiting_title, waiting_text) = mgr.waiting_text().unwrap_or_default();
+    set_text(model.get_waiting_title(), &waiting_title, |s| model.set_waiting_title(s));
+    set_text(model.get_waiting_text(), &waiting_text, |s| model.set_waiting_text(s));
+    let (status, status_warn) = mgr.status.clone().unwrap_or_default();
+    set_text(model.get_status(), &status, |s| model.set_status(s));
+    model.set_status_warn(status_warn);
+    let (middle, right) = mgr.footer_labels();
+    set_text(model.get_middle_label(), middle, |s| model.set_middle_label(s));
+    set_text(model.get_right_label(), right, |s| model.set_right_label(s));
+
+    sync_sheet(&model, ui, mgr);
+}
+
+/// The tested result as a card shows it: an untried mod is "not tried yet", never broken.
+fn tested_chip(status: CatalogueTestStatus) -> (&'static str, i32) {
+    match status {
+        CatalogueTestStatus::Works => ("TESTED: WORKS", 0),
+        CatalogueTestStatus::WorksWithGaps => ("WORKS WITH GAPS", 1),
+        CatalogueTestStatus::NotYet => ("NOT TRIED YET", 2),
+    }
+}
+
+/// The pinned file's size, or "about" the host's listed size.
+fn size_line(e: &CatalogueEntry) -> String {
+    match entry_shown_size(e) {
+        Some((bytes, true)) => size_text(bytes),
+        Some((bytes, false)) => format!("about {}", size_text(bytes)),
+        None => String::new(),
+    }
+}
+
+fn other_game(game: GameFamily) -> GameFamily {
+    match game {
+        GameFamily::Swbf1 => GameFamily::Swbf2,
+        GameFamily::Swbf2 => GameFamily::Swbf1,
+    }
+}
+
+fn sync_detail(
+    model: &ModsModel,
+    ui: &mut ModsUi,
+    mgr: &ModsManager,
+    cards: &[(CatalogueEntry, Option<PathBuf>)],
+    budget: &mut bool,
+) {
+    let mut list: Vec<Fact> = Vec::new();
+    let fact = |label: &str, value: String| Fact { label: label.to_string(), value, warn: false };
+    let warn = |label: &str, value: String| Fact { label: label.to_string(), value, warn: true };
+    let (name, by, badge, badge_kind, text, picture, mark, game, page, primary) = if mgr.tab == Tab::Featured {
+        let Some((e, pic)) = cards.get(mgr.card) else {
+            return;
+        };
+        if let Some(reason) = entry_coming(e) {
+            list.push(warn("COMING", format!("The game cannot load it yet: it needs {reason}. It lights up here when it can.")));
+        }
+        let needs = mgr.requirement_names(e);
+        if !needs.is_empty() {
+            let missing = mgr.missing_requirements(e);
+            let line = if missing.is_empty() {
+                format!("{} (installed)", needs.join(", "))
+            } else {
+                format!("{}: offered first when you install this.", needs.join(", "))
+            };
+            list.push(fact("NEEDS", line));
+        }
+        if !e.version.is_empty() {
+            list.push(fact("VERSION", e.version.clone()));
+        }
+        let size = size_line(e);
+        if !size.is_empty() {
+            let format = e.archive_format.as_deref().map(|f| match f {
+                "exe-installer" | "exe" => " (an installer program: the game takes the folder it installs, never the program)".to_string(),
+                "exe-sfx" => " (a self-unpacking program: unpack it, then add the folder)".to_string(),
+                other => format!(" ({} archive)", other.to_uppercase()),
+            }).unwrap_or_default();
+            list.push(fact("SIZE", format!("{size}{format}")));
+        }
+        if !e.adds.is_empty() {
+            list.push(fact("WHAT IT ADDS", e.adds.iter().map(|a| format!("\u{2022} {a}")).collect::<Vec<_>>().join("\n")));
+        }
+        let tested = match e.test_status {
+            CatalogueTestStatus::Works => "Works".to_string(),
+            CatalogueTestStatus::WorksWithGaps => "Works, with the gaps below".to_string(),
+            CatalogueTestStatus::NotYet => "Not tried with Battlefront Eternal yet".to_string(),
+        };
+        let tested = match &e.tested_with {
+            Some(build) => format!("{tested} (build {build})"),
+            None => tested,
+        };
+        list.push(fact("TESTED", tested));
+        if !e.gaps.is_empty() {
+            list.push(warn("KNOWN GAPS", e.gaps.iter().map(|g| format!("\u{2022} {g}")).collect::<Vec<_>>().join("\n")));
+        }
+        if !e.kinds.is_empty() {
+            list.push(fact("KIND", kinds_label(&e.kinds)));
+        }
+        if let Some(l) = &e.licence {
+            list.push(fact("LICENCE OR PERMISSION", l.clone()));
+        }
+        let (badge, kind) = match e.test_status {
+            CatalogueTestStatus::Works => ("TESTED: WORKS", 1),
+            CatalogueTestStatus::WorksWithGaps => ("WORKS WITH GAPS", 2),
+            CatalogueTestStatus::NotYet => ("NOT TRIED YET", 0),
+        };
+        (
+            entry_display_name(e),
+            byline(&e.authors),
+            badge,
+            kind,
+            e.description.clone(),
+            pic.clone(),
+            initials(&e.name),
+            game_tag(e.game),
+            e.page_url.clone().unwrap_or_default(),
+            mgr.card_primary_label(e).to_string(),
+        )
+    } else {
+        let rows = mgr.shown_rows();
+        let Some(m) = rows.get(mgr.row) else {
+            return;
+        };
+        let r = &m.record;
+        if !r.missions.is_empty() {
+            list.push(fact("ADDS", super::mods_manager::missions_line(&r.missions)));
+        } else if !r.addon_dirs.is_empty() {
+            list.push(fact("ADDS", format!("{} add-on map{}", r.addon_dirs.len(), if r.addon_dirs.len() == 1 { "" } else { "s" })));
+        }
+        if !r.replaces.is_empty() {
+            list.push(fact("REPLACES", super::mods_manager::replaces_line(&r.replaces)));
+        }
+        if !m.missing_requires.is_empty() {
+            let names: Vec<String> = m
+                .missing_requires
+                .iter()
+                .map(|id| mgr.catalogue.iter().find(|e| e.id == *id).map_or_else(|| id.clone(), entry_display_name))
+                .collect();
+            list.push(warn("NEEDS", format!("Not installed yet: {}.", names.join(", "))));
+        }
+        for c in mgr.conflicts_of(&r.id) {
+            let others: Vec<String> = c.mod_ids.iter().filter(|i| **i != r.id).map(|i| mgr.mod_name(i)).collect();
+            let wins = c.winner_id == r.id;
+            list.push(warn(
+                "CONFLICT",
+                format!(
+                    "{} also replaces {} ({}). {} wins because it is later in the load order.",
+                    others.join(", "),
+                    c.target.rsplit('/').next().unwrap_or(&c.target).trim_end_matches(".lvl"),
+                    kinds_label(&[c.kind]).to_lowercase(),
+                    if wins { r.name.clone() } else { mgr.mod_name(&c.winner_id) }
+                ),
+            ));
+        }
+        for p in &r.problems {
+            list.push(warn("PROBLEM", p.clone()));
+        }
+        if super::mods_manager::record_needs_prepare(r) && !m.prepared_ready {
+            let msg = if r.addon_dirs.is_empty() {
+                "Its replacement files need preparing before they can be played: choose PREPARE below."
+            } else {
+                "Its maps need preparing before they can be played: choose PREPARE below."
+            };
+            list.push(warn("NOT PREPARED", msg.to_string()));
+        }
+        let mut size = Vec::new();
+        if r.archive_bytes > 0.0 {
+            size.push(format!("{} download", size_text(r.archive_bytes)));
+        }
+        if r.prepared_bytes > 0.0 {
+            size.push(format!("{} prepared", size_text(r.prepared_bytes)));
+        }
+        if !size.is_empty() {
+            list.push(fact("SIZE", size.join(", ")));
+        }
+        if !r.version.is_empty() {
+            list.push(fact("VERSION", r.version.clone()));
+        }
+        if let Some(l) = &r.licence {
+            list.push(fact("LICENCE OR PERMISSION", l.clone()));
+        }
+        let (badge, kind) = if m.enabled && !mgr.classic_only { ("ON", 1) } else if mgr.classic_only { ("CLASSIC ONLY", 0) } else { ("OFF", 0) };
+        (
+            r.name.clone(),
+            byline(&r.authors),
+            badge,
+            kind,
+            r.description.clone(),
+            m.picture_path.clone(),
+            initials(&r.name),
+            game_tag(r.game),
+            r.page_url.clone().unwrap_or_default(),
+            String::new(),
+        )
+    };
+    let image = ui.image(picture.as_deref(), budget);
+    set_text(model.get_detail_name(), &name, |s| model.set_detail_name(s));
+    set_text(model.get_detail_byline(), &by, |s| model.set_detail_byline(s));
+    set_text(model.get_detail_badge(), badge, |s| model.set_detail_badge(s));
+    model.set_detail_badge_kind(badge_kind);
+    set_text(model.get_detail_text(), &text, |s| model.set_detail_text(s));
+    sync_rows(&ui.detail_facts, &facts(&list));
+    model.set_detail_has_picture(image.is_some());
+    if let Some(image) = image {
+        if model.get_detail_picture() != image {
+            model.set_detail_picture(image);
+        }
+    }
+    set_text(model.get_detail_mark(), &mark, |s| model.set_detail_mark(s));
+    set_text(model.get_detail_game(), game, |s| model.set_detail_game(s));
+    let page = https_url(&page).unwrap_or_default();
+    set_text(model.get_detail_page(), &page, |s| model.set_detail_page(s));
+    set_text(model.get_detail_primary(), &primary, |s| model.set_detail_primary(s));
+    model.set_detail_primary_disabled(primary == "INSTALLING" || (mgr.installing_id().is_some() && primary == "INSTALL"));
+}
+
+fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
+    let mut steps: Vec<ModStep> = Vec::new();
+    let mut facts_list: Vec<Fact> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let (kind, eyebrow, title, text, accept, cancel, error, mark, fraction, indeterminate, detail, eta) = match &mgr.sheet {
+        None => ("", String::new(), String::new(), String::new(), "", "", false, String::new(), 0.0, false, String::new(), String::new()),
+        Some(Sheet::Requires { entry, needs, .. }) => {
+            for n in needs {
+                let mut line = byline(&n.authors);
+                let size = size_line(n);
+                if !size.is_empty() {
+                    line = format!("{line}, {size}");
+                }
+                if !n.is_one_click() {
+                    line.push_str(". Its page opens and the file is picked up from your Downloads.");
+                }
+                facts_list.push(Fact { label: entry_display_name(n).to_uppercase(), value: line, warn: false });
+            }
+            let names: Vec<String> = needs.iter().map(entry_display_name).collect();
+            (
+                "confirm",
+                "ONE MORE FIRST".to_string(),
+                format!("{} needs {}", entry_display_name(entry), names.join(" and ")),
+                "Both are installed, one after the other, in this one step.".to_string(),
+                "INSTALL BOTH",
+                "NOT NOW",
+                false,
+                initials(&entry.name),
+                0.0,
+                false,
+                String::new(),
+                String::new(),
+            )
+        }
+        Some(Sheet::Confirm { inspection, meta, catalogue_entry, found, .. }) => {
+            let (f, w) = mgr.confirm_facts();
+            facts_list = f;
+            warnings = w;
+            let name = catalogue_entry
+                .as_deref()
+                .map(entry_display_name)
+                .or_else(|| meta.as_deref().and_then(|m| m.name.clone()))
+                .unwrap_or_else(|| inspection.suggested_name.clone());
+            (
+                "confirm",
+                if found.is_some() { "FOUND IN YOUR DOWNLOADS: INSTALL THIS?".to_string() } else { "ABOUT TO INSTALL".to_string() },
+                name.clone(),
+                String::new(),
+                "INSTALL",
+                "CANCEL",
+                false,
+                initials(&name),
+                0.0,
+                false,
+                String::new(),
+                String::new(),
+            )
+        }
+        Some(Sheet::Progress(p)) => {
+            for (i, label) in p.steps.iter().enumerate() {
+                let state = match &p.outcome {
+                    Some(Err(_)) if i == p.current => 3,
+                    Some(Ok(_)) => 2,
+                    _ if i < p.current => 2,
+                    _ if i == p.current => 1,
+                    _ => 0,
+                };
+                steps.push(ModStep { label: (*label).into(), state });
+            }
+            let (text, accept, cancel, error) = match &p.outcome {
+                None => (String::new(), "", if p.cancelling { "" } else { "CANCEL" }, false),
+                Some(Ok(_)) => (p.detail.clone(), "DONE", "", false),
+                Some(Err(reason)) => (reason.clone(), "OK", "", true),
+            };
+            (
+                "progress",
+                if p.outcome.is_some() { String::new() } else { "PLEASE WAIT".to_string() },
+                p.title.clone(),
+                text,
+                accept,
+                cancel,
+                error,
+                p.mark.clone(),
+                p.fraction,
+                p.indeterminate && p.outcome.is_none(),
+                if p.outcome.is_none() { p.detail.clone() } else { String::new() },
+                if p.outcome.is_none() { p.eta_text() } else { String::new() },
+            )
+        }
+        Some(Sheet::Message { eyebrow, title, text, error }) => (
+            "message",
+            eyebrow.clone(),
+            title.clone(),
+            text.clone(),
+            "OK",
+            "",
+            *error,
+            String::new(),
+            0.0,
+            false,
+            String::new(),
+            String::new(),
+        ),
+        Some(Sheet::Join { .. }) => {
+            let gate = mgr.join.as_ref();
+            let missing = gate.map(|g| g.plan.missing.as_slice()).unwrap_or(&[]);
+            let total = gate.map_or(0.0, |g| g.plan.missing_total_bytes);
+            for m in missing {
+                let info = &m.server_mod;
+                let mut line = Vec::new();
+                if !info.version.is_empty() {
+                    line.push(format!("version {}", info.version));
+                }
+                let by = byline(&info.authors);
+                if !by.is_empty() {
+                    line.push(by);
+                }
+                let bytes = if info.size_bytes > 0.0 {
+                    info.size_bytes
+                } else {
+                    m.catalogue_entry.as_ref().map_or(0.0, |e| e.size_bytes)
+                };
+                if bytes > 0.0 {
+                    line.push(size_text(bytes));
+                }
+                let one_click = m.verified_in_catalogue
+                    && m.catalogue_entry.as_ref().is_some_and(CatalogueEntry::is_one_click);
+                let host = m
+                    .catalogue_entry
+                    .as_ref()
+                    .and_then(|e| e.download_urls.first().map(String::as_str))
+                    .or(info.source_url.as_deref())
+                    .and_then(https_url)
+                    .map(|u| u.trim_start_matches("https://").split('/').next().unwrap_or("").to_string());
+                if one_click {
+                    if let Some(h) = &host {
+                        line.push(format!("from {h}, verified in the featured list"));
+                    } else {
+                        line.push("verified in the featured list".to_string());
+                    }
+                } else if m.verified_in_catalogue {
+                    line.push("in the featured list (download from its page)".to_string());
+                } else {
+                    line.push("not in the featured list".to_string());
+                }
+                let value = line.join(", ");
+                let label = if m.local_mismatch {
+                    format!("{} (YOUR COPY DIFFERS)", info.name.to_uppercase())
+                } else {
+                    info.name.to_uppercase()
+                };
+                facts_list.push(Fact { label, value, warn: !m.verified_in_catalogue });
+                if !m.verified_in_catalogue {
+                    warnings.push(format!(
+                        "{} is not in the featured list (or its version differs). Battlefront Eternal only downloads mods verified in the featured list automatically; open its page if you trust this server, add it in MODS, then join again.",
+                        info.name
+                    ));
+                } else if !one_click {
+                    warnings.push(format!(
+                        "{} must be downloaded from its own page: open its page, add it in MODS, then join again.",
+                        info.name
+                    ));
+                }
+            }
+            let gettable = mgr.join_gettable();
+            let pages = mgr.join_openable_pages();
+            let accept = if gettable {
+                "GET AND JOIN"
+            } else if !pages.is_empty() {
+                "OPEN ITS PAGE"
+            } else {
+                ""
+            };
+            let intro = if gettable {
+                format!(
+                    "To join, get {} mod{}{}. Nothing is downloaded unless you choose GET AND JOIN; your games are not changed.",
+                    missing.len(),
+                    if missing.len() == 1 { "" } else { "s" },
+                    if total > 0.0 { format!(" ({} in all)", size_text(total)) } else { String::new() }
+                )
+            } else {
+                format!(
+                    "This server plays {} mod{} you do not have in its version. Add {} in MODS first, then join again.",
+                    missing.len(),
+                    if missing.len() == 1 { "" } else { "s" },
+                    if missing.len() == 1 { "it" } else { "them" }
+                )
+            };
+            (
+                "confirm",
+                "THIS SERVER PLAYS WITH MODS".to_string(),
+                gate.map(|g| g.server.clone()).unwrap_or_default(),
+                intro,
+                accept,
+                "BACK TO SERVERS",
+                false,
+                String::new(),
+                0.0,
+                false,
+                String::new(),
+                String::new(),
+            )
+        }
+        Some(Sheet::Remove { name, .. }) => (
+            "remove",
+            "REMOVE A MOD".to_string(),
+            format!("Remove {name}?"),
+            "Its files are deleted from this computer. Your games and your other mods are not touched.".to_string(),
+            "REMOVE",
+            "KEEP IT",
+            false,
+            initials(name),
+            0.0,
+            false,
+            String::new(),
+            String::new(),
+        ),
+    };
+    set_text(model.get_sheet(), kind, |s| model.set_sheet(s));
+    model.set_join_open(mgr.join.is_some() && mgr.sheet.is_some());
+    set_text(model.get_sheet_eyebrow(), &eyebrow, |s| model.set_sheet_eyebrow(s));
+    set_text(model.get_sheet_title(), &title, |s| model.set_sheet_title(s));
+    set_text(model.get_sheet_text(), &text, |s| model.set_sheet_text(s));
+    set_text(model.get_sheet_accept(), accept, |s| model.set_sheet_accept(s));
+    set_text(model.get_sheet_cancel(), cancel, |s| model.set_sheet_cancel(s));
+    model.set_sheet_error(error);
+    set_text(model.get_sheet_mark(), &mark, |s| model.set_sheet_mark(s));
+    model.set_sheet_has_picture(false);
+    model.set_sheet_fraction(fraction);
+    model.set_sheet_indeterminate(indeterminate);
+    set_text(model.get_sheet_detail(), &detail, |s| model.set_sheet_detail(s));
+    set_text(model.get_sheet_eta(), &eta, |s| model.set_sheet_eta(s));
+    model.set_sheet_tick(mgr.tick);
+    // With one button, it is the one lit; with two, the manager's choice.
+    let button = if cancel.is_empty() || accept.is_empty() {
+        if accept.is_empty() { 1 } else { 0 }
+    } else {
+        mgr.sheet_button() as i32
+    };
+    model.set_sheet_button(button);
+    sync_rows(&ui.sheet_facts, &facts(&facts_list));
+    sync_rows(&ui.sheet_warnings, &warnings.iter().map(|w| SharedString::from(w.as_str())).collect::<Vec<_>>());
+    sync_rows(&ui.sheet_steps, &steps);
+}
+
+/// The screen is not shown: its model goes quiet (no sheet, nothing focused).
+pub(super) fn hide(root: &GameUi) {
+    let model = root.global::<ModsModel>();
+    if model.get_active() {
+        model.set_active(false);
+        model.set_sheet("".into());
+        model.set_join_open(false);
+    }
+}

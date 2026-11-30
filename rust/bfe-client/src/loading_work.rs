@@ -67,6 +67,57 @@ thread_local! {
     static SUSPENDED: std::cell::Cell<Option<&'static std::panic::Location<'static>>> = const { std::cell::Cell::new(None) };
 }
 
+/// The clock the window's pacing reads (deadlines, the ledger's work, the frame's own times). A test
+/// holds it: from then on it moves only by what the test's work says it took (`pass`), so the pacing
+/// is checked to the millisecond however fast or loaded the machine running the test is.
+pub(crate) mod clock {
+    use std::time::Instant;
+
+    #[cfg(test)]
+    thread_local! {
+        static HELD: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Now, on this thread's pacing clock.
+    pub(crate) fn now() -> Instant {
+        #[cfg(test)]
+        if let Some(at) = HELD.with(std::cell::Cell::get) {
+            return at;
+        }
+        Instant::now()
+    }
+
+    /// From here until the guard drops, this thread's pacing clock moves only by `pass`.
+    #[cfg(test)]
+    pub(crate) fn hold() -> Held {
+        HELD.with(|held| held.set(Some(Instant::now())));
+        Held(())
+    }
+
+    #[cfg(test)]
+    pub(crate) struct Held(());
+
+    #[cfg(test)]
+    impl Drop for Held {
+        fn drop(&mut self) {
+            HELD.with(|held| held.set(None));
+        }
+    }
+
+    /// Work that takes `took`: a held clock moves on by exactly that, the real one is waited out.
+    #[cfg(test)]
+    pub(crate) fn pass(took: std::time::Duration) {
+        let held = HELD.with(|held| {
+            let at = held.get().map(|at| at + took);
+            held.set(at);
+            at.is_some()
+        });
+        if !held {
+            std::thread::sleep(took);
+        }
+    }
+}
+
 thread_local! {
     /// When the window's loading frame must stop its display steps to draw.
     /// One deadline for the whole frame, so loops inside loops share it; none
@@ -89,7 +140,7 @@ impl Drop for DeadlineGuard {
 
 /// Whether this frame's time for display steps is used up.
 fn spent() -> bool {
-    DEADLINE.with(|d| d.get()).is_some_and(|at| std::time::Instant::now() >= at)
+    DEADLINE.with(|d| d.get()).is_some_and(|at| clock::now() >= at)
 }
 
 /// A place inside one of the earlier build's steps where the window may draw:
@@ -216,7 +267,7 @@ thread_local! {
 fn note(earlier: bool) {
     LEDGER.with(|cell| {
         let mut ledger = cell.get();
-        let now = std::time::Instant::now();
+        let now = clock::now();
         if let Some(mark) = ledger.mark {
             let ran = now.saturating_duration_since(mark).as_secs_f64();
             ledger.work += ran;
@@ -262,7 +313,7 @@ pub(crate) mod ledger {
     pub(crate) fn window(left: f64, cost: f64, reserve: f64) {
         LEDGER.with(|cell| {
             let mut ledger = cell.get();
-            let now = std::time::Instant::now();
+            let now = super::clock::now();
             ledger.window = std::time::Duration::try_from_secs_f64(left.max(0.)).ok().and_then(|left| now.checked_add(left)).map(|ends| Window { ends, cost, reserve });
             cell.set(ledger);
         });
@@ -271,7 +322,7 @@ pub(crate) mod ledger {
     pub(crate) fn poll_starts() {
         LEDGER.with(|cell| {
             let mut ledger = cell.get();
-            ledger.mark = Some(std::time::Instant::now());
+            ledger.mark = Some(super::clock::now());
             cell.set(ledger);
         });
     }
@@ -302,7 +353,7 @@ pub(crate) mod ledger {
             let ledger = cell.get();
             let Some(window) = ledger.window else { return true };
             let Some(work_left) = ledger.known.and_then(|items| items.work_left()) else { return false };
-            let spare = window.ends.saturating_duration_since(std::time::Instant::now()).as_secs_f64() - work_left - window.reserve;
+            let spare = window.ends.saturating_duration_since(super::clock::now()).as_secs_f64() - work_left - window.reserve;
             super::spare_frame(spare, window.cost, ledger.frame_work, work_left)
         })
     }
@@ -462,14 +513,16 @@ mod tests {
     }
     #[test]
     fn a_budget_yields_only_once_the_frame_is_spent() {
+        // On a held pacing clock, so no pause of the machine's own spends the 20 ms.
+        let _clock = clock::hold();
         let mut future = Box::pin(async {
             let mut budget = Budget::new();
             assert!(!budget.tick().await);
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            clock::pass(std::time::Duration::from_millis(30));
             assert!(budget.tick().await);
             assert!(!budget.tick().await);
         });
-        let soon = || Some(std::time::Instant::now() + std::time::Duration::from_millis(20));
+        let soon = || Some(clock::now() + std::time::Duration::from_millis(20));
         {
             let _frame = deadline(soon());
             assert!(poll(future.as_mut()).is_pending());
@@ -481,6 +534,8 @@ mod tests {
     #[test]
     fn nested_loops_share_one_frame_and_a_straight_load_never_yields() {
         // An inner loop that starts late in the frame has no slice of its own.
+        // On a held pacing clock: the 2 ms frames and 4 ms items exactly.
+        let _clock = clock::hold();
         let work = || async {
             let mut outer = Budget::new();
             let mut yields = 0;
@@ -489,7 +544,7 @@ mod tests {
                     yields += 1;
                 }
                 let mut inner = Budget::new();
-                std::thread::sleep(std::time::Duration::from_millis(4));
+                clock::pass(std::time::Duration::from_millis(4));
                 if inner.tick().await {
                     yields += 1;
                 }
@@ -500,7 +555,7 @@ mod tests {
         let mut polls = 0;
         let yields = loop {
             polls += 1;
-            let _frame = deadline(Some(std::time::Instant::now() + std::time::Duration::from_millis(2)));
+            let _frame = deadline(Some(clock::now() + std::time::Duration::from_millis(2)));
             if let Poll::Ready(yields) = poll(future.as_mut()) {
                 break yields;
             }
@@ -514,11 +569,12 @@ mod tests {
 
     #[test]
     fn the_ledger_counts_the_earlier_builds_frames_at_its_own_yield_points_only() {
+        let _clock = clock::hold();
         ledger::begin();
         ledger::poll_starts();
         // 12 ms of work passing only loading-step checkpoints: the earlier
         // build drew nothing there.
-        std::thread::sleep(std::time::Duration::from_millis(12));
+        clock::pass(std::time::Duration::from_millis(12));
         note(false);
         assert_eq!(ledger::counts(), (0, 0, 0));
         // At one of its own yield points with 10 ms or more done, it drew.
@@ -533,7 +589,7 @@ mod tests {
         ledger::frame_ended();
         // A wait on another thread ends both frames; neither counts.
         ledger::poll_starts();
-        std::thread::sleep(std::time::Duration::from_millis(12));
+        clock::pass(std::time::Duration::from_millis(12));
         ledger::waited();
         ledger::poll_starts();
         note(true);
@@ -542,6 +598,7 @@ mod tests {
 
     #[test]
     fn a_loop_that_knows_its_items_spends_frames_only_out_of_the_time_left_over_them() {
+        let _clock = clock::hold();
         ledger::begin();
         ledger::window(100., 0.001, 0.);
         ledger::poll_starts();
@@ -549,7 +606,7 @@ mod tests {
         known.item((0, 0.));
         // Nothing measured yet: the work left is unknown.
         assert!(!ledger::may_split());
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        clock::pass(std::time::Duration::from_millis(5));
         known.item((0, 0.));
         // One 5 ms item done, three left (the one under way counted whole) and
         // one longest more: 20 ms, against 100 s left.
@@ -566,6 +623,8 @@ mod tests {
 
     #[test]
     fn cheap_items_first_do_not_hide_the_program_builds_still_to_come() {
+        // On a held pacing clock: a 2 ms item stays 2 ms, however loaded the machine.
+        let _clock = clock::hold();
         ledger::begin();
         ledger::window(0.3, 0.001, 0.);
         ledger::poll_starts();
@@ -573,13 +632,13 @@ mod tests {
         // build so far took 0.2 s.
         let mut known = ledger::Known::new(4, 2);
         known.item((10, 0.2));
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        clock::pass(std::time::Duration::from_millis(2));
         known.item((10, 0.2));
         // One 2 ms item done: by the items alone 10 ms would be left, but the
         // two builds to come take up to 0.4 s, more than the 0.3 s left.
         assert!(!ledger::may_split());
         // Both built: the work left is the items' again.
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        clock::pass(std::time::Duration::from_millis(2));
         known.item((12, 0.2));
         assert!(ledger::may_split());
         drop(known);

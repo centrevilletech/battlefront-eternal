@@ -2,6 +2,7 @@
 //! (evdev on Linux, Windows.Gaming.Input, IOKit on macOS), names buttons by their position
 //! through the SDL controller database, and reports hot-plug edges.
 mod browser;
+mod rumble;
 mod settings;
 use super::{AppState, StandaloneWindowApp};
 pub(super) use browser::Purpose;
@@ -111,6 +112,7 @@ fn ignored(ignore: Option<&str>, except: Option<&str>, vendor: u16, product: u16
 enum Input {
     Button(Key, bool),
     Stick(usize, f32),
+    Attached,
     Detached,
 }
 
@@ -118,7 +120,7 @@ struct Devices {
     gilrs: Gilrs,
     seat: Option<GamepadId>,
     face: Face,
-    rumble: Option<(GamepadId, gilrs::ff::Effect)>,
+    ff: Option<rumble::GilrsEffects>,
     ignore: Option<String>,
     except: Option<String>,
 }
@@ -134,7 +136,7 @@ impl Devices {
             gilrs,
             seat: None,
             face: Face::Generic,
-            rumble: None,
+            ff: None,
             ignore: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok(),
             except: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok(),
         };
@@ -152,12 +154,30 @@ impl Devices {
             && (pad.mapping_source() == gilrs::MappingSource::SdlMappings || pad.button_code(Button::South).is_some())
     }
 
+    fn clear_ff(&mut self) {
+        if let Some(mut fx) = self.ff.take() {
+            fx.stop_now();
+        }
+    }
+
+    fn sink(&mut self) -> rumble::GilrsSink<'_> {
+        rumble::GilrsSink {
+            gilrs: &mut self.gilrs,
+            seat: self.seat,
+            effects: &mut self.ff,
+        }
+    }
+
+    fn shutdown(&mut self) {
+        rumble::flush_shutdown(&mut self.ff);
+    }
+
     fn attach(&mut self, id: GamepadId) {
+        self.clear_ff();
         let pad = self.gilrs.gamepad(id);
         eprintln!("Game controller connected: {}", pad.name());
         self.face = Face::of(pad.vendor_id(), pad.name());
         self.seat = Some(id);
-        self.rumble = None;
     }
 
     fn attach_any(&mut self) {
@@ -170,10 +190,13 @@ impl Devices {
     fn next(&mut self) -> Option<Input> {
         while let Some(gilrs::Event { id, event, .. }) = self.gilrs.next_event() {
             match event {
-                EventType::Connected if self.seat.is_none() && self.usable(id) => self.attach(id),
+                EventType::Connected if self.seat.is_none() && self.usable(id) => {
+                    self.attach(id);
+                    return Some(Input::Attached);
+                }
                 EventType::Disconnected if Some(id) == self.seat => {
                     self.seat = None;
-                    self.rumble = None;
+                    self.clear_ff();
                     self.attach_any();
                     return Some(Input::Detached);
                 }
@@ -201,36 +224,17 @@ impl Devices {
         }
         None
     }
+}
 
-    /// A short trigger pulse on pads that vibrate (Linux and Windows; macOS has no rumble here).
-    fn rumble(&mut self) {
-        use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
-        let Some(id) = self.seat else { return };
-        if !self.gilrs.gamepad(id).is_ff_supported() {
-            return;
-        }
-        if self.rumble.as_ref().map(|(pad, _)| *pad) != Some(id) {
-            let pulse = |kind| BaseEffect {
-                kind,
-                scheduling: Replay { play_for: Ticks::from_ms(65), ..Default::default() },
-                ..Default::default()
-            };
-            self.rumble = EffectBuilder::new()
-                .add_effect(pulse(BaseEffectType::Strong { magnitude: 0x2600 }))
-                .add_effect(pulse(BaseEffectType::Weak { magnitude: 0x3600 }))
-                .gamepads(&[id])
-                .finish(&mut self.gilrs)
-                .ok()
-                .map(|effect| (id, effect));
-        }
-        if let Some((_, effect)) = &self.rumble {
-            let _ = effect.play();
-        }
+impl Drop for Devices {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
 pub(super) struct Pad {
     devices: Option<Devices>,
+    rumble: rumble::RumbleMixer,
     player_name: String,
     directory: std::path::PathBuf,
     profile: settings::Profile,
@@ -264,6 +268,7 @@ impl Pad {
         let directory = settings::directory(dir, name);
         Self {
             devices,
+            rumble: rumble::RumbleMixer::default(),
             player_name: name.to_owned(),
             profile: settings::Profile::load(&directory),
             directory,
@@ -290,6 +295,21 @@ impl Pad {
 
     fn face(&self) -> Face {
         self.devices.as_ref().map_or(Face::Generic, |d| d.face)
+    }
+
+    pub(super) fn silence(&mut self) {
+        if let Some(devices) = self.devices.as_mut() {
+            self.rumble.silence(&mut devices.sink());
+        } else {
+            self.rumble.reset();
+        }
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        self.silence();
+        if let Some(devices) = self.devices.as_mut() {
+            devices.shutdown();
+        }
     }
 }
 
@@ -355,6 +375,9 @@ fn step_open_list(ui: &super::slint_ui::SlintHost, delta: i32, cursor: &mut Opti
 
 impl StandaloneWindowApp {
     pub(super) fn pad_keyboard_mouse(&mut self) {
+        if !self.pad.synthetic {
+            self.pad.silence();
+        }
         if self.pad.synthetic || !self.pad.active {
             return;
         }
@@ -389,6 +412,20 @@ impl StandaloneWindowApp {
 
     fn pad_gameplay(&self) -> bool {
         matches!(&self.state, AppState::Battle(b) if !b.is_overlay_open() && !b.options_open)
+    }
+
+    fn pad_rumble_allowed(&self) -> bool {
+        self.focused
+            && self.pad.active
+            && self.pad.profile.tuning.vibration
+            && matches!(
+                &self.state,
+                AppState::Battle(b)
+                    if !b.is_overlay_open()
+                        && !b.options_open
+                        && b.authority.receiver().own.alive
+                        && !b.scene.online.as_ref().is_some_and(|r| r.hud.game_over || r.hud.over)
+            )
     }
 
     pub(super) fn choose_with_pad(
@@ -562,10 +599,17 @@ impl StandaloneWindowApp {
                 battle.input.controller.occupy(game, seat);
                 let mapped = self.pad.profile.logical(game, seat, key);
                 battle.input.pad_button(mapped, down);
-                if down && mapped == Key::Rt && self.pad.profile.tuning.vibration {
-                    if let Some(devices) = self.pad.devices.as_mut() {
-                        devices.rumble();
-                    }
+                let alive = battle.authority.receiver().own.alive
+                    && !battle.scene.online.as_ref().is_some_and(|r| r.hud.game_over || r.hud.over);
+                if down && mapped == Key::Rt && self.focused && self.pad.profile.tuning.vibration && alive {
+                    self.pad.rumble.set_gain(1.0);
+                    self.pad.rumble.push(
+                        rumble::Motors {
+                            strong: 0x2600,
+                            weak: 0x3600,
+                        },
+                        0.065,
+                    );
                 }
             }
             return;
@@ -631,7 +675,16 @@ impl StandaloneWindowApp {
                     self.apply_shell_transition(next, el);
                 }
             }
-            AppState::SitOut { .. } if down && code == "Escape" => self.leave_sit_out(None),
+            AppState::SitOut { session, .. } if down && code == "Escape" => {
+                let note = session.is_content_mismatch().then(|| session.mismatch_notice());
+                self.leave_sit_out(note);
+            }
+            AppState::SitOut { session, .. }
+                if down && code == "Enter" && session.is_content_mismatch() =>
+            {
+                let note = session.mismatch_notice();
+                self.leave_sit_out_to_content(note);
+            }
             _ => {}
         }
         self.sync_battle_options();
@@ -646,11 +699,13 @@ impl StandaloneWindowApp {
             self.pad.battle_captions = None;
         }
         self.sync_pad_options();
-        let dt = now
+        let raw_dt = now
             .duration_since(self.pad.last_frame)
             .as_secs_f32()
-            .min(0.05);
+            .clamp(0., 60.);
+        let dt = raw_dt.min(0.05);
         self.pad.last_frame = now;
+        self.pad.rumble.advance(raw_dt);
         if self
             .pad
             .browser
@@ -672,7 +727,12 @@ impl StandaloneWindowApp {
                         }
                     }
                 }
+                Input::Attached => {
+                    self.pad.rumble.reset();
+                }
                 Input::Detached => {
+                    self.pad.silence();
+                    self.pad.rumble.reset();
                     if self.pad.clicking {
                         self.pad_click(false, el);
                     }
@@ -682,6 +742,7 @@ impl StandaloneWindowApp {
             }
         }
         if !self.focused {
+            self.pad.silence();
             self.pad.axes = [0.; 4];
             self.pad.nav = None;
             return;
@@ -776,6 +837,15 @@ impl StandaloneWindowApp {
                     el,
                 );
             }
+        }
+        if self.pad_rumble_allowed() {
+            self.pad.rumble.set_gain(1.0);
+            if let Some(devices) = self.pad.devices.as_mut() {
+                self.pad.rumble.sync(&mut devices.sink());
+            }
+        } else {
+            self.pad.rumble.set_gain(0.0);
+            self.pad.silence();
         }
         self.update_pad_hint();
     }
@@ -944,7 +1014,7 @@ impl StandaloneWindowApp {
         }
         let Some(ui) = &self.slint_ui else { return };
         let menu = !self.pad_gameplay();
-        let [a, b, x, _] = self.pad.face().names();
+        let [a, b, x, y_button] = self.pad.face().names();
         let mode = if self.pad.browser.is_some() {
             6
         } else if self.pad.rebind.is_some() {
@@ -966,6 +1036,16 @@ impl StandaloneWindowApp {
             && self.shell.as_ref().is_some_and(|s| s.app.popup.is_none())
         {
             8
+        } else if matches!(self.state, AppState::Shell) && !self.pad_text() {
+            let mods = slint::ComponentHandle::global::<super::slint_ui::ModsModel>(&ui.root);
+            mods_pad_hint_mode(
+                ui.root.get_active_screen().as_str(),
+                mods.get_join_open(),
+                !mods.get_sheet().is_empty(),
+                mods.get_card_detail_open(),
+                mods.get_tab(),
+            )
+            .unwrap_or(3)
         } else if self.pad_text() {
             1
         } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
@@ -990,13 +1070,29 @@ impl StandaloneWindowApp {
                 format!("D-pad Choose and adjust    {a} Select    {b} Back")
             } else if mode == 4 {
                 format!("{a} Select    {b} Back    {start} Controller options")
+            } else if mode == 11 || mode == 12 {
+                let lb = settings::glyph(Key::Lb, self.pad.face());
+                let quick = if mode == 12 { "Install" } else { "On or off" };
+                format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {x} {quick}    {b} Back")
+            } else if mode == 13 {
+                format!("D-pad Choose    {a} Select    {b} Cancel")
+            } else if mode == 14 {
+                format!("D-pad Move    {a} Select    {b} Close")
+            } else if mode == 15 {
+                let lb = settings::glyph(Key::Lb, self.pad.face());
+                format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {b} Back")
             } else if mode == 0 {
                 String::new()
             } else if mode == 7 {
                 format!("D-pad Choose    {a} Done")
             } else if mode == 8 {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
-                format!("D-pad Map    {x} Add    {a} Launch    {lb} {shoulder} Game    {b} Back")
+                // With a mod installed, Y is CLASSIC ONLY on this screen.
+                if self.shell.as_ref().is_some_and(|s| s.mod_status.0 > 0) {
+                    format!("D-pad Map    {x} Add    {a} Launch    {lb} {shoulder} Game    {y_button} Classic only    {b} Back")
+                } else {
+                    format!("D-pad Map    {x} Add    {a} Launch    {lb} {shoulder} Game    {b} Back")
+                }
             } else if self.pad_text() {
                 format!(
                     "◀ {} ▶    ↑↓ Group    {a} Type    {x} Delete    {start} Done",
@@ -1015,10 +1111,31 @@ impl StandaloneWindowApp {
         }
         ui.root.set_pad_cursor(menu && self.pad.pointer);
         if self.pad.pointer {
-            let scale = self.window.as_ref().map_or(1., |w| w.scale_factor());
+            let scale = self.ui_scale();
             ui.root.set_pad_x((self.cursor_physical[0] / scale) as f32);
             ui.root.set_pad_y((self.cursor_physical[1] / scale) as f32);
         }
+    }
+}
+
+/// Pad hint mode for the mod manager and its Get and join sheet over the server browser.
+fn mods_pad_hint_mode(active_screen: &str, join_open: bool, sheet_open: bool, detail_open: bool, tab: i32) -> Option<u8> {
+    if join_open {
+        return Some(13);
+    }
+    if active_screen != "mods" {
+        return None;
+    }
+    if sheet_open {
+        Some(13)
+    } else if detail_open {
+        Some(14)
+    } else if tab == 0 {
+        Some(12)
+    } else if tab == 2 {
+        Some(15)
+    } else {
+        Some(11)
     }
 }
 
@@ -1049,6 +1166,17 @@ mod tests {
         assert_eq!(Face::of(None, "Sony DualSense Wireless Controller"), Face::PlayStation);
         assert_eq!(Face::of(Some(0x1234), "Nintendo Switch Pro Controller"), Face::Nintendo);
         assert_eq!(Face::of(Some(0x1234), "USB Gamepad"), Face::Generic);
+    }
+
+    #[test]
+    fn mod_manager_pad_hints_match_sheet_detail_and_tabs() {
+        assert_eq!(mods_pad_hint_mode("mp", true, true, false, 0), Some(13));
+        assert_eq!(mods_pad_hint_mode("mp", false, false, false, 0), None);
+        assert_eq!(mods_pad_hint_mode("mods", false, true, false, 1), Some(13));
+        assert_eq!(mods_pad_hint_mode("mods", false, false, true, 0), Some(14));
+        assert_eq!(mods_pad_hint_mode("mods", false, false, false, 0), Some(12));
+        assert_eq!(mods_pad_hint_mode("mods", false, false, false, 1), Some(11));
+        assert_eq!(mods_pad_hint_mode("mods", false, false, false, 2), Some(15));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub mod layout;
 pub mod map;
 pub mod mission;
 pub mod models;
+pub mod mods;
+pub mod mods_overlay;
 pub mod odf;
 pub mod prepare;
 pub mod regions;

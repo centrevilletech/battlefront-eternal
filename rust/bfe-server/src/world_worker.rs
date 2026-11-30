@@ -2725,7 +2725,7 @@ impl NativeWorldHost {
     }
 
     /// Acknowledges delivered edge outcome IDs from a client `entity-edge-ack` message on the
-    /// reliable `events` lane (`edgeAck(id, message)` in `src/runtime/snapshot-host.js` and
+    /// `events` lane, or as text on `state` from a client up to Preview 395 (`edgeAck(id, message)` and
     /// `Host::acknowledge` in `rust/sim/src/wire/edges.rs`).
     pub fn handle_edge_ack(&mut self, peer_id: &str, message: &Value, now_ms: f64) {
         self.last_now_ms = self.last_now_ms.max(now_ms);

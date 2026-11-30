@@ -1310,6 +1310,9 @@ fn the_flag_marks_show_each_flag_state_for_the_players_team_in_every_theme() {
         dropped,
         icon: "pennant_map",
         icon_scale: 0.8,
+        screen: None,
+        screen_distance: 0.0,
+        home_in: None,
     };
     for look in ["eternal", "bf1", "bf2"] {
         let (catalog, mut surface) = flag_hud();
@@ -1345,6 +1348,78 @@ fn the_flag_marks_show_each_flag_state_for_the_players_team_in_every_theme() {
         screens.draw(&mut surface, &base, [1024., 768.], 0.);
         assert!(!(902..=908).any(|t| drawn(&surface, t)), "{look}: no flags, no marks");
     }
+}
+
+#[test]
+fn on_screen_flag_marker_draws_over_other_carrier_and_countdown_over_dropped_flag() {
+    let drawn = |surface: &OwnedUiSurface, texture: u32| {
+        surface.batch.draws.iter().any(|d| d.texture == texture && d.count > 0)
+    };
+    let glyphs = |surface: &OwnedUiSurface| {
+        surface
+            .batch
+            .draws
+            .iter()
+            .filter(|d| d.texture == 1)
+            .map(|d| d.count / 6)
+            .sum::<usize>()
+    };
+    let (catalog, mut surface) = flag_hud();
+    surface.textures.insert("hud_target_flag_onscreen".into(), 950);
+    let mut screens = Screens::new(catalog, "bf2");
+    let mut base = super::screens_tests::view();
+    base.body = Some(Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        blocking: false,
+        map: [Sample::steady(0.5); 2],
+        yaw: Sample::default(),
+        slots: [None; 2],
+        reticle: "",
+    });
+
+    // Enemy carrier in view draws the on-screen flag marker; local carrier does not.
+    let enemy_carried = [Flag {
+        team: base.team,
+        carrier_team: Some(base.team + 1),
+        carried_by_player: false,
+        screen: Some([0.5, 0.4]),
+        screen_distance: 20.0,
+        ..Flag::default()
+    }];
+    let view = BattleView { flags: &enemy_carried, ..base };
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    assert!(drawn(&surface, 950), "enemy carrier draws hud_target_flag_onscreen");
+
+    let self_carried = [Flag {
+        carried_by_player: true,
+        carrier_team: Some(base.team),
+        ..enemy_carried[0]
+    }];
+    let view = BattleView { flags: &self_carried, ..base };
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    assert!(!drawn(&surface, 950), "own carrier hides over-head marker");
+
+    // Dropped flag with countdown draws digits in view.
+    surface.batch.begin();
+    screens.draw(&mut surface, &base, [1024., 768.], 0.);
+    let base_glyphs = glyphs(&surface);
+    let dropped = [Flag {
+        team: base.team,
+        dropped: true,
+        screen: Some([0.5, 0.5]),
+        screen_distance: 12.0,
+        home_in: Some(14.2),
+        ..Flag::default()
+    }];
+    let view = BattleView { flags: &dropped, ..base };
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    assert!(glyphs(&surface) >= base_glyphs + 2, "dropped flag draws 2-digit countdown");
 }
 
 #[test]

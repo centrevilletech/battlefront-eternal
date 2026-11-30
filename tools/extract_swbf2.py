@@ -28,7 +28,8 @@ from zero_font import collect_fonts
 from zero_fx import effect, effects, textures as effect_textures
 from zero_hash import crc, fnv1a
 from zero_locl import localize
-from zero_mission2 import OPENING_MISSIONS, layer_name_parts, merged_assets, mission_assets, opening_manifest
+from zero_mission2 import (OPENING_MISSIONS, layer_name_parts, merged_assets, mission_archive, mission_assets,
+                           opening_manifest)
 from zero_model import (
     ADDITIVE,
     BOUNDS as MODEL_BOUNDS,
@@ -361,13 +362,43 @@ def _write_textures_once(write_textures, textures, names, out_dir):
     for name in sorted(names):
         spelling.setdefault(name.lower(), name)
     paths = write_textures(textures, set(spelling.values()), out_dir)
-    return {name: paths[spelling[name.lower()]] for name in names if spelling[name.lower()] in paths}
+    return {name: paths[spelling[name.lower()]] for name in sorted(names) if spelling[name.lower()] in paths}
+
+
+# A mod's surface whose texture no archive its missions read holds is drawn untextured by the
+# game. The renderer's surface shaders are those the game's own maps need, which always have a
+# texture for most kinds of surface, so in a mod's run (tools/zero_mod2.py) such a surface gets
+# this plain white texture instead: white under the surface's colour is what untextured draws.
+UNTEXTURED = "bfe_untextured"
+
+
+def _soldier_root_named(skeleton, parts):
+    """A soldier model whose skeleton has no DummyRoot: an older export roots it at another dummy
+    (Tatooine: Dust2's clone commander at GroundDummy) in the place the game's soldier skeletons
+    keep DummyRoot. In a mod's run that single root is named DummyRoot, its children and any rigid
+    part hung from it following, so the soldier is built and animated as the game's own are.
+    Returns the skeleton and parts unchanged otherwise."""
+    names = skeleton["names"]
+    if any(name.lower() == "dummyroot" for name in names):
+        return skeleton, parts
+    roots = [name for name, parent in zip(names, skeleton["parents"]) if not parent or parent == name]
+    if len(roots) != 1:
+        return skeleton, parts
+    old = roots[0]
+
+    def rename(name):
+        return "DummyRoot" if name == old else name
+
+    named = {**skeleton, "names": [rename(n) for n in names],
+             "parents": [rename(p) if p else p for p in skeleton["parents"]]}
+    return named, [{**part, "bone": "DummyRoot"} if part.get("bone") == old else part for part in parts]
 
 
 def _fix_material_textures(model_sets, textures):
     """Resolve image extensions against archive names and retain broken source references."""
     available = {name.lower(): name for name in textures}
     missing = set()
+    stand_in = zero_addon.is_mod_run()
     for models in model_sets:
         for parts in models.values():
             for part in parts:
@@ -391,6 +422,9 @@ def _fix_material_textures(model_sets, textures):
                 material = part["material"]
                 material["textureMode"] = ("image" if part["texture"] else
                                            "missing" if "missingTexture" in material else "none")
+                if stand_in and material["textureMode"] == "missing":
+                    textures.setdefault(UNTEXTURED, (4, 4, bytes([255]) * 64))
+                    part["texture"] = UNTEXTURED
     return missing
 
 
@@ -669,7 +703,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     print(f"map {name} (swbf2, {archive_path.name})...", flush=True)
 
     assets = merged_assets(manifests, name)
-    ws = zero_swbf2.world_sections(data, name, assets["layers"], name_parts=layer_name_parts(resolve(GAME, "mission.lvl")),
+    ws = zero_swbf2.world_sections(data, name, assets["layers"], name_parts=layer_name_parts(mission_archive(name)),
                                    keep_unnamed=True)
     zero_swbf2.requested_layers(ws["layers"], assets["layers"], name)
     base_sec = ws["base"]
@@ -1131,7 +1165,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     for manifest in manifests:
         if not manifest.get("script"):
             continue
-        index = index or script_index(resolve(GAME, "mission.lvl").read_bytes())
+        index = index or script_index(mission_archive(name).read_bytes())
         chain = script_chain(name, manifest, index)
         chain.write(PUBLIC)
         for record in chain.manifest["scripts"]:
@@ -1407,6 +1441,36 @@ def classes_from_manifest(manifest, side=None):
     return wanted
 
 
+def borrowed_banks(data, sections, selected, all_classes):
+    """A mod's soldiers can name an animation bank that only the game's armies their missions read
+    carry (the game keeps one table of loaded banks): those banks, from BFE_MOD_PARENTS, as
+    (archive, [chunk range]) sources for write_animation_banks."""
+    def bank_ranges(source, spans):
+        found = {}
+        for start, stop in spans:
+            for tag, b, e in chunks(source, start, stop):
+                name = child(source, b, e, b"NAME") if tag == b"zaa_" else None
+                if name:
+                    found.setdefault(cstr_at(source, *name).lower(), (b - 8, e))
+        return found
+    own = bank_ranges(data, sections)
+    wanted = set()
+    for name in selected:
+        for key, value in (zero_swbf2.resolve_class("entc", name, all_classes) or {}).get("props", []):
+            if key in ("AnimationName", "CustomAnimationBank") and value and value.lower() not in own:
+                wanted.add(value.lower())
+    extra = []
+    for path in [p for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if p.strip()]:
+        if not wanted:
+            break
+        parent = read_archive(Path(path))
+        for name, span in bank_ranges(parent, list(iter_all_archives(parent))).items():
+            if name in wanted:
+                extra.append((parent, [span]))
+                wanted.discard(name)
+    return extra
+
+
 def extract_side_swbf2(side, units, shared, manifest=None):
     """Extract 2005 side classes (soldiers, heroes, starfighters, turrets,
     ship systems), models, skeletons, weapons, cloth, combos, and animation
@@ -1459,7 +1523,10 @@ def extract_side_swbf2(side, units, shared, manifest=None):
     # Parse cloth, combos, animation banks (zaa_ / zaf_) in this side archive
     cloth_by_model = {}
     combos = {}
-    animations = zero_swbf2.write_animation_banks([(data, side_sections)], out)
+    bank_sources = [(data, side_sections)]
+    if zero_addon.is_mod_run():
+        bank_sources += borrowed_banks(data, side_sections, selected, all_classes)
+    animations = zero_swbf2.write_animation_banks(bank_sources, out)
     anim_banks = animations["banks"]
     for sb, se in side_sections:
         for t, b, e in chunks(data, sb, se):
@@ -1496,7 +1563,9 @@ def extract_side_swbf2(side, units, shared, manifest=None):
             else:
                 missing_classes.append(req_name)
             continue
-        cname = cls["name"]
+        # The engine names a mission's classes in lower case; the game's own are spelled so, and
+        # a mod's are written so (the game matches them without regard to case).
+        cname = cls["name"].lower() if zero_addon.is_mod_run() else cls["name"]
         props = _prop_dict(cls)
         base = cls["engineBase"].lower() if cls["engineBase"] else None
         model_name = (props.get("GeometryName") or "").lower()
@@ -1505,7 +1574,13 @@ def extract_side_swbf2(side, units, shared, manifest=None):
         skel = folded_skeletons.get(model_name)
         actor = None
         if base in ("soldier", "walkerdroid") and model_name in folded_models and skel:
-            actor = write_actor(folded_models, folded_skeletons, model_name, out / "actors", swbf2=True)
+            models_for, skeletons_for = folded_models, folded_skeletons
+            if base == "soldier" and zero_addon.is_mod_run():
+                named, parts = _soldier_root_named(skel, folded_models[model_name])
+                if named is not skel:
+                    models_for = {**folded_models, model_name: parts}
+                    skeletons_for = {**folded_skeletons, model_name: named}
+            actor = write_actor(models_for, skeletons_for, model_name, out / "actors", swbf2=True)
             if actor:
                 used_textures.update(p[k] for p in actor["parts"] for k in ("texture", "bump") if p.get(k))
                 if first_skeleton is None:
@@ -1747,6 +1822,9 @@ def run_extraction(args):
         return 0
 
     shared = shared_archives()
+    # A mod's armies take their parent classes from the game's armies its missions read, as the
+    # game's one table of loaded classes gives them (tools/zero_mod2.py).
+    shared += [read_archive(Path(p)) for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if p.strip()]
     if only in (None, "side"):
         for side in sides or (["rep"] if only == "side" else []):
             if not side_archive(side).is_file():
@@ -1797,6 +1875,7 @@ def write_mission_audio(map_id, manifest, sides):
             sources.append((read_archive(path), ()))
     result = write_audio(map_id, manifest["script"], calls, sides, data, armies, ingame,
                          class_sections=sources, world_spans=world_spans, mission_reader=zero_sound2.mission_audio,
-                         config_reader=zero_sound2.config_objects, class_reader=zero_sound2.class_sounds)
+                         config_reader=zero_sound2.config_objects, class_reader=zero_sound2.class_sounds,
+                         own_record=True)
     if result is None:
         raise ValueError(f"{map_id}: could not extract the mission's sound bank")

@@ -1,0 +1,2317 @@
+//! The mod manager behind MODS on the main menu: what each tab shows, where the
+//! keys are, and the work (inspecting, downloading, installing, preparing,
+//! removing) done on a worker thread so the menus keep drawing. The screen
+//! (`slint_mods.rs`) only shows this model and reports what was used; a pad
+//! reaches every control through the same keys (A Enter, B Escape, X Space,
+//! LB and RB the tabs, the D-pad the arrows).
+
+use bfe_desktop::mods::archive_io::CANCELLED_MSG;
+use bfe_desktop::mods::catalogue::{self, validate_url, MAX_DOWNLOAD_BYTES};
+use bfe_desktop::mods::{
+    size_text, CancelToken, Catalogue, CatalogueEntry, CatalogueFetchResult, CatalogueTestStatus,
+    InstalledMod, ModConflict, ModContext, ModImpact, ModInspection, ModInstallMetadata,
+    ModInstallPhase, ModInstallProgress, ModKind, SessionModPlan,
+};
+use bfe_family::GameFamily;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+/// A credential-free https address, trimmed; anything else is refused.
+pub(super) fn https_url(text: &str) -> Option<String> {
+    validate_url(text, false).ok()
+}
+
+/// The mod's real title, shown as the mod's title.
+pub(super) fn entry_display_name(entry: &CatalogueEntry) -> String {
+    entry.name.clone()
+}
+
+/// Whether the game cannot load `entry` yet (and what it waits on).
+pub(super) fn entry_coming(entry: &CatalogueEntry) -> Option<String> {
+    (entry.support.as_deref() == Some("later"))
+        .then(|| entry.support_note.clone().unwrap_or_else(|| "one more step in the game".to_string()))
+}
+
+/// The size a card shows: the pinned file's (`true`), else the host's listed size (`false`).
+pub(super) fn entry_shown_size(entry: &CatalogueEntry) -> Option<(f64, bool)> {
+    if entry.size_bytes > 0.0 {
+        Some((entry.size_bytes, true))
+    } else {
+        entry.listed_size_bytes.filter(|s| *s > 0.0).map(|s| (s, false))
+    }
+}
+
+/// The file name a pasted-link download is kept under while it is inspected.
+fn download_name(url: &str) -> String {
+    let last = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("");
+    let clean: String = last.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(80).collect();
+    if clean.is_empty() || clean.starts_with('.') { "mod-download".to_string() } else { clean }
+}
+
+/// Deletes the temporary file of a pasted-link download once the install has its own copy or stops.
+fn discard_download(ctx: &ModContext, path: &Path) {
+    if path.parent() == Some(ctx.mods_dir.join(".downloads").as_path()) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir(ctx.mods_dir.join(".downloads"));
+        let _ = std::fs::remove_dir(&ctx.mods_dir);
+    }
+}
+
+/// Watches the player's Downloads folder for an archive arriving after a mod's page opened,
+/// using the engine's `match_downloads` rule to tell whether the new file is the catalogue's.
+#[derive(Debug)]
+struct DownloadWatch {
+    dir: PathBuf,
+    before: BTreeMap<PathBuf, f64>,
+    seen: BTreeMap<PathBuf, f64>,
+}
+
+fn archive_like(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    [".zip", ".7z", ".rar", ".exe"].iter().any(|ext| name.ends_with(ext))
+}
+
+fn file_size(path: &Path) -> Option<f64> {
+    std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len() as f64)
+}
+
+impl DownloadWatch {
+    fn new(dir: PathBuf) -> Self {
+        let before = std::fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| archive_like(p))
+                    .filter_map(|p| file_size(&p).map(|s| (p, s)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { dir, before, seen: BTreeMap::new() }
+    }
+
+    /// One look at the folder: a new archive whose size held still since the last look.
+    /// Uses `ctx.match_downloads` (or `catalogue::match_downloads` for a local catalogue file)
+    /// to prefer the file the catalogue lists for `entry`.
+    fn scan(&mut self, ctx: &ModContext, entry: &CatalogueEntry) -> Option<(PathBuf, bool)> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return None };
+        let mut ready = Vec::new();
+        for path in entries.flatten().map(|e| e.path()).filter(|p| archive_like(p)) {
+            let Some(size) = file_size(&path) else { continue };
+            if self.before.get(&path) == Some(&size) || size <= 0.0 {
+                continue;
+            }
+            let stable = self.seen.get(&path) == Some(&size);
+            self.seen.insert(path.clone(), size);
+            if stable {
+                ready.push(path);
+            }
+        }
+        if ready.is_empty() {
+            return None;
+        }
+        let mut matches = ctx.match_downloads(&self.dir);
+        if !matches.iter().any(|m| m.entry_id == entry.id) {
+            let single = Catalogue { schema: 1, updated_at: None, mods: vec![entry.clone()] };
+            matches = catalogue::match_downloads(&self.dir, &single);
+        }
+        if let Some(found) = matches.into_iter().find(|m| m.entry_id == entry.id && ready.contains(&m.path)) {
+            return Some((found.path, true));
+        }
+        ready.into_iter().next().map(|p| (p, false))
+    }
+}
+
+fn entry_matches_file(path: &Path, entry: &CatalogueEntry) -> bool {
+    let Some(dir) = path.parent() else { return false };
+    let single = Catalogue { schema: 1, updated_at: None, mods: vec![entry.clone()] };
+    catalogue::match_downloads(dir, &single).iter().any(|m| m.entry_id == entry.id && m.path == path)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tab {
+    Featured,
+    Installed,
+    Add,
+}
+
+impl Tab {
+    pub(super) fn index(self) -> i32 {
+        match self {
+            Tab::Featured => 0,
+            Tab::Installed => 1,
+            Tab::Add => 2,
+        }
+    }
+    fn from_index(index: usize) -> Self {
+        match index {
+            0 => Tab::Featured,
+            2 => Tab::Add,
+            _ => Tab::Installed,
+        }
+    }
+}
+
+/// Where the keys are (numbered as the screen's `focus-zone`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Zone {
+    Tabs,
+    Classic,
+    List,
+    Add,
+    Footer,
+    Detail,
+}
+
+impl Zone {
+    pub(super) fn index(self) -> i32 {
+        match self {
+            Zone::Tabs => 0,
+            Zone::Classic => 1,
+            Zone::List => 2,
+            Zone::Add => 3,
+            Zone::Footer => 4,
+            Zone::Detail => 5,
+        }
+    }
+}
+
+/// The games in the order the screen offers them.
+pub(super) const GAMES: [GameFamily; 2] = [GameFamily::Swbf2, GameFamily::Swbf1];
+
+pub(super) fn game_label(game: GameFamily) -> &'static str {
+    match game {
+        GameFamily::Swbf1 => "BATTLEFRONT",
+        GameFamily::Swbf2 => "BATTLEFRONT II",
+    }
+}
+
+pub(super) fn game_tag(game: GameFamily) -> &'static str {
+    match game {
+        GameFamily::Swbf1 => "BF",
+        GameFamily::Swbf2 => "BF II",
+    }
+}
+
+/// A fact line of the detail panel or the sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Fact {
+    pub label: String,
+    pub value: String,
+    pub warn: bool,
+}
+
+fn fact(label: &str, value: impl Into<String>) -> Fact {
+    Fact { label: label.to_string(), value: value.into(), warn: false }
+}
+
+/// Where an install's files come from.
+#[derive(Clone, Debug)]
+pub(super) enum Source {
+    Path(PathBuf),
+    Downloaded(PathBuf, String),
+}
+
+impl Source {
+    fn path(&self) -> &Path {
+        match self {
+            Source::Path(p) | Source::Downloaded(p, _) => p,
+        }
+    }
+}
+
+/// The steps a progress sheet names, in order.
+const LOCAL_STEPS: [&str; 4] = ["CHECK", "UNPACK", "PREPARE", "DONE"];
+const DOWNLOAD_STEPS: [&str; 6] = ["DOWNLOAD", "CHECK", "UNPACK", "PREPARE", "DONE", ""];
+
+#[derive(Clone, Debug)]
+pub(super) struct Progress {
+    pub title: String,
+    pub mark: String,
+    pub steps: Vec<&'static str>,
+    pub current: usize,
+    pub fraction: f32,
+    pub indeterminate: bool,
+    pub detail: String,
+    pub eta: Option<f64>,
+    /// `Some(Ok(name))` when installed, `Some(Err(reason))` when it stopped.
+    pub outcome: Option<Result<String, String>>,
+    pub cancelling: bool,
+    pub installed_id: Option<String>,
+}
+
+impl Progress {
+    fn new(title: String, name: String, download: bool) -> Self {
+        let steps: Vec<&'static str> = if download {
+            DOWNLOAD_STEPS.iter().copied().filter(|s| !s.is_empty()).collect()
+        } else {
+            LOCAL_STEPS.to_vec()
+        };
+        Self {
+            mark: initials(&name),
+            title,
+            current: if download { 0 } else { 1 },
+            steps,
+            fraction: 0.0,
+            indeterminate: true,
+            detail: String::new(),
+            eta: None,
+            outcome: None,
+            cancelling: false,
+            installed_id: None,
+        }
+    }
+
+    fn step_of(&self, phase: ModInstallPhase) -> usize {
+        let name = match phase {
+            ModInstallPhase::Downloading => "DOWNLOAD",
+            ModInstallPhase::Verifying => "CHECK",
+            ModInstallPhase::Extracting => "UNPACK",
+            ModInstallPhase::Preparing | ModInstallPhase::Finishing => "PREPARE",
+            ModInstallPhase::Done => "DONE",
+            ModInstallPhase::Cancelled | ModInstallPhase::Failed => return self.current,
+        };
+        self.steps.iter().position(|s| *s == name).unwrap_or(self.current)
+    }
+
+    fn apply(&mut self, p: &ModInstallProgress) {
+        let step = self.step_of(p.phase);
+        if step >= self.current || (p.phase == ModInstallPhase::Downloading && p.done_bytes <= 0.0) {
+            self.current = step;
+        }
+        self.indeterminate = p.total_bytes <= 0.0 && p.fraction <= 0.0;
+        self.fraction = p.fraction;
+        self.detail = if p.total_bytes > 0.0 && p.phase == ModInstallPhase::Downloading {
+            format!("{} of {}", size_text(p.done_bytes), size_text(p.total_bytes))
+        } else if p.phase == ModInstallPhase::Downloading && p.done_bytes > 0.0 {
+            format!("{} so far", size_text(p.done_bytes))
+        } else if !p.detail.is_empty() {
+            format!("{}: {}", p.phase_label, p.detail)
+        } else {
+            p.phase_label.clone()
+        };
+        self.eta = p.eta_seconds;
+    }
+
+    pub(super) fn eta_text(&self) -> String {
+        match self.eta {
+            Some(s) if s >= 90.0 => format!("About {} min left", (s / 60.0).round() as u32),
+            Some(s) if s >= 1.0 => "Less than a minute left".to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Sheet {
+    /// "About to install": what the core found, one confirm.
+    Confirm {
+        source: Source,
+        inspection: Box<ModInspection>,
+        meta: Option<Box<ModInstallMetadata>>,
+        /// Catalogue entry when the file came from a featured mod's page (installed via `install_catalogue_file`).
+        catalogue_entry: Option<Box<CatalogueEntry>>,
+        /// Picked up from the Downloads folder: its file name and whether it is the file the catalogue lists.
+        found: Option<(String, bool)>,
+        button: usize,
+    },
+    /// A featured mod needs others first: offered in the same flow.
+    Requires { entry: Box<CatalogueEntry>, needs: Vec<CatalogueEntry>, button: usize },
+    Progress(Progress),
+    Message { eyebrow: String, title: String, text: String, error: bool },
+    Remove { id: String, name: String, button: usize },
+    /// A server needs mods the player lacks: named with credits and size, GET AND JOIN or back.
+    Join { button: usize },
+}
+
+enum JobEvent {
+    Progress(ModInstallProgress),
+    /// A local file or a download looked at, ready for the "about to install" sheet.
+    Inspected(Result<Box<Looked>, String>),
+    Installed(Result<Box<InstalledMod>, String>),
+}
+
+struct Job {
+    rx: Receiver<JobEvent>,
+    cancel: CancelToken,
+    /// The catalogue id being installed, for its card's state.
+    catalogue_id: Option<String>,
+}
+
+/// What looking at a file found, with what is known of it from elsewhere.
+struct Looked {
+    source: Source,
+    inspection: ModInspection,
+    meta: Option<ModInstallMetadata>,
+    catalogue_entry: Option<CatalogueEntry>,
+    found: Option<(String, bool)>,
+}
+
+/// A featured mod's page is open in the browser: the manager waits for its file.
+pub(super) struct Waiting {
+    pub(super) entry: CatalogueEntry,
+    watch: Option<DownloadWatch>,
+    last: std::time::Instant,
+}
+
+enum FeedEvent {
+    Catalogue(CatalogueFetchResult),
+    Picture(String, Result<PathBuf, String>),
+}
+
+/// What the screen should do for the client after a key or a click.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Stay,
+    Leave,
+}
+
+pub(super) struct ModsManager {
+    pub(super) ctx: ModContext,
+    pub(super) tab: Tab,
+    pub(super) game: GameFamily,
+    pub(super) zone: Zone,
+    /// The item of the tab strip: 0-2 the tabs, 3-4 the games.
+    pub(super) tab_cursor: usize,
+    pub(super) row: usize,
+    pub(super) action: usize,
+    pub(super) card: usize,
+    pub(super) card_columns: usize,
+    pub(super) card_detail: bool,
+    pub(super) detail_cursor: usize,
+    pub(super) add_cursor: usize,
+    pub(super) footer: usize,
+    pub(super) link_draft: String,
+    pub(super) installed: Vec<InstalledMod>,
+    conflicts: Vec<ModConflict>,
+    pub(super) classic_only: bool,
+    pub(super) catalogue: Vec<CatalogueEntry>,
+    pub(super) catalogue_loading: bool,
+    pub(super) catalogue_note: Option<(String, bool)>,
+    catalogue_asked: bool,
+    feed_rx: Option<Receiver<FeedEvent>>,
+    feed_tx: Option<mpsc::Sender<String>>,
+    feed_cancel: CancelToken,
+    pub(super) pictures: BTreeMap<String, Option<PathBuf>>,
+    pub(super) sheet: Option<Sheet>,
+    job: Option<Job>,
+    pub(super) status: Option<(String, bool)>,
+    pub(super) add_note: Option<(String, bool)>,
+    pub(super) prepared: [bool; 2],
+    dialog: Option<Receiver<Result<Option<PathBuf>, String>>>,
+    /// Pages to open in the browser (taken by the client).
+    pub(super) open_pages: Vec<String>,
+    /// Ticks while a progress sheet is up, for its moving stripe.
+    pub(super) tick: i32,
+    pub(super) error_text: Option<String>,
+    pub(super) waiting: Option<Waiting>,
+    /// The featured mod to go on with once the one it needs is installed.
+    then: Option<CatalogueEntry>,
+    /// Joining a server that needs mods the player lacks (the manager is up over the browser).
+    pub(super) join: Option<JoinGate>,
+    /// Every mod the server needs is in: the client joins with this.
+    pub(super) join_ready: Option<bfe_shell::screens::MultiplayerLaunch>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct JoinGate {
+    pub(super) launch: bfe_shell::screens::MultiplayerLaunch,
+    pub(super) server: String,
+    pub(super) plan: SessionModPlan,
+}
+
+/// Up to two initials of a name, for a picture's placeholder ("Ember Ridge" -> "ER").
+pub(super) fn initials(name: &str) -> String {
+    const SKIP: [&str; 9] = ["THE", "OF", "A", "STAR", "WARS", "BATTLEFRONT", "MOD", "AND", "II"];
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_uppercase())
+        .collect();
+    let picked: String = words
+        .iter()
+        .filter(|w| !SKIP.contains(&w.as_str()))
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect();
+    if !picked.is_empty() {
+        return picked;
+    }
+    words.first().map(|w| w.chars().take(2).collect()).unwrap_or_default()
+}
+
+pub(super) fn byline(authors: &[String]) -> String {
+    match authors.len() {
+        0 => String::new(),
+        1 => format!("by {}", authors[0]),
+        2 => format!("by {} and {}", authors[0], authors[1]),
+        3 => format!("by {}, {} and {}", authors[0], authors[1], authors[2]),
+        n => format!("by {}, {} and {} others", authors[0], authors[1], n - 2),
+    }
+}
+
+pub(super) fn kinds_label(kinds: &[ModKind]) -> String {
+    let names: Vec<&str> = kinds
+        .iter()
+        .map(|k| match k {
+            ModKind::Map => "Maps",
+            ModKind::Side => "Sides",
+            ModKind::Sound => "Sound",
+            ModKind::Interface => "Interface",
+            ModKind::TotalConversion => "Total conversion",
+            ModKind::Other => "Other files",
+        })
+        .collect();
+    names.join(", ")
+}
+
+/// A replaced file as a player reads it: `side/rep.lvl` -> `rep`.
+fn short_target(target: &str) -> String {
+    let last = target.rsplit('/').next().unwrap_or(target);
+    last.strip_suffix(".lvl").unwrap_or(last).to_string()
+}
+
+pub(super) fn replaces_line(replaces: &[bfe_desktop::mods::ModReplacement]) -> String {
+    let mut by_kind: BTreeMap<ModKind, Vec<String>> = BTreeMap::new();
+    for r in replaces {
+        let list = by_kind.entry(r.kind).or_default();
+        let name = short_target(&r.target);
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    }
+    by_kind
+        .into_iter()
+        .map(|(kind, names)| {
+            let shown: Vec<&str> = names.iter().take(8).map(String::as_str).collect();
+            let more = names.len().saturating_sub(8);
+            let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
+            format!("{}: {}{tail}", kinds_label(&[kind]), shown.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether a mod carries add-on maps or preparable replacement files that need preparation.
+pub(super) fn record_needs_prepare(record: &bfe_desktop::mods::ModRecord) -> bool {
+    !record.addon_dirs.is_empty()
+        || bfe_desktop::mods::detect::has_preparable_replacements(&record.replaces, record.game)
+}
+
+pub(super) fn missions_line(missions: &[bfe_desktop::mods::ModMission]) -> String {
+    let mut maps: Vec<(String, Vec<String>)> = Vec::new();
+    for m in missions {
+        let mode = if m.mode_name.is_empty() { m.mode.to_uppercase() } else { m.mode_name.clone() };
+        let name = if m.map_name.is_empty() { m.map.to_uppercase() } else { m.map_name.clone() };
+        match maps.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, modes)) => {
+                if !modes.contains(&mode) {
+                    modes.push(mode);
+                }
+            }
+            None => maps.push((name, vec![mode])),
+        }
+    }
+    let mut lines: Vec<String> = maps.iter().take(6).map(|(n, modes)| format!("{n}: {}", modes.join(", "))).collect();
+    if maps.len() > 6 {
+        lines.push(format!("and {} more maps", maps.len() - 6));
+    }
+    lines.join("\n")
+}
+
+/// The mods of this player's profile for the library at `content_dir`, with what the
+/// preparation tools need (the game folder and the tools, as the first run finds them).
+pub(super) fn context_for(settings: &super::settings::AppSettingsStore, content_dir: Option<&Path>, prepared: [bool; 2]) -> ModContext {
+    let content = content_dir.map(Path::to_path_buf).unwrap_or_else(|| settings.paths.user_data_dir.join("content"));
+    let mut ctx = ModContext::new(&settings.paths.user_data_dir, &content);
+    ctx.prepared = Some(prepared);
+    let resources = super::settings::application_resources();
+    ctx.toolchain = Some(bfe_desktop::prepare::ToolchainOptions {
+        packaged: resources.is_some(),
+        resources_path: resources,
+        project_root: settings.paths.project_root.clone(),
+        platform: super::settings::current_platform_str().into(),
+        arch: super::settings::current_arch_str().into(),
+    });
+    if let Some(dir) = settings.desktop.game_dir_for(GameFamily::Swbf2) {
+        ctx.game_dirs.insert(GameFamily::Swbf2, PathBuf::from(dir));
+    }
+    if let Some(dir) = settings.desktop.game_dir_for(GameFamily::Swbf1) {
+        ctx.game_dirs.insert(GameFamily::Swbf1, PathBuf::from(dir));
+    }
+    // The 2005 preparation reads mission scripts through this program, as the first run does.
+    let options = super::first_run::options_for(GameFamily::Swbf2, Path::new(""), &content, settings, false);
+    ctx.tool_env = options.env;
+    ctx.enhanced_sound = settings.desktop.enhanced_sound.unwrap_or(true);
+    ctx
+}
+
+impl ModsManager {
+    pub(super) fn new(ctx: ModContext, prepared: [bool; 2]) -> Self {
+        let mut manager = Self {
+            ctx,
+            tab: Tab::Installed,
+            game: if prepared[1] || !prepared[0] { GameFamily::Swbf2 } else { GameFamily::Swbf1 },
+            zone: Zone::List,
+            tab_cursor: 1,
+            row: 0,
+            action: 0,
+            card: 0,
+            card_columns: 3,
+            card_detail: false,
+            detail_cursor: 0,
+            add_cursor: 0,
+            footer: 0,
+            link_draft: String::new(),
+            installed: Vec::new(),
+            conflicts: Vec::new(),
+            classic_only: false,
+            catalogue: Vec::new(),
+            catalogue_loading: false,
+            catalogue_note: None,
+            catalogue_asked: false,
+            feed_rx: None,
+            feed_tx: None,
+            feed_cancel: CancelToken::new(),
+            pictures: BTreeMap::new(),
+            sheet: None,
+            job: None,
+            status: None,
+            add_note: None,
+            prepared,
+            dialog: None,
+            open_pages: Vec::new(),
+            tick: 0,
+            error_text: None,
+            waiting: None,
+            then: None,
+            join: None,
+            join_ready: None,
+        };
+        manager.reload();
+        // With nothing installed the manager opens on what can be installed.
+        if manager.installed.is_empty() {
+            manager.tab = Tab::Featured;
+            manager.tab_cursor = 0;
+            manager.ensure_catalogue();
+        } else if !manager.installed.iter().any(|m| m.record.game == manager.game) {
+            manager.game = manager.installed[0].record.game;
+        }
+        manager.settle_zone();
+        manager
+    }
+
+    /// Reads the installed mods, their state and the conflicts again.
+    pub(super) fn reload(&mut self) {
+        match self.ctx.list_installed() {
+            Ok(list) => {
+                self.installed = list;
+                self.error_text = None;
+            }
+            Err(e) => {
+                self.installed.clear();
+                self.error_text = Some(e);
+            }
+        }
+        self.classic_only = self.ctx.classic_only();
+        self.conflicts = self.ctx.detect_conflicts(self.game).unwrap_or_default();
+        let shown = self.shown_rows().len();
+        self.row = self.row.min(shown.saturating_sub(1));
+    }
+
+    /// The installed mods of the game shown, in the core's order (enabled by load order first).
+    pub(super) fn shown_rows(&self) -> Vec<&InstalledMod> {
+        self.installed.iter().filter(|m| m.record.game == self.game).collect()
+    }
+
+    /// The featured mods of the game shown: all catalogue entries for this game, what the
+    /// game can play today first (one click before a page download, tested before untried),
+    /// then what is coming.
+    pub(super) fn shown_cards(&self) -> Vec<&CatalogueEntry> {
+        let mut cards: Vec<(usize, &CatalogueEntry)> =
+            self.catalogue.iter().enumerate().filter(|(_, m)| m.game == self.game).collect();
+        let rank = |m: &CatalogueEntry| {
+            let support = match m.support.as_deref() {
+                Some("now") => 0,
+                Some("later") => 2,
+                _ => 1,
+            };
+            let tested = match m.test_status {
+                CatalogueTestStatus::Works => 0,
+                CatalogueTestStatus::WorksWithGaps => 1,
+                CatalogueTestStatus::NotYet => 2,
+            };
+            (support, u8::from(!m.is_one_click()), tested)
+        };
+        cards.sort_by_key(|(i, m)| (rank(m), *i));
+        cards.into_iter().map(|(_, m)| m).collect()
+    }
+
+    /// The catalogue entries `entry` needs that are not installed yet.
+    pub(super) fn missing_requirements(&self, entry: &CatalogueEntry) -> Vec<CatalogueEntry> {
+        entry
+            .requires
+            .iter()
+            .filter(|id| !self.is_installed(id))
+            .filter_map(|id| self.catalogue.iter().find(|m| m.id == **id).cloned())
+            .collect()
+    }
+
+    /// The names of what `entry` needs, for its card and detail.
+    pub(super) fn requirement_names(&self, entry: &CatalogueEntry) -> Vec<String> {
+        entry
+            .requires
+            .iter()
+            .map(|id| self.catalogue.iter().find(|m| m.id == *id).map_or_else(|| id.clone(), entry_display_name))
+            .collect()
+    }
+
+    pub(super) fn waiting_for(&self, id: &str) -> bool {
+        self.waiting.as_ref().is_some_and(|w| w.entry.id == id)
+    }
+
+    /// Opens a featured mod's page and waits for its file in the Downloads folder.
+    fn wait_for_download(&mut self, entry: CatalogueEntry) {
+        if let Some(page) = entry.page_url.as_deref().and_then(https_url) {
+            self.open_pages.push(page);
+        }
+        let watch = super::folder_dialog::downloads_dir().filter(|d| d.is_dir()).map(DownloadWatch::new);
+        self.card_detail = false;
+        if self.zone == Zone::Detail {
+            self.zone = Zone::List;
+        }
+        self.waiting = Some(Waiting { entry, watch, last: std::time::Instant::now() });
+    }
+
+    pub(super) fn stop_waiting(&mut self) {
+        if let Some(w) = self.waiting.take() {
+            self.status = Some((format!("Stopped waiting for {}.", entry_display_name(&w.entry)), false));
+        }
+    }
+
+    /// What the waiting banner says.
+    pub(super) fn waiting_text(&self) -> Option<(String, String)> {
+        let w = self.waiting.as_ref()?;
+        let name = entry_display_name(&w.entry);
+        let title = format!("WAITING FOR {}", name.to_uppercase());
+        let text = match &w.watch {
+            Some(_) => "Its page is open in your browser: download it there. It is picked up from your Downloads folder the moment it lands, or drop the file onto this window.".to_string(),
+            None => "Its page is open in your browser: download it there, then drop the file onto this window or choose it on ADD A MOD.".to_string(),
+        };
+        Some((title, text))
+    }
+
+    /// Goes on with a featured mod whose requirements are met.
+    fn go(&mut self, entry: CatalogueEntry) {
+        if let Some(reason) = entry_coming(&entry) {
+            if let Some(page) = entry.page_url.as_deref().and_then(https_url) {
+                self.open_pages.push(page);
+            }
+            self.status = Some((format!("{} is coming: the game cannot load it yet (needs {reason}). Its page is open in your browser.", entry_display_name(&entry)), false));
+        } else if entry.is_one_click() {
+            self.install_featured(entry);
+        } else {
+            self.wait_for_download(entry);
+        }
+    }
+
+    pub(super) fn is_installed(&self, id: &str) -> bool {
+        self.installed.iter().any(|m| m.record.id == id)
+    }
+
+    pub(super) fn installing_id(&self) -> Option<&str> {
+        self.job.as_ref().and_then(|j| j.catalogue_id.as_deref())
+    }
+
+    pub(super) fn conflicts_of(&self, id: &str) -> Vec<&ModConflict> {
+        self.conflicts.iter().filter(|c| c.mod_ids.iter().any(|m| m == id)).collect()
+    }
+
+    pub(super) fn mod_name(&self, id: &str) -> String {
+        self.installed.iter().find(|m| m.record.id == id).map_or_else(|| id.to_string(), |m| m.record.name.clone())
+    }
+
+    /// Asks for the featured list once per opening of the manager (cached copy offline).
+    pub(super) fn ensure_catalogue(&mut self) {
+        // Tests never reach the network.
+        if self.catalogue_asked || cfg!(test) {
+            return;
+        }
+        self.catalogue_asked = true;
+        self.catalogue_loading = true;
+        let cached = self.ctx.load_cached_catalogue();
+        if !cached.mods.is_empty() {
+            self.catalogue = cached.mods;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (pic_tx, pic_rx) = mpsc::channel::<String>();
+        let ctx = self.ctx.clone();
+        let feed_cancel = self.feed_cancel.clone();
+        let _ = std::thread::Builder::new().name("bfe-mods-feed".into()).spawn(move || {
+            let source = std::env::var("BFE_MODS_CATALOGUE").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let offline_note = || {
+                if catalogue::catalogue_cache_path(&ctx.mods_dir).is_file() {
+                    "Offline: showing the featured list saved the last time it could be reached."
+                } else {
+                    "Offline: showing the built-in featured list."
+                }
+            };
+            let fetched = match source.as_deref() {
+                Some(path) if !path.starts_with("https://") => match ctx.read_catalogue_file(Path::new(path)) {
+                    Ok(catalogue) => CatalogueFetchResult { catalogue, from_remote: true, warning: None },
+                    Err(_) => {
+                        let catalogue = ctx.load_cached_catalogue();
+                        let warning = if catalogue.mods.is_empty() {
+                            "The featured list could not be read. Add a mod you already have from ADD A MOD."
+                        } else {
+                            offline_note()
+                        };
+                        CatalogueFetchResult { catalogue, from_remote: false, warning: Some(warning.to_string()) }
+                    }
+                },
+                other => match ctx.fetch_catalogue(other) {
+                    Ok(mut res) => {
+                        if !res.from_remote && res.catalogue.mods.is_empty() {
+                            res.warning = Some(
+                                "The featured list could not be reached. Check your connection, or add a mod you already have from ADD A MOD.".to_string(),
+                            );
+                        } else if !res.from_remote {
+                            res.warning = Some(offline_note().to_string());
+                        }
+                        res
+                    }
+                    Err(e) => CatalogueFetchResult {
+                        catalogue: ctx.load_cached_catalogue(),
+                        from_remote: false,
+                        warning: Some(e),
+                    },
+                },
+            };
+            if tx.send(FeedEvent::Catalogue(fetched)).is_err() {
+                return;
+            }
+            while let Ok(url) = pic_rx.recv() {
+                if feed_cancel.is_cancelled() {
+                    break;
+                }
+                let result = ctx.fetch_picture(&url, &feed_cancel);
+                if tx.send(FeedEvent::Picture(url, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.feed_rx = Some(rx);
+        self.feed_tx = Some(pic_tx);
+    }
+
+    /// A catalogue picture: asked for once, `None` while it comes or when there is none.
+    pub(super) fn picture_for(&mut self, url: &str) -> Option<PathBuf> {
+        if let Some(known) = self.pictures.get(url) {
+            return known.clone();
+        }
+        if let Some(tx) = &self.feed_tx {
+            self.pictures.insert(url.to_string(), None);
+            let _ = tx.send(url.to_string());
+        }
+        None
+    }
+
+    fn settle_zone(&mut self) {
+        self.zone = match self.tab {
+            Tab::Installed => Zone::List,
+            Tab::Featured => Zone::List,
+            Tab::Add => Zone::Add,
+        };
+        self.tab_cursor = self.tab.index() as usize;
+        self.action = 0;
+        self.card_detail = false;
+        if self.tab == Tab::Installed && self.shown_rows().is_empty() {
+            self.zone = Zone::Classic;
+        }
+    }
+
+    pub(super) fn set_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.status = None;
+            self.settle_zone();
+        }
+        if tab == Tab::Featured {
+            self.ensure_catalogue();
+        }
+    }
+
+    pub(super) fn set_game(&mut self, game: GameFamily) {
+        if self.game != game {
+            self.game = game;
+            self.row = 0;
+            self.card = 0;
+            self.card_detail = false;
+            self.conflicts = self.ctx.detect_conflicts(game).unwrap_or_default();
+        }
+    }
+
+    /// Work that finished, dialog answers, the featured list and pictures. Returns whether anything changed.
+    pub(super) fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if matches!(self.sheet, Some(Sheet::Progress(ref p)) if p.outcome.is_none()) {
+            self.tick = self.tick.wrapping_add(1);
+            changed = true;
+        }
+        if let Some(w) = &mut self.waiting {
+            self.tick = self.tick.wrapping_add(1);
+            changed = true;
+            if w.last.elapsed().as_millis() >= 1000 && self.sheet.is_none() && self.job.is_none() {
+                w.last = std::time::Instant::now();
+                let entry = w.entry.clone();
+                let found = w.watch.as_mut().and_then(|watch| watch.scan(&self.ctx, &entry));
+                if let Some((path, matched)) = found {
+                    self.waiting = None;
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.inspect_with(path, None, Some(entry), Some((name, matched)));
+                }
+            }
+        }
+        if let Some(rx) = &self.dialog {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.dialog = None;
+                    match answer {
+                        Ok(Some(path)) => self.inspect_path(path),
+                        Ok(None) => {}
+                        Err(e) => self.add_note = Some((format!("The file chooser could not open ({e}). Drop the file onto this window instead."), true)),
+                    }
+                    changed = true;
+                }
+                Err(TryRecvError::Disconnected) => self.dialog = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let mut feed = Vec::new();
+        if let Some(rx) = &self.feed_rx {
+            while let Ok(event) = rx.try_recv() {
+                feed.push(event);
+            }
+        }
+        for event in feed {
+            changed = true;
+            match event {
+                FeedEvent::Catalogue(result) => {
+                    self.catalogue_loading = false;
+                    if result.from_remote || self.catalogue.is_empty() {
+                        self.catalogue = result.catalogue.mods;
+                    }
+                    self.catalogue_note = result.warning.map(|w| (w, true));
+                    let count = self.shown_cards().len();
+                    self.card = self.card.min(count.saturating_sub(1));
+                }
+                FeedEvent::Picture(url, result) => {
+                    self.pictures.insert(url, result.ok());
+                }
+            }
+        }
+        let mut events = Vec::new();
+        let mut finished = false;
+        if let Some(job) = &self.job {
+            loop {
+                match job.rx.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for event in events {
+            changed = true;
+            self.job_event(event);
+        }
+        if finished {
+            self.job = None;
+        }
+        changed
+    }
+
+    fn job_event(&mut self, event: JobEvent) {
+        match event {
+            JobEvent::Progress(p) => {
+                if let Some(Sheet::Progress(progress)) = &mut self.sheet {
+                    progress.apply(&p);
+                }
+            }
+            JobEvent::Inspected(Ok(looked)) => {
+                self.job = None;
+                self.status = None;
+                self.show_confirm(*looked);
+            }
+            JobEvent::Inspected(Err(reason)) => {
+                self.job = None;
+                if reason == CANCELLED_MSG {
+                    self.sheet = None;
+                    self.status = Some(("Cancelled. Nothing was downloaded or installed.".to_string(), false));
+                } else {
+                    self.show_refusal(&reason);
+                }
+            }
+            JobEvent::Installed(result) => {
+                let catalogue = self.job.as_ref().and_then(|j| j.catalogue_id.clone());
+                self.job = None;
+                match result {
+                    Ok(installed) => {
+                        let id = installed.record.id.clone();
+                        // A new mod is on as it arrives; Classic only still wins while it is set.
+                        if !installed.enabled {
+                            let _ = self.ctx.set_enabled(&id, true);
+                        }
+                        self.game = installed.record.game;
+                        self.reload();
+                        let name = installed.record.name.clone();
+                        let needs_prep = record_needs_prepare(&installed.record)
+                            && !self.installed.iter().any(|m| m.record.id == id && m.prepared_ready);
+                        if let Some(gate) = self.join.take() {
+                            // Everything the server needs is in: on to the join.
+                            for m in &gate.plan.missing {
+                                let _ = self.ctx.set_enabled(&m.server_mod.id, true);
+                            }
+                            self.sheet = None;
+                            self.join_ready = Some(gate.launch);
+                            return;
+                        }
+                        if let Some(next) = self.then.take() {
+                            // What it needed is in: go on with the mod the player chose.
+                            self.sheet = None;
+                            self.status = Some((format!("{name} is installed. Now {}.", entry_display_name(&next)), false));
+                            self.go(next);
+                            return;
+                        }
+                        if let Some(Sheet::Progress(p)) = &mut self.sheet {
+                            p.current = p.steps.len() - 1;
+                            p.fraction = 1.0;
+                            p.indeterminate = false;
+                            p.eta = None;
+                            p.title = "INSTALLED".to_string();
+                            p.detail = if needs_prep {
+                                format!("{name} is installed. It still needs preparing before it can be played: choose PREPARE on the Installed tab.")
+                            } else if self.classic_only {
+                                format!("{name} is installed and on. Classic only is set, so it waits until you turn Classic only off.")
+                            } else {
+                                format!("{name} is installed and on.")
+                            };
+                            p.outcome = Some(Ok(name));
+                            p.installed_id = Some(id.clone());
+                        }
+                        let _ = catalogue;
+                    }
+                    Err(reason) => {
+                        self.then = None;
+                        if reason == CANCELLED_MSG || reason.starts_with("Cancelled") {
+                            self.join = None;
+                            self.sheet = None;
+                            self.status = Some(("Cancelled. Nothing was installed.".to_string(), false));
+                        } else if let Some(Sheet::Progress(p)) = &mut self.sheet {
+                            p.title = "INSTALL STOPPED".to_string();
+                            p.outcome = Some(Err(plain_failure(&reason)));
+                            p.indeterminate = false;
+                            p.eta = None;
+                        }
+                        self.reload();
+                    }
+                }
+            }
+        }
+    }
+
+    fn free_bytes(&self) -> Option<f64> {
+        if let Some(v) = std::env::var("BFE_DEV_MODS_FREE_BYTES").ok().and_then(|v| v.parse::<f64>().ok()) {
+            return Some(v);
+        }
+        super::games::free_bytes(&self.ctx.mods_dir)
+    }
+
+    fn show_confirm(&mut self, looked: Looked) {
+        let Looked { source, inspection, meta, catalogue_entry, found } = looked;
+        if inspection.needs_game_prepared {
+            let game = inspection.game.title();
+            self.discard(&source);
+            self.sheet = Some(Sheet::Message {
+                eyebrow: "PREPARE THE GAME FIRST".to_string(),
+                title: format!("This is a {game} mod"),
+                text: format!("{game} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then add this mod again."),
+                error: true,
+            });
+            return;
+        }
+        self.sheet = Some(Sheet::Confirm {
+            source,
+            inspection: Box::new(inspection),
+            meta: meta.map(Box::new),
+            catalogue_entry: catalogue_entry.map(Box::new),
+            found,
+            button: 0,
+        });
+    }
+
+    /// The facts of the "about to install" sheet.
+    pub(super) fn confirm_facts(&self) -> (Vec<Fact>, Vec<String>) {
+        let Some(Sheet::Confirm { source, inspection, meta, catalogue_entry, found, .. }) = &self.sheet else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut facts = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        if let Some((file, matched)) = found {
+            facts.push(fact("FOUND", format!("{file}, in your Downloads")));
+            if !matched {
+                warnings.push("Its name and size are not the ones the catalogue lists for this mod: check it is the file you meant.".to_string());
+            }
+        }
+        let kinds = kinds_label(&inspection.kinds);
+        facts.push(fact("WHAT IT IS", format!("{} for {}", if kinds.is_empty() { "A mod".to_string() } else { kinds }, inspection.game.title())));
+        if !inspection.addon_dirs.is_empty() {
+            let names: Vec<String> = inspection.addon_dirs.iter().map(|d| short_target(d.trim_end_matches('/')).to_uppercase()).collect();
+            let n = names.len();
+            facts.push(fact("ADDS", format!("{n} add-on map{}: {}", if n == 1 { "" } else { "s" }, names.join(", "))));
+        }
+        if !inspection.replaces.is_empty() {
+            facts.push(fact("REPLACES", replaces_line(&inspection.replaces)));
+        }
+        facts.push(fact("SIZE", format!("{} in {} files", size_text(inspection.total_bytes), inspection.file_count)));
+        let authors: &[String] = catalogue_entry
+            .as_ref()
+            .filter(|e| !e.authors.is_empty())
+            .map(|e| e.authors.as_slice())
+            .or_else(|| meta.as_ref().filter(|m| !m.authors.is_empty()).map(|m| m.authors.as_slice()))
+            .unwrap_or(&[]);
+        if !authors.is_empty() {
+            facts.push(fact("AUTHORS", authors.join(", ")));
+        } else {
+            facts.push(fact("AUTHORS", "Not named in its files"));
+        }
+        let from = match source {
+            Source::Path(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            Source::Downloaded(_, url) => url.clone(),
+        };
+        if found.is_none() {
+            facts.push(fact("FROM", from));
+        }
+        if inspection.impact == ModImpact::SimulationAffecting {
+            facts.push(fact("ONLINE", "Changes what a battle plays: on servers without it, it is turned off for you there."));
+        }
+        warnings.extend(inspection.warnings.iter().cloned());
+        if !inspection.left_out.is_empty() {
+            let shown: Vec<&str> = inspection.left_out.iter().take(4).map(String::as_str).collect();
+            let more = inspection.left_out.len().saturating_sub(4);
+            warnings.push(format!(
+                "Left out, never installed (programs are never run): {}{}",
+                shown.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ));
+        }
+        if let Some(free) = self.free_bytes() {
+            let need = inspection.total_bytes * 2.0 + 256.0 * 1024.0 * 1024.0;
+            if free < need {
+                warnings.push(format!(
+                    "Your disk is nearly full: {} free, and about {} is needed. Free some space first or the install will stop.",
+                    size_text(free),
+                    size_text(need)
+                ));
+            }
+        }
+        (facts, warnings)
+    }
+
+    fn show_refusal(&mut self, reason: &str) {
+        self.sheet = Some(Sheet::Message {
+            eyebrow: "CAN'T ADD THIS".to_string(),
+            title: "This can't be installed".to_string(),
+            text: reason.to_string(),
+            error: true,
+        });
+    }
+
+    fn discard(&self, source: &Source) {
+        if let Source::Downloaded(path, _) = source {
+            discard_download(&self.ctx, path);
+        }
+    }
+
+    /// A file or folder dropped onto the window, picked, or named. While a featured mod's
+    /// page download is awaited, the file is taken as that mod (its credits come with it).
+    pub(super) fn inspect_path(&mut self, path: PathBuf) {
+        let awaited = self.waiting.take().map(|w| {
+            let matched = entry_matches_file(&path, &w.entry);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            (w.entry, (name, matched))
+        });
+        match awaited {
+            Some((entry, found)) => self.inspect_with(path, None, Some(entry), Some(found)),
+            None => self.inspect_with(path, None, None, None),
+        }
+    }
+
+    fn inspect_with(
+        &mut self,
+        path: PathBuf,
+        meta: Option<ModInstallMetadata>,
+        catalogue_entry: Option<CatalogueEntry>,
+        found: Option<(String, bool)>,
+    ) {
+        if self.job.is_some() {
+            self.add_note = Some(("One mod at a time: wait for the install on screen to finish.".to_string(), true));
+            return;
+        }
+        if found.is_none() {
+            self.set_tab(Tab::Add);
+        }
+        self.add_note = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        let cancel = CancelToken::new();
+        let _ = std::thread::Builder::new().name("bfe-mods-inspect".into()).spawn(move || {
+            let result = ctx.inspect_source(&path).map(|inspection| Looked {
+                source: Source::Path(path),
+                inspection,
+                meta,
+                catalogue_entry,
+                found,
+            });
+            let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
+        });
+        self.job = Some(Job { rx, cancel, catalogue_id: None });
+        self.status = Some(("Looking inside...".to_string(), false));
+    }
+
+    /// A pasted link: downloaded through the engine's verified https downloader, then shown
+    /// in the "about to install" sheet.
+    pub(super) fn submit_link(&mut self, text: &str) {
+        let Some(url) = https_url(text) else {
+            self.add_note = Some(("That is not an https link. Copy the address of the mod's download (it starts with https://) and paste it here.".to_string(), true));
+            return;
+        };
+        if self.job.is_some() {
+            return;
+        }
+        self.add_note = None;
+        let mut progress = Progress::new("DOWNLOADING".to_string(), url.clone(), true);
+        progress.mark = "\u{2913}".to_string();
+        self.sheet = Some(Sheet::Progress(progress));
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let _ = std::thread::Builder::new().name("bfe-mods-download".into()).spawn(move || {
+            let progress_tx = tx.clone();
+            let dest = ctx.mods_dir.join(".downloads").join(download_name(&url));
+            let result = catalogue::download_file_verified(
+                &url,
+                &dest,
+                None,
+                None,
+                None,
+                MAX_DOWNLOAD_BYTES,
+                false,
+                &worker_cancel,
+                |p| {
+                    let _ = progress_tx.send(JobEvent::Progress(p.clone()));
+                },
+            )
+            .inspect_err(|_| {
+                let _ = std::fs::remove_dir(ctx.mods_dir.join(".downloads"));
+                let _ = std::fs::remove_dir(&ctx.mods_dir);
+            })
+            .and_then(|(path, _, _)| match ctx.inspect_source(&path) {
+                Ok(inspection) => Ok(Looked {
+                    source: Source::Downloaded(path, url.clone()),
+                    inspection,
+                    meta: Some(ModInstallMetadata { source_url: Some(url), ..Default::default() }),
+                    catalogue_entry: None,
+                    found: None,
+                }),
+                Err(e) => {
+                    discard_download(&ctx, &path);
+                    Err(e)
+                }
+            });
+            let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
+        });
+        self.job = Some(Job { rx, cancel, catalogue_id: None });
+    }
+
+    fn start_install(
+        &mut self,
+        source: Source,
+        inspection: &ModInspection,
+        meta: Option<ModInstallMetadata>,
+        catalogue_entry: Option<CatalogueEntry>,
+    ) {
+        let name = catalogue_entry
+            .as_ref()
+            .map(|e| e.name.clone())
+            .or_else(|| meta.as_ref().and_then(|m| m.name.clone()))
+            .unwrap_or_else(|| inspection.suggested_name.clone());
+        let download = matches!(source, Source::Downloaded(..));
+        let mut progress = Progress::new(format!("INSTALLING {}", name.to_uppercase()), name, download);
+        // The download and its check are done already.
+        progress.current = progress.steps.iter().position(|s| *s == "UNPACK").unwrap_or(1);
+        self.sheet = Some(Sheet::Progress(progress));
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let catalogue_id = catalogue_entry.as_ref().map(|e| e.id.clone());
+        let _ = std::thread::Builder::new().name("bfe-mods-install".into()).spawn(move || {
+            let progress_tx = tx.clone();
+            let result = match catalogue_entry {
+                Some(entry) => ctx.install_catalogue_file(&entry, source.path(), &worker_cancel, |p| {
+                    let _ = progress_tx.send(JobEvent::Progress(p.clone()));
+                }),
+                None => ctx.install_from_path(source.path(), meta, &worker_cancel, |p| {
+                    let _ = progress_tx.send(JobEvent::Progress(p.clone()));
+                }),
+            };
+            if let Source::Downloaded(path, _) = &source {
+                discard_download(&ctx, path);
+            }
+            let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
+        });
+        self.job = Some(Job { rx, cancel, catalogue_id });
+        self.status = None;
+    }
+
+    /// One click on a featured mod: download, check, install, prepare through the engine.
+    pub(super) fn install_featured(&mut self, entry: CatalogueEntry) {
+        if self.job.is_some() {
+            return;
+        }
+        if !self.prepared[usize::from(entry.game == GameFamily::Swbf2)] {
+            self.sheet = Some(Sheet::Message {
+                eyebrow: "PREPARE THE GAME FIRST".to_string(),
+                title: format!("{} is a {} mod", entry.name, entry.game.title()),
+                text: format!("{} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then install this mod.", entry.game.title()),
+                error: true,
+            });
+            return;
+        }
+        let mut progress = Progress::new(format!("INSTALLING {}", entry.name.to_uppercase()), entry.name.clone(), true);
+        progress.mark = initials(&entry.name);
+        self.sheet = Some(Sheet::Progress(progress));
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let id = entry.id.clone();
+        let _ = std::thread::Builder::new().name("bfe-mods-install".into()).spawn(move || {
+            let progress_tx = tx.clone();
+            let result = ctx.install_from_catalogue(&entry, &worker_cancel, |p| {
+                let _ = progress_tx.send(JobEvent::Progress(p.clone()));
+            });
+            let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
+        });
+        self.job = Some(Job { rx, cancel, catalogue_id: Some(id) });
+    }
+
+    /// Prepares an installed mod that is not prepared yet.
+    pub(super) fn prepare_selected(&mut self) {
+        let Some(m) = self.shown_rows().get(self.row).map(|m| (m.record.id.clone(), m.record.name.clone())) else { return };
+        if self.job.is_some() {
+            return;
+        }
+        let mut progress = Progress::new(format!("PREPARING {}", m.1.to_uppercase()), m.1.clone(), false);
+        progress.current = 2;
+        self.sheet = Some(Sheet::Progress(progress));
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let _ = std::thread::Builder::new().name("bfe-mods-prepare".into()).spawn(move || {
+            let progress_tx = tx.clone();
+            let result = ctx.prepare_mod(&m.0, &worker_cancel, |p| {
+                let _ = progress_tx.send(JobEvent::Progress(p.clone()));
+            });
+            let _ = tx.send(JobEvent::Installed(result.map(Box::new)));
+        });
+        self.job = Some(Job { rx, cancel, catalogue_id: None });
+    }
+
+    /// The server the player chose needs mods: ask before anything is downloaded.
+    pub(super) fn open_join(&mut self, gate: JoinGate) {
+        self.join = Some(gate);
+        self.sheet = Some(Sheet::Join { button: 0 });
+    }
+
+    /// Whether every missing mod is verified in the catalogue with a pinned one-click download.
+    pub(super) fn join_gettable(&self) -> bool {
+        self.join.as_ref().is_some_and(|g| {
+            !g.plan.missing.is_empty()
+                && g.plan.missing.iter().all(|m| {
+                    m.verified_in_catalogue
+                        && m.catalogue_entry.as_ref().is_some_and(CatalogueEntry::is_one_click)
+                })
+        })
+    }
+
+    /// Https pages to open in the browser when one or more missing server mods are not
+    /// one-click verified in the catalogue (the player gets them from their page if trusted).
+    pub(super) fn join_openable_pages(&self) -> Vec<String> {
+        let Some(gate) = &self.join else { return Vec::new() };
+        let mut pages = Vec::new();
+        for m in &gate.plan.missing {
+            let can_auto = m.verified_in_catalogue
+                && m.catalogue_entry.as_ref().is_some_and(CatalogueEntry::is_one_click);
+            if can_auto {
+                continue;
+            }
+            let url = m
+                .catalogue_entry
+                .as_ref()
+                .and_then(|e| e.page_url.as_deref())
+                .or(m.server_mod.source_url.as_deref())
+                .and_then(https_url);
+            if let Some(url) = url {
+                if !pages.contains(&url) {
+                    pages.push(url);
+                }
+            }
+        }
+        pages
+    }
+
+    /// GET AND JOIN: installs each missing catalogue-verified mod through the engine, then joins.
+    fn get_and_join(&mut self) {
+        let Some(gate) = self.join.clone() else { return };
+        let total = gate.plan.missing_total_bytes;
+        let count = gate.plan.missing.len();
+        let mut progress = Progress::new(
+            format!("GETTING {count} MOD{}", if count == 1 { "" } else { "S" }),
+            gate.server.clone(),
+            true,
+        );
+        progress.detail = if total > 0.0 { format!("{} in all", size_text(total)) } else { String::new() };
+        self.sheet = Some(Sheet::Progress(progress));
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let _ = std::thread::Builder::new().name("bfe-mods-join".into()).spawn(move || {
+            let progress_tx = tx.clone();
+            let mut last = Err("Nothing to get.".to_string());
+            for m in &gate.plan.missing {
+                let Some(entry) = m.catalogue_entry.as_ref().filter(|e| m.verified_in_catalogue && e.is_one_click()) else {
+                    last = Err(format!("{} is not verified in the featured list.", m.server_mod.name));
+                    break;
+                };
+                last = ctx.install_from_catalogue(entry, &worker_cancel, |p| {
+                    let _ = progress_tx.send(JobEvent::Progress(p.clone()));
+                });
+                if let Ok(installed) = &last {
+                    if record_needs_prepare(&installed.record) && !installed.prepared_ready {
+                        let problem = installed
+                            .record
+                            .problems
+                            .iter()
+                            .rev()
+                            .find(|p| p.starts_with("Preparation: "))
+                            .cloned()
+                            .unwrap_or_else(|| format!("{} could not be prepared for this game.", installed.record.name));
+                        last = Err(problem);
+                    }
+                }
+                if last.is_err() {
+                    break;
+                }
+            }
+            let _ = tx.send(JobEvent::Installed(last.map(Box::new)));
+        });
+        self.job = Some(Job { rx, cancel, catalogue_id: None });
+    }
+
+    /// Whether the selected installed mod needs preparing before it can be played.
+    pub(super) fn selected_needs_prepare(&self) -> bool {
+        self.tab == Tab::Installed
+            && self.shown_rows().get(self.row).is_some_and(|m| record_needs_prepare(&m.record) && !m.prepared_ready)
+    }
+
+    pub(super) fn toggle_row(&mut self, index: usize) {
+        if self.classic_only {
+            self.status = Some(("Classic only is on: turn it off to choose mods.".to_string(), true));
+            return;
+        }
+        let Some((id, on, name)) = self.shown_rows().get(index).map(|m| (m.record.id.clone(), m.enabled, m.record.name.clone())) else { return };
+        self.row = index;
+        match self.ctx.set_enabled(&id, !on) {
+            Ok(()) => self.status = Some((format!("{name} is {}.", if on { "off" } else { "on" }), false)),
+            Err(e) => self.status = Some((e, true)),
+        }
+        self.reload();
+        if let Some(pos) = self.shown_rows().iter().position(|m| m.record.id == id) {
+            self.row = pos;
+        }
+    }
+
+    /// Moves an enabled mod one place earlier (`-1`) or later (`1`) in the load order.
+    pub(super) fn move_row(&mut self, index: usize, delta: i32) {
+        if self.classic_only {
+            return;
+        }
+        let Some(id) = self.shown_rows().get(index).filter(|m| m.enabled).map(|m| m.record.id.clone()) else { return };
+        let mut order: Vec<(u32, String)> = self
+            .installed
+            .iter()
+            .filter_map(|m| m.order.map(|o| (o, m.record.id.clone())))
+            .collect();
+        order.sort();
+        let mut ids: Vec<String> = order.into_iter().map(|(_, id)| id).collect();
+        let Some(pos) = ids.iter().position(|i| *i == id) else { return };
+        // The neighbour of the same game: mods of the other game do not compete with it.
+        let game = self.game;
+        let same_game = |i: &String| self.installed.iter().any(|m| m.record.id == *i && m.record.game == game);
+        let target = if delta < 0 {
+            ids[..pos].iter().rposition(same_game)
+        } else {
+            ids[pos + 1..].iter().position(same_game).map(|p| p + pos + 1)
+        };
+        let Some(target) = target else { return };
+        ids.swap(pos, target);
+        if let Err(e) = self.ctx.set_order(&ids) {
+            self.status = Some((e, true));
+        } else {
+            self.status = Some(("Load order saved: a later mod wins where two replace the same file.".to_string(), false));
+        }
+        self.reload();
+        if let Some(p) = self.shown_rows().iter().position(|m| m.record.id == id) {
+            self.row = p;
+        }
+    }
+
+    pub(super) fn ask_remove(&mut self, index: usize) {
+        let Some((id, name)) = self.shown_rows().get(index).map(|m| (m.record.id.clone(), m.record.name.clone())) else { return };
+        self.row = index;
+        self.sheet = Some(Sheet::Remove { id, name, button: 1 });
+    }
+
+    pub(super) fn toggle_classic(&mut self) {
+        // With nothing installed the games already play as released: the switch writes nothing.
+        if self.installed.is_empty() && !self.classic_only {
+            self.status = Some(("No mods are installed: both games already play exactly as released.".to_string(), false));
+            return;
+        }
+        let on = !self.classic_only;
+        match self.ctx.set_classic_only(on) {
+            Ok(()) => {
+                self.status = Some((
+                    if on {
+                        "Classic only: both games play exactly as released.".to_string()
+                    } else {
+                        "Mods are back as you set them.".to_string()
+                    },
+                    false,
+                ))
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+        self.reload();
+    }
+
+    pub(super) fn pick(&mut self, folder: bool) {
+        if self.dialog.is_none() {
+            self.dialog = Some(if folder { super::folder_dialog::mod_folder() } else { super::folder_dialog::mod_archive() });
+        }
+    }
+
+    /// The primary action of a featured mod: install, get it from its page (and wait for the
+    /// file), stop waiting, or show it installed. What it needs comes first, in the same flow.
+    pub(super) fn card_primary(&mut self, index: usize) {
+        let Some(entry) = self.shown_cards().get(index).map(|e| (*e).clone()) else { return };
+        self.card = index;
+        if self.is_installed(&entry.id) {
+            self.card_detail = false;
+            self.set_tab(Tab::Installed);
+            if let Some(p) = self.shown_rows().iter().position(|m| m.record.id == entry.id) {
+                self.row = p;
+                self.zone = Zone::List;
+            }
+            return;
+        }
+        if self.waiting_for(&entry.id) {
+            self.stop_waiting();
+            return;
+        }
+        if self.job.is_some() {
+            return;
+        }
+        let needs = self.missing_requirements(&entry);
+        if !needs.is_empty() && entry_coming(&entry).is_none() {
+            self.sheet = Some(Sheet::Requires { entry: Box::new(entry), needs, button: 0 });
+            return;
+        }
+        self.go(entry);
+    }
+
+    pub(super) fn card_primary_label(&self, entry: &CatalogueEntry) -> &'static str {
+        if self.is_installed(&entry.id) {
+            "SHOW IN INSTALLED"
+        } else if self.installing_id() == Some(entry.id.as_str()) {
+            "INSTALLING"
+        } else if self.waiting_for(&entry.id) {
+            "STOP WAITING"
+        } else if entry_coming(entry).is_some() {
+            "OPEN ITS PAGE"
+        } else if entry.is_one_click() {
+            "INSTALL"
+        } else {
+            "GET IT FROM ITS PAGE"
+        }
+    }
+
+    pub(super) fn open_detail_page(&mut self) {
+        let page = match self.tab {
+            Tab::Featured => self.shown_cards().get(self.card).and_then(|e| e.page_url.clone()),
+            _ => self.shown_rows().get(self.row).and_then(|m| m.record.page_url.clone()),
+        };
+        if let Some(page) = page.as_deref().and_then(https_url) {
+            self.open_pages.push(page);
+            self.status = Some(("Opened in your browser.".to_string(), false));
+        }
+    }
+
+    /// The sheet's buttons: 0 the accept button, 1 the cancel button.
+    pub(super) fn sheet_choose(&mut self, button: usize) {
+        let Some(sheet) = self.sheet.take() else { return };
+        match sheet {
+            Sheet::Requires { entry, needs, .. } => {
+                if button == 0 {
+                    let first = needs[0].clone();
+                    self.then = Some(*entry);
+                    if first.is_one_click() {
+                        self.install_featured(first);
+                    } else {
+                        self.wait_for_download(first);
+                    }
+                }
+            }
+            Sheet::Confirm { source, inspection, meta, catalogue_entry, .. } => {
+                if button == 0 {
+                    self.start_install(source, &inspection, meta.map(|m| *m), catalogue_entry.map(|e| *e));
+                } else {
+                    self.discard(&source);
+                    self.status = Some(("Nothing was installed.".to_string(), false));
+                }
+            }
+            Sheet::Progress(p) => match &p.outcome {
+                None => {
+                    // The only button while it runs is CANCEL.
+                    if let Some(job) = &self.job {
+                        job.cancel.cancel();
+                    }
+                    let mut p = p;
+                    p.cancelling = true;
+                    p.detail = "Stopping and putting everything back...".to_string();
+                    self.sheet = Some(Sheet::Progress(p));
+                }
+                Some(Ok(_)) => {
+                    self.set_tab(Tab::Installed);
+                    if let Some(id) = &p.installed_id {
+                        if let Some(pos) = self.shown_rows().iter().position(|m| m.record.id == *id) {
+                            self.row = pos;
+                            self.zone = Zone::List;
+                        }
+                    }
+                }
+                Some(Err(_)) => self.join = None,
+            },
+            Sheet::Message { .. } => {}
+            Sheet::Join { .. } => {
+                if button == 0 && self.join_gettable() {
+                    self.get_and_join();
+                } else if button == 0 {
+                    let pages = self.join_openable_pages();
+                    self.open_pages.extend(pages);
+                    self.join = None;
+                } else {
+                    self.join = None;
+                }
+            }
+            Sheet::Remove { id, name, .. } => {
+                if button == 0 {
+                    match self.ctx.remove_mod(&id) {
+                        Ok(()) => self.status = Some((format!("{name} is removed. Your games were not touched."), false)),
+                        Err(e) => self.status = Some((e, true)),
+                    }
+                    self.reload();
+                    if self.tab == Tab::Installed && self.shown_rows().is_empty() {
+                        self.zone = Zone::Classic;
+                    }
+                }
+            }
+        }
+    }
+
+    fn sheet_buttons(&self) -> usize {
+        match &self.sheet {
+            Some(Sheet::Confirm { .. }) | Some(Sheet::Remove { .. }) | Some(Sheet::Requires { .. }) => 2,
+            Some(Sheet::Join { .. }) if self.join_gettable() || !self.join_openable_pages().is_empty() => 2,
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    pub(super) fn sheet_button(&self) -> usize {
+        match &self.sheet {
+            Some(Sheet::Confirm { button, .. }) | Some(Sheet::Remove { button, .. }) | Some(Sheet::Requires { button, .. }) | Some(Sheet::Join { button }) => *button,
+            _ => 0,
+        }
+    }
+
+    fn set_sheet_button(&mut self, b: usize) {
+        if let Some(Sheet::Confirm { button, .. }) | Some(Sheet::Remove { button, .. }) | Some(Sheet::Requires { button, .. }) | Some(Sheet::Join { button }) = &mut self.sheet {
+            *button = b;
+        }
+    }
+
+    /// The footer's labels for the tab shown: (middle, right).
+    pub(super) fn footer_labels(&self) -> (&'static str, &'static str) {
+        let middle = if self.tab == Tab::Add { "" } else { "ADD A MOD" };
+        let right = if self.waiting.is_some() {
+            "STOP WAITING"
+        } else if self.selected_needs_prepare() {
+            "PREPARE"
+        } else {
+            ""
+        };
+        (middle, right)
+    }
+
+    fn footer_items(&self) -> Vec<usize> {
+        let (middle, right) = self.footer_labels();
+        let mut items = vec![0];
+        if !middle.is_empty() {
+            items.push(1);
+        }
+        if !right.is_empty() {
+            items.push(2);
+        }
+        items
+    }
+
+    pub(super) fn footer_activate(&mut self, item: usize) -> Outcome {
+        match item {
+            0 => return Outcome::Leave,
+            1 => self.set_tab(Tab::Add),
+            2 if self.waiting.is_some() => self.stop_waiting(),
+            2 => self.prepare_selected(),
+            _ => {}
+        }
+        Outcome::Stay
+    }
+
+    /// The zone under the tab strip for the tab shown.
+    fn first_zone(&self) -> Zone {
+        match self.tab {
+            Tab::Installed => Zone::Classic,
+            Tab::Featured => {
+                if self.shown_cards().is_empty() {
+                    Zone::Footer
+                } else {
+                    Zone::List
+                }
+            }
+            Tab::Add => Zone::Add,
+        }
+    }
+
+    fn list_len(&self) -> usize {
+        match self.tab {
+            Tab::Installed => self.shown_rows().len(),
+            Tab::Featured => self.shown_cards().len(),
+            Tab::Add => 0,
+        }
+    }
+
+    fn zone_down(&mut self) {
+        self.zone = match self.zone {
+            Zone::Tabs => self.first_zone(),
+            Zone::Classic => {
+                if self.list_len() > 0 {
+                    Zone::List
+                } else {
+                    Zone::Footer
+                }
+            }
+            Zone::List | Zone::Add => Zone::Footer,
+            other => other,
+        };
+        if self.zone == Zone::Footer {
+            self.footer = 0;
+        }
+    }
+
+    fn zone_up(&mut self) {
+        self.zone = match self.zone {
+            Zone::Footer => match self.tab {
+                Tab::Installed if self.list_len() > 0 => Zone::List,
+                Tab::Installed => Zone::Classic,
+                Tab::Featured if self.list_len() > 0 => Zone::List,
+                Tab::Add => Zone::Add,
+                _ => Zone::Tabs,
+            },
+            Zone::List if self.tab == Tab::Installed => Zone::Classic,
+            _ => Zone::Tabs,
+        };
+        if self.zone == Zone::Tabs {
+            self.tab_cursor = self.tab.index() as usize;
+        }
+    }
+
+    /// One key (as the shell names keys; a pad's buttons arrive as these too).
+    pub(super) fn key(&mut self, key: &str, shift: bool) -> Outcome {
+        if self.sheet.is_some() {
+            self.sheet_key(key);
+            return Outcome::Stay;
+        }
+        if key == "Tab" {
+            let next = (self.tab.index() + if shift { 2 } else { 1 }) % 3;
+            self.set_tab(Tab::from_index(next as usize));
+            return Outcome::Stay;
+        }
+        if key == "Escape" {
+            if self.card_detail {
+                self.card_detail = false;
+                self.zone = Zone::List;
+                return Outcome::Stay;
+            }
+            return Outcome::Leave;
+        }
+        match self.zone {
+            Zone::Tabs => self.tabs_key(key),
+            Zone::Classic => match key {
+                "Enter" | " " => self.toggle_classic(),
+                "ArrowUp" => self.zone_up(),
+                "ArrowDown" => self.zone_down(),
+                _ => {}
+            },
+            Zone::List => match self.tab {
+                Tab::Installed => self.installed_key(key),
+                Tab::Featured => self.cards_key(key),
+                Tab::Add => {}
+            },
+            Zone::Add => self.add_key(key),
+            Zone::Footer => {
+                let items = self.footer_items();
+                let at = items.iter().position(|i| *i == self.footer).unwrap_or(0);
+                match key {
+                    "ArrowLeft" => self.footer = items[at.saturating_sub(1)],
+                    "ArrowRight" => self.footer = items[(at + 1).min(items.len() - 1)],
+                    "ArrowUp" => self.zone_up(),
+                    "Enter" | " " => return self.footer_activate(self.footer),
+                    _ => {}
+                }
+            }
+            Zone::Detail => match key {
+                "ArrowLeft" | "ArrowUp" => self.detail_cursor = self.detail_cursor.saturating_sub(1),
+                "ArrowRight" | "ArrowDown" => self.detail_cursor = (self.detail_cursor + 1).min(2),
+                "Enter" | " " => match self.detail_cursor {
+                    0 => self.card_primary(self.card),
+                    1 => self.open_detail_page(),
+                    _ => {
+                        self.card_detail = false;
+                        self.zone = Zone::List;
+                    }
+                },
+                _ => {}
+            },
+        }
+        Outcome::Stay
+    }
+
+    fn tabs_key(&mut self, key: &str) {
+        let games = if self.tab == Tab::Add { 0 } else { GAMES.len() };
+        let last = 2 + games;
+        match key {
+            "ArrowLeft" => self.tab_cursor = self.tab_cursor.saturating_sub(1),
+            "ArrowRight" => self.tab_cursor = (self.tab_cursor + 1).min(last),
+            "ArrowDown" => self.zone_down(),
+            // The strip's item is chosen with A or Enter (LB and RB change tabs from anywhere).
+            "Enter" | " " => match self.tab_cursor {
+                t @ 0..=2 => {
+                    self.set_tab(Tab::from_index(t));
+                    self.zone = Zone::Tabs;
+                    self.tab_cursor = t;
+                }
+                g => self.set_game(GAMES[(g - 3).min(1)]),
+            },
+            _ => {}
+        }
+    }
+
+    fn installed_key(&mut self, key: &str) {
+        let len = self.shown_rows().len();
+        match key {
+            "ArrowUp" => {
+                if self.row == 0 {
+                    self.zone_up();
+                } else {
+                    self.row -= 1;
+                }
+            }
+            "ArrowDown" => {
+                if self.row + 1 >= len {
+                    self.zone_down();
+                } else {
+                    self.row += 1;
+                }
+            }
+            "ArrowLeft" => self.action = self.action.saturating_sub(1),
+            "ArrowRight" => self.action = (self.action + 1).min(3),
+            "Enter" => match self.action {
+                0 => self.toggle_row(self.row),
+                1 => self.move_row(self.row, -1),
+                2 => self.move_row(self.row, 1),
+                _ => self.ask_remove(self.row),
+            },
+            " " => self.toggle_row(self.row),
+            _ => {}
+        }
+    }
+
+    fn cards_key(&mut self, key: &str) {
+        let len = self.shown_cards().len();
+        let cols = self.card_columns.max(1);
+        match key {
+            "ArrowLeft" => self.card = self.card.saturating_sub(1),
+            "ArrowRight" => self.card = (self.card + 1).min(len.saturating_sub(1)),
+            "ArrowUp" => {
+                if self.card < cols {
+                    self.zone_up();
+                } else {
+                    self.card -= cols;
+                }
+            }
+            "ArrowDown" => {
+                if self.card + cols < len {
+                    self.card += cols;
+                } else if self.card / cols < len.saturating_sub(1) / cols {
+                    self.card = len - 1;
+                } else {
+                    self.zone_down();
+                }
+            }
+            "Enter" => {
+                if len > 0 {
+                    self.card_detail = true;
+                    self.zone = Zone::Detail;
+                    self.detail_cursor = 0;
+                }
+            }
+            " " => self.card_primary(self.card),
+            _ => {}
+        }
+    }
+
+    fn add_key(&mut self, key: &str) {
+        match key {
+            "ArrowLeft" => self.add_cursor = self.add_cursor.saturating_sub(1),
+            "ArrowRight" => self.add_cursor = (self.add_cursor + 1).min(3),
+            "ArrowUp" => {
+                if self.add_cursor >= 2 {
+                    self.add_cursor = 0;
+                } else {
+                    self.zone_up();
+                }
+            }
+            "ArrowDown" => {
+                if self.add_cursor < 2 {
+                    self.add_cursor = 2;
+                } else {
+                    self.zone_down();
+                }
+            }
+            "Enter" | " " => match self.add_cursor {
+                0 => self.pick(false),
+                1 => self.pick(true),
+                2 => {
+                    // On the link field a press pastes what was copied and goes for it.
+                    if self.link_draft.trim().is_empty() {
+                        if let Some(text) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
+                            self.link_draft = text.trim().to_string();
+                        }
+                    }
+                    let draft = self.link_draft.clone();
+                    if draft.trim().is_empty() {
+                        self.add_note = Some(("Copy the link of the mod's download in your browser first, then choose this again.".to_string(), false));
+                    } else {
+                        self.submit_link(&draft);
+                    }
+                }
+                _ => {
+                    let draft = self.link_draft.clone();
+                    self.submit_link(&draft);
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn sheet_key(&mut self, key: &str) {
+        let buttons = self.sheet_buttons();
+        match key {
+            "ArrowLeft" | "ArrowRight" | "Tab" | "ArrowUp" | "ArrowDown" => {
+                if buttons == 2 {
+                    let b = self.sheet_button();
+                    self.set_sheet_button(1 - b.min(1));
+                }
+            }
+            "Enter" | " " => {
+                let b = self.sheet_button();
+                self.sheet_choose(b);
+            }
+            "Escape" => {
+                // Escape is the cancel button of every sheet (and stops a running job).
+                let cancel = if buttons == 2 { 1 } else { 0 };
+                self.sheet_choose(cancel);
+            }
+            _ => {}
+        }
+    }
+
+    /// Stops any work in flight (the player left the menus).
+    pub(super) fn cancel_all(&self) {
+        self.feed_cancel.cancel();
+        if let Some(job) = &self.job {
+            job.cancel.cancel();
+        }
+    }
+}
+
+impl Drop for ModsManager {
+    fn drop(&mut self) {
+        self.cancel_all();
+    }
+}
+
+/// A failure as the player reads it, with what to do next.
+fn plain_failure(reason: &str) -> String {
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("disk") && (lower.contains("space") || lower.contains("full")) {
+        format!("{reason} Free some space on this drive and try again. Nothing was installed.")
+    } else if reason.ends_with('.') {
+        format!("{reason} Nothing was installed.")
+    } else {
+        format!("{reason}. Nothing was installed.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bfe_desktop::mods::{ModRecord, ModReplacement};
+
+    fn record(id: &str, name: &str, game: GameFamily, replaces: &[&str]) -> ModRecord {
+        ModRecord {
+            schema: 1,
+            id: id.to_string(),
+            name: name.to_string(),
+            version: "1.0".to_string(),
+            authors: vec!["Invented Author".to_string()],
+            game,
+            kinds: if replaces.is_empty() { vec![ModKind::Map] } else { vec![ModKind::Side] },
+            source_url: None,
+            page_url: Some("https://mods.example.org/page".to_string()),
+            archive_sha256: None,
+            archive_bytes: 1024.0 * 1024.0,
+            licence: None,
+            description: String::new(),
+            addon_dirs: Vec::new(),
+            data_roots: Vec::new(),
+            missions: Vec::new(),
+            replaces: replaces.iter().map(|t| ModReplacement { kind: ModKind::Side, target: t.to_string() }).collect(),
+            problems: Vec::new(),
+            requires: Vec::new(),
+            prepared_hash: None,
+            prepared_generation: None,
+            prepared_bytes: 0.0,
+            local_picture: None,
+            installed_at: None,
+        }
+    }
+
+    fn temp_profile(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bfe-mods-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn install_record(ctx: &ModContext, record: &ModRecord) {
+        let dir = ctx.mods_dir.join(&record.id);
+        std::fs::create_dir_all(dir.join("source")).unwrap();
+        bfe_desktop::mods::write_mod_record(&dir, record).unwrap();
+    }
+
+    #[test]
+    fn placeholders_bylines_and_kinds_read_plainly() {
+        assert_eq!(initials("Ember Ridge"), "ER");
+        assert_eq!(initials("The Glass Canyon of Vesper"), "GC");
+        assert_eq!(initials("Star Wars Battlefront II"), "ST");
+        assert_eq!(byline(&["Ann".into()]), "by Ann");
+        assert_eq!(byline(&["Ann".into(), "Bo".into(), "Cy".into(), "Di".into(), "Ed".into()]), "by Ann, Bo and 3 others");
+        assert_eq!(kinds_label(&[ModKind::Map, ModKind::Sound]), "Maps, Sound");
+        let reps = vec![
+            ModReplacement { kind: ModKind::Side, target: "side/rep.lvl".into() },
+            ModReplacement { kind: ModKind::Side, target: "side/imp.lvl".into() },
+        ];
+        assert_eq!(replaces_line(&reps), "Sides: rep, imp");
+    }
+
+    #[test]
+    fn an_empty_profile_opens_on_featured_and_writes_nothing() {
+        let dir = temp_profile("empty");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        assert_eq!(manager.tab, Tab::Featured);
+        // Moving about and leaving changes no file of the profile.
+        for key in ["ArrowDown", "Tab", "Tab", "ArrowUp", "ArrowRight", "Enter"] {
+            manager.key(key, false);
+        }
+        manager.set_tab(Tab::Installed);
+        assert_eq!(manager.zone, Zone::Classic);
+        manager.toggle_classic();
+        manager.toggle_classic();
+        assert_eq!(manager.key("Escape", false), Outcome::Leave);
+        assert!(!dir.join("mods").join("state.json").exists(), "no state while no mod is installed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keys_toggle_order_and_remove_installed_mods_with_a_confirm() {
+        let dir = temp_profile("rows");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &[]));
+        install_record(&ctx, &record("cobalt-skins", "Cobalt Skins", GameFamily::Swbf2, &["side/rep.lvl"]));
+        install_record(&ctx, &record("vesper-sides", "Vesper Sides", GameFamily::Swbf2, &["side/rep.lvl"]));
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        assert_eq!(manager.tab, Tab::Installed);
+        assert_eq!(manager.shown_rows().len(), 3);
+        // Turn on the two replacement packs with Space (a pad's X): they conflict, the later wins.
+        let row_of = |m: &ModsManager, id: &str| m.shown_rows().iter().position(|r| r.record.id == id).unwrap();
+        manager.row = row_of(&manager, "cobalt-skins");
+        manager.key(" ", false);
+        manager.row = row_of(&manager, "vesper-sides");
+        manager.key(" ", false);
+        let conflicts = manager.conflicts_of("cobalt-skins");
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].winner_id, "vesper-sides");
+        // Move the winner earlier: Cobalt Skins now wins.
+        manager.row = row_of(&manager, "vesper-sides");
+        manager.action = 1;
+        manager.key("Enter", false);
+        assert_eq!(manager.conflicts_of("cobalt-skins")[0].winner_id, "cobalt-skins");
+        // Remove asks first; KEEP IT is the default answer and keeps it.
+        manager.row = row_of(&manager, "ember-ridge");
+        manager.action = 3;
+        manager.key("Enter", false);
+        assert!(matches!(manager.sheet, Some(Sheet::Remove { .. })));
+        manager.key("Enter", false);
+        assert!(manager.is_installed("ember-ridge"));
+        manager.action = 3;
+        manager.key("Enter", false);
+        manager.key("ArrowLeft", false);
+        manager.key("Enter", false);
+        assert!(!manager.is_installed("ember-ridge"));
+        // Classic only turns every mod off without forgetting them.
+        manager.toggle_classic();
+        assert!(ctx.classic_only());
+        manager.toggle_row(0);
+        assert!(manager.status.as_ref().is_some_and(|(_, warn)| *warn));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn catalogue_entry(json: &str) -> CatalogueEntry {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn featured_puts_what_plays_today_first_shows_all_entries_and_offers_what_a_mod_needs() {
+        let dir = temp_profile("featured");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        let pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        manager.catalogue = vec![
+            catalogue_entry(r#"{"id":"far-reach","game":"swbf2","name":"Far Reach","support":"later","support_note":"an installer folder","page_url":"https://mods.example.org/far"}"#),
+            catalogue_entry(r#"{"id":"legacy-mod","game":"swbf2","name":"Legacy Mod Title","featured":false,"name_quoted":true}"#),
+            catalogue_entry(r#"{"id":"ember-ridge","game":"swbf2","name":"Ember Ridge","requires":["script-base"],"page_url":"https://mods.example.org/ember","file_names":["Ember.7z"]}"#),
+            catalogue_entry(&format!(r#"{{"id":"script-base","game":"swbf2","name":"Script Base","support":"now","download_urls":["https://mods.example.org/base.zip"],"sha256":"{pin}"}}"#)),
+            catalogue_entry(r#"{"id":"glass-canyon","game":"swbf1","name":"Glass Canyon"}"#),
+        ];
+        let ids: Vec<&str> = manager.shown_cards().iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["script-base", "legacy-mod", "ember-ridge", "far-reach"], "all catalogue entries appear in Featured, plays today first, coming last");
+        assert_eq!(entry_display_name(&manager.catalogue[1]), "Legacy Mod Title", "real title shown directly without added quotes");
+        // A coming mod only opens its page; nothing waits for it.
+        manager.card_primary(3);
+        assert_eq!(manager.open_pages, ["https://mods.example.org/far"]);
+        assert!(manager.waiting.is_none());
+        // A page mod that needs a one-click mod: both are offered in one step; NOT NOW changes nothing.
+        manager.card_primary(2);
+        assert!(matches!(&manager.sheet, Some(Sheet::Requires { needs, .. }) if needs[0].id == "script-base"));
+        manager.key("Escape", false);
+        assert!(manager.sheet.is_none() && manager.waiting.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_download_is_awaited_and_stopped_from_the_card_or_the_footer() {
+        let dir = temp_profile("waiting");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        manager.catalogue = vec![catalogue_entry(
+            r#"{"id":"ember-ridge","game":"swbf2","name":"Ember Ridge","page_url":"https://mods.example.org/ember","listed_size_bytes":48000000}"#,
+        )];
+        manager.set_tab(Tab::Featured);
+        manager.card_primary(0);
+        assert_eq!(manager.open_pages, ["https://mods.example.org/ember"]);
+        assert!(manager.waiting_for("ember-ridge"));
+        assert_eq!(manager.footer_labels().1, "STOP WAITING");
+        assert_eq!(manager.card_primary_label(&manager.catalogue[0].clone()), "STOP WAITING");
+        assert!(manager.waiting_text().is_some_and(|(title, _)| title == "WAITING FOR EMBER RIDGE"));
+        manager.footer_activate(2);
+        assert!(manager.waiting.is_none());
+        manager.card_primary(0);
+        manager.card_primary(0);
+        assert!(manager.waiting.is_none(), "the card's own button stops it too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pad_reaches_every_tab_and_back_by_its_shoulders_and_dpad() {
+        let dir = temp_profile("pad");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &[]));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        assert_eq!(manager.tab, Tab::Installed);
+        manager.key("Tab", false);
+        assert_eq!(manager.tab, Tab::Add);
+        manager.key("Tab", true);
+        manager.key("Tab", true);
+        assert_eq!(manager.tab, Tab::Featured);
+        manager.key("Tab", false);
+        // Up from the list reaches Classic only, then the strip; the strip's last items are the games.
+        manager.key("ArrowUp", false);
+        assert_eq!(manager.zone, Zone::Classic);
+        manager.key("ArrowUp", false);
+        assert_eq!(manager.zone, Zone::Tabs);
+        for _ in 0..4 {
+            manager.key("ArrowRight", false);
+        }
+        assert_eq!(manager.tab, Tab::Installed, "moving along the strip changes nothing");
+        manager.key("Enter", false);
+        assert_eq!(manager.game, GameFamily::Swbf1);
+        manager.key("ArrowLeft", false);
+        manager.key("Enter", false);
+        assert_eq!(manager.game, GameFamily::Swbf2);
+        manager.key("ArrowDown", false);
+        manager.key("ArrowDown", false);
+        manager.key("ArrowDown", false);
+        assert_eq!(manager.zone, Zone::Footer);
+        assert_eq!(manager.key("Enter", false), Outcome::Leave);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_watch_uses_engine_match_downloads_once_file_size_holds_still() {
+        let dir = temp_profile("watch-real");
+        let dl = dir.join("downloads");
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::write(dl.join("already-here.zip"), b"old").unwrap();
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let entry = catalogue_entry(
+            r#"{"id":"ember-ridge","game":"swbf2","name":"Ember Ridge","file_names":["Ember_Ridge_v2.7z"],"listed_size_bytes":1000}"#,
+        );
+        let mut watch = DownloadWatch::new(dl.clone());
+        assert_eq!(watch.scan(&ctx, &entry), None, "existing files never count");
+        std::fs::write(dl.join("Ember_Ridge_v2.7z.part"), b"partial").unwrap();
+        std::fs::write(dl.join("Ember_Ridge_v2.7z"), vec![0u8; 995]).unwrap();
+        assert_eq!(watch.scan(&ctx, &entry), None, "waits until size holds still");
+        assert_eq!(watch.scan(&ctx, &entry), Some((dl.join("Ember_Ridge_v2.7z"), true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn join_gate_auto_gets_only_catalogue_verified_mods_and_offers_page_only_for_unverified() {
+        let dir = temp_profile("join-real");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let pin = "a".repeat(64);
+        let other = "b".repeat(64);
+        let cache = ctx.mods_dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join("catalogue.json"),
+            format!(
+                r#"{{"schema":1,"mods":[{{"id":"ember-ridge","game":"swbf1","name":"Ember Ridge","authors":["Invented Author"],"download_urls":["https://mods.example.org/ember.zip"],"sha256":"{pin}","size_bytes":4096}}]}}"#
+            ),
+        )
+        .unwrap();
+        let verified_server = vec![bfe_online::ServerModInfo {
+            id: "ember-ridge".into(),
+            name: "Ember Ridge".into(),
+            version: "1.0".into(),
+            authors: vec!["Invented Author".into()],
+            content_hash: pin.clone(),
+            size_bytes: 4096.0,
+            source_url: Some("https://mods.example.org/ember.zip".into()),
+            maps: vec!["em1".into()],
+        }];
+        let plan = ctx.effective_session_mods(GameFamily::Swbf1, &verified_server, true).unwrap();
+        let launch = bfe_shell::screens::MultiplayerLaunch {
+            kind: bfe_shell::screens::MultiplayerKind::Lan,
+            server_id: "srv-1".into(),
+            family: GameFamily::Swbf1,
+            map: "em1".into(),
+            side: "rep".into(),
+            era: "cw".into(),
+            mode: "conquest".into(),
+            address: Some("127.0.0.1".into()),
+            port: Some(18471),
+            relay_always: false,
+            fallbacks: Vec::new(),
+            player_name: "BENCH".into(),
+            refused: None,
+            password: None,
+            spectate: false,
+        };
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        manager.open_join(JoinGate { launch: launch.clone(), server: "Test".into(), plan });
+        assert!(manager.join_gettable(), "verified one-click catalogue mod is gettable");
+        assert!(manager.join_openable_pages().is_empty());
+
+        let unverified_server = vec![bfe_online::ServerModInfo {
+            id: "unknown-mod".into(),
+            name: "Unknown Mod".into(),
+            version: "1.0".into(),
+            authors: vec!["Invented Author".into()],
+            content_hash: other,
+            size_bytes: 1024.0,
+            source_url: Some("https://mods.example.org/unknown".into()),
+            maps: vec!["un1".into()],
+        }];
+        let plan = ctx.effective_session_mods(GameFamily::Swbf1, &unverified_server, true).unwrap();
+        manager.open_join(JoinGate { launch, server: "Test".into(), plan });
+        assert!(!manager.join_gettable(), "unverified mod is never auto-downloaded");
+        assert_eq!(manager.join_openable_pages(), ["https://mods.example.org/unknown"]);
+        manager.sheet_choose(0);
+        assert_eq!(manager.open_pages, ["https://mods.example.org/unknown"]);
+        assert!(manager.join.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preparable_replacement_mods_need_preparation_while_2005_menu_only_replacements_do_not() {
+        let side_repl = record("cobalt-sides", "Cobalt Sides", GameFamily::Swbf2, &["side/rep.lvl"]);
+        assert!(record_needs_prepare(&side_repl));
+        let mut menu_only = record("cobalt-menu", "Cobalt Menu", GameFamily::Swbf2, &["shell.lvl"]);
+        menu_only.replaces[0].kind = ModKind::Interface;
+        assert!(!record_needs_prepare(&menu_only));
+        let mut swbf1_menu = record("amber-menu", "Amber Menu", GameFamily::Swbf1, &["shell.lvl"]);
+        swbf1_menu.replaces[0].kind = ModKind::Interface;
+        assert!(record_needs_prepare(&swbf1_menu));
+    }
+}

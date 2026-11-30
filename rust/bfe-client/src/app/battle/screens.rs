@@ -373,10 +373,12 @@ impl Live {
                 .is_some_and(|s| view::phase(s, receiver, hud) != Phase::Playing)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_live(
         &mut self,
         receiver: &crate::online::receiver::Receiver,
         hud: &crate::online::hud::Hud,
+        flag_anchors: &[[f32; 3]],
         camera: &crate::scene::View,
         projection: bfe_battle_ui::spawn::view::MapProjection,
         batch: &mut bfe_render::interface::Batch,
@@ -406,6 +408,7 @@ impl Live {
             slot_icons,
             cockpit.as_ref(),
             Some(camera),
+            flag_anchors,
             seated,
             |v| {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
@@ -462,6 +465,7 @@ impl Live {
             slot_icons,
             cockpit.as_ref(),
             None,
+            &[],
             self.seated.last(),
             |v| {
                 let Some(response) =

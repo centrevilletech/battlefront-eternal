@@ -5,6 +5,7 @@ pub mod client;
 pub mod chat;
 pub mod clock;
 pub mod feedback;
+pub mod flags;
 pub mod index;
 pub mod info;
 pub mod input;

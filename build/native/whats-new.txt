@@ -1,0 +1,8 @@
+# The headlines of the next release, one per line, at most four, in words a player understands.
+# The game shows them once after it updates (What's new), and before that in the update notice
+# and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
+# shown. Write them for each preview in the change that merges it; no dashes between words.
+Updates now finish in one launch, show in Options, UPDATES, and offer Update and join for newer servers
+New MODS manager for Battlefront and Battlefront II add on maps and replacement mods, with Classic only
+Battlefront II fixes: live CTF flags, water, wide FOV skies, hero hair and capes, spawn map, and Interface Scale
+Options, GAME CONTENT manages prepared libraries and fixes stuck controller rumble

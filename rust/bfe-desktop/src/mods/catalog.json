@@ -1,0 +1,795 @@
+{
+  "schema": 1,
+  "updated_at": "2026-11-30T03:45:00Z",
+  "mods": [
+    {
+      "id": "swbf2-bf2-remaster-harrisonfog",
+      "game": "swbf2",
+      "name": "STAR WARS Battlefront 2 Remaster",
+      "version": "Installer, November 2026 update",
+      "authors": [
+        "Harrisonfog"
+      ],
+      "kinds": [
+        "total-conversion",
+        "map",
+        "side",
+        "sound"
+      ],
+      "page_url": "https://www.moddb.com/mods/hd-graphics-mod",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 3693671875,
+      "file_names": [
+        "BF2_Remaster_Installer_November_Update.zip"
+      ],
+      "archive_format": "zip",
+      "support": "later",
+      "support_note": "the folder its installer makes",
+      "licence": "Terms are silent on the mod's page (ModDB copy of 4 Nov 2026).",
+      "picture_url": "https://media.moddb.com/images/mods/1/33/32011/Star_Wars_Battlefront_II_2005.14.png",
+      "description": "Harrisonfog's high detail overhaul of the stock ground and space maps, with Improved Sides Mod 3.0 and a sound pack. Published as a 3.44 GB zip that holds a Windows installer.",
+      "adds": [
+        "Replaces every stock ground map with a high detail version",
+        "Replaces the Clone Wars and Galactic Civil War space maps",
+        "Improved Sides Mod 3.0 (units and skins)",
+        "BF2 Sound Remaster sound pack",
+        "Bundles [GT]Anakin's interface mod and the Unofficial v1.3 Patch"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB serves files only through a mirror page with a short lived token behind a browser check",
+        "The zip holds an installer program, which this game never runs; it can be added once the player gives the installed files as a folder",
+        "Replaces stock map files, so it is a replacement pack and must stay off for Classic and for unmodded servers",
+        "Harrisonfog's optional Shader Patch preset is a separate download and cannot be supported (injected library)"
+      ]
+    },
+    {
+      "id": "swbf2-conversion-pack",
+      "game": "swbf2",
+      "name": "Star Wars Battlefront Conversion Pack",
+      "version": "2.0 with the 2.2 patch",
+      "authors": [
+        "Gametoast Conversion Pack Team"
+      ],
+      "kinds": [
+        "map",
+        "side",
+        "total-conversion"
+      ],
+      "page_url": "https://www.moddb.com/mods/star-wars-battlefront-conversion-pack",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 791414474,
+      "file_names": [
+        "ConvoPackInstaller.exe"
+      ],
+      "archive_format": "exe",
+      "requires": [
+        "swbf2-unofficial-v13-patch"
+      ],
+      "support": "later",
+      "support_note": "the folder its installers make and v1.3 eras",
+      "licence": "Terms are silent on the mod's page and file pages (ModDB copies of Jan and Feb 2026).",
+      "picture_url": "https://media.moddb.com/images/mods/1/12/11430/cpack1.jpg",
+      "description": "Twenty-five new maps that bring every map of the 2004 game to Battlefront II, plus new modes, an Old Republic era and more than 40 heroes. Two Windows installers: 2.0 (755 MB) and the 2.2 patch (58 MB).",
+      "adds": [
+        "All 2004 game maps: Bespin Platforms and Cloud City, Geonosis Spire, Kamino Tipoca City, Kashyyyk Docks and Islands, Naboo Plains, Rhen Var Citadel and Harbor, Tatooine Dune Sea, Yavin IV Arena",
+        "New maps: Alderaan, Concord Dawn, Haruun Kal, Ord Ibanna, Methlyn, Naboo Prototype, Rattatak, Raxus Prime",
+        "Space Bespin, Space Endor, Space Geonosis, Space Rhen Var",
+        "Modes: Deathmatch, Team Deathmatch, Holocron, Classic Conquest",
+        "Old Republic versus Sith Empire era, clone legions, 2004 style sides"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Published only as Windows installers (.exe); can be added once the player gives the installed addon folder",
+        "Needs the Unofficial v1.3 Patch's era and mode scripts (the 2.0 installer ships it)",
+        "Large together with other map packs: the 2005 game's 500 mission limit is a stock limit, not ours, but mission lists get long"
+      ]
+    },
+    {
+      "id": "swbf2-bf3-legacy",
+      "game": "swbf2",
+      "name": "Star Wars Battlefront III Legacy",
+      "version": "2021 Pack (Pre-Demo 3.1 Complete)",
+      "authors": [
+        "Battlefront III Legacy Mod Team",
+        "El_Fabricio",
+        "iamastupid (Shaymin)",
+        "Ryan Hank",
+        "Surestsafe",
+        "Lomiada1",
+        "S1thK3nny",
+        "River",
+        "bk2-modder",
+        "[GT]Anakin",
+        "jedimoose32"
+      ],
+      "kinds": [
+        "total-conversion",
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.moddb.com/mods/star-wars-battlefront-iii-legacy",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 5275033613,
+      "file_names": [
+        "Battlefront_III_Legacy_Pre-Demo_3.1_Complete.rar"
+      ],
+      "archive_format": "rar",
+      "support": "later",
+      "support_note": "the folder its installer makes",
+      "licence": "Terms are silent on the mod's page (ModDB copy of 15 Jul 2026). The file page says the mod \"makes usage of personal and unreleased assets\" of a cancelled game.",
+      "picture_url": "https://media.moddb.com/images/mods/1/31/30909/legacy_logo.png",
+      "description": "A fan project built on recovered material from a cancelled Star Wars game, with ground to space maps. Published as a 4.91 GB RAR holding an addon folder and [GT]Anakin's interface installer.",
+      "adds": [
+        "Pre-Demo 3.0 and Era Mod 1.4 maps and sides",
+        "Galaxy at War with Death Star II, GCW Space Demo, Extended Engagements with Vjun, Venator, Cato Neimoidia Hunt",
+        "MoreMaps Patch 1.9"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Depends on scripts from [GT]Anakin's interface mod, shipped as an installer program inside the archive",
+        "The team says crashes are frequent and hosting is not possible in the current version"
+      ]
+    },
+    {
+      "id": "swbf2-dark-times-ii",
+      "game": "swbf2",
+      "name": "Dark Times II: Rising Son",
+      "version": "Full release (24 Jul 2010)",
+      "authors": [
+        "Maveritchell"
+      ],
+      "kinds": [
+        "total-conversion",
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.moddb.com/mods/the-dark-times",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 378829653,
+      "file_names": [
+        "Dark_Times_II_-_Rising_Son.zip"
+      ],
+      "archive_format": "zip",
+      "requires": [
+        "swbf2-unofficial-v13-patch"
+      ],
+      "support": "later",
+      "support_note": "the folder its installer makes and v1.3 eras",
+      "licence": "Terms are silent on the mod's page and file page (ModDB copies of Jan and Mar 2026); the readme inside the zip was not read.",
+      "picture_url": "https://media.moddb.com/images/mods/1/13/12543/moddbdtlogo.jpg",
+      "description": "A story campaign set after the Clone Wars: 16 new maps, most loading in random environments, a 16 mission single player campaign and new modes. Published as a 361 MB zip that holds an installer and documentation.",
+      "adds": [
+        "16 new maps, including Corellia Coronet Rail, Space Anoat, Nar Shaddaa Docks, Balmorra Outpost, Dantooine Farmland, Mon Calamari Glacier, Tibrin Coral Island",
+        "16 mission single player campaign",
+        "Control, V.I.P. and Space modes",
+        "Random heroes across two time periods"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "The zip holds an installer program; can be added once the player gives the installed addon folder",
+        "Needs the Unofficial v1.3 Patch's era and mode scripts"
+      ]
+    },
+    {
+      "id": "swbf2-ultimate-clone-wars",
+      "game": "swbf2",
+      "name": "Ultimate Battlefront: The Clone Wars",
+      "version": "1.0 (21 Oct 2009)",
+      "authors": [
+        "Xavious"
+      ],
+      "kinds": [
+        "side",
+        "map"
+      ],
+      "page_url": "https://www.moddb.com/mods/ultimate-battlefront-the-clone-wars",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 283945831,
+      "md5": "ad4b7e3b08a99f86bd9ea3b82df06c76",
+      "file_names": [
+        "UBTCW_v1.0.zip"
+      ],
+      "archive_format": "zip",
+      "requires": [
+        "swbf2-unofficial-v13-patch"
+      ],
+      "support": "later",
+      "support_note": "the v1.3 patch's extra eras and modes",
+      "licence": "Terms are silent on the mod's page (ModDB copy of 14 Nov 2025).",
+      "picture_url": "https://media.moddb.com/images/mods/1/14/13004/screenshot_0816.1.jpg",
+      "description": "A Clone Wars era for most stock maps with random legions and heroes, plus five new maps and new modes. Published as a 271 MB zip with an addon folder (UCW).",
+      "adds": [
+        "Clone Wars era (UB:TCW) on most stock maps",
+        "Five new maps",
+        "Random legions, heroes and AI heroes (single player)",
+        "New game modes"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Needs the Unofficial v1.3 Patch (\"You need the unofficial v1.3 patch installed to play this mod\")",
+        "Random legions are single player only, per the author"
+      ]
+    },
+    {
+      "id": "swbf2-battles-of-the-storm",
+      "game": "swbf2",
+      "name": "Star Wars Battlefront 2: Battles of the Storm",
+      "version": "1.0 Full Version (12 Sep 2015)",
+      "authors": [
+        "Lorul1"
+      ],
+      "kinds": [
+        "map"
+      ],
+      "page_url": "https://www.moddb.com/mods/star-wars-battlefront-2-battles-of-the-storm",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 1459243863,
+      "md5": "4723594c13d7156bc819990e982bfc32",
+      "file_names": [
+        "Star_Wars_Battles_of_the_Storm.1.rar"
+      ],
+      "archive_format": "rar",
+      "support": "now",
+      "support_note": null,
+      "licence": "Silent on the ModDB page. The author's Gametoast topic says \"The read me file contains credits and legal notes\" and asks to \"credit me for use of the models that are mine in this pack\".",
+      "picture_url": "https://media.moddb.com/images/mods/1/29/28065/title_pic.jpeg",
+      "description": "Five campaign style planetary and space battle maps on Geonosis, Kashyyyk and Mygeeto, in five addon folders. Published as a 1.36 GB RAR.",
+      "adds": [
+        "Five new maps in addon folders GZB, KHS, KYC, MFT and MSF (Geonosis, Kashyyyk, Mygeeto)",
+        "Ground and space battles"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token (the author's MediaFire links are also click-through pages)",
+        "Single player only, per the author",
+        "Players report a crash on Geonosis after loading and missing effects"
+      ]
+    },
+    {
+      "id": "swbf2-tatooine-at-war",
+      "game": "swbf2",
+      "name": "Tatooine At War",
+      "version": "1.1 Final Version (28 Dec 2015)",
+      "authors": [
+        "El_Fabricio"
+      ],
+      "kinds": [
+        "map"
+      ],
+      "page_url": "https://www.moddb.com/mods/tatooine-at-war",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 114905515,
+      "md5": "109cb83890937cd6648b3ccabff27475",
+      "file_names": [
+        "Tatooine_At_War_1.1_-_Final_Version.7z"
+      ],
+      "archive_format": "7z",
+      "requires": [
+        "swbf2-unofficial-v13-patch"
+      ],
+      "support": "now",
+      "support_note": null,
+      "licence": "Terms are silent on the mod's page (ModDB copy of 2 Nov 2025).",
+      "picture_url": "https://media.moddb.com/images/mods/1/29/28769/Preview.png",
+      "description": "One very large Tatooine map joining Mos Eisley, Jabba's Palace and more, with ground and space play. Published as a 110 MB 7z with an addon folder (TAW).",
+      "adds": [
+        "One large Tatooine map with ground and space areas",
+        "Multiplayer enabled since 1.1"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "All eras and modes need the Unofficial v1.3 Patch, per the author",
+        "Players report out of memory crashes on the stock game next to other large maps"
+      ]
+    },
+    {
+      "id": "swbf2-xbox-dlc-content",
+      "game": "swbf2",
+      "name": "Star Wars Battlefront 2 - Xbox DLC Content for PC",
+      "version": "Updated 22 Feb 2024",
+      "authors": [
+        "iamastupid (iamashaymin)"
+      ],
+      "kinds": [
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.moddb.com/mods/xbox-dlc-content-for-pc",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 16966739,
+      "md5": "e872174bbb394de803bcab1f65b3e91d",
+      "file_names": [
+        "ADDON_XBOX.24.rar"
+      ],
+      "archive_format": "rar",
+      "support": "now",
+      "support_note": null,
+      "licence": "Terms are silent on the mod's page; it says \"All other credits are in the attached Read Me file\" (ModDB copy of 25 Feb 2026).",
+      "picture_url": "https://media.moddb.com/images/mods/1/50/49049/4c41001a00000004.2.png",
+      "description": "The Xbox download content brought to PC: classic Bespin, Rhen Var and Yavin Arena maps, two heroes and extra Hero Assault maps. A 16 MB RAR with two addon folders; no unofficial patch needed.",
+      "adds": [
+        "Maps: Bespin, Rhen Var Citadel, Rhen Var Harbor, Yavin Arena",
+        "Heroes: Kit Fisto and Asajj Ventress",
+        "Hero Assault on Kashyyyk, Coruscant, Mygeeto and Naboo",
+        "Addon folders DLC_XBOX and UPDATE_XBOX"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "The author warns of likely conflicts with other 2004 map conversions and mods that add Hero Assault"
+      ]
+    },
+    {
+      "id": "swbf2-unofficial-v13-patch",
+      "game": "swbf2",
+      "name": "Unofficial v1.3 Patch",
+      "version": "r130 (GitHub release 1.3.130, 31 Mar 2021)",
+      "authors": [
+        "[RDH]Zerted"
+      ],
+      "kinds": [
+        "interface",
+        "other"
+      ],
+      "page_url": "https://github.com/Gametoast/un-official-patch",
+      "download_urls": [
+        "https://github.com/Gametoast/un-official-patch/releases/download/1.3.130/SWBF2-v1.3patch-r130.zip"
+      ],
+      "sha256": "b7f799b1eeac1ac3ec6a0e098a7d161d5aa8fd7ac8fc85371dcc7feb613bfedf",
+      "size_bytes": 6862967,
+      "archive_format": "zip",
+      "support": "now",
+      "support_note": null,
+      "licence": "No licence file in the repository and no terms in the readme or credits (read 29 Nov 2026). Published as a GitHub release for anyone to download.",
+      "picture_url": null,
+      "description": "The community script update that era and map mods build on: custom eras, custom game modes and campaign hooks. The 6.9 MB zip on GitHub replaces three stock script files and adds a few new ones.",
+      "adds": [
+        "Custom era and game mode support that many mods require",
+        "Replaces the stock shell, ingame and common script files",
+        "Custom Galactic Conquest and user script hooks"
+      ],
+      "tested_with": "Nov 2026 preview",
+      "test_status": "works-with-gaps",
+      "gaps": [
+        "HUD art, weapon meshes, common data and v1.3patch_strings.lvl prepare and overlay beside the library; shell.lvl menu files are not used because this game draws its own menus",
+        "Custom eras and extra game modes for dependent mods are not yet wired into the mission list",
+        "Use the zip, never the installer program offered in the same release"
+      ]
+    },
+    {
+      "id": "swbf2-coruscant-streets",
+      "game": "swbf2",
+      "name": "Coruscant: Streets",
+      "version": "1",
+      "authors": [
+        "Rends"
+      ],
+      "kinds": [
+        "map"
+      ],
+      "page_url": "https://gamebanana.com/mods/402813",
+      "download_urls": [
+        "https://gamebanana.com/dl/303007"
+      ],
+      "sha256": "908f68a006a967afaba99edafb222739a334463a7359efe88b4f8dc68e5d6c9e",
+      "size_bytes": 59197205,
+      "archive_format": "zip",
+      "support": "now",
+      "support_note": null,
+      "licence": "GameBanana permission list on the page: yes to \"Download and install this Mod\"; ask for redistribution on other sites; no commercial use. The readme has no terms.",
+      "picture_url": "https://images.gamebanana.com/img/ss/mods/4fae949cc5d92.jpg",
+      "description": "Rends' lower city streets of Coruscant for both eras, with Conquest and Hero Assault. A 59 MB zip with one addon folder (CO2) and no extra patch needed.",
+      "adds": [
+        "Coruscant: Streets, Conquest (Clone Wars and Galactic Civil War)",
+        "Hero Assault (both eras)",
+        "Uses Teancum's KOTOR heroes side (credited)"
+      ],
+      "tested_with": "Nov 2026 preview",
+      "test_status": "works-with-gaps",
+      "gaps": [
+        "All four missions prepare and play; SetUberMode is still unbound in co2:cw:con",
+        "Uploaded to GameBanana by Weeboo521, who is credited as layout and concept designer"
+      ]
+    },
+    {
+      "id": "swbf1-anniversary-edition",
+      "game": "swbf1",
+      "name": "Star Wars: Battlefront - Anniversary Edition",
+      "version": "1.1 full release with the 2.0 update (9 Mar 2025)",
+      "authors": [
+        "Giftheck"
+      ],
+      "kinds": [
+        "total-conversion",
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.moddb.com/mods/star-wars-battlefront-anniversary",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 2179868221,
+      "file_names": [
+        "SWBFAE-ReleaseV1.1.zip"
+      ],
+      "archive_format": "zip",
+      "support": "now",
+      "support_note": null,
+      "licence": "No licence. The readme says the mod is made for fun, not for profit, and reserves the right to have the mod removed from any download service. Redistribution: silent.",
+      "picture_url": "https://media.moddb.com/images/mods/1/31/30391/Legacy_Edition_Poster.1.jpg",
+      "description": "Giftheck's full overhaul of the 2004 game: all 17 stock maps plus most maps brought over from Battlefront II, new classes and weapons. A 2.03 GB zip, then patch files up to the 2.0 update.",
+      "adds": [
+        "All 17 stock maps reworked",
+        "Most Battlefront II maps brought over",
+        "New classes and weapons, rescripted Jabba's Palace",
+        "Replaces the stock Data/_LVL_PC files and its own addon/Tat3"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Replaces stock files, so it is a replacement pack that must stay off for Classic and for unmodded servers",
+        "Three downloads in order (1.1 full, then patches up to 2.0); the 2.0 file name and size are not yet known",
+        "The project has been on hiatus since 31 Mar 2025"
+      ]
+    },
+    {
+      "id": "swbf1-red04-conversion-map-pack",
+      "game": "swbf1",
+      "name": "Red04's Conversion Map Pack",
+      "version": "1.2 (19 Apr 2019)",
+      "authors": [
+        "Red04SWBF"
+      ],
+      "kinds": [
+        "map"
+      ],
+      "page_url": "https://www.swbfgamers.com/index.php?topic=12851.0",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "archive_format": "exe",
+      "support": "later",
+      "support_note": "the folder its self-extracting archive makes",
+      "licence": "Terms are silent in the author's release topic (read 29 Nov 2026); it carries only a credits list.",
+      "picture_url": "https://i.ibb.co/jzJ4NCT/battlefront-2019-04-19-17-37-39-833.png",
+      "description": "Ten Battlefront II maps converted to the 2004 game for both eras on the stock sides, with multiplayer map info. From 1.1 on it ships as a self-extracting program on MEGA and SWBFGamers.",
+      "adds": [
+        "Coruscant, Dagobah, Death Star, Felucia, Kamino, Mustafar, Mygeeto, Polis Massa, Tantive IV, Utapau",
+        "Conquest for Clone Wars and Galactic Civil War",
+        "Multiplayer map info included"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: MEGA needs its own web page to download and SWBFGamers downloads need an account",
+        "Self-extracting program (.exe): this game never runs it; can be added once the player gives the extracted folders",
+        "The author lists collision holes and missing effects on some maps"
+      ]
+    },
+    {
+      "id": "swbf1-scarif-beach",
+      "game": "swbf1",
+      "name": "Scarif: Beach",
+      "version": "2.01 (16 Apr 2024)",
+      "authors": [
+        "Giftheck"
+      ],
+      "kinds": [
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.moddb.com/mods/scarif-beach",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 211407979,
+      "file_names": [
+        "Scarif_v2.01.zip"
+      ],
+      "archive_format": "zip",
+      "support": "now",
+      "support_note": null,
+      "licence": "No licence; the same fan-made, not-for-profit notice as the author's other mods. Redistribution: silent.",
+      "picture_url": "https://media.moddb.com/images/mods/1/48/47236/Logo.jpg",
+      "description": "A beach battle on Scarif with custom Empire and Rebel units and flyable craft, plus an optional stock sides version. A 202 MB zip with one addon folder (sca1).",
+      "adds": [
+        "Scarif: Beach map (addon folder sca1)",
+        "Custom Empire and Rebel units, optional stock sides version"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Known issues per the author: distant objects fade while flying; TIE Striker collision problems"
+      ]
+    },
+    {
+      "id": "swbf1-tcw-battles",
+      "game": "swbf1",
+      "name": "TCW Battles",
+      "version": "Pack 1 v4 Final Revamp (22 Mar 2022) and Pack 2 (21 Aug 2022)",
+      "authors": [
+        "wsa30h"
+      ],
+      "kinds": [
+        "side",
+        "map"
+      ],
+      "page_url": "https://www.moddb.com/mods/tcw-battles",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 1768235988,
+      "file_names": [
+        "TCW.rar",
+        "TCW2.rar"
+      ],
+      "archive_format": "rar",
+      "support": "now",
+      "support_note": null,
+      "licence": "Terms are silent on the mod's page (ModDB copy of 11 Feb 2026).",
+      "picture_url": "https://media.moddb.com/images/mods/1/52/51871/tcw_logo_tc9.png",
+      "description": "A Clone Wars era on every stock map (Pack 1) and new Clone Wars maps (Pack 2). Two RARs: 587 MB and 1.07 GB.",
+      "adds": [
+        "Clone Wars era on all stock maps (addon folders ERA and TCW)",
+        "Pack 2 maps: Umbara, Mygeeto, Polis Massa, Jedi Temple, Ryloth and more",
+        "Optional skin changer that replaces the stock common file"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Pack 2 offers a separate variant for the GOG and Steam releases"
+      ]
+    },
+    {
+      "id": "swbf1-sereja-umbara-shadow-forest",
+      "game": "swbf1",
+      "name": "Sereja's Umbara: Shadow Forest",
+      "version": "Release of 11 Aug 2015",
+      "authors": [
+        "Sereja"
+      ],
+      "kinds": [
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.moddb.com/games/star-wars-battlefront/addons/serejas-umbara-shadow-forest",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 106954752,
+      "archive_format": "rar",
+      "support": "now",
+      "support_note": null,
+      "licence": "Terms are silent on the author's ModDB upload and in the SWBFGamers topic.",
+      "picture_url": "https://media.moddb.com/images/downloads/1/89/88537/umbpic_003.jpg",
+      "description": "A dark forest map: Clones against Umbarans, Rebel spies against Imperials, plus bounty hunter missions. A 102 MB RAR with one addon folder (025).",
+      "adds": [
+        "Umbara: Shadow Forest (addon folder 025), both eras",
+        "Hunter Sides missions with bounty hunters and Banshee",
+        "New infantry and vehicles"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token (SWBFGamers copy needs an account)",
+        "Author's known issues: random muzzle flashes, missing sounds when sound memory overflows on the stock game, AI pilots rarely leave fighters"
+      ]
+    },
+    {
+      "id": "swbf1-sereja-otoh-gunga",
+      "game": "swbf1",
+      "name": "Sereja's Naboo: Otoh Gunga",
+      "version": "Release of 8 Mar 2015",
+      "authors": [
+        "Sereja"
+      ],
+      "kinds": [
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.moddb.com/games/star-wars-battlefront/addons/serejas-naboo-otoh-gunga",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 111149056,
+      "archive_format": "rar",
+      "support": "now",
+      "support_note": null,
+      "licence": "Terms are silent on the author's ModDB upload and in the SWBFGamers topic.",
+      "picture_url": "https://media.moddb.com/images/downloads/1/82/81825/Otoh_Gunga_pic1.jpg",
+      "description": "The underwater Gungan city with new models, effects and units, and Gungan and Hunter side missions. A 106 MB RAR with one addon folder (020) and optional lighter sides.",
+      "adds": [
+        "Naboo: Otoh Gunga (addon folder 020)",
+        "Gungan Sides and Hunter Sides missions",
+        "Optional Decreased_Sides replacement for slow computers"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Author's known issues: random muzzle flashes, Kaadu get stuck, Fambaa turret disabled"
+      ]
+    },
+    {
+      "id": "swbf1-sereja-theed",
+      "game": "swbf1",
+      "name": "Naboo: City of Theed",
+      "version": "Release of 27 Apr 2018",
+      "authors": [
+        "Sereja"
+      ],
+      "kinds": [
+        "map",
+        "side",
+        "sound"
+      ],
+      "page_url": "https://www.moddb.com/games/star-wars-battlefront/addons/naboo-city-of-theed",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 171966464,
+      "archive_format": "rar",
+      "support": "now",
+      "support_note": null,
+      "licence": "Terms are silent on the author's ModDB upload and in the SWBFGamers topic.",
+      "picture_url": "https://media.moddb.com/images/downloads/1/137/136806/nab4_pic.jpg",
+      "description": "Sereja's city of Theed with custom models, effects, edited sides, a fifth weapon and new music. A 164 MB RAR.",
+      "adds": [
+        "Naboo: City of Theed map",
+        "Edited sides with a chargeable weapon and killable Jedi",
+        "New music and sound"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Install folder and known issues are not stated on the page"
+      ]
+    },
+    {
+      "id": "swbf1-visually-improved-sides",
+      "game": "swbf1",
+      "name": "Visually-Improved Sides Mod",
+      "version": "1.0 (10 Oct 2018)",
+      "authors": [
+        "Giftheck (Gistech)"
+      ],
+      "kinds": [
+        "side",
+        "sound"
+      ],
+      "page_url": "https://www.moddb.com/mods/visually-improved-sides-mod",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 330953923,
+      "file_names": [
+        "Gistechs_Visual_Sides_Mod.1.zip"
+      ],
+      "archive_format": "zip",
+      "support": "now",
+      "support_note": null,
+      "licence": "No licence; the readme carries the author's fan-made, not-for-profit notice. Redistribution: silent.",
+      "picture_url": "https://media.moddb.com/images/mods/1/42/41015/SWBF_VISM_Logo.jpg",
+      "description": "New unit looks and sounds for the 2004 game without changing how it plays. A 316 MB zip that replaces the stock side files, the core file and the common sound bank.",
+      "adds": [
+        "Replaces stock unit models and textures (SIDE folder)",
+        "Replaces core.lvl and common.bnk (choice of variants)"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token",
+        "Replacement pack: must stay off for Classic; online use only where it changes nothing the battle reads (side files usually do)",
+        "Author's known issues: weapons may misfire with too many weapon effects; low detail models switch in more often"
+      ]
+    },
+    {
+      "id": "swbf1-and-2-mixed",
+      "game": "swbf1",
+      "name": "SWBF1 and 2 Mixed",
+      "version": "1.2 (23 Dec 2021)",
+      "authors": [
+        "Cade29"
+      ],
+      "kinds": [
+        "map",
+        "side"
+      ],
+      "page_url": "https://www.nexusmods.com/starwarsbattlefront/mods/400",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "listed_size_bytes": 669288517,
+      "file_names": [
+        "SWBF 1 and 2 Mixed-400-1-2-1640237656.zip",
+        "SWBF1_and_2_MOD.2.zip"
+      ],
+      "archive_format": "zip",
+      "support": "now",
+      "support_note": null,
+      "licence": "Nexus permissions set by the author: \"You are not allowed to upload this file to other sites under any circumstances\"; permission needed to modify it or use its assets. The author also publishes it on ModDB.",
+      "picture_url": "https://staticdelivery.nexusmods.com/mods/1494/images/400/400-1636325107-1618274427.png",
+      "description": "All the Battlefront II ground maps in the 2004 game, 40 units a side, 350 reinforcements and harder AI. A 669 MB zip with addon folders plus replacement mission, core and side files.",
+      "adds": [
+        "All Battlefront II ground maps (using Red04's conversions, credited)",
+        "40 units per team, 350 reinforcements, harder AI, hero saber deflection",
+        "Replaces stock mission.lvl, core.lvl and the four side files"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: Nexus needs a signed in account and its own download flow; the ModDB copy uses a mirror token",
+        "Replacement pack: must stay off for Classic and for unmodded servers",
+        "40 against 40 battles were tuned for the stock game's limits"
+      ]
+    },
+    {
+      "id": "swbf1-rends-coruscant-city",
+      "game": "swbf1",
+      "name": "Coruscant: City",
+      "version": "1.1",
+      "authors": [
+        "Rends"
+      ],
+      "kinds": [
+        "map",
+        "side"
+      ],
+      "page_url": "https://gamebanana.com/mods/144817",
+      "download_urls": [
+        "https://gamebanana.com/dl/353898"
+      ],
+      "sha256": "edbc63b9ad9b69872adaa82015f3c48a0ac0e79c93755bf9a2f32eedf639b50f",
+      "size_bytes": 10768685,
+      "archive_format": "zip",
+      "support": "now",
+      "support_note": null,
+      "licence": "GameBanana permission list on the page: yes to \"Download and install this Mod\"; ask for redistribution on other sites; no commercial use. Set by the uploader (BigDog, 2007), not by Rends; the readme has no terms.",
+      "picture_url": "https://images.gamebanana.com/img/ss/mods/23728.jpg",
+      "description": "Rends' Coruscant skyline battle near the senate for both eras, with its own skyscraper skydome and speeders. An 11 MB zip with one addon folder (corus1).",
+      "adds": [
+        "Coruscant: City, Conquest (Clone Wars and Galactic Civil War)",
+        "Custom Coruscant side and map preview movie"
+      ],
+      "tested_with": "Nov 2026 preview",
+      "test_status": "works",
+      "gaps": [
+        "The readme says a dedicated server running the stock 1.2 server can crash unless the map's sound folder is removed"
+      ]
+    }
+  ]
+}

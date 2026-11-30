@@ -10,6 +10,12 @@ description = "Desktop operating system services for the native Battlefront Eter
 name = "bfe_desktop"
 crate-type = ["rlib"]
 
+[features]
+# Trusts one more update key, whose public half is given when the build is made
+# (`BFE_UPDATE_TEST_KEY_PEM`), so the updater can be tried against a stand-in feed. No release
+# build enables it, and `build/native/check-packages.py` refuses a client that carries it.
+update-test-key = []
+
 [dependencies]
 base64 = "0.22"
 basis-transcode = { path = "../basis-transcode" }
@@ -23,12 +29,22 @@ ed25519-dalek = "2"
 flate2 = "1"
 fs4 = { version = "1.1", default-features = false }
 getrandom = "0.2"
+image-webp = "=0.2.4"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std"] }
+png = "0.18"
+# Tag v0.1.0 (safe Rust, BSD-2-Clause, no dependencies): the mod manager's RAR reader.
+rar-reader = { git = "https://github.com/centrevilletech/rar-reader", rev = "8dcf66ab6b5a94b49bdffef077047595c6d994c6" }
 same-file = "1"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["deflate", "ppmd"] }
 sha2 = "0.10"
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "deflate", "ppmd"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

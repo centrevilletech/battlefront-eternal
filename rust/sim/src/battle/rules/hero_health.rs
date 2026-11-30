@@ -5,6 +5,9 @@ use crate::store::Ref;
 use crate::units::f3;
 use crate::world::owner::World;
 
+/// The health an awarded hero loses each second of its lifetime, taken off directly (not as damage).
+pub const LIFETIME_DEBIT_PER_SECOND: f64 = 10.0;
+
 fn awarded(s: &Store, character: Ref<Character>) -> Option<Ref<Unit>> {
     let c = s.character.get(character)?;
     let r = c.unit?;
@@ -27,7 +30,7 @@ pub(crate) fn advance(w: &mut World, dt: f64) {
             continue;
         };
         let combat = &mut w.sim.store.unit.get_mut(r).unwrap().combat;
-        let debit = 10.0 * dt;
+        let debit = LIFETIME_DEBIT_PER_SECOND * dt;
         if combat.health > debit {
             combat.health -= debit;
             f3::changed_in(w, r);

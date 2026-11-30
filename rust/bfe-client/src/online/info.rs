@@ -16,6 +16,11 @@ pub struct Server{
     /// The server asks joining players for a password (only JSON `true` locks; a released
     /// server sends no such key).
     #[serde(default,deserialize_with="locked")]pub password:bool,
+    /// The mods whose maps the server's rotation plays (absent on a server without mods): a
+    /// battle on one of their maps is played from the player's copy of the server's version.
+    #[serde(default,deserialize_with="bfe_online::mods::deserialize_server_mods")]pub mods:Vec<bfe_online::mods::ServerModInfo>,
+    /// Server switch forbidding client-side cosmetic mods when `Some(false)`.
+    #[serde(rename="allowClientMods",default,deserialize_with="optional_bool")]pub allow_client_mods:Option<bool>,
     /// What the reply names beside its query, read by a pass of its own over the reply's
     /// bytes (`Server::parse`; see `selection`), never by this reader.
     #[serde(skip)]pub statements:Statements,
@@ -23,6 +28,9 @@ pub struct Server{
 pub use bfe_online::declared::NextBattle;
 fn locked<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<bool,D::Error>{
     Ok(serde_json::Value::deserialize(deserializer)?==serde_json::Value::Bool(true))
+}
+fn optional_bool<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<bool>,D::Error>{
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
 }
 /// The server's words when a join without a password meets a locked server.
 pub const NEEDS_PASSWORD:&str="This server needs a password.";
@@ -258,7 +266,7 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         let mut server = super::Server {
             id: String::new(), protocol: 0, profile: String::new(), simulation: String::new(),
             content: "advertised".into(), query: String::new(), name: String::new(), next: None,
-            spectators: Spectators::Unavailable, password: false, statements: Default::default(),
+            spectators: Spectators::Unavailable, password: false, mods: Vec::new(), allow_client_mods: None, statements: Default::default(),
         };
         for query in ["?map=vale&mission=dawn", "?family=swbf2&mission=dawn", "?family=swbf2&map=vale",
             "?family=swbf1&family=swbf2&map=vale&mission=dawn"] {
@@ -435,6 +443,7 @@ pub fn prepare_for_role(address:&str,root:&Path,path:&Path,name:&str,password:Op
     if let Some(words)=asks_first(&server,password){return Err(PrepareError::Refused(words.to_string()));}
     // The battle's game, and the next one's while it is announced, before any content.
     let mut selection=server.selection().map_err(PrepareError::Refused)?;
+    let root=&session_root(root,&server,&selection);
     let hello=with_password(role_hello(root,&server,&mut selection,name,gate,watch)?,password);
     // A locked server says whether the typed password is right before anything loads.
     if server.password{check_password(address,path,&server,&hello)?;}
@@ -467,6 +476,23 @@ pub fn check_password(address:&str,path:&Path,server:&Server,hello:&[u8])->Resul
     let answer=endpoint.failure(error);
     if answer.contains(PASSWORD_ACCEPTED)||!answer.starts_with("server closed connection"){return Ok(());}
     Err(PrepareError::Refused(answer))
+}
+
+/// The root a join's battle is played from (laid out as the library at `root`): the player's
+/// installed copy of the server's mods in the server's version (enabled here or not), plus
+/// the player's own enabled cosmetic-only replacement mods where the server allows client mods,
+/// else the library. A player's simulation-affecting mod the server does not play is never
+/// read, and an unmodded server with no mods installed reads nothing more (docs/mods-internals.md "Online").
+pub fn session_root(root:&Path,server:&Server,selection:&super::selection::Selection)->std::path::PathBuf{
+    if selection.map.is_empty(){return root.to_path_buf();}
+    let mods=crate::app::settings::current_desktop_paths().user_data.join("mods");
+    let allow_client=server.allow_client_mods!=Some(false);
+    if server.mods.is_empty()&&(!allow_client||!mods.join(bfe_content::mods::MOD_STATE_FILE).is_file()){
+        return root.to_path_buf();
+    }
+    let offered:Vec<(&str,&str)>=server.mods.iter().map(|m|(m.id.as_str(),m.content_hash.as_str())).collect();
+    let map=selection.map.rsplit('/').next().unwrap_or(&selection.map);
+    bfe_content::mods::session_battle_root(&mods,root,selection.family,map,&offered,allow_client,None)
 }
 
 /// Whether a join plays the battle of `family` on `map`: this build plays that
@@ -570,7 +596,7 @@ pub fn listed_server(master:&bfe_online::master::MasterClient,server_id:&str)->R
         stated:battle.family.clone(),mode:Some(battle.mode.clone())
     }).unwrap_or_default();
     let server=Server{id:listing.id.clone(),protocol:listing.protocol.unwrap_or(0) as usize,profile:contract::PROFILE.to_string(),simulation:listing.simulation.clone().unwrap_or_default(),
-        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,spectators:listing.spectators,password:listing.password,statements};
+        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,spectators:listing.spectators,password:listing.password,mods:listing.mods.clone(),allow_client_mods:listing.allow_client_mods,statements};
     server.validate()?;Ok((server,listing))
 }
 // The battle a server's answer to our offer names ("battle"), and the next one while it is
@@ -856,6 +882,7 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
         }
         signalling.close();
     }).map_err(|e|e.to_string())?;
+    let root=&session_root(root,&server,&selection);
     let hello=with_password(role_hello(root,&server,&mut selection,name,gate,spectate)?,password);
     let endpoint=bfe_transport::endpoint::Endpoint::rendezvous(sockets,transport,server.identity()?,&hello,
         bfe_transport::endpoint::Rendezvous{candidates,start:Some(start),alive}).map_err(|e|e.to_string())?;

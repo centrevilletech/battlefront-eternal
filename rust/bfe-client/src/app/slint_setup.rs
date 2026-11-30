@@ -168,7 +168,8 @@ impl SlintHost {
                 None,
             ),
             StartupContentState::Preparing { latest, queue, .. } => {
-                (first_run::preparing_view(latest, queue), 0, None)
+                // Keep CANCEL unlit until hovered or focused, matching Transfer.
+                (first_run::preparing_view(latest, queue), NO_ACTION, None)
             }
             StartupContentState::UpdatingSound { latest, started_at, .. } => {
                 (first_run::sound_update_view(latest, started_at.elapsed().as_secs_f64()), NO_ACTION, None)
@@ -177,7 +178,12 @@ impl SlintHost {
             StartupContentState::Transfer(work) => (work.view(), NO_ACTION, None),
             StartupContentState::FirstRun(model) => (model.view(), model.cursor, model.focus),
         };
+        self.show_setup_view(shell, &view, cursor, focus);
+    }
 
+    /// Shows `view` on the start-up page (the loader's own screens, and the update screen of
+    /// app/updates.rs), in the menu look the player chose.
+    pub(super) fn show_setup_view(&mut self, shell: &ShellHost, view: &SetupView, cursor: usize, focus: Option<usize>) {
         let menu_theme = match shell.app.settings.menu_theme.as_str() {
             "bf1" => "bf1",
             "bf2" => "bf2",
@@ -203,7 +209,7 @@ impl SlintHost {
             &mut self.setup,
             &shell.page.body,
             &shell.page.bold,
-            &view,
+            view,
             &balanced_detail,
             cursor,
             focus,
@@ -263,9 +269,14 @@ impl StandaloneWindowApp {
                         }
                     }
                 }
+                // The start-up update screen's one button: PLAY <THIS VERSION> NOW.
+                SetupUiAction::Activated(_) if self.updates.screen_up() => self.updates.play_now(),
                 SetupUiAction::Activated(index) => match &mut self.state {
                     AppState::StartupLoader(StartupContentState::Transfer(work)) => {
                         work.cancel();
+                    }
+                    AppState::StartupLoader(StartupContentState::Preparing { .. }) => {
+                        self.cancel_preparing();
                     }
                     AppState::StartupLoader(StartupContentState::FirstRun(_)) => {
                         self.first_run_action(index);
@@ -323,6 +334,12 @@ impl StandaloneWindowApp {
     }
 
     pub(super) fn setup_key(&mut self, key: &Key, shift: bool) -> bool {
+        if self.updates.screen_up() {
+            if matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape)) {
+                self.updates.play_now();
+            }
+            return true;
+        }
         match &mut self.state {
             AppState::StartupLoader(StartupContentState::Transfer(work)) => {
                 if matches!(
@@ -330,6 +347,15 @@ impl StandaloneWindowApp {
                     Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Space)
                 ) {
                     work.cancel();
+                    return true;
+                }
+            }
+            AppState::StartupLoader(StartupContentState::Preparing { .. }) => {
+                if matches!(
+                    key,
+                    Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Space)
+                ) {
+                    self.cancel_preparing();
                     return true;
                 }
             }

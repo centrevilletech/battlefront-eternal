@@ -146,8 +146,11 @@ impl OperatorControl for ServiceControl {
         Ok(())
     }
 
-    /// Triggers graceful server shutdown (`shutdown()`).
+    /// Triggers graceful server shutdown (`shutdown()`). From here `/admin` and `/healthz` report
+    /// `"stopping"` until the operator endpoint closes, last: a host that started this server must not
+    /// take it for one still running while it unregisters and closes its sessions.
     fn stop(&self) {
+        *self.status.write().unwrap_or_else(|e| e.into_inner()) = "stopping".to_string();
         SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
     }
 }
@@ -767,6 +770,8 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
     // Record graceful shutdown and unregistration (`shutdown()`) so `<state>/hosting.log`
     // captures the unregistration of online directory and LAN discovery listeners when `HostController::stop`
     // (`POST /admin {"action": "stop"}` on the operator HTTP endpoint) or `SIGINT`/`SIGTERM` terminates the service.
+    // A signal stops the service too: say so on `/admin` and `/healthz` while it winds down.
+    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "stopping".to_string();
     println!("bfeserver stopping: unregistering service and closing sessions");
     // Step 1: If registered with the online master directory, send `DELETE /v1/servers/:id` and close the signaling WebSocket.
     let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -789,19 +794,20 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
 
 /// Check the same library and playlist the service will open before switching releases.
 fn check_saved_content(directory: &Path) -> Result<(), String> {
-    use bfe_server::config::{battle_digest, check_content, config_exists_in, entry_has_content, rotation_family};
+    use bfe_server::config::{battle_digest, config_exists_in, entry_has_content_with, entry_root, rotation_family};
     if !config_exists_in(directory) {
         return Err(format!("No config.json under {}", directory.display()));
     }
     let mut config = ServerConfig::load_for_data(directory, std::env::var("BFE_DATA_DIR").ok())?;
     rotation::skip_missing_first(&mut config);
-    let checked = check_content(&config.data, &config.rotation, &config.ai, config.gate)?;
+    let checked = config.check()?;
+    let mods = config.mods_path();
     for (index, (entry, query)) in checked.rotation.iter().zip(&checked.queries).enumerate() {
         if index == 0 && checked.fingerprint.is_some() {
             continue;
         }
-        if entry_has_content(&config.data, entry, &config.ai) {
-            battle_digest(&checked.root, rotation_family(entry), query)?;
+        if entry_has_content_with(&config.data, &mods, entry, &config.ai) {
+            battle_digest(&entry_root(&mods, &checked.library, entry, &config.ai), rotation_family(entry), query)?;
         }
     }
     Ok(())
@@ -966,6 +972,24 @@ mod tests {
         // The restarted program stops even when the loader removed the setting it was given.
         assert_eq!(arena_tunables(None, true), None);
         assert_eq!(arena_tunables(Some("glibc.malloc.tcache_count=4"), true), None);
+    }
+
+    #[test]
+    fn a_stop_request_reports_stopping_at_once() {
+        let control = ServiceControl {
+            started_at: 0,
+            status: RwLock::new("running".to_string()),
+            error: RwLock::new(None),
+            local: Mutex::new(None),
+            online: Mutex::new(None),
+            restart_requested: AtomicBool::new(false),
+            rotating: AtomicBool::new(false),
+        };
+        assert_eq!(control.status(), "running");
+        control.stop();
+        // Before the service loop has even seen the request.
+        assert_eq!(control.status(), "stopping");
+        assert!(SHUTDOWN_REQUESTED.load(Ordering::SeqCst));
     }
 
     #[test]

@@ -151,7 +151,7 @@ pub fn failure_message_for(
     lines.join("\n")
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Choose,
     Import,
@@ -168,6 +168,16 @@ pub enum Action {
     Dismiss,
     /// EXPORT CONTENT's choice: both games (`None`) or one.
     Export(Option<bfe_family::GameFamily>),
+    /// Open YOUR GAME CONTENT from any stopped / content-needs-attention screen.
+    ManageContent,
+    /// Run a read-only check of prepared files against their receipts.
+    VerifyContent,
+    /// Pick a YOUR GAME CONTENT target to confirm before starting preparation.
+    SelectReprepare(super::content_manage::ReprepareTarget),
+    /// Start the confirmed re-preparation, repair, or Enhanced Sound addition.
+    ConfirmReprepare,
+    /// Return from the confirmation step back to YOUR GAME CONTENT.
+    BackToContent,
 }
 
 /// What a stopped screen is about, so it can say what happened and offer the one thing to do.
@@ -234,6 +244,8 @@ pub struct Setup {
     /// EXPORT CONTENT with both games prepared: the content folder whose games the player
     /// chooses between for one file.
     pub export_games: Option<PathBuf>,
+    /// YOUR GAME CONTENT management view (verify, repair, add Enhanced Sound, prepare again).
+    pub manage: Option<super::content_manage::ContentManager>,
 }
 impl Setup {
     pub fn missing(outdated: bool) -> Self {
@@ -264,7 +276,31 @@ impl Setup {
             only: None,
             book: Default::default(),
             export_games: None,
+            manage: None,
         }
+    }
+    /// Opens YOUR GAME CONTENT for `content_root` with all discovered copies of both games.
+    pub fn manage_content(
+        content_root: PathBuf,
+        copies: Vec<GameInstall>,
+        copies2: Vec<GameInstall>,
+        store: &AppSettingsStore,
+        notice: Option<String>,
+    ) -> Self {
+        let mut model = Self::missing(false);
+        model.copies = copies;
+        model.copies2 = copies2;
+        model.back = Some(content_root.clone());
+        model.enhanced_sound = store.desktop.enhanced_sound.unwrap_or(true);
+        let mut mgr = super::content_manage::ContentManager::open(
+            content_root,
+            super::games::tools_dir(store),
+        );
+        mgr.notice = notice;
+        model.manage = Some(mgr);
+        model.recheck(store);
+        model.cursor = 0;
+        model
     }
     /// The confirm screen for the copies of both games (either list may be empty, not both).
     pub fn confirm_games(copies: Vec<GameInstall>, copies2: Vec<GameInstall>, store: &AppSettingsStore) -> Self {
@@ -298,7 +334,7 @@ impl Setup {
             }
         }
         if let (Some(copy), Some(check)) = (self.copies2.first(), &self.check2) {
-            if check["ok"] == true {
+            if check["ok"] == true || check["unavailable"] == true {
                 games.push((bfe_family::GameFamily::Swbf2, copy.dir.clone()));
             }
         }
@@ -385,6 +421,11 @@ impl Setup {
         }
     }
     pub fn poll(&mut self) {
+        if let Some(mgr) = &mut self.manage {
+            if mgr.poll() && self.cursor == NO_ACTION {
+                self.cursor = 0;
+            }
+        }
         if let Some(session) = &self.check2_session {
             while let Ok(snap) = session.events.try_recv() {
                 if let Some(check) = snap.check_report {
@@ -436,6 +477,9 @@ impl Setup {
     }
     /// Checking has no primary action until the read-only report arrives.
     pub fn primary_action(&self) -> usize {
+        if self.manage.is_some() {
+            return 0;
+        }
         if !self.checked() && self.message.is_none() {
             NO_ACTION
         } else {
@@ -466,10 +510,14 @@ impl Setup {
     }
     /// Tab (and the arrow keys) move the keyboard's focus; nothing holds it until the first
     /// press, which takes the first or, backwards, the last focusable item.
-    /// What Escape does on this card: the step back to the menu where the card offers one (BACK
-    /// TO MENU, MAIN MENU); elsewhere nothing to go back to.
+    /// What Escape does on this card: step back from confirm to YOUR GAME CONTENT, or back to the
+    /// menu where the card offers one (BACK TO MENU, MAIN MENU); elsewhere nothing to go back to.
     pub fn escape_action(&self) -> Option<usize> {
-        self.actions().iter().position(|(_, action)| matches!(action, Action::MainMenu))
+        let actions = self.actions();
+        if let Some(pos) = actions.iter().position(|(_, a)| matches!(a, Action::BackToContent)) {
+            return Some(pos);
+        }
+        actions.iter().position(|(_, action)| matches!(action, Action::MainMenu))
     }
 
     pub fn move_focus(&mut self, backwards: bool) {
@@ -505,6 +553,11 @@ impl Setup {
                 button("BACK TO MENU", Action::MainMenu),
             ];
         }
+        if !self.stopped && self.message.is_none() {
+            if let Some(mgr) = &self.manage {
+                return mgr.actions(self);
+            }
+        }
         if self.stopped && self.stop != StopKind::General {
             let mut actions = match &self.stop {
                 StopKind::Partial { .. } => vec![
@@ -513,6 +566,14 @@ impl Setup {
                 ],
                 _ => vec![button("TRY AGAIN", Action::Retry)],
             };
+            if self.back.is_some() || matches!(self.stop, StopKind::Partial { .. }) {
+                actions.push(button("GAME CONTENT", Action::ManageContent));
+                if self.back.is_some() && !matches!(self.stop, StopKind::Partial { .. }) {
+                    actions.push(button("BACK TO MENU", Action::MainMenu));
+                }
+            } else {
+                actions.push(button("CHOOSE FOLDER", Action::Choose));
+            }
             if !self.logs.is_empty() {
                 actions.push(button(
                     if self.show_details { "HIDE DETAILS" } else { "SHOW DETAILS" },
@@ -526,6 +587,10 @@ impl Setup {
                 button("TRY AGAIN", Action::Retry),
                 button("CHOOSE FOLDER", Action::Choose),
             ];
+            if self.back.is_some() {
+                actions.push(button("GAME CONTENT", Action::ManageContent));
+                actions.push(button("BACK TO MENU", Action::MainMenu));
+            }
             if !self.logs.is_empty() {
                 actions.push(button(
                     if self.show_details {
@@ -568,7 +633,7 @@ impl Setup {
             return actions;
         }
         if self.copies.is_empty() && self.copies2.is_empty() {
-            return if self.outdated {
+            let mut actions = if self.outdated {
                 vec![
                     button("CHOOSE GAME FOLDER", Action::Choose),
                     button("COPY FROM ANOTHER COMPUTER", Action::Import),
@@ -583,18 +648,37 @@ impl Setup {
                     button("SEARCH AGAIN", Action::Search),
                 ]
             };
+            if self.back.is_some() {
+                actions.push(button("BACK TO MENU", Action::MainMenu));
+            }
+            return actions;
         }
         let mut actions = Vec::new();
         if !self.copies2.is_empty() {
             // Both lists: PREPARE takes every copy that passed its check; CHECK AGAIN follows
-            // whenever one did not.
+            // whenever one did not, and PREPARE ANYWAY is offered when a check could not run.
             if self.checked() {
                 let passed = self.games_to_prepare().len();
                 let shown = usize::from(!self.copies.is_empty()) + 1;
-                if passed > 0 {
+                let any_unchecked = self
+                    .check
+                    .as_ref()
+                    .is_some_and(|c| c["unavailable"] == true)
+                    || self
+                        .check2
+                        .as_ref()
+                        .is_some_and(|c| c["unavailable"] == true);
+                let any_ok = self.check.as_ref().is_some_and(|c| c["ok"] == true)
+                    || self.check2.as_ref().is_some_and(|c| c["ok"] == true);
+                if any_ok {
                     actions.push(button("PREPARE", Action::Prepare));
+                } else if any_unchecked {
+                    actions.push(button("CHECK AGAIN", Action::Check));
+                    actions.push(button("PREPARE ANYWAY", Action::Prepare));
                 }
-                if passed < shown {
+                if (passed < shown || (any_ok && any_unchecked))
+                    && !actions.iter().any(|(_, a)| matches!(a, Action::Check))
+                {
                     actions.push(button("CHECK AGAIN", Action::Check));
                 }
             }
@@ -614,7 +698,10 @@ impl Setup {
             .check
             .as_ref()
             .is_some_and(|c| c["ok"] == true || c["unavailable"] == true)
-            || self.check2.as_ref().is_some_and(|c| c["ok"] == true)
+            || self
+                .check2
+                .as_ref()
+                .is_some_and(|c| c["ok"] == true || c["unavailable"] == true)
         {
             actions.push(button("ENHANCED SOUND", Action::Sound));
         }
@@ -642,6 +729,11 @@ impl Setup {
             v.help = "Shared files are saved once, so the file stays about the size the prepared files take here. Your settings, profile and saves are not included.".into();
             return v;
         }
+        if !self.stopped && self.message.is_none() {
+            if let Some(mgr) = &self.manage {
+                return mgr.view(self, &action_pairs);
+            }
+        }
         if self.stopped && self.stop != StopKind::General {
             return self.stop_view(v);
         }
@@ -662,7 +754,9 @@ impl Setup {
                 v.left_out_items = pv.left_out_items;
                 v.left_out_help = pv.left_out_help;
             }
-            v.link_action = (v.actions.len() > 2).then_some(2);
+            v.link_action = action_pairs
+                .iter()
+                .position(|(_, a)| matches!(a, Action::Details));
             if self.show_details {
                 v.logs = self.logs.clone();
             }
@@ -924,7 +1018,7 @@ impl Setup {
         let shown: Vec<_> = [s1, s2].into_iter().flatten().collect();
         let checked = self.checked();
         let failed = shown.contains(&"bad");
-        let unchecked = !failed && shown.contains(&"unchecked") && self.copies2.is_empty();
+        let unchecked = !failed && shown.contains(&"unchecked") && !shown.contains(&"good");
         let preparing = self.games_to_prepare();
         v.listing = true;
         v.busy = !checked;
@@ -1251,6 +1345,15 @@ pub struct PrepQueue {
     /// The Enhanced sound was left out for now because this computer ran out of memory making it
     /// (`sound_stage`): the preparing screen says so.
     pub sound_left_out: bool,
+    /// Playable content folder to return to if cancelled or when done.
+    pub back: Option<PathBuf>,
+    /// Sibling staging folder for beside-and-swap re-preparation; swapped into `target_dir`
+    /// only after verification succeeds, or removed on cancel/failure leaving `target_dir` intact.
+    pub staging: Option<PathBuf>,
+    /// Whether queued follow-up games also stage beside `target_dir` and swap individually.
+    pub rebuild_beside: bool,
+    /// True when launched from YOUR GAME CONTENT, so CANCEL returns there with a notice.
+    pub from_manage: bool,
 }
 
 /// What the player can do while preparation runs, and what closing the window does.
@@ -1309,7 +1412,12 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
             };
         }
     }
-    v.help = MEANWHILE.into();
+    v.actions = vec!["CANCEL".into()];
+    v.help = if queue.staging.is_some() || queue.rebuild_beside {
+        "You can use your computer meanwhile. Choose CANCEL at any time: your current library is untouched and stays playable.".into()
+    } else {
+        MEANWHILE.into()
+    };
     if !bfe_family::GameFamily::Swbf2.is_available() {
         v.facts.push(fact(queue.running, running_now, ""));
         if queue.sound_left_out {
@@ -2324,5 +2432,103 @@ mod tests {
         assert!(msg2.contains("missing (textures)"), "{msg2}");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_dead_ends_in_stopped_outdated_unavailable_and_preparing_states() {
+        use bfe_desktop::discover::GameInstall;
+        use bfe_family::GameFamily;
+        use serde_json::json;
+
+        // 1. Space shortfall before start with existing library keeps GAME CONTENT + BACK TO MENU + numbers.
+        let mut space = Setup::stopped_with(
+            StopKind::Space {
+                game: GameFamily::Swbf2,
+                needed: Some(5.5 * 1024. * 1024. * 1024.),
+                free: Some(2.1 * 1024. * 1024. * 1024.),
+                folder: PathBuf::from("/fake/game-data"),
+                started: false,
+            },
+            Vec::new(),
+        );
+        space.back = Some(PathBuf::from("/fake/game-data"));
+        let space_actions: Vec<Action> = space.actions().into_iter().map(|(_, a)| a).collect();
+        assert!(space_actions.contains(&Action::Retry));
+        assert!(space_actions.contains(&Action::ManageContent));
+        assert!(space_actions.contains(&Action::MainMenu));
+        let space_view = space.view();
+        assert!(space_view.detail.contains("5.5 GB"), "{}", space_view.detail);
+        assert!(space_view.detail.contains("2.1 GB"), "{}", space_view.detail);
+
+        // 2. Read-only folder keeps TRY AGAIN, GAME CONTENT, BACK TO MENU.
+        let mut ro = Setup::stopped_with(
+            StopKind::ReadOnly { folder: PathBuf::from("/fake/ro") },
+            vec!["permission denied".into()],
+        );
+        ro.back = Some(PathBuf::from("/fake/ro"));
+        let ro_actions: Vec<Action> = ro.actions().into_iter().map(|(_, a)| a).collect();
+        assert!(ro_actions.contains(&Action::Retry));
+        assert!(ro_actions.contains(&Action::ManageContent));
+        assert!(ro_actions.contains(&Action::MainMenu));
+
+        // 3. Partial (one game ready, other failed) keeps PLAY, TRY AGAIN, GAME CONTENT.
+        let partial = Setup::stopped_with(
+            StopKind::Partial {
+                ready: GameFamily::Swbf1,
+                failed: GameFamily::Swbf2,
+            },
+            vec!["map:zq1 failed".into()],
+        );
+        let partial_actions: Vec<Action> = partial.actions().into_iter().map(|(_, a)| a).collect();
+        assert!(partial_actions.contains(&Action::Retry));
+        assert!(partial_actions.contains(&Action::MainMenu));
+        assert!(partial_actions.contains(&Action::ManageContent));
+
+        // 4. General failure with existing library offers TRY AGAIN, CHOOSE FOLDER, GAME CONTENT, BACK TO MENU.
+        let mut general = Setup::stopped_with(
+            StopKind::General,
+            vec!["bad lvl".into()],
+        );
+        general.back = Some(PathBuf::from("/fake/game-data"));
+        let general_actions: Vec<Action> = general.actions().into_iter().map(|(_, a)| a).collect();
+        assert!(general_actions.contains(&Action::Retry));
+        assert!(general_actions.contains(&Action::Choose));
+        assert!(general_actions.contains(&Action::ManageContent));
+        assert!(general_actions.contains(&Action::MainMenu));
+
+        // 5. Outdated content with back keeps BACK TO MENU + CHOOSE GAME FOLDER + IMPORT.
+        let mut outdated = Setup::missing(true);
+        outdated.back = Some(PathBuf::from("/fake/game-data"));
+        let outdated_actions: Vec<Action> = outdated.actions().into_iter().map(|(_, a)| a).collect();
+        assert!(outdated_actions.contains(&Action::Choose));
+        assert!(outdated_actions.contains(&Action::Import));
+        assert!(outdated_actions.contains(&Action::MainMenu));
+
+        // 6. 2005 check unavailable offers CHECK AGAIN and PREPARE ANYWAY.
+        let mut unavail = Setup::missing(false);
+        unavail.two_games = true;
+        unavail.copies2 = vec![GameInstall {
+            dir: PathBuf::from("/fake/swbf2"),
+            family: GameFamily::Swbf2,
+            source: "steam".into(),
+            how: "your Steam library".into(),
+            chosen: false,
+        }];
+        unavail.check2 = Some(json!({"ok": false, "unavailable": true, "problems": ["timed out"]}));
+        let unavail_labels: Vec<String> = unavail.actions().into_iter().map(|(l, _)| l).collect();
+        assert!(unavail_labels.iter().any(|l| l == "CHECK AGAIN"), "{unavail_labels:?}");
+        assert!(unavail_labels.iter().any(|l| l == "PREPARE ANYWAY"), "{unavail_labels:?}");
+
+        // 7. Active preparing view always offers CANCEL and explains beside-and-swap safety.
+        let snap = bfe_desktop::prepare::create_snapshot();
+        let queue = PrepQueue {
+            running: GameFamily::Swbf2,
+            rebuild_beside: true,
+            from_manage: true,
+            ..Default::default()
+        };
+        let prep_view = preparing_view(&snap, &queue);
+        assert_eq!(prep_view.actions, vec!["CANCEL".to_string()]);
+        assert!(prep_view.help.contains("current library"), "{}", prep_view.help);
     }
 }

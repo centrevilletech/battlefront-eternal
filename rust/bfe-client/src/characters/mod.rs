@@ -1,12 +1,14 @@
 //! Live Battlefront II characters, sampled from the battle's published unit records.
 pub(crate) mod assets;
 mod body;
-mod cloth;
+pub(crate) mod cloth;
 mod drape;
 mod near;
 mod network;
 #[cfg(test)]
 mod probe;
+#[cfg(test)]
+mod heronet;
 mod preview;
 mod rider;
 mod saber;
@@ -379,6 +381,13 @@ impl Slot {
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CarrierPose {
+    pub matrix: Matrix4,
+    pub attached: bool,
+    pub hidden: bool,
+}
+
 pub(crate) struct Characters {
     pub drawn: Drawn,
     pub fallback_deaths: usize,
@@ -1213,6 +1222,9 @@ impl Characters {
                 }
             } else if let Some(pose) = slot.clocks.melee {
                 network::published_combo(&mut state, &pose);
+                if state.contact_clip.is_none() {
+                    state.anim_time = slot.clocks.swing.time(&pose, state.tick, state.anim_time);
+                }
             }
             if let Some(contacts) = receiver.contacts.as_deref() {
                 use bfe_sim::units::infantry::contact::Outcome;
@@ -1574,6 +1586,63 @@ impl Characters {
             p[1] += 1.0;
             Some(p)
         }
+    }
+    /// Pose of a flag carrier: attaches to `attach_bone` when authored (`SoldierAttachBone`),
+    /// otherwise `bone_ribcage` (where 2005 carried flag models are authored in bind space),
+    /// or the character root when neither bone exists (e.g. non-humanoid classes).
+    pub(crate) fn carrier_pose(
+        &mut self,
+        id: (u32, u32),
+        attach_bone: Option<&str>,
+    ) -> Option<CarrierPose> {
+        let &i = self.leases.get(&id)?;
+        if self.slots[i].id != Some(id) {
+            return None;
+        }
+        let hidden = self.hidden_own == Some(id) || self.hidden_crew.contains(&id);
+        let m_idx = self.slots[i].model;
+        let joint = attach_bone
+            .and_then(|name| self.models[m_idx].class.animation.rig.joint(name))
+            .or(self.models[m_idx].bone_ribcage);
+        self.place_slot(i);
+        let joints = self.models[m_idx].class.animation.rig.joints.len();
+        let pose = self.poses.slot(i, joints);
+        if let Some(joint) = joint.filter(|&j| j < pose.world.len()) {
+            Some(CarrierPose {
+                matrix: pose.world[joint],
+                attached: true,
+                hidden,
+            })
+        } else {
+            let matrix = pose.world.first().copied()?;
+            Some(CarrierPose {
+                matrix,
+                attached: false,
+                hidden,
+            })
+        }
+    }
+    pub(crate) fn head_world(&mut self, id: (u32, u32)) -> Option<[f64; 3]> {
+        let &i = self.leases.get(&id)?;
+        if self.slots[i].id != Some(id) {
+            return None;
+        }
+        let m_idx = self.slots[i].model;
+        let head = self.models[m_idx]
+            .class
+            .animation
+            .rig
+            .joint("bone_head");
+        if let Some(joint) = head {
+            self.place_slot(i);
+            let joints = self.models[m_idx].class.animation.rig.joints.len();
+            let pose = self.poses.slot(i, joints);
+            let e = &pose.world[joint].elements;
+            return Some([e[12], e[13] + 0.45, e[14]]);
+        }
+        let mut p = self.feet_world(id)?;
+        p[1] += 2.25;
+        Some(p)
     }
     pub(crate) fn list_for_arcs(
         &mut self,
@@ -2550,5 +2619,105 @@ mod thrown_tests {
         chars.publish(unit, 0, state);
         chars.shown = 11.0;
         assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
+    }
+
+    #[test]
+    fn carrier_pose_attaches_to_ribcage_or_named_bone_and_hides_in_first_person() {
+        use bfe_content::{actor::build_actor, json, zero_hash};
+        use bfe_content_native::animation2::{state::Tables, Archive, Character, Class};
+        use bfe_content_native::geometry::Geometry;
+        let mesh = json::parse(
+            r#"{"bones":[
+                {"name":"bone_pelvis","parent":-1,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,1.0,0,1]},
+                {"name":"bone_ribcage","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.48,-0.02,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let clip_crc = zero_hash::crc_hex("flagtest_rifle_stand_idle");
+        let pelvis_crc = zero_hash::crc_hex("bone_pelvis");
+        let samples = [0f32, 0., 0., 1., 0., 1.0, 0., 0., 0., 0., 1., 0., 1.0, 0.];
+        let meta = json::parse(
+            &serde_json::json!({
+                "fps": 10,
+                "banks": {"flagtest": {"clips": [{
+                    "crc": clip_crc,
+                    "flags": 0,
+                    "offset": 0,
+                    "frames": 2,
+                    "tracks": [pelvis_crc]
+                }]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"weapons":[{"AnimationBank":"rifle"}]}"#).unwrap();
+        let animation = Character::bind(
+            "carrier",
+            &def,
+            &["flagtest".into()],
+            &build_actor(&mesh, &[]).unwrap(),
+            &archive,
+            &archive,
+        )
+        .unwrap();
+        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+        let class = Class {
+            name: "carrier".into(),
+            side: String::new(),
+            model: String::new(),
+            animation,
+            tables,
+        };
+        let prepared = assets::Prepared {
+            light: crate::online::unit_light::UnitLight::new(&bfe_content::Value::Null, None),
+            chairs: Vec::new(),
+            saber_glow: None,
+            models: vec![assets::Model {
+                class,
+                registry: 3,
+                bone_names: vec!["bone_pelvis".into(), "bone_ribcage".into()],
+                attach_joint: None,
+                geometry: Geometry {
+                    buffers: Vec::new(),
+                    attributes: Vec::new(),
+                    vertices: 0,
+                    indices: Vec::new(),
+                    groups: Vec::new(),
+                },
+                materials: Vec::new(),
+                parts: Vec::new(),
+                cloth: Vec::new(),
+                gear: Vec::new(),
+            }],
+        };
+        let mut chars = Characters::headless(prepared).unwrap();
+        let unit = (9, 1);
+        let state = State {
+            position: [5.0, 0.0, -2.0],
+            tick: 4,
+            ..State::default()
+        };
+        chars.publish(unit, 0, state);
+        chars.shown = 4.0;
+
+        // Default attaches to bone_ribcage (y = 1.48, z = -2.02).
+        let rib = chars.carrier_pose(unit, None).expect("ribcage pose");
+        assert!(rib.attached && !rib.hidden);
+        assert!((rib.matrix.elements[12] - 5.0).abs() < 1e-4);
+        assert!((rib.matrix.elements[13] - 1.48).abs() < 1e-4);
+        assert!((rib.matrix.elements[14] - (-2.02)).abs() < 1e-4);
+
+        // Explicit SoldierAttachBone overrides to bone_pelvis (y = 1.0, z = -2.0).
+        let pel = chars.carrier_pose(unit, Some("bone_pelvis")).expect("pelvis pose");
+        assert!(pel.attached && !pel.hidden);
+        assert!((pel.matrix.elements[13] - 1.0).abs() < 1e-4);
+
+        // Own first-person view marks the carrier hidden; 3P / other players / spectators see it.
+        chars.hidden_own = Some(unit);
+        assert!(chars.carrier_pose(unit, None).unwrap().hidden);
+        chars.hidden_own = None;
+        assert!(!chars.carrier_pose(unit, None).unwrap().hidden);
     }
 }

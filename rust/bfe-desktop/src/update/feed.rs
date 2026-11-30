@@ -280,7 +280,7 @@ pub struct ChannelPayload {
 }
 
 /// Release pointer inside [`ChannelPayload`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelRelease {
     /// Release identifier (`"preview-332"`).
     pub id: String,
@@ -291,6 +291,18 @@ pub struct ChannelRelease {
     pub revision: Option<String>,
     /// Per-platform compressed manifest references keyed by platform (`"linux-x64"`, `"win32-x64"`).
     pub platforms: BTreeMap<String, ChannelPlatformEntry>,
+    /// The release's content generations (`tools/content-version.json`), when the channel says them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The release's simulation revision (`bfe-sim-30`), when the channel says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<String>,
+    /// Up to four headlines of the release, when the channel carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Where the release's full notes are, when the channel says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_url: Option<String>,
 }
 
 /// Per-platform manifest descriptor inside [`ChannelRelease::platforms`].
@@ -389,6 +401,14 @@ struct RawFlatChannelPayload {
     revision: Option<String>,
     #[serde(default)]
     platforms: Option<BTreeMap<String, ChannelPlatformEntry>>,
+    #[serde(default)]
+    content: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    simulation: Option<String>,
+    #[serde(default)]
+    notes: Vec<serde_json::Value>,
+    #[serde(default)]
+    notes_url: Option<String>,
 }
 
 /// Verifies a signed channel envelope (`{ key, payload, signature }`) against `keys`
@@ -467,6 +487,18 @@ pub fn verify_envelope(
             version,
             revision: raw.revision,
             platforms,
+            content: raw.content,
+            simulation: raw.simulation.filter(|s| !s.is_empty() && s.len() <= 64),
+            // A headline is one short line of text; anything else in the list is left out.
+            notes: raw
+                .notes
+                .iter()
+                .filter_map(|n| n.as_str())
+                .filter(|n| !n.trim().is_empty() && n.len() <= 200)
+                .take(4)
+                .map(|n| n.trim().to_string())
+                .collect(),
+            notes_url: raw.notes_url.filter(|u| u.starts_with("https://") && u.len() <= 300),
         }
     };
 
@@ -652,6 +684,84 @@ pub fn open_url_reader(url: &str, timeout_ms: u64) -> Result<Box<dyn Read + Send
         return Err(format!("Update request failed ({status}): {url}"));
     }
     Ok(Box::new(response.into_body().into_reader()))
+}
+
+/// The body of a request for a file from a byte offset on (see [`open_range`]).
+pub struct RangeReply {
+    /// The body, from the offset asked for when [`RangeReply::from_offset`] is true, from the
+    /// file's first byte otherwise.
+    pub body: Box<dyn Read + Send>,
+    /// Whether the server honoured the offset (a server may ignore a range and send it all).
+    pub from_offset: bool,
+    /// The whole file's length when the reply says it (a blob is far below 4 GB).
+    pub total: Option<u32>,
+}
+
+/// What [`open_range`] returns for an offset at or past the end of the file: the part on disk
+/// already holds the whole file, or more than it.
+pub const RANGE_PAST_END: &str = "requested range is past the end of the file";
+
+/// Opens `url` (`http://`, `https://` or `file://`) to read from byte `offset` on, so that an
+/// interrupted download goes on where it stopped. A request gives up when nothing arrives for
+/// `stall_ms` (a slow link that keeps moving is never cut off; a dead one is noticed).
+pub fn open_range(url: &str, offset: u32, stall_ms: u32) -> Result<RangeReply, String> {
+    use std::io::{Seek, SeekFrom};
+    if let Some(file_path) = url.strip_prefix("file://") {
+        let mut file = fs::File::open(Path::new(file_path))
+            .map_err(|e| format!("Update request failed ({url}): {e}"))?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        if len <= offset.into() && len > 0 {
+            return Err(RANGE_PAST_END.to_string());
+        }
+        file.seek(SeekFrom::Start(offset.into())).map_err(|e| e.to_string())?;
+        return Ok(RangeReply { body: Box::new(file), from_offset: true, total: u32::try_from(len).ok() });
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!("Unsupported update URL protocol: {url}"));
+    }
+    let stall = Duration::from_millis(stall_ms.max(1000).into());
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(stall))
+        .timeout_per_read(Some(stall))
+        .max_redirects(5)
+        .http_status_as_error(false)
+        .build();
+    let agent = bfe_online::http::agent(config);
+    let mut request = agent.get(url).header("User-Agent", "BattlefrontEternal-Updater/1");
+    if offset > 0 {
+        request = request.header("Range", format!("bytes={offset}-"));
+    }
+    let response = request
+        .call()
+        .map_err(|e| format!("Update request failed ({url}): {e}"))?;
+    let status = response.status().as_u16();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    match status {
+        206 => {
+            // `Content-Range: bytes <first>-<last>/<total>`: the reply must start where asked.
+            let range = header("content-range").unwrap_or_default();
+            let (span, total) = range.trim_start_matches("bytes ").split_once('/').unwrap_or(("", ""));
+            let first = span.split('-').next().and_then(|n| n.trim().parse::<u32>().ok());
+            if first != Some(offset) {
+                return Err(format!("Update server sent another range ({range}): {url}"));
+            }
+            let total = total.trim().parse::<u32>().ok();
+            Ok(RangeReply { body: Box::new(response.into_body().into_reader()), from_offset: true, total })
+        }
+        200 => {
+            let total = header("content-length").and_then(|n| n.trim().parse::<u32>().ok());
+            Ok(RangeReply { body: Box::new(response.into_body().into_reader()), from_offset: offset == 0, total })
+        }
+        416 => Err(RANGE_PAST_END.to_string()),
+        _ => Err(format!("Update request failed ({status}): {url}")),
+    }
 }
 
 /// Downloads `url` into memory, aborting if the body exceeds `max_bytes`.

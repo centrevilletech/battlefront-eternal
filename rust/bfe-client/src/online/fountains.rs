@@ -48,7 +48,7 @@ struct Mesh {
 // disc, then the tier) with their centres, and where its values go.
 struct Basins {
     copy: crate::water_host::SceneCopy,
-    size: [i32; 2],
+    size: ([i32; 2], bool),
     models: [(u32, [f64; 3]); 2],
     centres: [[f64; 4]; FOUNTAINS],
     foam: bool,
@@ -75,15 +75,17 @@ pub struct Fountains {
     // half-size target: source, sample, registered texture.
     behind: (u32, u32, u32),
     spray: (u32, u32, u32),
-    sizes: [[i32; 2]; 2],
+    behind_size: ([i32; 2], bool),
+    spray_size: [i32; 2],
+    wide: bool,
     at: usize,
     time: f64,
     /// Frames the fountains were drawn.
     pub frames: u64,
 }
 
-fn target_desc(size: [i32; 2]) -> String {
-    serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"renderTarget":true}).to_string()
+fn target_desc(size: [i32; 2], wide: bool) -> String {
+    serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":if wide { 1016 } else { 1009 },"srgb":false,"renderTarget":true}).to_string()
 }
 
 fn texture(content: &mut BattleContent, textures: &[u32], name: &str) -> i32 {
@@ -114,7 +116,7 @@ impl Fountains {
         let atlas = bridge.r.core.add_texture(gpu.texture(atlas_sample)?) as i32;
         let foam = texture(content, textures, "waterfoam1");
         let target = |gpu: &mut crate::resources::Resources, bridge: &mut Bridge, mipmaps: bool| -> Result<(u32, u32, u32), String> {
-            let source = gpu.source(&target_desc([1, 1]))?;
+            let source = gpu.source(&target_desc([1, 1], false))?;
             let sample = gpu.sample(
                 source,
                 &format!(
@@ -153,7 +155,7 @@ impl Fountains {
         // FountainWater: the basins (the map's first five), the tier's pools
         // filled to their lips, and the outer pools as discs at the basins'
         // level over the stock water, both reading the copied scene.
-        let copy = crate::water_host::scene_copy(gpu, bridge, [1, 1])?;
+        let copy = crate::water_host::scene_copy(gpu, bridge, [1, 1], false)?;
         let mut centres = [[1e6, 1e6, 1e6, 0.]; FOUNTAINS];
         for (slot, b) in centres.iter_mut().zip(&content.environment_basins) {
             *slot = *b;
@@ -191,24 +193,30 @@ impl Fountains {
         }
         let matrices = bfe_render::effects::MAX_DRAWS
             - 2 * super::shields::BUBBLES - super::holograms::MATRICES - super::blades::MATRICES - 2;
-        let basins = Basins { copy, size: [1, 1], models: [outer, tier], centres, foam: foam >= 0, at: at + VALUES + 3, matrices, copying: false, spray: spray_batch, seeds };
-        let fountains = Self { basins: Some(basins), meshes, composite, behind, spray, sizes: [[0, 0]; 2], at, time: 0., frames: 0 };
+        let basins = Basins { copy, size: ([1, 1], false), models: [outer, tier], centres, foam: foam >= 0, at: at + VALUES + 3, matrices, copying: false, spray: spray_batch, seeds };
+        let fountains = Self { basins: Some(basins), meshes, composite, behind, spray, behind_size: ([0, 0], false), spray_size: [0, 0], wide: false, at, time: 0., frames: 0 };
         bridge.fx_reserve(fountains.end() as u32);
         Ok(Some(fountains))
+    }
+
+    /// Whether the near scene's colour image is half-float, which the jets'
+    /// and basins' copies of the scene follow.
+    pub fn set_scene_wide(&mut self, wide: bool) {
+        self.wide = wide;
     }
 
     /// The basins' scene copy this frame (its target and size), when they
     /// are drawn: the frame copies the opaque scene's colour and depth into
     /// it before the transparent draws.
     pub fn scene_copy(&self) -> Option<(u32, [i32; 2])> {
-        self.basins.as_ref().filter(|b| b.copying).map(|b| (b.copy.0, b.size))
+        self.basins.as_ref().filter(|b| b.copying).map(|b| (b.copy.0, b.size.0))
     }
     pub fn end(&self) -> usize {
         self.at + VALUES + 3 + BASIN_VALUES + SPLASHES * 4 + SPRAY_VALUES
     }
 
-    fn resize(target: (u32, u32, u32), size: [i32; 2], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
-        if gpu.source_desc(target.0, &target_desc(size)).is_ok() && gpu.upload(target.1).is_ok() {
+    fn resize(target: (u32, u32, u32), size: [i32; 2], wide: bool, gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
+        if gpu.source_desc(target.0, &target_desc(size, wide)).is_ok() && gpu.upload(target.1).is_ok() {
             if let Ok(texture) = gpu.texture(target.1) {
                 let _ = bridge.r.core.replace_sample_texture(target.2 as usize, texture);
             }
@@ -226,17 +234,18 @@ impl Fountains {
             return;
         }
         if let Some(basins) = &mut self.basins {
-            Self::basins_frame(basins, wakes, camera, screen, gpu, bridge);
+            Self::basins_frame(basins, wakes, camera, screen, self.wide, gpu, bridge);
             Self::spray_frame(basins, fountains, wakes, bridge);
         }
         let half = [((screen[0] + 1) / 2).max(1), ((screen[1] + 1) / 2).max(1)];
-        if self.sizes[0] != screen {
-            self.sizes[0] = screen;
-            Self::resize(self.behind, screen, gpu, bridge);
+        let behind_wanted = (screen, self.wide);
+        if self.behind_size != behind_wanted {
+            self.behind_size = behind_wanted;
+            Self::resize(self.behind, screen, self.wide, gpu, bridge);
         }
-        if self.sizes[1] != half {
-            self.sizes[1] = half;
-            Self::resize(self.spray, half, gpu, bridge);
+        if self.spray_size != half {
+            self.spray_size = half;
+            Self::resize(self.spray, half, false, gpu, bridge);
         }
         let mut v = [0f32; VALUES];
         v[0] = self.time as f32;
@@ -324,10 +333,11 @@ impl Fountains {
         }
     }
     /// FountainWater.update and capture, and the basins' draws.
-    fn basins_frame(basins: &mut Basins, wakes: &super::map_effects::Wakes, camera: &[f64], screen: [i32; 2], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
+    fn basins_frame(basins: &mut Basins, wakes: &super::map_effects::Wakes, camera: &[f64], screen: [i32; 2], wide: bool, gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
         use bfe_render::{cameras::layout as cl, shader};
-        if basins.size != screen && crate::water_host::scene_copy_resize(gpu, bridge, &basins.copy, screen).is_ok() {
-            basins.size = screen;
+        let wanted = (screen, wide);
+        if basins.size != wanted && crate::water_host::scene_copy_resize(gpu, bridge, &basins.copy, screen, wide).is_ok() {
+            basins.size = wanted;
         }
         basins.copying = true;
         let member = |name: &str| shader::FRAME_MEMBERS.iter().position(|(n, _)| *n == name).map(|i| shader::FRAME_OFFSETS[i]);
@@ -386,4 +396,18 @@ pub fn levels(content: &BattleContent, position: [f64; 3]) -> (f64, f64) {
         .min_by(|a, b| distance(a).total_cmp(&distance(b)))
         .map_or(position[1] - 0.2, |b| b[1]);
     (water + RISE, water + OUTER)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fountain_scene_copy_matches_the_scenes_colour_format() {
+        let wide: serde_json::Value = serde_json::from_str(&target_desc([11, 7], true)).unwrap();
+        let plain: serde_json::Value = serde_json::from_str(&target_desc([11, 7], false)).unwrap();
+        assert_eq!((wide["format"].as_f64(), wide["dataType"].as_f64()), (Some(1023.), Some(1016.)));
+        assert_eq!((plain["format"].as_f64(), plain["dataType"].as_f64()), (Some(1023.), Some(1009.)));
+        assert_eq!((wide["width"].as_f64(), wide["height"].as_f64(), wide["renderTarget"].as_bool()), (Some(11.), Some(7.), Some(true)));
+    }
 }

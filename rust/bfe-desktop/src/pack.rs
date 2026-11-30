@@ -45,7 +45,7 @@ use crate::paths::resolve_from;
 use crate::prepare::{
     checkout_content_version, prepared_content_current, read_content_version, read_prepare_state,
 };
-use crate::swbf2_tree::{self, Swbf2Record, Swbf2Session, Swbf2Tools};
+use crate::swbf2_tree::{self, Swbf2Session, Swbf2Tools};
 
 /// Format identifier of the index of a pack holding several games.
 pub const PACK_FORMAT: &str = "battlefront-eternal-content-pack";
@@ -777,7 +777,9 @@ fn check_swbf2_record(
     if head.family.as_deref() != Some(GameFamily::Swbf2.as_str()) {
         return Err(other("its record is not a 2005 record"));
     }
-    if head.swbf2_version != Some(tools.generation) {
+    // An older generation this build plays lands as it is and is brought up to date when the
+    // game is found (`Swbf2Record::Upgradable`).
+    if !head.swbf2_version.is_some_and(|generation| swbf2_tree::importable(generation, tools.generation)) {
         return Err(other("another generation of the 2005 tools"));
     }
     let versions = [
@@ -878,7 +880,7 @@ fn plan_kept(
             GameFamily::Swbf2 => {
                 let Some(tools) = tools2 else { continue };
                 let Ok(tree) = swbf2_tree::locate(current) else { continue };
-                if swbf2_tree::inspect(&tree.dir, tools, None).ok() != Some(Swbf2Record::Complete) {
+                if !swbf2_tree::inspect(&tree.dir, tools, None).is_ok_and(|found| found.plays()) {
                     continue;
                 }
                 // Locked like an export: a preparation cannot change it while it is read.

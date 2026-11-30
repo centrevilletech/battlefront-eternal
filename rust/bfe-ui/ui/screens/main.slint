@@ -82,6 +82,8 @@ export component MainMenuScreen inherits Rectangle {
     in property <[MenuRowItem]> rows;
     in property <int> selected-index: 0;
     in property <string> version-text;
+    // What the updater does, one discreet line above the version line (empty: nothing to say).
+    in property <string> update-text;
     in property <bool> use-underlay: true;
     in property <image> movie-frame;
     callback row-selected(int);
@@ -122,11 +124,20 @@ export component MainMenuScreen inherits Rectangle {
             activated => { root.row-activated(index); }
         }
     }
-    if root.version-text != "": PageText {
+    version := PageText {
         x: parent.width - Theme.bfe-edge - self.preferred-width;
         y: parent.height - 14px - self.preferred-height;
+        visible: root.version-text != "";
         role: TextRole.corner;
         text: root.version-text;
+        horizontal-alignment: right;
+    }
+    // In a small window the rows reach the bottom corner: the line goes to the top left instead.
+    if root.update-text != "": PageText {
+        x: root.height < 520px ? Theme.bfe-edge : parent.width - Theme.bfe-edge - self.preferred-width;
+        y: root.height < 520px ? 14px : version.y - 4px - self.preferred-height;
+        role: TextRole.corner;
+        text: root.update-text;
         horizontal-alignment: right;
     }
 }

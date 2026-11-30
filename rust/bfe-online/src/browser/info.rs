@@ -666,6 +666,12 @@ pub fn describe_server(
             "PICK YOUR TEAM".to_string()
         });
     }
+    if !server.mods.is_empty() {
+        chips.push("MODS".to_string());
+    }
+    if server.allow_client_mods == Some(false) {
+        chips.push("NO CLIENT MODS".to_string());
+    }
 
     let country = country_of(server);
     let flag = flag_of(&country);

@@ -881,6 +881,38 @@ fn recorded_globals_are_what_the_chunk_alone_leaves() {
 }
 
 #[test]
+fn an_addon_script_fills_lists_that_exist_before_it_runs() {
+    let addme = fixture_bytes("30_addon_lists.luac");
+    let lvl = build_synthetic_lvl(&[("addme", &addme)]);
+    let archive = ScriptArchive::parse(&lvl).unwrap();
+    let lists = ["sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents"];
+    // Run alone, without the lists, the script stops.
+    assert!(record_manifest(&archive, "addme").is_err());
+    let options = || RecorderOptions {
+        answers: lists.iter().map(|name| ProfileAnswer::Table { name: name.to_string() }).collect(),
+        ..RecorderOptions::default()
+    };
+    let manifest = record_manifest_with_config(&archive, "addme", options()).unwrap();
+    let call = manifest.calls.iter().find(|c| c.name == "AddDownloadableContent").unwrap();
+    assert_eq!(
+        call.args,
+        vec![
+            RecordedValue::String("QQX".to_string()),
+            RecordedValue::String("QQXc_con".to_string()),
+            RecordedValue::Number(4.0),
+        ]
+    );
+    let names: Vec<String> = lists.iter().map(|s| s.to_string()).collect();
+    let values = bfe_script::record_globals(&archive, "addme", &names, options()).unwrap();
+    let json = bfe_script::globals_to_json_bounded(&values, 1 << 16).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    for name in lists {
+        assert_eq!(parsed[name][0]["mapluafile"], "QQX%s_%s", "{json}");
+        assert_eq!(parsed[name][0]["mode_con_c"], 1.0);
+    }
+}
+
+#[test]
 fn recording_host_runs_setup_phases_and_emits_stable_json() {
     let entry_luac = fixture_bytes("09_recorder_entry.luac");
     let helper_luac = fixture_bytes("09_recorder_helper.luac");

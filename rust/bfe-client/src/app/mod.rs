@@ -32,6 +32,7 @@ mod folder_dialog;
 mod gpu_probe;
 mod host_check;
 mod host_watch;
+mod content_manage;
 mod first_run;
 mod gamepad;
 pub mod games;
@@ -49,6 +50,8 @@ mod sound_repair;
 mod sound_stage;
 mod slint_options;
 mod slint_mp;
+mod slint_mods;
+mod mods_manager;
 pub mod script;
 pub mod settings;
 pub mod shell;
@@ -68,6 +71,8 @@ mod display_mode;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 pub mod startup;
+mod updates;
+mod page_updates;
 
 use crate::{
     app::{
@@ -334,6 +339,13 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     {
         eprintln!("update available: {version} ({kind})");
     }
+    // The updater of this run (no newer installed version took over above): it looks at the
+    // feed now and every half hour, and the menus show what it does (app/updates.rs).
+    let updates = updates::UpdateUi::start(
+        &settings.paths.user_data,
+        settings.desktop.auto_check_updates,
+        opts.skip_update_check || opts.script.is_some(),
+    );
     // A player coming from the Electron build keeps their player ID and consent.
     let adopted = bfe_online::adopt_desktop_profile(&settings.paths.user_data);
     if !adopted.is_empty() {
@@ -424,6 +436,8 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         sound_session: None,
         sound_content: None,
         menu_after_add: false,
+        updates,
+        in_battle: false,
         audio_status,
         audio_router,
         headless_audio,
@@ -556,6 +570,10 @@ struct StandaloneWindowApp {
     /// ADD A GAME opened the first run from the main menu: when the menus are loaded again,
     /// they open on the main menu, not on the title screen.
     menu_after_add: bool,
+    /// The updater and what the menus show of it (app/updates.rs).
+    updates: updates::UpdateUi,
+    /// A battle (or its loading, or a hosted start) has the window: no download starts.
+    in_battle: bool,
     /// Atomic audio callback health status.
     audio_status: Arc<AudioStatus>,
     /// Shared audio router switching cleanly between `ShellAudioMixer` and battle `Stream`.
@@ -681,6 +699,12 @@ impl StandaloneWindowApp {
                 ui.repeat_pointer();
             }
         }
+    }
+
+    pub(super) fn ui_scale(&self) -> f64 {
+        let display = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let setting = self.settings.interface.get_string("interfaceScale");
+        bfe_interface::effective_interface_scale(self.opts.size, display, &setting)
     }
 
     fn interface_cursor(&self) -> [f64; 2] {
@@ -870,8 +894,28 @@ impl StandaloneWindowApp {
 
     fn selected_content_folder(&mut self, folder: PathBuf) {
         use bfe_desktop::discover::resolve_chosen_install;
+        let (prev_back, prev_only, prev_manage, prev_copies) = match &self.state {
+            AppState::StartupLoader(StartupContentState::FirstRun(model)) => (
+                model.back.clone(),
+                model.only,
+                model.manage.is_some(),
+                model.copies.clone(),
+            ),
+            _ => (None, None, false, Vec::new()),
+        };
         let install = resolve_chosen_install(&folder, bfe_family::GameFamily::Swbf1);
         if let Some(install) = install {
+            if prev_manage {
+                let _ = self.settings.save_game_dir_for(
+                    install.family,
+                    Some(install.dir.to_string_lossy().into_owned()),
+                );
+                self.open_game_content(Some(format!(
+                    "Found {} in the folder you chose.",
+                    games::game_name(install.family)
+                )));
+                return;
+            }
             let copy = bfe_desktop::discover::GameInstall {
                 dir: install.dir,
                 family: install.family,
@@ -879,14 +923,26 @@ impl StandaloneWindowApp {
                 how: "the folder you chose".into(),
                 chosen: true,
             };
-            self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(
-                first_run::Setup::confirm(vec![copy], &self.settings),
-            )));
+            let mut setup = first_run::Setup::confirm(vec![copy], &self.settings);
+            setup.back = prev_back;
+            setup.only = prev_only;
+            self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
         } else if let Some(install) = bfe_family::GameFamily::Swbf2
             .is_available()
             .then(|| resolve_chosen_install(&folder, bfe_family::GameFamily::Swbf2))
             .flatten()
         {
+            if prev_manage {
+                let _ = self.settings.save_game_dir_for(
+                    install.family,
+                    Some(install.dir.to_string_lossy().into_owned()),
+                );
+                self.open_game_content(Some(format!(
+                    "Found {} in the folder you chose.",
+                    games::game_name(install.family)
+                )));
+                return;
+            }
             // A 2005 copy chosen by hand joins the 2004 copy already shown, if any.
             let copy = bfe_desktop::discover::GameInstall {
                 dir: install.dir,
@@ -895,13 +951,10 @@ impl StandaloneWindowApp {
                 how: "the folder you chose".into(),
                 chosen: true,
             };
-            let copies = match &self.state {
-                AppState::StartupLoader(StartupContentState::FirstRun(model)) => model.copies.clone(),
-                _ => Vec::new(),
-            };
-            self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(
-                first_run::Setup::confirm_games(copies, vec![copy], &self.settings),
-            )));
+            let mut setup = first_run::Setup::confirm_games(prev_copies, vec![copy], &self.settings);
+            setup.back = prev_back;
+            setup.only = prev_only;
+            self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
         } else if !bfe_content::layout::is_swbf2_marked_dir(&folder)
             && folder.join("common/common.json").is_file()
         {
@@ -917,6 +970,96 @@ impl StandaloneWindowApp {
             if !self.choose_with_pad(gamepad::Purpose::Folder, Some(folder.clone()), reason.clone()) {
                 self.folder_dialog = Some(folder_dialog::warning(reason, folder));
             }
+        }
+    }
+
+    /// Opens YOUR GAME CONTENT from the Main Menu, Options, or any setup error
+    /// screen: inspects receipts against files on disk, shows free space, and
+    /// offers CHECK MY CONTENT, REPAIR CONTENT, ADD ENHANCED SOUND, or a safe
+    /// beside-and-swap rebuild of either or both games.
+    pub(crate) fn open_game_content(&mut self, notice: Option<String>) {
+        let content = self
+            .shell
+            .as_ref()
+            .and_then(|s| s.content_dir.clone())
+            .or_else(|| match &self.state {
+                AppState::StartupLoader(StartupContentState::FirstRun(model)) => model
+                    .back
+                    .clone()
+                    .or_else(|| model.manage.as_ref().map(|m| m.content_root.clone())),
+                _ => None,
+            })
+            .or_else(|| {
+                self.host_controller
+                    .lock()
+                    .ok()
+                    .map(|host| host.config().content_root.clone())
+            })
+            .unwrap_or_else(|| self.settings.paths.managed_content_dir.clone());
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let home = env.get("HOME").or_else(|| env.get("USERPROFILE")).map(PathBuf::from);
+        let platform = settings::current_platform_str();
+        let find = |family| {
+            let options = bfe_desktop::discover::FindGameOptions {
+                platform: platform.into(),
+                home: home.clone(),
+                env: env.clone(),
+                extra: self
+                    .settings
+                    .desktop
+                    .game_dir_for(family)
+                    .map(PathBuf::from)
+                    .into_iter()
+                    .collect(),
+            };
+            bfe_desktop::discover::find_game_installs_for(&options, family)
+        };
+        let copies = find(bfe_family::GameFamily::Swbf1);
+        let copies2 = if bfe_family::GameFamily::Swbf2.is_available() {
+            find(bfe_family::GameFamily::Swbf2)
+        } else {
+            Vec::new()
+        };
+        let mut setup =
+            first_run::Setup::manage_content(content.clone(), copies, copies2, &self.settings, notice);
+        let tools = games::tools_dir(&self.settings);
+        let prepared = games::prepared_games(&content, tools.as_deref());
+        let has_playable =
+            self.shell.as_ref().and_then(|s| s.content_dir.as_ref()).is_some()
+                || prepared.swbf1
+                || prepared.swbf2;
+        if !has_playable {
+            setup.back = None;
+        } else {
+            self.silence_menu_music();
+            self.menu_after_add = true;
+        }
+        eprintln!("game content: opened for {}", content.display());
+        self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
+    }
+
+    /// Cancels an active content preparation subprocess, deletes any staging
+    /// folder so the existing library remains playable, and returns to YOUR
+    /// GAME CONTENT or the Main Menu.
+    pub(crate) fn cancel_preparing(&mut self) {
+        let result = match &mut self.state {
+            AppState::StartupLoader(loader) => loader.cancel_preparing(&mut self.settings),
+            _ => None,
+        };
+        let Some((back, from_manage, had_staging)) = result else {
+            return;
+        };
+        if from_manage {
+            let notice = if had_staging {
+                "Preparation cancelled. Your existing library was not changed."
+            } else {
+                "Preparation cancelled."
+            };
+            self.open_game_content(Some(notice.into()));
+        } else if let Some(content) = back {
+            self.state = AppState::StartupLoader(StartupContentState::Ready(content));
+        } else {
+            self.state = AppState::StartupLoader(StartupContentState::begin(None, &self.settings));
         }
     }
 
@@ -971,7 +1114,12 @@ impl StandaloneWindowApp {
             Action::Choose => self.choose_content_folder(),
             Action::Import => {
                 // The content in use stays what MAIN MENU returns to if this import fails.
-                let content = model.transfer.as_ref().and_then(|t| t.content.clone());
+                let content = model
+                    .transfer
+                    .as_ref()
+                    .and_then(|t| t.content.clone())
+                    .or_else(|| model.back.clone())
+                    .or_else(|| model.manage.as_ref().map(|m| m.content_root.clone()));
                 self.dialog_use = DialogUse::Import(content);
                 if !self.choose_with_pad(gamepad::Purpose::Import, None, String::new()) {
                     self.folder_dialog = Some(folder_dialog::import_file());
@@ -1022,6 +1170,7 @@ impl StandaloneWindowApp {
             }
             Action::Check => model.recheck(&self.settings),
             Action::Prepare | Action::Retry => {
+                let back = model.back.clone();
                 let games = if model.retry.is_empty() {
                     model.games_to_prepare()
                 } else {
@@ -1037,50 +1186,66 @@ impl StandaloneWindowApp {
                     self.state = AppState::StartupLoader(
                         match StartupContentState::start_prepare(&game, &target, &mut self.settings) {
                             Ok(state) => state,
-                            Err(error) => StartupContentState::FirstRun(Box::new(
-                                first_run::Setup::failure(error, Some(game), Vec::new()),
-                            )),
+                            Err(error) => {
+                                let mut setup =
+                                    first_run::Setup::failure(error, Some(game), Vec::new());
+                                setup.back = back;
+                                StartupContentState::FirstRun(Box::new(setup))
+                            }
                         },
                     );
                     return;
                 }
-                let target = model.back.clone().unwrap_or_else(|| self.settings.paths.managed_content_dir.clone());
+                let target = back.clone().unwrap_or_else(|| self.settings.paths.managed_content_dir.clone());
                 let seconds = |family| model.expected_seconds(family);
-                let needed: f64 = games.iter().map(|(family, _)| model.expected_bytes(*family)).sum();
                 let resumed = model.resume || !model.retry.is_empty();
+                let is_fresh_family = |family: bfe_family::GameFamily| match family {
+                    bfe_family::GameFamily::Swbf1 => !target.join(".prepare.json").exists(),
+                    bfe_family::GameFamily::Swbf2 => !target.join("swbf2").exists(),
+                };
+                let needed: f64 = games
+                    .iter()
+                    .filter(|(family, _)| !resumed && is_fresh_family(*family))
+                    .map(|(family, _)| model.expected_bytes(*family))
+                    .sum();
+                let fresh = needed > 0.;
                 let mut queue = first_run::PrepQueue {
                     running: games[0].0,
                     next: games[1..].iter().map(|(f, g)| (*f, g.clone(), seconds(*f))).collect(),
                     resumed,
                     expected: seconds(games[0].0),
                     book: pace::load_book(&self.settings.paths.user_data),
+                    back: back.clone(),
                     ..Default::default()
                 };
                 if let Err(error) = games::can_write(&target) {
                     eprintln!("game data folder not writable: {error}");
-                    self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(
-                        first_run::Setup::stopped_with(first_run::StopKind::ReadOnly { folder: target }, vec![error.to_string()]),
-                    )));
+                    let mut setup = first_run::Setup::stopped_with(
+                        first_run::StopKind::ReadOnly { folder: target },
+                        vec![error.to_string()],
+                    );
+                    setup.back = back;
+                    self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
                     return;
                 }
-                // A fresh preparation that cannot fit is stopped before it starts; one that
-                // continues has part of its files already and is judged as it goes.
-                let fresh = !resumed && !target.join(".prepare.json").exists() && !target.join("swbf2").exists();
+                // A fresh preparation (for any family not yet on disk) that cannot fit is stopped
+                // before it starts; one that continues has part of its files already.
                 let free = games::free_bytes(&target);
                 eprintln!(
                     "preparing {}: about {} to write, {} free{}",
                     games.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(" then "),
-                    games::size_text(needed),
+                    games::size_text(if fresh { needed } else { games.iter().map(|(f, _)| model.expected_bytes(*f)).sum() }),
                     free.map_or_else(|| "unknown".into(), games::size_text),
                     if fresh { "" } else { " (continuing)" }
                 );
                 queue.needed = model.expected_bytes(games[0].0);
-                if let Some(free) = free.filter(|free| fresh && needed > 0. && *free < needed) {
+                if let Some(free) = free.filter(|free| fresh && *free < needed) {
                     let mut setup = first_run::Setup::stopped_with(
                         first_run::StopKind::Space { game: games[0].0, needed: Some(needed), free: Some(free), folder: target, started: false },
                         Vec::new(),
                     );
                     setup.retry = games;
+                    setup.back = back;
                     self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
                     return;
                 }
@@ -1092,6 +1257,177 @@ impl StandaloneWindowApp {
                         Err(error) => {
                             let mut setup = first_run::Setup::failure(startup::plain_failure(&error), Some(game), Vec::new());
                             setup.retry = games;
+                            setup.back = back;
+                            StartupContentState::FirstRun(Box::new(setup))
+                        }
+                    },
+                );
+            }
+            Action::ManageContent => self.open_game_content(None),
+            Action::VerifyContent => {
+                if let Some(mgr) = &mut model.manage {
+                    mgr.start_verify();
+                    model.cursor = model.primary_action();
+                    model.focus = None;
+                }
+            }
+            Action::SelectReprepare(target) => {
+                if let Some(mgr) = &mut model.manage {
+                    mgr.confirm = Some(target);
+                    mgr.notice = None;
+                    model.cursor = model.primary_action();
+                    model.focus = None;
+                }
+            }
+            Action::BackToContent => {
+                if let Some(mgr) = &mut model.manage {
+                    mgr.confirm = None;
+                    mgr.notice = None;
+                    model.cursor = model.primary_action();
+                    model.focus = None;
+                }
+            }
+            Action::ConfirmReprepare => {
+                let hosting = self
+                    .host_controller
+                    .lock()
+                    .map(|hc| hc.status().active)
+                    .unwrap_or(false);
+                let Some((target, content_root, needed, games, back, in_library_only)) = model.manage.as_ref().and_then(|mgr| {
+                    let target = mgr.confirm?;
+                    let games: Vec<(bfe_family::GameFamily, PathBuf)> = target
+                        .families()
+                        .into_iter()
+                        .filter_map(|family| {
+                            mgr.runnable_copy(model, family)
+                                .map(|dir| (family, dir.to_path_buf()))
+                        })
+                        .collect();
+                    Some((
+                        target,
+                        mgr.content_root.clone(),
+                        mgr.space_needed(model, target),
+                        games,
+                        model.back.clone(),
+                        mgr.is_in_library_normalize_only(model, target),
+                    ))
+                }) else {
+                    return;
+                };
+                if hosting {
+                    if let Some(mgr) = &mut model.manage {
+                        mgr.confirm = None;
+                        mgr.notice = Some("Stop your hosted server before changing prepared content.".into());
+                        model.cursor = model.primary_action();
+                        model.focus = None;
+                    }
+                    return;
+                }
+                if in_library_only {
+                    match bfe_desktop::reprepare::normalize_swbf2_library_in_place(&content_root) {
+                        Ok(changed) => {
+                            if let Some(mgr) = &mut model.manage {
+                                mgr.confirm = None;
+                                mgr.start_verify();
+                                mgr.notice = Some(if changed > 0 {
+                                    format!(
+                                        "Updated {changed} Battlefront II file(s) in place to match the current format. No game copy was needed."
+                                    )
+                                } else {
+                                    "Battlefront II files already match the current format.".into()
+                                });
+                                model.cursor = model.primary_action();
+                                model.focus = None;
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(mgr) = &mut model.manage {
+                                mgr.confirm = None;
+                                mgr.notice = Some(format!("Could not update files in place: {err}"));
+                                model.cursor = model.primary_action();
+                                model.focus = None;
+                            }
+                        }
+                    }
+                    return;
+                }
+                if games.is_empty() {
+                    if let Some(mgr) = &mut model.manage {
+                        mgr.confirm = None;
+                        mgr.notice = Some("Choose a valid game folder before preparing.".into());
+                        model.cursor = model.primary_action();
+                        model.focus = None;
+                    }
+                    return;
+                }
+                if let Err(error) = games::can_write(&content_root) {
+                    eprintln!("game data folder not writable: {error}");
+                    let mut setup = first_run::Setup::stopped_with(
+                        first_run::StopKind::ReadOnly { folder: content_root },
+                        vec![error.to_string()],
+                    );
+                    setup.back = back;
+                    self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
+                    return;
+                }
+                let free = games::free_bytes(&content_root);
+                if let Some(free) = free.filter(|free| needed > 0. && *free < needed) {
+                    let mut setup = first_run::Setup::stopped_with(
+                        first_run::StopKind::Space {
+                            game: games[0].0,
+                            needed: Some(needed),
+                            free: Some(free),
+                            folder: content_root,
+                            started: false,
+                        },
+                        Vec::new(),
+                    );
+                    setup.retry = games;
+                    setup.back = back;
+                    self.state = AppState::StartupLoader(StartupContentState::FirstRun(Box::new(setup)));
+                    return;
+                }
+                if matches!(target, content_manage::ReprepareTarget::AddSound(_)) {
+                    let _ = std::fs::remove_file(self.settings.paths.user_data.join(sound_stage::FILE));
+                    self.settings.desktop.enhanced_sound = Some(true);
+                    let _ = self.settings.save_desktop();
+                }
+                let seconds = |family| model.expected_seconds(family);
+                let queue = first_run::PrepQueue {
+                    running: games[0].0,
+                    next: games[1..]
+                        .iter()
+                        .map(|(f, g)| (*f, g.clone(), seconds(*f)))
+                        .collect(),
+                    resumed: !target.is_beside_and_swap(),
+                    expected: seconds(games[0].0),
+                    needed: model.expected_bytes(games[0].0),
+                    book: pace::load_book(&self.settings.paths.user_data),
+                    back: back.clone(),
+                    staging: None,
+                    rebuild_beside: target.is_beside_and_swap(),
+                    from_manage: true,
+                    ..Default::default()
+                };
+                let (_family, game) = games[0].clone();
+                eprintln!(
+                    "game content: starting {:?} for {} ({} needed, {} free)",
+                    target,
+                    games.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(" then "),
+                    games::size_text(needed),
+                    free.map_or_else(|| "unknown".into(), games::size_text),
+                );
+                self.state = AppState::StartupLoader(
+                    match StartupContentState::start_games(queue, &game, &content_root, &mut self.settings) {
+                        Ok(state) => state,
+                        Err(error) => {
+                            let mut setup = first_run::Setup::failure(
+                                startup::plain_failure(&error),
+                                Some(game),
+                                Vec::new(),
+                            );
+                            setup.retry = games;
+                            setup.back = back;
                             StartupContentState::FirstRun(Box::new(setup))
                         }
                     },
@@ -1253,6 +1589,16 @@ impl StandaloneWindowApp {
             }
         }
         release_freed_memory();
+    }
+
+    pub(crate) fn leave_sit_out_to_content(&mut self, notice: String) {
+        self.state = AppState::Shell;
+        if let Some(shell) = &mut self.shell {
+            shell.app.stack = vec![ScreenId::Main];
+            shell.app.rebuild_cached_rows();
+        }
+        release_freed_memory();
+        self.open_game_content(Some(notice));
     }
     fn restore_shell_audio(&self, content_dir: &Path) {
         if let Some(shell) = &self.shell {
@@ -1484,6 +1830,10 @@ impl ApplicationHandler for StandaloneWindowApp {
             eprintln!("display modes: {} offered (desktop {:?})", modes.len(), display_mode::desktop(&window));
             bfe_interface::options::set_display_modes(&modes, display_mode::desktop(&window));
             self.window = Some(window);
+            let initial_ui_scale = self.ui_scale();
+            if let Some(ui) = &mut self.slint_ui {
+                ui.set_scale_factor(initial_ui_scale);
+            }
             self.surface = Some(surface);
             self.context = Some(context);
             self.gl = Some(gl);
@@ -1600,6 +1950,17 @@ impl ApplicationHandler for StandaloneWindowApp {
             WindowEvent::Occluded(hidden) => {
                 self.hidden = hidden && self.gate.is_none() && self.platform_smoke.is_none();
             }
+            // A mod's archive or folder dropped onto the window in the menus goes to the mod manager.
+            WindowEvent::DroppedFile(path) => {
+                if matches!(self.state, AppState::Shell) {
+                    if let Some(shell) = &mut self.shell {
+                        shell.drop_mod(path, &self.settings);
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Focused(focused) => {
                 // Keep focus active during headless Xorg `--script ia:<MAP>` runs; otherwise
                 // clear held combat inputs and open the pause menu on focus loss.
@@ -1610,6 +1971,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 };
                 self.focused = focused;
                 if !focused {
+                    self.pad.silence();
                     self.pad_keyboard_mouse();
                     if let AppState::Battle(battle) = &mut self.state {
                         battle.input.clear();
@@ -1651,6 +2013,10 @@ impl ApplicationHandler for StandaloneWindowApp {
                             surface.resize(context, w, h);
                         }
                     }
+                    let ui_scale = self.ui_scale();
+                    if let Some(ui) = &mut self.slint_ui {
+                        ui.set_scale_factor(ui_scale);
+                    }
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -1670,6 +2036,10 @@ impl ApplicationHandler for StandaloneWindowApp {
                             }
                         }
                     }
+                }
+                let ui_scale = self.ui_scale();
+                if let Some(ui) = &mut self.slint_ui {
+                    ui.set_scale_factor(ui_scale);
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -1747,6 +2117,14 @@ impl ApplicationHandler for StandaloneWindowApp {
                             battle.handle_mouse_button(b, down, &mut self.settings);
                         }
                         self.sync_pointer_lock();
+                    }
+                    AppState::SitOut { session, .. }
+                        if down
+                            && button == MouseButton::Left
+                            && session.is_content_mismatch() =>
+                    {
+                        let note = session.mismatch_notice();
+                        self.leave_sit_out_to_content(note);
                     }
                     _ => {}
                 }
@@ -1883,8 +2261,9 @@ impl ApplicationHandler for StandaloneWindowApp {
                         self.sync_battle_options();
                         self.sync_pointer_lock();
                     }
-                    // Escape leaves a battle sat out, back to the server list.
-                    AppState::SitOut { launch, .. } => {
+                    // Escape leaves a battle sat out, back to the server list; C or Enter on
+                    // a content mismatch jumps straight to YOUR GAME CONTENT.
+                    AppState::SitOut { session, launch } => {
                         if launch.spectate && down && !event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::F6) {
                             let mut launch = launch.clone();
                             launch.spectate = false;
@@ -1892,8 +2271,19 @@ impl ApplicationHandler for StandaloneWindowApp {
                             self.state = AppState::BattleLoading {
                                 target: BattleLoadTarget::Online { launch }, frames_drawn: 0, work: Box::default(),
                             };
+                        } else if down
+                            && !event.repeat
+                            && session.is_content_mismatch()
+                            && matches!(
+                                event.physical_key,
+                                PhysicalKey::Code(KeyCode::KeyC | KeyCode::Enter)
+                            )
+                        {
+                            let note = session.mismatch_notice();
+                            self.leave_sit_out_to_content(note);
                         } else if down && !event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
-                            self.leave_sit_out(None);
+                            let note = session.is_content_mismatch().then(|| session.mismatch_notice());
+                            self.leave_sit_out(note);
                         }
                     }
                     _ => {}
@@ -1913,6 +2303,7 @@ impl ApplicationHandler for StandaloneWindowApp {
     /// Otherwise the loop sleeps until the frame limit's deadline, and until
     /// the next refresh where the loop counts those itself.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.pad.shutdown();
         if let Some(window) = &self.window {
             self.display_mode.restore(window);
         }
@@ -1993,6 +2384,23 @@ impl StandaloneWindowApp {
             }
         }
         let now = Instant::now();
+        // The restart into an update: once the new version's window is up, this one leaves.
+        if self.updates.poll() == updates::Next::Exit {
+            self.settings.flush_player_saves();
+            if let Some(gate) = &self.gate {
+                let _ = gate.write_summary_report();
+            }
+            event_loop.exit();
+            return;
+        }
+        if let Some(shell) = &self.shell {
+            self.updates.set_compact(shell.layout_size[1] < 520);
+        }
+        let in_battle = !matches!(self.state, AppState::Shell | AppState::StartupLoader(_));
+        if in_battle != self.in_battle {
+            self.in_battle = in_battle;
+            self.updates.set_in_battle(in_battle);
+        }
         self.poll_pad(event_loop, now);
         if let Some(progress) = self.sound_session.as_ref().and_then(|s| s.events.try_iter().last()) {
             if matches!(progress.status.as_str(), "done" | "failed" | "cancelled") {
@@ -2295,8 +2703,20 @@ impl StandaloneWindowApp {
             ShellTransition::Exit => {
                 self.request_app_close(event_loop);
             }
+            ShellTransition::Choice(kind, button) => {
+                // A restart may follow: what the player changed is on the disk before it.
+                self.settings.flush_player_saves();
+                let (popup, page) = self.updates.answer(&kind, button);
+                if let Some(url) = page {
+                    open_page(&url);
+                }
+                if let (Some(popup), Some(shell)) = (popup, &mut self.shell) {
+                    shell.app.popup = Some(popup);
+                }
+            }
             ShellTransition::ContentTransfer(kind) => self.begin_content_transfer(kind),
             ShellTransition::AddGame(family) => self.add_game(family),
+            ShellTransition::ManageContent => self.open_game_content(None),
         }
     }
 
@@ -2587,22 +3007,23 @@ impl StandaloneWindowApp {
                     }
                 }
             }
+            let ui_scale = self.ui_scale();
+            if let Some(ui) = &mut self.slint_ui {
+                ui.set_scale_factor(ui_scale);
+            }
         }
 
+        let ui_scale = self.ui_scale();
         let frame_res: Result<(), String> = (|| {
-            if let (Some(shell), Some(context), Some(window)) =
-                (&mut self.shell, &self.context, &self.window)
-            {
+            if let (Some(shell), Some(context)) = (&mut self.shell, &self.context) {
                 let display = context.display();
-                shell.resize(self.opts.size, window.scale_factor(), || unsafe {
+                shell.resize(self.opts.size, ui_scale, || unsafe {
                     glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
                 })?;
             }
-            if let (AppState::Battle(battle), Some(context), Some(window)) =
-                (&mut self.state, &self.context, &self.window)
-            {
+            if let (AppState::Battle(battle), Some(context)) = (&mut self.state, &self.context) {
                 let display = context.display();
-                battle.resize(self.opts.size, window.scale_factor(), || unsafe {
+                battle.resize(self.opts.size, ui_scale, || unsafe {
                     glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
                 })?;
             }
@@ -2646,11 +3067,21 @@ impl StandaloneWindowApp {
                 AppState::StartupLoader(loader_state) => {
                     // Poll background `PrepareSession` progress and render the loader screen.
                     let stepped = Instant::now();
-                    loader_state.poll(&mut self.settings);
+                    // A published update takes the start first: its screen shows the download
+                    // and the game restarts into it; meanwhile the loader starts no step.
+                    let update_view = self.updates.startup_view();
+                    if update_view.is_none() {
+                        loader_state.poll(&mut self.settings);
+                    } else {
+                        startup::window_up();
+                    }
                     let blit_info = if let Some(shell) = &mut self.shell {
                         shell.draw_startup_loader(dt, loader_state);
                         if let Some(ui) = &mut self.slint_ui {
-                            ui.sync_setup(shell, loader_state);
+                            match &update_view {
+                                Some(view) => ui.show_setup_view(shell, view, 0, None),
+                                None => ui.sync_setup(shell, loader_state),
+                            }
                             ui.sync_shell(shell, false);
                         }
                         Some((shell.canvas.framebuffer, shell.size))
@@ -2659,7 +3090,7 @@ impl StandaloneWindowApp {
                     };
                     let step_ms = stepped.elapsed().as_secs_f32() * 1000.;
                     let ready_dir = match loader_state {
-                        StartupContentState::Ready(dir) => Some(dir.clone()),
+                        StartupContentState::Ready(dir) if update_view.is_none() => Some(dir.clone()),
                         _ => None,
                     };
                     let presented = Instant::now();
@@ -2718,6 +3149,50 @@ impl StandaloneWindowApp {
                             None
                         };
                         shell.prepare_frame(dt, &self.settings);
+                        // The updater in the menus: its line, its questions, Options > UPDATES,
+                        // and what the version before this one asked for (app/updates.rs).
+                        {
+                            let line = self.updates.menu_line();
+                            if shell.update_line != line {
+                                shell.update_line = line.to_string();
+                            }
+                            self.updates.refresh_popup(&mut shell.app.popup);
+                            let free = shell.app.popup.is_none()
+                                && !shell.app.profile.editing
+                                && !shell.is_interface_options_active()
+                                && matches!(
+                                    shell.app.current_screen(),
+                                    ScreenId::Main | ScreenId::Multiplayer | ScreenId::MultiplayerList(_)
+                                );
+                            if let Some(popup) = self.updates.dialog_due(free) {
+                                shell.app.popup = Some(popup);
+                            }
+                            if let Some(request) = shell.update_request.take() {
+                                match request.as_str() {
+                                    "update-check" => self.updates.service.check_now(),
+                                    "update-restart" => {
+                                        self.settings.flush_player_saves();
+                                        if let Some(popup) = self.updates.restart_now() {
+                                            shell.app.popup = Some(popup);
+                                        }
+                                    }
+                                    "update-automatic" => {
+                                        let on = !self.settings.desktop.auto_check_updates;
+                                        self.settings.desktop.auto_check_updates = on;
+                                        let _ = self.settings.save_desktop();
+                                        self.updates.service.set_automatic(on);
+                                    }
+                                    _ => {}
+                                }
+                                let rows = self.updates.options_rows(self.settings.desktop.auto_check_updates);
+                                shell.show_updates(&rows, true);
+                                let _ = self.updates.page_changed();
+                            } else if shell.updates_page_open() && self.updates.page_changed() {
+                                let rows = self.updates.options_rows(self.settings.desktop.auto_check_updates);
+                                shell.show_updates(&rows, false);
+                            }
+                            self.updates.resume(shell);
+                        }
                         let mut score_tape = false;
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell_frame(shell, true);
@@ -3009,7 +3484,13 @@ impl StandaloneWindowApp {
                                     }
                                     (None, None) => format!("ADMISSION FAILED: {error}"),
                                 };
-                                shell.app.popup = Some(PopupState::Notice { message });
+                                // A server that runs a newer version: the refusal offers the
+                                // update and the join in one step instead of a dead end.
+                                shell.app.popup = Some(
+                                    self.updates
+                                        .join_refused(&error, joined.as_ref())
+                                        .unwrap_or(PopupState::Notice { message }),
+                                );
                             }
                         }
                         self.state = AppState::Shell;
@@ -3205,6 +3686,7 @@ impl StandaloneWindowApp {
                     }
 
                     if let Some(t) = transition {
+                        self.pad.silence();
                         self.close_departing_battle_options();
                         let content_dir = self
                             .shell

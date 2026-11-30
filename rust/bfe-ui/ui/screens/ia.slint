@@ -44,6 +44,10 @@ export global IaModel {
     in property <string> setup-desc-line;
     in property <image> setup-picture;
     in property <bool> setup-has-picture: false;
+    // With a mod installed the screen offers Classic only too (the stock screen shows nothing new).
+    in property <bool> mods-installed: false;
+    in property <bool> classic-only: false;
+    callback classic-toggled();
     callback setup-game-selected(int);
     callback setup-map-selected(int);
     callback setup-select-all();
@@ -68,6 +72,9 @@ export global IaModel {
 
     in-out property <bool> map-loading;
     in-out property <string> loading-tip;
+    // A mod's map loading: its name and authors, credited on the loading screen.
+    in property <string> loading-credit: "";
+    in property <string> loading-credit-label: "A MOD";
     in-out property <BackdropPlacement> map-placement;
 
     // Callbacks to Rust host
@@ -141,11 +148,12 @@ export component InstantActionScreen inherits Rectangle {
         title: "INSTANT ACTION";
         layout: ScreenLayout.wide;
         left-label: "BACK";
-        middle-label: "";
+        middle-label: !IaModel.mods-installed ? "" : IaModel.classic-only ? "CLASSIC ONLY: ON" : "CLASSIC ONLY: OFF";
         right-label: "LAUNCH";
         right-disabled: IaModel.setup-playlist.length == 0;
         footer-focus-on-hover: false;
         left-activated => { IaModel.setup-back(); }
+        middle-activated => { IaModel.classic-toggled(); }
         right-activated => { IaModel.setup-launch(); }
 
         MatchSetup {
@@ -221,5 +229,38 @@ export component LoadingPageOverlay inherits Rectangle {
         y: root.disk-cy - self.height / 2;
         unit: root.disk-unit;
         label: root.loading-label;
+    }
+
+    // A mod's map or session mods-off notice: top-right, clear of the top-left title,
+    // the 2005 loading dots (bottom-left) and the 2004 loading disk (bottom-right).
+    if IaModel.loading-credit != "": Rectangle {
+        x: root.width - self.width - max(16px, 3 * Theme.vw);
+        y: max(14px, 2.4 * Theme.vh);
+        width: min(credit-col.preferred-width, root.width * 0.48);
+        height: credit-col.preferred-height;
+        background: Theme.bfe-pill-bg;
+        border-color: Theme.bfe-pill-border;
+        border-width: 1px;
+        credit-col := VerticalLayout {
+            padding-left: 12px; padding-right: 14px;
+            padding-top: 6px; padding-bottom: 8px;
+            spacing: 1px;
+            Text {
+                text: IaModel.loading-credit-label;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size * 0.85;
+                font-weight: 800;
+                letter-spacing: 0.2 * self.font-size;
+                color: Theme.bfe-accent;
+            }
+            Text {
+                text: IaModel.loading-credit;
+                font-family: Theme.font-family;
+                font-size: Theme.heading-font-size;
+                font-weight: 700;
+                color: Theme.bfe-text;
+                wrap: word-wrap;
+            }
+        }
     }
 }

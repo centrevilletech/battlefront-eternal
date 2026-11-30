@@ -147,7 +147,7 @@ struct Pending {
 pub struct CompletedHandshake {
     /// Directional 1-RTT application traffic keys (`s ap` send, `c ap` receive).
     /// Canonical source path key on which the handshake completed.
-    /// Authenticated 32-byte client node ID (`SHA-256(SPKI DER)`).
+    /// Authenticated 32-byte client node ID: SHA-256 of the Base64 text of its SPKI DER public key.
     /// Lowercase 64-character hex encoding of `client_id`.
     /// Standard Base64 encoding of the client's 44-byte Ed25519 SPKI DER public key.
     /// Parsed JSON object from the client's signed hello payload.
@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(client.receive(&resp_pkt), Event::Established);
         assert_eq!(client.receive(&resp_pkt), Event::Duplicate);
         // Step 3: Feeding the client's `CONFIRM` into the server completes the handshake
-        // and produces matching opposite-direction ChaCha20-Poly1305 traffic keys, even when
+        // and produces matching opposite-direction AES-256-GCM traffic keys, even when
         // it arrives 12 s late (a client busy with one long frame while it connects).
         server.expire(12_100.0);
         assert_eq!(server.pending_count(), 1, "the half-open handshake outlived a 12 s wait");

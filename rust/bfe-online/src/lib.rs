@@ -21,8 +21,11 @@ pub mod direct;
 pub mod identity;
 pub mod lan;
 pub mod master;
+pub mod mods;
 pub mod ping;
 pub mod rendezvous;
+
+pub use mods::{ModsFilter, ServerModInfo};
 
 pub use browser::{
     battle_params, battle_summary_params, clean_sponsor, compatible, country_of, describe_server,

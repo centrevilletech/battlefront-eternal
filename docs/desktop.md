@@ -619,6 +619,60 @@ in `.prepare.json`), says a game file is probably missing, changed or
 damaged, and points to Steam's and GOG Galaxy's repair, TRY AGAIN and
 CHOOSE FOLDER.
 
+### Managing prepared content (YOUR GAME CONTENT)
+
+**YOUR GAME CONTENT** is always reachable from **GAME CONTENT** on the main menu
+(beside **EXPORT CONTENT** and **IMPORT CONTENT**), from **OPTIONS > GAME
+CONTENT** in the front-end menu, and from any preparation stop screen. It works
+with keyboard, mouse and controller in all three menu styles.
+
+Opening **YOUR GAME CONTENT** inspects both prepared families on a background
+thread (`rust/bfe-desktop/src/reprepare.rs`):
+
+- **CHECK MY CONTENT** checks each game's receipt (`.prepare.json` for 2004,
+  `swbf2/.content/.prepare-swbf2.json` and `.bfe-family.json` for 2005) against
+  the expected tool generations in `tools/content-version.json` and against the
+  files on disk (every recorded step's outputs for 2004, every output entry and
+  Enhanced sound manifest for 2005). It writes nothing.
+- **REPAIR CONTENT** appears whenever a game has missing or empty prepared
+  files, an older generation or an interrupted run. It runs `prepare.py` in
+  place, re-running only steps that are missing, out of date or failed.
+- **ADD ENHANCED SOUND** appears whenever a playable game was prepared without
+  Enhanced sound (turned off on first run or left out after repeated memory
+  stops). It clears any saved `sound-stage.json` width record, enables
+  `enhancedSound` and runs only the missing sound steps in place.
+- **PREPARE 2004 AGAIN**, **PREPARE 2005 AGAIN** and **PREPARE BOTH AGAIN**
+  show a confirmation screen before writing anything: what will be rebuilt, the
+  pace-adjusted time estimate, the peak disk space needed alongside the drive's
+  free space, and the live **ENHANCED SOUND** option. If the drive cannot fit
+  the peak space required, the client refuses to start and states both numbers
+  in plain words, with **CHECK SPACE AGAIN** once room is freed.
+- Full rebuilds stage into a temporary sibling folder beside the live content
+  root, verify the freshly prepared receipt and outputs, and swap the finished
+  game into place atomically while leaving the other game untouched. The old
+  copy is removed immediately after the swap succeeds. When preparing both
+  games, 2004 swaps and frees its backup before 2005 stages, so peak extra disk
+  space is the larger single game rather than both at once.
+- While preparation runs, **CANCEL** (or Escape / B on a controller) stops the
+  tools and removes any staging folder, leaving the existing playable library
+  unchanged. An interrupted staging folder is also cleaned up automatically on
+  the next launch.
+
+| Content state | What the player sees | Ways forward |
+| --- | --- | --- |
+| Both games complete and current | Main menu opens (`ADD A GAME` hidden) | **GAME CONTENT** on Main Menu or **OPTIONS > GAME CONTENT** -> **CHECK MY CONTENT**, **PREPARE 2004 / 2005 / BOTH AGAIN**, **CHOOSE GAME FOLDER** |
+| One game complete, other absent | Main menu opens with **ADD A GAME** and **GAME CONTENT** | **ADD A GAME** or **GAME CONTENT** -> prepare the missing game or rebuild the existing one |
+| Enhanced sound turned off or left out for memory | Game plays Classic sound; **YOUR GAME CONTENT** notes Enhanced sound is off | **ADD ENHANCED SOUND** on **YOUR GAME CONTENT** (resets `sound-stage.json` and builds sound steps) |
+| Receipt says complete, prepared files missing or empty | **CHECK MY CONTENT** flags the missing files and shows **Needs repair** | **REPAIR CONTENT** (in-place repair of only missing steps) or **PREPARE ... AGAIN** (beside-and-swap rebuild) |
+| Older tool generation (`Outdated` / `Upgradable`) | Auto-continues from saved copy at startup; legacy gen-14 2005 libraries normalize in place automatically (even without a game copy); if copy moved or imported and needs archives, shows **Update available** | **REPAIR CONTENT** (in-library with no game copy when applicable), **CHOOSE GAME FOLDER**, **IMPORT CONTENT EXPORT**, or **BACK TO MENU** (when playable) |
+| Server content mismatch while joining (`OtherData` / `ContentMismatch`) | Sit-out screen names the mismatch (`[C] Fix content`) instead of looping silently | Press **C** / **Enter** / click / controller **A** to open **YOUR GAME CONTENT** on the spot (**CHECK MY CONTENT**, **REPAIR CONTENT**, **PREPARE ... AGAIN**, **IMPORT CONTENT EXPORT**); **Esc** / **B** returns to Multiplayer with a plain notice |
+| Interrupted preparation (`Resumable` / incomplete) | Resumes on next start; **YOUR GAME CONTENT** shows incomplete state | **REPAIR CONTENT** / **PREPARE ... AGAIN** / **CANCEL** while running |
+| Unidentified files in `swbf2/.content` (`Foreign`) or unreadable receipt (`Stale`) | **YOUR GAME CONTENT** flags the folder instead of hiding it | **PREPARE BATTLEFRONT II (2005)** (stages fresh tree beside, verifies, then replaces the broken tree) |
+| Install copy moved or missing | **YOUR GAME CONTENT** / setup notes no copy found | **CHOOSE GAME FOLDER**, **IMPORT CONTENT EXPORT**, or **BACK TO MENU** when playable |
+| Install check failed or unavailable | Setup names the failing archive or unavailable check | **CHECK AGAIN**, **PREPARE ANYWAY** (when check unavailable), **USE THIS COPY**, **CHOOSE GAME FOLDER** |
+| Not enough disk space or read-only folder | Stop screen names exact bytes needed vs free or folder error | **TRY AGAIN** / **CHECK SPACE AGAIN**, **GAME CONTENT**, **CHOOSE FOLDER**, **BACK TO MENU** (when playable) |
+| Active preparation | Progress bar, phase list, time left, **CANCEL** | **CANCEL** (Escape / B) stops safely without touching the existing library |
+
 A GOG copy (game 1668107107, version 1.3.7.4) matches the Steam copy: 164 of
 its 166 `GameData` files are byte for byte the Steam copy's, spelled the same,
 among them every `.lvl`, Jabba's Palace (`AddOn/Tat3`) and the movies. On
