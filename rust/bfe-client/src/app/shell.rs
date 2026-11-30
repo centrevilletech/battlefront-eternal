@@ -35,7 +35,7 @@ use bfe_render::{
 };
 use bfe_shell::{
     audio::ShellAudioMixer,
-    data::{load_shell_data_from_roots, ShellData},
+    data::{load_shell_data_from_roots, ShellData, ShellMap},
     launch::{BattleRequest, GameFamily},
     loading::{planet_name, LoadingTimeline, LookId},
     loading2::{loading_screen_for, LoadingScreenKind},
@@ -50,7 +50,7 @@ use bfe_shell::{
 };
 use glow::HasContext;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{mpsc, Arc},
     thread,
@@ -1138,7 +1138,7 @@ impl ShellHost {
             stage_targets,
         );
         self.loading_planet = load_map
-            .map(|m| planet_name(&m.id, &data.strings, m.load.as_ref()))
+            .map(|m| loading_planet_name(m, &data.strings))
             .unwrap_or_else(|| "NABOO".to_string());
         self.loading_text = data
             .strings
@@ -1632,7 +1632,7 @@ impl ShellHost {
     fn load_map_pictures(&mut self, map_id: &str) {
         let map = self.app.data.maps.iter().find(|m| m.has_browser_id(map_id)).cloned();
         self.loading_planet = match &map {
-            Some(map) => planet_name(&map.id, &self.app.data.strings, map.load.as_ref()),
+            Some(map) => loading_planet_name(map, &self.app.data.strings),
             None => map_id.to_ascii_uppercase(),
         };
         if self.stage_map.as_ref().is_none_or(|(id, _)| id != map_id) {
@@ -3455,9 +3455,43 @@ mod multiplayer_form_tests {
 
 }
 
+/// Planet title shown on the 2004 loading screen. Stock maps keep `planet_name`
+/// unchanged; a 2004 mod map whose id does not match a stock planet falls back
+/// to its display name instead of its raw short map id.
+fn loading_planet_name(map: &ShellMap, strings: &BTreeMap<String, String>) -> String {
+    let name = planet_name(&map.id, strings, map.load.as_ref());
+    if map.mod_id.is_some() && name.eq_ignore_ascii_case(&map.id) && !map.name.is_empty() {
+        map.name.to_ascii_uppercase()
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod loading_overlay_tests {
     use super::*;
+    use bfe_shell::data::MapLoad;
+
+    fn shell_map(id: &str, name: &str, mod_id: Option<&str>, planet: Option<&str>) -> ShellMap {
+        ShellMap {
+            family: GameFamily::Swbf1,
+            id: id.into(),
+            name: name.into(),
+            title_resolved: !name.is_empty(),
+            name_key: None,
+            extracted: Some(true),
+            eras: BTreeMap::new(),
+            fly: None,
+            load: planet.map(|p| MapLoad {
+                planet: Some(p.into()),
+                planet_key: None,
+                stages: Vec::new(),
+            }),
+            mod_id: mod_id.map(str::to_string),
+            mod_name: mod_id.map(|_| "Invented Mod".to_string()),
+            mod_authors: Vec::new(),
+        }
+    }
 
     #[test]
     fn battle_loading_retains_both_planet_labels_including_before_online_retarget() {
@@ -3466,5 +3500,35 @@ mod loading_overlay_tests {
                        Some((title.into(), "LOADING".into())));
             assert_eq!(planet_overlay(loading_screen_for(GameFamily::Swbf2), title, "LOADING"), None);
         }
+    }
+
+    #[test]
+    fn mod_map_loading_planet_falls_back_to_display_name_without_affecting_stock() {
+        let strings = BTreeMap::new();
+        assert_eq!(
+            loading_planet_name(&shell_map("bes2", "Bespin: Cloud City", None, None), &strings),
+            "BESPIN"
+        );
+        assert_eq!(
+            loading_planet_name(&shell_map("zz1", "Unknown Stock", None, None), &strings),
+            "ZZ1",
+            "stock map fallback stays unchanged"
+        );
+        assert_eq!(
+            loading_planet_name(&shell_map("qq1", "Quarry: Outpost", Some("quarry-mod"), None), &strings),
+            "QUARRY: OUTPOST"
+        );
+        assert_eq!(
+            loading_planet_name(&shell_map("nab9", "Naboo: Palace Yard", Some("naboo-mod"), None), &strings),
+            "NABOO"
+        );
+        assert_eq!(
+            loading_planet_name(&shell_map("qq2", "", Some("empty-name-mod"), None), &strings),
+            "QQ2"
+        );
+        assert_eq!(
+            loading_planet_name(&shell_map("qq3", "Quarry: Mesa", Some("planet-mod"), Some("QUARRY PRIME")), &strings),
+            "QUARRY PRIME"
+        );
     }
 }
