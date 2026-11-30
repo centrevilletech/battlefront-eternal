@@ -152,22 +152,29 @@ pub fn save_book(user_data: &Path, book: &PaceBook) {
 /// tools report it since they keep every finished step (each step done as it ends: 27 Nov, scaled
 /// to that run's 338 s phase); its maps and armies ran two at a time then (now as many as the tools'
 /// memory allows, `workers`), a map's seconds being its time alone (beside the effects packs it takes longer: `MAP_BESIDE_EFFECTS`).
+///
+/// The core steps since 30 Nov 2026 (each texture encoded once a run, the 2004 KTX2 copies left to the
+/// textures step, archives and classes read once a step, pictures written side by side): each kind's
+/// seconds above times what its steps took with those tools against the ones before, both run side by side
+/// at the same moment on 4 and 8 cores of a loaded build box. The 2004 textures step now encodes every pack
+/// after the core, an encoder per core (193 s on 4 cores, 52 s on 8: about 12 s on 50 threads, `thread_power` 1). The 2005
+/// core steps start armies, maps, the shared step, then the effect packs.
 const REFERENCE: &[(&str, f64, f64, f64)] = &[
-    ("swbf1:catalog", 15.3, 1.0, 0.),
-    ("swbf1:side", 4.6, 6.0, 0.),
-    ("swbf1:common", 41.6, 1.0, 0.),
-    ("swbf1:shell", 46.6, 1.0, 0.),
-    ("swbf1:hud", 26.3, 1.0, 0.),
-    ("swbf1:map", 22.5, 6.0, 0.),
+    ("swbf1:catalog", 15.3 * 0.36, 1.0, 0.),
+    ("swbf1:side", 4.6 * 0.26, 6.0, 0.),
+    ("swbf1:common", 41.6 * 0.27, 1.0, 0.),
+    ("swbf1:shell", 46.6 * 0.25, 1.0, 0.),
+    ("swbf1:hud", 0.1, 1.0, 0.),
+    ("swbf1:map", 22.5 * 0.27, 6.0, 0.),
     ("swbf1:catalog-update", 2.8, 1.0, 0.),
     ("swbf1:environment", 11.2, 1.0, 0.),
     ("swbf1:audio", 44.1, 12.0, 0.),
-    ("swbf1:textures", 1.8, 1.0, 0.),
+    ("swbf1:textures", 12.0, 1.0, 0.),
     ("swbf1:sound", 5.8, 1.0, 0.),
-    ("swbf2:common", 90.1, 1.0, 0.),
     ("swbf2:side", 4.5, 2.0, 0.),
-    ("swbf2:map", 23.7, 2.0, 0.),
-    ("swbf2:effects", 53.8, 24.0, 0.),
+    ("swbf2:map", 23.7 * 0.4, 2.0, 0.),
+    ("swbf2:common", 90.1 * 0.55, 1.0, 0.),
+    ("swbf2:effects", 53.8 * 0.26, 24.0, 0.),
     ("swbf2:audio", 22.7, 12.0, 388.5),
     ("swbf2:sound", 28.3, 1.0, 0.),
 ];
@@ -258,7 +265,9 @@ fn first_wave_sound(computer: Computer, together: f64, sound_mb: f64) -> f64 {
 /// packs and shared step beside 24 packs) the power is below zero: fewer threads, less crowding.
 fn thread_power(kind: &str) -> f64 {
     match kind {
-        "swbf1:catalog" | "swbf1:catalog-update" | "swbf1:environment" | "swbf1:textures" => 0.,
+        "swbf1:catalog" | "swbf1:catalog-update" | "swbf1:environment" => 0.,
+        // An encoder per core since the core steps leave every pack's textures to it.
+        "swbf1:textures" => 1.,
         "swbf1:map" => 0.575,
         "swbf1:side" => 0.55,
         "swbf1:common" => 0.36,
@@ -296,7 +305,6 @@ fn waits_for(kind: &str) -> &'static [&'static str] {
         "swbf1:hud" => &["swbf1:shell"],
         "swbf1:audio" => &["swbf1:catalog-update"],
         "swbf1:textures" | "swbf1:sound" | "swbf2:sound" => &["*"],
-        "swbf2:side" => &["swbf2:map"],
         "swbf2:audio" => &["swbf2:map", "swbf2:effects", "swbf2:side", "swbf2:common"],
         _ => &[],
     }
@@ -757,6 +765,19 @@ mod tests {
     use super::*;
     use bfe_desktop::prepare::{create_snapshot, PrepareStep};
 
+    /// The tools of 30 Nov 2026 against the ones before, both run side by side at the same moment on a
+    /// loaded build box: whole preparations with Enhanced sound (the 2004 game 857 s against 998 s on 4
+    /// cores, 555 s against 635 s on 8; the 2005 game 1345 s against 1650 s on 4 cores), without it the 2004
+    /// game 223 s against 372 s on 4 cores, the 2004 core 82.5 s against 235.0 s on 8, and the 2005 core 210.6 s against 582.4 s on 4 cores, 126.1 s
+    /// against 268.5 s on 8 (where the Enhanced sound, which these tools leave as it was, is most of a whole
+    /// preparation, its core saving is taken off instead). The measured preparations below are scaled by these.
+    const WHOLE_2004_4: f64 = 857. / 998.;
+    const WHOLE_2004_8: f64 = 555. / 635.;
+    const WHOLE_2005_4: f64 = 1345.5 / 1650.2;
+    const CORE_2005_8: f64 = 126.1 / 268.5;
+    const CORE_2004_8: f64 = 82.5 / 235.0;
+    const CORE_2005_4: f64 = 210.6 / 582.4;
+
     fn step(id: &str, status: &str, started: Option<u32>, seconds: Option<f64>) -> PrepareStep {
         PrepareStep {
             id: id.into(),
@@ -806,9 +827,14 @@ mod tests {
     fn the_reference_computer_is_expected_to_take_what_it_took() {
         let reference = Computer { cores: 50., score: REFERENCE_SCORE };
         let swbf2 = plan(GameFamily::Swbf2, &serde_json::json!({"maps": 24, "sides": 12, "sublevels": 35}), true, &PaceBook::default(), reference, 6.);
-        assert!((swbf2 - 811.).abs() < 811. * 0.1, "{swbf2}");
+        // That run's 2005 core phase was 338 s (REFERENCE), taken down by the core ratio measured on 8 cores.
+        let swbf2_now = 811. - 338. * (1. - CORE_2005_8);
+        assert!((swbf2 - swbf2_now).abs() < swbf2_now * 0.1, "{swbf2} against {swbf2_now}");
         let swbf1 = plan(GameFamily::Swbf1, &serde_json::json!({"maps": 17, "sides": 11, "sublevels": 30}), true, &PaceBook::default(), reference, 6.);
-        assert!((swbf1 - 268.).abs() < 268. * 0.2, "{swbf1}");
+        // Its 2004 core was the chain catalog, army, shared step, menus, HUD (134.4 s by the pace before these
+        // tools), taken down by the core ratio measured on 8 cores.
+        let swbf1_now = 268. - 134.4 * (1. - CORE_2004_8);
+        assert!((swbf1 - swbf1_now).abs() < swbf1_now * 0.2, "{swbf1} against {swbf1_now}");
     }
 
     #[test]
@@ -816,18 +842,19 @@ mod tests {
         // A quiet 4-core graphics host of 27 Nov 2026 (604 M steps/s on one core), both games without
         // Enhanced sound: the 2004 shared step 80.8 s, interface 70.3 s, HUD 53.9 s, a map 59.6 s four
         // at a time, an army 11.5 s; the 2005 maps 31.6 s alone two at a time (beside the effects
-        // packs longer), effects packs 20.2 s, the shared step 43.2 s, armies 11.1 s.
+        // packs longer), effects packs 20.2 s, the shared step 43.2 s, armies 11.1 s. Each times what the
+        // tools of 30 Nov 2026 take against those (the factors in REFERENCE).
         let four = Computer { cores: 4., score: 604. };
         let pace = |kind: &str| base(kind, &PaceBook::default(), four, 4., WHOLE_GAME_SOUND_MB);
         for (kind, took) in [
-            ("swbf1:common", 80.8),
-            ("swbf1:shell", 70.3),
-            ("swbf1:hud", 53.9),
-            ("swbf1:map", 59.6),
-            ("swbf1:side", 11.5),
-            ("swbf2:map", 31.6),
-            ("swbf2:effects", 20.2),
-            ("swbf2:common", 43.2),
+            ("swbf1:common", 80.8 * 0.27),
+            ("swbf1:shell", 70.3 * 0.25),
+            ("swbf1:hud", 53.9 * 0.1 / 26.3),
+            ("swbf1:map", 59.6 * 0.27),
+            ("swbf1:side", 11.5 * 0.26),
+            ("swbf2:map", 31.6 * 0.4),
+            ("swbf2:effects", 20.2 * 0.26),
+            ("swbf2:common", 43.2 * 0.55),
             ("swbf2:side", 11.1),
         ] {
             assert!((pace(kind).seconds - took).abs() < took * 0.15, "{kind}: {:?}", pace(kind));
@@ -851,10 +878,10 @@ mod tests {
         let book = PaceBook::default();
         let on = Computer { cores: 4., score: 647. };
         for (planned, took) in [
-            (plan(GameFamily::Swbf1, &counts1, false, &book, four, 4.), 353.),
-            (plan(GameFamily::Swbf2, &counts2, false, &book, four, 4.), 570.),
-            (plan(GameFamily::Swbf1, &counts1, true, &book, on, 4.), 910.),
-            (plan(GameFamily::Swbf2, &counts2, true, &book, on, 4.), 1606.),
+            (plan(GameFamily::Swbf1, &counts1, false, &book, four, 4.), 353. * 223.1 / 372.1),
+            (plan(GameFamily::Swbf2, &counts2, false, &book, four, 4.), 570. * CORE_2005_4),
+            (plan(GameFamily::Swbf1, &counts1, true, &book, on, 4.), 910. * WHOLE_2004_4),
+            (plan(GameFamily::Swbf2, &counts2, true, &book, on, 4.), 1606. * WHOLE_2005_4),
         ] {
             println!("PLAN {planned:.0} s against {took} s");
             assert!((planned - took).abs() < took * 0.15, "{planned} against {took}");
@@ -870,8 +897,10 @@ mod tests {
         let swbf1 = plan(GameFamily::Swbf1, &serde_json::json!({"maps": 17, "sides": 11, "sublevels": 30}), true, &book, sixteen, 6.);
         let swbf2 = plan(GameFamily::Swbf2, &serde_json::json!({"maps": 24, "sides": 12, "sublevels": 35}), true, &book, sixteen, 6.);
         println!("PLAN {swbf1:.0} s against 468 s, {swbf2:.0} s against 1164 s");
-        assert!((swbf1 - 468.).abs() < 468. * 0.15, "{swbf1}");
-        assert!((swbf2 - 1164.).abs() < 1164. * 0.15, "{swbf2}");
+        assert!((swbf1 - 468. * WHOLE_2004_8).abs() < 468. * WHOLE_2004_8 * 0.15, "{swbf1}");
+        // Its 2005 core by the pace before these tools: 450 s, taken down by the core ratio measured on 8 cores.
+        let swbf2_now = 1164. - 450. * (1. - CORE_2005_8);
+        assert!((swbf2 - swbf2_now).abs() < swbf2_now * 0.15, "{swbf2} against {swbf2_now}");
     }
 
     #[test]
