@@ -1319,6 +1319,9 @@ def main():
     if lock is None:
         emit("busy", message=f"Another preparation is already running in {PUBLIC}")
         return 3
+    # Each texture is encoded once a run, whichever step meets it first (tools/ktx2.py shared_copies).
+    texture_copies = PUBLIC / ".locks" / "ktx2"
+    os.environ["BFE_KTX2_CACHE"] = os.fspath(texture_copies)
     try:
         if prof.id == zero_family.SWBF2:
             from zero_mission2 import prepare_opening
@@ -1338,6 +1341,7 @@ def main():
                 result = prepare_all(args, stream_session=session)
         return result
     finally:
+        shutil.rmtree(texture_copies, ignore_errors=True)
         lock.close()
 
 

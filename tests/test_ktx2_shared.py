@@ -1,0 +1,93 @@
+"""tools/ktx2.py: a texture the preparation already encoded is copied, not encoded again (invented PNGs, a
+stand-in encoder)."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import struct
+import subprocess
+import sys
+import unittest
+import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import ktx2
+
+
+def png(seed, size=4):
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+    rows = b"".join(b"\0" + bytes([seed, 7, 9, 255]) * size for _ in range(size))
+    return (ktx2.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class SharedCopies(unittest.TestCase):
+    def run_encoder(self, folders, cache):
+        """encode() over folders with a stand-in `ktx create` that writes a KTX2 made from its input's bytes;
+        the PNG paths it was run on."""
+        runs = []
+
+        def fake_run(command, **_):
+            source, target = Path(command[-2]), Path(command[-1])
+            runs.append(source)
+            target.write_bytes(ktx2.KTX2_IDENTIFIER + hashlib.sha1(source.read_bytes()).digest())
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        encoder = ktx2.Encoder("ktx", "v4.4.2")
+        environment = {"BFE_KTX2_CACHE": str(cache)} if cache else {}
+        with patch.dict(os.environ, environment), patch.object(ktx2, "find_encoder", return_value=(encoder, None)), \
+                patch.object(ktx2.subprocess, "run", fake_run):
+            ktx2.encode(folders, jobs=2, log=lambda line: None)
+        return runs
+
+    def test_each_texture_is_encoded_once_and_the_copies_match(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folders = []
+            for pack in ("alpha", "beta", "gamma"):
+                folder = root / pack / "textures"
+                folder.mkdir(parents=True)
+                (folder / "shared.png").write_bytes(png(1))
+                (folder / f"{pack}.png").write_bytes(png(len(pack)))
+                folders.append(folder)
+            plain = root / "plain" / "textures"
+            plain.mkdir(parents=True)
+            (plain / "shared.png").write_bytes(png(1))
+
+            runs = self.run_encoder(folders, root / ".locks" / "ktx2")
+            # The shared texture once, each own texture once (alpha and gamma have the same bytes: one).
+            self.assertEqual(sorted(path.name for path in runs), ["alpha.png", "beta.png", "shared.png"])
+            self.assertEqual(self.run_encoder([plain], None), [plain / "shared.png"])
+            expected = (plain / "shared.ktx2").read_bytes()
+            for folder in folders:
+                self.assertEqual((folder / "shared.ktx2").read_bytes(), expected)
+                manifest = json.loads((folder / "ktx2.json").read_text())
+                self.assertEqual(manifest["files"]["shared.png"]["bytes"], len(expected))
+                self.assertEqual(list(folder.glob(".*.tmp")), [])
+            self.assertEqual(list((root / ".locks" / "ktx2").glob(".*.tmp")), [])
+
+    def test_a_broken_copy_is_encoded_again(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / ".locks" / "ktx2"
+            folder = root / "pack" / "textures"
+            folder.mkdir(parents=True)
+            (folder / "lone.png").write_bytes(png(3))
+            encoder = ktx2.Encoder("ktx", "v4.4.2")
+            cache.mkdir(parents=True)
+            sha1 = hashlib.sha1(png(3)).hexdigest()
+            (cache / ktx2.shared_name(encoder, sha1)).write_bytes(b"cut")
+            self.assertEqual(self.run_encoder([folder], cache), [folder / "lone.png"])
+            self.assertTrue((folder / "lone.ktx2").read_bytes().startswith(ktx2.KTX2_IDENTIFIER))
+
+    def test_other_settings_never_share_a_copy(self):
+        first, second = ktx2.Encoder("ktx", "v4.4.2"), ktx2.Encoder("ktx", "v4.5.0")
+        self.assertNotEqual(ktx2.shared_name(first, "ab"), ktx2.shared_name(second, "ab"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -30,6 +30,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
@@ -229,10 +230,59 @@ def survey(path, encoder, force):
     return folder
 
 
+def shared_copies():
+    """The folder of KTX2s already encoded in this preparation ($BFE_KTX2_CACHE, set by tools/prepare.py), or
+    None. Maps, armies and effect packs share many textures (2005: every mission's effect pack has the same
+    ~40 common effect textures): each is encoded once and copied after that."""
+    folder = os.environ.get("BFE_KTX2_CACHE", "").strip()
+    return Path(folder) if folder else None
+
+
+def shared_name(encoder, sha1):
+    """A KTX2's name in the shared folder: its PNG's SHA-1 and the encoder's settings (version and flags),
+    which together decide every byte `ktx create` writes."""
+    settings = hashlib.sha1(encoder.description.encode("utf-8")).hexdigest()[:16]
+    return f"{sha1}-{settings}.ktx2"
+
+
+def copy_shared(source, temporary):
+    """Copy a shared KTX2 to temporary; False (nothing left behind) when there is none or it is not whole."""
+    try:
+        data = source.read_bytes()
+    except OSError:
+        return False
+    if len(data) <= len(KTX2_IDENTIFIER) or not data.startswith(KTX2_IDENTIFIER):
+        return False
+    try:
+        temporary.write_bytes(data)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def keep_shared(temporary, shared):
+    """Keep a copy of a fresh KTX2 in the shared folder (best effort: another process may be keeping the same
+    bytes at the same moment, or reading the copy there)."""
+    part = shared.with_name(f".{shared.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        shared.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(temporary, part)
+        os.replace(part, shared)
+    except OSError:
+        part.unlink(missing_ok=True)
+
+
 def encode_one(encoder, job):
-    """Encode one PNG into a temporary file, then move that into place.
+    """Encode one PNG into a temporary file, then move that into place; a KTX2 of the same PNG with the same
+    settings this preparation already made (shared_copies) is copied instead.
     Returns (job, KTX2 size or None, error or None)."""
     temporary = job.target.with_name(f".{job.target.name}.{os.getpid()}.tmp")
+    folder = shared_copies()
+    shared = folder / shared_name(encoder, job.sha1) if folder else None
+    if shared is not None and copy_shared(shared, temporary):
+        os.replace(temporary, job.target)
+        return job, job.target.stat().st_size, None
     command = [encoder.path, "create", *FLAGS, "--threads", "1", str(job.png), str(temporary)]
     try:
         run = subprocess.run(command, capture_output=True, text=True)
@@ -242,6 +292,8 @@ def encode_one(encoder, job):
         temporary.unlink(missing_ok=True)
         lines = (run.stderr or run.stdout).strip().splitlines()
         return job, None, lines[-1] if lines else f"ktx exited with {run.returncode}"
+    if shared is not None:
+        keep_shared(temporary, shared)
     os.replace(temporary, job.target)
     return job, job.target.stat().st_size, None
 
