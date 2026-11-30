@@ -514,24 +514,28 @@ def extend_bandwidth(y, rate, edge, level_db):
     synthesis = zero_stft.Overlap(plan.count, n, n - hop)
     # A short ramp in at the edge so the seam doesn't show.
     ramp = np.clip((np.arange(bins) - k_edge) / 6.0, 0, 1)[:, None]
+    # Every new bin at once (the same arithmetic, bin by bin, as one at a time): k's source sits at
+    # k / 2, between bins k0 and k1, and only the source octave's bins are looked at.
+    k = np.arange(k_edge, k_top)
+    k0 = (k / 2).astype(int)
+    frac = (k / 2 - k0)[:, None]
+    k1 = np.minimum(k0 + 1, bins - 1)
+    first = min(k_low, int(k0[0]))
+    last = max(k_edge, int(k1[-1]) + 1)
     for a, Z in plan.blocks():
-        mag = np.abs(Z)
-        phase = np.angle(Z)
+        mag = np.abs(Z[first:last])
+        phase = np.angle(Z[first:last])
         out = np.zeros_like(Z)
         # The source octave's slope per frame, in dB per octave, from two halves.
-        lo = mag[k_low:(k_low + k_edge) // 2].mean(axis=0) + 1e-12
-        hi = mag[(k_low + k_edge) // 2:k_edge].mean(axis=0) + 1e-12
+        lo = mag[k_low - first:(k_low + k_edge) // 2 - first].mean(axis=0) + 1e-12
+        hi = mag[(k_low + k_edge) // 2 - first:k_edge - first].mean(axis=0) + 1e-12
         slope = np.clip(20 * np.log10(hi / lo) / 0.5, -24, -3)  # dB per octave
-        for k in range(k_edge, k_top):
-            src = k / 2
-            k0 = int(src)
-            frac = src - k0
-            m = mag[k0] * (1 - frac) + mag[min(k0 + 1, bins - 1)] * frac
-            ph = 2 * phase[k0]
-            # The source bin sits an octave below: one octave up the slope says
-            # `slope` dB quieter, and the conservative offset takes more off.
-            gain = 10 ** ((slope + level_db) / 20)
-            out[k] = m * gain * np.exp(1j * ph)
+        m = mag[k0 - first] * (1 - frac) + mag[k1 - first] * frac
+        ph = 2 * phase[k0 - first]
+        # The source bin sits an octave below: one octave up the slope says
+        # `slope` dB quieter, and the conservative offset takes more off.
+        gain = 10 ** ((slope + level_db) / 20)
+        out[k_edge:k_top] = m * gain * np.exp(1j * ph)
         out *= ramp
         synthesis.add(a, out)
     add = synthesis.result()
