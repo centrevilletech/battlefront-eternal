@@ -1374,6 +1374,9 @@ pub struct PrepQueue {
     pub slow: Slow,
     /// When COPY DETAILS last put the details on the clipboard: its button says COPIED a moment.
     pub copied: Option<std::time::Instant>,
+    /// The finished core is recorded so that nothing loses it (`startup.rs` poll): the staging
+    /// folder's [`bfe_desktop::reprepare::CORE_DONE_FILE`], or the optional work left for later.
+    pub core_marked: bool,
 }
 
 /// What COPY DETAILS puts on the clipboard: the program, system and drive, where the preparation
