@@ -2754,7 +2754,7 @@ mod tests {
         assert!(prep_view.help.contains("current library"), "{}", prep_view.help);
     }
 
-    /// A 2004 run as the stuck player's log shows it: every core step done, the Enhanced sound
+    /// A 2004 run as a player's log showed it: every core step done, the Enhanced sound
     /// running and silent. `sound` is the sound steps' status.
     fn core_done_snapshot(sound: &str) -> PrepareSnapshot {
         let mut snap = bfe_desktop::prepare::create_snapshot();

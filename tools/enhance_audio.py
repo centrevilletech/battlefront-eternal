@@ -2056,6 +2056,7 @@ def serve(args, limit):
     plan = f"{workers} worker{'s' if workers != 1 else ''} within {limit // zero_memory.MB} MB"
     print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}"
           + (f", {args.jobs} asked" if workers < args.jobs else "") + "), "
+          + ("music in stereo, 5.1 and 7.1, " if SURROUND else "music in stereo only, ")
           + (f"up to {service_workers(args.jobs, most, args.least)} within {most // zero_memory.MB} MB as memory frees up, " if most > limit else "")
           + (f"{free // zero_memory.MB} MB free of {total // zero_memory.MB} MB, " if free and total else "")
           + f"{zero_memory.reserve() // zero_memory.MB} MB kept free", flush=True)

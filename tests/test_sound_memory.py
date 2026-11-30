@@ -252,7 +252,7 @@ class RunGroupsTests(unittest.TestCase):
         self.assertEqual(second.results, ["vo1"])
 
     def test_a_tight_plan_still_runs_a_few_items_while_the_memory_free_keeps_the_reserve(self):
-        # Player 2's shape: 256 MB planned, items of 160 MB and more: one at a time before.
+        # A tight plan: 256 MB planned, items of 160 MB and more: one at a time before.
         tally = Tally(lambda item: item[0])
         group = Group([(170, 0.1)] * 9, tally)
         with ThreadPoolExecutor(4) as pool:
@@ -396,7 +396,7 @@ class SoundPlanTests(unittest.TestCase):
         self.assertGreater(self.prepare.zero_memory.own_private(fallback=0), 0)
 
     def test_a_plan_made_while_memory_was_short_may_widen_to_the_ceiling(self):
-        # The second stuck player: 12 cores, 2.6 GB free of 16 GB beside the textures: 256 MB now,
+        # A computer short of memory: 12 cores, 2.6 GB free of 16 GB beside the textures: 256 MB now,
         # the ceiling's 3 GB once memory frees up.
         # Its own 240 MB are already gone from the 2.6 GB free: only the service's 160 MB come off it.
         self.assertEqual(self.prepare.sound_plan(12, free=int(2.6 * GB), total=16 * GB, width=1, held=400 * MB),
@@ -673,7 +673,7 @@ class ServiceWorkersTests(unittest.TestCase):
     @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
     def test_the_service_starts_no_more_workers_than_its_memory_runs_items(self):
         import enhance_audio
-        # The two stuck players' plans: 12 cores within 256 MB keeps three (what a tight plan still runs
+        # Two plans seen on players' computers: 12 cores within 256 MB keeps three (what a tight plan still runs
         # while memory is free), one once narrowed after memory ran out; 20 within 4320 MB keeps all 20.
         self.assertEqual(enhance_audio.service_workers(12, 256 * MB), 3)
         self.assertEqual(enhance_audio.service_workers(12, 256 * MB, least=1), 1)
