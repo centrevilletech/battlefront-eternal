@@ -82,7 +82,9 @@ class VirtualGameOverlay(unittest.TestCase):
             prof = zero_family.profile(zero_family.SWBF2)
             virt_root, virt_lvl = zero_mod_replace.build_virtual_game(game, loaded, prof, root / "scratch")
             self.assertEqual((virt_lvl / "SIDE/qrk.lvl").read_bytes(), b"mod-army")
-            self.assertFalse((virt_lvl / "side").exists(), "matched existing SIDE folder without duplicating")
+            # Entry names, not exists(): a case-insensitive file system answers "side" for "SIDE".
+            self.assertNotIn("side", [entry.name for entry in virt_lvl.iterdir()],
+                             "matched existing SIDE folder without duplicating")
             self.assertEqual((virt_lvl / "ingame.lvl").read_bytes(), b"mod-ingame")
             self.assertEqual((virt_lvl / "load/bay1.lvl").read_bytes(), b"stock-load")
             self.assertEqual((virt_lvl / "shell.lvl").read_bytes(), b"stock-shell", "2005 shell.lvl is left untouched")
