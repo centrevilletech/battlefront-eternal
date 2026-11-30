@@ -1847,7 +1847,7 @@ mod admission_tests {
         };
         let one = admit_played(&case(Some(play_of("bfe-play1-sha256-22", "ffffffffffff", "eeeeeeeeeeee"))), None, None, None, Some(&ours));
         assert!(!one.accept);
-        assert_eq!(one.code, close_code::VERSION as u64);
+        assert_eq!(one.code as usize, close_code::VERSION);
         assert!(one.reason.contains("in its units and weapons; preparing again will not help"), "{}", one.reason);
         assert!(one.reason.contains("update 1.2"));
         let two = admit_played(&case(Some(play_of("bfe-play1-sha256-22", "ffffffffffff", "999999999999"))), None, None, None, Some(&ours));
