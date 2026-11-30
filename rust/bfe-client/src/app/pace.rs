@@ -124,7 +124,15 @@ const PRIOR_FACTOR: f64 = 16.;
 pub struct PaceBook {
     #[serde(default)]
     pub kinds: BTreeMap<String, KindPace>,
+    /// The Enhanced sound tools its sound paces were measured with ([`SOUND_TOOLS`]; 0 in a book written
+    /// before they changed).
+    #[serde(default)]
+    pub sound_tools: u32,
 }
+
+/// The Enhanced sound tools of 30 Nov 2026 (music in stereo only): a book's sound paces measured with
+/// the ones before are about twice what the stage takes now, so they are dropped.
+pub const SOUND_TOOLS: u32 = 1;
 
 /// The book's file in the user data folder.
 pub const BOOK_FILE: &str = "prepare-pace.json";
@@ -133,6 +141,12 @@ pub fn load_book(user_data: &Path) -> PaceBook {
     std::fs::read_to_string(user_data.join(BOOK_FILE))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
+        .map(|mut book: PaceBook| {
+            if book.sound_tools < SOUND_TOOLS {
+                book.kinds.retain(|kind, _| !kind.ends_with(":audio"));
+            }
+            book
+        })
         .unwrap_or_default()
 }
 
@@ -168,16 +182,24 @@ const REFERENCE: &[(&str, f64, f64, f64)] = &[
     ("swbf1:map", 22.5 * 0.27, 6.0, 0.),
     ("swbf1:catalog-update", 2.8, 1.0, 0.),
     ("swbf1:environment", 11.2, 1.0, 0.),
-    ("swbf1:audio", 44.1, 12.0, 0.),
+    ("swbf1:audio", 44.1 * SOUND_NOW_2004, 12.0, 0.),
     ("swbf1:textures", 12.0, 1.0, 0.),
     ("swbf1:sound", 5.8, 1.0, 0.),
     ("swbf2:side", 4.5, 2.0, 0.),
     ("swbf2:map", 23.7 * 0.4, 2.0, 0.),
     ("swbf2:common", 90.1 * 0.55, 1.0, 0.),
     ("swbf2:effects", 53.8 * 0.26, 24.0, 0.),
-    ("swbf2:audio", 22.7, 12.0, 388.5),
+    ("swbf2:audio", 22.7 * SOUND_NOW_2005, 12.0, FIRST_SOUND_FLOOR * SOUND_NOW_2005),
     ("swbf2:sound", 28.3, 1.0, 0.),
 ];
+/// The Enhanced sound since 30 Nov 2026 (music made in stereo only, played upmixed on 5.1 and 7.1
+/// outputs; workers kept busier within the memory plan): each game's whole sound stage took this share
+/// of what the tools before took, both run on the same computer with fresh output (Linux, 8 and 4
+/// workers, the mean of the two): the 2004 game 209 s against 415 s and 295 s against 747 s, the 2005
+/// game 342 s against 807 s and 575 s against 1165 s. The sound paces above and below were measured
+/// with the tools before and are taken down by it.
+const SOUND_NOW_2004: f64 = (209. / 415. + 295. / 747.) / 2.;
+const SOUND_NOW_2005: f64 = (342. / 807. + 575. / 1165.) / 2.;
 /// The reference computer's one-core speed by [`measure`] (three readings: 468, 473, 474).
 const REFERENCE_SCORE: f64 = 472.0;
 /// The threads the reference computer gave the tools.
@@ -254,7 +276,7 @@ fn alone(kind: &str, at_ms: f64, seconds: f64, slowing: &[(f64, f64)]) -> f64 {
 /// `sound_mb` of sound still to make.
 fn first_wave_sound(computer: Computer, together: f64, sound_mb: f64) -> f64 {
     let threads = (together * audio_jobs(computer.cores)).max(1.);
-    FIRST_SOUND_FLOOR.max(SHARED_SOUND_PER_MB * sound_mb / threads) * REFERENCE_SCORE / computer.score.max(1.)
+    FIRST_SOUND_FLOOR.max(SHARED_SOUND_PER_MB * sound_mb / threads) * SOUND_NOW_2005 * REFERENCE_SCORE / computer.score.max(1.)
 }
 
 /// How a kind's step time follows the threads it gets: time goes as threads to the minus this,
@@ -360,7 +382,7 @@ fn base(kind: &str, book: &PaceBook, computer: Computer, workers: f64, sound_mb:
             seconds: reference.seconds * (together / reference.together).powf(LATER_SOUND_CROWD) * speed,
             together,
             first: first_wave_sound(computer, together, sound_mb),
-            mid: if together < HEAVY_SOUND_BANKS as f64 { MIDDLE_SOUND * speed } else { 0. },
+            mid: if together < HEAVY_SOUND_BANKS as f64 { MIDDLE_SOUND * SOUND_NOW_2005 * speed } else { 0. },
         }
     } else {
         let scale = speed * spread;
@@ -712,6 +734,7 @@ pub fn plan(family: GameFamily, counts: &Value, enhanced_sound: bool, book: &Pac
 /// What this preparation of `family` measured, written into the book: each kind's mean step and
 /// the most of it that ran at once.
 pub fn learn(book: &mut PaceBook, snapshot: &PrepareSnapshot, family: GameFamily) {
+    book.sound_tools = SOUND_TOOLS;
     let heavy = heavy_sound(snapshot, family);
     let mut runs: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
     let mut spans: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
@@ -828,12 +851,14 @@ mod tests {
         let reference = Computer { cores: 50., score: REFERENCE_SCORE };
         let swbf2 = plan(GameFamily::Swbf2, &serde_json::json!({"maps": 24, "sides": 12, "sublevels": 35}), true, &PaceBook::default(), reference, 6.);
         // That run's 2005 core phase was 338 s (REFERENCE), taken down by the core ratio measured on 8 cores.
-        let swbf2_now = 811. - 338. * (1. - CORE_2005_8);
+        // The rest of it (338 s to 811 s) was the Enhanced sound, now that share of its time.
+        let swbf2_now = 811. - 338. * (1. - CORE_2005_8) - (811. - 338.) * (1. - SOUND_NOW_2005);
         assert!((swbf2 - swbf2_now).abs() < swbf2_now * 0.1, "{swbf2} against {swbf2_now}");
         let swbf1 = plan(GameFamily::Swbf1, &serde_json::json!({"maps": 17, "sides": 11, "sublevels": 30}), true, &PaceBook::default(), reference, 6.);
         // Its 2004 core was the chain catalog, army, shared step, menus, HUD (134.4 s by the pace before these
         // tools), taken down by the core ratio measured on 8 cores.
-        let swbf1_now = 268. - 134.4 * (1. - CORE_2004_8);
+        let swbf1_now = 268. - 134.4 * (1. - CORE_2004_8) - (268. - 134.4) * (1. - SOUND_NOW_2004);
+        println!("PLAN {swbf1:.0} s against {swbf1_now:.0} s, {swbf2:.0} s against {swbf2_now:.0} s");
         assert!((swbf1 - swbf1_now).abs() < swbf1_now * 0.2, "{swbf1} against {swbf1_now}");
     }
 
@@ -861,8 +886,9 @@ mod tests {
         }
         // The sound steps of two whole preparations with Enhanced sound on that host type: a later
         // 2004 sound step two at a time 49 s and 37.4 s, the first 2005 sounds 958 s and 745 s (624
-        // and 647 M steps/s): the paces lie between, within a seventh of each.
-        for (score, swbf1_sound, first_sound) in [(624., 49., 958.), (647., 37.4, 745.)] {
+        // and 647 M steps/s), each times the measured share of the sound stage now: the paces lie
+        // between, within a seventh of each.
+        for (score, swbf1_sound, first_sound) in [(624., 49. * SOUND_NOW_2004, 958. * SOUND_NOW_2005), (647., 37.4 * SOUND_NOW_2004, 745. * SOUND_NOW_2005)] {
             let host = Computer { cores: 4., score };
             let sound = |kind: &str| base(kind, &PaceBook::default(), host, 4., WHOLE_GAME_SOUND_MB);
             assert!((sound("swbf1:audio").seconds - swbf1_sound).abs() < swbf1_sound * 0.14, "{score}: {:?}", sound("swbf1:audio"));
@@ -872,7 +898,9 @@ mod tests {
         assert_eq!(pace("swbf1:map").together, 4.);
         assert_eq!(pace("swbf2:map").together, 2.);
         // Whole games as the first screen plans them, against those preparations: without Enhanced
-        // sound 353 s and 570 s (604), with it 910 s and 1606 s (647).
+        // sound 353 s and 570 s (604), with it 910 s and 1606 s (647), the Enhanced sound's part of those
+        // (with less without) taken down to its share now.
+        let sound_now = |without: f64, with: f64, share: f64| without + (with - without) * share;
         let counts1 = serde_json::json!({"maps": 17, "sides": 11, "sublevels": 30});
         let counts2 = serde_json::json!({"maps": 24, "sides": 12, "sublevels": 35});
         let book = PaceBook::default();
@@ -880,8 +908,8 @@ mod tests {
         for (planned, took) in [
             (plan(GameFamily::Swbf1, &counts1, false, &book, four, 4.), 353. * 223.1 / 372.1),
             (plan(GameFamily::Swbf2, &counts2, false, &book, four, 4.), 570. * CORE_2005_4),
-            (plan(GameFamily::Swbf1, &counts1, true, &book, on, 4.), 910. * WHOLE_2004_4),
-            (plan(GameFamily::Swbf2, &counts2, true, &book, on, 4.), 1606. * WHOLE_2005_4),
+            (plan(GameFamily::Swbf1, &counts1, true, &book, on, 4.), sound_now(353. * 223.1 / 372.1, 910. * WHOLE_2004_4, SOUND_NOW_2004)),
+            (plan(GameFamily::Swbf2, &counts2, true, &book, on, 4.), sound_now(570. * CORE_2005_4, 1606. * WHOLE_2005_4, SOUND_NOW_2005)),
         ] {
             println!("PLAN {planned:.0} s against {took} s");
             assert!((planned - took).abs() < took * 0.15, "{planned} against {took}");
@@ -899,7 +927,9 @@ mod tests {
         println!("PLAN {swbf1:.0} s against 468 s, {swbf2:.0} s against 1164 s");
         assert!((swbf1 - 468. * WHOLE_2004_8).abs() < 468. * WHOLE_2004_8 * 0.15, "{swbf1}");
         // Its 2005 core by the pace before these tools: 450 s, taken down by the core ratio measured on 8 cores.
-        let swbf2_now = 1164. - 450. * (1. - CORE_2005_8);
+        // The rest (450 s to 1164 s) was the Enhanced sound, now that share of its time.
+        let swbf2_now = 1164. - 450. * (1. - CORE_2005_8) - (1164. - 450.) * (1. - SOUND_NOW_2005);
+        println!("PLAN 2005 {swbf2:.0} s against {swbf2_now:.0} s");
         assert!((swbf2 - swbf2_now).abs() < swbf2_now * 0.15, "{swbf2} against {swbf2_now}");
     }
 

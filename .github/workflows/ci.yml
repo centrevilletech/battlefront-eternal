@@ -325,9 +325,6 @@ jobs:
             renderer-smoke-native.jsonl
           if-no-files-found: error
 
-  # Package smoke (workflow_dispatch with package_run_id only): installs a Release run's packages as a
-  # player would on clean hosted machines, starts them, runs the platform smoke on the installed
-  # client, uploads screenshots and logs, and uninstalls.
   # The Enhanced sound service on Windows, driven as the preparation drives it (its battles on a
   # pipe, as the desktop app starts the preparation: no console window), over two tiny battles made
   # of generated noise and tones (build/ci/soundbench, no game files). It fails when the service
@@ -370,6 +367,9 @@ jobs:
           path: ${{ runner.temp }}/sound-work/*.log
           if-no-files-found: warn
 
+  # Package smoke (workflow_dispatch with package_run_id only): installs a Release run's packages as a
+  # player would on clean hosted machines, starts them, runs the platform smoke on the installed
+  # client, uploads screenshots and logs, and uninstalls.
   package-smoke-windows:
     name: Package smoke, Windows installer (${{ matrix.name }})
     if: ${{ inputs.package_run_id != '' }}
