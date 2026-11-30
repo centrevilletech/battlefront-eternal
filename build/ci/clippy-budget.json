@@ -17,7 +17,7 @@
     "clippy::clone_on_copy": 4,
     "clippy::cloned_ref_to_slice_refs": 3,
     "clippy::collapsible_if": 4,
-    "clippy::collapsible_match": 3,
+    "clippy::collapsible_match": 2,
     "clippy::derivable_impls": 1,
     "clippy::duplicate_mod": 1,
     "clippy::empty_line_after_doc_comments": 2,
