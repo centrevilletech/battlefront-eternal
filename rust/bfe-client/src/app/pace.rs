@@ -925,7 +925,11 @@ mod tests {
         let swbf1 = plan(GameFamily::Swbf1, &serde_json::json!({"maps": 17, "sides": 11, "sublevels": 30}), true, &book, sixteen, 6.);
         let swbf2 = plan(GameFamily::Swbf2, &serde_json::json!({"maps": 24, "sides": 12, "sublevels": 35}), true, &book, sixteen, 6.);
         println!("PLAN {swbf1:.0} s against 468 s, {swbf2:.0} s against 1164 s");
-        assert!((swbf1 - 468. * WHOLE_2004_8).abs() < 468. * WHOLE_2004_8 * 0.15, "{swbf1}");
+        // Its 2004 core with these tools takes what it took on 8 cores of that box type (82.5 s); the rest of
+        // the whole (taken down by the ratio measured on 8 cores) was the Enhanced sound, now that share of it.
+        let swbf1_now = 82.5 + (468. * WHOLE_2004_8 - 82.5) * SOUND_NOW_2004;
+        println!("PLAN 2004 {swbf1:.0} s against {swbf1_now:.0} s");
+        assert!((swbf1 - swbf1_now).abs() < swbf1_now * 0.15, "{swbf1} against {swbf1_now}");
         // Its 2005 core by the pace before these tools: 450 s, taken down by the core ratio measured on 8 cores.
         // The rest (450 s to 1164 s) was the Enhanced sound, now that share of its time.
         let swbf2_now = 1164. - 450. * (1. - CORE_2005_8) - (1164. - 450.) * (1. - SOUND_NOW_2005);
