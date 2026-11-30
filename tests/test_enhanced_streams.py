@@ -231,7 +231,7 @@ class EnhancedStreamsTests(unittest.TestCase):
                 self.stdin.close()
             def wait(self):
                 return 1
-        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", Fail):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(audio, "encoder_process", Fail):
             dest = Path(directory) / "pulse.opus"
             for previous in (None, b"previous audio"):
                 if previous is not None:
