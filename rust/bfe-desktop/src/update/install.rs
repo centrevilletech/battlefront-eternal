@@ -120,6 +120,27 @@ fn local_files(
     by_hash
 }
 
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    // Windows FlushFileBuffers (sync_all) requires write access; File::open is read-only there.
+    #[cfg(windows)]
+    {
+        if let Ok(meta) = fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                // On Windows this only clears FILE_ATTRIBUTE_READONLY (not Unix world-writable mode bits).
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(path, perms);
+            }
+        }
+        File::options().write(true).open(path)?.sync_all()
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path)?.sync_all()
+    }
+}
+
 /// Places a file at `dest` from an existing local installation file `source`.
 pub fn place_from_local(
     source: &Path,
@@ -146,7 +167,7 @@ pub fn place_from_local(
     fs::copy(source, dest).map_err(|e| e.to_string())?;
     clear_quarantine(dest);
     apply_file_mode(dest, mode);
-    File::open(dest).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+    sync_file(dest).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -982,7 +1003,7 @@ where
                 }
                 fs::copy(from, dest).map_err(|e| e.to_string())?;
                 apply_file_mode(dest, entry.mode);
-                File::open(dest).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+                sync_file(dest).map_err(|e| e.to_string())?;
             }
         }
         reused_count.fetch_add(1, Ordering::SeqCst);
