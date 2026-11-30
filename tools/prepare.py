@@ -270,6 +270,13 @@ def progress_of(line):
         return None
     return None if part is None or part != part else min(max(part, 0.), 1.)
 
+def step_priority():
+    """The creation flags of a tool a step starts: below normal on Windows under BFE_LOW_PRIORITY. Windows
+    passes that class on to children by itself, but not every system that runs Windows programs does."""
+    if sys.platform == "win32" and os.environ.get("BFE_LOW_PRIORITY") == "1":
+        return 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
+    return 0
+
 
 def run_tool(script, *args, prefix="", env=None):
     """Runs a tool with this interpreter; a Ran, true when it succeeds. Its
@@ -287,7 +294,7 @@ def run_tool(script, *args, prefix="", env=None):
             env["BFE_TEXTURE_JOBS"] = str(TEXTURE_SHARE[0])
     child = subprocess.Popen(command, cwd=TOOLS.parent, env=env, stdin=subprocess.DEVNULL if client_lock_requested() else None,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, encoding="utf-8", errors="replace", bufsize=1)
+                             text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=step_priority())
     tail = deque(maxlen=12)
     for line in child.stdout:
         part = progress_of(line) if item else None
@@ -1299,7 +1306,13 @@ def lower_priority():
             import ctypes
             BELOW_NORMAL_PRIORITY_CLASS = 0x4000
             kernel = ctypes.windll.kernel32
-            kernel.SetPriorityClass(kernel.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
+            # A process handle is pointer-wide: without these types ctypes passes the pseudo handle
+            # as a 32-bit int and the call fails without a word.
+            kernel.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            kernel.SetPriorityClass.restype = ctypes.c_int
+            if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS):
+                say(f"lower priority: not set ({ctypes.GetLastError()})")
         else:
             os.nice(10)
     except (OSError, AttributeError, ValueError):
