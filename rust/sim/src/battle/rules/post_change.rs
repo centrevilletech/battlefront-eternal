@@ -9,7 +9,7 @@
 //!
 //! The 2004 game has no such rule. Battlefront Eternal brings the same rule to 2004 battles as an Enhanced
 //! addition, on by default; a battle where nobody uses it runs exactly as before.
-use crate::gen::{Character, F3Action, F3Change, F3UnitKey, Unit, UnitBody};
+use crate::gen::{Character, F3Action, F3Change, F3UnitKey, Unit};
 use crate::store::{Ref, StrId};
 use crate::units::f3;
 use crate::world::owner::World;
@@ -167,7 +167,7 @@ fn ammo_shares(w: &mut World, unit: Ref<Unit>) -> [Option<f64>; 2] {
     for weapon in &u.combat.weapons {
         let most = weapon.level(defs.weapons.class(weapon.def)).get(crate::combat::defs::K::Ammo).num();
         let channel = weapon.channel(&defs.weapons);
-        if weapon.bottomless || !(most > 0.0) || !weapon.reserve.is_finite() || !(channel == 0.0 || channel == 1.0) {
+        if weapon.bottomless || most.is_nan() || most <= 0.0 || !weapon.reserve.is_finite() || !(channel == 0.0 || channel == 1.0) {
             continue;
         }
         let at = channel as usize;
@@ -227,7 +227,7 @@ fn place(w: &mut World, in_step: bool, mut services: Option<f3::WorldServices<'_
                 let most = weapon.level(defs.weapons.class(weapon.def)).get(crate::combat::defs::K::Ammo).num();
                 let channel = weapon.channel(&defs.weapons);
                 let share = carry.ammo.get(channel as usize).copied().flatten()?;
-                if weapon.bottomless || !(most > 0.0) || !(channel == 0.0 || channel == 1.0) {
+                if weapon.bottomless || most.is_nan() || most <= 0.0 || !(channel == 0.0 || channel == 1.0) {
                     return None;
                 }
                 let loaded = if weapon.clip >= weapon.per_shot - 1e-6 { 1.0 } else { 0.0 };
