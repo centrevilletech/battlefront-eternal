@@ -2005,9 +2005,16 @@ mod tests {
             fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
             fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
             fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
-            fn arc_effect(&mut self, _: Option<&str>, _: &Vector3, _: &Vector3) {}
+            fn has_lightning(&mut self, _: &str) -> bool { false }
+            fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+            fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn presentation(&mut self, _: &Presentation) {}
             fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
             fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
             fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
             fn text(&self, _: StrId) -> String { String::new() }
         }
@@ -2179,9 +2186,16 @@ mod tests {
             fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
             fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
             fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
-            fn arc_effect(&mut self, _: Option<&str>, _: &Vector3, _: &Vector3) {}
+            fn has_lightning(&mut self, _: &str) -> bool { false }
+            fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+            fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn presentation(&mut self, _: &Presentation) {}
             fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
             fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
             fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
             fn text(&self, _: StrId) -> String { String::new() }
         }

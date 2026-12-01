@@ -754,6 +754,7 @@ mod boost_tests {
             fn destroyed_hull(&mut self, _: usize) { self.destroyed += 1; }
             fn release_hull_crew(&mut self, _: usize) {}
             fn explode_hull(&mut self, _: usize, _: bool, _: &three::Vector3) {}
+            fn hull_effect(&mut self, _: &str, _: &three::Vector3) {}
         }
 
         let mut hull = Hull { alive: true, health: 500.0, max_health: 500.0, ..Hull::default() };
