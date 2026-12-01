@@ -403,45 +403,38 @@ impl super::super::route::MapNavigation {
         let Some(mut executor) = self.controls[control].executor.take() else {
             return;
         };
-        // Ground waypoints are handed to the mover one at a time. Keep the
-        // executor steering through its ordinary one-metre arrival circle.
+        // The path follower advances waypoints on the horizontal plane (within
+        // its arrival circle or past the perpendicular plane at the node), with
+        // no vertical or tight four-centimetre hold. Only an explicit hold,
+        // airborne travel, or an unfinished planned drop/jump holds completion.
         let delta = executor.waypoint;
-        let close = h2(delta.x, delta.z, unit.position.x, unit.position.z) < 0.0016
-            && (delta.y - unit.position.y).abs() < 0.55;
         if unit.soldier.is_some() {
-            let state = self.swbf2.as_mut().unwrap();
+            let state = self.swbf2.as_ref().unwrap();
             let leg = state.legs[control];
+            let dropping = leg.is_some_and(|l| {
+                l.local
+                    && l.movement & super::walk::DROP != 0
+                    && (unit.position.y - delta.y).abs() >= 0.55
+            });
+            let escaping_barrier = leg.is_some_and(|l| {
+                l.local
+                    && executor.last(&self.common.store)
+                    && !self
+                        .common
+                        .barriers
+                        .point_clear(unit.position, l.radius, l.mask)
+                        .0
+            });
+            let awaiting_jump = leg.is_some_and(|l| {
+                !l.local
+                    && l.movement & (ARC_JUMP | ARC_JET_JUMP) != 0
+                    && (unit.position.y - delta.y).abs() >= 0.55
+            });
             executor.hold = state.held[control]
                 || airborne(unit)
-                || !(close
-                    || leg.is_some_and(|l| {
-                        (l.local
-                            && (l.movement & super::walk::DROP == 0
-                                || (unit.position.y - delta.y).abs() < 0.55)
-                            && self
-                                .common
-                                .barriers
-                                .point_clear(unit.position, l.radius, l.mask)
-                                .0)
-                            || (l.final_leg
-                                && (unit.position.y - delta.y).abs() < 0.55
-                                && h2(delta.x, delta.z, unit.position.x, unit.position.z) <= 1.
-                                && super::walk::clear(
-                                    &mut self.common.barriers,
-                                    unit.position,
-                                    delta,
-                                    l.radius,
-                                    l.mask,
-                                )
-                                && state.take_execution_check()
-                                && world.try_crosses(
-                                    unit.position,
-                                    delta,
-                                    unit,
-                                    0,
-                                    ProbeKind::Turn,
-                                ) == Some(true))
-                    }));
+                || dropping
+                || escaping_barrier
+                || awaiting_jump;
         }
         let complete = {
             let Nav {
@@ -1922,36 +1915,26 @@ impl super::super::route::MapNavigation {
         let in_passage = c.in_passage;
         if c.count == 0 {
             if c.at_goal {
-                // A hull's follower ends its walk at the hull's own arrival circle, at the height it
-                // rides, and the soldier's probe would meet the hull's own body.
+                // Arrival at the final waypoint is judged on the horizontal
+                // plane (within the follower's arrival circle or past the
+                // perpendicular plane of a live final leg), matching how the
+                // path follower completes a leg. A leg revoked mid-walk has its
+                // record cleared and fails if still far from the destination.
                 let hull = craft(unit);
                 let reach = if hull { hull_reach(unit) } else { 1. };
-                if (hull || (unit.position.y - h.destination.y).abs() < 0.55)
-                    && h2(
-                        unit.position.x,
-                        unit.position.z,
-                        h.destination.x,
-                        h.destination.z,
-                    ) <= reach * reach
-                {
-                    let arrival = if hull {
-                        Some(true)
-                    } else if state.take_execution_check() {
-                        world.try_crosses(feet, h.destination, unit, 0, ProbeKind::Leg)
-                    } else {
-                        None
-                    };
-                    match arrival {
-                        None => {
-                            self.wait_leg(h, before, unit, feet, ProbeKind::Leg);
-                            return true;
-                        }
-                        Some(false) => {
-                            self.fail_walk(h, unit);
-                            return true;
-                        }
-                        Some(true) => {}
-                    }
+                let within_circle = h2(
+                    unit.position.x,
+                    unit.position.z,
+                    h.destination.x,
+                    h.destination.z,
+                ) <= reach * reach;
+                let passed_final = state.legs[h.control].is_some_and(|l| {
+                    l.final_leg
+                        && ((l.end.x - l.start.x) * (unit.position.x - l.end.x)
+                            + (l.end.z - l.start.z) * (unit.position.z - l.end.z)
+                            > 0.0)
+                });
+                if within_circle || passed_final {
                     self.walk_arrived(h, unit, world);
                 } else {
                     self.fail_walk(h, unit);
@@ -2728,82 +2711,15 @@ impl super::super::route::MapNavigation {
         let Some(cursor) = &mut h.cursor else { return };
         if self.controls[h.control].executor.is_none() || !cursor.placed {
             self.advance_walk(h, unit, world, AdvanceMode::Exact);
-        } else {
+        } else if in_pass_radius {
             let remaining = v8math::sqrt(d2(unit.position, cursor.waypoint));
             if remaining + 0.15 < cursor.best {
                 cursor.best = remaining;
                 cursor.idle = 0.;
             } else {
                 cursor.idle += elapsed;
-                if cursor.idle >= 0.5
-                    && in_pass_radius
-                    && self.advance_walk(h, unit, world, AdvanceMode::StalledInPassRadius)
-                {
-                    return;
-                }
-                let Some(cursor) = &mut h.cursor else { return };
-                if cursor.idle >= 0.5
-                    && remaining < 0.18
-                    && self.swbf2.as_mut().unwrap().take_execution_check()
-                    && world.try_crosses(
-                        unit.position,
-                        cursor.waypoint,
-                        unit,
-                        0,
-                        ProbeKind::Turn,
-                    ) == Some(true)
-                {
-                    self.common.control_stop(h.control, Some(unit));
-                    self.advance_walk(h, unit, world, AdvanceMode::Exact);
-                } else if cursor.idle >= 1.8 && h.mode == GotoMode::Route {
-                    let to = cursor.waypoint;
-                    let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
-                    if h.budget.spent() {
-                        self.fail_walk(h, unit);
-                        return;
-                    }
-                    let detour = (cursor.recovery_attempts < 2)
-                        .then(|| {
-                            super::walk::handoff_bends(unit.position, to).find_map(|p| {
-                                let mid = world.foot(p)?;
-                                (super::walk::clear(
-                                    &mut self.common.barriers,
-                                    unit.position,
-                                    mid,
-                                    radius,
-                                    mask,
-                                ) && super::walk::clear(
-                                    &mut self.common.barriers,
-                                    mid,
-                                    to,
-                                    radius,
-                                    mask,
-                                ) && h.budget.check(|| {
-                                    let from = unit.position;
-                                    world.try_crosses(from, mid, unit, 0, ProbeKind::Plan)
-                                })? && h.budget.check(|| {
-                                    world.try_crosses(mid, to, unit, 0, ProbeKind::Plan)
-                                })?)
-                                .then_some(mid)
-                            })
-                        })
-                        .flatten();
-                    if std::mem::take(&mut h.budget.waiting) && detour.is_none() {
-                        return;
-                    }
-                    if let Some(mid) = detour.filter(|_| cursor.count + 2 <= cursor.pending.len()) {
-                        cursor.pending[cursor.count] = to;
-                        cursor.pending[cursor.count + 1] = mid;
-                        cursor.count += 2;
-                        cursor.recovery_attempts += 1;
-                        h.rerouted = true;
-                        self.common.control_stop(h.control, Some(unit));
-                        self.advance_walk(h, unit, world, AdvanceMode::Exact);
-                    } else if cursor.idle >= 2.5 {
-                        self.replan_walk(h, unit, world);
-                    }
-                } else if cursor.idle >= 2.5 {
-                    self.fail_walk(h, unit);
+                if cursor.idle >= 0.5 {
+                    let _ = self.advance_walk(h, unit, world, AdvanceMode::StalledInPassRadius);
                 }
             }
         }

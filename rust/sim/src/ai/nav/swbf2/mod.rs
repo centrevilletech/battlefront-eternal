@@ -213,16 +213,6 @@ impl Swbf2Nav {
         self.queries_left != 0
     }
 
-    fn take_execution_check(&mut self) -> bool {
-        match self.execution_checks_left.checked_sub(1) {
-            Some(left) => {
-                self.execution_checks_left = left;
-                true
-            }
-            None => false,
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn point_trip(
         &mut self,
