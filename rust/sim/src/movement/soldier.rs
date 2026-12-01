@@ -1009,15 +1009,9 @@ impl Mover {
     }
 
     fn touch_polygons(&mut self, parts: &[Part], trig: &Trig, scene: &mut Scene) {
-        // A 2005 soldier keeps reporting a wall he stays against (within the
-        // mover's slack of it) to the path follower, also on the ticks he
-        // slides along it without being pushed back, so the follower's
-        // sidestep keeps its side for as long as the touch lasts.
-        let skin = if self.family == GameFamily::Swbf2 { SLACK } else { 0.0 };
         for part in parts {
             let mut c = self.part_center(part, trig);
-            scene.gather(c, part.r + skin, part.cache, self.pass_through);
-            let mut touched = false;
+            scene.gather(c, part.r, part.cache, self.pass_through);
             loop {
                 let mut best: Option<(usize, usize)> = None;
                 let mut distance_sq = part.r * part.r;
@@ -1060,38 +1054,11 @@ impl Mover {
                 let before = self.position;
                 if contact_normal.y.abs() < 0.3 {
                     self.avoidance.add(contact_normal);
-                    touched = true;
                 }
                 self.contact(part, contact_normal, part.r - distance, surface, false, if moving { None } else { Some(Kind::Building) }, trig);
                 c.add(V3::sub(self.position, before));
             }
-            if skin > 0.0 && !touched {
-                if let Some(normal) = Self::wall_within(scene, c, part.r + skin) {
-                    self.avoidance.add(normal);
-                }
-            }
         }
-    }
-
-    /// The away-from-wall normal of the nearest gathered polygon not already
-    /// touched this pass that lies within `reach` of `c` and stands like a
-    /// wall (the follower's own test: a normal less than 0.3 upright).
-    fn wall_within(scene: &Scene, c: V3, reach: f64) -> Option<V3> {
-        let mut nearest_sq = reach * reach;
-        let mut found = None;
-        for polygon in scene.polygons().iter().filter(|p| !p.done) {
-            for tri in &polygon.tris {
-                let point = V3::from(scene.closest_point(tri, c));
-                let d_sq = point.distance_to_squared(c);
-                if d_sq < nearest_sq && d_sq >= 1e-8 {
-                    nearest_sq = d_sq;
-                    found = Some(point);
-                }
-            }
-        }
-        let mut normal = V3::sub(c, found?);
-        normal.divide_scalar(nearest_sq.sqrt());
-        (normal.y.abs() < 0.3).then_some(normal)
     }
 
     /// The engine's soldier contact rule (contact()). `surface_is_n`: the
