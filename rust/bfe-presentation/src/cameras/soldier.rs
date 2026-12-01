@@ -92,8 +92,8 @@ pub struct Soldier {
     clear_slots: [f64; 5],
     clear_slot: u8,
     clear_smooth: f64,
-    /// The feet height of the last frame (`Input::rise`).
-    feet_y: f64,
+    /// The feet of the last frame (`Input::rise`).
+    feet: V,
 }
 pub struct Input {
     pub feet: V,
@@ -110,10 +110,11 @@ pub struct Input {
     /// 1/s: the rate at which the chase camera's place follows its rest place
     /// along the aim and up and down (0: it keeps up at once).
     pub follow: f64,
-    /// 1/s: with no `follow`, the rate at which the chase camera's height
-    /// catches up with the soldier when he rises above it (a jump, a step
-    /// up, a slope), halved when prone; when he drops below it the camera
-    /// keeps up at once (0: it always keeps up at once).
+    /// 1/s: with no `follow`, the rate at which the chase camera catches up
+    /// with the soldier's own movement (halved when prone): across and along
+    /// the ground, and in height when he rises above it (a jump, a step up, a
+    /// slope); when he drops below it the camera keeps up at once. Turning
+    /// the view is never trailed (0: it always keeps up at once).
     pub rise: f64,
 }
 pub fn v(a: [f64; 3]) -> V {
@@ -269,22 +270,28 @@ impl Soldier {
             cam.p = plus(pivot, boom, self.reach);
             // The 2004 tracker eases the camera's place toward this rest
             // place, so it glides to rest when the body stops dead (a
-            // droideka unfolding at speed). Sideways it keeps up at once: the
-            // reticle stays in the middle across, on the shot's line.
+            // droideka unfolding at speed). A droideka's camera keeps up
+            // sideways at once: the reticle stays in the middle across, on the
+            // shot's line.
             let rest = cam.p;
-            let climbed = input.feet.y - self.feet_y;
-            self.feet_y = input.feet.y;
+            let moved = sub(input.feet, self.feet);
+            self.feet = input.feet;
             self.lag = if fresh || (input.follow <= 0.0 && input.rise <= 0.0) {
                 V::new(0.0, 0.0, 0.0)
             } else if input.follow <= 0.0 {
-                // The 2004 game's own soldier: the camera's height trails him
-                // as he rises (most visibly in a jump, where he climbs up the
-                // screen and comes back down onto his place before he lands)
-                // and never hangs above him. A stance change keeps its own
-                // easing (the section above), so only his feet count here.
-                let rate = input.rise * if input.posture == 2 { 0.5 } else { 1.0 };
-                let below = (self.lag.y - climbed).min(0.0) * M::exp(-rate * dt);
-                V::new(0.0, below, 0.0)
+                // The 2004 game's own soldier: the camera trails his own
+                // movement, so he runs a little away from it, slides out to
+                // the side in a dive and climbs up the screen in a jump, and
+                // it catches up when he stops. In height it never hangs above
+                // him (he lands on his place). Turning and a stance change
+                // keep their own timing, so only his feet count here.
+                let k = M::exp(-input.rise * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
+                let left = sub(self.lag, moved);
+                if left.length_sq() > 100.0 {
+                    V::new(0.0, 0.0, 0.0)
+                } else {
+                    V::new(left.x * k, left.y.min(0.0) * k, left.z * k)
+                }
             } else {
                 let (sin, cos) = (M::sin(input.yaw), M::cos(input.yaw));
                 let left = add(self.lag, sub(self.rest, rest));
