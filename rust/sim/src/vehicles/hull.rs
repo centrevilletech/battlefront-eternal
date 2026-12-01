@@ -136,13 +136,15 @@ pub struct HoverClass {
 
 /// A walker's legs (the class's `fx.legs`, tools/zero_vehicle.py): each
 /// pair's feet in the hull's frame, the rays' length, whether the pair
-/// stands at its feet's mean (WalkerOrientRoll), the walker's width.
+/// stands at its feet's mean (WalkerOrientRoll), the walker's width, and
+/// whether it walks by the 2005 game's rules (`walker::stand_on_legs`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Legs {
     pub ray_length: f64,
     pub orient_roll: bool,
     pub width: f64,
     pub pairs: Vec<[[f64; 3]; 2]>,
+    pub swbf2: bool,
 }
 
 /// What a hull's tick reads of its input (an idle stick, the player's

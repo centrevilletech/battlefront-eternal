@@ -630,7 +630,7 @@ fn leg_pairs(properties: &[(String, String)], model: &Swbf2VehicleModel) -> Opti
         let left = sides.pop()?;
         out.push(obj(vec![("name", text(&pair.name)), ("left", left), ("right", right)]));
     }
-    Some(obj(vec![("rayLength", num(ray)), ("width", num(width)), ("orientRoll", Value::Bool(orient)), ("pairs", arr(out))]))
+    Some(obj(vec![("rayLength", num(ray)), ("width", num(width)), ("orientRoll", Value::Bool(orient)), ("pairs", arr(out)), ("swbf2", Value::Bool(true))]))
 }
 
 /// What a walker's blast and dying read: where the blast goes off, the effects played while its death clip runs,

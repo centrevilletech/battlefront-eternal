@@ -37,6 +37,9 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
     let q = v.quaternion;
     v.push_walls(w, old_yaw, &q, false);
     if let Some(legs) = legs {
+        if legs.swbf2 && legs.pairs.len() == 1 {
+            feel_terrain_ahead(v, w, &legs);
+        }
         stand_on_legs(v, w, dt, &legs);
         v.legs = Some(legs);
         w.enable_body(v.body, v.alive);
@@ -91,8 +94,56 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
     w.enable_body(v.body, v.alive);
 }
 
+/// The 2005 game's terrain feelers of a walker with one leg pair: two
+/// lines from 0.85 x LegRayHitLength over its origin, 0.68 of that length
+/// along its heading (against it when it backs) and 0.6 to either side. The
+/// walker is moved back by each line's blocked part, so it never walks into
+/// terrain that rises higher than the feelers ahead of it: its legs' rays
+/// would otherwise find the top and lift it there in one step. On maps
+/// without terrain there is nothing to feel.
+fn feel_terrain_ahead<W: VehicleWorld>(v: &mut Hull, w: &mut W, legs: &super::hull::Legs) {
+    let reach = FEELER_HEIGHT * legs.ray_length;
+    let start = Vector3::new(v.position.x, v.position.y + reach, v.position.z);
+    let back = if v.forward_input < 0.0 { -1.0 } else { 1.0 };
+    let (dx, dz) = (back * math::sin(v.yaw), back * math::cos(v.yaw));
+    let (ahead, side) = (FEELER_AHEAD * reach, FEELER_SIDE * reach);
+    for s in [1.0, -1.0] {
+        let (sx, sz) = (dx * ahead - dz * side * s, dz * ahead + dx * side * s);
+        let Some(free) = terrain_free(w, &start, sx, sz) else { return };
+        v.position.x -= sx * (1.0 - free);
+        v.position.z -= sz * (1.0 - free);
+    }
+}
+
+/// FEELER_HEIGHT, FEELER_AHEAD, FEELER_SIDE: the 2005 walker's feelers, as
+/// shares of its LegRayHitLength and of the feelers' height.
+const FEELER_HEIGHT: f64 = 0.85;
+const FEELER_AHEAD: f64 = 0.8;
+const FEELER_SIDE: f64 = 0.7;
+
+/// How much of the level line from `start` along (sx, sz) is clear of the
+/// terrain (1: all of it); None: the map has no terrain. A line that starts
+/// under the terrain counts only where it comes out above it and goes in
+/// again.
+fn terrain_free<W: VehicleWorld>(w: &mut W, start: &Vector3, sx: f64, sz: f64) -> Option<f64> {
+    const STEPS: u32 = 32;
+    let top = start.y + 1000.0;
+    let over = |w: &mut W, f: f64| w.ground(start.x + sx * f, start.z + sz * f, top).map(|g| start.y - g.height);
+    let mut last = over(w, 0.0)?;
+    for i in 1..=STEPS {
+        let f = f64::from(i) / f64::from(STEPS);
+        let Some(now) = over(w, f) else { return Some(1.0) };
+        if last > 0.0 && now <= 0.0 {
+            return Some(f - (1.0 / f64::from(STEPS)) * now / (now - last));
+        }
+        last = now;
+    }
+    Some(1.0)
+}
+
 /// standOnLegs: a walker on its legs, as the 2004 game stands
-/// one (docs/vehicles.md "Standing on the ground").
+/// one (docs/vehicles.md "Standing on the ground"). A 2005 walker with one
+/// pair stands still while its feet are within 0.1 m below the floor.
 pub fn stand_on_legs<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, legs: &super::hull::Legs) {
     let l = legs.ray_length;
     let k = dt * 60.0;
@@ -158,7 +209,9 @@ pub fn stand_on_legs<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, legs: &s
     let h = heights.first().copied().unwrap_or(f64::NAN);
     if h >= 0.0 {
         v.velocity.y = 0.0;
-        v.position.y += h - 0.1;
+        if !legs.swbf2 || h > 0.1 {
+            v.position.y += h - 0.1;
+        }
     } else {
         v.velocity.y -= 29.4 * dt;
         v.position.y += max(v.velocity.y * dt, h);

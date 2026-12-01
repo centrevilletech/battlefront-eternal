@@ -111,6 +111,7 @@ impl HullClass {
             ray_length: number(l.get("rayLength")),
             orient_roll: truthy(l.get("orientRoll")),
             width: number(l.get("width")),
+            swbf2: truthy(l.get("swbf2")),
             pairs: l
                 .get("pairs")
                 .and_then(Value::as_array)
