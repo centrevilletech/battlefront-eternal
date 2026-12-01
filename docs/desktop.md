@@ -1203,12 +1203,19 @@ Targets:
 `main`, every pull request and on demand: the generated-code check
 (`cargo xtask check`), Linux `x64` and `arm64` unit and integration tests
 and the Python tests of the preparation and packaging tools
-(`build/ci/python-tests.py`), Windows `x64` unit tests, the macOS `arm64`
-job (`build/ci/macos.sh`: the same lint, tests and server start as Linux, then
-the app bundle, disk image and update payload built and checked by
-`build/ci/macos-package.sh`), and the software OpenGL `renderer-smoke-native`
-job.
+(`build/ci/python-tests.py`), Windows `x64` unit tests, and the software
+OpenGL `renderer-smoke-native` job.
 No job in this repository uses a self-hosted runner.
+
+The macOS `arm64` checks are `build/ci/macos.sh` (the same lint, tests and
+server start as Linux), then the app bundle, disk image and update payload
+built and checked by `build/ci/macos-package.sh`, and a start of the packaged
+app. Pull requests from forks, and manual runs, do them on GitHub-hosted
+runners. For `main` and for pull requests whose branch is in this repository, a
+Mac the project runs does them and posts the commit status
+`macOS (project Mac)`; those runs show the hosted macOS jobs as skipped. That
+Mac is not a GitHub Actions runner: it takes nothing from a workflow and
+fetches only this repository's own branches.
 
 `.github/workflows/release.yml` builds the native Windows (`windows-latest`
 MSVC `x64`) and Linux (`ubuntu-24.04` `x64` and `ubuntu-24.04-arm` `arm64`)

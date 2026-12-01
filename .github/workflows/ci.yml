@@ -209,9 +209,14 @@ jobs:
           path: platform-smoke-windows-x64/
           if-no-files-found: error
 
+  # The two macOS jobs run here for pull requests from forks, and on a manual run. A pull request
+  # whose branch is in this repository, and main, are checked by the same scripts on a Mac the
+  # project runs, which posts the commit status "macOS (project Mac)": GitHub's Apple silicon
+  # runners often fail to turn up. That Mac is not a runner of this repository and takes no work
+  # from a workflow; it fetches only this repository's own branches, never a fork's code.
   macos:
     name: macOS Native (arm64)
-    if: ${{ inputs.package_run_id == '' }}
+    if: ${{ inputs.package_run_id == '' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
     # GitHub's standard Apple silicon runner: three cores, 7 GB of memory.
     runs-on: macos-15
     timeout-minutes: 90
@@ -258,7 +263,7 @@ jobs:
   # A job of its own, beside the tests: after them it ran into the tests' time limit.
   macos-package:
     name: macOS Package (arm64)
-    if: ${{ inputs.package_run_id == '' }}
+    if: ${{ inputs.package_run_id == '' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
