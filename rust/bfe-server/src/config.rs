@@ -1421,6 +1421,10 @@ pub fn entry_has_content(data: &str, entry: &str, ai: &str) -> bool {
 /// `side`; Err with the sides they have when they do not. A map file that cannot be read
 /// decides nothing (the battle's own load reports it).
 fn swbf1_side_plays(map_json: &Path, side: &str) -> Result<(), Vec<String>> {
+    // Only a regular file is read here: anything else is the battle load's to report.
+    if !map_json.is_file() {
+        return Ok(());
+    }
     let Some(map) = fs::read(map_json).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
         return Ok(());
     };
