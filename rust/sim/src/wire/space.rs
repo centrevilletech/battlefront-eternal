@@ -46,6 +46,8 @@ pub const SEATS_FIELD_ID: u32 = 256;
 pub const MAX_SEATS: usize = 128;
 pub const SEATS_BYTES: usize = 2 + 2 + MAX_SEATS * 4;
 pub const MAX_ANIM_GROUPS: usize = 32;
+// Every group a map may hold fits the record (`bfe_content::world_anim::check_limits`).
+const _: () = assert!(bfe_content::world_anim::MAX_GROUPS <= MAX_ANIM_GROUPS);
 pub const FRIGATES_BYTES: usize = 2 + 1 + MAX_ANIM_GROUPS * 5;
 pub const MAX_GUIDED: usize = 44;
 pub const GUIDED_BYTES: usize = 2 + 2 + MAX_GUIDED * 19;

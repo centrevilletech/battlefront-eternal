@@ -16,6 +16,20 @@ use crate::three::{Matrix4, Quaternion, Vector3};
 use crate::value::Value;
 use std::collections::HashMap;
 
+// The most a map's world animations may hold once its mission layers are
+// merged ([`WorldAnimations::check_limits`]). The stock maps hold at most 21
+// clips, 17 groups, 12 bindings in a group, 10 hierarchies of at
+// most 5 children and 26 keys in a channel.
+pub const MAX_CLIPS: usize = 64;
+pub const MAX_GROUPS: usize = 32;
+pub const MAX_BINDINGS: usize = 256;
+pub const MAX_HIERARCHIES: usize = 64;
+pub const MAX_CHILDREN: usize = 256;
+pub const MAX_KEYS: usize = 1024;
+/// The most placed objects (a map's and its mission layers') its groups and
+/// hierarchies may move.
+pub const MAX_ANIMATED_OBJECTS: usize = 512;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldAnimKey {
     pub time: f64,
@@ -411,6 +425,30 @@ impl WorldAnimations {
         false
     }
 
+    /// Refuses a map whose merged world animations (its own and its mission
+    /// layers') pass a limit: one rule for the server and every client, so
+    /// none simulates or draws what another cut short. The groups fit every
+    /// clock a battle sends (the Space record carries 32); the rest bound the
+    /// work a tick does.
+    pub fn check_limits(&self, source: &str) -> Result<(), String> {
+        let bindings = self.groups.iter().map(|g| g.bindings.len()).sum();
+        let children = self.hierarchies.iter().map(|h| h.children.len()).sum();
+        let keys = self.clips.iter().map(|c| c.positions.len().max(c.rotations.len())).max().unwrap_or(0);
+        for (count, most, what) in [
+            (self.clips.len(), MAX_CLIPS, "animation clips"),
+            (self.groups.len(), MAX_GROUPS, "animation groups"),
+            (bindings, MAX_BINDINGS, "animation bindings"),
+            (self.hierarchies.len(), MAX_HIERARCHIES, "animation hierarchies"),
+            (children, MAX_CHILDREN, "hierarchy children"),
+            (keys, MAX_KEYS, "keys in one animation channel"),
+        ] {
+            if count > most {
+                return Err(format!("{source}: {count} {what}, more than the {most} a map may have"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.clips.is_empty() && self.groups.is_empty() && self.hierarchies.is_empty()
     }
@@ -601,5 +639,26 @@ mod tests {
         .unwrap();
         let err = WorldAnimations::from_value_strict(Some(&cyclic), "test").err().unwrap();
         assert!(err.contains("cycle"), "expected cycle error: {err}");
+    }
+
+    // Each limit refuses the first past it and admits the last within it
+    // (review findings 6 and 12): keys in a channel, bindings and children.
+    #[test]
+    fn world_animations_past_a_limit_are_refused() {
+        let key = |time: f64| WorldAnimKey { time, value: [0.0; 3], kind: 1, tangents: [0.0; 6] };
+        let clip = |keys: usize| WorldAnimClip { name: "c".into(), duration: 1.0, looping: false, local_translation: false,
+            positions: (0..keys).map(|k| key(k as f64)).collect(), rotations: Vec::new() };
+        let bind = |count: usize| (0..count).map(|i| WorldAnimBinding { clip: "c".into(), object: format!("o{i}") }).collect();
+        let group = |bindings| WorldAnimGroup { name: "g".into(), default_on: true, stop_when_controlled: false,
+            disable_hierarchies: false, bindings };
+        let tree = |children: usize| WorldAnimHierarchy { parent: "p".into(), children: (0..children).map(|i| format!("k{i}")).collect() };
+        let anims = |keys, bindings, children| WorldAnimations { clips: vec![clip(keys)], groups: vec![group(bind(bindings))],
+            hierarchies: vec![tree(children)] };
+        assert!(anims(MAX_KEYS, MAX_BINDINGS, MAX_CHILDREN).check_limits("m").is_ok());
+        for (bad, what) in [(anims(MAX_KEYS + 1, 1, 1), "1025 keys"), (anims(1, MAX_BINDINGS + 1, 1), "257 animation bindings"),
+            (anims(1, 1, MAX_CHILDREN + 1), "257 hierarchy children")] {
+            let err = bad.check_limits("m").err().unwrap();
+            assert!(err.contains(what), "{what}: {err}");
+        }
     }
 }

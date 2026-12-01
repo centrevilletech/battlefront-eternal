@@ -22,6 +22,8 @@ pub const REVISION: u16 = 1;
 pub const SCHEMA: u16 = field_schema(WORLD_ANIM);
 /// The most groups one field carries.
 pub const MAX_GROUPS: usize = 64;
+// Every group a map may hold fits the field (`bfe_content::world_anim::check_limits`).
+const _: () = assert!(bfe_content::world_anim::MAX_GROUPS <= MAX_GROUPS);
 const ENTRY_BYTES: usize = 7;
 /// The field at its largest, its revision included.
 pub const LARGEST_BYTES: usize = 2 + 1 + MAX_GROUPS * ENTRY_BYTES;
