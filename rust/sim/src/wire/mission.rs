@@ -610,8 +610,8 @@ pub fn read_flag(body: &[u8]) -> Result<Flag<'_>, &'static str> {
 /// The player tally fields' schema (`PLAYER_STATS`, optional: a client without it shows no
 /// flags, hero points or medals, as before).
 pub const TALLY_SCHEMA: u16 = field_schema(super::revisions::PLAYER_STATS);
-/// The revision of the tally record.
-pub const TALLY_REVISION: u16 = 1;
+/// The revision of the tally record: the revision every record here starts with.
+pub const TALLY_REVISION: u16 = REVISION;
 /// A tally field at its largest: revision, field, mask and every slot's flags, hero points and medals.
 pub const TALLY_BYTES: usize = 2 + 1 + 4 + PERSONAL_SLOTS * (2 + 4 + crate::battle::rules::awards::MEDALS);
 
@@ -1021,7 +1021,6 @@ impl Bank {
         }
         for (field, rows) in tallies.iter().enumerate().filter(|(_, rows)| rows.iter().any(Option::is_some)) {
             let tallies = Tallies { field: field as u8, rows: *rows };
-            const { assert!(TALLY_REVISION == REVISION) };
             self.add(TALLY_SCHEMA, u32::from(tallies.field), 60., |out| write_tallies(&tallies, out));
         }
 
