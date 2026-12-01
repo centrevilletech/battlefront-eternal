@@ -186,7 +186,6 @@ pub struct HumanBody {
     pub aim_pitch: f64,
     pub team: u32,
     pub alive: bool,
-    pub health: f64,
     /// The vehicle's place in the store and the seat's index.
     pub seat: Option<(u32, u32)>,
 }
@@ -325,13 +324,6 @@ impl Root {
         }).collect()
     }
 
-    /// The damage a second a 2005 damage region a sphere (centre `c`, radius `r`) reaches into does to a kind of
-    /// health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 elsewhere. An observation for tests and
-    /// tools; nothing in a battle reads it.
-    pub fn region_damage_at(&self, c: [f64; 3], r: f64, kind: usize) -> f64 {
-        self.fleet.map.as_ref().map_or(0.0, |m| m.region_damage(&three::Vector3::new(c[0], c[1], c[2]), r, kind))
-    }
-
     /// The 2005 navigation's refused ground routes so far, counted by
     /// [`crate::ai::nav::swbf2::RouteRefusal`] in its order; None without it.
     pub fn route_refusals(&self) -> Option<[u32; 6]> {
@@ -407,7 +399,7 @@ impl Root {
             let crate::gen::UnitBody::Soldier(soldier) = &body.soldier else { continue };
             let seat = body.seat.and_then(|l| s.seat_lease.get(l)).and_then(|l| Some((l.vehicle?.slot, l.index as u32)));
             return Some(HumanBody { position: soldier.position, aim_yaw: soldier.aim_yaw, aim_pitch: soldier.aim_pitch,
-                team: c.team.max(0.) as u32, alive: body.alive && !body.combat.dead, health: body.combat.health, seat });
+                team: c.team.max(0.) as u32, alive: body.alive && !body.combat.dead, seat });
         }
         None
     }
@@ -872,11 +864,7 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
         crate::units::native::ordnance_cast_in(w, world_id,[at.x,at.y,at.z],[0.,-1.,0.],12.,Some(body),true,false)
             .map(|hit|(three::Vector3::new(hit.point[0],hit.point[1],hit.point[2]),three::Vector3::new(hit.normal[0],hit.normal[1],hit.normal[2])))
     });
-    // A connection's first body is placed before the mission script's post-load hands out the
-    // opening posts (Hoth gives the Empire its first two there): with no post of its own yet it
-    // stands at the world's fallback post until the spawn screen removes it.
-    let index=choices.choose(team,post,|a,b|f3::relation_in(&world.services.w.units,a,b),||0.5)
-        .or_else(||previous.is_none().then(||choices.fallback(team)).flatten())?;
+    let index=choices.choose(team,post,|a,b|f3::relation_in(&world.services.w.units,a,b),||0.5)?;
     let point=choices.point_with(&shell,index,team,&mut world,|world,a,b|f3::relation_in(&world.services.w.units,a,b),||(ordinal*0.381966)%1.0)?;
     let name=choices.name(index);
     Some((point, name))

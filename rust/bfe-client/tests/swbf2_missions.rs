@@ -7,8 +7,7 @@
 //!
 //! `BFE_SWBF2_PREPARED` names the prepared 2005 content (`<content>/swbf2/.content`),
 //! `BFE_MISSION` the mission (`map:era:mode`, for example `kas2:cw:con`); `BFE_MISSION_SEED`
-//! (default 1), `BFE_MISSION_SIDE` (the player's side, `rep`/`cis` or `all`/`imp`; default team one's),
-//! `BFE_MISSION_TICKS` (default 3,600, one minute) and `BFE_MISSION_BOTS` (bots per
+//! (default 1), `BFE_MISSION_TICKS` (default 3,600, one minute) and `BFE_MISSION_BOTS` (bots per
 //! team, default the mission's own), `BFE_MISSION_HEROES=1` (the battle's heroes on, the hero page as it opens)
 //! and `BFE_MISSION_HERO_SECONDS` (the hero unlocking by time instead) are optional;
 //! `BFE_AI_TRACE` prints the bot census and `BFE_BOT_STATES` what every bot did each second.
@@ -76,15 +75,6 @@ struct Report {
     bled: [i32; 2],
     set_down: [i32; 2],
     outcome: String,
-    /// Lives that fell more than [`FALL`] metres below where they began: team, where the life began, its lowest
-    /// point and that tick, and the last tick it was seen alive.
-    falls: Vec<Fall>,
-    /// The lowest height any living soldier reached.
-    lowest: Option<f64>,
-    /// Half-second samples of soldiers on foot standing in a damage region that hurts them, and a few
-    /// such places with the damage a second there.
-    hurt: u32,
-    hurt_at: Vec<([f64; 3], f64)>,
     /// Per vehicle class: most alive at once, samples with a seat held, most seats held at once, boardings
     /// (a character taking a seat of a vehicle it did not sit in the tick before), kills by seated characters,
     /// the farthest a vehicle of the class went from where it was first seen (metres), vehicles lost and vehicles
@@ -144,14 +134,7 @@ impl FlagTrack {
 
 /// A soldier's life as the harness follows it: first tick seen and where, the farthest it went, the last
 /// tick seen, its team, and whether it ever sat.
-struct Life { first: u32, origin: [f64; 3], farthest: f64, last: u32, team: u32, seated: bool, lowest: [f64; 3], low_tick: u32 }
-
-/// A fall: the soldier's team, where his life began, its lowest point and that tick, and the last tick he was
-/// seen alive.
-struct Fall { team: u32, from: [f64; 3], lowest: [f64; 3], tick: u32, last: u32 }
-
-/// A life whose soldier went more than this many metres below where it began: a fall out of the world.
-const FALL: f64 = 40.0;
+struct Life { first: u32, origin: [f64; 3], farthest: f64, last: u32, team: u32, seated: bool }
 
 impl Report {
     fn line(&self, mission: &str, seed: u32) -> String {
@@ -169,13 +152,6 @@ impl Report {
         let _ = write!(out, ",\"still\":{:?},\"postsFirst\":{:?},\"postsLast\":{:?},\"ticketsFirst\":{},\"ticketsLast\":{},\"mostBleed\":{:?},\"bled\":{:?},\"setDown\":{:?},\"outcome\":{}",
             self.still, self.posts_first, self.posts_last, tickets(self.tickets_first), tickets(self.tickets_last), self.most_bleed,
             self.bled, self.set_down, quoted(&self.outcome));
-        let spot = |p: [f64; 3]| format!("[{:.0},{:.0},{:.0}]", p[0], p[1], p[2]);
-        let falls: Vec<String> = self.falls.iter().take(12).map(|f|
-            format!("{{\"team\":{},\"from\":{},\"lowest\":{},\"tick\":{},\"lastAlive\":{}}}", f.team, spot(f.from), spot(f.lowest), f.tick, f.last)).collect();
-        let _ = write!(out, ",\"lowest\":{},\"fallCount\":{},\"falls\":[{}]", self.lowest.map_or("null".into(), |l| format!("{l:.1}")),
-            self.falls.len(), falls.join(","));
-        let hurt: Vec<String> = self.hurt_at.iter().map(|(p, rate)| format!("{{\"at\":{},\"rate\":{rate}}}", spot(*p))).collect();
-        let _ = write!(out, ",\"hurt\":{},\"hurtAt\":[{}]", self.hurt, hurt.join(","));
         let vehicles: Vec<String> = self.vehicles.iter().map(|(class, v)| format!("{}:{v:?}", quoted(class))).collect();
         let _ = write!(out, ",\"vehicles\":{{{}}}", vehicles.join(","));
         if !self.flags.is_empty() {
@@ -210,9 +186,7 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         family: bfe_content::GameFamily::Swbf2,
         map: map.into(),
         mode: mode.into(),
-        // BFE_MISSION_SIDE plays the other side (`cis` or `imp`); team one's side by default.
-        side: std::env::var("BFE_MISSION_SIDE").ok().filter(|s| !s.is_empty())
-            .unwrap_or_else(|| if era == "cw" { "rep" } else { "all" }.into()),
+        side: if era == "cw" { "rep" } else { "all" }.into(),
         seed,
         ..Default::default()
     };
@@ -254,9 +228,6 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     let mut lives: std::collections::HashMap<(u32, u32, u32), Life> = std::collections::HashMap::new();
     let mut soldiers = Vec::new();
     let trace_vehicles = std::env::var_os("BFE_MISSION_VEHICLES").is_some();
-    // BFE_MISSION_TRACK=x,z,radius,ticks: every soldier within the radius of the spot, each tick, up to that tick.
-    let track: Option<Vec<f64>> = std::env::var("BFE_MISSION_TRACK").ok()
-        .map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 4);
     let mut origins: std::collections::HashMap<u32, [f64; 3]> = std::collections::HashMap::new();
     let mut hull_alive: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
     let mut seated: std::collections::HashMap<u32, (u32, f64)> = std::collections::HashMap::new();
@@ -273,29 +244,6 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         if let [x, z, r] = v[..] { states.spot = Some([x, z, r]); }
     }
     if let Some(states) = states.as_mut() { states.post_log = std::env::var_os("BFE_BOT_POSTS").is_some(); }
-    // BFE_MISSION_GROUND=x,z: the terrain height under the spot in each collision world, searched down from 500 m;
-    // x0,z0,x1,z1,step: world 0's heights over that grid, a row of z a line.
-    if let Some(spot) = std::env::var("BFE_MISSION_GROUND").ok()
-        .map(|v| v.split(',').filter_map(|n| n.parse::<f64>().ok()).collect::<Vec<_>>()) {
-        if spot.len() == 2 {
-            for world in 0..4 {
-                println!("GROUND world {world} at [{},{}]: {:?}", spot[0], spot[1], context.collision_ground(world, spot[0], spot[1], 500.0));
-            }
-        } else if spot.len() == 5 && spot[4] > 0.0 {
-            let mut z = spot[1];
-            while z <= spot[3] {
-                let mut row = format!("GROUND z {z:.0}:");
-                let mut x = spot[0];
-                while x <= spot[2] {
-                    let h = context.collision_ground(0, x, z, 500.0).ok().flatten().map_or("-".into(), |(h, _)| format!("{h:.1}"));
-                    let _ = write!(row, " {h}");
-                    x += spot[4];
-                }
-                println!("{row}");
-                z += spot[4];
-            }
-        }
-    }
     for tick in 1..=ticks {
         if let Err(error) = runtime.step_into_slot(&mut slot) {
             report.error = Some(format!("tick {tick}: {error}"));
@@ -314,13 +262,6 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             }
         }
         let observed = context.owned(|world| {
-            if let Some(near) = &track {
-                for (slot, life, team, at) in world.soldier_spots() {
-                    if (at[0] - near[0]).hypot(at[2] - near[1]) < near[2] && tick as f64 <= near[3] {
-                        println!("TRACK tick {tick} unit {slot}/{life} team {team} at [{:.2},{:.2},{:.2}]", at[0], at[1], at[2]);
-                    }
-                }
-            }
             for (slot, life, _, at) in world.soldier_spots() {
                 began.entry((slot, life.max(0.) as u32)).or_insert((tick, at[0], at[2]));
                 if tick == 3_600 {
@@ -429,22 +370,11 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
                 world.living_soldiers(&mut soldiers);
                 for s in &soldiers {
                     let life = lives.entry((s.character, s.body.0, s.body.1)).or_insert(Life {
-                        first: tick, origin: s.position, farthest: 0.0, last: tick, team: s.team, seated: false,
-                        lowest: s.position, low_tick: tick });
+                        first: tick, origin: s.position, farthest: 0.0, last: tick, team: s.team, seated: false });
                     let d = ((s.position[0] - life.origin[0]).powi(2) + (s.position[2] - life.origin[2]).powi(2)).sqrt();
                     life.farthest = life.farthest.max(d);
                     life.last = tick;
                     life.seated |= s.seated;
-                    // A soldier on foot only: a craft's crew may fly lower than where they began.
-                    if s.seated { continue; }
-                    if s.position[1] < life.lowest[1] { life.lowest = s.position; life.low_tick = tick; }
-                    // A soldier's body as a sphere of 0.9 m about his middle, a metre over his feet.
-                    let rate = world.region_damage_at([s.position[0], s.position[1] + 1.0, s.position[2]], 0.9, 0);
-                    if rate > 0.0 {
-                        report.hurt += 1;
-                        if report.hurt_at.len() < 6 { report.hurt_at.push((s.position, rate)); }
-                    }
-                    report.lowest = Some(report.lowest.map_or(s.position[1], |low| low.min(s.position[1])));
                 }
             }
             if let Some(ctf) = world.event_rules().and_then(|rules| rules.ctf()) {
@@ -528,10 +458,6 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             if trace_vehicles { println!("STILL team {} from tick {} at [{:.0},{:.0},{:.0}]", life.team, life.first, life.origin[0], life.origin[1], life.origin[2]); }
         }
     }
-    let mut falls: Vec<_> = lives.values().filter(|life| life.origin[1] - life.lowest[1] > FALL)
-        .map(|life| Fall { team: life.team, from: life.origin, lowest: life.lowest, tick: life.low_tick, last: life.last }).collect();
-    falls.sort_by_key(|fall| fall.tick);
-    report.falls = falls;
     if report.diagnostics.is_empty() {
         if let Ok(Some(text)) = context.owned(|world| world.mission_view().map(|view| diagnostics(&view.host.diagnostics))) {
             report.diagnostics = text;

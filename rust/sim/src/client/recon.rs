@@ -134,7 +134,7 @@ impl Session {
         // water cells to this simulation module, even on maps with no hulls.
         // Only its oscillating level changes during play; import that scalar
         // with the checkpoint rather than rebuilding a water object per tick.
-        let map = MapRules { water: None, level: f64::NAN, kill_y: -500., regions: Vec::new(), damage: Vec::new(), named: Vec::new(), scripted: Vec::new() };
+        let map = MapRules { water: None, level: f64::NAN, kill_y: -500., regions: Vec::new() };
         Ok(Self {
             authority,
             store,

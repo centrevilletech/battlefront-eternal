@@ -198,8 +198,6 @@ pub trait RuleActions {
     fn object_alive(&mut self, object: &ObjectHandle) -> RuleResult<bool> { Ok(self.object_state(object)?.alive) }
     fn object_shields(&mut self, _object: &ObjectHandle) -> RuleResult<(f64, f64, f64)> { Err(RuleError::NotAvailable) }
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
-    /// AddDeathRegion (`add`) or RemoveRegion: a 2005 mission script's deadly regions.
-    fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_passage_barrier(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_planning_arcs(&mut self, _name: &str, _blocked: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_property(&mut self, _object: &ObjectHandle, _property: ObjectProperty) -> RuleResult<()> { Err(RuleError::NotAvailable) }
@@ -747,12 +745,6 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn add_landing_region(&mut self, name: &str) -> RuleResult<()> {
         self.check_command()?;
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.add_landing_region(name)?;
-        self.commands_used += 1;
-        Ok(())
-    }
-    fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
-        self.check_command()?;
-        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.script_death_region(name, add)?;
         self.commands_used += 1;
         Ok(())
     }

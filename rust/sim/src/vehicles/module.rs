@@ -816,15 +816,6 @@ impl VehicleWorld for JsWorld<'_, '_> {
             world_ctx.fleet.map.as_mut().expect("the vehicle map rules").in_death_region(position)
     }
 
-    fn region_damage(&mut self, hull: usize, center: &Vector3, radius: f64) -> f64 { let world_ctx = &mut *self.world_ctx;
-            let Some(map) = world_ctx.fleet.map.as_ref() else { return 0.0 };
-            if map.damage.is_empty() { return 0.0; }
-            let reference = f2::hull_reference_in(world_ctx, hull);
-            // A hull's HealthType; a vehicle's own when the battle prepared none for it.
-            let kind = crate::units::f3_hulls::health_kind_in(&world_ctx.units, reference).unwrap_or(3) as usize;
-            world_ctx.fleet.map.as_ref().map_or(0.0, |map| map.region_damage(center, radius, kind))
-    }
-
     fn damaged(&mut self, hull: usize, amount: f64, attacker: &OrdnanceOwner) { let world_ctx = &mut *self.world_ctx;
             if let Some(services) = &mut self.services {
                 use crate::vehicles::damage::HullDamageWorld;

@@ -125,8 +125,6 @@ pub trait VehicleWorld {
     fn has_water(&mut self) -> bool;
     /// Whether a point is in one of the map's death regions.
     fn in_death_region(&mut self, position: &Vector3) -> bool;
-    /// The damage a second a 2005 damage region the hull's bounding sphere reaches into does to its kind of health.
-    fn region_damage(&mut self, _hull: usize, _center: &Vector3, _radius: f64) -> f64 { 0.0 }
     /// The battle's hook: a hull took `amount`, credited to `attacker`.
     fn damaged(&mut self, hull: usize, amount: f64, attacker: &crate::gen::OrdnanceOwner);
     /// Vehicles.destroyedCrew: the bots aboard a destroyed hull let go and killed.
