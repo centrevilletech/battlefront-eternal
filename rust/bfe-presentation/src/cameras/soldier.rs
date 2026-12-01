@@ -92,6 +92,8 @@ pub struct Soldier {
     clear_slots: [f64; 5],
     clear_slot: u8,
     clear_smooth: f64,
+    /// The feet height of the last frame (`Input::rise`).
+    feet_y: f64,
 }
 pub struct Input {
     pub feet: V,
@@ -108,6 +110,11 @@ pub struct Input {
     /// 1/s: the rate at which the chase camera's place follows its rest place
     /// along the aim and up and down (0: it keeps up at once).
     pub follow: f64,
+    /// 1/s: with no `follow`, the rate at which the chase camera's height
+    /// catches up with the soldier when he rises above it (a jump, a step
+    /// up, a slope), halved when prone; when he drops below it the camera
+    /// keeps up at once (0: it always keeps up at once).
+    pub rise: f64,
 }
 pub fn v(a: [f64; 3]) -> V {
     V::new(a[0], a[1], a[2])
@@ -265,8 +272,19 @@ impl Soldier {
             // droideka unfolding at speed). Sideways it keeps up at once: the
             // reticle stays in the middle across, on the shot's line.
             let rest = cam.p;
-            self.lag = if fresh || input.follow <= 0.0 {
+            let climbed = input.feet.y - self.feet_y;
+            self.feet_y = input.feet.y;
+            self.lag = if fresh || (input.follow <= 0.0 && input.rise <= 0.0) {
                 V::new(0.0, 0.0, 0.0)
+            } else if input.follow <= 0.0 {
+                // The 2004 game's own soldier: the camera's height trails him
+                // as he rises (most visibly in a jump, where he climbs up the
+                // screen and comes back down onto his place before he lands)
+                // and never hangs above him. A stance change keeps its own
+                // easing (the section above), so only his feet count here.
+                let rate = input.rise * if input.posture == 2 { 0.5 } else { 1.0 };
+                let below = (self.lag.y - climbed).min(0.0) * M::exp(-rate * dt);
+                V::new(0.0, below, 0.0)
             } else {
                 let (sin, cos) = (M::sin(input.yaw), M::cos(input.yaw));
                 let left = add(self.lag, sub(self.rest, rest));

@@ -195,7 +195,7 @@ fn a_droideka_camera_glides_to_rest_when_its_ball_stops_dead() {
     let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 1.5, near: 0.3, far: 1000. };
     let mut camera = soldier::Soldier::new();
     let input = |z: f64| soldier::Input {
-        feet: Vector3::new(0., 0., z), yaw: 0., pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 27.,
+        feet: Vector3::new(0., 0., z), yaw: 0., pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 27., rise: 0.,
     };
     let dt = 1. / 60.;
     let mut z = 0.;
@@ -219,6 +219,42 @@ fn a_droideka_camera_glides_to_rest_when_its_ball_stops_dead() {
     let steps: Vec<f64> = gaps.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert!(steps.iter().all(|step| *step > 0.0) && steps.windows(2).all(|pair| pair[1] < pair[0]), "{steps:?}");
     assert!((gaps[12] - settled).abs() < 0.01, "at rest behind the body within 12 frames: {gaps:?}, settled {settled}");
+}
+
+// A 2004 soldier's jump: the camera's height climbs after him on the way up,
+// so he rises up the screen, and closes on him as he comes back down; it never
+// hangs above him, so he lands on his place with no dip; sideways and along
+// the aim it keeps up at once.
+#[test]
+fn a_2004_soldier_camera_climbs_after_his_jump_and_never_hangs_above_him() {
+    use bfe_presentation::cameras::{motion::Motion, soldier, Camera};
+    let (def, motion) = (soldier::Def::default(), Motion::default());
+    let mut world = World { casts: 0, random: 0, wall: false };
+    let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 1.5, near: 0.3, far: 1000. };
+    let mut camera = soldier::Soldier::new();
+    let input = |y: f64, z: f64| soldier::Input {
+        feet: Vector3::new(0., y, z), yaw: 0., pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., rise: 15.,
+    };
+    let dt = 1. / 60.;
+    camera.frame::<V8, _>(dt, &input(0., 0.), &def, &motion, &mut cam, &mut world);
+    let rest = cam.p;
+    // Take-off at 8 m/s under 18 m/s/s, walking forward at 1 m/s.
+    let (mut gaps, mut t) = (Vec::new(), 0.0);
+    loop {
+        t += dt;
+        let y: f64 = (8. * t - 9. * t * t).max(0.);
+        let z = t;
+        camera.frame::<V8, _>(dt, &input(y, z), &def, &motion, &mut cam, &mut world);
+        assert!(cam.p.x.abs() < 1e-9 && (cam.p.z - (rest.z + z)).abs() < 1e-9, "sideways and along the aim at once");
+        gaps.push(cam.p.y - (rest.y + y));
+        if y == 0. {
+            break;
+        }
+    }
+    let low = gaps.iter().cloned().fold(0., f64::min);
+    assert!(low < -0.3, "the camera trails him on the way up: {low}");
+    assert!(gaps.iter().all(|gap| *gap <= 1e-12), "never above him: {gaps:?}");
+    assert!(gaps.last().unwrap().abs() < 1e-12, "lands on his place: {gaps:?}");
 }
 
 struct BoxWorld {
@@ -330,6 +366,7 @@ fn swbf2_soldier_camera_round_robin_rays_and_frame_filter() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
+        rise: 0.0,
     };
     let dt = 1.0 / 60.0;
     let pivot = Vector3::new(0.0, 1.55, 0.0);
@@ -548,6 +585,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
             eye: None,
             crouch: 0.0,
             follow: 0.0,
+            rise: 0.0,
         };
         TRACK.with(|f| f.set(true));
         let before = ALLOCS.with(Cell::get);
@@ -593,6 +631,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
+        rise: 0.0,
     };
     soldier_2004.frame::<V8, _>(dt, &back_input, &def, &motion, &mut cam_2004, &mut wall_only);
     assert!(
@@ -634,6 +673,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
             eye: None,
             crouch: 0.0,
             follow: 0.0,
+            rise: 0.0,
         };
         door_cam.frame::<V8, _>(dt, &input, &def, &motion, &mut cam, &mut doorway);
         assert_game_properties(
@@ -662,6 +702,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
+        rise: 0.0,
     };
     for step in 0..10 {
         angled_cam.frame::<V8, _>(dt, &angled_input, &def, &motion, &mut cam, &mut wall_only);
@@ -711,6 +752,7 @@ fn swbf2_soldier_camera_boom_shorter_than_near_casts_back_past_track_center() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
+        rise: 0.0,
     };
     let mut camera = soldier::Soldier::new();
     camera.near_clearance = true;
@@ -789,6 +831,7 @@ fn a_thrown_soldiers_chase_camera_stays_in_front_of_a_wall_within_the_sweeps_bou
                 eye: None,
                 crouch: 0.0,
                 follow: 0.0,
+                rise: 0.0,
             };
             camera.frame::<V8, _>(dt, &input, &def, &Motion::default(), &mut cam, &mut world);
             let section = def.sections[0];
@@ -836,6 +879,7 @@ fn a_2005_soldiers_chase_camera_eases_its_place_at_thirty_a_second_and_never_tra
         eye: None,
         crouch: 0.0,
         follow: 0.0,
+        rise: 0.0,
     };
     let target = |x: f64, cam: &Camera| {
         let pivot = soldier::pivot::<V8>(Vector3::new(x, 0.0, 0.0), 0.0, soldier::v(section.center));
