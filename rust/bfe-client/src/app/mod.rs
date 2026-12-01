@@ -2899,6 +2899,11 @@ impl StandaloneWindowApp {
             self.curtain.step(close, elapsed_dt);
         }
         self.show_curtain();
+        // A menu row under the resting pointer is highlighted as the menus come up out of black:
+        // no tick for it (back from a battle it clicked twice as the menus appeared).
+        if let Some(shell) = &mut self.shell {
+            shell.app.quiet_selection = self.curtain.level() > 0.;
+        }
 
         // RESOLUTION: count down an untried choice's 15 seconds, then put the chosen mode on the display
         // while full screen and focused (the desktop's otherwise).
