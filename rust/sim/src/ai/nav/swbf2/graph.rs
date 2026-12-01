@@ -27,6 +27,9 @@ pub(super) const MAX_DELTA_BYTES: usize = 32 * 1024 * 1024;
 /// shortest-path routing so equivalent flat ground routes are preferred.
 const JUMP_ARC_PENALTY: f64 = 2.5;
 const JET_JUMP_ARC_PENALTY: f64 = 4.0;
+/// A hub or arc whose height is more than this above or below a point lies on another level (a deck above or
+/// below): the point attaches to one on its own level when there is one.
+const LEVEL_REACH: f64 = 4.0;
 
 /// Maximum candidate hubs tested against world collision during nearest-hub
 /// attachment so collision work remains strictly bounded.
@@ -695,13 +698,37 @@ impl Swbf2Graph {
             && (!arc.jet_jump() || can_jet)
     }
 
+    /// Whether `hub` lies on `p`'s level: its height within [`LEVEL_REACH`] of the point.
+    fn hub_level(hub: &Swbf2Hub, p: Vec3) -> bool {
+        v8math::abs(hub.y - p.y) <= LEVEL_REACH
+    }
+
+    /// Whether `arc`'s height where `p` lies along it is within [`LEVEL_REACH`] of the point.
+    fn arc_level(&self, arc: &Swbf2Arc, p: Vec3) -> bool {
+        let a = &self.hubs[arc.start];
+        let b = &self.hubs[arc.end];
+        let (abx, abz) = (b.x - a.x, b.z - a.z);
+        let len2 = abx * abx + abz * abz;
+        let t = if len2 > 1e-8 {
+            v8math::min(v8math::max((abx * (p.x - a.x) + abz * (p.z - a.z)) / len2, 0.0), 1.0)
+        } else {
+            0.0
+        };
+        v8math::abs(a.y + t * (b.y - a.y) - p.y) <= LEVEL_REACH
+    }
+
     /// Nearest unblocked arc for `(mask, can_jet)` on the 2D XZ plane.
     pub fn nearest_arc_2d(&self, p: Vec3, mask: u32, can_jet: bool) -> Option<usize> {
+        self.nearest_arc_on(p, mask, can_jet, false)
+    }
+
+    /// [`Self::nearest_arc_2d`], kept to arcs on `p`'s level when `level`.
+    fn nearest_arc_on(&self, p: Vec3, mask: u32, can_jet: bool, level: bool) -> Option<usize> {
         let mut best_gap = f64::INFINITY;
         let mut best_one_way = true;
         let mut found = None;
         for arc in &self.arcs {
-            if !self.arc_usable(arc, mask, can_jet) {
+            if !self.arc_usable(arc, mask, can_jet) || (level && !self.arc_level(arc, p)) {
                 continue;
             }
             let gap = self.corridor_gap_2d(arc.index, p);
@@ -718,12 +745,26 @@ impl Swbf2Graph {
 
     /// Attach `p` to the 2005 planning graph on the 2D XZ plane:
     /// kind 1 = smallest containing hub disc, kind 2 = smallest containing
-    /// tapered arc corridor, kind 0 = nearest unblocked arc.
+    /// tapered arc corridor, kind 0 = nearest unblocked arc. Hubs and arcs on
+    /// the point's own level are tried first; only when none of them takes the
+    /// point does it attach on the flat alone (to a deck above or below).
     pub fn attach_2d(&self, p: Vec3, mask: u32, can_jet: bool) -> Swbf2Attach {
+        let levelled = self.attach_on(p, mask, can_jet, true);
+        if levelled.hub.is_some() || levelled.arc.is_some() {
+            return levelled;
+        }
+        self.attach_on(p, mask, can_jet, false)
+    }
+
+    fn attach_on(&self, p: Vec3, mask: u32, can_jet: bool, level: bool) -> Swbf2Attach {
         let mut out = Swbf2Attach::default();
         let mut best = f64::INFINITY;
         for hub in &self.hubs {
-            if !hub.valid || (hub.mask & mask) == 0 || hub.radius >= best {
+            if !hub.valid
+                || (hub.mask & mask) == 0
+                || hub.radius >= best
+                || (level && !Self::hub_level(hub, p))
+            {
                 continue;
             }
             if self.contains_hub_2d(hub.index, p) {
@@ -737,7 +778,7 @@ impl Swbf2Graph {
         }
         best = f64::INFINITY;
         for arc in &self.arcs {
-            if !self.arc_usable(arc, mask, can_jet) {
+            if !self.arc_usable(arc, mask, can_jet) || (level && !self.arc_level(arc, p)) {
                 continue;
             }
             let sum = f32(self.hubs[arc.start].radius + self.hubs[arc.end].radius);
@@ -755,7 +796,7 @@ impl Swbf2Graph {
         // inside its disc so disconnected island goals are recognized.
         best = f64::INFINITY;
         for hub in &self.hubs {
-            if !hub.valid || hub.mask != 0 || hub.radius >= best {
+            if !hub.valid || hub.mask != 0 || hub.radius >= best || (level && !Self::hub_level(hub, p)) {
                 continue;
             }
             if self.contains_hub_2d(hub.index, p) {
@@ -767,7 +808,7 @@ impl Swbf2Graph {
             out.kind = 1;
             return out;
         }
-        out.arc = self.nearest_arc_2d(p, mask, can_jet);
+        out.arc = self.nearest_arc_on(p, mask, can_jet, level);
         out
     }
 
@@ -787,11 +828,13 @@ impl Swbf2Graph {
             if let Some(first) = primary {
                 if (self.hubs[first].mask & mask) != 0 {
                     let mut best = f64::INFINITY;
+                    let level = Self::hub_level(&self.hubs[first], p);
                     for hub in &self.hubs {
                         if hub.index == first
                             || !hub.valid
                             || (hub.mask & mask) == 0
                             || hub.radius >= best
+                            || (level && !Self::hub_level(hub, p))
                         {
                             continue;
                         }
