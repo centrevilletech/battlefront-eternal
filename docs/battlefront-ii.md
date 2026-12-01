@@ -1,7 +1,7 @@
 # Battlefront II (2005) support: design and work plan
 
-Battlefront II (2005) is playable: the README lists the 89 missions the app
-offers and the known gaps. This page
+Battlefront II (2005) is playable: the README lists the 87 missions of 89 the
+app offers, the two it holds back and the known gaps. This page
 is the design and work plan the support was built from. It extends the "Two
 games from day one" section of [MULTIPLAYER.md](../MULTIPLAYER.md) into
 concrete work and names the code that had to change. Much of what it
