@@ -798,9 +798,11 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
     let mut shown_apart: Vec<f64> = Vec::new();
     let (mut walk, mut stood, mut detour, mut side, mut boarded_at) = (0u32, [0.; 3], 0u32, 1.0_f64, None::<u32>);
     let (mut drive, mut ticks, mut hull) = (0u32, 0u32, None::<(f64, f64)>);
+    let mut heading = String::new();
+    let trace = std::env::var_os("BFE_WALKER_TRACE").is_some();
     let start = Instant::now();
     while drive < 900 {
-        assert!(start.elapsed() < Duration::from_secs(120), "timed out: walked {walk} ticks, boarded {boarded_at:?}, drove {drive}");
+        assert!(start.elapsed() < Duration::from_secs(120), "timed out: walked {walk} ticks, boarded {boarded_at:?}, drove {drive}; {heading}");
         let sent = driver.turn(|rx| {
             let mut cmd = ClientCommand::default();
             let mut look = ClientLook::default();
@@ -813,6 +815,8 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
                 if let Some(row) = rx.active().filter(|row| row[r::KIND] == f64::from(k::VEHICLE)).min_by(|a, b| apart(a).total_cmp(&apart(b))) {
                     let (dx, dz) = (row[r::POSITION] - me[0], row[r::POSITION + 2] - me[2]);
                     let distance = dx.hypot(dz);
+                    heading = format!("team {} at {me:.1?} to hull {} class {} team {} at {:.1?}, {distance:.1} m", rx.own.team, row[r::ID], row[r::CLASS_ID], row[r::TEAM], [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]]);
+                    if trace && walk % 300 == 0 { eprintln!("WALKER walking {walk}: {heading}"); }
                     if walk % 60 == 59 {
                         if detour == 0 && distance > 7. && (me[0] - stood[0]).hypot(me[2] - stood[2]) < 0.5 { (side, detour) = (-side, 90); }
                         stood = me;
