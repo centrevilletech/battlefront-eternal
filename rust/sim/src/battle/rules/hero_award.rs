@@ -604,11 +604,10 @@ fn award_draw(draw: &mut u32, below: usize) -> usize {
     ((*draw >> 8) as usize) % below.max(1)
 }
 
+/// The award changes a character's class and never its name: the hero's name shows while a life is
+/// that hero, by its class.
 fn set_class(w: &mut World, character: Ref<Character>, index: f64) {
-    let battle = &w.battle;
-    spawning::set_class_named(&mut w.sim.store, character, index, &w.sim.strings, |class| {
-        super::super::f4_core::mission_hero_name(battle, class)
-    });
+    spawning::set_class_named(&mut w.sim.store, character, index, &w.sim.strings, |_| None);
 }
 
 #[cfg(test)]

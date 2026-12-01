@@ -176,7 +176,12 @@ impl<S: Services> SpawningWorld for World<'_, S> {
     fn force_kill(&mut self, s: &mut Store, _: Ref<Character>, r: Ref<Unit>) { self.services.kill(s,r); }
     fn request_objective(&mut self, s: &mut Store, r: Ref<Character>) { super::fleet_posts::refresh_posts(s,&mut self.prepared.pads);self.services.request_objective(s,r); }
     fn republish(&mut self, s: &mut Store, r: Ref<Character>) { super::fleet_posts::refresh_posts(s,&mut self.prepared.pads);self.services.republish(s,r); }
-    fn hero_name(&mut self, class: StrId) -> Option<StrId> { self.prepared.hero_names.get(class.0 as usize).copied().flatten() }
+    // A scripted (2005) battle never renames a character for its hero class: the screens show the
+    // hero's name while a life is that hero, by its class, and its own name otherwise.
+    fn hero_name(&mut self, class: StrId) -> Option<StrId> {
+        if self.services.rule_events().is_some() { return None; }
+        self.prepared.hero_names.get(class.0 as usize).copied().flatten()
+    }
     fn spawn_unit(&mut self, s: &mut Store, r: Ref<Character>, class: Option<StrId>, post: SpawnPost, at: [f64;3], yaw: Option<f64>) -> Option<Ref<Unit>> {
         super::fleet_posts::refresh_posts(s,&mut self.prepared.pads);
         self.services.spawn(s,r,class,post,at,yaw)

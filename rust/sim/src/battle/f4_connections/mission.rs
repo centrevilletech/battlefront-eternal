@@ -3,7 +3,7 @@
 //! a body: the local player's, and every player's of a server's battle.
 use super::{wire_character_in, Entry};
 use crate::{
-    battle::{f4_core, spawning},
+    battle::spawning,
     gen::*,
     store::{Ref, StrId},
     world::owner::World,
@@ -193,7 +193,8 @@ pub(super) fn request(
             ..Default::default()
         },
         &w.sim.strings,
-        |class| f4_core::mission_hero_name(&w.battle, class),
+        // A 2005 player keeps his name as the hero: the screens show the hero's by his class.
+        |_| None,
     );
     entry.view.class_name = Some(class);
     true
