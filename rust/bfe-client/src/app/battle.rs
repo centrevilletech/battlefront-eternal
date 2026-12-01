@@ -3494,6 +3494,7 @@ impl BattleController {
             self.sync_ports_cold(&settings.player.profile_name);
         }
         self.step_spawn_wait(dt);
+        let spawn_waiting_hidden = self.spawn_waiting_hidden();
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
@@ -3502,7 +3503,7 @@ impl BattleController {
             }
             screen.set_theme(&self.pause_page.theme);
             screen.apply_bindings(&settings.interface);
-            let waiting_board = self.spawn_waiting_hidden() && screen.screens.menu.board;
+            let waiting_board = spawn_waiting_hidden && screen.screens.menu.board;
             (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && (!self.spawn_ctrl.is_open() || waiting_board) && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
@@ -4179,13 +4180,15 @@ impl BattleController {
             && !self.pause_menu.is_open
             && matches!(code, "KeyT" | "KeyY")
         {
+            let spawn_shown = self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden();
+            let board_open = self.any_board_open();
             let act = route_battle_key(
                 code,
                 repeat,
                 false,
                 &mut self.chat,
-                self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden(),
-                self.any_board_open(),
+                spawn_shown,
+                board_open,
                 self.pause_menu.is_open,
                 self.elapsed_s * 1000.0,
             );
