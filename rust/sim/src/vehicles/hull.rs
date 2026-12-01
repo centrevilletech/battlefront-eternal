@@ -494,7 +494,8 @@ impl Hull {
     fn turn_speed(&self, input: &Input, keyboard_steers: bool) -> f64 {
         let Some([stopped, forward, boost]) = self.turn_speeds else { return self.turn_rate };
         let side = if keyboard_steers { 0.0 } else { or_zero(input.right) };
-        let pushed = or_zero(input.forward).powi(2) + side * side > THRUST_SQUARED;
+        let forward = or_zero(input.forward);
+        let pushed = forward * forward + side * side > THRUST_SQUARED;
         if self.boosting { boost } else if pushed { forward } else { stopped }
     }
 
