@@ -5885,3 +5885,56 @@ fn a_soldier_touching_a_wall_ahead_keeps_steering_at_his_node_and_does_not_swing
         assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "tick {tick}: steering at the node, not aside: {target:?}");
     }
 }
+
+#[test]
+fn soldier_advances_waypoint_on_horizontal_circle_without_four_cm_or_height_hold() {
+    // A soldier following a two-arc route enters the intermediate hub's one-metre
+    // horizontal circle while standing 0.8 m above the hub's elevation (such as a
+    // ramp lip or raised curb) and 0.6 m shy of its exact centre. The path follower
+    // completes the leg on the flat instead of holding the soldier at the waypoint.
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[
+            {"position":[0,0,0],"radius":2},
+            {"position":[10,0,0],"radius":2},
+            {"position":[10,0,12],"radius":2}
+        ],
+        "arcs":[
+            {"start":0,"end":1,"filterFlags":1},
+            {"start":1,"end":2,"filterFlags":1}
+        ]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let ctrl = nav.new_control();
+    let mut h = Swbf2GroundGoto::new(ctrl);
+    let mut world = TestWorld::new(53);
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10.0, 0.0, 12.0), GotoMode::Route);
+    assert_eq!(h.cursor.as_ref().unwrap().waypoint, Vec3::new(10.0, 0.0, 0.0));
+
+    // Place the soldier 0.6 m short horizontally and 0.8 m above the intermediate node.
+    unit.position = Vec3::new(9.4, 0.8, 0.0);
+    world.time += 1.0 / 60.0;
+    let _ = nav.swbf2_navigation_input(ctrl, &mut unit, 1.0 / 60.0, None, true, &mut world);
+    assert!(
+        nav.controls[ctrl].executor.is_none(),
+        "path follower must complete the leg inside its one-metre horizontal arrival circle"
+    );
+
+    // Next tick advances straight onto hub 2, then onto the final destination
+    // leg, and entering the goal circle at an offset height arrives cleanly
+    // without a four-centimetre hold.
+    world.time += 1.0 / 60.0;
+    nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+    assert_eq!(h.cursor.as_ref().unwrap().waypoint, Vec3::new(10.0, 0.0, 12.0));
+    unit.position = Vec3::new(10.0, 0.8, 11.4);
+    world.time += 1.0 / 60.0;
+    let _ = nav.swbf2_navigation_input(ctrl, &mut unit, 1.0 / 60.0, None, true, &mut world);
+    assert!(nav.controls[ctrl].executor.is_none());
+    world.time += 1.0 / 60.0;
+    nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+    world.time += 1.0 / 60.0;
+    let _ = nav.swbf2_navigation_input(ctrl, &mut unit, 1.0 / 60.0, None, true, &mut world);
+    world.time += 1.0 / 60.0;
+    nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+    assert!(nav.swbf2_ground_arrived(&h), "soldier should arrive on the flat circle");
+}

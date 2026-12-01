@@ -919,7 +919,7 @@ impl CombatAgent {
                 if self.aligned_to(w, &point) {
                     if !self.aligned {
                         self.aligned = true;
-                        self.align_at = f(t + f(0.1));
+                        self.align_at = f(t + f(look_hold(w.uses_swbf2())));
                     } else if self.align_at < t {
                         if self.looks < 2.0 {
                             self.next_look(w);
@@ -1977,9 +1977,20 @@ pub fn in_forward_cone<W: World + ?Sized>(w: &mut W, unit: Obj, point: &Vector3)
     cos_cone < dot32(cm.x, cm.y, cm.z, cn.x, cn.y, cn.z)
 }
 
+/// Seconds a bot looking round after an alert holds each look once it faces it: 0.4 in the 2005
+/// game's combat helper, 0.1 in the 2004 port.
+fn look_hold(swbf2: bool) -> f64 {
+    if swbf2 { 0.4 } else { 0.1 }
+}
+
 #[cfg(test)]
 mod reservation_tests {
     use super::*;
+    #[test]
+    fn a_2005_bot_holds_each_look_round_four_tenths_of_a_second_and_a_2004_bot_a_tenth() {
+        assert_eq!(look_hold(true), 0.4);
+        assert_eq!(look_hold(false), 0.1);
+    }
     #[test]
     fn hint_rings_keep_source_order_duplicates_and_reservation_expiry() {
         let hint=HintView {obj:9,siblings:vec![9,4,4,7,9].into(),..HintView::default()};
