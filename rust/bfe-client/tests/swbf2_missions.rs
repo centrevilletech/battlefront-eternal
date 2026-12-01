@@ -614,8 +614,8 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             let mut slot = 0;
             world.roster_sight(|c| {
                 let t = c.tally.unwrap_or_else(|| bfe_sim::battle::rules::awards::PlayerTally::new(bfe_sim::store::Ref::new(0, 0)));
-                println!("ROSTER {{\"slot\":{slot},\"name\":{},\"team\":{},\"human\":{},\"hero\":{},\"kills\":{},\"deaths\":{},\"flags\":{},\"heroPoints\":{},\"medals\":{:?}}}",
-                    quoted(c.name), c.team, c.human, c.hero, c.kills, c.deaths, t.flags, t.hero_points, t.medals);
+                println!("ROSTER {{\"slot\":{slot},\"name\":{},\"team\":{},\"human\":{},\"hero\":{},\"kills\":{},\"deaths\":{},\"flags\":{},\"heroPoints\":{},\"medals\":{:?},\"progress\":{:?},\"bonus\":{}}}",
+                    quoted(c.name), c.team, c.human, c.hero, c.kills, c.deaths, t.flags, t.hero_points, t.medals, t.progress, t.bonus);
                 slot += 1;
             });
         });
