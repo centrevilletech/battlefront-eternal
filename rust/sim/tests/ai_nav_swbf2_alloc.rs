@@ -308,7 +308,6 @@ fn run<const BOTS: usize>() {
     let dt = 1.0 / 60.0;
     let mut total_routes_completed = 0usize;
     let mut total_distance_queries = 0usize;
-    let mut waits = 0usize;
 
     for tick in 0..120usize {
         nav.swbf2.as_mut().unwrap().begin_tick(tick as u32);
@@ -382,15 +381,14 @@ fn run<const BOTS: usize>() {
                     next_goal,
                     GotoMode::Route,
                 );
-                waits += usize::from(!helpers[i].failed && helpers[i].cursor.is_none());
             }
             // Exercise cross-family route_distance query per bot per tick.
             let q = nav.route_distance(units[i].position, goals[i], 0.5, 1, i % 4 == 0, |a, b| {
                 world.segment_clear(a, b)
             });
-            if i >= 4 {
-                assert_eq!(q.status, bfe_sim::ai::nav::route::RouteStatus::Unknown);
-            } else if q.reachable {
+            // The route planner answers every bot's query in its tick (the floor-survey router it
+            // replaced answered a few a tick and left the rest unknown).
+            if q.reachable {
                 total_distance_queries += 1;
             }
         }
@@ -411,7 +409,6 @@ fn run<const BOTS: usize>() {
         total_distance_queries > 0,
         "expected reachable route_distance queries"
     );
-    assert!(waits > 0, "expected orders that wait for work");
     assert_eq!(
         allocs, 0,
         "2005 navigation allocated {allocs} times during 120 ticks with {BOTS} routing bots (routes completed: {total_routes_completed})"
