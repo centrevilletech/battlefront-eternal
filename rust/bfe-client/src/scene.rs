@@ -1261,7 +1261,7 @@ impl Scene {
                         crate::static_scene::SkyMode::Opaque
                     };
                 }
-                classify_swbf2_sky(mesh, &content.map, &content.textures.images)
+                classify_swbf2_sky(mesh, &content.map, &content.textures)
             })
             .collect();
         let mut used = vec![false; content.textures.images.len()];
@@ -3596,19 +3596,29 @@ fn environment(view: &mut View, map: &serde_json::Value) {
     set(view, "fogRange", &range);
 }
 
+/// Whether a 2005 map's sky has the game's star field (a `Stars` block in its
+/// dome settings): every Space map (the shared Space sky) and Naboo. Content
+/// prepared before `stars` was recorded names Naboo by its map.
+fn swbf2_star_sky(map: &serde_json::Value) -> bool {
+    map["skySource"].is_string()
+        || map["stars"].as_bool().unwrap_or_else(|| map["name"].as_str() == Some("nab2"))
+}
+
 fn classify_swbf2_sky(
     mesh: &bfe_content_native::loader::Mesh,
     map: &serde_json::Value,
-    images: &[bfe_content_native::textures::Image],
+    textures: &bfe_content_native::textures::Library,
 ) -> crate::static_scene::SkyMode {
     use crate::static_scene::SkyMode;
+    let images = &textures.images;
     let layer = mesh.material.record["skyLayer"].as_i64().unwrap_or(0);
-    if layer == 0 && map["skySource"].is_string() {
-        let black_dome = mesh.material.texture.and_then(|id| images.get(id)).is_some_and(|img| {
-            if img.format == bfe_render::texture_format::Format::Rgba {
-                img.data.chunks_exact(4).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
-            } else {
-                img.width <= 8 && img.height <= 8
+    if layer == 0 && swbf2_star_sky(map) {
+        // The stars show where the dome is black. A compressed dome is read
+        // from its original image; a tiny one stands in when that is missing.
+        let black_dome = mesh.material.texture.and_then(|id| images.get(id).map(|img| (id, img))).is_some_and(|(id, img)| {
+            match textures.cpu_pixels(id) {
+                Ok(rgba) => rgba.chunks_exact(4).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0),
+                Err(_) => img.width <= 8 && img.height <= 8,
             }
         });
         if black_dome {
@@ -4166,6 +4176,18 @@ mod online_scene_tests {
         assert!(released.contains("kam1") && !released.contains("swbf2"), "{released}");
         assert_eq!(refused("?map=kam1&side=all&family=swbf2&ai=enhanced&seed=1"), released);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_2005_sky_with_the_games_star_field_draws_its_stars() {
+        // Space reads its sky from the shared Space sky, which has the star field.
+        assert!(swbf2_star_sky(&serde_json::json!({"name": "spa1", "skySource": "space sky"})));
+        // Newer preparations say so for every map; Naboo's night sky has one.
+        assert!(swbf2_star_sky(&serde_json::json!({"name": "nab2", "skySource": null, "stars": true})));
+        assert!(!swbf2_star_sky(&serde_json::json!({"name": "tat3", "skySource": null, "stars": false})));
+        // Older preparations did not record it: Naboo is the one ground map with stars on a black dome.
+        assert!(swbf2_star_sky(&serde_json::json!({"name": "nab2", "skySource": null})));
+        assert!(!swbf2_star_sky(&serde_json::json!({"name": "tan1", "skySource": null})));
     }
 }
 

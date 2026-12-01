@@ -1146,6 +1146,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         "textures": texture_paths,
         "sky": texture_paths.get(sky_texture),
         "skySource": sky_source,
+        # The sky draws the game's star field when its dome settings have a Stars block.
+        "stars": bool(section(dome_info, "Stars")),
         "spawns": base_sec["paths"],
         "paths": base_sec["pathsDetail"],
         "regions": base_regions,
