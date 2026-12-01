@@ -189,7 +189,7 @@ impl Debris {
             for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
                 let count = number(def, "NumChunks");
                 let name = def.get("ChunkGeometryName").and_then(Value::as_str).and_then(|n| n.split_whitespace().next()).unwrap_or("").to_ascii_lowercase();
-                if def.get("base").and_then(Value::as_str) != Some("explosion") || !(count >= 1.) || name.is_empty() {
+                if def.get("base").and_then(Value::as_str) != Some("explosion") || !count.is_finite() || count < 1. || name.is_empty() {
                     continue;
                 }
                 let model = match names.iter().position(|known| *known == name) {
