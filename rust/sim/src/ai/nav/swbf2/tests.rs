@@ -882,16 +882,19 @@ fn oversized_barrier_grid_is_refused_at_load() {
 }
 
 #[test]
-fn short_orders_inside_an_ordinary_corridor_keep_its_direction() {
+fn a_one_way_arc_routes_only_its_way_and_its_corridor_takes_no_point() {
     let data=json::parse_bytes(br#"{"schema":2,"plan":{
         "hubs":[{"position":[0,3,0],"radius":4},{"position":[23,3,0],"radius":4}],
         "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true}]}}"#).unwrap();
     let mut nav=MapNavigation::new_swbf2(&data,None,None,Default::default()).unwrap();
-    let a=Vec3::new(4.,3.,0.5);
-    let b=Vec3::new(19.,3.,0.5);
-    let forward=nav.route_distance(a,b,0.5,1,false,|_,_|true);
-    assert!(forward.reachable && forward.distance == 15.);
+    // Inside the hubs' discs the route keeps the arc's direction.
+    let a=Vec3::new(1.,3.,0.5);
+    let b=Vec3::new(22.,3.,0.5);
+    assert!(nav.route_distance(a,b,0.5,1,false,|_,_|true).reachable);
     assert!(!nav.route_distance(b,a,0.5,1,false,|_,_|true).reachable);
+    // Between the discs, inside the one-way corridor, the game attaches no point: only a plain arc takes a point by
+    // its corridor, and the nearest-arc fallback skips one-way arcs.
+    assert!(!nav.route_distance(Vec3::new(4.,3.,0.5),Vec3::new(19.,3.,0.5),0.5,1,false,|_,_|true).reachable);
 }
 
 #[test]
