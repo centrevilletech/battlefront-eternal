@@ -546,6 +546,10 @@ pub struct Scene {
     is_space: bool,
     light2_data: Option<[f64; shader::LIGHT2_FLOATS]>,
     light_regions: Vec<LightRegionMeta>,
+    region_slots: Vec<usize>,
+    static_locals: Vec<StaticLocal>,
+    local_slots: Option<Vec<usize>>,
+    local_pack_eye: Option<[f64; 3]>,
     active_shadow_region: Option<usize>,
     near_far_plane: f64,
     far_near: f64,
@@ -1807,6 +1811,7 @@ impl Scene {
         environment(&mut camera.view, &content.map);
         let mut light2_data = None;
         let mut light_regions = Vec::new();
+        let mut static_locals = Vec::new();
         if is_swbf2 {
             let shadow_intensity = swbf2_shadow_intensity(content.visual_effects());
             let (l2, regions) = build_light2(&content.map, &content.content.battle.world, shadow_intensity);
@@ -1816,16 +1821,15 @@ impl Scene {
             bridge.r.core.set_light2(&l2);
             light2_data = Some(l2);
             for r in &regions {
-                if r.shadow_dir.is_some() { bridge.r.shadow.statics.regions[r.slot] = Some(r.volume()); }
+                if r.shadow_dir.is_some() && r.slot < SHADOW_REGION_SLOTS {
+                    bridge.r.shadow.statics.regions[r.slot] = Some(r.volume());
+                }
             }
             light_regions = regions;
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
-            let (static_points, point_count) = collect_static_point_lights(&content.map);
-            if point_count > 0 {
-                camera.set_lights(&static_points, point_count);
-            }
+            static_locals = collect_static_locals(&content.map);
             // Space reads its NearSceneRange like every 2005 map: the game's
             // near-scene camera ends at that range and units, craft, their
             // shots and the ships' systems are drawn out to it.
@@ -2027,7 +2031,11 @@ impl Scene {
                 is_swbf2,
                 is_space,
                 light2_data,
+                region_slots: (0..light_regions.len().min(shader::MAX_LIGHT_REGIONS)).collect(),
                 light_regions,
+                static_locals,
+                local_slots: None,
+                local_pack_eye: None,
                 active_shadow_region: None,
                 near_far_plane: camera.far_plane,
                 far_near,
@@ -2999,6 +3007,44 @@ impl Scene {
         }
         self.bridge.r.core.profile.cpu("motion preparation", motion_timer);
         let shadow_timer=self.bridge.r.core.profile.clock();
+        // The extended block carries every region and static local light of
+        // the map when they fit (every stock world does), so nothing in it
+        // changes as the eye moves; a world with more carries the ones
+        // nearest the eye, chosen again once the eye has moved on.
+        if self.is_swbf2 && (!self.static_locals.is_empty() || !self.light_regions.is_empty()) {
+            let eye = [view.values[32], view.values[33], view.values[34]];
+            let moved = match self.local_pack_eye {
+                None => true,
+                Some(e) => (e[0] - eye[0]).powi(2) + (e[1] - eye[1]).powi(2) + (e[2] - eye[2]).powi(2) > 9.0,
+            };
+            if moved {
+                let chosen_locals = nearest_locals(&self.static_locals, eye);
+                let chosen_regions = nearest_regions(&self.light_regions, eye);
+                let locals_changed = self.local_slots.as_ref() != Some(&chosen_locals);
+                let regions_changed = chosen_regions != self.region_slots;
+                if let Some(l2) = &mut self.light2_data {
+                    if locals_changed {
+                        pack_locals(l2, &self.static_locals, &chosen_locals);
+                    }
+                    if regions_changed {
+                        pack_regions(l2, &mut self.light_regions, &chosen_regions);
+                        for slot in 0..SHADOW_REGION_SLOTS {
+                            self.bridge.r.shadow.statics.regions[slot] = chosen_regions
+                                .get(slot)
+                                .map(|&i| &self.light_regions[i])
+                                .filter(|r| r.shadow_dir.is_some())
+                                .map(|r| r.volume());
+                        }
+                    }
+                    if locals_changed || regions_changed {
+                        self.bridge.r.core.set_light2(l2);
+                    }
+                }
+                self.local_slots = Some(chosen_locals);
+                self.region_slots = chosen_regions;
+                self.local_pack_eye = Some(eye);
+            }
+        }
         let active_regional_shadow = if self.is_swbf2 && !self.light_regions.is_empty() {
             select_regional_shadow(&self.light_regions, [view.values[32], view.values[33], view.values[34]])
         } else {
@@ -3602,6 +3648,24 @@ fn parse_rgb_triplet(s: &str) -> Option<[f64; 3]> {
     Some([r / 255., g / 255., b / 255.])
 }
 
+// The moving casters' regional shadow maps hold four regions: the regions
+// with a shadowed regional light lead the block, and only four of them can
+// have one.
+const SHADOW_REGION_SLOTS: usize = 4;
+
+// One of the map's static local lights (a point, or a spot with its
+// direction and inner/outer cone cosines), in the map's own units.
+#[derive(Clone, Copy)]
+struct StaticLocal {
+    position: [f64; 3],
+    range: f64,
+    color: [f64; 3],
+    direction: [f64; 3],
+    cos_inner: f64,
+    cos_outer: f64,
+    spot: bool,
+}
+
 #[derive(Clone, Copy)]
 struct LightRegionMeta {
     slot: usize,
@@ -3611,6 +3675,13 @@ struct LightRegionMeta {
     radius: f64,
     dir0_scale: f64,
     shadow_dir: Option<[f64; 3]>,
+    centre: [f64; 3],
+    bound: f64,
+    encoded_half: [f64; 4],
+    amb_top: [f64; 4],
+    amb_bot: [f64; 4],
+    region_dir: [f64; 4],
+    region_dir_col: [f64; 4],
 }
 
 impl LightRegionMeta {
@@ -3652,6 +3723,18 @@ fn encode_region_bounds(built: &bfe_content::regions::BuiltRegion, band: f64) ->
     }
 }
 
+// The radius of a sphere about a region's centre that holds every point
+// the region weighs (its bounds widened by half the blend band).
+fn region_bound(half: [f64; 3], is_sphere: bool, radius: f64, band: f64) -> f64 {
+    let r = if is_sphere {
+        radius + 0.5 * band
+    } else {
+        let [x, y, z] = half.map(|h| h.abs() + 0.5 * band);
+        (x * x + y * y + z * z).sqrt()
+    };
+    if r.is_finite() { r + 0.01 } else { 1.0e9 }
+}
+
 fn select_regional_shadow(
     regions: &[LightRegionMeta],
     eye: [f64; 3],
@@ -3668,7 +3751,7 @@ fn select_regional_shadow(
     }
     for r in regions {
         if let Some(direction) = r.shadow_dir {
-            if r.weight(eye) > 0.5 {
+            if r.slot < SHADOW_REGION_SLOTS && r.weight(eye) > 0.5 {
                 return Some(crate::shadows::RegionalShadow {
                     slot: r.slot,
                     direction,
@@ -3752,15 +3835,13 @@ fn build_light2(
         }
     }
 
-    // 2. World-space regions (up to 4): regional directional-light volumes
-    //    followed by shadow/ambient override volumes. Supports both box and sphere shapes.
-    let mut slot = 0usize;
+    // 2. World-space regions: regional directional-light volumes followed
+    //    by shadow/ambient override volumes (box and sphere shapes). Every
+    //    region is collected; the block carries the few nearest the eye
+    //    (packed here in list order, repacked as the eye moves).
     let raw_regions = world.get("regions").and_then(bfe_content::Value::as_array);
     if let (Some(lights), Some(regions)) = (map["lights"].as_array(), raw_regions) {
         for l in lights {
-            if slot >= shader::MAX_LIGHT_REGIONS {
-                break;
-            }
             let is_dir = l["type"].as_str() == Some("directional") || l["typeCode"].as_u64() == Some(1);
             let Some(reg_name) = l["region"].as_str().filter(|s| !s.is_empty()) else {
                 continue;
@@ -3788,35 +3869,26 @@ fn build_light2(
             let unit_dir = [dir[0] / len, dir[1] / len, dir[2] / len];
             let built = bfe_content::regions::build_region(reg);
             let (encoded_half, half, is_sphere, radius) = encode_region_bounds(&built, 2.5);
-            out[shader::LIGHT2_REGION_INV + slot * 16..shader::LIGHT2_REGION_INV + (slot + 1) * 16]
-                .copy_from_slice(&built.inverse.elements);
-            out[shader::LIGHT2_REGION_HALF + slot * 4..shader::LIGHT2_REGION_HALF + (slot + 1) * 4]
-                .copy_from_slice(&encoded_half);
-            out[shader::LIGHT2_REGION_AMB_TOP + slot * 4..shader::LIGHT2_REGION_AMB_TOP + (slot + 1) * 4]
-                .copy_from_slice(&[0., 0., 0., 1.0]);
-            out[shader::LIGHT2_REGION_AMB_BOT + slot * 4..shader::LIGHT2_REGION_AMB_BOT + (slot + 1) * 4]
-                .copy_from_slice(&[0., 0., 0., 1.0]);
-            out[shader::LIGHT2_REGION_DIR + slot * 4..shader::LIGHT2_REGION_DIR + (slot + 1) * 4]
-                .copy_from_slice(&[unit_dir[0], unit_dir[1], unit_dir[2], 1.0]);
-            out[shader::LIGHT2_REGION_DIR_COL + slot * 4..shader::LIGHT2_REGION_DIR_COL + (slot + 1) * 4]
-                .copy_from_slice(&[col[0], col[1], col[2], 0.0]);
             metas.push(LightRegionMeta {
-                slot,
+                slot: usize::MAX,
                 inverse: built.inverse.elements,
                 half,
                 is_sphere,
                 radius,
                 dir0_scale: 1.0,
                 shadow_dir: l["castShadow"].as_bool().unwrap_or(false).then_some(unit_dir),
+                centre: [built.center.x, built.center.y, built.center.z],
+                bound: region_bound(half, is_sphere, radius, 2.5),
+                encoded_half,
+                amb_top: [0., 0., 0., 1.0],
+                amb_bot: [0., 0., 0., 1.0],
+                region_dir: [unit_dir[0], unit_dir[1], unit_dir[2], 1.0],
+                region_dir_col: [col[0], col[1], col[2], 0.0],
             });
-            slot += 1;
         }
     }
     if let Some(regions) = raw_regions {
         for reg in regions {
-            if slot >= shader::MAX_LIGHT_REGIONS {
-                break;
-            }
             let Some(name) = reg.get("name").and_then(bfe_content::Value::as_str) else {
                 continue;
             };
@@ -3850,36 +3922,35 @@ fn build_light2(
             let amb_bot = bot.or(top).unwrap_or([0.; 3]);
             let built = bfe_content::regions::build_region(reg);
             let (encoded_half, half, is_sphere, radius) = encode_region_bounds(&built, 2.5);
-            out[shader::LIGHT2_REGION_INV + slot * 16..shader::LIGHT2_REGION_INV + (slot + 1) * 16]
-                .copy_from_slice(&built.inverse.elements);
-            out[shader::LIGHT2_REGION_HALF + slot * 4..shader::LIGHT2_REGION_HALF + (slot + 1) * 4]
-                .copy_from_slice(&encoded_half);
-            out[shader::LIGHT2_REGION_AMB_TOP + slot * 4..shader::LIGHT2_REGION_AMB_TOP + (slot + 1) * 4]
-                .copy_from_slice(&[amb_top[0], amb_top[1], amb_top[2], dir0]);
-            out[shader::LIGHT2_REGION_AMB_BOT + slot * 4..shader::LIGHT2_REGION_AMB_BOT + (slot + 1) * 4]
-                .copy_from_slice(&[amb_bot[0], amb_bot[1], amb_bot[2], dir1.unwrap_or(dir0)]);
-            out[shader::LIGHT2_REGION_DIR + slot * 4..shader::LIGHT2_REGION_DIR + (slot + 1) * 4]
-                .copy_from_slice(&[0., 0., 0., 0.0]);
-            out[shader::LIGHT2_REGION_DIR_COL + slot * 4..shader::LIGHT2_REGION_DIR_COL + (slot + 1) * 4]
-                .copy_from_slice(&[0., 0., 0., if has_amb { 1.0 } else { 0.0 }]);
             metas.push(LightRegionMeta {
-                slot,
+                slot: usize::MAX,
                 inverse: built.inverse.elements,
                 half,
                 is_sphere,
                 radius,
                 dir0_scale: dir0,
                 shadow_dir: None,
+                centre: [built.center.x, built.center.y, built.center.z],
+                bound: region_bound(half, is_sphere, radius, 2.5),
+                encoded_half,
+                amb_top: [amb_top[0], amb_top[1], amb_top[2], dir0],
+                amb_bot: [amb_bot[0], amb_bot[1], amb_bot[2], dir1.unwrap_or(dir0)],
+                region_dir: [0., 0., 0., 0.0],
+                region_dir_col: [0., 0., 0., if has_amb { 1.0 } else { 0.0 }],
             });
-            slot += 1;
         }
     }
+    // Every region fills the block in list order (a world with more than
+    // the block holds starts with as many as fit, then the drawn frames
+    // carry the ones nearest the eye).
+    let initial: Vec<usize> = (0..metas.len().min(shader::MAX_LIGHT_REGIONS)).collect();
+    pack_regions(&mut out, &mut metas, &initial);
 
     // A 2005 glowing surface: its colour times 1 + a + a squared. The game
     // sets the glow amount a to 1 for every surface with the glow flag; a
     // cut out or blended one glows by that, an opaque one takes a from its
     // texture's alpha instead (the shaders read it there).
-    out[shader::LIGHT2_META..shader::LIGHT2_META + 4].copy_from_slice(&[slot as f64, GLOW_2005, 0., 0.]);
+    out[shader::LIGHT2_META..shader::LIGHT2_META + 4].copy_from_slice(&[initial.len() as f64, GLOW_2005, 0., 0.]);
 
     // 3. Near-scene linear fog from the sky's fog range and colour. The game
     // enables near-scene fog whenever fogNear < fogFar (fogNear may be negative).
@@ -3925,18 +3996,19 @@ fn build_light2(
     (out, metas)
 }
 
-fn collect_static_point_lights(map: &serde_json::Value) -> ([f64; shader::MAX_LIGHTS * 8], usize) {
-    let mut packed = [0.0f64; shader::MAX_LIGHTS * 8];
-    let mut count = 0usize;
+// The map's static local lights: every point and spot with a positive
+// range, in map order. Colours in the map's light list are 0 to 1 a
+// channel; a spot's cone is [inner, outer] in radians, each the whole
+// angle across the cone (the game takes the cosine of half of each).
+fn collect_static_locals(map: &serde_json::Value) -> Vec<StaticLocal> {
+    let mut out = Vec::new();
     let Some(lights) = map["lights"].as_array() else {
-        return (packed, 0);
+        return out;
     };
     for l in lights {
-        if count >= shader::MAX_LIGHTS {
-            break;
-        }
         let is_point = l["type"].as_str() == Some("point") || l["typeCode"].as_u64() == Some(2);
-        if !is_point {
+        let is_spot = l["type"].as_str() == Some("spot") || l["typeCode"].as_u64() == Some(3);
+        if !is_point && !is_spot {
             continue;
         }
         let (Ok(pos), Ok(col)) = (
@@ -3945,16 +4017,136 @@ fn collect_static_point_lights(map: &serde_json::Value) -> ([f64; shader::MAX_LI
         ) else {
             continue;
         };
+        if !pos.iter().chain(col.iter()).all(|v| v.is_finite()) {
+            continue;
+        }
         let range = l["range"].as_f64().unwrap_or(0.);
         if !range.is_finite() || range <= 0. {
             continue;
         }
-        let at = count * 8;
-        packed[at..at + 4].copy_from_slice(&[pos[0], pos[1], pos[2], range]);
-        packed[at + 4..at + 8].copy_from_slice(&[col[0], col[1], col[2], 0.]);
-        count += 1;
+        let (mut direction, mut cos_inner, mut cos_outer) = ([0.0, -1.0, 0.0], 1.0, -2.0);
+        if is_spot {
+            let Ok(dir) = serde_json::from_value::<[f64; 3]>(l["direction"].clone()) else {
+                continue;
+            };
+            let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+            if !len.is_finite() || len <= 1e-6 {
+                continue;
+            }
+            direction = [dir[0] / len, dir[1] / len, dir[2] / len];
+            let cone = serde_json::from_value::<[f64; 2]>(l["cone"].clone()).unwrap_or([0.0, std::f64::consts::PI]);
+            if !cone.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            cos_inner = (0.5 * cone[0].clamp(0.0, std::f64::consts::TAU)).cos();
+            cos_outer = (0.5 * cone[1].clamp(0.0, std::f64::consts::TAU)).cos();
+            if cos_inner < cos_outer {
+                std::mem::swap(&mut cos_inner, &mut cos_outer);
+            }
+        }
+        out.push(StaticLocal { position: pos, range, color: col, direction, cos_inner, cos_outer, spot: is_spot });
     }
-    (packed, count)
+    out
+}
+
+// The indices of the static local lights nearest an eye (by distance past
+// their own range, so a light that reaches the eye always counts), at most
+// the block's slots, in map order among equals.
+fn nearest_locals(locals: &[StaticLocal], eye: [f64; 3]) -> Vec<usize> {
+    if locals.len() <= shader::MAX_LOCAL_LIGHTS {
+        return (0..locals.len()).collect();
+    }
+    let mut ranked: Vec<(f64, usize)> = locals
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let d = ((l.position[0] - eye[0]).powi(2)
+                + (l.position[1] - eye[1]).powi(2)
+                + (l.position[2] - eye[2]).powi(2))
+            .sqrt()
+                - l.range;
+            (d, i)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    ranked.truncate(shader::MAX_LOCAL_LIGHTS);
+    ranked.into_iter().map(|(_, i)| i).collect()
+}
+
+// Writes the chosen regions into the extended light block's slots and
+// records each chosen region's slot (others keep no slot).
+fn pack_regions(l2: &mut [f64; shader::LIGHT2_FLOATS], metas: &mut [LightRegionMeta], chosen: &[usize]) {
+    for m in metas.iter_mut() {
+        m.slot = usize::MAX;
+    }
+    l2[shader::LIGHT2_META] = chosen.len() as f64;
+    for (slot, &i) in chosen.iter().enumerate() {
+        let m = &mut metas[i];
+        m.slot = slot;
+        l2[shader::LIGHT2_REGION_INV + slot * 16..shader::LIGHT2_REGION_INV + (slot + 1) * 16]
+            .copy_from_slice(&m.inverse);
+        l2[shader::LIGHT2_REGION_HALF + slot * 4..shader::LIGHT2_REGION_HALF + (slot + 1) * 4]
+            .copy_from_slice(&m.encoded_half);
+        l2[shader::LIGHT2_REGION_AMB_TOP + slot * 4..shader::LIGHT2_REGION_AMB_TOP + (slot + 1) * 4]
+            .copy_from_slice(&m.amb_top);
+        l2[shader::LIGHT2_REGION_AMB_BOT + slot * 4..shader::LIGHT2_REGION_AMB_BOT + (slot + 1) * 4]
+            .copy_from_slice(&m.amb_bot);
+        l2[shader::LIGHT2_REGION_DIR + slot * 4..shader::LIGHT2_REGION_DIR + (slot + 1) * 4]
+            .copy_from_slice(&m.region_dir);
+        l2[shader::LIGHT2_REGION_DIR_COL + slot * 4..shader::LIGHT2_REGION_DIR_COL + (slot + 1) * 4]
+            .copy_from_slice(&m.region_dir_col);
+        l2[shader::LIGHT2_REGION_SPHERE + slot * 4..shader::LIGHT2_REGION_SPHERE + (slot + 1) * 4]
+            .copy_from_slice(&[m.centre[0], m.centre[1], m.centre[2], m.bound]);
+    }
+}
+
+// The regions to carry for an eye: the ones it is inside first (by how
+// far in), then the nearest centres, at most the block's slots.
+fn nearest_regions(metas: &[LightRegionMeta], eye: [f64; 3]) -> Vec<usize> {
+    if metas.len() <= shader::MAX_LIGHT_REGIONS {
+        return (0..metas.len()).collect();
+    }
+    let mut ranked: Vec<(f64, f64, usize)> = metas
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let d = ((m.centre[0] - eye[0]).powi(2)
+                + (m.centre[1] - eye[1]).powi(2)
+                + (m.centre[2] - eye[2]).powi(2))
+            .sqrt();
+            (-m.weight(eye), d, i)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.2.cmp(&b.2))
+    });
+    ranked.truncate(shader::MAX_LIGHT_REGIONS);
+    ranked.into_iter().map(|(_, _, i)| i).collect()
+}
+
+// Writes the chosen static local lights into the extended light block.
+fn pack_locals(l2: &mut [f64; shader::LIGHT2_FLOATS], locals: &[StaticLocal], chosen: &[usize]) {
+    l2[shader::LIGHT2_LOCAL_META] = chosen.len() as f64;
+    for slot in 0..shader::MAX_LOCAL_LIGHTS {
+        let sphere = shader::LIGHT2_LOCAL_SPHERE + slot * 4;
+        let color = shader::LIGHT2_LOCAL_COLOR + slot * 4;
+        let dir = shader::LIGHT2_LOCAL_DIR + slot * 4;
+        match chosen.get(slot).map(|&i| &locals[i]) {
+            Some(l) => {
+                l2[sphere..sphere + 4].copy_from_slice(&[l.position[0], l.position[1], l.position[2], l.range]);
+                l2[color..color + 4].copy_from_slice(&[l.color[0], l.color[1], l.color[2], if l.spot { l.cos_outer } else { -2.0 }]);
+                l2[dir..dir + 4].copy_from_slice(&[l.direction[0], l.direction[1], l.direction[2], l.cos_inner]);
+            }
+            None => {
+                l2[sphere..sphere + 4].fill(0.0);
+                l2[color..color + 4].fill(0.0);
+                l2[dir..dir + 4].fill(0.0);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4250,17 +4442,50 @@ mod camera_tests {
     }
 
     #[test]
-    fn collect_static_point_lights_packs_only_positive_range_lights() {
+    fn a_world_whose_lights_fit_keeps_one_table_wherever_the_eye_is() {
+        let light = StaticLocal { position: [0.0; 3], range: 5.0, color: [1.0; 3], direction: [0.0, -1.0, 0.0], cos_inner: 1.0, cos_outer: -2.0, spot: false };
+        let mut locals = vec![light; 3];
+        locals[2].position = [500.0, 0.0, 0.0];
+        assert_eq!(nearest_locals(&locals, [500.0, 0.0, 0.0]), vec![0, 1, 2]);
+        assert_eq!(nearest_locals(&locals, [-900.0, 3.0, 7.0]), vec![0, 1, 2]);
+        let many = vec![light; shader::MAX_LOCAL_LIGHTS + 1];
+        assert_eq!(nearest_locals(&many, [0.0; 3]).len(), shader::MAX_LOCAL_LIGHTS);
+        // A box region's sphere holds its corners and half its band.
+        let r = region_bound([3.0, 4.0, 0.0], false, 0.0, 2.0);
+        assert!((r - (16.0f64 + 25.0 + 1.0).sqrt()).abs() < 0.02);
+        assert!((region_bound([7.0, 0.0, 0.0], true, 7.0, 2.0) - 8.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn collect_static_locals_keeps_points_and_spots_with_positive_range() {
         let map = serde_json::json!({
             "lights": [
                 {"name": "zero_range", "type": "point", "position": [1.0, 2.0, 3.0], "range": 0.0, "color": [1.0, 1.0, 1.0]},
-                {"name": "beacon", "type": "point", "position": [-4.0, 5.0, 6.0], "range": 12.0, "color": [0.9, 0.4, 0.2]}
+                {"name": "beacon", "type": "point", "position": [-4.0, 5.0, 6.0], "range": 12.0, "color": [0.9, 0.4, 0.2]},
+                {"name": "lamp", "type": "spot", "position": [0.0, 8.0, 0.0], "direction": [0.0, -2.0, 0.0], "range": 10.0, "color": [1.0, 0.2, 0.2], "cone": [0.5, 1.0]},
+                {"name": "sun", "type": "directional", "direction": [0.0, -1.0, 0.0], "color": [1.0, 1.0, 1.0]}
             ]
         });
-        let (pts, count) = collect_static_point_lights(&map);
-        assert_eq!(count, 1);
-        assert_eq!(&pts[..4], &[-4.0, 5.0, 6.0, 12.0]);
-        assert_eq!(&pts[4..7], &[0.9, 0.4, 0.2]);
+        let locals = collect_static_locals(&map);
+        assert_eq!(locals.len(), 2);
+        assert_eq!(locals[0].position, [-4.0, 5.0, 6.0]);
+        assert_eq!(locals[0].range, 12.0);
+        assert_eq!(locals[0].color, [0.9, 0.4, 0.2]);
+        assert!(!locals[0].spot);
+        assert!(locals[1].spot);
+        assert_eq!(locals[1].direction, [0.0, -1.0, 0.0]);
+        assert!((locals[1].cos_inner - 0.25f64.cos()).abs() < 1e-12);
+        assert!((locals[1].cos_outer - 0.5f64.cos()).abs() < 1e-12);
+        // The beacon reaches an eye at its own position; both pack, the
+        // point marked with the -2 outer cosine, unused slots zeroed.
+        let chosen = nearest_locals(&locals, [-4.0, 5.0, 6.0]);
+        assert_eq!(chosen, vec![0, 1]);
+        let mut l2 = [0.0f64; shader::LIGHT2_FLOATS];
+        pack_locals(&mut l2, &locals, &chosen);
+        assert_eq!(l2[shader::LIGHT2_LOCAL_META], 2.0);
+        assert_eq!(&l2[shader::LIGHT2_LOCAL_SPHERE..shader::LIGHT2_LOCAL_SPHERE + 4], &[-4.0, 5.0, 6.0, 12.0]);
+        assert_eq!(&l2[shader::LIGHT2_LOCAL_COLOR..shader::LIGHT2_LOCAL_COLOR + 4], &[0.9, 0.4, 0.2, -2.0]);
+        assert_eq!(l2[shader::LIGHT2_LOCAL_SPHERE + 8], 0.0);
     }
 
     #[test]
