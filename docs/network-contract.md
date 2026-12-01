@@ -192,8 +192,7 @@ barriers close to vehicles, and the 2005 droideka rolls, sprints and jumps by
 its own unit data, so a `bfe-sim-34` peer gets the update message. This release
 keeps protocol 5 and uses `bfe-sim-36`: Battlefront II bots plan their routes
 over the map's planning graph and pick a Conquest post by its own attack and
-defend values, 2005 droids blow apart, a 2005 roll carries over bumps
-and ledges, the 2004 crouch key stands a prone soldier up, 2005 walkers turn
+defend values, a 2005 roll carries over bumps and ledges, the 2004 crouch key stands a prone soldier up, 2005 walkers turn
 at their class's speeds, and a detonation click throws no second detpack, so a
 `bfe-sim-35` peer gets the update message too. No record kind is added. Update
 clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges

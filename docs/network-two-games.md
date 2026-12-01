@@ -950,9 +950,8 @@ the home flag taken from its stand, and Space bombs that fall at 9.8 m/s² times
 their class's `Gravity` while Space bolts and missiles fly without falling;
 `bfe-sim-35` added the 2005 collision barriers applying only to the mover kind
 they were made for, and the 2005 droideka's own rolling rules; `bfe-sim-36`
-adds the 2005 bots' route planner and Conquest post choice, 2005 droids blown
-apart, the 2005 roll's airborne mover,
-the 2004 crouch key from prone, the 2005 walkers' turn speeds and leg rules,
+adds the 2005 bots' route planner and Conquest post choice, the 2005 roll's
+airborne mover, the 2004 crouch key from prone, the 2005 walkers' turn speeds and leg rules,
 and the 2005 detpack's detonation click. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
