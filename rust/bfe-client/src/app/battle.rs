@@ -4461,9 +4461,12 @@ impl BattleController {
 
     /// The 2004 end table as what the player is looking at: `Some(true)` on the table itself,
     /// `Some(false)` on its DETAILS or AWARDS.
+    /// The 2005 end screens keep their own keys (Return and a pad's confirm take the page's
+    /// next step), so this is None there.
     pub fn end_board(&self) -> Option<bool> {
         let covered = self.pause_menu.is_open || self.chat.is_open() || self.options_open;
-        (!covered && self.scoreboard_ctrl.model.state == BoardState::End)
+        let model = &self.scoreboard_ctrl.model;
+        (!covered && model.state == BoardState::End && model.family == GameFamily::Swbf1)
             .then(|| self.scoreboard_ctrl.model.page == BoardPage::Table)
     }
 

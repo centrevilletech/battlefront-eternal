@@ -228,7 +228,8 @@ impl ScoreboardController {
     /// DETAILS and AWARDS back returns to the table. Returns false when the end table is not up
     /// (the table during play keeps its keys).
     pub fn pad(&mut self, button: ScoreboardPad, port: &mut dyn ScoreboardPort, height: f64) -> bool {
-        if self.model.state != BoardState::End {
+        // The 2005 end screens keep their own pad keys (confirm takes the page's next step).
+        if self.model.state != BoardState::End || self.model.family != GameFamily::Swbf1 {
             return false;
         }
         self.model.touch();
