@@ -1248,16 +1248,13 @@ fn prepared_space_landing_heights() {
                 .filter(|f| seen.insert(b.world.space().unwrap().profiles[f.profile_index].class_name.clone()))
                 .map(|f| f.id).collect();
             let zones: Vec<_> = b.world.space().unwrap().bounds.landing_zones.clone();
+            let pads: Vec<_> = b.world.space().unwrap().pads.clone();
             for id in crafts {
-                for zone in &zones {
-                    // A grid over the region's deck: some points are open deck, some over parked craft or fittings.
-                    let grid: Vec<[f64; 3]> = [-0.75, -0.25, 0.25, 0.75].iter().flat_map(|&u| [-0.75, -0.25, 0.25, 0.75].iter().map(move |&v| (u, v)))
-                        .map(|(u, v)| {
-                            let (x, z) = (u * zone.half_extents[0], v * zone.half_extents[2]);
-                            let m = &zone.matrix;
-                            [m[0] * x + m[8] * z + m[12], m[13], m[2] * x + m[10] * z + m[14]]
-                        })
-                        .collect();
+                // Inside each hangar: 20 m and 35 m ahead of each pad (the way its craft face), over that pad's deck.
+                for pad in &pads {
+                    let m = &pad.matrix;
+                    let grid: Vec<[f64; 3]> = [20., 35.].iter().map(|&a| [pad.position[0] + m[8] * a, pad.floor_y, pad.position[2] + m[10] * a]).collect();
+                    let zone = zones.iter().find(|z| z.contains([grid[0][0], pad.floor_y + 2., grid[0][2]])).map_or("-".to_string(), |z| z.name.clone());
                     for (point, spot) in grid.iter().enumerate() {
                         let (cls, rest, at_seat, alive) = {
                             let space = b.world.space().unwrap();
@@ -1274,8 +1271,8 @@ fn prepared_space_landing_heights() {
                             println!("LAND {map} {side} {cls} could not board");
                             break;
                         };
-                        let floor = zone.floor_y.unwrap_or(zone.center[1]);
-                        let hover = [spot[0], floor + rest + 8., spot[2]];
+                        let floor = spot[1];
+                        let hover = [spot[0], floor + rest + 5., spot[2]];
                         let ray_y = {
                             let w = &mut *b.world;
                             let space = w.space.as_deref().unwrap();
@@ -1304,10 +1301,15 @@ fn prepared_space_landing_heights() {
                             b.advance();
                         }
                         let (craft, state) = { let f = &b.world.space().unwrap().fighters[id]; (f.position, f.state) };
-                        let head = format!("LAND {map} {side} {cls} zone={}(team {}) point={point} at=({:.0},{:.0}) zone_floor={:.2} ray_y={}",
-                            zone.name, zone.team, spot[0], spot[2], floor, ray_y.map_or("-".into(), |y| format!("{y:.2}")));
+                        let head = format!("LAND {map} {side} {cls} pad={}(team {}) zone={zone} point={point} at=({:.0},{:.0}) pad_deck={:.2} ray_y={}",
+                            pad.name, pad.team, spot[0], spot[2], floor, ray_y.map_or("-".into(), |y| format!("{y:.2}")));
                         let (Some(ticks), SpaceFlightState::Landed) = (landed, state) else {
                             println!("{head} not landed state={state:?} y={:.2}", craft[1]);
+                            // Set down where it hangs, so the next landing starts from a seat that can be left.
+                            if let Some(f) = b.world.space_mut().unwrap().fighters.get_mut(id).filter(|f| f.alive) {
+                                f.state = SpaceFlightState::Landed;
+                            }
+                            b.world.space_leave_seat(seat);
                             continue;
                         };
                         let Some(exit) = b.world.space_leave_seat(seat) else {
@@ -1321,7 +1323,7 @@ fn prepared_space_landing_heights() {
                         let stood = b.world.space_unit_position(key.reference()).unwrap();
                         let bottom = craft[1] - rest;
                         println!(
-                            "{head} ticks={ticks} craft_y={:.2} rest={rest:.2} rest_point={bottom:.2} over_ray={} over_zone_floor={:+.2} exit_y={:.2} stood_y={:.2} exit_vs_stood={:+.2} stood_vs_rest_point={:+.2}",
+                            "{head} ticks={ticks} craft_y={:.2} rest={rest:.2} rest_point={bottom:.2} over_ray={} over_pad_deck={:+.2} exit_y={:.2} stood_y={:.2} exit_vs_stood={:+.2} stood_vs_rest_point={:+.2}",
                             craft[1], ray_y.map_or("-".into(), |y| format!("{:+.2}", bottom - y)), bottom - floor, exit[1], stood[1], exit[1] - stood[1], stood[1] - bottom,
                         );
                     }
@@ -1366,6 +1368,99 @@ fn prepared_space_parked_census() {
             }
             for _ in 0..60 {
                 b.advance();
+            }
+        }
+    }
+}
+
+// Measurement, not a check: the deck a landing craft finds in every hangar.
+// Over a grid round each pad (3 m over its deck), the craft's downward deck
+// ray against the same ray through every collision. One DECK line per point
+// where they differ or the craft's ray finds no deck at the pad's height.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_hangar_decks() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        let [(side, [class, _]), _] = space_classes(era);
+        let Ok(mut b) = Battle::start_on((map, era, side), "ass", class, 0, Flying::Nobody) else { continue };
+        b.advance();
+        let w = &mut *b.world;
+        let space = w.space.as_deref().unwrap();
+        let (mut same, mut odd) = (0, 0);
+        for pad in &space.pads {
+            let m = pad.matrix;
+            for i in -4..=4 {
+                for k in -2..=6 {
+                    let (x, z) = (f64::from(i) * 6., f64::from(k) * 6.);
+                    let at = [pad.position[0] + m[0] * x + m[8] * z, pad.floor_y + 3., pad.position[2] + m[2] * x + m[10] * z];
+                    let flyer = crate::space::flight::cast_flyer_ray(at, [0., -1., 0.], 64., -1, &space.bounds, &mut w.collision, space.collision_world)
+                        .map(|(code, hit, _)| (code, hit.py));
+                    let any = w.collision.ray_hit(space.collision_world as u32,
+                        crate::collision::Ray { ox: at[0], oy: at[1], oz: at[2], dx: 0., dy: -1., dz: 0. }, 64., -1).map(|(code, hit)| (code, hit.py));
+                    let deck = |y: Option<f64>| y.is_some_and(|y| (y - pad.floor_y).abs() < 0.6);
+                    if flyer.map(|h| h.1) == any.map(|h| h.1) && deck(flyer.map(|h| h.1)) {
+                        same += 1;
+                        continue;
+                    }
+                    odd += 1;
+                    let zone = space.bounds.landing_zones.iter().find(|z| z.contains([at[0], pad.floor_y + 2., at[2]]));
+                    println!("DECK {map} pad={}(team {}) off=({x:+.0},{z:+.0}) at=({:.1},{:.1}) pad_deck={:.2} flyer={flyer:?} all={any:?} zone={:?}",
+                        pad.name, pad.team, at[0], at[2], pad.floor_y, zone.map(|z| (z.name.clone(), z.floor_y)));
+                }
+            }
+        }
+        println!("DECKSUM {map} same_deck={same} other={odd}");
+    }
+}
+
+// Measurement, not a check: each landing region seen from above, one REGION
+// row per 3 m strip: the height the craft's deck ray finds under each 3 m cell
+// against the deck of the region's nearest pad ('.' within 0.6 m, '+' higher,
+// a digit for every 3 m lower, '_' nothing within 64 m).
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_landing_region_maps() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        let [(side, [class, _]), _] = space_classes(era);
+        let Ok(mut b) = Battle::start_on((map, era, side), "ass", class, 0, Flying::Nobody) else { continue };
+        b.advance();
+        let w = &mut *b.world;
+        let space = w.space.as_deref().unwrap();
+        for zone in &space.bounds.landing_zones {
+            let Some(pad) = space.pads.iter().min_by(|a, c| distance(a.position, zone.center).total_cmp(&distance(c.position, zone.center))) else { continue };
+            let deck = pad.floor_y;
+            let m = zone.matrix;
+            println!("REGION {map} {} team={} recorded_floor={:?} deck={deck:.2} (pad {}) half={:?}", zone.name, zone.team, zone.floor_y, pad.name, zone.half_extents);
+            let (nx, nz) = ((zone.half_extents[0] / 3.).ceil() as i32, (zone.half_extents[2] / 3.).ceil() as i32);
+            for k in -nz..=nz {
+                let mut row = String::new();
+                for i in -nx..=nx {
+                    let (x, z) = (f64::from(i) * 3., f64::from(k) * 3.);
+                    let at = [m[0] * x + m[8] * z + m[12], deck + 3., m[2] * x + m[10] * z + m[14]];
+                    let hit = crate::space::flight::cast_flyer_ray(at, [0., -1., 0.], 64., -1, &space.bounds, &mut w.collision, space.collision_world)
+                        .map(|(_, hit, _)| hit.py - deck);
+                    row.push(match hit {
+                        None => '_',
+                        Some(d) if d.abs() < 0.6 => '.',
+                        Some(d) if d > 0. => '+',
+                        Some(d) => char::from_digit(((-d / 3.).ceil() as u32).min(9), 10).unwrap(),
+                    });
+                }
+                println!("REGION {map} {} z={:+4.0} {row}", zone.name, f64::from(k) * 3.);
             }
         }
     }
