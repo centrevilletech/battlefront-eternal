@@ -277,7 +277,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
 
     /// hurt: damage to one item (a mine at 0 health pops).
     pub fn hurt(&mut self, r: Ref<Item>, amount: f64) {
-        if !(amount > 0.0) {
+        if amount.is_nan() || amount <= 0.0 {
             return;
         }
         {
@@ -288,7 +288,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             i.health = if amount.is_finite() { i.health - amount } else { 0.0 };
         }
         self.w.item_changed(r,false);
-        if !(self.item(r).health > 0.0) {
+        let h = self.item(r).health;
+        if h.is_nan() || h <= 0.0 {
             self.destroy(r);
         }
     }

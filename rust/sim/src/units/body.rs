@@ -165,7 +165,7 @@ impl Droideka {
             hit(self, taken);
         }
         let shield = self.shield.as_mut().unwrap();
-        if !(shield.value > 0.0) {
+        if shield.value.is_nan() || shield.value <= 0.0 {
             shield.on = false;
         }
         if !amount.is_finite() {

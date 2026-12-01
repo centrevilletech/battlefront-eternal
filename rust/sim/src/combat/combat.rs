@@ -1608,7 +1608,7 @@ fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs
 fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let _ = defs;
     let mut amount = amount;
-    if c.dead || !(amount > 0.0) {
+    if c.dead || amount.is_nan() || amount <= 0.0 {
         return;
     }
     if let UnitBody::Droideka(d) = &mut u.soldier {
@@ -1619,13 +1619,13 @@ fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
             world.impact_shield(taken, left, source, info.explosion);
         }
     }
-    if !(amount > 0.0) {
+    if amount.is_nan() || amount <= 0.0 {
         return;
     }
     c.health -= amount;
     c.last_attacker = attacker;
     world.impact_damaged(amount, attacker, info, source, u, c);
-    if !(c.health > 0.0) {
+    if c.health.is_nan() || c.health <= 0.0 {
         let left = c.health;
         c.health = 0.0;
         c.dead = true;

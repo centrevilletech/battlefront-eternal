@@ -864,11 +864,11 @@ impl Authority {
         let Some(d) = store.recon_droid.get_mut(r) else {
             return;
         };
-        if d.dead || !(amount > 0.0) {
+        if d.dead || amount.is_nan() || amount <= 0.0 {
             return;
         }
         d.health = if amount.is_finite() { d.health - amount } else { 0.0 };
-        let dead = !(d.health > 0.0);
+        let dead = d.health.is_nan() || d.health <= 0.0;
         self.mark_droid(r);
         if dead {
             self.kill(store, world, r);

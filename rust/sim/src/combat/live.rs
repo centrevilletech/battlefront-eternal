@@ -26,7 +26,7 @@ pub(crate) fn arc_hit_in(w: &mut crate::world::owner::World, victim: ArcVictim, 
         w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite arc damage");
         return;
     }
-    if !(amount > 0.0) {
+    if amount <= 0.0 {
         return;
     }
     match victim {
@@ -45,7 +45,7 @@ pub(crate) fn arc_hit_in(w: &mut crate::world::owner::World, victim: ArcVictim, 
                 w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite scaled arc damage");
                 return;
             }
-            if !(scaled > 0.0) { return; }
+            if scaled <= 0.0 { return; }
             let defs = super::module::defs_in(&mut w.combat);
             let (mut unit,mut combat) = super::module::take_in(w, reference);
             let mut world = super::module::JsWorld::with_services_in(w, reference,&unit,&combat,recon);
@@ -80,7 +80,7 @@ pub(crate) fn burn_damage_in(w: &mut crate::world::owner::World, reference: Ref<
         w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite soldier damage");
         return;
     }
-    if !(amount > 0.0) {
+    if amount <= 0.0 {
         return;
     }
     let defs = super::module::defs_in(&mut w.combat);

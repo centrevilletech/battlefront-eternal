@@ -250,7 +250,7 @@ pub(crate) fn mutate_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehic
             world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite vehicle damage");
             return;
         }
-        if !(value > 0.0) {
+        if value <= 0.0 {
             return;
         }
     } else if !value.is_finite() {

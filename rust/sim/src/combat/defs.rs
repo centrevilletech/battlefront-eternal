@@ -444,7 +444,7 @@ impl MeleeSwings {
                 0.5
             } else {
                 let n = raw_hit.num();
-                if n.is_finite() && n >= 0.0 && n <= 60.0 {
+                if (0.0..=60.0).contains(&n) {
                     n
                 } else {
                     *faults = faults.saturating_add(1);

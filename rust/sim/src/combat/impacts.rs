@@ -235,7 +235,7 @@ pub fn hit<W: ImpactWorld + ?Sized>(
     if head {
         world.head_effect(&point);
     }
-    if !(scale > 0.0) || !scale.is_finite() {
+    if !scale.is_finite() || scale <= 0.0 {
         return;
     }
     if head {
@@ -244,7 +244,7 @@ pub fn hit<W: ImpactWorld + ?Sized>(
     let amount = packet.damage * scale;
     let typed = packet.scales[health as usize];
     let body_damage = amount * typed;
-    if !amount.is_finite() || !body_damage.is_finite() || !(body_damage > 0.0) {
+    if !amount.is_finite() || !body_damage.is_finite() || body_damage <= 0.0 {
         return;
     }
     let shield_raw = amount * packet.shield;
@@ -279,11 +279,11 @@ pub fn hit<W: ImpactWorld + ?Sized>(
 /// `Damage` x `ShieldScale` (x the team factor `scale`) comes off the shield
 /// and nothing reaches health, even when it empties the shield.
 pub fn bubble_hit<W: ImpactWorld + ?Sized>(combat: &Combat, unit: &mut Unit, packet: &HitPacket, scale: f64, point: Vector3, world: &mut W) {
-    if combat.dead || !(scale > 0.0) || !scale.is_finite() {
+    if combat.dead || !scale.is_finite() || scale <= 0.0 {
         return;
     }
     let on_shield = packet.damage * scale * packet.shield;
-    if !on_shield.is_finite() || !(on_shield > 0.0) {
+    if !on_shield.is_finite() || on_shield <= 0.0 {
         return;
     }
     let UnitBody::Droideka(droideka) = &mut unit.soldier else { return };
