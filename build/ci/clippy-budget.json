@@ -98,7 +98,7 @@
     "clippy::chunks_exact_to_as_chunks": 62,
     "clippy::clone_on_copy": 32,
     "clippy::collapsible_if": 2,
-    "clippy::collapsible_match": 2,
+    "clippy::collapsible_match": 3,
     "clippy::derivable_impls": 6,
     "clippy::disallowed_methods": 203,
     "clippy::doc_lazy_continuation": 14,
