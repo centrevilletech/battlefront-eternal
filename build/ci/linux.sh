@@ -137,7 +137,10 @@ for crate in "${base_test_crates[@]}" "${present_wave_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
 
-cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
+# One build job and no debug information: the client's library and its unit test are compiled as
+# two crates, each needing about half a hosted runner's memory, and side by side they end the runner.
+CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
 # release as well (exceptional arithmetic, the differential corpus, hostile bounds).

@@ -70,6 +70,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import tempfile
 import traceback
@@ -87,27 +88,68 @@ OUT = PUBLIC / "enhanced"
 RATE = 48000
 VERSION = 1
 
-try:
-    import numpy as np
-    import soundfile as sf
-    import soxr
-    from scipy import signal
-except ImportError as error:  # pragma: no cover - optional dependencies
-    print(f"enhance_audio needs the optional packages in tools/requirements-audio.txt ({error})", file=sys.stderr)
+import importlib  # noqa: E402
+import importlib.util  # noqa: E402
+
+_MISSING = [name for name in ("numpy", "soundfile", "soxr", "scipy") if importlib.util.find_spec(name) is None]
+if _MISSING:  # pragma: no cover - optional dependencies
+    print(f"enhance_audio needs the optional packages in tools/requirements-audio.txt (no {', '.join(_MISSING)})",
+          file=sys.stderr)
     sys.exit(2)
+
+
+class Later:
+    """A module imported the first time something of it is used, which then takes this one's place
+    in the tool's names. The service never uses numpy, scipy, soxr or soundfile itself, and a worker
+    needs only what its items do: on Windows their first import is many seconds (each library file
+    scanned once), paid by the service and every worker at its start before."""
+
+    def __init__(self, module, name):
+        self._module, self._name = module, name
+
+    def __getattr__(self, attribute):
+        module = importlib.import_module(self._module)
+        globals()[self._name] = module
+        return getattr(module, attribute)
+
+
+np = Later("numpy", "np")
+sf = Later("soundfile", "sf")
+soxr = Later("soxr", "soxr")
+signal = Later("scipy.signal", "signal")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import zero_memory  # noqa: E402
-import zero_stft  # noqa: E402
-from zero_sound import decode_xbox_adpcm  # noqa: E402
+
+zero_stft = Later("zero_stft", "zero_stft")
+
+
+def decode_xbox_adpcm(raw, channels):
+    """zero_sound.decode_xbox_adpcm, imported (with numpy) when the first segment is decoded."""
+    from zero_sound import decode_xbox_adpcm as decode
+    return decode(raw, channels)
+
+
+def load_libraries():
+    """Every library the items use, imported now: before a pool forks its workers (they then share
+    them with this process), or to have a worker ready for any item."""
+    for name in ("np", "sf", "soxr", "signal", "zero_stft"):
+        value = globals()[name]
+        if isinstance(value, Later):
+            value.__getattr__("__name__")
+    import zero_sound  # noqa: F401
 
 # What one item needs while it is made, from measured peaks (2005 streams, 29 Nov 2026, the sound
 # shaped a block of frames at a time): a worker's own interpreter and libraries; the chain's arrays
 # per second of each channel at 48 kHz (a 191 s four-channel stream peaked at 0.93 GB once the 48 kHz
 # originals were no longer kept beside the results); and a stereo music segment's surround signals
 # per second (a 154 s track at 0.83 GB). Each a little over what was measured.
+# Music without its surround copies, measured again 30 Nov 2026 (a 129 s stereo track 477 MB over an
+# idle worker, 1.85 MB a channel-second; a 120 s four-channel map stream 581 MB, 1.21): music's
+# chain holds more per channel-second than the rest, which the upmix's share used to cover.
 ITEM_MB = 160
-CHANNEL_SECOND_MB = 1.1
+CHANNEL_SECOND_MB = 1.25
+MUSIC_CHANNEL_SECOND_MB = 2.0
 UPMIX_SECOND_MB = 2.5
 # In a worker, what the item it is making waited for (seconds, another job's lock) and the encoder
 # processes it started: reported with its result (made()) for the battle's line in the log.
@@ -116,7 +158,7 @@ ITEM = {"lock": 0., "processes": 0}
 
 def item_bytes(seconds, channels, music=False):
     """The memory an item of `seconds` and `channels` is planned to need while it is made."""
-    mb = ITEM_MB + CHANNEL_SECOND_MB * channels * max(0., seconds)
+    mb = ITEM_MB + (MUSIC_CHANNEL_SECOND_MB if music else CHANNEL_SECOND_MB) * channels * max(0., seconds)
     if music and channels == 2 and SURROUND:
         mb += UPMIX_SECOND_MB * max(0., seconds)
     return int(mb * zero_memory.MB)
@@ -510,24 +552,28 @@ def extend_bandwidth(y, rate, edge, level_db):
     synthesis = zero_stft.Overlap(plan.count, n, n - hop)
     # A short ramp in at the edge so the seam doesn't show.
     ramp = np.clip((np.arange(bins) - k_edge) / 6.0, 0, 1)[:, None]
+    # Every new bin at once (the same arithmetic, bin by bin, as one at a time): k's source sits at
+    # k / 2, between bins k0 and k1, and only the source octave's bins are looked at.
+    k = np.arange(k_edge, k_top)
+    k0 = (k / 2).astype(int)
+    frac = (k / 2 - k0)[:, None]
+    k1 = np.minimum(k0 + 1, bins - 1)
+    first = min(k_low, int(k0[0]))
+    last = max(k_edge, int(k1[-1]) + 1)
     for a, Z in plan.blocks():
-        mag = np.abs(Z)
-        phase = np.angle(Z)
+        mag = np.abs(Z[first:last])
+        phase = np.angle(Z[first:last])
         out = np.zeros_like(Z)
         # The source octave's slope per frame, in dB per octave, from two halves.
-        lo = mag[k_low:(k_low + k_edge) // 2].mean(axis=0) + 1e-12
-        hi = mag[(k_low + k_edge) // 2:k_edge].mean(axis=0) + 1e-12
+        lo = mag[k_low - first:(k_low + k_edge) // 2 - first].mean(axis=0) + 1e-12
+        hi = mag[(k_low + k_edge) // 2 - first:k_edge - first].mean(axis=0) + 1e-12
         slope = np.clip(20 * np.log10(hi / lo) / 0.5, -24, -3)  # dB per octave
-        for k in range(k_edge, k_top):
-            src = k / 2
-            k0 = int(src)
-            frac = src - k0
-            m = mag[k0] * (1 - frac) + mag[min(k0 + 1, bins - 1)] * frac
-            ph = 2 * phase[k0]
-            # The source bin sits an octave below: one octave up the slope says
-            # `slope` dB quieter, and the conservative offset takes more off.
-            gain = 10 ** ((slope + level_db) / 20)
-            out[k] = m * gain * np.exp(1j * ph)
+        m = mag[k0 - first] * (1 - frac) + mag[k1 - first] * frac
+        ph = 2 * phase[k0 - first]
+        # The source bin sits an octave below: one octave up the slope says
+        # `slope` dB quieter, and the conservative offset takes more off.
+        gain = 10 ** ((slope + level_db) / 20)
+        out[k_edge:k_top] = m * gain * np.exp(1j * ph)
         out *= ramp
         synthesis.add(a, out)
     add = synthesis.result()
@@ -860,11 +906,13 @@ def write_flac(path, y):
 # Opus bit rates for the streams, by channel count: transparent for this
 # material (the sources are 4-bit ADPCM).
 OPUS_RATES = {1: "96k", 2: "256k", 4: "320k", 6: "448k", 8: "576k"}
-# The surround copies made of each stereo music segment. They are about three quarters of a music
-# segment's processor time and two fifths of its memory (the whole 2005 stage: most of both), and
-# a player hears them only on a 5.1 or 7.1 output. BFE_ENHANCED_SURROUND=0 makes none: the
-# battles' records then name only the stereo file, which every output plays.
-SURROUND = () if os.environ.get("BFE_ENHANCED_SURROUND", "1").strip() == "0" else ("5.1", "7.1")
+# The surround copies made of each stereo music segment: none. They were about three quarters of a
+# music segment's processor time and two fifths of its memory (half the whole 2005 stage), and the
+# client upmixes the stereo file for a 5.1 or 7.1 output as it plays, the same way (speaker levels
+# within 0.05 dB). Records made before that name them still play them. BFE_ENHANCED_SURROUND=1
+# makes them again.
+SURROUND = ("5.1", "7.1") if os.environ.get("BFE_ENHANCED_SURROUND", "0").strip() == "1" else ()
+LAYOUTS = ("5.1", "7.1")
 # Frames handed to the encoder at a time (about 5 s).
 OPUS_CHUNK = 1 << 18
 
@@ -957,11 +1005,32 @@ def report_files(report, root):
     return [Path(root) / report["file"]] if report.get("file") else []
 
 
+# What this process read of the shared records and samples, by path, as long as the file (its
+# identity, time and size) stays the same: every 2005 battle looks over the records and samples it shares with the others
+# (an era's voice in about 17 battles), and on Windows reading a file the preparation has just written
+# costs milliseconds each.
+READ = {}
+
+
+def read_once(path, digest=False):
+    """path's text (or with digest, its SHA-256), read again only once the file has changed."""
+    stat = path.stat()
+    key = (path, digest)
+    seen = READ.get(key)
+    if seen is not None and seen[0] == (stat.st_ino, stat.st_mtime_ns, stat.st_size):
+        return seen[1]
+    value = hashlib.sha256(path.read_bytes()).hexdigest() if digest else path.read_text()
+    if len(READ) > 50000:
+        READ.clear()
+    READ[key] = ((stat.st_ino, stat.st_mtime_ns, stat.st_size), value)
+    return value
+
+
 def current_entry(path, kind, loop):
     """The record at path when it was made by this version with these
     settings; else None."""
     try:
-        entry = json.loads(path.read_text())
+        entry = json.loads(read_once(path))
     except (OSError, ValueError):
         return None
     if entry.get("version") != VERSION or entry.get("kind") != kind or entry.get("loop") != loop:
@@ -988,7 +1057,7 @@ def cached_report(path, kind, loop, root=None, source=None):
         return None
     if source and (entry.get("sourceSha256") != source or entry.get("flacBytes") != files[0].stat().st_size):
         return None
-    if is_swbf2() and report.get("file") and entry.get("flacSha256") != hashlib.sha256(files[0].read_bytes()).hexdigest():
+    if is_swbf2() and report.get("file") and entry.get("flacSha256") != read_once(files[0], digest=True):
         return None
     return report
 
@@ -1226,7 +1295,7 @@ def encode_segment(args, layouts=None):
             encodes.append(encoders.submit(write_opus, base / f"{key}.opus", y))
         if kind == "music" and y.shape[0] == 2:
             # A repair (layouts given) makes what the record already names.
-            made = SURROUND if layouts is None else ("5.1", "7.1")
+            made = SURROUND if layouts is None else LAYOUTS
             wanted = [layout for layout in made if layouts is None or layout in layouts]
             parts = upmix_parts(y) if wanted else None
             for layout in made:
@@ -1234,6 +1303,10 @@ def encode_segment(args, layouts=None):
                     encodes.append(encoders.submit(write_opus_from, base / f"{key}.{layout}.opus",
                                                    *upmix_chunks(parts, layout)))
                 files[layout] = f"streams/{stream}/{key}.{layout}.opus"
+            # Copies an earlier preparation made of this segment are not left behind unnamed.
+            for layout in LAYOUTS:
+                if layout not in made:
+                    (base / f"{key}.{layout}.opus").unlink(missing_ok=True)
         for encode in encodes:
             encode.result()
     report = {"files": files, "rate": RATE, "frames": int(y.shape[-1]), "channels": int(y.shape[0]), "source_rate": rate, **report}
@@ -1803,6 +1876,12 @@ class Battle:
                 for report in segments.values():
                     for layout, source in segment_files(report, OUT).items():
                         place_stream(source, self.out / report["files"][layout])
+            # A music segment made again in stereo only leaves no surround copy of the old one here.
+            for stream, key, report in self.rows["segment"].values():
+                if report.get("kind") == "music":
+                    for layout in LAYOUTS:
+                        if layout not in report.get("files", {}):
+                            (self.out / "streams" / stream / f"{key}.{layout}.opus").unlink(missing_ok=True)
             self.say(f"stream segments {self.made['segment']} made, {self.reused['segment']} made before")
         write_json(self.result_path, result)
         self.bank = b""
@@ -1964,18 +2043,21 @@ def serve(args, limit):
               + (f", the next waiting for memory ({'the memory free now' if state['held'] == 'free' else 'the limit'})"
                  if state["held"] else "")
               + (f", {free // zero_memory.MB} MB free (lowest {state['lowest'] // zero_memory.MB} MB)" if free is not None else "")
-              + f", an item ended {state['idle']:.0f} s ago", flush=True)
+              + f", an item ended {state['idle']:.0f} s ago" + (starting[0].status() if starting else ""), flush=True)
+
+    starting = []  # the workers' start (WorkersUp), once the pool exists
 
     import multiprocessing
     total, free = zero_memory.memory()
     # The limit the service was given is what was free when it started, beside whatever else ran
     # then (textures, the HUD); it widens towards `most` as that memory comes back (grow).
     most = max(limit, args.memory_most_mb * zero_memory.MB)
-    workers = service_workers(args.jobs, limit)
+    workers = service_workers(args.jobs, limit, args.least)
     plan = f"{workers} worker{'s' if workers != 1 else ''} within {limit // zero_memory.MB} MB"
     print(f"Enhanced sound service up: {plan} ({multiprocessing.get_start_method()}"
           + (f", {args.jobs} asked" if workers < args.jobs else "") + "), "
-          + (f"up to {service_workers(args.jobs, most)} within {most // zero_memory.MB} MB as memory frees up, " if most > limit else "")
+          + ("music in stereo, 5.1 and 7.1, " if SURROUND else "music in stereo only, ")
+          + (f"up to {service_workers(args.jobs, most, args.least)} within {most // zero_memory.MB} MB as memory frees up, " if most > limit else "")
           + (f"{free // zero_memory.MB} MB free of {total // zero_memory.MB} MB, " if free and total else "")
           + f"{zero_memory.reserve() // zero_memory.MB} MB kept free", flush=True)
 
@@ -1987,35 +2069,61 @@ def serve(args, limit):
 
     # Workers past those the start's limit runs start only once items need them (where workers are
     # fresh processes; a forked pool starts them all, sharing the service's memory).
-    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(service_workers(args.jobs, most)) as pool:
-        workers_up(pool, workers)
-        zero_memory.run_groups(pool, arrivals, ended, limit, most=service_workers(args.jobs, most), report=heartbeat,
-                               grow=grow if most > limit else None)
+    if multiprocessing.get_start_method() == "fork":
+        load_libraries()  # before the workers fork: they share them with this process
+    with StreamFiles(PUBLIC / "streams") as data, ProcessPoolExecutor(service_workers(args.jobs, most, args.least)) as pool:
+        starting.append(WorkersUp(pool, workers))
+        zero_memory.run_groups(pool, arrivals, ended, limit, most=service_workers(args.jobs, most, args.least), report=heartbeat,
+                               grow=grow if most > limit else None, least=max(1, min(args.least, args.jobs)))
     return 0
 
 
-def service_workers(jobs, limit):
+def service_workers(jobs, limit, least=None):
     """The workers the service starts: no more than items its memory limit lets run at once (each
     planned at least ITEM_MB), as more would only wait, and where workers start as fresh processes
-    (Windows, macOS) each holds an interpreter and libraries of its own while it waits."""
-    return max(1, min(jobs, limit // (ITEM_MB * zero_memory.MB)))
+    (Windows, macOS) each holds an interpreter and libraries of its own while it waits. At least
+    LEAST (the cores permitting): a tight plan still runs that many while the memory free allows."""
+    return max(1, min(jobs, LEAST if least is None else least), min(jobs, limit // (ITEM_MB * zero_memory.MB)))
 
 
-def workers_up(pool, jobs, patience=60.):
-    """Every worker started before the first battle's items, and said in the log: how many answered and
-    how long they took, or after `patience` seconds how many have not yet (the service goes on; its
-    minute lines then say whether anything moves). A worker that never starts can no longer pass for
-    a service at work."""
-    started = time.monotonic()
-    answers = [pool.submit(os.getpid) for _ in range(jobs)]
-    done, waiting = first_of(answers, timeout=patience)
-    seconds = time.monotonic() - started
-    if waiting:
-        print(f"Enhanced sound: {len(done)} of {jobs} workers answered after {seconds:.0f} s, still waiting for the others",
-              flush=True)
-        return
-    print(f"Enhanced sound: workers answering after {seconds:.1f} s "
-          f"({len({answer.result() for answer in done})} of {jobs} so far)", flush=True)
+# The items a tight memory plan still runs at once while the memory free now keeps the reserve.
+LEAST = 3
+
+
+def ready():
+    """A worker's first task: the items' libraries loaded; its process id."""
+    load_libraries()
+    return os.getpid()
+
+
+class WorkersUp:
+    """Every worker started at once, each loading the libraries as its first task, and nothing waits
+    for them: the first battle's items go to whichever is ready first. The log says when the first is
+    ready and when all are (and the minute lines, until then, how many are): a worker that never
+    starts can no longer pass for a service at work."""
+
+    def __init__(self, pool, jobs):
+        self.jobs, self.started, self.done, self.pids = jobs, time.monotonic(), 0, set()
+        self.lock = threading.Lock()
+        for _ in range(jobs):
+            pool.submit(ready).add_done_callback(self._answer)
+
+    def _answer(self, future):
+        with self.lock:
+            self.done += 1
+            if future.exception() is None:
+                self.pids.add(future.result())
+            seconds = time.monotonic() - self.started
+            if self.done == 1:
+                print(f"Enhanced sound: first worker ready after {seconds:.1f} s", flush=True)
+            if self.done == self.jobs:
+                print(f"Enhanced sound: workers ready after {seconds:.1f} s ({len(self.pids)} of {self.jobs} "
+                      f"answered, the rest busy already)", flush=True)
+
+    def status(self):
+        """'' once all answered, else how many have."""
+        with self.lock:
+            return "" if self.done == self.jobs else f", workers ready {self.done} of {self.jobs}"
 
 
 def main():
@@ -2027,6 +2135,7 @@ def main():
     parser.add_argument("--repair-streams", action="store_true", help="repair incomplete prepared Opus streams")
     parser.add_argument("--limit", type=int, default=0, help="process only this many items of each kind (a quick look)")
     parser.add_argument("--memory-most-mb", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--least", type=int, default=LEAST, help=argparse.SUPPRESS)
     parser.add_argument("--memory-mb", type=int, default=0,
                         help="the memory its workers may plan with (default: what is free, less a reserve)")
     parser.add_argument("--plan-streams", nargs="+", metavar="BATTLE", help=argparse.SUPPRESS)

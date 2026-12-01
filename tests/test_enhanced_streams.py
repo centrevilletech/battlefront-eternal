@@ -142,7 +142,9 @@ class EnhancedStreamsTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
     def test_2005_short_music_keeps_every_layout_at_the_source_loop(self):
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}):
+        # BFE_ENHANCED_SURROUND=1: the surround copies made as before.
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}), \
+                mock.patch.object(audio, "SURROUND", ("5.1", "7.1")):
             root = Path(directory) / "audio/enhanced"
             index = {"format": 5, "channels": 2, "segments": {"note": [0, 72, 32, 32000]}}
             args = audio.segment_args("chime", "note", index, bytes(72), "music", True, root)
@@ -154,18 +156,38 @@ class EnhancedStreamsTests(unittest.TestCase):
                 self.assertTrue(audio.complete_opus(root / name, 48))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
-    def test_without_surround_a_music_segment_is_made_and_planned_in_stereo_only(self):
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}), \
-                mock.patch.object(audio, "SURROUND", ()):
+    def test_by_default_a_music_segment_is_made_and_planned_in_stereo_only(self):
+        self.assertEqual(audio.SURROUND, ())
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}):
             root = Path(directory) / "audio/enhanced"
+            # Surround copies an earlier preparation made of it go once it is made again.
+            (root / "streams" / "chime").mkdir(parents=True)
+            for layout in ("5.1", "7.1"):
+                (root / "streams" / "chime" / f"note.{layout}.opus").write_bytes(b"old")
             index = {"format": 5, "channels": 2, "segments": {"note": [0, 72, 32, 32000]}}
             args = audio.segment_args("chime", "note", index, bytes(72), "music", True, root)
             _, _, report = audio.segment_job(args)
             self.assertEqual(set(report["files"]), {"stereo"})
             self.assertEqual(sorted(path.name for path in (root / "streams" / "chime").glob("*.opus")), ["note.opus"])
-            # The upmix is no longer planned for: a music segment costs what a stereo stream does.
+            # The upmix is no longer planned for.
             long = {"channels": 2, "segments": {"tune": [0, 1, 129 * 48000, 48000]}}
-            self.assertEqual(audio.segment_bytes(long, "tune", "music"), audio.segment_bytes(long, "tune", "ambience"))
+            with mock.patch.object(audio, "SURROUND", ("5.1", "7.1")):
+                upmixed = audio.segment_bytes(long, "tune", "music")
+            self.assertEqual(upmixed - audio.segment_bytes(long, "tune", "music"), int(2.5 * 129 * audio.zero_memory.MB))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_music_made_before_with_its_surround_copies_is_kept_and_not_made_again(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}):
+            root = Path(directory) / "audio/enhanced"
+            index = {"format": 5, "channels": 2, "segments": {"note": [0, 72, 32, 32000]}}
+            args = audio.segment_args("chime", "note", index, bytes(72), "music", True, root)
+            with mock.patch.object(audio, "SURROUND", ("5.1", "7.1")):
+                _, _, before = audio.segment_job(args)
+            with mock.patch.object(audio, "encode_segment", side_effect=AssertionError("made again")):
+                _, _, after = audio.segment_job(args)
+            self.assertEqual(after, before)
+            self.assertEqual(set(after["files"]), {"stereo", "5.1", "7.1"})
+            self.assertTrue(all((root / name).exists() for name in after["files"].values()))
 
     def test_conflicting_sublevel_settings_share_one_treatment_per_preparation(self):
         with tempfile.TemporaryDirectory() as directory:

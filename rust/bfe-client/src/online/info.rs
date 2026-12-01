@@ -303,6 +303,26 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         assert!(!selection.sits_out()&&selection.join.is_none());
         let _=std::fs::remove_dir_all(&dir);
     }
+    // A 2004 join sends the released digest as released and, beside it, its play digest and parts,
+    // which an earlier server ignores; the hello stays far inside the handshake's bound.
+    #[test]fn a_2004_join_sends_its_play_digest_beside_the_released_one(){
+        let dir=std::env::temp_dir().join(format!("bfe-play-2004-{}",random::<8>().unwrap().iter().map(|b|format!("{b:02x}")).collect::<String>()));
+        let server:Server=serde_json::from_value(serde_json::json!({"id":"ab".repeat(32),"protocol":3,"profile":"p","simulation":"s","content":"c",
+            "query":"?map=kam1&side=rep&match=5eed0000000000000000000000000000"})).unwrap();
+        for (path,text) in [("maps/kam1/map.json",r#"{"name":"kam1","mission":{"name":"kam1c","sides":["rep","cis"]}}"#),
+            ("common/common.json",r#"{"strings":{"a":"Ammo"}}"#),("sides/rep/units.json",r#"{"units":{"rep_trooper":{"label":"Trooper","health":300}}}"#)]{
+            let path=dir.join(path);std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(path,text).unwrap();
+        }
+        let mut selection=server.selection().unwrap();
+        let bytes=join_hello(&dir,&server,&mut selection,"Pilot",bfe_family::Gate::BUILT).unwrap();
+        let hello:serde_json::Value=serde_json::from_slice(&bytes).unwrap();
+        let files=bfe_content::files::DirFiles::new(&dir,GameFamily::Swbf1);
+        assert_eq!(hello["content"],serde_json::json!(bfe_content_native::fingerprint::hash(&files,&server.query).unwrap()));
+        assert_eq!(hello["play"],bfe_content_native::fingerprint::play::hello_field(&files,&server.query).unwrap());
+        assert!(hello["play"]["digest"].as_str().unwrap().starts_with(bfe_content_native::fingerprint::play::PREFIX));
+        assert!(bytes.len()+64<bfe_transport::layout::limits::MAX_HELLO,"{} bytes",bytes.len());
+        let _=std::fs::remove_dir_all(&dir);
+    }
     fn answer(from:&str,kind:&str,payload:serde_json::Value)->String{serde_json::json!({"from":from,"type":kind,"payload":payload.to_string()}).to_string()}
     #[test]fn a_listed_join_loads_the_battle_the_server_names_not_a_stale_listing(){
         let id="ab".repeat(32);let nonces=vec!["1".repeat(32)];
@@ -537,9 +557,12 @@ fn battle_hello(root: &Path, server: &Server, selection: &mut super::selection::
             selection.join=Some(super::match2005::Expected{mode:bfe_family::CONQUEST.into(),map:selection.map.clone(),token,content:None});
             return Ok(Server::sit_out_hello(name));
         }
-        let files=bfe_content::files::DirFiles::new(root,GameFamily::Swbf1);
+        // Both digests from one read of each file: the same bytes, read once.
+        let disk=bfe_content::files::DirFiles::new(root,GameFamily::Swbf1);
+        let files=bfe_content::files::Recorder::new(&disk);
         let hash=bfe_content_native::fingerprint::hash(&files,&server.query)?;
-        return Ok(Server::hello(&hash,name));
+        let play=bfe_content_native::fingerprint::play::hello_field(&files,&server.query).ok();
+        return Ok(with_play(Server::hello(&hash,name),play));
     }
     let query=bfe_family::swbf2::content_query(&server.query,&selection.map).ok_or("invalid Battlefront II battle query")?;
     let folder=GameFamily::Swbf2.content_dir(root);
@@ -559,6 +582,17 @@ fn battle_hello(root: &Path, server: &Server, selection: &mut super::selection::
     let hello=super::match2005::hello(&expected,name);
     selection.join=Some(expected);
     Ok(hello)
+}
+
+/// A 2004 join's hello with its play digest and parts (`fingerprint::play::hello_field`): a server
+/// of this version admits a copy whose released digest differs (a copy in another language) when
+/// its play digest is the battle's, and names the parts that differ when it refuses; an earlier
+/// server ignores the field.
+pub fn with_play(hello:Vec<u8>,play:Option<serde_json::Value>)->Vec<u8>{
+    let Some(play)=play else{return hello};
+    let Ok(serde_json::Value::Object(mut fields))=serde_json::from_slice::<serde_json::Value>(&hello) else{return hello};
+    fields.insert("play".into(),play);
+    serde_json::to_vec(&fields).unwrap_or(hello)
 }
 
 /// A join's hello with the server's password, when the player gave one (`password`,

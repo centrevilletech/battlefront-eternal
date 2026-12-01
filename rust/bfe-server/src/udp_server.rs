@@ -297,6 +297,9 @@ struct PollSink<'a, F: FnMut(&str) -> bool> {
     now_ms: f64,
     content: &'a str,
     fingerprint: &'a str,
+    /// The running 2004 battle's play digest and its parts (`fingerprint::play::hello_field`);
+    /// None for a 2005 match, or when it could not be computed.
+    play: Option<&'a Value>,
     /// The active 2005 match; None while a 2004 battle runs.
     descriptor: Option<&'a Descriptor>,
     max_players: usize,
@@ -341,9 +344,7 @@ pub fn version_refusal(protocol: usize, profile: &str, simulation: &str) -> Stri
     } else if profile != network_contract::PROFILE {
         None
     } else {
-        return "Your game data differs from this server's. Update the game; if it is up to date, \
-                prepare its game data again."
-            .to_string();
+        return data_refusal(&Value::Null, None);
     };
     let versions = match theirs {
         Some(n) if n != ours => format!(" (your game: simulation {n}, this server: {ours})"),
@@ -359,6 +360,45 @@ pub fn version_refusal(protocol: usize, profile: &str, simulation: &str) -> Stri
         ),
         None => format!("Your game and this server are different versions{versions}."),
     }
+}
+
+/// Whether a 2004 hello's play digest (`play.digest`, sent by clients of this version) is the
+/// running battle's (`play`).
+pub fn plays_same(hello: &Value, play: Option<&Value>) -> bool {
+    let theirs = hello.get("play").and_then(|p| p.get("digest")).and_then(Value::as_str);
+    let ours = play.and_then(|p| p.get("digest")).and_then(Value::as_str);
+    matches!((theirs, ours), (Some(a), Some(b)) if a == b)
+}
+
+/// The longest refusal a client shows whole: the transport carries the first 200 bytes.
+pub const MAX_REFUSAL: usize = 200;
+
+/// The refusal of a player of the same version whose 2004 game data differs from the running
+/// battle's. A client that sent its play digest is told which parts of the battle differ and
+/// that preparing again will not help: the copies are different releases of the game (a disc
+/// copy without its last official update plays other numbers). A client that sent none (an
+/// earlier version, which also refuses a copy in another language) is told to update.
+pub fn data_refusal(hello: &Value, play: Option<&Value>) -> String {
+    const LEGACY: &str = "Your game data differs from this server's. Update Battlefront Eternal: newer versions also \
+                          join with a copy of the game in another language. A disc copy needs the game's update 1.2.";
+    let (Some(theirs), Some(ours)) = (hello.get("play"), play) else { return LEGACY.to_string() };
+    let parts = bfe_content_native::fingerprint::play::differing(
+        ours.get("parts").unwrap_or(&Value::Null),
+        theirs.get("parts"),
+    );
+    let tell = |what: &str| {
+        format!(
+            "Your game differs from this server's{what}; preparing again will not help. A disc copy needs the game's \
+             update 1.2. Steam and GOG copies join as they are."
+        )
+    };
+    let named = match parts.as_slice() {
+        [] => String::new(),
+        [one] => format!(" in its {one}"),
+        [rest @ .., last] => format!(" in its {} and {last}", rest.join(", ")),
+    };
+    let text = tell(&named);
+    if text.len() <= MAX_REFUSAL { text } else { tell("") }
 }
 
 /// The refusal of a player whose game data differs from a battle on a mod's map: the mod's
@@ -453,17 +493,22 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
         let version = hello_protocol == network_contract::PROTOCOL
             && hello_profile == network_contract::PROFILE
             && hello_sim == network_contract::SIMULATION;
-        let content = hello_content == self.fingerprint || hello_content == self.content;
         let swbf1 = self.descriptor.is_none();
+        // A 2004 client of this version also sends its play digest: its copy plays this battle
+        // when that matches, whatever its released digest (a copy in another language).
+        let plays = swbf1 && plays_same(hello, self.play);
+        let content = hello_content == self.fingerprint || hello_content == self.content || plays;
         if swbf1 {
-            // A 2004 battle admits exactly as released, on any rotation, and a
+            // A 2004 battle admits as released, on any rotation, and a
             // client of this version that asks to sit it out in that role.
             // Reject clients running a mismatched wire protocol, snapshot profile, simulation build, or content pack.
             if !version || !content && !asks_to_sit_out(hello) {
                 // Earlier games show this text as it is, so it says which side is out of date;
-                // a battle on a mod's map names the mod a player of this version lacks.
+                // a battle on a mod's map names the mod a player of this version lacks; data that
+                // differs says what to do about it.
                 let reason = match self.battle_mod.filter(|_| version) {
                     Some(credit) => mod_refusal(credit),
+                    None if version => data_refusal(hello, self.play),
                     None => version_refusal(hello_protocol, hello_profile, hello_sim),
                 };
                 return AdmitDecision::reject(close_code::VERSION as u64, &reason);
@@ -613,6 +658,9 @@ pub struct UdpGameServer {
     pub content: String,
     /// `bfe-content-sha256-...` digest verified during `on_admit`.
     pub fingerprint: String,
+    /// The running 2004 battle's play digest and parts: a client of this version whose released
+    /// digest differs (another language's copy) is admitted when this matches. None for a 2005 match.
+    pub play: Option<Value>,
     /// The mod whose map the running battle is on, as a player is told it (name, version,
     /// authors); a player of this version whose data differs is refused with it named.
     pub battle_mod: Option<String>,
@@ -695,6 +743,7 @@ impl UdpGameServer {
             state_bytes_per_second,
             content,
             fingerprint,
+            play: None,
             battle_mod: None,
             battle: Selection::swbf1(),
             descriptor: None,
@@ -904,6 +953,7 @@ impl UdpGameServer {
                 now_ms,
                 content: &self.content,
                 fingerprint: &self.fingerprint,
+                play: self.play.as_ref(),
                 descriptor: self.descriptor.as_ref(),
                 max_players: self.max_players,
                 active_players,
@@ -1717,12 +1767,17 @@ mod admission_tests {
     }
 
     fn admit_on(case: &Case, descriptor: Option<&Descriptor>, password: Option<&crate::config::Password>, battle_mod: Option<&str>) -> AdmitDecision {
+        admit_played(case, descriptor, password, battle_mod, None)
+    }
+
+    fn admit_played(case: &Case, descriptor: Option<&Descriptor>, password: Option<&crate::config::Password>, battle_mod: Option<&str>,
+        play: Option<&Value>) -> AdmitDecision {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let banned = case.banned;
         let mut is_banned = |_: &str| banned;
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-            fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: case.active, password, battle_mod, is_banned: &mut is_banned,
+            fingerprint: FINGERPRINT, play, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: case.active, password, battle_mod, is_banned: &mut is_banned,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let client = ClientInfo { id: [7; 32], id_hex: "07".repeat(32), public_key: String::new(), hello: case.hello.clone() };
         sink.on_admit(&client, "127.0.0.1:9".parse().unwrap())
@@ -1748,12 +1803,74 @@ mod admission_tests {
         assert_eq!(admit_on(&lacking, None, None, None).reason, version_refusal(network_contract::PROTOCOL, network_contract::PROFILE, network_contract::SIMULATION));
     }
 
+    fn play_of(digest: &str, armies: &str, vehicles: &str) -> Value {
+        json!({"digest": digest, "parts": {"world": "aaaaaaaaaaaa", "armies": armies, "vehicles": vehicles, "bots": "bbbbbbbbbbbb", "shared": "cccccccccccc"}})
+    }
+
+    // A copy whose released digest differs only in what it names and draws (a copy in another
+    // language) sends the battle's play digest and is admitted; the released digest still admits
+    // as released, with or without a play digest.
+    #[test]
+    fn a_2004_battle_admits_a_copy_in_another_language_by_its_play_digest() {
+        let ours = play_of("bfe-play1-sha256-11", "dddddddddddd", "eeeeeeeeeeee");
+        let hello = |content: &str, play: Option<Value>| {
+            let mut hello = json!({"protocol": network_contract::PROTOCOL, "profile": network_contract::PROFILE,
+                "simulation": network_contract::SIMULATION, "content": content});
+            if let Some(play) = play { hello["play"] = play; }
+            Case { hello, banned: false, active: 0 }
+        };
+        let french = hello("bfe-content-sha256-french", Some(ours.clone()));
+        assert!(admit_played(&french, None, None, None, Some(&ours)).accept);
+        assert!(admit_played(&hello(FINGERPRINT, None), None, None, None, Some(&ours)).accept);
+        assert!(admit_played(&hello(FINGERPRINT, Some(play_of("bfe-play1-sha256-22", "x", "y"))), None, None, None, Some(&ours)).accept);
+        // A server that computed no play digest admits by the released digest alone.
+        assert!(!admit_played(&french, None, None, None, None).accept);
+        // A 2005 match never reads it: a play digest is no 2005 content.
+        assert!(!plays_same(&french.hello, None));
+        // Another version hears about its version first, whatever its play digest.
+        let mut older = hello("bfe-content-sha256-french", Some(ours.clone()));
+        older.hello["protocol"] = json!(network_contract::PROTOCOL - 1);
+        assert!(admit_played(&older, None, None, None, Some(&ours)).reason.contains("older"));
+    }
+
+    // A copy whose play digest differs is refused with the parts that differ named and with what
+    // to do, since preparing again cannot help; a client that sent none (an earlier version) is
+    // told to update. Every text fits what the transport carries whole.
+    #[test]
+    fn a_2004_refusal_says_what_differs_and_what_to_do() {
+        let ours = play_of("bfe-play1-sha256-11", "dddddddddddd", "eeeeeeeeeeee");
+        let case = |play: Option<Value>| {
+            let mut hello = json!({"protocol": network_contract::PROTOCOL, "profile": network_contract::PROFILE,
+                "simulation": network_contract::SIMULATION, "content": "bfe-content-sha256-disc"});
+            if let Some(play) = play { hello["play"] = play; }
+            Case { hello, banned: false, active: 0 }
+        };
+        let one = admit_played(&case(Some(play_of("bfe-play1-sha256-22", "ffffffffffff", "eeeeeeeeeeee"))), None, None, None, Some(&ours));
+        assert!(!one.accept);
+        assert_eq!(one.code as usize, close_code::VERSION);
+        assert!(one.reason.contains("in its units and weapons; preparing again will not help"), "{}", one.reason);
+        assert!(one.reason.contains("update 1.2"));
+        let two = admit_played(&case(Some(play_of("bfe-play1-sha256-22", "ffffffffffff", "999999999999"))), None, None, None, Some(&ours));
+        assert!(two.reason.contains("in its units and weapons and vehicles;"), "{}", two.reason);
+        let mut all = play_of("bfe-play1-sha256-22", "1", "2");
+        for key in ["world", "bots", "shared"] { all["parts"][key] = json!("0"); }
+        let every = admit_played(&case(Some(all)), None, None, None, Some(&ours));
+        let unnamed = admit_played(&case(Some(json!({"digest": "bfe-play1-sha256-22"}))), None, None, None, Some(&ours));
+        assert!(unnamed.reason.starts_with("Your game differs from this server's; preparing again"), "{}", unnamed.reason);
+        let legacy = admit_played(&case(None), None, None, None, Some(&ours));
+        assert!(legacy.reason.starts_with("Your game data differs from this server's. Update Battlefront Eternal"), "{}", legacy.reason);
+        assert!(!legacy.reason.contains("prepare"), "preparing again sends a player in a circle");
+        for reason in [&one.reason, &two.reason, &every.reason, &unnamed.reason, &legacy.reason] {
+            assert!(reason.len() <= MAX_REFUSAL, "{} bytes: {reason}", reason.len());
+        }
+    }
+
     #[test]
     fn hello_slot_claims_cannot_replace_the_authenticated_peer() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
-            content: CONTENT, fingerprint: FINGERPRINT, descriptor: None, max_players: 8, active_players: 0,
+            content: CONTENT, fingerprint: FINGERPRINT, play: None, descriptor: None, max_players: 8, active_players: 0,
             active_spectators: 0, world_spectators: false,
             password: None, battle_mod: None, is_banned: &mut |_| false, admitted: Vec::new(), messages: Vec::new(),
             message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
@@ -1783,7 +1900,7 @@ mod admission_tests {
         let mut no = |_: &str| false;
         let mut sink = PollSink {
             socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-            fingerprint: FINGERPRINT, descriptor: None, max_players: 1, active_players: 1,
+            fingerprint: FINGERPRINT, play: None, descriptor: None, max_players: 1, active_players: 1,
             active_spectators: 0, world_spectators: false, password: None, battle_mod: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new(),
         };
@@ -1817,8 +1934,11 @@ mod admission_tests {
         Request { mode: "eli".into(), map: "swbf2/kam9".into(), token: token.into(), supports }.json()
     }
 
-    // Captured from the released build's admission with this corpus.
-    const RELEASED: &str = "3:This server runs an olde=676;3:Your game and this serve=367;3:Your game data differs f=233;3:Your game is older than =2521;4:The server is full.=16;4:You are banned from this=12;accept=175;digest=8dca48c46ab52ec4";
+    // Captured from the released build's admission with this corpus. Every count and code is the
+    // released one; the digest, which also covers the reasons' words, moved once when the words of
+    // "Your game data differs" changed to say what to do (no longer "prepare again", which cannot help
+    // a copy of another release).
+    const RELEASED: &str = "3:This server runs an olde=676;3:Your game and this serve=367;3:Your game data differs f=233;3:Your game is older than =2521;4:The server is full.=16;4:You are banned from this=12;accept=175;digest=61e474322a309936";
 
     // A server with a password: every corpus hello the released admission accepts is refused
     // with a plain reason when it gives no password (as a released game, which sends none) or
@@ -2009,7 +2129,7 @@ mod admission_tests {
         let match_ = eli(WRITES);
         for (descriptor, keys) in [(None, 5), (Some(&match_), 6)] {
             let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
-                fingerprint: FINGERPRINT, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
+                fingerprint: FINGERPRINT, play: None, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
                 admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
             let hello = sink.on_hello();
             assert_eq!(hello.as_object().unwrap().len(), keys);
@@ -2033,7 +2153,7 @@ mod admission_tests {
             records: Table::of(&table) };
         let label = "l".repeat(4_000);
         let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
-            fingerprint: FINGERPRINT, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
+            fingerprint: FINGERPRINT, play: None, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let answer = sink.on_hello();
         let length = serde_json::to_vec(&answer).unwrap().len();

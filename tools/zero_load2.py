@@ -40,6 +40,7 @@ import math
 import json
 import re
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -482,7 +483,7 @@ def loading_screen(lvl_pc, language="english"):
 
 def write_loading_screen(lvl_pc, out, language="english"):
     """Publish complete source-qualified pictures before replacing load2.json."""
-    from zero_shell import write_picture
+    from zero_shell import PICTURES_AT_ONCE, usable_cores, write_picture
 
     sets = picture_sets(lvl_pc)
     screen = _loading_screen(lvl_pc, language, sets)
@@ -493,21 +494,25 @@ def write_loading_screen(lvl_pc, out, language="english"):
     payload = json.dumps(screen, indent=1, allow_nan=False) + "\n"
     if len(payload.encode("utf-8")) > MAX_MANIFEST_BYTES:
         raise ConfigError("loading manifest exceeds byte budget")
-    written = []
+    pictures = []
     for archive in sets.values():
         if wanted.isdisjoint(archive.paths.values()):
             continue
         data = read_archive(archive.source)
         if hashlib.sha256(data).hexdigest() != archive.digest:
             raise ConfigError(f"loading archive changed during preparation: {archive.source.name}")
-        for name, rel in archive.paths.items():
-            if rel not in wanted:
-                continue
-            pic = archive.pictures[name]
-            rgba = decode_pixels(pic.fmt, memoryview(data)[pic.start:pic.end], pic.width, pic.height)
-            with atomic_output(out, Path("common/shell") / rel) as path:
-                write_picture(path, pic.width, pic.height, rgba)
-            written.append(rel)
+        pictures += [(data, archive.pictures[name], rel) for name, rel in archive.paths.items() if rel in wanted]
+
+    def write_one(item):
+        data, pic, rel = item
+        rgba = decode_pixels(pic.fmt, memoryview(data)[pic.start:pic.end], pic.width, pic.height)
+        with atomic_output(out, Path("common/shell") / rel) as path:
+            write_picture(path, pic.width, pic.height, rgba)
+        return rel
+
+    # Hundreds of pictures at full compression: side by side (compressing lets go of the interpreter).
+    with ThreadPoolExecutor(max(1, min(len(pictures), PICTURES_AT_ONCE, usable_cores()))) as pool:
+        written = list(pool.map(write_one, pictures))
     if set(written) != wanted:
         raise ConfigError("missing referenced loading pictures")
     with atomic_output(out, "common/shell/load2.json") as path:

@@ -75,7 +75,7 @@ One `ktx create` per PNG, with one process per core:
 ```sh
 ktx create --format R8G8B8A8_UNORM --assign-tf linear \
     --generate-mipmap --mipmap-filter box \
-    --encode uastc --uastc-quality 2 --zstd 18 --threads 1 foo.png foo.ktx2
+    --encode uastc --uastc-quality 1 --zstd 9 --threads 1 foo.png foo.ktx2
 ```
 
 - **UASTC, not ETC1S/BasisLZ.** UASTC is 8 bpp, and its blocks are close to a
@@ -84,12 +84,15 @@ ktx create --format R8G8B8A8_UNORM --assign-tf linear \
   4× smaller on `nab2_bldg_gate` (32.2 dB against UASTC's 38.5 dB) and 7×
   smaller on the normal map `rhn_bldg_coffin_bump` (17.9 dB against 27.9 dB).
   These are `ktx create --compare-psnr` figures, as are the next ones.
-- **Quality level 2.** On the hardest textures (see below), levels 3 and 4
-  gained at most 0.22 dB. Level 3 took up to 2.5× as long, and level 4 up to
-  37×.
-- **Zstandard 18.** Lossless. Overall it takes the 113.8 MB of UASTC blocks
-  down to 76.0 MB, a third smaller. The median texture of 128x128 or more ends
-  at 0.69 of its raw size. RDO (`--uastc-rdo`) would buy smaller files with
+- **Quality level 1.** On 200 textures of a 2004 preparation it measured as
+  level 2 does (RGB PSNR 37.70 against 37.76 dB overall, 23.72 against 23.78 dB on
+  the worst texture) and encoded in two thirds of the time; level 0 lost 4.5 dB.
+  On the hardest textures (see below), levels 3 and 4 gained at most 0.22 dB
+  over level 2. Level 3 took up to 2.5× as long, and level 4 up to 37×.
+- **Zstandard 9.** Lossless. On those 200 textures the files came out 0.6 %
+  larger than at level 18, in less time; at level 18 it took the 113.8 MB of
+  UASTC blocks of a whole preparation down to 76.0 MB, a third smaller, and the
+  median texture of 128x128 or more ended at 0.69 of its raw size. RDO (`--uastc-rdo`) would buy smaller files with
   quality, so it is off.
 - **Mips on raw values, box filter.** The engine samples textures raw and
   lights and blends in gamma space, so the data is tagged linear
@@ -143,7 +146,7 @@ reads:
 ```json
 {
   "version": 1,
-  "encoder": "ktx create v4.4.2 --format R8G8B8A8_UNORM --assign-tf linear --generate-mipmap --mipmap-filter box --encode uastc --uastc-quality 2 --zstd 18",
+  "encoder": "ktx create v4.4.2 --format R8G8B8A8_UNORM --assign-tf linear --generate-mipmap --mipmap-filter box --encode uastc --uastc-quality 1 --zstd 9",
   "files": {
     "foo.png": {"ktx2": "foo.ktx2", "width": 256, "height": 256, "sha1": "<sha1 of the PNG bytes>", "bytes": 81234}
   },

@@ -6,6 +6,7 @@ use bfe_content::{files::Files,json,map::pick_swbf2_mission_strict,mission::{Que
 use sha2::{Sha256,Digest};
 use std::{collections::{BTreeMap,BTreeSet},rc::Rc};
 mod scripts;
+pub mod play;
 mod order;
 mod geometry;
 fn digest(bytes:&[u8])->String{Sha256::digest(bytes).iter().map(|n|format!("{n:02x}")).collect()}
@@ -47,7 +48,16 @@ fn vehicle_bytes(bytes:&[u8])->Result<Vec<u8>,String>{
     let mut object=value.as_object().unwrap().clone();object.set(Rc::from("animations"),Value::Object(Rc::new(bfe_content::value::Object::from_written(keep))));serialize(&Value::Object(Rc::new(object)))
 }
 fn valid_name(name:&str)->bool{!name.is_empty()&&name.len()<=64&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')}
-pub fn manifest(files:&dyn Files,query:&str)->Result<Vec<(String,Option<String>)>,String>{
+pub fn manifest(files:&dyn Files,query:&str)->Result<Vec<(String,Option<String>)>,String>{manifest_with(files,query,&released_bytes)}
+/// The bytes the released 2004 fingerprint hashes for a file at `path` (`vehicles`: the
+/// battle's vehicle pack): the shared animations with their bones by name, the vehicle pack
+/// without aircraft takeoff clips, any other JSON as canonical text, the rest as it is.
+fn released_bytes(path:&str,vehicles:&str,bytes:&[u8])->Result<Vec<u8>,String>{
+    if path=="/common/anims.json"{animation_bytes(bytes)}else if path==vehicles{vehicle_bytes(bytes)}else if path.ends_with(".json"){canonical_bytes(bytes)}else{Ok(bytes.to_vec())}
+}
+/// The 2004 manifest: each file a battle's query selects, hashed as `bytes` reads it.
+type FileBytes=dyn Fn(&str,&str,&[u8])->Result<Vec<u8>,String>;
+fn manifest_with(files:&dyn Files,query:&str,bytes_of:&FileBytes)->Result<Vec<(String,Option<String>)>,String>{
     let query=Query::parse(query);let map=if query.get("map").is_empty(){"nab2"}else{query.get("map")};let side=if query.get("side").is_empty(){"rep"}else{query.get("side")};
     if !valid_name(map)||!valid_name(side){return Err("invalid content selection".into());}
     let world_path=format!("/maps/{map}/map.json");let raw=files.read(&world_path).ok_or("missing map content")?;let world=select_mission(&parsed(&raw)?,&query);
@@ -62,8 +72,9 @@ pub fn manifest(files:&dyn Files,query:&str)->Result<Vec<(String,Option<String>)
     for name in ["ai-mission.json","ai-nav.json","ai-nav.bin","collision.bin","collision_index.bin","collision_poly.bin","terrain_collision.bin","terrain_collision_index.bin","props.json","props_anims.bin","props_collision.bin","props_collision_index.bin","props_collision_poly.bin",vehicles]{paths.push(format!("/maps/{map}/{name}"));}
     for side in sides{for name in ["units.json","weapons.json","ai.json"]{paths.push(format!("/sides/{side}/{name}"));}}paths.sort();
     let mission_name=mission.and_then(|m|m.get("name")).and_then(Value::as_str).map(str::to_owned);
-    let mut result=vec![(world_path,Some(digest(&canonical_bytes(&raw)?))),("mission".into(),mission_name)];let vehicle_path=format!("/maps/{map}/{vehicles}");
-    for path in paths{let hash=if let Some(bytes)=files.read(&path){let bytes=if path=="/common/anims.json"{animation_bytes(&bytes)?}else if path==vehicle_path{vehicle_bytes(&bytes)?}else if path.ends_with(".json"){canonical_bytes(&bytes)?}else{bytes.to_vec()};digest(&bytes)}else{"missing".into()};result.push((path,Some(hash)));}
+    let vehicle_path=format!("/maps/{map}/{vehicles}");
+    let mut result=vec![(world_path.clone(),Some(digest(&bytes_of(&world_path,&vehicle_path,&raw)?))),("mission".into(),mission_name)];
+    for path in paths{let hash=if let Some(bytes)=files.read(&path){digest(&bytes_of(&path,&vehicle_path,&bytes)?)}else{"missing".into()};result.push((path,Some(hash)));}
     result.sort_by(|a,b|utf16_cmp(&a.0,&b.0));Ok(result)
 }
 pub fn hash(files:&dyn Files,query:&str)->Result<String,String>{let manifest=manifest(files,query)?;let bytes=serde_json::to_vec(&manifest).map_err(|e|e.to_string())?;Ok(format!("bfe-content-sha256-{}",digest(&bytes)))}

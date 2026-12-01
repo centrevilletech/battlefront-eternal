@@ -75,5 +75,15 @@ class ServiceInputTests(unittest.TestCase):
         self.assertEqual(process.wait(30), 0)
 
 
+@unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
+class LibrariesTests(unittest.TestCase):
+    def test_the_service_loads_no_sound_library_until_an_item_needs_one(self):
+        probe = ("import sys; sys.path.insert(0, sys.argv[1]); import enhance_audio as a; "
+                 "print(sorted(m for m in ('numpy', 'scipy', 'soxr', 'soundfile') if m in sys.modules)); "
+                 "a.np.zeros(1); print(a.np is sys.modules['numpy'], 'scipy' in sys.modules)")
+        result = subprocess.run([sys.executable, "-c", probe, str(TOOLS)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.stdout.split("\n")[:2], ["[]", "True False"], result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

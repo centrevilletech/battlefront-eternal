@@ -521,6 +521,8 @@ impl Prepared {
                             _ => {}
                         }
                     }
+                    super::stream_assets::add_upmixed_layouts(&mut variants, &mut row,
+                        [segment::STEREO, segment::SURROUND6, segment::SURROUND8], entry["kind"].as_str());
                     row[segment::FIRST] = first;
                 }
                 import(&mut runtime, import::SEGMENT, &row)?;
