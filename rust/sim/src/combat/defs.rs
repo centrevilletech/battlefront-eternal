@@ -483,6 +483,16 @@ impl Bubble {
     }
 }
 
+/// A 2005 soldier's recon droid: a remote weapon without a `droid` whose
+/// ordnance is a droid and no guided missile. None in a 2004 battle.
+pub fn swbf2_recon_droid(family: bfe_family::GameFamily, obj: &JsObj) -> Option<Js> {
+    if family != bfe_family::GameFamily::Swbf2 || !obj.get("base").is_str("remote") || obj.get("droid").truthy() {
+        return None;
+    }
+    let ordnance = obj.get("ordnance");
+    (ordnance.get("base").is_str("droid") && !ordnance.get("GuidedMissile").truthy()).then(|| ordnance.clone())
+}
+
 /// The numbers of a key given as one number, a list or a string "x y z".
 fn numbers(value: &Js) -> Vec<f64> {
     match value {
@@ -501,8 +511,15 @@ impl Level {
     pub fn new_for_family(family: bfe_family::GameFamily, obj: Rc<JsObj>) -> Level {
         let kind = WeaponBase::read_for_family(family, obj.get("base"));
         let bubble = if matches!(kind, WeaponBase::Shield) { Bubble::read(&obj) } else { None };
-        let vals = KEYS.iter().map(|k| obj.get(k).clone()).collect();
-        let ordnance = obj.get("ordnance");
+        let mut vals: Vec<Js> = KEYS.iter().map(|k| obj.get(k).clone()).collect();
+        // A 2005 recon droid is its remote weapon's ordnance (a droid that is
+        // no guided missile): the weapon launches it as the 2004 one's droid.
+        if let Some(droid) = swbf2_recon_droid(family, &obj) {
+            vals[K::Droid as usize] = droid;
+            vals[K::Ordnance as usize] = Js::Undefined;
+        }
+        let vals = vals;
+        let ordnance = &vals[K::Ordnance as usize];
         // PredictedShots.fire admits these classes before choosing a barrel.
         let cosmetic_round = ordnance.truthy() && !matches!(ordnance.get("base").str(), Some("sticky" | "grenade" | "emitterordnance"));
         let powerup_dispenser = obj.get("base").is_str("dispenser") && obj.get("item").get("base").is_str("powerupitem");
@@ -646,6 +663,27 @@ mod turret_dispenser_tests {
         let ordnance = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str(ordnance_base.into()))], def: None }));
         let fields = vec![(Rc::from("base"), Js::Str(base.into())), (Rc::from("ordnance"), ordnance)];
         Level::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None }))
+    }
+
+    fn remote(family: bfe_family::GameFamily, guided: bool) -> Level {
+        let mut droid = vec![(Rc::from("base"), Js::Str("droid".into()))];
+        if guided {
+            droid.push((Rc::from("GuidedMissile"), Js::Num(1.0)));
+        }
+        let ordnance = Js::Obj(Rc::new(JsObj { fields: droid, def: None }));
+        let fields = vec![(Rc::from("base"), Js::Str("remote".into())), (Rc::from("ordnance"), ordnance)];
+        Level::new_for_family(family, Rc::new(JsObj { fields, def: None }))
+    }
+
+    #[test]
+    fn a_2005_recon_droid_is_its_remote_weapons_droid() {
+        let recon = remote(bfe_family::GameFamily::Swbf2, false);
+        assert!(recon.get(K::Droid).get("base").is_str("droid"));
+        assert!(!recon.get(K::Ordnance).truthy(), "the droid is launched, never fired as a round");
+        assert!(!recon.cosmetic_round);
+        // A guided missile is promoted by the content itself; a 2004 weapon names its droid.
+        assert!(!remote(bfe_family::GameFamily::Swbf2, true).get(K::Droid).truthy());
+        assert!(!remote(bfe_family::GameFamily::Swbf1, false).get(K::Droid).truthy());
     }
 
     #[test]

@@ -50,14 +50,24 @@ impl Classes {
     pub fn prepare(&mut self, weapon: &Value, definitions: &mut impl Definitions,
         muzzle: Option<Vec3>) -> Result<Calls, AdmitError> {
         let mut calls = Vec::new();
-        let Some(def) = weapon.get("droid").filter(|v| v.truthy()) else { return Ok(calls) };
+        // A 2005 recon droid is its remote weapon's ordnance (no guided
+        // missile), its weapons made from the class tables beside it; every
+        // 2004 remote weapon names its droid.
+        let recon2005 = || {
+            let remote = weapon.get("base").and_then(Value::as_str) == Some("remote");
+            weapon.get("ordnance").filter(|o| remote && o.get("base").and_then(Value::as_str) == Some("droid")
+                && !o.get("GuidedMissile").is_some_and(Value::truthy))
+        };
+        let Some(def) = weapon.get("droid").filter(|v| v.truthy()).or_else(recon2005) else { return Ok(calls) };
         let def_identity = identity(def).ok_or_else(|| error("recon droid class is not an object"))?;
         let id = match self.definitions.iter().position(|known| identity(known) == Some(def_identity)) {
             Some(i) => i as u32,
             None => {
                 let id = self.definitions.len() as u32; self.definitions.push(def.clone());
                 let mut loadout = Vec::new();
-                if let Some(guns) = def.get("weapons").filter(|v| v.truthy()) {
+                let guns = def.get("weapons").filter(|v| v.truthy())
+                    .or_else(|| def.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapons")).filter(|v| v.truthy()));
+                if let Some(guns) = guns {
                     for gun in guns.as_array().ok_or_else(|| error("recon weapons are not an array"))? {
                         let weapon_id = definitions.weapon(gun)?; loadout.push(weapon_id);
                         for (index, level) in weapon_levels(gun)?.iter().enumerate() {
@@ -91,7 +101,9 @@ impl Classes {
                 // The class value includes its full authored weapons. The loadout
                 // beside it contains the separate combat definition handles.
                 let value = value_words(Some(def), &mut |text| definitions.intern(text));
-                let explosion = def.get("explosion").filter(|v| v.truthy()).map(|v| definitions.explosion(v)).transpose()?;
+                // A 2005 droid names its blast ExplosionName.
+                let blast = def.get("explosion").filter(|v| v.truthy()).or_else(|| def.get("ExplosionName").filter(|v| v.as_object().is_some()));
+                let explosion = blast.map(|v| definitions.explosion(v)).transpose()?;
                 let row = F3ReconClass { id, value, loadout, explosion, muzzle: muzzle.unwrap_or([0.0;3]) };
                 let encoded = call(F3ReconClass::WORDS,|r,h| row.put(r,h));
                 definitions.emit("f3_recon_class", &encoded);
