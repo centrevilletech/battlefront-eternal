@@ -123,7 +123,7 @@ pub trait CombatWorld: WeaponDraws {
         admission: Option<f64>,
         unit: &mut Unit,
         combat: &mut Combat,
-    );
+    ) -> bool;
 
     // ---- A repair tool (lockOn, repair).
     #[allow(clippy::too_many_arguments)]

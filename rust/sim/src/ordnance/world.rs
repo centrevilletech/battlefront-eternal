@@ -255,6 +255,7 @@ pub trait World {
     fn blocked(&mut self, position: Vec3, target: Vec3) -> bool;
     fn item_water_crossing(&mut self, from: Vec3, to: Vec3) -> Option<Vec3>;
     fn item_model(&mut self, def: DefId) -> ItemModel;
+    fn item_publishable(&mut self, _def: DefId) -> bool { true }
     fn prepared_item(&mut self, _def: DefId) -> Option<PreparedItem> { None }
     fn item_blast_damage(&mut self, _explosion: DefId, _item: DefId, _distance: f64) -> Option<f64> { None }
     fn owned_item_frames(&self) -> bool { false }

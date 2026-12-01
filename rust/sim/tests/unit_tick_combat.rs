@@ -46,7 +46,7 @@ impl CombatWorld for World {
     fn remote_of(&mut self,_:u32)->Option<Droid> {None}
     fn remote_enter(&mut self,_:Droid,_:&mut Unit,_:&mut Combat) {}
     fn remote_kill(&mut self,_:Droid,_:&mut Unit,_:&mut Combat) {}
-    fn remote_launch(&mut self,_:u32,_:&Vector3,_:&Vector3,_:f64,_:f64,_:Option<f64>,_:&mut Unit,_:&mut Combat) {}
+    fn remote_launch(&mut self,_:u32,_:&Vector3,_:&Vector3,_:f64,_:f64,_:Option<f64>,_:&mut Unit,_:&mut Combat) -> bool { true }
     fn lock_on(&mut self,_:&Vector3,_:&Vector3,_:u32,_:&Weapon,_:Option<RepairTarget>,_:bool,_:f64)->Option<RepairTarget> {None}
     fn lock_key(&mut self,_:Option<RepairTarget>)->StrId {StrId(0)}
     fn repair(&mut self,_:u32,_:Option<RepairTarget>,_:f64,_:&mut Unit,_:&mut Combat)->bool {false}

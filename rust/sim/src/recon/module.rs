@@ -585,6 +585,9 @@ pub(crate) fn spawned_in(world_ctx: &mut crate::world::owner::World, owner: Ref<
 pub(crate) fn weapon_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> (u32, bool) {
     f3::recon_services_in(&mut world_ctx.units).weapons[definition.0 as usize].expect("prepared remote weapon")
 }
+pub(crate) fn weapon_opt_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> Option<(u32, bool)> {
+    f3::recon_services_in(&mut world_ctx.units).weapons.get(definition.0 as usize).copied().flatten()
+}
 /// Only changed contexts can alter a soldier's remote gate. Refresh this bit
 /// before a later aimer; full droid geometry waits for the outer publication.
 pub(crate) fn publish_active_in(world_ctx: &mut crate::world::owner::World, authority: &Authority) {

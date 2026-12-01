@@ -986,6 +986,15 @@ impl World for JsWorld<'_, '_> {
         if crate::units::f3::active_in(&self.w.units) { PickupArgs {def,position}.emit(&mut self.w.sim.events); return; }
         import_pickup(&PickupArgs { def, position });
     }
+
+    fn item_publishable(&mut self, def: DefId) -> bool {
+        if self.w.item_publishable(def.0) {
+            true
+        } else {
+            self.w.record_fault(crate::world::owner::FaultKind::UnpublishableItem, "item definition absent from wire registry");
+            false
+        }
+    }
 }
 
 impl OrdnanceOwnerState {

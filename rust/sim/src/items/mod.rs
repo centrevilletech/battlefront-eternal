@@ -59,6 +59,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     /// spawn: a new item, unless the world has no room for its
     /// kind (counted over the list, the gone not yet filtered included).
     pub fn spawn(&mut self, def: DefId, position: Vec3, velocity: Vec3, yaw: f64, owner: ItemOwner, team: f64) -> Option<Ref<Item>> {
+        if !self.w.item_publishable(def) {
+            return None;
+        }
         let prepared = self.w.prepared_item(def);
         let (model,mine,life,health) = if let Some(info) = prepared {
             let mut live = 0;

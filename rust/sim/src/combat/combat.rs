@@ -1024,8 +1024,16 @@ fn fire(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, edges: &Ed
             ShotKind::Round { admission, .. } => admission,
             _ => None,
         };
+        let heat = level.get(K::HeatPerShot).or(0.0);
         let (yaw, team) = (body(u).aim_yaw, c.team);
-        world.remote_launch(i as u32, &origin, &velocity, yaw, team, admission, u, c);
+        let launched = world.remote_launch(i as u32, &origin, &velocity, yaw, team, admission, u, c);
+        if !launched {
+            let w = &mut c.weapons[i];
+            if !w.bottomless {
+                w.clip = js_min(w.clip + w.per_shot, 1.0);
+            }
+            w.heat = js_max(w.heat - heat, 0.0);
+        }
         return;
     }
     let ordnance = level.get(K::Ordnance).clone();
@@ -1719,7 +1727,7 @@ mod tests {
             fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
             fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
             fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
-            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
@@ -1885,8 +1893,9 @@ mod tests {
             fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
             fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
             fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
-            fn remote_launch(&mut self, _: u32, origin: &Vector3, velocity: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {
+            fn remote_launch(&mut self, _: u32, origin: &Vector3, velocity: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool {
                 self.launches.push((*origin, *velocity));
+                true
             }
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
@@ -1984,7 +1993,7 @@ mod tests {
             fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
             fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
             fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
-            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
@@ -2137,5 +2146,91 @@ mod tests {
         assert!(crate::battle::props::supply_health(100.0, 200.0, f64::NAN).is_none());
         assert!(crate::battle::props::supply_health(100.0, 200.0, f64::INFINITY).is_none());
         assert!(crate::battle::props::supply_health(100.0, 200.0, -10.0).is_none());
+    }
+
+    #[test]
+    fn refused_remote_launch_and_dispense_refund_clip_and_heat() {
+        use super::super::defs::{Js, JsObj, WeaponClass};
+        use super::super::weapons::{Admission, WeaponDraws};
+        use super::super::world::{CastHit, Droid};
+        use crate::gen::{RepairTarget, Weapon};
+        use crate::store::StrId;
+        use std::rc::Rc;
+
+        struct RefusingWorld;
+        impl WeaponDraws for RefusingWorld {
+            fn draw(&mut self, _: u32) -> f64 { 0.5 }
+            fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+            fn seeded(&mut self, _: f64, _: f64) {}
+            fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+        }
+        impl CombatWorld for RefusingWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
+            fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
+            fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
+            fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
+            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+            fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+            fn arc_effect(&mut self, _: Option<&str>, _: &Vector3, _: &Vector3) {}
+            fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+            fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+            fn text(&self, _: StrId) -> String { String::new() }
+        }
+
+        let mut defs = CombatDefs::default();
+        let droid_obj = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("class"), Js::Str("unknown_droid".into()))], def: None }));
+        let remote_fields = vec![
+            (Rc::from("base"), Js::Str("remote".into())),
+            (Rc::from("channel"), Js::Num(1.0)),
+            (Rc::from("RoundsPerClip"), Js::Num(2.0)),
+            (Rc::from("ammo"), Js::Num(2.0)),
+            (Rc::from("HeatPerShot"), Js::Num(0.25)),
+            (Rc::from("droid"), droid_obj),
+        ];
+        let item_obj = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str("mine".into()))], def: None }));
+        let disp_fields = vec![
+            (Rc::from("base"), Js::Str("dispenser".into())),
+            (Rc::from("channel"), Js::Num(1.0)),
+            (Rc::from("RoundsPerClip"), Js::Num(2.0)),
+            (Rc::from("ammo"), Js::Num(2.0)),
+            (Rc::from("HeatPerShot"), Js::Num(0.25)),
+            (Rc::from("item"), item_obj),
+        ];
+        defs.weapons.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields: remote_fields, def: None })));
+        defs.weapons.set(DefId(1), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields: disp_fields, def: None })));
+
+        let mut combat = Combat::default();
+        let mut remote_w = Weapon::create(DefId(0), &defs.weapons, true);
+        remote_w.clip -= remote_w.per_shot;
+        remote_w.heat = 0.25;
+        let mut disp_w = Weapon::create(DefId(1), &defs.weapons, true);
+        disp_w.clip -= disp_w.per_shot;
+        disp_w.heat = 0.25;
+        combat.weapons.push(remote_w);
+        combat.weapons.push(disp_w);
+        combat.origin = [0.0, 1.5, 0.0];
+        combat.shot_dir = [0.0, 0.0, 1.0];
+        let mut unit = Unit::default();
+        let mut world = RefusingWorld;
+        let mut scratch = ArcScratch::default();
+
+        for weapon_idx in [0u32, 1u32] {
+            let shot = Shot {
+                weapon: weapon_idx,
+                kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+            };
+            fire(&mut combat, &mut unit, &defs, &shot, &Edges::default(), &mut world, &mut scratch);
+            assert!((combat.weapons[weapon_idx as usize].clip - 1.0).abs() < 1e-6, "clip must be refunded for weapon {weapon_idx}");
+            assert!((combat.weapons[weapon_idx as usize].heat - 0.0).abs() < 1e-6, "heat must be refunded for weapon {weapon_idx}");
+        }
     }
 }
