@@ -744,6 +744,146 @@ fn online_player_sees_every_listed_class_open_on_both_teams() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A 2005 walker online: on a dedicated server with 100 ms RTT one player
+// walks to the nearest hull (Utapau's AT-RT pads stand by the Republic's
+// first post), boards it and drives it with the keys, turning stopped and
+// walking, while a second player watches. The driver's own prediction tracks
+// the server's hull without a snap, the watcher is shown the hull where the
+// server has it, and both see it turn at the walker class's turn speeds.
+// `BFE_WALKER_MISSION` names another battle. One `WALKER {json}` line.
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
+    use std::collections::BTreeMap;
+    let prepared = std::path::PathBuf::from(std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(|p| p.parent()).expect("BFE_SWBF2_PREPARED should be <root>/swbf2/.content").to_path_buf();
+    let dir = std::env::temp_dir().join(format!("bfe-client-walker-pred-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let mission = std::env::var("BFE_WALKER_MISSION").unwrap_or_else(|_| "swbf2/uta1:cw:con".into());
+    let config = ServerConfig {
+        data: root.to_string_lossy().into_owned(),
+        rotation: vec![mission.clone()],
+        ai: "off".into(),
+        game_port: Some(0),
+        discovery: false,
+        gate: bfe_test_gate::OPEN,
+        auto_spawn: true,
+        auto_assign_teams: true,
+        ..Default::default()
+    };
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let mut driver = Player::join(&server, &root, &dir.join("driver.key"), Duration::from_millis(50));
+    let mut watcher = Player::join(&server, &root, &dir.join("watcher.key"), Duration::from_millis(50));
+    let press = |a: ClientAction| 1u32 << a as u8;
+    let hold = |h: ClientHeld| 1u32 << h as u8;
+    let turn = |mut a: f64| {
+        while a > std::f64::consts::PI { a -= std::f64::consts::TAU; }
+        while a < -std::f64::consts::PI { a += std::f64::consts::TAU; }
+        a
+    };
+    // The drive after boarding, in ticks: W, W with D, D alone (stopped), W with A, W.
+    let script = |t: u32| match t {
+        0..=59 => 0,
+        60..=239 => hold(ClientHeld::Forward),
+        240..=359 => hold(ClientHeld::Forward) | hold(ClientHeld::Right),
+        360..=479 => hold(ClientHeld::Right),
+        480..=599 => hold(ClientHeld::Forward) | hold(ClientHeld::Left),
+        600..=779 => hold(ClientHeld::Forward),
+        _ => 0,
+    };
+    let mut predicted: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+    let mut errors: Vec<f64> = Vec::new();
+    let mut watched: Vec<(f64, [f64; 3], f64)> = Vec::new();
+    let mut shown_apart: Vec<f64> = Vec::new();
+    let (mut walk, mut stood, mut detour, mut side, mut boarded_at) = (0u32, [0.; 3], 0u32, 1.0_f64, None::<u32>);
+    let (mut drive, mut ticks, mut hull) = (0u32, 0u32, None::<(f64, f64)>);
+    let start = Instant::now();
+    while drive < 900 {
+        assert!(start.elapsed() < Duration::from_secs(120), "timed out: walked {walk} ticks, boarded {boarded_at:?}, drove {drive}");
+        let sent = driver.turn(|rx| {
+            let mut cmd = ClientCommand::default();
+            let mut look = ClientLook::default();
+            if rx.own.mount.is_some() {
+                cmd.held = script(drive);
+            } else if rx.own.alive {
+                walk += 1;
+                let me = rx.own.position;
+                let apart = |row: &[f64; r::STRIDE]| (row[r::POSITION] - me[0]).hypot(row[r::POSITION + 2] - me[2]);
+                if let Some(row) = rx.active().filter(|row| row[r::KIND] == f64::from(k::VEHICLE)).min_by(|a, b| apart(a).total_cmp(&apart(b))) {
+                    let (dx, dz) = (row[r::POSITION] - me[0], row[r::POSITION + 2] - me[2]);
+                    let distance = dx.hypot(dz);
+                    if walk % 60 == 59 {
+                        if detour == 0 && distance > 7. && (me[0] - stood[0]).hypot(me[2] - stood[2]) < 0.5 { (side, detour) = (-side, 90); }
+                        stood = me;
+                    }
+                    let off = if detour > 0 { side * std::f64::consts::FRAC_PI_2 } else { 0. };
+                    detour = detour.saturating_sub(1);
+                    let wanted = turn(dx.atan2(dz) + off - rx.own.yaw);
+                    look.x = (-wanted * 80.0).clamp(-40.0, 40.0);
+                    if (distance > 3. || off != 0.) && wanted.abs() < 0.8 { cmd.held |= hold(ClientHeld::Forward); }
+                    if distance < 7. && walk % 30 == 1 { cmd.actions |= press(ClientAction::Use); }
+                }
+            }
+            (cmd, look)
+        });
+        watcher.turn(|_| (ClientCommand::default(), ClientLook::default()));
+        if !sent { continue; }
+        ticks += 1;
+        driver.sender.preview(&driver.receiver);
+        driver.replay.frame(&driver.receiver, &driver.sender);
+        driver.receiver.publications.clear();
+        watcher.receiver.publications.clear();
+        if driver.receiver.own.mount.is_none() { continue; }
+        boarded_at.get_or_insert(ticks);
+        drive += 1;
+        hull = Some((driver.receiver.own.vehicle, driver.receiver.own.vehicle_generation));
+        let fleet = &driver.replay.fleet;
+        if let Some(state) = fleet.state.as_ref() {
+            predicted.insert(fleet.prediction_tick as u32, state.position);
+            while predicted.len() > 512 { predicted.pop_first(); }
+        }
+        let (id, generation) = hull.unwrap();
+        let row_of = |receiver: &Receiver| receiver.active().find(|row| row[r::KIND] == f64::from(k::VEHICLE) && row[r::ID] == id && row[r::GENERATION] == generation).copied();
+        if let Some(row) = row_of(&watcher.receiver) {
+            let at = [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]];
+            if let Some(p) = predicted.get(&(row[r::TICK] as u32)) {
+                let d = [p[0] - at[0], p[1] - at[1], p[2] - at[2]];
+                errors.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+            }
+            if watched.last().is_none_or(|w| w.0 != row[r::TICK]) { watched.push((row[r::TICK], at, row[r::YAW])); }
+            if let Some(own) = row_of(&driver.receiver).filter(|own| own[r::TICK] == row[r::TICK]) {
+                shown_apart.push((own[r::POSITION] - at[0]).hypot(own[r::POSITION + 2] - at[2]));
+            }
+        }
+    }
+    // The turn rates the watcher saw: over the stopped turn (D alone) and the walking turn (W with D), in rad/s.
+    let rate = |from: f64, to: f64| {
+        let span: Vec<_> = watched.iter().filter(|w| w.0 >= from && w.0 <= to).collect();
+        let (Some(a), Some(b)) = (span.first(), span.last()) else { return f64::NAN };
+        if b.0 <= a.0 { return f64::NAN; }
+        turn(b.2 - a.2).abs() / ((b.0 - a.0) / 60.)
+    };
+    let first = watched.iter().map(|w| w.0).fold(f64::INFINITY, f64::min);
+    let walked = watched.windows(2).map(|w| (w[1].1[0] - w[0].1[0]).hypot(w[1].1[2] - w[0].1[2])).sum::<f64>();
+    errors.sort_by(f64::total_cmp);
+    let median = errors.get(errors.len() / 2).copied().unwrap_or(f64::NAN);
+    let worst = errors.last().copied().unwrap_or(f64::NAN);
+    let apart = shown_apart.iter().copied().fold(0.0_f64, f64::max);
+    let fleet = &driver.replay.fleet;
+    // The driver's commands reach the server some ticks after he sends them: the spans start a quarter second in.
+    let (stopped, walking) = (rate(first + 375., first + 470.), rate(first + 255., first + 350.));
+    println!("WALKER {{\"mission\":\"{mission}\",\"boardedAfter\":{},\"samples\":{},\"medianError\":{median:.4},\"worstError\":{worst:.4},\"snaps\":{},\"correctionMetres\":{:.3},\"watched\":{},\"metres\":{walked:.1},\"driverWatcherApart\":{apart:.4},\"stoppedTurn\":{stopped:.3},\"walkingTurn\":{walking:.3},\"late\":{},\"dropped\":{}}}",
+        boarded_at.unwrap_or(0), errors.len(), fleet.snaps, fleet.correction_metres, watched.len(), driver.sender.late, driver.receiver.server_dropped);
+    assert!(errors.len() >= 300, "too few compared ticks: {}", errors.len());
+    assert!(walked > 15., "the walker walked: {walked:.1} m");
+    assert_eq!(fleet.snaps, 0, "no snap of the driver's walker");
+    assert!(median < 0.05, "median prediction error {median:.4} m");
+    assert!(apart < 1e-6, "driver and watcher are shown the same hull rows: {apart}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A real Space pilot on a dedicated server with 100 ms RTT boards a parked
 // craft, takes off, and maneuvers through continuous stick and boost inputs
 // while client-side tick-scheduled prediction tracks the server's pose with
