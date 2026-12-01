@@ -289,9 +289,10 @@ fn resolve_content_tables(
                 let id = context
                     .wire_remote_id(store_source, class)
                     .map_err(|e| e.message().to_string())?;
+                // A 2005 droid's blast is its ExplosionName, as admission reads it.
                 registry
                     .get((id as usize).wrapping_sub(1))
-                    .and_then(|(_, def)| def.get("explosion"))
+                    .and_then(|(_, def)| crate::world::admit::rows::recon::droid_blast(def))
             }
             // A guided rocket's boosted blast is its droid definition's
             // `explosionCritical`, a separate object from `explosion`.
