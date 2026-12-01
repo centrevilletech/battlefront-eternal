@@ -2143,11 +2143,11 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
                     command.held = hold(ClientHeld::Forward);
                     if frame % 600 < 120 { command.held |= hold(ClientHeld::Sprint); }
                     if (200..260).contains(&(frame % 400)) { command.held |= hold(ClientHeld::Right); }
-                    if frame % 15 == 0 { command.primary_count = 1; }
+                    if frame.is_multiple_of(15) { command.primary_count = 1; }
                     if frame % 240 == 120 { command.actions |= press(ClientAction::Jump); }
                     if frame % 900 == 450 || frame % 900 == 500 { command.actions |= press(ClientAction::Crouch); }
                 }
-                (command, ClientLook { x: if frame % 3 == 0 { 4. } else { 0. }, y: 0. })
+                (command, ClientLook { x: if frame.is_multiple_of(3) { 4. } else { 0. }, y: 0. })
             });
             if let Some(fault) = player.receiver.error() {
                 seen.fault = Some(fault);
