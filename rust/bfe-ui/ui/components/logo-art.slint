@@ -1,0 +1,21 @@
+// Written by tools/draw-logo.py. Do not edit.
+// The logo's art and its proportions, in ems of the logo's font size: the box a screen
+// lays out (BATTLEFRONT over the ETERNAL bar) and the room the art keeps around it.
+export global LogoArt {
+    out property <float> box-width: 7.7870;
+    out property <float> box-height: 1.3350;
+    out property <float> bleed-side: 0.5500;
+    out property <float> bleed-top: 0.4100;
+    out property <float> art-width: 8.8870;
+    out property <float> art-height: 2.4350;
+    public pure function large(look: string) -> image {
+        return look == "bf1" ? @image-url("../../art/logo-bf1-large.svg")
+            : look == "bf2" ? @image-url("../../art/logo-bf2-large.svg")
+            : @image-url("../../art/logo-eternal-large.svg");
+    }
+    public pure function small(look: string) -> image {
+        return look == "bf1" ? @image-url("../../art/logo-bf1-small.svg")
+            : look == "bf2" ? @image-url("../../art/logo-bf2-small.svg")
+            : @image-url("../../art/logo-eternal-small.svg");
+    }
+}
