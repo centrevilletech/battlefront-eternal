@@ -79,12 +79,13 @@ pub fn map_rules(world: &Value) -> Result<String, AdmitError> {
         }
     };
     if world.get("family").and_then(Value::as_str) == Some("swbf2") {
-        // Battlefront II: only the regions the mission script names are deadly (AddDeathRegion).
+        // Battlefront II: only the regions the mission script names are deadly (AddDeathRegion), and a
+        // region named `damageregion ...` hurts what stands in it.
         let regions = world.get("regions").and_then(Value::as_array).map_or(&[][..], |r| &r[..]);
         let named = |damage: bool| array(regions.iter().filter(|r| r.get("name").and_then(Value::as_str).is_some_and(|n|
             n.split_ascii_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("damageregion")) == damage)).cloned());
         return json(&object([
-            ("water", Some(water)), ("scriptRegions", Some(named(false))),
+            ("water", Some(water)), ("damageRegions", Some(named(true))), ("scriptRegions", Some(named(false))),
             ("scriptedDeath", world.get("mission").and_then(|m| m.get("deathRegions")).cloned()),
         ]));
     }

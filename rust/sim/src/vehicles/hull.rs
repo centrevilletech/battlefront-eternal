@@ -373,6 +373,11 @@ impl Hull {
         if w.in_death_region(&self.position) || self.position.y < -300.0 {
             self.damage(w, f64::INFINITY, OrdnanceOwner::Null);
         }
+        // A Battlefront II damage region hurts a hull in it each step, by its kind of health.
+        let rate = w.region_damage(self.index, &self.position);
+        if rate > 0.0 && dt > 0.0 {
+            self.damage(w, rate * dt, OrdnanceOwner::Null);
+        }
         // Deep water wears a walker down.
         if self.walking && self.alive {
             let hurt = self.water_damage_step(w, dt);

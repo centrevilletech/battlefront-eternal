@@ -220,6 +220,10 @@ pub(crate) fn count_in(sim: &crate::abi::Sim) -> usize { sim.store.vehicles.vehi
 pub(crate) fn reference_in(sim: &crate::abi::Sim, index: usize) -> Ref<Vehicle> { sim.store.vehicles.vehicles[index] }
 pub(crate) fn repairable_in(units: &super::owner::Units, r: Ref<Vehicle>) -> bool { binding(units.hulls.as_ref().expect("prepared unit service"), r).health == 3 }
 pub(crate) fn health_scale_in(units: &super::owner::Units, r: Ref<Vehicle>) -> u32 { binding(units.hulls.as_ref().expect("prepared unit service"), r).health }
+/// A hull's kind of health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building), when the battle prepared its combat.
+pub(crate) fn health_kind_in(units: &super::owner::Units, r: Ref<Vehicle>) -> Option<u32> {
+    units.hulls.as_ref()?.rows.get(r.slot as usize)?.as_ref().filter(|row| row.hull == r).map(|row| row.health)
+}
 pub(crate) fn body_index_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>) -> Option<usize> {
     let r = world_ctx.units.hulls.get_or_insert_with(Hulls::default).bodies.get(body.slot as usize).copied().flatten()?;
     if !world_ctx.sim.store.vehicle.get(r).is_some_and(|v| v.body == body) { return None; }
