@@ -609,7 +609,18 @@ fn run(class: &Class, root: &Path, mission: &str, weapon: &Weapon, action: &str,
     }
     let (pub_faults, earliest_pub) = battle.runtime.publication_faults();
     let earliest_pub = earliest_pub.map(str::to_owned);
-    let world_faults = battle.runtime.battle_faults();
+    // A world whose counter cannot be read fails the run: never a vacuous 0.
+    let world_faults = match battle.runtime.battle_faults() {
+        Ok(count) => count,
+        Err(error) => {
+            let unreadable = format!("world_faults unreadable: {error}");
+            result = Some(match result {
+                Some(earlier) => format!("{earlier}; {unreadable}"),
+                None => unreadable,
+            });
+            0
+        }
+    };
     battle.runtime.close();
     let _ = battle.context.dispose();
     format_run_result(result, pub_faults, earliest_pub.as_deref(), world_faults)
@@ -867,6 +878,8 @@ mod harness_honesty_tests {
             "world_faults 1",
             "faults 2: bad; world_faults 1",
             "ended at tick 10: bad; world_faults 1",
+            "world_faults unreadable: context poisoned",
+            "nan at tick 3; world_faults unreadable: context poisoned",
         ] {
             assert!(is_failure(bad), "must treat {bad:?} as a failure");
         }

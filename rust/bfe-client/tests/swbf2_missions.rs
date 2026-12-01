@@ -441,7 +441,16 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             report.diagnostics = text;
         }
     }
-    let battle_faults = runtime.battle_faults();
+    let battle_faults = match runtime.battle_faults() {
+        Ok(count) => count,
+        Err(error) => {
+            if report.error.is_none() {
+                report.error = Some(format!("battle fault counter unreadable: {error}"));
+                report.stage = "fault";
+            }
+            0
+        }
+    };
     let (pub_faults, pub_reason) = runtime.publication_faults();
     if report.error.is_none() && (battle_faults > 0 || pub_faults > 0) {
         report.error = Some(format!(
