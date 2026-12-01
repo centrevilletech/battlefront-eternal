@@ -281,4 +281,22 @@ pub trait World {
     fn standing(&mut self, index: usize) -> Vec3;
     fn give(&mut self, index: usize, def: DefId) -> bool;
     fn pickup(&mut self, def: DefId, position: Vec3);
+
+    // 2005 auto turrets.
+
+    /// The world's aim and salvo state of its live auto turrets (none: no turrets).
+    fn turrets(&mut self) -> Option<&mut Vec<crate::items::TurretState>> { None }
+    /// A turret's thrower, frozen as it is placed: its rounds' kills are his.
+    fn turret_owner(&mut self, owner: ItemOwner) -> OrdnanceOwner {
+        match owner {
+            ItemOwner::Null => OrdnanceOwner::Null,
+            ItemOwner::Player => OrdnanceOwner::Player,
+            ItemOwner::Unit(r) => OrdnanceOwner::Unit(r),
+        }
+    }
+    /// What a round of `def` fired by `owner` does to a turret of `team`: its
+    /// damage at the building scale, none from a friend without friendly fire.
+    fn turret_damage(&mut self, _def: DefArg, _owner: OrdnanceOwner, _team: f64) -> f64 { 0.0 }
+    /// Whether the watched target `index` is a hull (else a soldier or droid).
+    fn watched_hull(&mut self, _index: usize) -> bool { false }
 }

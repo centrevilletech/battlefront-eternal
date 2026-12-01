@@ -38,6 +38,43 @@ pub fn owned_key_text(class: &str, character: Option<Ref<Character>>, slot: u32,
 const SOLDIER_RADIUS: f64 = 0.35; // m, the soldier's body for pickups
 const SOLDIER_HEIGHT: f64 = 1.55; // m
 
+/// A deployed 2005 auto turret's head and gun, kept by the world beside its
+/// item (World::turrets): the item's own yaw is the head's heading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurretState {
+    pub item: Ref<Item>,
+    /// The thrower, frozen as the turret is placed (its rounds' kills are his).
+    pub owner: OrdnanceOwner,
+    /// The gun's pitch, up positive.
+    pub pitch: f64,
+    /// Until the next salvo may start.
+    pub cooldown: f64,
+    /// Rounds left in the salvo under way, and until the next of them.
+    pub salvo: f64,
+    pub salvo_wait: f64,
+    /// Rounds fired, which picks each one's stray.
+    pub shots: u32,
+}
+
+/// Within this of its target (yaw and pitch) a turret starts a salvo.
+const TURRET_AIMED: f64 = 0.05; // rad
+
+/// A number in [-1, 1) from a turret and its shot count: each round's stray,
+/// the same on every run, drawn from no battle random stream.
+fn turret_stray(r: Ref<Item>, shots: u32, axis: u32) -> f64 {
+    let mut h = r.slot.wrapping_mul(0x9e37_79b1) ^ r.gen.wrapping_mul(0x85eb_ca6b) ^ shots.wrapping_mul(0xc2b2_ae35) ^ axis.wrapping_mul(0x27d4_eb2f);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297a_2d39);
+    h ^= h >> 15;
+    f64::from(h) / 2147483648.0 - 1.0
+}
+
+fn wrap_angle(a: f64) -> f64 {
+    v8math::atan2(sin(a), cos(a))
+}
+
 /// A death's drop list (Items.dropFor): each entry's class (None: one the
 /// side does not have) and its probability (as the list gives it).
 pub struct Drop {
@@ -247,6 +284,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let death = self.item_def(def).explosion_death.clone();
         if mine && death.truthy() && death.is_object() {
             self.w.explode(&death, position, owner);
+        } else if self.defs().turret(def).is_some() {
+            self.turret_blows_up(r, def, position, owner);
         }
     }
 
@@ -269,14 +308,21 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let expire = self.item_def(def).explosion_expire.clone();
         if mine && expire.is_object() {
             self.w.explode(&expire, position, owner);
+        } else if self.defs().turret(def).is_some() {
+            // A turret at the end of its LifeTime goes as it would destroyed.
+            self.turret_blows_up(r, def, position, owner);
         }
     }
 
     /// hurt: damage to one item (a mine at 0 health pops).
     pub fn hurt(&mut self, r: Ref<Item>, amount: f64) {
+        let turret = {
+            let (store, defs) = (self.w.store(), self.w.definitions());
+            store.item.get(r).is_some_and(|i| defs.turret(i.def).is_some())
+        };
         {
             let i = self.item(r);
-            if i.gone == Some(true) || !i.mine || !i.health.is_finite() {
+            if i.gone == Some(true) || !(i.mine || turret) || !i.health.is_finite() {
                 return;
             }
             i.health -= amount;
@@ -298,7 +344,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 let i = self.item(r);
                 (i.gone, i.mine, i.landed, i.health, i.def, i.position, i.radius)
             };
-            if gone == Some(true) || !mine || !landed || !health.is_finite() {
+            let turret = self.defs().turret(def).is_some();
+            if gone == Some(true) || !(mine || turret) || !landed || !health.is_finite() {
                 continue;
             }
             let distance = blast_distance(position,center,radius);
@@ -362,10 +409,23 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             if !self.item(r).landed {
                 self.fly(r, dt);
             }
+            let def = self.item(r).def;
             if self.item(r).mine {
                 self.watch(r, targets);
+            } else if self.defs().turret(def).is_some() {
+                self.turret(r, dt, targets);
             } else {
                 self.offer(r, targets);
+            }
+        }
+        // A turret's state goes with its item.
+        if self.w.turrets().is_some_and(|t| !t.is_empty()) {
+            let live: Vec<Ref<Item>> = {
+                let s = self.w.store();
+                s.items.items.iter().copied().filter(|&r| s.item.get(r).is_some_and(|i| i.gone != Some(true))).collect()
+            };
+            if let Some(states) = self.w.turrets() {
+                states.retain(|t| live.contains(&t.item));
             }
         }
         let owned = self.w.owned_item_frames();
@@ -578,6 +638,155 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let forward = normalize(forward);
         let right = normalize(cross(up, forward));
         i.turn = Some(from_basis(right, up, forward));
+    }
+
+    /// A turret destroyed or at the end of its life: gone, with its
+    /// explosion (ExplosionName) where it stood, its thrower's.
+    fn turret_blows_up(&mut self, r: Ref<Item>, def: DefId, position: Vec3, owner: ItemOwner) {
+        let blast = self.item_def(def).explosion_trigger.clone();
+        if let Some(states) = self.w.turrets() {
+            states.retain(|t| t.item != r);
+        }
+        if blast.truthy() && blast.is_object() {
+            self.w.explode(&blast, position, owner);
+        }
+    }
+
+    /// A 2005 auto turret on the ground: its head turns to the nearest enemy
+    /// in reach (MinRange to MaxRange of its gun) and in sight, at its turn
+    /// and pitch rates; aimed, it fires a salvo (SalvoCount rounds,
+    /// SalvoDelay apart), and the next may start ShotDelay after. A salvo
+    /// begun is finished. Its rounds are its thrower's.
+    fn turret(&mut self, r: Ref<Item>, dt: f64, targets: usize) {
+        let (def, landed, position, up, yaw, team, center, radius, owner) = {
+            let i = self.item(r);
+            (i.def, i.landed, i.position, i.up, i.yaw, i.team, i.center, i.radius, i.owner)
+        };
+        let Some(t) = self.defs().turret(def).cloned() else { return };
+        if !landed {
+            return;
+        }
+        let known = self.w.turrets().and_then(|states| states.iter().position(|s| s.item == r));
+        let mut state = match known {
+            Some(at) => self.w.turrets().expect("turret states")[at],
+            None => {
+                let owner = self.w.turret_owner(owner);
+                let made = TurretState { item: r, owner, pitch: 0.0, cooldown: 0.0, salvo: 0.0, salvo_wait: 0.0, shots: 0 };
+                match self.w.turrets() {
+                    Some(states) => {
+                        states.push(made);
+                        made
+                    }
+                    None => return,
+                }
+            }
+        };
+        // The gun stands at the model's middle height, over its feet.
+        let height = if t.muzzle_height.is_finite() { t.muzzle_height } else { center.map_or(radius, |c| c[1] + radius * 0.5) };
+        let muzzle = add_scaled(position, up, height);
+        let mut best: Option<(f64, Vec3)> = None;
+        for index in 0..targets {
+            let target = self.w.watch(index, team);
+            if !(target.relation < 0.0) {
+                continue;
+            }
+            let hull = self.w.watched_hull(index);
+            if (hull && !t.vehicle) || (!hull && !(t.person || t.droid)) {
+                continue;
+            }
+            let gap = distance_to(target.center, muzzle);
+            if gap < t.min_range || gap > t.max_range || best.is_some_and(|(near, _)| near <= gap) {
+                continue;
+            }
+            if self.w.blocked(muzzle, target.center) {
+                continue;
+            }
+            best = Some((gap, target.center));
+        }
+        let mut heading = yaw;
+        let mut aimed = false;
+        if let Some((_, at)) = best {
+            let to = sub(at, muzzle);
+            let want_yaw = v8math::atan2(to[0], to[2]);
+            let want_pitch = v8math::atan2(to[1], js_hypot(&[to[0], to[2]]));
+            let pitch_goal = clamp(want_pitch, t.pitch_min, t.pitch_max);
+            let turn = wrap_angle(want_yaw - yaw);
+            let step = t.turn_speed * dt;
+            heading = wrap_angle(yaw + clamp(turn, -step, step));
+            let lift = t.pitch_speed * dt;
+            state.pitch += clamp(pitch_goal - state.pitch, -lift, lift);
+            aimed = wrap_angle(want_yaw - heading).abs() < TURRET_AIMED && (pitch_goal - state.pitch).abs() < TURRET_AIMED;
+        }
+        if state.salvo > 0.0 {
+            state.salvo_wait -= dt;
+        } else {
+            state.cooldown -= dt;
+            if aimed && state.cooldown <= 0.0 {
+                state.salvo = t.salvo_count;
+                state.salvo_wait = 0.0;
+                state.cooldown = t.shot_delay;
+            }
+        }
+        while state.salvo > 0.0 && state.salvo_wait <= 1e-9 {
+            let stray = t.spread_max.max(t.spread_min) * std::f64::consts::PI / 180.0;
+            let aim_yaw = heading + stray * turret_stray(r, state.shots, 0);
+            let aim_pitch = state.pitch + stray * turret_stray(r, state.shots, 1);
+            let direction = [sin(aim_yaw) * cos(aim_pitch), sin(aim_pitch), cos(aim_yaw) * cos(aim_pitch)];
+            let from = add_scaled(muzzle, direction, radius * 0.5);
+            self.fire_round(t.ordnance, from, direction, state.owner, None, None, BeamSource::Null, 0.0, None, None);
+            state.salvo -= 1.0;
+            state.shots = state.shots.wrapping_add(1);
+            state.salvo_wait += t.salvo_delay;
+            if t.salvo_delay <= 0.0 && state.salvo > 0.0 {
+                // Rounds of no delay leave together, but each has its own stray.
+                state.salvo_wait = 0.0;
+            }
+        }
+        if let Some(states) = self.w.turrets() {
+            if let Some(s) = states.iter_mut().find(|s| s.item == r) {
+                *s = state;
+            }
+        }
+        if heading != yaw {
+            self.item(r).yaw = heading;
+            self.place(r);
+            self.w.item_changed(r, false);
+        }
+    }
+
+    /// The nearest 2005 auto turret a round going from `start` along
+    /// `direction` meets within `far` (its model's sphere about its middle);
+    /// one it starts inside (its own) is passed.
+    pub(crate) fn turret_struck(&self, start: Vec3, direction: Vec3, far: f64) -> Option<(Ref<Item>, f64)> {
+        let (store, defs) = (self.w.store(), self.w.definitions());
+        if defs.turrets.is_empty() {
+            return None;
+        }
+        let mut best: Option<(Ref<Item>, f64)> = None;
+        for &r in &store.items.items {
+            let Some(i) = store.item.get(r) else { continue };
+            if i.gone == Some(true) || defs.turret(i.def).is_none() {
+                continue;
+            }
+            let middle = add_scaled(i.position, i.up, i.center.map_or(i.radius, |c| c[1]));
+            let reach = i.radius;
+            let from = sub(start, middle);
+            let b = dot(from, direction);
+            let c = dot(from, from) - reach * reach;
+            if c <= 0.0 {
+                continue;
+            }
+            let disc = b * b - c;
+            if disc < 0.0 {
+                continue;
+            }
+            let at = -b - disc.sqrt();
+            if at < 0.0 || at > far || best.is_some_and(|(_, near)| near <= at) {
+                continue;
+            }
+            best = Some((r, at));
+        }
+        best
     }
 
     /// watch: a mine, set off by an enemy near enough and no longer
@@ -1146,5 +1355,34 @@ mod tests {
         for _ in 0..60 { Cx::new(&mut w).items_update(1.0 / 60.0, 0); }
         let fell = at(&w, mine).position;
         assert!(fell[1] < 0.1 && (fell[0] - stuck[0]).abs() < 0.05, "{fell:?}");
+    }
+
+    #[test]
+    fn a_round_meets_an_auto_turret_unless_it_leaves_from_inside_it() {
+        use crate::ordnance::defs::TurretDef;
+        let mut w = stand(false, false);
+        let turret = DefId(w.defs.item.len() as u32);
+        w.defs.item.push(w.defs.item[0].clone());
+        w.defs.turrets.resize(turret.0 as usize + 1, None);
+        w.defs.turrets[turret.0 as usize] = Some(TurretDef::from_row(&[0.0; TurretDef::WORDS]));
+        let r = w.store.item.insert(Item { def: turret, position: [0.0, 0.0, 10.0], up: UP, radius: 0.5,
+            center: Some([0.0, 0.5, 0.0]), landed: true, ..Default::default() });
+        w.store.items.items.push(r);
+        let cx = Cx::new(&mut w);
+        let hit = cx.turret_struck([0.0, 0.5, 0.0], [0.0, 0.0, 1.0], 20.0);
+        assert_eq!(hit.map(|(item, at)| (item, (at * 100.0).round())), Some((r, 950.0)));
+        assert!(cx.turret_struck([0.0, 0.5, 0.0], [0.0, 0.0, 1.0], 9.0).is_none(), "beyond the round's step");
+        assert!(cx.turret_struck([0.0, 0.5, 10.0], [0.0, 0.0, 1.0], 20.0).is_none(), "its own round leaves from inside");
+        assert!(cx.turret_struck([0.0, 0.5, 0.0], [1.0, 0.0, 0.0], 20.0).is_none());
+    }
+
+    #[test]
+    fn an_auto_turrets_stray_is_the_same_each_run_and_within_its_cone() {
+        let r = Ref::<Item>::new(3, 2);
+        let strays: Vec<f64> = (0..64).map(|shot| turret_stray(r, shot, 0)).collect();
+        assert!(strays.iter().all(|s| (-1.0..1.0).contains(s)));
+        assert_eq!(strays, (0..64).map(|shot| turret_stray(r, shot, 0)).collect::<Vec<_>>());
+        assert!(strays.windows(2).all(|p| p[0] != p[1]), "each round strays its own way");
+        assert_ne!(turret_stray(r, 5, 0), turret_stray(r, 5, 1), "yaw and pitch stray apart");
     }
 }

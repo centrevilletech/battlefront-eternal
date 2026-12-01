@@ -39,6 +39,18 @@ pub(crate) fn items_pools_in(w: &mut crate::world::owner::World, n: u32) {
     defs_in(&mut w.ordnance).pools = pools;
 }
 
+/// A 2005 auto turret item class's gun (`items_turret`, after its items_def).
+pub(crate) fn items_turret_in(w: &mut crate::world::owner::World, id: u32) {
+    let (row, _) = w.sim.calls.args();
+    let turret = crate::ordnance::defs::TurretDef::from_row(&row[..crate::ordnance::defs::TurretDef::WORDS]);
+    let d = defs_in(&mut w.ordnance);
+    let i = id as usize;
+    if d.turrets.len() <= i {
+        d.turrets.resize(i + 1, None);
+    }
+    d.turrets[i] = Some(turret);
+}
+
 /// The words of a command's record in the call block: 0 SpawnArgs, 1
 /// DispenseArgs, 2 DropArgs, 3 ItemsBlastArgs, 4 HurtArgs.
 pub fn items_args_words(which: u32) -> u32 {

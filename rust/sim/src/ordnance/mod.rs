@@ -1007,7 +1007,16 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             Some(u) => Some(u),
             None => self.rider_behind(start, direction, moving, speed * life, owner, history_tick, ignore_body, true),
         };
-        if let Some(u) = unit_hit {
+        // A 2005 auto turret nearer than what else the step meets stops it.
+        let reach = unit_hit.as_ref().map(|u| distance_to(start, u.point)).or(moving.as_ref().map(|h| h.distance)).unwrap_or(speed * step);
+        let turret = self.turret_struck(start, direction, reach);
+        if let Some((_, at)) = turret {
+            let point = add_scaled(start, direction, at);
+            let b = self.bolt(r);
+            b.position = point;
+            b.life = 0.0;
+            b.impact = Some(Impact { point, normal: scale(direction, -1.0), terrain: false, body: Nullable::Null, unit: None, part: Nullable::Undefined });
+        } else if let Some(u) = unit_hit {
             let b = self.bolt(r);
             b.position = u.point;
             b.life = 0.0;
@@ -1069,6 +1078,13 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             if let Some(i) = impact {
                 let age = if speed > 1e-6 { (prev_flown + distance_to(start, i.point)) / speed } else { 0.0 };
                 let def_arg = self.scaled_def(def, age);
+                if let Some((item, _)) = turret {
+                    let team = self.s().item.get(item).map_or(0.0, |t| t.team);
+                    let amount = self.w.turret_damage(def_arg, owner, team);
+                    if amount > 0.0 {
+                        self.hurt(item, amount);
+                    }
+                }
                 if let Nullable::Value(body) = i.body {
                     self.w.hit(body, def_arg, owner, direction, i.point);
                 }

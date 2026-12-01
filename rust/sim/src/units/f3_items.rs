@@ -40,7 +40,7 @@ pub(crate) struct Items {
     supplies: Vec<Supply>,
     // Items.update keeps its caller's target order through recursive mine
     // blasts. Only identities cross; geometry and supplies stay canonical.
-    targets: Vec<F3ItemTarget>,
+    pub(crate) targets: Vec<F3ItemTarget>,
     drops: Vec<std::rc::Rc<Vec<crate::items::Drop>>>,
     explosions: Vec<Option<crate::store::DefId>>,
     bindings: Vec<Vec<Binding>>,
@@ -131,7 +131,10 @@ impl Items {
         let scale = crate::ordnance::defs::HEALTH_TYPES
             .iter()
             .position(|&name| name == health)
-            .unwrap_or(0);
+            .unwrap_or(
+                // A 2005 auto turret is a building to a blast, as to a round.
+                if definition.base.is("portableturret") { crate::combat::impacts::HealthScale::Building as usize } else { 0 },
+            );
         self.classes[at] = Some(PreparedItem {
             base: row.base,
             pool: row.pool,

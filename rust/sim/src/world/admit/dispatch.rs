@@ -250,6 +250,7 @@ pub(crate) fn call(world: &mut World, stage: Stage, name: &str, call: &Call) -> 
         "items_args_words" => S(crate::items::module::items_args_words(u(c,0)) as f64),
         "items_def" => { crate::items::module::items_def_in(w, u(c,0)); N },
         "items_pools" => { crate::items::module::items_pools_in(w, u(c,0)); N },
+        "items_turret" => { crate::items::module::items_turret_in(w, u(c,0)); N },
         "mover_new" => S(w.movement.mover_new(u(c,0)) as f64),
         "mover_tick" => S(w.movement.tick(&mut w.collision.state, u(c,0)) as f64),
         "ord_args_words" => S(crate::ordnance::module::ord_args_words(u(c,0)) as f64),

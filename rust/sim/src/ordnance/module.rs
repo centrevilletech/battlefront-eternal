@@ -21,10 +21,12 @@ pub(crate) struct OrdnanceOwnerState {
     defs: Option<Defs>,
     water: [bool; 2],
     round_ages: Vec<f64>,
+    /// The live 2005 auto turrets' aim and salvo state, beside their items.
+    turrets: Vec<crate::items::TurretState>,
 }
 impl OrdnanceOwnerState {
     pub(crate) const fn new() -> Self {
-        Self { defs: None, water: [false; 2], round_ages: Vec::new() }
+        Self { defs: None, water: [false; 2], round_ages: Vec::new(), turrets: Vec::new() }
     }
 }
 
@@ -985,6 +987,48 @@ impl World for JsWorld<'_, '_> {
     fn pickup(&mut self, def: DefId, position: Vec3) {
         if crate::units::f3::active_in(&self.w.units) { PickupArgs {def,position}.emit(&mut self.w.sim.events); return; }
         import_pickup(&PickupArgs { def, position });
+    }
+
+    fn turrets(&mut self) -> Option<&mut Vec<crate::items::TurretState>> {
+        crate::units::f3::active_in(&self.w.units).then_some(&mut self.w.ordnance.turrets)
+    }
+
+    // The thrower's attribution is captured once, as a recon droid's launch
+    // is: a later life of his body neither steers nor owns these rounds.
+    fn turret_owner(&mut self, owner: ItemOwner) -> OrdnanceOwner {
+        match owner {
+            ItemOwner::Unit(r) => {
+                let Some(unit) = self.w.sim.store.unit.get(r) else { return OrdnanceOwner::Null };
+                let key = F3UnitKey::of(r, unit);
+                match crate::combat::owners::capture(&mut self.w.sim.store, &key) {
+                    Ok(captured) => {
+                        crate::combat::owners::created(&self.w.sim.store, captured).emit(&mut self.w.sim.events);
+                        OrdnanceOwner::OwnerSnapshot(captured)
+                    }
+                    Err(_) => OrdnanceOwner::Null,
+                }
+            }
+            ItemOwner::Player => OrdnanceOwner::Player,
+            ItemOwner::Null => OrdnanceOwner::Null,
+        }
+    }
+
+    fn turret_damage(&mut self, def: DefArg, owner: OrdnanceOwner, team: f64) -> f64 {
+        if !crate::units::f3::active_in(&self.w.units) { return 0.0; }
+        let store = &self.w.sim.store;
+        let from = match owner {
+            OrdnanceOwner::Unit(r) => store.unit.get(r).map(|u| u.team),
+            OrdnanceOwner::OwnerSnapshot(r) => store.owner_snapshot.get(r).map(|o| o.team),
+            OrdnanceOwner::Vehicle(r) => store.vehicle.get(r).and_then(|v| v.team),
+            _ => None,
+        };
+        if from == Some(team) && team != 0.0 && !crate::units::f3::friendly_fire_in(&self.w.units) { return 0.0; }
+        let packet = crate::units::f3_props::hit_policy_in(self.w, def);
+        packet.damage * packet.scales[crate::combat::impacts::HealthScale::Building as usize]
+    }
+
+    fn watched_hull(&mut self, index: usize) -> bool {
+        crate::units::f3::active_in(&self.w.units) && crate::units::f3::items_in(&mut self.w.units).targets[index].hull.is_some()
     }
 }
 
