@@ -202,6 +202,8 @@ pub trait RuleActions {
     fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_passage_barrier(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_planning_arcs(&mut self, _name: &str, _blocked: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    /// A mission's call on a world animation group by name.
+    fn animation(&mut self, _name: &str, _call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_property(&mut self, _object: &ObjectHandle, _property: ObjectProperty) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_health(&mut self, object: &ObjectHandle, value: f64) -> RuleResult<()> {
         self.set_property(object, ObjectProperty::Health(value))
@@ -774,6 +776,14 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn set_planning_arcs(&mut self, name: &str, blocked: bool) -> RuleResult<()> {
         self.check_command()?;
         if !self.world.rule_objects().is_some_and(|port| port.planning_arcs(name, blocked)) {
+            return Err(RuleError::NotAvailable);
+        }
+        self.commands_used += 1;
+        Ok(())
+    }
+    fn animation(&mut self, name: &str, call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> {
+        self.check_command()?;
+        if !self.world.rule_objects().is_some_and(|port| port.animation(name, call)) {
             return Err(RuleError::NotAvailable);
         }
         self.commands_used += 1;

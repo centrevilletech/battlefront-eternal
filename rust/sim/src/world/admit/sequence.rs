@@ -171,6 +171,9 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
         }
         None => None,
     };
+    // A 2005 battle on the ground moves the props its world animates, and their bodies with them.
+    world.battle.ground_anims = content.battle.swbf2.as_ref().filter(|_| world.space.is_none())
+        .and_then(|_| crate::battle::ground_anims::GroundAnims::admit(&content.battle, &cx.ids.prop_kernels, &cx.ids.prop_local_bounds));
     push_page_streams(world, cx)?;
     admitted.units = super::spawn::units(world)?;
     if family == bfe_family::GameFamily::Swbf2 {

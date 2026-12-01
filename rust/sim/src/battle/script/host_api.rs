@@ -230,7 +230,36 @@ const CTF_BINDINGS: &[(&str, ScriptNativeFn<HostState>)] = &[
     // BlockPlanningGraphArcs.
     ("EnableBarriers", host_enable_barriers),
     ("UnblockPlanningGraphArcs", host_unblock_planning_graph_arcs),
+    // The world animation groups a mission starts, stops and rewinds (the
+    // Death Star's bridges, Kashyyyk's sea gate, Mustafar's lava platform).
+    ("PlayAnimation", host_play_animation),
+    ("PauseAnimation", host_pause_animation),
+    ("RewindAnimation", host_rewind_animation),
 ];
+
+fn host_play_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    animation(ctx, crate::battle::ground_anims::AnimationCall::Play)
+}
+
+fn host_pause_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    animation(ctx, crate::battle::ground_anims::AnimationCall::Pause)
+}
+
+fn host_rewind_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    animation(ctx, crate::battle::ground_anims::AnimationCall::Rewind)
+}
+
+/// One call on a world animation group by name; true when the battle has it.
+fn animation(ctx: &mut ScriptCallCtx<'_, HostState>, call: crate::battle::ground_anims::AnimationCall) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let name = check_string(ctx, 0)?;
+    if let Some(Ok(())) = with_actions(|actions| actions.animation(&name, call)) {
+        ctx.push_return(ScriptValue::Bool(true))
+    } else {
+        record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "world animation group");
+        ctx.push_return(ScriptValue::Bool(false))
+    }
+}
 
 pub(super) fn charge(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     let n = ctx.arg_count();

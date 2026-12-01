@@ -742,7 +742,11 @@ fn build_space_bounds(battle: &bfe_content::battle::Battle) -> SpaceBounds {
     bounds
 }
 
-fn build_space_world_anims(
+/// The world animations of a 2005 battle (Space or ground), bound to the
+/// placed props they move and, per prop, to its collision bodies (a client
+/// that keeps its own collision passes none), with each animated prop
+/// instance's place in the runtime.
+pub fn build_space_world_anims(
     battle: &bfe_content::battle::Battle,
     prop_kernels: &[(usize, u8, u32)],
     prop_local_bounds: &[(u32, Bounds)],

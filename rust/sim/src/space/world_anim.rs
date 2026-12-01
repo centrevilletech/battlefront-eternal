@@ -67,6 +67,11 @@ pub struct SpaceWorldAnims {
     hierarchies: Vec<ResolvedHierarchy>,
     pub objects: Vec<AnimatedObject>,
     pub sim_tick: u32,
+    /// The order the groups are applied in: the group a mission script
+    /// played, paused or rewound last comes last, so where two groups move
+    /// one object (a bridge's opening and closing) the newer one places it.
+    /// The groups' own order until a script names one.
+    order: Vec<u16>,
     /// Pre-allocated scratch flag per object: true when a group with
     /// `disable_hierarchies` touched that parent this tick.
     hierarchy_disabled: Vec<bool>,
@@ -200,12 +205,15 @@ impl SpaceWorldAnims {
         }
 
         let n = objects.len();
+        // A map's groups are at most 4,096 (the content's own bound).
+        let order = (0..resolved_groups.len()).map(|g| g as u16).collect();
         Self {
             clips: anims.clips.clone(),
             groups: resolved_groups,
             hierarchies: resolved_hierarchies,
             objects,
             sim_tick: 0,
+            order,
             hierarchy_disabled: vec![false; n],
             touched: vec![false; n],
         }
@@ -419,7 +427,9 @@ impl SpaceWorldAnims {
         self.hierarchy_disabled.fill(false);
         self.touched.fill(false);
 
-        for group in &mut self.groups {
+        for at in 0..self.order.len() {
+            let index = usize::from(self.order[at]);
+            let group = &mut self.groups[index];
             if !group.active {
                 continue;
             }
@@ -428,33 +438,60 @@ impl SpaceWorldAnims {
                 group.time_s = (group.elapsed_ticks as f64) * SPACE_FIXED_DT;
             }
             let t = group.time_s;
-            for binding in &group.bindings {
-                let clip = &self.clips[binding.clip_index];
-                let (pos, rot) = sample_clip_deterministic(clip, t);
-                let q = euler_xyz_quaternion(rot);
-                let mut local_delta = Matrix4::default();
-                local_delta.compose(
-                    &Vector3::new(pos[0], pos[1], pos[2]),
-                    &q,
-                    &Vector3::new(1.0, 1.0, 1.0),
-                );
-                let obj = &mut self.objects[binding.object_index];
-                let base = Matrix4 { elements: obj.base_matrix };
-                let mut live = Matrix4::default();
-                live.multiply_matrices(&base, &local_delta);
-                let mut inv = live;
-                inv.invert();
-                obj.live_matrix = live.elements;
-                obj.live_inverse = inv.elements;
-                self.touched[binding.object_index] = true;
-                if group.disable_hierarchies {
-                    self.hierarchy_disabled[binding.object_index] = true;
+            self.apply_group(index, t);
+        }
+        self.propagate_hierarchies();
+
+        // Write updated transforms to moving collision bodies without bumping
+        // fixed_version.
+        for (idx, obj) in self.objects.iter().enumerate() {
+            if !self.touched[idx] {
+                continue;
+            }
+            for slot in obj.bodies.iter().flatten() {
+                let (kernel, local_bounds) = *slot;
+                if let Some(body) = collision.bodies.get_mut(kernel as usize) {
+                    if body.moving {
+                        body.bounds = box_apply_matrix4(&local_bounds, &obj.live_matrix);
+                        body.matrix = obj.live_matrix;
+                        body.inverse = obj.live_inverse;
+                    }
                 }
             }
         }
+    }
 
-        // Propagate parent motion to hierarchy children:
-        // child_world(t) = parent_world(t) * inverse(parent_base) * child_base.
+    /// Places every object group `index` binds at time `t` of its clip.
+    fn apply_group(&mut self, index: usize, t: f64) {
+        let group = &self.groups[index];
+        for binding in &group.bindings {
+            let clip = &self.clips[binding.clip_index];
+            let (pos, rot) = sample_clip_deterministic(clip, t);
+            let q = euler_xyz_quaternion(rot);
+            let mut local_delta = Matrix4::default();
+            local_delta.compose(
+                &Vector3::new(pos[0], pos[1], pos[2]),
+                &q,
+                &Vector3::new(1.0, 1.0, 1.0),
+            );
+            let obj = &mut self.objects[binding.object_index];
+            let base = Matrix4 { elements: obj.base_matrix };
+            let mut live = Matrix4::default();
+            live.multiply_matrices(&base, &local_delta);
+            let mut inv = live;
+            inv.invert();
+            obj.live_matrix = live.elements;
+            obj.live_inverse = inv.elements;
+            self.touched[binding.object_index] = true;
+            if group.disable_hierarchies {
+                self.hierarchy_disabled[binding.object_index] = true;
+            }
+        }
+    }
+
+    /// Carries parent motion to hierarchy children:
+    /// child_world(t) = parent_world(t) * inverse(parent_base) * child_base.
+    fn propagate_hierarchies(&mut self) {
         for h in &self.hierarchies {
             if self.hierarchy_disabled[h.parent_index] || !self.touched[h.parent_index] {
                 continue;
@@ -475,24 +512,100 @@ impl SpaceWorldAnims {
                 self.touched[child_idx] = true;
             }
         }
+    }
 
-        // Write updated transforms to moving collision bodies without bumping
-        // fixed_version.
-        for (idx, obj) in self.objects.iter().enumerate() {
-            if !self.touched[idx] {
-                continue;
-            }
-            for slot in obj.bodies.iter().flatten() {
-                let (kernel, local_bounds) = *slot;
-                if let Some(body) = collision.bodies.get_mut(kernel as usize) {
-                    if body.moving {
-                        body.bounds = box_apply_matrix4(&local_bounds, &obj.live_matrix);
-                        body.matrix = obj.live_matrix;
-                        body.inverse = obj.live_inverse;
-                    }
-                }
+    /// Moves group `index` to the end of the application order.
+    fn last_applied(&mut self, index: usize) {
+        if let Some(at) = self.order.iter().position(|&g| usize::from(g) == index) {
+            self.order[at..].rotate_left(1);
+        }
+    }
+
+    fn group_named(&self, name: &str) -> Option<usize> {
+        self.groups.iter().position(|g| g.name.eq_ignore_ascii_case(name))
+    }
+
+    /// A mission's `PlayAnimation`: the group plays on from where it stands
+    /// (its start, or where a pause or rewind left it). False for a name the
+    /// world has no group of.
+    pub fn script_play(&mut self, name: &str) -> bool {
+        let Some(index) = self.group_named(name) else { return false };
+        let group = &mut self.groups[index];
+        group.active = true;
+        group.paused = false;
+        self.last_applied(index);
+        true
+    }
+
+    /// A mission's `PauseAnimation`: a playing group stops where it stands
+    /// and keeps its objects there; a group that never played stays off.
+    pub fn script_pause(&mut self, name: &str) -> bool {
+        let Some(index) = self.group_named(name) else { return false };
+        let group = &mut self.groups[index];
+        if group.active {
+            group.paused = true;
+            self.last_applied(index);
+        }
+        true
+    }
+
+    /// A mission's `RewindAnimation`: the group goes back to the start of its
+    /// clips, playing or not.
+    pub fn script_rewind(&mut self, name: &str) -> bool {
+        let Some(index) = self.group_named(name) else { return false };
+        let group = &mut self.groups[index];
+        group.elapsed_ticks = 0;
+        group.time_s = 0.0;
+        if group.active {
+            self.last_applied(index);
+        }
+        true
+    }
+
+    /// The clocks of the groups that place objects, in the order they are
+    /// applied: `(group, state, origin)` as [`Self::group_clock`] gives them
+    /// (a group that never played places nothing and is left out).
+    pub fn applied_clocks(&self, authority_tick: u32, out: &mut Vec<(u16, u8, u32)>) {
+        out.clear();
+        for &index in &self.order {
+            if let Some((state, origin)) = self.group_clock(usize::from(index), authority_tick).filter(|(state, _)| *state != 0) {
+                out.push((index, state, origin));
             }
         }
+    }
+
+    /// Places every object as `clocks` (from [`Self::applied_clocks`]) put
+    /// them at `tick`, which may lie between ticks (drawing): each group at
+    /// its time, in the clocks' order, then the hierarchies. An object no
+    /// group moves stands where it was placed. Touches no collision; groups
+    /// past the runtime's own are ignored.
+    pub fn pose_from_clocks(&mut self, clocks: &[(u16, u8, u32)], tick: f64) {
+        self.hierarchy_disabled.fill(false);
+        self.touched.fill(false);
+        for obj in &mut self.objects {
+            obj.live_matrix = obj.base_matrix;
+            obj.live_inverse = obj.base_inverse;
+        }
+        for &(index, state, origin) in clocks {
+            let index = usize::from(index);
+            if index >= self.groups.len() {
+                continue;
+            }
+            let ticks = match state {
+                1 => v8math::max(0.0, tick - f64::from(origin)),
+                2 => f64::from(origin),
+                _ => continue,
+            };
+            self.apply_group(index, ticks * SPACE_FIXED_DT);
+        }
+        self.propagate_hierarchies();
+    }
+
+    /// The clocks of a battle whose server sends none: the groups on from the
+    /// start play from tick 0, in the groups' own order.
+    pub fn default_clocks(&self, out: &mut Vec<(u16, u8, u32)>) {
+        out.clear();
+        out.extend(self.groups.iter().enumerate().filter(|(_, g)| g.active && !g.paused).map(|(index, _)| (index as u16, 1, 0)));
     }
 
     /// Mixes all animated object live matrices into an FNV-1a digest.
