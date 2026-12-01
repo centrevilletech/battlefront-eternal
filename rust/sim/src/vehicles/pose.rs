@@ -659,6 +659,7 @@ impl Hull {
     /// feelLegs: each leg pair's ground under its feet as drawn
     /// (legSide, from the placed root), the hull's own body out of the casts.
     fn feel_legs<W: VehicleWorld>(&mut self, w: &mut W, dt: f64) {
+        let swbf2 = self.legs.as_ref().is_some_and(|l| l.swbf2);
         let p = self.pose.as_mut().unwrap();
         let Some(legs) = p.leg_pairs.as_ref() else { return };
         if self.creature || !(dt > 0.0) {
@@ -683,8 +684,8 @@ impl Hull {
                 let mut from = Vector3::new(at[0], at[1], at[2]);
                 from.apply_quaternion(&q).add(&root_position);
                 from.y += l;
-                h[j] = match w.cast(&from, &DOWN, 2.0 * l, None) {
-                    Some(hit) => l - hit.distance,
+                h[j] = match super::walker::leg_ray(w, &from, 2.0 * l, swbf2) {
+                    Some(distance) => l - distance,
                     None => -l,
                 };
             }

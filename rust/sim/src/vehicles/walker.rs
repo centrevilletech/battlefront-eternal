@@ -115,6 +115,37 @@ fn feel_terrain_ahead<W: VehicleWorld>(v: &mut Hull, w: &mut W, legs: &super::hu
     }
 }
 
+/// A leg's ray straight down from `from` within `far`: the distance to the
+/// floor it stands on. A 2005 walker's leg meets only the faces of map
+/// pieces that look up at it, as that game's ray test meets only the faces
+/// a ray comes at from their front: the underside of a root arch, a bridge
+/// or the flight of a ramp above is passed through, where meeting it lifted
+/// the walker onto it. Terrain counts either way.
+pub(super) fn leg_ray<W: VehicleWorld>(w: &mut W, from: &Vector3, far: f64, one_sided: bool) -> Option<f64> {
+    let mut start = *from;
+    let mut gone = 0.0;
+    for _ in 0..LEG_RAY_PASSES {
+        let hit = w.cast(&start, &DOWN, far - gone, None)?;
+        if !one_sided || hit.terrain || hit.normal.y >= FRONT_FACE {
+            return Some(gone + hit.distance);
+        }
+        let past = hit.distance + PAST_BACK_FACE;
+        gone += past;
+        start.y -= past;
+        if gone >= far {
+            return None;
+        }
+    }
+    None
+}
+
+/// A face is met from its front when the ray runs against its normal by
+/// more than this (the 2005 game's own threshold); the leg ray goes on this
+/// far past a face met from behind, at most LEG_RAY_PASSES times.
+const FRONT_FACE: f64 = 1e-5;
+const PAST_BACK_FACE: f64 = 1e-3;
+const LEG_RAY_PASSES: u32 = 8;
+
 /// FEELER_HEIGHT, FEELER_AHEAD, FEELER_SIDE: the 2005 walker's feelers, as
 /// shares of its LegRayHitLength and of the feelers' height.
 const FEELER_HEIGHT: f64 = 0.85;
@@ -165,8 +196,8 @@ pub fn stand_on_legs<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, legs: &s
             let mut from = Vector3::new(at[0], at[1], at[2]);
             from.apply_quaternion(&q).add(&v.position);
             from.y += l;
-            h[j] = match w.cast(&from, &DOWN, 2.0 * l, None) {
-                Some(hit) => l - hit.distance,
+            h[j] = match leg_ray(w, &from, 2.0 * l, legs.swbf2) {
+                Some(distance) => l - distance,
                 None => -l,
             };
         }
