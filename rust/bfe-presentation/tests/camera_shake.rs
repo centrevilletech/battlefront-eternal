@@ -211,42 +211,53 @@ fn shake_turns_view_by_cubic_random_draw_and_skips_turns_when_paused_or_dead() {
 #[test]
 fn responsive_chase_camera_locks_pivot_across_frame_rates_and_retracts_at_walls() {
     // At 30, 60, 144, and 240 Hz, the soldier's TrackCenter (feet + [0, 1.8, 0])
-    // stays dead center on screen (`ndc.x == 0, ndc.y == 0`) while running and orbiting.
+    // stays dead center on screen (`ndc.x == 0, ndc.y == 0`) while orbiting on the
+    // spot. Running, the 2004 camera trails him (he drifts off center, as in the
+    // original game); soon after he stops he is dead center again.
+    fn centre(phase: &bfe_presentation::cameras::Phase, feet: [f64; 3]) -> (f64, f64) {
+        let mut inv = Matrix4::default();
+        inv.elements
+            .copy_from_slice(&phase.output[o::INVERSE..o::INVERSE + 16]);
+        let mut proj = Matrix4::default();
+        proj.elements
+            .copy_from_slice(&phase.output[o::PROJECTION..o::PROJECTION + 16]);
+        let mut ndc = Vector3::new(feet[0], feet[1] + 1.8, feet[2]);
+        ndc.apply_matrix4(&inv);
+        ndc.apply_matrix4(&proj);
+        (ndc.x, ndc.y)
+    }
     for rate in [30.0, 60.0, 144.0, 240.0] {
         let mut phase = baseline_phase();
         let mut world = SyntheticWorld::new(0.5);
         let dt = 1.0 / rate;
         let steps = (rate * 0.5) as usize;
+        let spot = [2.0, 0.0, -1.0];
         for i in 0..steps {
             let t = (i + 1) as f64 * dt;
-            let feet = [t * 6.0, 0.0, (t * 3.0).sin() * 2.0];
             phase.input[f::DT] = dt;
-            phase.input[f::FEET..f::FEET + 3].copy_from_slice(&feet);
+            phase.input[f::FEET..f::FEET + 3].copy_from_slice(&spot);
             phase.input[f::YAW] = t * 4.0;
             phase.input[f::PITCH] = (t * 5.0).sin() * 0.4;
             phase.frame::<V8, _>(&mut world);
-
-            // Project world pivot `feet + (0, 1.8, 0)` through `INVERSE` then `PROJECTION`.
-            let mut inv = Matrix4::default();
-            inv.elements
-                .copy_from_slice(&phase.output[o::INVERSE..o::INVERSE + 16]);
-            let mut proj = Matrix4::default();
-            proj.elements
-                .copy_from_slice(&phase.output[o::PROJECTION..o::PROJECTION + 16]);
-            let mut ndc = Vector3::new(feet[0], feet[1] + 1.8, feet[2]);
-            ndc.apply_matrix4(&inv);
-            ndc.apply_matrix4(&proj);
-            assert!(
-                ndc.x.abs() < 1e-6,
-                "rate {rate} step {i}: ndc.x = {}",
-                ndc.x
-            );
-            assert!(
-                ndc.y.abs() < 1e-6,
-                "rate {rate} step {i}: ndc.y = {}",
-                ndc.y
-            );
+            let (x, y) = centre(&phase, spot);
+            assert!(x.abs() < 1e-6, "rate {rate} step {i}: ndc.x = {x}");
+            assert!(y.abs() < 1e-6, "rate {rate} step {i}: ndc.y = {y}");
         }
+        let mut feet = spot;
+        let mut drift: f64 = 0.0;
+        for i in 0..steps {
+            let t = (i + 1) as f64 * dt;
+            feet = [spot[0] + t * 6.0, 0.0, spot[2] + (t * 3.0).sin() * 2.0];
+            phase.input[f::FEET..f::FEET + 3].copy_from_slice(&feet);
+            phase.frame::<V8, _>(&mut world);
+            drift = drift.max(centre(&phase, feet).0.abs());
+        }
+        assert!(drift > 0.01, "rate {rate}: he drifts off center while running ({drift})");
+        for _ in 0..(rate as usize * 2) {
+            phase.frame::<V8, _>(&mut world);
+        }
+        let (x, y) = centre(&phase, feet);
+        assert!(x.abs() < 1e-4 && y.abs() < 1e-4, "rate {rate}: centred after stopping ({x}, {y})");
     }
 
     // Wall retraction and smooth exponential release (`1 - exp(-6 * dt)`).

@@ -127,6 +127,7 @@ pub struct Player {
     last_untumbled_root: Quaternion,
     phase: f64,
     backward: bool,
+    striding: bool,
     jump_dir: Option<Option<Direction>>,
     jump_count: u32,
     jump_started_tick: u32,
@@ -152,6 +153,7 @@ impl Player {
         self.last_untumbled_root = Quaternion::default();
         self.phase = 0.;
         self.backward = false;
+        self.striding = false;
         self.jump_dir = None;
         self.jump_count = 0;
         self.jump_started_tick = 0;
@@ -231,11 +233,13 @@ impl Player {
             }
             None
         };
+        self.striding = super::state::strides(s.velocity, self.striding);
         let mut sample = c.tables.sample_after(
             &c.animation,
             &s,
             self.phase,
             self.backward,
+            self.striding,
             self.jump_dir,
             jump_elapsed,
         );

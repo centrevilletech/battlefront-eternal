@@ -37,6 +37,7 @@ optional_crates=(
   bfe-storage
   xtask
   bfe-parity
+  bfe-vectorize
 )
 for crate in "${optional_crates[@]}"; do
   if [[ -f "rust/${crate}/Cargo.toml" ]]; then

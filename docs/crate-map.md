@@ -32,7 +32,7 @@ layer or the layers above it in this list, never on a layer below it:
 
 ```text
  Foundations  v8math  jsrt  three  bfe-wide  bfe-family  bfe-storage
-              bfe-transport  basis-transcode  bfe-ui  sim-gen
+              bfe-transport  basis-transcode  bfe-ui  sim-gen  bfe-vectorize
       |
  Data and     content  bfe-script  bfe-pose  audio  audio-decode
  kernels      audio-control  bfe-environment  bfe-render
@@ -197,6 +197,14 @@ workspace crate. Serves both games.
 script calls it to write the `gen` module from `rust/sim/schema/*.json` into
 the build folder, and `xtask` uses it for the generated files that are
 checked in. It depends on no workspace crate. Serves both games.
+
+**`bfe-vectorize`** turns a small HUD picture (an aiming reticle, the hit ring,
+a scope overlay) into resolution-independent outlines and draws them crisp at
+any size. The client runs it on the player's own prepared pictures when a
+battle loads, so nothing derived from game art is in the repository. Same
+picture, same bytes on every platform (integer arithmetic and IEEE basic
+operations only); `tests/golden.rs` holds that to digests of a test picture the
+test draws itself. It depends on no workspace crate. Serves both games.
 
 ### Data and kernels
 

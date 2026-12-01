@@ -75,6 +75,8 @@ pub mod layout;
 mod map;
 mod panels;
 mod radar;
+pub mod reticle_look;
+pub use reticle_look::{Motion, Pose, ReticleLook, ReticleSwap, LIVELY};
 use crate::interface::*;
 use layout::{
     HudArt as A, HudCommand as C, HudState as S, HudTeam as T, HudFrame as H, HudMapDraw as M, HudPost as P, HudPostCount as PC, HudRing as R,
@@ -108,6 +110,9 @@ pub const YELLOW: Color = [223. / 255., 223. / 255., 32. / 255., 1.];
 pub const BAR: Color = [0., 152. / 255., 1., 1.];
 pub const LOW: Color = [203. / 255., 57. / 255., 64. / 255., 1.];
 pub const RETICLE: Color = [67. / 255., 167. / 255., 242. / 255., 1.];
+/// The 2004 game's colours for its end of battle picture.
+pub const END_VICTORY: Color = [64. / 255., 192. / 255., 64. / 255., 1.];
+pub const END_DEFEAT: Color = [192. / 255., 64. / 255., 64. / 255., 1.];
 pub fn relation(n: f64) -> Color {
     match n as u32 {
         1 => GREEN,
@@ -212,6 +217,8 @@ pub struct HudModel {
     /// The stats line (frame rate, frame time, size), bottom left, drawn with the HUD so plain play needs no
     /// interface pass over the battle. Empty: not shown.
     pub stats_line: Label,
+    /// The Enhanced reticle: sharp pictures and state motion. Empty in Classic.
+    pub reticle_look: ReticleLook,
     pub input: Vec<f64>,
     pub batch: Batch,
     pub assets: Vec<Asset>,
@@ -233,6 +240,9 @@ pub struct HudModel {
     scroll: f64,
     banner: usize,
     banner_color: Color,
+    // The end of battle's picture drawn instead of the banner's words (0: none), and which half.
+    banner_picture: u32,
+    banner_defeat: bool,
     damage: [f64; 4],
     hit: [f64; 3],
     enemy_fill: f64,
@@ -286,6 +296,8 @@ impl HudModel {
             scroll: 0.,
             banner: 0,
             banner_color: WHITE,
+            banner_picture: 0,
+            banner_defeat: false,
             damage: [0.; 4],
             hit: [0.; 3],
             enemy_fill: 0.,
@@ -306,6 +318,7 @@ impl HudModel {
             radar: vec![RadarState::default(); MAX_UNITS + 1],
             radar_icons: Vec::with_capacity(450),
             stats_line: Label::default(),
+            reticle_look: ReticleLook::default(),
         }
     }
     // Loading-only methods. Text uses UTF-16 because bitmap lookup in Fonts.draw
@@ -486,6 +499,9 @@ impl HudModel {
             C::BANNER => {
                 self.banner = a as usize;
                 self.banner_color = relation(b);
+                self.banner_picture = c as u32;
+                // Relation 2, an enemy's red, is the player's defeat.
+                self.banner_defeat = b == 2.;
             }
             // An explosion hurt the soldier from `angle` radians off his facing
             // (positive to his right).
@@ -573,6 +589,7 @@ impl HudModel {
         // update, while the current geometry uses the alpha already sampled here.
         self.weapon_fader.update(dt);
         self.health_fader.update(dt);
+        self.reticle_look.advance(dt);
         self.health_flash = (self.health_flash - dt / 0.5).max(0.);
         self.hull_flash = (self.hull_flash - dt / 0.5).max(0.);
         let prompt = self.prompt_line();
@@ -712,10 +729,22 @@ impl HudModel {
         }
         self.draw_banner();
     }
+    // The 2004 game's end of battle: the VICTORY (upper) or DEFEAT (lower) half of its picture,
+    // 256 by 64 at the middle of the view, green or red. The words where there is no picture.
     fn draw_banner(&mut self) {
-        if self.banner != 0 {
-            self.text(self.at(0.5, 0.35, true), 0., 0., self.banner, 3, self.banner_color, 2, 1.5, 0.);
+        if self.banner == 0 {
+            return;
         }
+        if self.texture(self.banner_picture) != 0 {
+            let (uv, color) = if self.banner_defeat {
+                ([0., 0.5, 1., 1.], END_DEFEAT)
+            } else {
+                ([0., 0., 1., 0.5], END_VICTORY)
+            };
+            self.quad(self.at(0.5, 0.5, false), [-128., -32., 128., 32.], self.banner_picture, uv, color);
+            return;
+        }
+        self.text(self.at(0.5, 0.35, true), 0., 0., self.banner, 3, self.banner_color, 2, 1.5, 0.);
     }
 }
 

@@ -637,7 +637,7 @@ impl OptionSpec {
 }
 
 /// All 57 option specifications in exact `src/menus/options.js` order.
-pub const OPTIONS: [OptionSpec; 67] = [
+pub const OPTIONS: [OptionSpec; 68] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1261,6 +1261,19 @@ pub const OPTIONS: [OptionSpec; 67] = [
         None,
         &CHOICES_CLASSIC,
     ),
+    // `reticleEffects`: the 2004 aiming reticles and hit ring (`classic` vs. `enhanced`). Classic is
+    // the game's textures; Enhanced draws them as sharp outlines traced from the player's own
+    // textures at the screen's size, and moves them briefly when the aim's state changes.
+    // Default `"enhanced"`; not part of `PRESET_KEYS`. Not shown in 2005 battles.
+    OptionSpec::choice(
+        "reticleEffects",
+        "video",
+        "AIMING RETICLE",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_CLASSIC,
+    ),
     // 45..55: Audio options
     // 45. `masterVolume`: overall audio output gain (`0%..100%`, default `80%`).
     // Default: `0.8` (`80%`), range `0.0..1.0` in `0.05` steps (`SliderFormat::Percent`).
@@ -1433,7 +1446,7 @@ pub const OPTIONS: [OptionSpec; 67] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 67] = [
+pub const OPTION_KEYS: [&str; 68] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1493,6 +1506,7 @@ pub const OPTION_KEYS: [&str; 67] = [
     "droidekaEffects",
     "destructionEffects",
     "deathCamera",
+    "reticleEffects",
     // 45..55: Master and category volume sliders plus sound engine, output, dynamics, mono, clarity.
     "masterVolume",
     "musicVolume",
@@ -1726,7 +1740,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 69);
+        assert_eq!(DEFAULTS.len(), 70);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

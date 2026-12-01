@@ -437,6 +437,7 @@ dependencies = [
  "bfe-test-gate",
  "bfe-transport",
  "bfe-ui",
+ "bfe-vectorize",
  "bfe-wide",
  "content",
  "cpal",
@@ -731,6 +732,13 @@ version = "0.1.0"
 dependencies = [
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "bfe-vectorize"
+version = "0.1.0"
+dependencies = [
+ "png",
 ]
 
 [[package]]

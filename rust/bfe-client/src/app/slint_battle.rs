@@ -312,6 +312,17 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         lists.chat_caret.stop();
     }
     bm.set_chat_open(open);
+    // Over a 2005 board the box keeps to the strip under the tables; the end display's fade
+    // darkens it with everything else.
+    let band = battle.hud_chat_band.map(|band| band.map(|n| n as f32));
+    bm.set_chat_in_band(band.is_some());
+    if let Some([x, y, width, height]) = band {
+        bm.set_chat_band_x(x);
+        bm.set_chat_band_y(y);
+        bm.set_chat_band_width(width);
+        bm.set_chat_band_height(height);
+    }
+    bm.set_chat_opacity(1. - battle.hud_end_darkness.clamp(0., 1.));
     bm.set_chat_draft(battle.chat.draft.as_str().into());
     let channel = battle.chat.active_channel.unwrap_or(ChatChannel::Global);
     bm.set_chat_prompt(channel.prompt().into());
@@ -968,7 +979,7 @@ pub(super) fn drain_battle_actions(
                         ScoreboardAction::Back => current != BoardPage::Table,
                         ScoreboardAction::Details => current != BoardPage::Details,
                         ScoreboardAction::Awards => current != BoardPage::Awards,
-                        ScoreboardAction::Done => false,
+                        ScoreboardAction::Done | ScoreboardAction::Accept => false,
                     };
                     if valid {
                         battle.scoreboard_ctrl.act(

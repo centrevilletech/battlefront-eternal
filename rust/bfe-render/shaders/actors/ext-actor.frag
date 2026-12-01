@@ -245,8 +245,10 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
   regSpecCol = vec3(0.0);
   vec3 amb = baseAmb;
   int rCount = int(bfeLightMeta.x + 0.5);
-  for (int r = 0; r < 4; r++) {
+  for (int r = 0; r < 32; r++) {
     if (r >= rCount) break;
+    vec3 toSphere = vWorld - bfeRegionSphere[r].xyz;
+    if (dot(toSphere, toSphere) > bfeRegionSphere[r].w * bfeRegionSphere[r].w) continue;
     vec3 local = (bfeRegionInv[r] * vec4(vWorld, 1.0)).xyz;
     vec3 halfExt = bfeRegionHalf[r].xyz;
     float band = max(bfeRegionHalf[r].w, 0.01);
@@ -277,6 +279,49 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
     }
   }
   return amb;
+}
+#endif
+
+#ifdef EXTENDED_LIGHT
+// The map's static local lights, as the game's lit program sums them: the
+// strongest point and the strongest spot that reach this pixel, each
+// max(dot(N, L), 0) times (1 - d^2 / range^2) times its colour, a spot also
+// faded between its outer and inner cone cosines. (The game picks its pair
+// a draw; here the strongest a pixel is the same pair on the lit surface.)
+vec3 bfeLocalLights(vec3 n) {
+  vec3 bestPoint = vec3(0.0);
+  vec3 bestSpot = vec3(0.0);
+  float bestPointLum = -1.0;
+  float bestSpotLum = -1.0;
+  int count = int(bfeLocalMeta.x + 0.5);
+  for (int i = 0; i < 64; i++) {
+    if (i >= count) break;
+    vec4 sphere = bfeLocalSphere[i];
+    float range = sphere.w;
+    if (range <= 0.0) continue;
+    vec3 delta = sphere.xyz - vWorld;
+    float d2 = dot(delta, delta);
+    if (d2 >= range * range) continue;
+    vec3 ldir = delta * inversesqrt(max(d2, 0.0001));
+    float ndl = max(dot(n, ldir), 0.0);
+    if (ndl <= 0.0) continue;
+    float reach = 1.0 - d2 / (range * range);
+    vec4 col = bfeLocalColor[i];
+    if (col.w < -1.5) {
+      vec3 c = ndl * reach * col.rgb;
+      float lum = max(c.r, max(c.g, c.b));
+      if (lum > bestPointLum) { bestPointLum = lum; bestPoint = c; }
+    } else {
+      vec4 dirCos = bfeLocalDir[i];
+      float cosang = dot(-ldir, dirCos.xyz);
+      float f = clamp((cosang - col.w) / max(dirCos.w - col.w, 0.0001), 0.0, 1.0);
+      if (f <= 0.0) continue;
+      vec3 c = ndl * reach * f * col.rgb;
+      float lum = max(c.r, max(c.g, c.b));
+      if (lum > bestSpotLum) { bestSpotLum = lum; bestSpot = c; }
+    }
+  }
+  return bestPoint + bestSpot;
 }
 #endif
 
@@ -349,6 +394,9 @@ void main() {
     vec3 baked = vBakedLight;
     #ifndef NO_POINT
       baked += vPoint;
+      #ifdef EXTENDED_LIGHT
+        baked += bfeLocalLights(normal);
+      #endif
     #endif
     light = clamp(baked, 0.0, 1.0) * tint;
     #ifdef BFE_UNIT_SHADOW
@@ -368,6 +416,9 @@ void main() {
           point += max(dot(normal, delta * inversesqrt(max(d2, 0.0001))), 0.0) * reach * zeroLights[ 2 * i + 1 ].rgb;
         }
       }
+      #ifdef EXTENDED_LIGHT
+        point += bfeLocalLights(normal);
+      #endif
     #endif
     vec3 base = mix(ambientTop, ambientBottom, 0.5 * (1.0 - normal.y));
     base = mix(mix(base, vec3(0.0), ambientPull.x), vec3(1.0), ambientPull.y);

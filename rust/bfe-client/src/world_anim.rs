@@ -393,6 +393,45 @@ mod tests {
     }
 
     #[test]
+    fn utapau_fast_fan_turns_about_its_own_axis_once_every_one_and_a_half_seconds() {
+        // Utapau's own data: group fast_fans (on at the start) binds clip
+        // fan_fast (1.5 s, looping, 0 to -2 pi about Z) to fan01, placed
+        // turned about the vertical, and to fan05, which the world lacks.
+        let wa = json!({
+            "clips": {"fan_fast": {"duration": 1.5, "loop": true, "localTranslation": false, "positions": [],
+                "rotations": [
+                    {"time": 0.0, "value": [0.0, 0.0, 0.0], "type": 1, "tangents": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
+                    {"time": 1.5, "value": [0.0, 0.0, -std::f64::consts::TAU], "type": 1, "tangents": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+                ]}},
+            "groups": {"fast_fans": {"defaultOn": true, "stopWhenControlled": false, "disableHierarchies": false,
+                "bindings": [{"clip": "fan_fast", "object": "fan01"}, {"clip": "fan_fast", "object": "fan05"}]}},
+            "hierarchies": []
+        });
+        let (c, s) = (-0.9066, 0.422);
+        let mut base = [0.0; I::REC_STRIDE];
+        base[I::REC_WORLD..I::REC_WORLD + 16].copy_from_slice(&[
+            c, 0., -s, 0., 0., 1., 0., 0., s, 0., c, 0., -121.132, 50.038, 128.093, 1.,
+        ]);
+        let names = vec![Some("fan01".into())];
+        let mut recs = vec![base];
+        let anim = WorldAnimations::new(&wa, &names, &recs);
+        assert!(!anim.is_empty());
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        // A quarter turn in (0.375 s, tick 22.5): its own X axis now points
+        // down, its own Z axis (the fan's hub) is unchanged, it stays put.
+        for time in [0.375, 0.375 + 1.5 * 3.] {
+            anim.apply(time, &mut recs);
+            let m = &recs[0][I::REC_WORLD..I::REC_WORLD + 16];
+            assert!(near(&m[0..3], &[0., -1., 0.]), "{m:?}");
+            assert!(near(&m[8..11], &[s, 0., c]), "{m:?}");
+            assert!(near(&m[12..15], &[-121.132, 50.038, 128.093]), "{m:?}");
+        }
+        // A whole turn later it is where it was placed.
+        anim.apply(1.5, &mut recs);
+        assert!(near(&recs[0][I::REC_WORLD..I::REC_WORLD + 16], &base[I::REC_WORLD..I::REC_WORLD + 16]));
+    }
+
+    #[test]
     fn non_looping_hermite_lift_clamps_and_honors_sim_tick_interpolation() {
         let wa = json!({
             "clips": {
