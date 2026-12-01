@@ -280,6 +280,19 @@ mod tests {
     }
 
     #[test]
+    fn a_post_change_reads_in_the_games_own_words() {
+        use crate::online::hud::{post_change_line, PostChange};
+        let change = |captured| PostChange { sequence: 0, tick: 0, team: 2, captured, post: "Medical Bay".into() };
+        let tables_2005: std::collections::HashMap<String, String> =
+            [("dd279cfc", "%s captured the %s"), ("ae1ec790", "%s lost the %s")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        assert_eq!(post_change_line(&tables_2005, &change(true), "CIS"), "CIS captured the Medical Bay");
+        assert_eq!(post_change_line(&tables_2005, &change(false), "Republic"), "Republic lost the Medical Bay");
+        let tables_2004: std::collections::HashMap<String, String> =
+            [("game.infomsg.captured", "%s CAPTURED THE %s")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        assert_eq!(post_change_line(&tables_2004, &change(true), "CIS"), "CIS CAPTURED THE Medical Bay");
+    }
+
+    #[test]
     fn the_2005_table_holds_short_real_names() {
         let rows: Vec<Vec<&str>> = NAMES_2005.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
         assert!(rows.len() > 300, "every shipped map's posts are named");

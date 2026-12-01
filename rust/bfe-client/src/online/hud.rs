@@ -109,6 +109,29 @@ impl RecordNames {
     }
 }
 
+/// How many command post changes the HUD keeps for a message list.
+const POST_CHANGES_KEPT: usize = 8;
+
+/// A command post that changed hands: the battle tick its summary gave, the
+/// team that took it (`captured`) or lost it, and the post's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostChange {
+    pub sequence: u32,
+    pub tick: u32,
+    pub team: u8,
+    pub captured: bool,
+    pub post: String,
+}
+
+/// The line a message list shows for a post change: the language's own
+/// "%s captured the %s" / "%s lost the %s" (the 2005 tables' when the 2004
+/// keys are absent) with the team's name and the post's.
+pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, team: &str) -> String {
+    let key = if change.captured { "game.infomsg.captured" } else { "game.infomsg.lost" };
+    let template = strings.get(key).or_else(|| strings.get(super::post_names::template_2005(key))).map(String::as_str);
+    super::hud_feed::fill(template, &[team, &change.post])
+}
+
 #[derive(Clone, Debug)]
 pub struct HudPostMeta {
     pub id: usize,
@@ -393,6 +416,8 @@ pub struct Hud {
     end_picture: u32,
     pub names: HashMap<String, u32>,
     pub strings: HashMap<String, String>,
+    /// The latest command post changes (newest last), for a message list that words them itself.
+    pub post_changes: Vec<PostChange>,
     pub class_meta: Vec<HudClassMeta>,
     pub post_meta: Vec<HudPostMeta>,
     pub record_names: RecordNames,
@@ -1074,6 +1099,7 @@ impl Prepared {
             aimed_building: None,
             feed: super::hud_feed::Feed::new(self.feed),
             team_names: self.team_names,
+            post_changes: Vec::new(),
             targets: super::hud_target::Targets::new(self.target_classes, self.turrets),
             reticles: self.reticles,
             target_icons: self.target_icons,
@@ -1434,6 +1460,17 @@ impl Hud {
                         let template = self.strings.get(key).or_else(|| self.strings.get(super::post_names::template_2005(key))).map(String::as_str);
                         let line = super::hud_feed::fill(template, &[name, &post.label]);
                         self.feed.message(&mut bridge.hud_model, &line, self.radar.color_relation(receiver.own.team, by as usize));
+                        let sequence = self.post_changes.last().map_or(0, |c| c.sequence.wrapping_add(1));
+                        if self.post_changes.len() == POST_CHANGES_KEPT {
+                            self.post_changes.remove(0);
+                        }
+                        self.post_changes.push(PostChange {
+                            sequence,
+                            tick: field.row[r::TICK].max(0.) as u32,
+                            team: by,
+                            captured: key == "game.infomsg.captured",
+                            post: post.label.clone(),
+                        });
                     }
                     post.row[P::TEAM] = bytes[2] as f64;
                     post.row[P::TOWARD] = bytes[3] as f64;
@@ -2729,6 +2766,7 @@ mod heading_tests {
             aimed_building: None,
             feed: super::super::hud_feed::Feed::new(super::super::hud_feed::Tables::default()),
             team_names: Default::default(),
+            post_changes: Vec::new(),
             targets: super::super::hud_target::Targets::new(Vec::new(), Vec::new()),
             reticles: Vec::new(),
             target_icons: Vec::new(),
