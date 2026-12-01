@@ -582,9 +582,6 @@ pub(crate) fn spawned_in(world_ctx: &mut crate::world::owner::World, owner: Ref<
     authority.mark_context(reference);
     publish_active_in(world_ctx, authority);
 }
-pub(crate) fn weapon_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> (u32, bool) {
-    f3::recon_services_in(&mut world_ctx.units).weapons[definition.0 as usize].expect("prepared remote weapon")
-}
 pub(crate) fn weapon_opt_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> Option<(u32, bool)> {
     f3::recon_services_in(&mut world_ctx.units).weapons.get(definition.0 as usize).copied().flatten()
 }
