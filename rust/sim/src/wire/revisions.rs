@@ -141,9 +141,9 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: FLAG, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
+    Entry { kind: SPECIALISTS, revision: 1, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
-    Entry { kind: SPECIALISTS, revision: 1, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -167,9 +167,9 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: FLAG, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
+    Entry { kind: SPECIALISTS, revision: 1, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
-    Entry { kind: SPECIALISTS, revision: 1, required: false },
 ];
 
 /// This build's entry for a kind its server writes.
@@ -198,9 +198,9 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: FLAG, min: super::mission::REVISION, max: super::mission::REVISION },
     Support { kind: HERO_OFFER, min: super::mission::REVISION, max: super::mission::REVISION },
     Support { kind: HERO_DECLINE, min: 1, max: 1 },
+    Support { kind: SPECIALISTS, min: 1, max: 1 },
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: POST_CHANGE, min: 1, max: 1 },
-    Support { kind: SPECIALISTS, min: 1, max: 1 },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
