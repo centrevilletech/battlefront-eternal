@@ -380,7 +380,7 @@ fn run<const BOTS: usize>() {
                 units[i].position.x += dx / len * step;
                 units[i].position.z += dz / len * step;
             }
-            // Some soldiers are moved against the west face of the first wall, outside every hub disc, with
+            // Some soldiers are moved against the west face of the wall at x 15, outside every hub disc, with
             // their nearest hubs behind it: their routes start by the route-start rule's wall tests.
             if (tick == 50 || tick == 90) && i % 8 == 3 {
                 units[i].position = Vec3::new(14.5, 0.0, 6.0 + (i / 8) as f64);
