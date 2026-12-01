@@ -602,7 +602,9 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         // Never the post's system name (post_names gives every post a name).
         let caption = p.display_name.trim().to_uppercase();
         let chars = caption.chars().count().max(1) as f64;
-        let label_w = (chars * font_px * 0.64 + pad_x * 2.0).max(font_px * 2.5);
+        // A picked pin's label is heavier (weight 900) and needs more room per letter.
+        let per_char = if selected { 0.74 } else { 0.64 };
+        let label_w = (chars * font_px * per_char + pad_x * 2.0).max(font_px * 2.5);
         let relation = if p.owner == 0 {
             0
         } else if p.owner == model.team {
