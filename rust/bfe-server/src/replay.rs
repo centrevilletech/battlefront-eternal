@@ -12,6 +12,14 @@ pub(crate) fn start(
     dir: &std::path::Path,
     show_names: bool,
 ) -> Option<Stream> {
+    let header = header(w, show_names)?;
+    Stream::create(dir, &header)
+        .map_err(|e| eprintln!("Replay recording unavailable: {e}"))
+        .ok()
+}
+
+/// The recording's header for the admitted battle; None before one.
+fn header(w: &NativeWorldHost, show_names: bool) -> Option<Header> {
     if !w.world_admitted {
         return None;
     }
@@ -23,7 +31,9 @@ pub(crate) fn start(
     .to_string();
     let table = (w.family == bfe_family::GameFamily::Swbf2).then(|| {
         use bfe_sim::wire::revisions::*;
-        Table::of(if mode == "ass" { WRITES_SPACE } else { WRITES }).text()
+        // The table the battle is written with: a map without terrain's
+        // Space one in every mode (local_server does the same).
+        Table::of(if w.has_space() { WRITES_SPACE } else { WRITES }).text()
     });
     let header = Header {
         source: Source::Server,
@@ -48,9 +58,7 @@ pub(crate) fn start(
         })
         .ok()?,
     };
-    Stream::create(dir, &header)
-        .map_err(|e| eprintln!("Replay recording unavailable: {e}"))
-        .ok()
+    Some(header)
 }
 pub(crate) fn sample(w: &NativeWorldHost, stream: &mut Option<Stream>) {
     let Some(record) = stream.as_mut() else {
@@ -116,6 +124,27 @@ mod tests {
 
     #[global_allocator]
     static ALLOC: bfe_test_alloc::Allocator<false> = bfe_test_alloc::Allocator::new();
+
+    // A 2005 battle on a map without terrain (the Death Star's Conquest, not a
+    // Space Assault) is written with the Space record table, so a recording
+    // of it names the Space record that carries its world animations (review
+    // finding 5); one on a map with terrain is written with the other.
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+    fn a_recording_names_the_table_its_battle_is_written_with() {
+        use bfe_sim::wire::revisions::{Table, WRITES, WRITES_SPACE};
+        use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+        let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+        for (map, space) in [("dea1", true), ("kas2", false)] {
+            let options = Options { family: bfe_family::GameFamily::Swbf2, map: map.into(), mode: "con".into(), side: "rep".into(), seed: 1,
+                bots: Bots::read("classic", "medium", "full"), ..Default::default() };
+            let selection = MissionSelection { family: bfe_family::GameFamily::Swbf2, map: map.into(), era: "cw".into(), mode: "con".into(), seed: 1 };
+            let world = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences::default(), 1).unwrap();
+            assert_eq!(world.has_space(), space, "{map}");
+            let setup: Setup = serde_json::from_value(header(&world, false).unwrap().setup).unwrap();
+            assert_eq!(setup.table, Some(Table::of(if space { WRITES_SPACE } else { WRITES }).text()), "{map}");
+        }
+    }
 
     #[test]
     #[ignore = "requires BFE_CONTENT_DIR"]
