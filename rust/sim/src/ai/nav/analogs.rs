@@ -59,7 +59,7 @@ pub struct Intent {
 /// request; `executor_hold` is (has executor, its hold), the two things
 /// options.executor is read for.
 pub fn analogs(unit: &NavUnit, request: Option<&MovementRequest>, aim: Option<Vec3>, dt: f64, facing: bool, executor: Option<bool>) -> Intent {
-    analogs_with_turn(unit, request, aim, dt, facing, executor, 1.0, false)
+    analogs_with_turn(unit, request, aim, dt, facing, executor, 1.0, true)
 }
 
 /// `analogs` for a body whose turn rate is `turn_scale` times its MaxTurnSpeed: the turn analog is
