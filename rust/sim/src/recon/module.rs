@@ -317,6 +317,9 @@ impl World for NativeWorld<'_, '_> {
         }
         std::mem::swap(store, &mut self.w.sim.store);
     }
+    fn weapon_fault(&mut self, detail: &'static str) {
+        self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
+    }
     // RemoteDroids.onFired is a notification after the native fire returns.
     // Sample its position and class now, since subsequent movement or slot
     // reuse must not rename a shot already recorded by the world journal.

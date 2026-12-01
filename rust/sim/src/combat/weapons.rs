@@ -113,10 +113,10 @@ pub trait WeaponDraws {
     fn seeded_visible(&mut self, _weapon: u32, _state: &mut Weapon, _first: bool, seed: f64, value: f64) -> f64 {
         self.seeded(seed, value); value
     }
-    /// Release a previously reserved shot admission token if the tick is cancelled.
-    fn release_admission(&mut self, _token: f64) {}
-    /// Record a weapon tick fault on the owning world (zero allocation).
-    fn record_weapon_fault(&mut self, _detail: &'static str) {}
+    /// A weapon tick's input was refused where it entered (a time step or an aim value that is not a
+    /// usable number). Every host counts it: a world on its battle fault counters, a prediction by
+    /// refusing its command. There is no default, so no draw path can drop it silently.
+    fn record_weapon_fault(&mut self, detail: &'static str);
 }
 
 /// `a < b` where `a` is a class's field (ToNumber; undefined is NaN).
@@ -253,20 +253,6 @@ impl Weapon {
             && self.yaw_spread_override.is_none_or(f64::is_finite)
             && self.salvo_seed.is_none_or(f64::is_finite)
             && self.melee.as_ref().is_none_or(|m| m.time.is_finite() && m.index.is_finite())
-    }
-
-    /// Clear any in-progress charge, throw, salvo, or firing state so a cancelled
-    /// tick never leaves the weapon stuck busy or looping forever.
-    fn clear_in_progress(&mut self) {
-        self.charging = false;
-        self.held = 0.0;
-        self.throw_time = -1.0;
-        self.released = false;
-        self.hidden = false;
-        self.salvos_left = 0.0;
-        self.salvo_wait = 0.0;
-        self.firing = false;
-        self.base_level();
     }
 
     /// deselect().
@@ -572,38 +558,27 @@ impl Weapon {
     /// `SalvoDelay`.
     #[allow(clippy::too_many_arguments)]
     pub fn update_for_family(&mut self, index: u32, class: &WeaponClass, family: bfe_family::GameFamily, dt: f64, selected: bool, trigger: &Trigger, reload: bool, aim: &Aim, draws: &mut dyn WeaponDraws, out: &mut Vec<Shot>) {
+        // The tick's own inputs are checked where they enter, and each refusal is counted by the host.
+        // Weapon data is validated at load, so with these inputs sound the tick keeps every number.
         if !dt.is_finite() || dt < 0.0 {
-            draws.record_weapon_fault("non-finite or negative weapon tick dt");
+            draws.record_weapon_fault("weapon tick time step is not a finite non-negative number");
             return;
         }
-        let clean_aim = if aim.stick.is_finite() { *aim } else { Aim { stick: 0.0, ..*aim } };
-        let before = self.clone();
-        let rounds = out.len();
-        self.update_for_family_inner(index, class, family, dt, selected, trigger, reload, &clean_aim, draws, out);
-        let shots_finite = out[rounds..].iter().all(|shot| match shot.kind {
-            ShotKind::Round { yaw, pitch, charge, target_id, target_generation, .. } => {
-                yaw.is_finite() && pitch.is_finite() && charge.is_finite()
-                    && target_id.is_finite() && target_generation.is_finite()
-            }
-            ShotKind::MeleeStart { swing } => swing.is_finite(),
-            ShotKind::Repair | ShotKind::MeleeHit | ShotKind::MeleeEnd => true,
-        });
-        if !self.numbers_finite() || !shots_finite {
-            for shot in &out[rounds..] {
-                if let ShotKind::Round { admission: Some(token), .. } = shot.kind {
-                    draws.release_admission(token);
-                }
-            }
-            out.truncate(rounds);
-            if before.numbers_finite() {
-                *self = before;
-            }
-            if self.charging || self.busy() {
-                self.clear_in_progress();
-                draws.level_written(index, self.level);
-            }
-            draws.record_weapon_fault("weapon tick produced non-finite state or shot");
+        let mut aim = *aim;
+        if !aim.stick.is_finite() {
+            draws.record_weapon_fault("weapon aim stick is not a finite number");
+            aim.stick = 0.0;
         }
+        let mut trigger = *trigger;
+        if !trigger.late.is_finite() {
+            draws.record_weapon_fault("weapon trigger lateness is not a finite number");
+            trigger.late = 0.0;
+        }
+        if trigger.seed.is_some_and(|seed| !seed.is_finite()) {
+            draws.record_weapon_fault("weapon trigger spread seed is not a finite number");
+            trigger.seed = None;
+        }
+        self.update_for_family_inner(index, class, family, dt, selected, &trigger, reload, &aim, draws, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1014,6 +989,7 @@ mod tests {
         fn legacy(&mut self, _: u32) -> f64 { 0.5 }
         fn seeded(&mut self, _: f64, _: f64) {}
         fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+        fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
     }
 
     /// The ticks at 60 Hz from a tap of the trigger until the thrown thing
@@ -1352,49 +1328,199 @@ mod tests {
         assert!(!rw.firing, "repair tool must stop firing when trigger is released");
     }
 
-    #[test]
-    fn cancelled_weapon_tick_releases_admission_token_and_clears_busy_state() {
-        struct FaultyRemoteDraws {
-            token: f64,
-            released: Vec<f64>,
-            faults: u32,
+    /// Draws as a host gives them (a fixed number in [0, 1), an admission), counting the input faults
+    /// the weapon reports instead of failing on them.
+    struct Counting {
+        value: f64,
+        admission: Admission,
+        faults: u32,
+    }
+    impl WeaponDraws for Counting {
+        fn draw(&mut self, _: u32) -> f64 { self.value }
+        fn legacy(&mut self, _: u32) -> f64 { self.value }
+        fn seeded(&mut self, _: f64, _: f64) {}
+        fn admit(&mut self, _: u32) -> Admission { self.admission }
+        fn record_weapon_fault(&mut self, _: &'static str) { self.faults += 1; }
+    }
+
+    fn shot_finite(shot: &Shot) -> bool {
+        match shot.kind {
+            ShotKind::Round { yaw, pitch, charge, target_id, target_generation, admission } => {
+                [yaw, pitch, charge, target_id, target_generation].iter().all(|n| n.is_finite()) && admission.is_none_or(f64::is_finite)
+            }
+            ShotKind::MeleeStart { swing } => swing.is_finite(),
+            ShotKind::Repair | ShotKind::MeleeHit | ShotKind::MeleeEnd => true,
         }
-        impl WeaponDraws for FaultyRemoteDraws {
-            // Return NaN spread draw so the emitted round is non-finite and triggers cancellation.
-            fn draw(&mut self, _: u32) -> f64 { f64::NAN }
-            fn legacy(&mut self, _: u32) -> f64 { f64::NAN }
-            fn seeded(&mut self, _: f64, _: f64) {}
-            fn admit(&mut self, _: u32) -> Admission { Admission::Token(self.token) }
-            fn release_admission(&mut self, token: f64) { self.released.push(token); }
-            fn record_weapon_fault(&mut self, _: &'static str) { self.faults += 1; }
+    }
+
+    fn one_class(family: bfe_family::GameFamily, fields: Vec<(Rc<str>, Js)>) -> WeaponDefs {
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), WeaponClass::new_for_family(family, Rc::new(JsObj { fields, def: None })));
+        defs
+    }
+
+    #[test]
+    fn a_bad_time_step_aim_or_trigger_is_counted_where_it_enters() {
+        let fields = [("base", Js::Str("cannon".into())), ("ShotDelay", Js::Num(0.2)), ("RoundsPerClip", Js::Num(10.0)),
+            ("ammo", Js::Num(4.0)), ("StandStillSpread", Js::Num(2.0)), ("SpreadPerShot", Js::Num(0.5)), ("TriggerSingle", Js::Num(1.0))];
+        let defs = one_class(bfe_family::GameFamily::Swbf1, fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect());
+        let class = defs.class(DefId(0));
+        let aim = Aim { stick: 0.5, posture: Some(Posture::Stand), zoomed: false, repair_target: false };
+        let press = Trigger { held: true, pressed: true, seed: None, late: 0.0 };
+        let mut draws = Counting { value: 0.5, admission: Admission::Yes, faults: 0 };
+        let mut out = Vec::new();
+
+        // A time step that is not a finite non-negative number: counted, and the tick does nothing.
+        for dt in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0 / 60.0] {
+            let mut w = Weapon::create(DefId(0), &defs, true);
+            let (clip, wait, heat) = (w.clip, w.wait, w.heat);
+            let faults = draws.faults;
+            w.update(0, class, dt, true, &press, false, &aim, &mut draws, &mut out);
+            assert_eq!(draws.faults, faults + 1, "dt {dt}");
+            assert!(out.is_empty() && w.clip == clip && w.wait == wait && w.heat == heat, "dt {dt}: the refused tick changed the weapon");
         }
 
-        let fields = [
-            ("base", Js::Str("remote".into())),
-            ("InitialSalvoDelay", Js::Num(0.0)),
-            ("ShotDelay", Js::Num(0.5)),
-            ("YawSpread", Js::Num(1.0)),
-            ("RoundsPerClip", Js::Num(1.0)),
-            ("ammo", Js::Num(4.0)),
-        ]
-        .into_iter()
-        .map(|(k, v)| (Rc::from(k), v))
-        .collect();
-        let mut defs = WeaponDefs::default();
-        defs.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None })));
-        let class = defs.class(DefId(0));
+        // An aim push, a press's lateness or its spread seed that is not a number: each is counted
+        // (never zeroed in silence), and the tick goes on with the neutral value.
+        let bad_inputs = [
+            (Aim { stick: f64::NAN, ..aim }, press),
+            (aim, Trigger { late: f64::INFINITY, ..press }),
+            (aim, Trigger { late: f64::NAN, ..press }),
+            (aim, Trigger { seed: Some(f64::NAN), ..press }),
+        ];
+        for (bad_aim, bad_trigger) in bad_inputs {
+            let mut w = Weapon::create(DefId(0), &defs, true);
+            out.clear();
+            let faults = draws.faults;
+            w.update(0, class, 1.0 / 60.0, true, &bad_trigger, false, &bad_aim, &mut draws, &mut out);
+            assert_eq!(draws.faults, faults + 1, "{bad_aim:?} {bad_trigger:?}");
+            assert!(w.numbers_finite() && out.len() == 1 && out.iter().all(shot_finite), "{bad_aim:?} {bad_trigger:?}");
+        }
+
+        // The mounted path (vehicle and turret seats) enters through the same check.
         let mut w = Weapon::create(DefId(0), &defs, true);
-        w.admit_shot = true;
-        w.random = true;
-        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
-        let mut draws = FaultyRemoteDraws { token: 4097.0, released: Vec::new(), faults: 0 };
+        let faults = draws.faults;
+        crate::vehicles::module::f2::firing::update_mounted(&mut w, 0, class, f64::NAN, true, true, false, &mut draws, &mut out);
+        assert_eq!(draws.faults, faults + 1);
+        assert!(out.is_empty());
+    }
+
+    /// The sane weapon every variant starts from: each numeric field the tick reads, set.
+    fn full_weapon(base: &str) -> Vec<(&'static str, Js)> {
+        let pair = |a: f64, b: f64| Js::Arr(Rc::new(vec![Js::Num(a), Js::Num(b)]));
+        vec![
+            ("base", Js::Str(base.into())), ("RoundsPerClip", Js::Num(6.0)), ("ammo", Js::Num(4.0)), ("ShotDelay", Js::Num(0.2)),
+            ("ReloadTime", Js::Num(1.0)), ("HeatPerShot", Js::Num(0.15)), ("HeatRecoverRate", Js::Num(0.5)), ("HeatThreshold", Js::Num(0.2)),
+            ("SpreadPerShot", Js::Num(0.5)), ("SpreadRecoverRate", Js::Num(1.0)), ("SpreadThreshold", Js::Num(0.1)), ("SpreadLimit", Js::Num(5.0)),
+            ("StandStillSpread", Js::Num(1.0)), ("CrouchStillSpread", Js::Num(0.8)), ("ProneStillSpread", Js::Num(0.5)),
+            ("StandAimSpread", Js::Num(0.7)), ("CrouchAimSpread", Js::Num(0.6)), ("ProneAimSpread", Js::Num(0.4)),
+            ("StandMoveSpread", Js::Num(2.0)), ("CrouchMoveSpread", Js::Num(1.5)), ("ProneMoveSpread", Js::Num(1.0)),
+            ("YawSpread", Js::Num(1.0)), ("PitchSpread", Js::Num(1.0)), ("MaxPressedTime", Js::Num(1.0)), ("SalvoCount", Js::Num(2.0)),
+            ("ShotsPerSalvo", Js::Num(2.0)), ("SalvoDelay", Js::Num(0.05)), ("InitialSalvoDelay", Js::Num(0.1)), ("KickStrength", Js::Num(1.0)),
+            ("KickBuildup", Js::Num(2.0)), ("ShotPatternCount", Js::Num(2.0)), ("ShotPatternPitchYaw", Js::Arr(Rc::new(vec![pair(1.0, 2.0), pair(-3.0, 4.0)]))),
+            ("MinStrength", Js::Num(0.2)), ("MaxStrength", Js::Num(1.0)), ("ZoomMin", Js::Num(2.0)), ("ZoomMax", Js::Num(4.0)),
+            ("ZoomRate", Js::Num(0.0)), ("LockTime", Js::Num(0.5)), ("LockOnRange", Js::Num(100.0)), ("WarmUpTime", Js::Num(0.5)),
+            ("CoolDownTime", Js::Num(1.0)), ("Velocity", Js::Num(50.0)), ("MaxItems", Js::Num(3.0)), ("ShotElevate", Js::Num(0.1)),
+            ("TriggerSingle", Js::Num(0.0)), ("channel", Js::Num(0.0)), ("at", Js::Num(0.0)),
+        ]
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Path { Infantry, Mounted, Recon, Prediction }
+
+    /// Six seconds of play: taps, a held burst, a two-second charge, a reload, a deselect in the
+    /// middle of firing and fast presses. Every tick checks every number of the weapon and its shots.
+    fn play(defs: &WeaponDefs, family: bfe_family::GameFamily, path: Path, value: f64, label: &str) {
+        let class = defs.class(DefId(0));
+        let mut w = Weapon::create(DefId(0), defs, true);
+        assert!(w.numbers_finite(), "{label}: created with a non-finite number");
+        let admission = match path { Path::Infantry => Admission::Token(9.0), _ => Admission::Yes };
+        let mut draws = Counting { value, admission, faults: 0 };
+        if matches!(path, Path::Recon | Path::Prediction) {
+            w.random = true;
+        }
+        if matches!(path, Path::Prediction) {
+            w.admit_shot = false;
+        }
         let mut out = Vec::new();
-        let trigger = Trigger { held: true, pressed: true, seed: None, late: 0.0 };
-        w.update_for_family(0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true, &trigger, false, &aim, &mut draws, &mut out);
-        assert!(out.is_empty(), "non-finite shot must be dropped");
-        assert_eq!(draws.released, vec![4097.0], "reserved recon slot token must be released");
-        assert_eq!(draws.faults, 1, "fault must be recorded");
-        assert!(w.numbers_finite());
-        assert!(!w.busy() && !w.charging, "weapon must not stay stuck mid-throw or mid-charge");
+        for tick in 0..360u32 {
+            let pressed = match tick { 0..=59 => tick % 15 == 0, 60 | 171 => true, 311..=360 => tick % 4 == 0, _ => false };
+            let held = pressed || (61..=150).contains(&tick) || (172..=290).contains(&tick) || (311..=360).contains(&tick);
+            let reload = tick == 300;
+            let selected = !(330..=335).contains(&tick);
+            let dt = if tick == 100 { 0.0 } else { 1.0 / 60.0 };
+            match path {
+                Path::Mounted => {
+                    crate::vehicles::module::f2::firing::update_mounted(&mut w, 0, class, dt, held, pressed, reload, &mut draws, &mut out);
+                }
+                Path::Infantry | Path::Recon | Path::Prediction => {
+                    let posture = [Some(Posture::Stand), Some(Posture::Crouch), Some(Posture::Prone), None][(tick / 7 % 4) as usize];
+                    let aim = match path {
+                        Path::Infantry => Aim { stick: f64::from(tick % 5) * 0.25, posture, zoomed: tick % 3 == 0, repair_target: tick % 2 == 0 },
+                        Path::Prediction => Aim { stick: f64::from(tick % 5) * 0.25, posture, zoomed: tick % 3 == 0, repair_target: false },
+                        _ => Aim { stick: 0.0, posture: Some(Posture::Stand), zoomed: false, repair_target: false },
+                    };
+                    let seed = (matches!(path, Path::Infantry) && pressed).then_some(f64::from(tick) * 7.0 + 1.0);
+                    let late = if matches!(path, Path::Infantry) && pressed { 0.05 } else { 0.0 };
+                    let trigger = Trigger { held, pressed, seed, late };
+                    w.update_for_family(0, class, family, dt, selected, &trigger, reload, &aim, &mut draws, &mut out);
+                }
+            }
+            assert!(w.numbers_finite(), "{label} {path:?} draw {value}: tick {tick} left a non-finite weapon number");
+            assert!(out.iter().all(shot_finite), "{label} {path:?} draw {value}: tick {tick} made a non-finite shot");
+            if matches!(path, Path::Infantry | Path::Prediction) {
+                out.clear();
+            }
+        }
+        assert_eq!(draws.faults, 0, "{label} {path:?}: sound tick inputs were refused");
+    }
+
+    #[test]
+    fn with_validated_data_a_weapon_tick_keeps_every_number_on_every_path() {
+        // Infantry (the world's soldiers and bots), vehicle and turret seats (update_mounted), recon
+        // droids and prediction all run Weapon::update_for_family; they differ only in the time step,
+        // aim, trigger and draws they hand it, and each of those is played here. The data goes
+        // through load validation, so any value a content file can hold, absent, not a number,
+        // infinite, negative, zero, enormous or text, is either kept or replaced at load. With that,
+        // no tick on any path produces a non-finite number: nothing needs rolling back.
+        let bases = ["cannon", "launcher", "grenade", "dispenser", "detonator", "remote", "repair"];
+        let values = [Js::Undefined, Js::Num(f64::NAN), Js::Num(f64::INFINITY), Js::Num(f64::NEG_INFINITY), Js::Num(-3.0),
+            Js::Num(0.0), Js::Num(1.0), Js::Num(1e300), Js::Str("x".into())];
+        let paths = [Path::Infantry, Path::Mounted, Path::Recon, Path::Prediction];
+        let draws = [0.0, 0.5, 0.999];
+        let mut runs = 0u32;
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for base in bases {
+                let full = full_weapon(base);
+                let mut variants: Vec<(String, Vec<(Rc<str>, Js)>)> = Vec::new();
+                let as_fields = |list: &[(&'static str, Js)]| list.iter().map(|(k, v)| (Rc::from(*k), v.clone())).collect::<Vec<_>>();
+                variants.push(("full".into(), as_fields(&full)));
+                variants.push(("bare".into(), as_fields(&full[..1])));
+                for (at, (key, _)) in full.iter().enumerate().skip(1) {
+                    for value in &values {
+                        let mut list = full.clone();
+                        list[at].1 = value.clone();
+                        variants.push((format!("{key}={value:?}"), as_fields(&list)));
+                    }
+                }
+                for value in &values[1..] {
+                    let list: Vec<_> = full.iter().enumerate().map(|(at, (k, v))| (*k, if at == 0 { v.clone() } else { value.clone() })).collect();
+                    variants.push((format!("all={value:?}"), as_fields(&list)));
+                }
+                for (index, (name, fields)) in variants.into_iter().enumerate() {
+                    let defs = one_class(family, fields);
+                    let label = format!("{family:?} {base} {name}");
+                    // Every variant runs on two paths with two draws, rotating so that each path and
+                    // draw meets every base and field.
+                    for turn in 0..2 {
+                        let path = paths[(index + turn * 2) % paths.len()];
+                        let value = draws[(index + turn) % draws.len()];
+                        play(&defs, family, path, value, &label);
+                        runs += 1;
+                    }
+                }
+            }
+        }
+        assert!(runs > 5000, "{runs} runs");
     }
 }

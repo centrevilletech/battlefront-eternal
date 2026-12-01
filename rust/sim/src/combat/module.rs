@@ -417,6 +417,15 @@ impl JsWorld<'_, '_> {
             crate::units::f3::put_arc_in(&mut self.w.units, self.r, targets);
         }
     }
+
+    /// Give back a recon slot reserved for a launch that is refused.
+    fn release_admission(&mut self, token: f64) {
+        if let Some(services) = self.recon.as_mut() {
+            if let Some(reservation) = services.recon.reservation(token) {
+                services.recon.cancel(reservation);
+            }
+        }
+    }
 }
 
 impl WeaponDraws for JsWorld<'_, '_> {
@@ -457,14 +466,6 @@ impl WeaponDraws for JsWorld<'_, '_> {
             }
         }
         self.admit(weapon)
-    }
-
-    fn release_admission(&mut self, token: f64) {
-        if let Some(services) = self.recon.as_mut() {
-            if let Some(reservation) = services.recon.reservation(token) {
-                services.recon.cancel(reservation);
-            }
-        }
     }
 
     fn record_weapon_fault(&mut self, detail: &'static str) {

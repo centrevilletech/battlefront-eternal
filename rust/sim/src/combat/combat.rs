@@ -1721,6 +1721,7 @@ mod tests {
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _: f64, _: f64) {}
             fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
         impl CombatWorld for FakeArcWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
@@ -1876,6 +1877,7 @@ mod tests {
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _: f64, _: f64) {}
             fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
         impl CombatWorld for FakeGuidedLaunchWorld {
             fn cast(&mut self, origin: &Vector3, dir: &Vector3, far: f64, _: bool) -> Option<CastHit> {
@@ -1987,6 +1989,7 @@ mod tests {
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _: f64, _: f64) {}
             fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
         impl CombatWorld for KickWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
@@ -2170,6 +2173,7 @@ mod tests {
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _: f64, _: f64) {}
             fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
         impl CombatWorld for RefusingWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }

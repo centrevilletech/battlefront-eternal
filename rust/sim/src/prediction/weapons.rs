@@ -13,7 +13,11 @@ use std::rc::Rc;
 
 const INVALID: &str = "invalid prediction weapon command";
 
-struct Middle;
+/// Prediction draws the middle of every range. A weapon input the core refuses makes the command
+/// invalid (the caller returns its error), so a prediction never carries on with a quiet zero.
+struct Middle {
+    faults: u32,
+}
 impl WeaponDraws for Middle {
     fn draw(&mut self, _: u32) -> f64 {
         0.5
@@ -24,6 +28,9 @@ impl WeaponDraws for Middle {
     fn seeded(&mut self, _: f64, _: f64) {}
     fn admit(&mut self, _: u32) -> Admission {
         Admission::Yes
+    }
+    fn record_weapon_fault(&mut self, _: &'static str) {
+        self.faults = self.faults.saturating_add(1);
     }
 }
 
@@ -300,6 +307,7 @@ impl Session {
                 } else {
                     Self::released_filter_triggers(&self.defs, &arsenal, &mut input);
                 }
+                let mut middle = Middle { faults: 0 };
                 let aim = Aim {
                     stick,
                     posture,
@@ -312,9 +320,12 @@ impl Session {
                     &input,
                     &aim,
                     blocked,
-                    &mut Middle,
+                    &mut middle,
                     &mut self.shots,
                 );
+                if middle.faults > 0 {
+                    return Err(INVALID);
+                }
             }
             3 => {
                 let n = r.count()?;
@@ -344,6 +355,7 @@ impl Session {
                     weapon.random = true;
                     weapon.admit_shot = false;
                     let before = self.shots.len();
+                    let mut middle = Middle { faults: 0 };
                     let trigger = Trigger {
                         pressed: !tow && pressed,
                         held: !tow && (pressed || held),
@@ -357,11 +369,14 @@ impl Session {
                         &trigger,
                         reload,
                         &aim,
-                        &mut Middle,
+                        &mut middle,
                         &mut self.shots,
                     );
                     weapon.random = random;
                     weapon.admit_shot = admission;
+                    if middle.faults > 0 {
+                        return Err(INVALID);
+                    }
                     if advance {
                         self.barrels[owner] += (self.shots.len() - before) as f64;
                         self.barrel_writes[owner] = true;

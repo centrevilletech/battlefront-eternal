@@ -39,6 +39,9 @@ impl WeaponDraws for Draws<'_> {
     fn legacy(&mut self, i: u32) -> f64 { self.draw(i) }
     fn seeded(&mut self, _: f64, _: f64) {}
     fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+    fn record_weapon_fault(&mut self, detail: &'static str) {
+        self.world_ctx.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
+    }
 }
 
 const INPUT_CAPACITY: usize = 262144;
