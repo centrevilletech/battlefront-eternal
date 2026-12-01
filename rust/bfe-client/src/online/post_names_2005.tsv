@@ -1,28 +1,28 @@
 # Battlefront II (2005) command post names: map, post object name (lower case), the name players read.
 # Sources per name are kept with the project notes; a post missing here reads "Command Post N".
-cor1	commroom_cp	Security Office
-cor1	consul_cp	Council Chamber
-cor1	cp1	Library
+cor1	commroom_cp	Comm Room
+cor1	consul_cp	Jedi Council Chamber
+cor1	cp1	Jedi Archives
 cor1	cp1ctf	Veranda
 cor1	cp1death	Veranda
 cor1	cp2	Veranda
-cor1	cp2ctf	Council Chamber
-cor1	cp2death	Council Chamber
-cor1	cp3	Council Chamber
-cor1	cp3ctf	Map Room
+cor1	cp2ctf	Jedi Council Chamber
+cor1	cp2death	Jedi Council Chamber
+cor1	cp3	Jedi Council Chamber
+cor1	cp3ctf	Star Chamber
 cor1	cp4	War Room
-cor1	cp4ctf	Library
-cor1	cp5	Map Room
-cor1	cp6	Security Office
-cor1	extraspawn_cp	Map Room East
-cor1	flagstand	Map Room Southeast
-cor1	library	Library
-cor1	library_cp	Library
-cor1	mainframe_cp	Library South
-cor1	starchamber	Map Room
-cor1	starchamber_cp	Map Room
+cor1	cp4ctf	Jedi Archives
+cor1	cp5	Star Chamber
+cor1	cp6	Comm Room
+cor1	extraspawn_cp	Star Chamber East
+cor1	flagstand	Star Chamber Southeast
+cor1	library	Jedi Archives
+cor1	library_cp	Jedi Archives
+cor1	mainframe_cp	Jedi Archives South
+cor1	starchamber	Star Chamber
+cor1	starchamber_cp	Star Chamber
 cor1	team1cp	Veranda
-cor1	team2cp	Council Chamber
+cor1	team2cp	Jedi Council Chamber
 cor1	veranda_cp	Veranda
 cor1	warroom_cp	War Room
 dag1	1flag_cp1	Yoda's Hut
@@ -206,25 +206,25 @@ myg1	norun	Rubble Walkway
 myg1	repship	West Huts West
 myg1	tankspawn	Tower Platform Southeast
 myg1	turretcp	Rubble Walkway
-nab2	cp1	West Tower
-nab2	cp2	Plaza
+nab2	cp1	Plaza
+nab2	cp2	Palace Square
 nab2	cp3	Embassy
 nab2	cp4	Rotunda
-nab2	cp5	Guard Post
+nab2	cp5	Guardhouse
 nab2	cp6	Office
-nab2	embassy	West Tower Northeast
-nab2	flaghome	Plaza
+nab2	embassy	Plaza Northeast
+nab2	flaghome	Palace Square
 nab2	guardcp	Palace Fountain
-nab2	guardpost	Guard Post
-nab2	insert	West Tower Northeast
+nab2	guardpost	Guardhouse
+nab2	insert	Plaza Northeast
 nab2	newhot	Rotunda
 nab2	office	Office
 nab2	plaza	Embassy
-nab2	plaza1	West Tower Southeast
-nab2	tankspawn	Plaza
+nab2	plaza1	Plaza Southeast
+nab2	tankspawn	Palace Square
 nab2	team1cp	Embassy Southeast
 nab2	team1off	Embassy Northwest
-nab2	team2cp	West Tower Southeast
+nab2	team2cp	Plaza Southeast
 nab2	team2off	Office
 pol1	com_bldg_invisible_controlzone	Medical Bay West
 pol1	com_bldg_invisible_controlzone1	Docking Control
@@ -286,10 +286,10 @@ tan1	ctf1_cp1	Bridge Northeast
 tan1	ctf1_cp2	Barracks
 tan1	ctf2_cp1	Barracks East
 tan1	ctf2_cp2	Blast Doors Southeast
-tat2	1flag_cp1	Jawa Camp
+tat2	1flag_cp1	North Gate
 tat2	1flag_cp2	Shops
 tat2	1flag_cp3	Evaporators
-tat2	1flag_cp4	Docking Bay Southeast
+tat2	1flag_cp4	Crashed Ship
 tat2	ccp1	Docking Bay
 tat2	ccp2	Housing Southwest
 tat2	cp1	Evaporators
@@ -298,10 +298,10 @@ tat2	cp3	Cantina
 tat2	cp6	Shops
 tat2	cp7	Docking Bay
 tat2	cp8	Tent Market
-tat2	ctf_cp1	Jawa Camp 2
-tat2	ctf_cp2	Shops South
-tat2	ctf_cp3	Evaporators Northwest
-tat2	ctf_cp4	Cantina Northwest
+tat2	ctf_cp1	North Gate
+tat2	ctf_cp2	West Tents
+tat2	ctf_cp3	East Turret
+tat2	ctf_cp4	Junk Dealer
 tat2	eli_cp1	Evaporators
 tat2	eli_cp2	Housing
 tat2	eli_cp3	Cantina
