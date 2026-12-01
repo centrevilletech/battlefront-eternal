@@ -7,7 +7,8 @@
 //!
 //! `BFE_SWBF2_PREPARED` names the prepared 2005 content (`<content>/swbf2/.content`),
 //! `BFE_MISSION` the mission (`map:era:mode`, for example `kas2:cw:con`); `BFE_MISSION_SEED`
-//! (default 1), `BFE_MISSION_TICKS` (default 3,600, one minute) and `BFE_MISSION_BOTS` (bots per
+//! (default 1), `BFE_MISSION_SIDE` (the player's side, `rep`/`cis` or `all`/`imp`; default the first),
+//! `BFE_MISSION_TICKS` (default 3,600, one minute) and `BFE_MISSION_BOTS` (bots per
 //! team, default the mission's own), `BFE_MISSION_HEROES=1` (the battle's heroes on, the hero page as it opens)
 //! and `BFE_MISSION_HERO_SECONDS` (the hero unlocking by time instead) are optional;
 //! `BFE_AI_TRACE` prints the bot census and `BFE_BOT_STATES` what every bot did each second.
@@ -75,6 +76,11 @@ struct Report {
     bled: [i32; 2],
     set_down: [i32; 2],
     outcome: String,
+    /// Lives that fell more than [`FALL`] metres below where they began: team, where the life began, its lowest
+    /// point and that tick, and the last tick it was seen alive.
+    falls: Vec<(u32, [f64; 3], [f64; 3], u32, u32)>,
+    /// The lowest height any living soldier reached.
+    lowest: Option<f64>,
     /// Per vehicle class: most alive at once, samples with a seat held, most seats held at once, boardings
     /// (a character taking a seat of a vehicle it did not sit in the tick before), kills by seated characters,
     /// the farthest a vehicle of the class went from where it was first seen (metres), vehicles lost and vehicles
@@ -134,7 +140,10 @@ impl FlagTrack {
 
 /// A soldier's life as the harness follows it: first tick seen and where, the farthest it went, the last
 /// tick seen, its team, and whether it ever sat.
-struct Life { first: u32, origin: [f64; 3], farthest: f64, last: u32, team: u32, seated: bool }
+struct Life { first: u32, origin: [f64; 3], farthest: f64, last: u32, team: u32, seated: bool, lowest: [f64; 3], low_tick: u32 }
+
+/// A life whose soldier went more than this many metres below where it began: a fall out of the world.
+const FALL: f64 = 40.0;
 
 impl Report {
     fn line(&self, mission: &str, seed: u32) -> String {
@@ -152,6 +161,11 @@ impl Report {
         let _ = write!(out, ",\"still\":{:?},\"postsFirst\":{:?},\"postsLast\":{:?},\"ticketsFirst\":{},\"ticketsLast\":{},\"mostBleed\":{:?},\"bled\":{:?},\"setDown\":{:?},\"outcome\":{}",
             self.still, self.posts_first, self.posts_last, tickets(self.tickets_first), tickets(self.tickets_last), self.most_bleed,
             self.bled, self.set_down, quoted(&self.outcome));
+        let spot = |p: [f64; 3]| format!("[{:.0},{:.0},{:.0}]", p[0], p[1], p[2]);
+        let falls: Vec<String> = self.falls.iter().take(12).map(|(team, origin, low, tick, last)|
+            format!("{{\"team\":{team},\"from\":{},\"lowest\":{},\"tick\":{tick},\"lastAlive\":{last}}}", spot(*origin), spot(*low))).collect();
+        let _ = write!(out, ",\"lowest\":{},\"fallCount\":{},\"falls\":[{}]", self.lowest.map_or("null".into(), |l| format!("{l:.1}")),
+            self.falls.len(), falls.join(","));
         let vehicles: Vec<String> = self.vehicles.iter().map(|(class, v)| format!("{}:{v:?}", quoted(class))).collect();
         let _ = write!(out, ",\"vehicles\":{{{}}}", vehicles.join(","));
         if !self.flags.is_empty() {
@@ -186,7 +200,9 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         family: bfe_content::GameFamily::Swbf2,
         map: map.into(),
         mode: mode.into(),
-        side: if era == "cw" { "rep" } else { "all" }.into(),
+        // BFE_MISSION_SIDE plays the other side (`cis` or `imp`); the first side by default.
+        side: std::env::var("BFE_MISSION_SIDE").ok().filter(|s| !s.is_empty())
+            .unwrap_or_else(|| if era == "cw" { "rep" } else { "all" }.into()),
         seed,
         ..Default::default()
     };
@@ -370,11 +386,16 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
                 world.living_soldiers(&mut soldiers);
                 for s in &soldiers {
                     let life = lives.entry((s.character, s.body.0, s.body.1)).or_insert(Life {
-                        first: tick, origin: s.position, farthest: 0.0, last: tick, team: s.team, seated: false });
+                        first: tick, origin: s.position, farthest: 0.0, last: tick, team: s.team, seated: false,
+                        lowest: s.position, low_tick: tick });
                     let d = ((s.position[0] - life.origin[0]).powi(2) + (s.position[2] - life.origin[2]).powi(2)).sqrt();
                     life.farthest = life.farthest.max(d);
                     life.last = tick;
                     life.seated |= s.seated;
+                    // A soldier on foot only: a craft's crew may fly lower than where they began.
+                    if s.seated { continue; }
+                    if s.position[1] < life.lowest[1] { life.lowest = s.position; life.low_tick = tick; }
+                    report.lowest = Some(report.lowest.map_or(s.position[1], |low| low.min(s.position[1])));
                 }
             }
             if let Some(ctf) = world.event_rules().and_then(|rules| rules.ctf()) {
@@ -458,6 +479,10 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             if trace_vehicles { println!("STILL team {} from tick {} at [{:.0},{:.0},{:.0}]", life.team, life.first, life.origin[0], life.origin[1], life.origin[2]); }
         }
     }
+    let mut falls: Vec<_> = lives.values().filter(|life| life.origin[1] - life.lowest[1] > FALL)
+        .map(|life| (life.team, life.origin, life.lowest, life.low_tick, life.last)).collect();
+    falls.sort_by_key(|fall| fall.3);
+    report.falls = falls;
     if report.diagnostics.is_empty() {
         if let Ok(Some(text)) = context.owned(|world| world.mission_view().map(|view| diagnostics(&view.host.diagnostics))) {
             report.diagnostics = text;
