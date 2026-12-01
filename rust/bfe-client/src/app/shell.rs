@@ -1834,10 +1834,10 @@ impl ShellHost {
         if self.browser.poll() || (self.browser_page() && self.page.browser.source.is_none()) {
             self.sync_page_browser();
         }
-        if dt.is_finite() && dt > 0.0 {
-            self.app.gate_elapsed += dt;
-            self.app.pulse_elapsed += dt;
-        }
+        // The menus' clocks and their music's: the silence after a track counts down to the next
+        // track (the clocks were stepped here by hand, the music's never, so the menus stayed
+        // silent after their first track).
+        self.app.tick(dt);
         if self.is_interface_options_active() {
             self.sync_options_controller(settings);
             if dt.is_finite() && dt > 0.0 {
