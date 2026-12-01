@@ -1116,22 +1116,38 @@ pub(crate) fn turret_body_in(fleet:&super::super::Fleet, r: Ref<Turret>) -> Opti
 pub(crate) fn wire_turret_count_in(fleet:&super::super::Fleet) -> usize {
     fleet.seats.as_ref().map_or(0, |s| s.owner.crews.turrets.len())
 }
+pub(crate) fn wire_own_turret_mount(
+    t: &crate::seats::turrets::TurretSide,
+    id: f64,
+    life: f64,
+    weapon: Option<&crate::gen::Weapon>,
+    own: &mut crate::wire::store_own::Capture,
+    defs: &crate::combat::defs::WeaponDefs,
+) -> Result<Option<(f64, [f64; 2])>, &'static str> {
+    let aim = [t.yaw, t.pitch, t.yaw_vel, t.pitch_vel, t.gun_yaw, t.gun_pitch];
+    if let Some(weapon) = weapon {
+        own.mount(3, id, life, 0., &aim, 0, &[(weapon, t.barrel)], defs)?;
+    } else {
+        own.mount(3, id, life, 0., &aim, 0, &[], defs)?;
+    }
+    Ok(t.desc.slew.map(|_| (id, [t.ask_yaw, t.ask_pitch])))
+}
+
 /// captureMountedControl keeps the stationary gun's aim rates and barrel
-/// beside its canonical weapon. No turret publication or pose work runs here.
+/// beside its canonical weapon. Returns the turret's `(id, [ask_yaw, ask_pitch])`
+/// when it is a 2005 slewing turret (carried only in the gunner's own datagram),
+/// or `None` for a 2004 turret. No turret publication or pose work runs here.
 pub(crate) fn wire_own_turret_in(fleet:&super::super::Fleet, units:&crate::units::owner::Units, battle:&crate::battle::owner::BattleOwner, store: &Store, reference: Ref<Turret>, own: &mut crate::wire::store_own::Capture,
-    defs: &crate::combat::defs::WeaponDefs) -> Result<(), &'static str> {
+    defs: &crate::combat::defs::WeaponDefs) -> Result<Option<(f64, [f64; 2])>, &'static str> {
     let st = fleet.seats.as_ref().ok_or("mounted control lease prerequisite missing")?;
     let t = st.owner.crews.turrets.iter().find(|t| t.turret == reference).ok_or("mounted control lease prerequisite missing")?;
     let (_, member, frame, _) = crate::units::f3_props::wire_turret_in(units,battle,store, reference).ok_or("mounted control lease prerequisite missing")?;
-    let aim = [t.yaw, t.pitch, t.yaw_vel, t.pitch_vel, t.gun_yaw, t.gun_pitch];
     let id = crate::units::registry::target_id(member) as f64;
     let life = frame.target_generation.unwrap_or(0.);
     if !t.lease.and_then(|r| store.seat_lease.get(r)).is_some_and(|l| l.turret == Some(reference) && !l.released) {
         return Err("mounted control lease prerequisite missing");
     }
-    if let Some(weapon) = st.weapons.get(t.index).and_then(Option::as_ref) {
-        own.mount(3, id, life, 0., &aim, 0, &[(&weapon.state, t.barrel)], defs)
-    } else { own.mount(3, id, life, 0., &aim, 0, &[], defs) }
+    wire_own_turret_mount(t, id, life, st.weapons.get(t.index).and_then(Option::as_ref).map(|w| &w.state), own, defs)
 }
 /// Borrow completed crew angles beside the health owner's scalar sample.
 /// No posed barrel, collision or lazy rider-shape reader runs here.

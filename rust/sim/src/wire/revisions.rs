@@ -82,6 +82,12 @@ pub const POST_CHANGE: Kind = 34;
 /// A human takes the hero currently offered to them. The client writes it. (Kind 33 is the player statistics',
 /// 35 the world animation clocks'.)
 pub const HERO_ACCEPT: Kind = 36;
+/// A manned 2005 turret's asked aim, carried only in its gunner's own datagram
+/// (`BNO1` personal fields, schema `0x0225`, `wire::turret_aim`): what his mouse
+/// asked for that the turret has not turned yet, tied to the tick of his own
+/// correction. Never in shared `BNS1`, never for watchers or bots. A match that
+/// names it turns 2005 turrets by their class speeds.
+pub const TURRET_AIM: Kind = 37;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +98,7 @@ pub fn writer(kind: Kind) -> Option<Writer> {
     match kind {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
-        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS => Some(Writer::Server),
+        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS | TURRET_AIM => Some(Writer::Server),
         _ => None,
     }
 }
@@ -145,6 +151,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: SPECIALISTS, revision: 1, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
+    Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -171,6 +178,7 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: SPECIALISTS, revision: 1, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
+    Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
 ];
 
 /// This build's entry for a kind its server writes.
@@ -202,6 +210,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: SPECIALISTS, min: 1, max: 1 },
     Support { kind: POST_CHANGE, min: 1, max: 1 },
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
+    Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
@@ -716,6 +725,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 if u32::from(offer.slot) != id { return Err(RECORD); }
                 Ok(())
             }
+            (TURRET_AIM, super::turret_aim::REVISION) => super::turret_aim::decode(payload).map(drop).ok_or(RECORD),
             // A kind this build implements has a reader for each revision it implements.
             _ => Err(RECORD),
         }
@@ -842,6 +852,37 @@ mod tests {
         assert_eq!(read(2), Ok(Ok(None)));
         assert_eq!(read(3), Ok(Err(RECORD)));
         assert!(read(0).is_err());
+    }
+
+    // The turret aim field is optional both ways: a client built before it joins a server that
+    // writes it and skips the personal field inside BNO1 (the own-player envelope keeps its
+    // earlier bytes), and a client that reads it learns from an older server's table that the
+    // server does not run the class-speed rule (it then predicts the older servo).
+    #[test]
+    fn the_turret_aim_field_is_optional_for_older_clients_and_older_servers() {
+        use bfe_presentation::network::RecordChecks;
+        let schema = field_schema(TURRET_AIM);
+        assert_eq!(f64::from(schema), super::super::turret_aim::SCHEMA);
+        let mut payload = Vec::new();
+        super::super::turret_aim::encode_into([0.5, -0.1], &mut payload);
+        for writes in [WRITES, WRITES_SPACE] {
+            // An older client: everything else as this build, no turret aim.
+            let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != TURRET_AIM).collect();
+            let joined = plan(&Table::of(writes), &Supports::of(&older)).unwrap();
+            assert_eq!(joined.of(TURRET_AIM), Use::Skip(super::super::turret_aim::REVISION));
+            let checks = Checks::new(joined, Vec::new());
+            assert_eq!(checks.reads(schema), Ok(false));
+            assert_eq!(checks.skipped(schema, &payload), Ok(()));
+            // This build on that server reads the field and refuses a bad one.
+            let checks = Checks::new(plan(&Table::of(writes), &supports()).unwrap(), Vec::new());
+            assert_eq!(checks.reads(schema), Ok(true));
+            assert_eq!(checks.field(schema, 7, &payload), Ok(()));
+            assert!(checks.field(schema, 7, &payload[..10]).is_err());
+            // An older server: its table does not name the kind.
+            let old: Vec<Entry> = writes.iter().copied().filter(|e| e.kind != TURRET_AIM).collect();
+            let joined = plan(&Table::of(&old), &supports()).unwrap();
+            assert_eq!(joined.of(TURRET_AIM), Use::Unnamed);
+        }
     }
 
     #[test]

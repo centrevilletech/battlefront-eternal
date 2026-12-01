@@ -25,6 +25,10 @@ pub struct Correction<'a> { pub id: f64, pub generation: f64, pub schema: f64, p
 /// decoding them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OwnFacts { pub client: u32, pub epoch: f64, pub tick: f64, pub complete: bool, pub correction: Option<(f64, u8)> }
+/// A manned 2005 turret's `(turret_id, [ask_yaw, ask_pitch])` for its gunner's own datagram.
+pub type TurretAsk = (f64, [f64; 2]);
+/// Own correction paired with an optional manned 2005 turret's asked aim.
+pub struct OwnCapture<'a> { pub correction: Correction<'a>, pub turret_ask: Option<TurretAsk> }
 /// The source owns canonical records. Implementations supply only retained
 /// borrows; neither an actor facade nor a host callback is invoked here.
 pub trait World {
@@ -33,20 +37,26 @@ pub trait World {
     fn actor(&self, peer: u32) -> Actor;
     fn summaries(&mut self, peer: u32, epoch: f64, fields: &mut Fields) -> Result<()>;
     fn own(&mut self, peer: u32, epoch: f64) -> Result<Correction<'_>>;
+    /// Own correction together with a manned 2005 turret's `(turret_id, [ask_yaw, ask_pitch])`
+    /// when the player is manning one; `None` for 2004, bots and unmounted players.
+    fn own_with_ask(&mut self, peer: u32, epoch: f64) -> Result<OwnCapture<'_>> {
+        Ok(OwnCapture { correction: self.own(peer, epoch)?, turret_ask: None })
+    }
     fn events(&mut self, events: &mut super::journal::Events);
     fn created(&self) -> &[WireDynamicFact] { &[] }
     fn retired(&self) -> &[u32] { &[] }
     fn status(&self, id: crate::store::StrId) -> &[u16];
     fn edges(&self,_handle:usize)->Option<&super::edges::Host> {None}
 }
-/// Own summaries have two protocol fields. Their nested byte allocations
-/// return to this client when the next staggered capture replaces them.
+/// Own summaries hold up to three protocol fields (spawn, personal record and a
+/// manned 2005 turret's asked aim). Their nested byte allocations return to
+/// this client when the next staggered capture replaces them.
 pub struct Fields { pub values: Vec<WireField>, spare: Vec<WireField> }
 impl Default for Fields {
-    // ownSummaryFields keeps only the spawn and personal-record schemas.
-    // Separate free and live banks let a replacement reuse both byte vectors.
+    // ownSummaryFields keeps the spawn, personal-record and gunner turret-aim schemas.
+    // Separate free and live banks let a replacement reuse every byte vector.
     // A failed copy returns its bank before the next publication retries.
-    fn default() -> Self { Self { values: Vec::with_capacity(2), spare: (0..2).map(|_| WireField { payload: Vec::with_capacity(900), ..Default::default() }).collect() } }
+    fn default() -> Self { Self { values: Vec::with_capacity(3), spare: (0..3).map(|_| WireField { payload: Vec::with_capacity(900), ..Default::default() }).collect() } }
 }
 impl Fields {
     pub fn clear(&mut self) { self.spare.extend(self.values.drain(..)); }
@@ -55,6 +65,27 @@ impl Fields {
         if source.payload.len() > field.payload.capacity() { self.spare.push(field); return Err("summary exceeds bounds"); }
         field.id = source.id; field.schema = source.schema; field.generation = source.generation;
         field.payload.clear(); field.payload.extend_from_slice(&source.payload); self.values.push(field); Ok(())
+    }
+    pub fn remove_schema(&mut self, schema: f64) {
+        let mut i = 0;
+        while i < self.values.len() {
+            if self.values[i].schema == schema {
+                let field = self.values.remove(i);
+                self.spare.push(field);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    pub fn push_turret_ask(&mut self, id: f64, tick: f64, ask: [f64; 2]) -> Result<()> {
+        let mut field = self.spare.pop().ok_or("own summary capacity exceeded")?;
+        if super::turret_aim::LEN > field.payload.capacity() { self.spare.push(field); return Err("summary exceeds bounds"); }
+        field.id = id;
+        field.schema = super::turret_aim::SCHEMA;
+        field.generation = tick;
+        super::turret_aim::encode_safe(ask, &mut field.payload);
+        self.values.push(field);
+        Ok(())
     }
 }
 pub struct Personal {
@@ -316,7 +347,18 @@ impl Publisher {
                 // An awaiting player can publish spawn choices before a body
                 // exists. Keep those summaries, but never fabricate a physics
                 // checkpoint for a bodiless actor.
-                let correction = if recipient.actor.spectator || recipient.actor.unit.is_none() { None } else { Some(world.own(p.peer, host.epoch)?) };
+                let (correction, turret_ask) = if recipient.actor.spectator || recipient.actor.unit.is_none() {
+                    (None, None)
+                } else {
+                    let captured = world.own_with_ask(p.peer, host.epoch)?;
+                    (Some(captured.correction), captured.turret_ask)
+                };
+                // A manned 2005 turret's asked aim travels only in its gunner's own datagram,
+                // refreshed every publication tick (never cached across ticks and never in BNS1).
+                p.fields.remove_schema(super::turret_aim::SCHEMA);
+                if let Some((turret_id, ask)) = turret_ask {
+                    p.fields.push_turret_ask(turret_id, tick, ask)?;
+                }
                 // prepareOwn stores exactly the new personal field set, while
                 // a missing correction inherits its chosen baseline's body.
                 // It commits before cosmetic packing, as the prior host did.
