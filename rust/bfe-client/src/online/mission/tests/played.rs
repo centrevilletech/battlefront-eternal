@@ -710,7 +710,7 @@ fn a_joined_players_spawn_waits_are_measured() {
     enum Stage { Arriving, Chosen { opened: u32, chose: u32, due: Option<u32> }, Living(u32), Falling, Down { fell: u32 } }
     let mut stage = Stage::Arriving;
     let (mut rows, mut opened_at) = (Vec::new(), None);
-    for _ in 0..(lives as u32 + 2) * 60 * 40 {
+    for _ in 0..(lives as u32 + 2) * 60 * 60 {
         if rows.len() > lives { break; }
         battle.step(|_, _| (ClientCommand::default(), ClientLook::default()));
         let player = &mut battle.clients[0];
@@ -736,7 +736,8 @@ fn a_joined_players_spawn_waits_are_measured() {
                 Stage::Living(0)
             }
             Stage::Chosen { opened, chose, due: None } => Stage::Chosen { opened, chose, due: view.wave.filter(|_| view.deploying) },
-            Stage::Living(40) => { sender.request_suicide(receiver); Stage::Falling }
+            // Lives of different lengths, so the deaths fall at every point of the battle's wave.
+            Stage::Living(ticks) if ticks >= 40 + (rows.len() as u32 * 337) % 900 => { sender.request_suicide(receiver); Stage::Falling }
             Stage::Living(ticks) => Stage::Living(ticks + 1),
             Stage::Falling if !alive => Stage::Down { fell: tick },
             other => other,
