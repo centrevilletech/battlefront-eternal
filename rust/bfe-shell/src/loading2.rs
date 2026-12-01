@@ -98,6 +98,30 @@ impl LedBar {
     }
 }
 
+/// The 2005 loading screen's colours (straight, 0 to 1), from the config's
+/// `LoadingTextColorPallete`, `TipsColor` and `ProgressBarLEDColor`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LoadingColours {
+    /// Multiplies the lamp picture.
+    pub lamp: [f64; 3],
+    /// The loading word blinks between these two; the title takes the first, opaque.
+    pub word: [[f64; 4]; 2],
+    pub tip: [f64; 4],
+}
+
+impl Default for LoadingColours {
+    /// The retail config's colours.
+    fn default() -> Self {
+        let unit = |c: [u8; 4]| c.map(|v| f64::from(v) / 255.);
+        let [r, g, b, _] = unit([200, 200, 200, 255]);
+        Self {
+            lamp: [r, g, b],
+            word: [unit([200, 200, 200, 75]), unit([200, 200, 255, 200])],
+            tip: unit([155, 171, 207, 210]),
+        }
+    }
+}
+
 /// A duration from shared prepared map data, rounded up at preparation time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapLoadTicks(NonZeroU32);

@@ -1,13 +1,14 @@
-//! A held map picture, a localized tip and clock-driven lights. Bitmap
-//! text goes into the BF1 batch. The other looks draw their text roles
-//! in the horizontal MapBackdropText overlay at the returned positions.
+//! A held map picture, a localized tip and clock-driven lights. The
+//! selected look ([`LoadingSkin`]) letters and colours them: a game's bitmap
+//! text goes into the batch, vector text into the horizontal MapBackdropText
+//! overlay at the returned positions.
 //! The PC layout uses a centred four-by-three frame.
 
 mod tips;
 pub use tips::{tip_pages, wrap_bitmap_tip, TipPanel};
 
-use super::{draw_str, ShellFonts, ShellTextures, BLACK, WHITE};
-use crate::loading::{mix_color_rgb, LookId, TimelineAt};
+use super::{LoadingSkin, ShellFonts, ShellTextures, BLACK, WHITE};
+use crate::loading::{mix_color_rgb, TimelineAt};
 use crate::loading2::{blink, BackdropFrame, LedBar, LoadingScreenKind};
 use bfe_render::interface::{anchor, Batch, UV};
 
@@ -111,7 +112,7 @@ impl<'a> Default for BackdropDraw<'a> {
 /// `screens::draw_loading` itself, so a 2004 battle draws exactly what
 /// it drew before this seam existed.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_loading_screen(
+pub fn draw_loading_screen<'a>(
     batch: &mut Batch,
     fonts: &ShellFonts,
     textures: &ShellTextures,
@@ -121,7 +122,7 @@ pub fn draw_loading_screen(
     time: f64,
     planet: &str,
     loading_text: &str,
-    look: LookId,
+    skin: impl Into<LoadingSkin<'a>>,
     viewport_w: f64,
     viewport_h: f64,
 ) -> Option<BackdropTextPlacement> {
@@ -135,7 +136,7 @@ pub fn draw_loading_screen(
                 time,
                 planet,
                 loading_text,
-                look,
+                skin,
                 viewport_w,
                 viewport_h,
             );
@@ -149,7 +150,7 @@ pub fn draw_loading_screen(
                 show.unwrap_or(&fallback),
                 planet,
                 loading_text,
-                look,
+                skin,
                 viewport_w,
                 viewport_h,
             ))
@@ -165,6 +166,8 @@ pub struct BackdropTextPlacement {
     pub tip: [f32; 4],
     pub word: [f32; 2],
     pub word_opacity: f32,
+    /// The overlay writes the title, the tip and the word (no bitmap lettering).
+    pub vector: bool,
 }
 
 // Reference layout at 4:3. Fit this frame inside the physical viewport so
@@ -228,16 +231,19 @@ const MIN_PANEL_HEIGHT: f64 = 128.;
 /// selected backdrop (or the common fallback) and the top-left title,
 /// the tips box with its tip, and the LED bar lit to `state.progress`.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_loading2(
+pub fn draw_loading2<'a>(
     batch: &mut Batch,
     fonts: &ShellFonts,
     show: &BackdropDraw<'_>,
     planet: &str,
     loading_text: &str,
-    look: LookId,
+    skin: impl Into<LoadingSkin<'a>>,
     viewport_w: f64,
     viewport_h: f64,
 ) -> BackdropTextPlacement {
+    let skin: LoadingSkin<'a> = skin.into();
+    let look = skin.look;
+    let lettering = skin.lettering(fonts);
     batch.begin();
     let w = viewport_w.max(1.0);
     let h = viewport_h.max(1.0);
@@ -273,28 +279,32 @@ pub fn draw_loading2(
 
     let bar = &show.leds;
     let mut label = [0; 160];
-    let label = super::encode_utf16_stack(loading_text, &mut label);
+    let label = skin.units(loading_text, &mut label);
     let mut left = 0_f64;
     let mut right = 0_f64;
-    let mut pen = 0.;
-    if look == LookId::Bf1 {
-        for glyph in label.iter().filter_map(|ch| fonts.medium.glyphs.get(ch)) {
-            if glyph.bounds[0] < glyph.bounds[2] {
+    if let Some(text) = &lettering {
+        let mut pen = 0.;
+        for glyph in label.iter().filter_map(|ch| text.word.glyphs.get(ch)) {
+            if !text.word_by_advance && glyph.bounds[0] < glyph.bounds[2] {
                 left = left.min(pen + glyph.bounds[0].round());
                 right = right.max(pen + glyph.bounds[2].round());
             }
             pen += glyph.advance.round();
         }
+        if text.word_by_advance {
+            right = pen;
+        }
     }
     let bitmap_scale = (WORD_MAX_WIDTH / (right - left).max(1.)).min(1.);
-    let label_width = if look == LookId::Bf1 {
+    let label_width = if lettering.is_some() {
         (right - left) * bitmap_scale
     } else {
         show.word_width.max(0.)
     };
     let word_bottom = FOOTER_BOTTOM;
     let bar_left = LEFT + label_width + WORD_GAP;
-    let edge = look.light_edge().filter(|_| textures.led != 0);
+    let art = skin.has_lights();
+    let edge = look.light_edge().filter(|_| !art && textures.led != 0);
     let rim = edge.map_or(0., |_| (bar.spacing * 0.5).min(1.5));
     let bar_scale = ((FRAME[0] - LEFT - bar_left) / (bar.total_width() + rim * 2.).max(1.)).min(1.);
     let rim = rim * bar_scale;
@@ -302,11 +312,12 @@ pub fn draw_loading2(
     let y0 = FOOTER_BOTTOM - led_height;
     let time = (f64::from(state.tick) + state.tick_fraction)
         / f64::from(crate::loading2::TICKS_PER_SECOND);
-    let alpha = 0.55 + 0.45 * blink(time, show.blink_rate);
+    let pulse = blink(time, show.blink_rate);
     let panel = TipPanel::new([w, h], show.border, bar.height, show.wide_tip);
-    let scale = panel.bitmap_scale(&fonts.small);
-    let line_height = fonts.small.height + 2.;
-    let needed = if look == LookId::Bf1 {
+    let tip_font = lettering.as_ref().map_or(&fonts.small, |text| text.tip);
+    let scale = panel.bitmap_scale(tip_font);
+    let line_height = tip_font.height + lettering.as_ref().map_or(2., |text| text.tip_leading);
+    let needed = if lettering.is_some() {
         line_height * scale * show.tip.len() as f64
     } else {
         show.tip_height
@@ -323,6 +334,11 @@ pub fn draw_loading2(
     let [bx, by] = panel.origin;
     let tip_x = bx + panel.inset[0];
     let tip_y = by + panel.inset[1];
+    let mut framed = *show;
+    if let Some((texture, size)) = skin.panel() {
+        framed.textures.tips_box = texture;
+        framed.textures.panel_size = size;
+    }
     draw_panel(
         batch,
         m,
@@ -332,39 +348,47 @@ pub fn draw_loading2(
             bx + panel.width,
             tip_y + tip_height + controls + panel.inset[1],
         ],
-        show,
+        &framed,
     );
-    if look == LookId::Bf1 {
-        draw_str(&fonts.tiny, batch, m, LEFT, TITLE_TOP, planet, WHITE, 0);
+    if let Some(text) = &lettering {
+        let mut title = [0; 160];
+        let title = skin.units(planet, &mut title);
+        // A long or localized name shrinks to stay inside the frame's margins.
+        let fit = ((FRAME[0] - 2. * LEFT) / text.title.width(title, 1., 0.).max(1.)).min(1.);
+        text.title.draw(
+            batch,
+            bfe_render::interface::scale(m, fit),
+            LEFT / fit,
+            text.title_top / fit,
+            title,
+            text.title_colour,
+            0,
+            1.,
+            0.,
+            0.,
+        );
         let scaled = bfe_render::interface::scale(m, scale);
         for (i, line) in show.tip.iter().enumerate() {
-            fonts.small.draw(
+            text.tip.draw(
                 batch,
                 scaled,
                 tip_x / scale,
                 tip_y / scale + i as f64 * line_height,
                 line,
-                WHITE,
+                text.tip_colour,
                 0,
                 1.,
                 0.,
                 0.,
             );
         }
-        let [r, g, b, _] = look.text_color();
-        let tint = [
-            f64::from(r) / 255.,
-            f64::from(g) / 255.,
-            f64::from(b) / 255.,
-            alpha,
-        ];
-        fonts.medium.draw(
+        text.word.draw(
             batch,
             bfe_render::interface::scale(m, bitmap_scale),
             LEFT / bitmap_scale - left,
-            word_bottom / bitmap_scale - fonts.medium.height,
+            word_bottom / bitmap_scale - text.word.height,
             label,
-            tint,
+            text.word_colour(pulse),
             0,
             1.,
             0.,
@@ -372,13 +396,21 @@ pub fn draw_loading2(
         );
     }
 
-    // The LED bar: themed light stops, the 2005 look's dark rim, the
-    // LED art or a solid quad, lit by fill with the rest resting dim.
+    // The progress bar, lit by fill with the rest resting dim: the look's own
+    // lights, or themed light stops on the LED art or a solid quad, with the
+    // 2005 look's dark rim.
     let stops = look.light_stops();
     let step = (bar.width + bar.spacing) * bar_scale;
     let led_width = bar.width * bar_scale;
-    for i in 0..bar.count.min(crate::loading2::MAX_LEDS) {
+    let count = bar.count.min(crate::loading2::MAX_LEDS);
+    for i in 0..count {
         let x0 = bar_left + rim + i as f64 * step;
+        if art {
+            let slot = [x0, y0, x0 + led_width, y0 + led_height];
+            let filled = state.progress.clamp(0., 1.) * count as f64 - i as f64;
+            skin.draw_light(batch, m, skin.footer_light(slot), filled);
+            continue;
+        }
         let mut inset = 0.;
         if let Some(edge) = edge {
             inset = (led_width.min(led_height) * 0.08).min(bar_scale);
@@ -418,9 +450,10 @@ pub fn draw_loading2(
             textures.led,
         );
     }
+    let title_top = lettering.as_ref().map_or(TITLE_TOP, |text| text.title_top);
     BackdropTextPlacement {
         unit_width: ux as f32,
-        title: [(ox + LEFT * ux) as f32, (oy + TITLE_TOP * uy) as f32],
+        title: [(ox + LEFT * ux) as f32, (oy + title_top * uy) as f32],
         tip: [
             (ox + tip_x * ux) as f32,
             (oy + tip_y * uy) as f32,
@@ -428,13 +461,15 @@ pub fn draw_loading2(
             (tip_height * uy) as f32,
         ],
         word: [(ox + LEFT * ux) as f32, (oy + word_bottom * uy) as f32],
-        word_opacity: alpha as f32,
+        word_opacity: (0.55 + 0.45 * pulse) as f32,
+        vector: lettering.is_none(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loading::LookId;
     use crate::render::{ShellFonts, ShellTextures, StageTexture};
 
     pub(super) fn fonts_with_glyphs() -> ShellFonts {
