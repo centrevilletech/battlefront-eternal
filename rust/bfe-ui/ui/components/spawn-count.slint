@@ -10,6 +10,7 @@
 
 import { Theme } from "../theme.slint";
 import { PageText, TextRole } from "typography.slint";
+import { Surface } from "surface.slint";
 
 export struct CountMotionModel {
     on: bool,
@@ -52,6 +53,10 @@ export component SpawnWaveCount inherits Rectangle {
     in property <float> ring;
     in property <CountMotionModel> motion;
     in property <length> size: 21 * Theme.vh;
+    // Alone over the battle (the page put away for the wave): the themes' panel behind it, and the key that
+    // brings the page back before the game's line (Esc, or the pad's Back button).
+    in property <bool> alone;
+    property <length> key-size: clamp(1.3 * Theme.vh, 10px, 14px);
 
     // When the number last changed and when the count ended, on the animation clock.
     property <duration> changed-at: 0ms;
@@ -85,6 +90,15 @@ export component SpawnWaveCount inherits Rectangle {
 
     width: 100%;
     height: 100%;
+
+    if root.alone && root.shown : Surface {
+        property <length> w: max(root.size * 1.9, 58 * Theme.vh);
+        property <length> h: root.size + 13 * Theme.vh;
+        x: (parent.width - self.w) / 2;
+        y: (parent.height - root.size) / 2 - 6.6 * Theme.vh;
+        width: self.w;
+        height: self.h;
+    }
 
     // The fifteen lights (Enhanced): one a second of the wave, from the top clockwise.
     if root.motion.on && (root.shown || root.bursting) : Rectangle {
@@ -159,13 +173,44 @@ export component SpawnWaveCount inherits Rectangle {
             color: Theme.bfe-text;
             horizontal-alignment: center;
         }
-        PageText {
+        if !root.alone : PageText {
             role: TextRole.prompt;
             x: 0px;
             y: (parent.height + root.size) / 2 + 2 * Theme.vh;
             width: parent.width;
             text: root.note;
             horizontal-alignment: center;
+        }
+        if root.alone : HorizontalLayout {
+            x: 0px;
+            y: (parent.height + root.size) / 2 + 1.6 * Theme.vh;
+            width: parent.width;
+            height: root.key-size * 2.2;
+            alignment: center;
+            spacing: 1.2 * Theme.vh;
+            Rectangle {
+                width: key-label.preferred-width + root.key-size * 1.4;
+                border-radius: Theme.bf2 ? self.height / 2 : 3px;
+                border-width: 1px;
+                border-color: Theme.bfe-text;
+                background: Theme.bfe-text.with-alpha(0.12);
+                key-label := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: Theme.controller-back != "" ? Theme.controller-back : Theme.bf2 ? "Esc" : "ESC";
+                    font-family: Theme.font-family;
+                    font-size: root.key-size;
+                    font-weight: 700;
+                    color: Theme.bfe-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            PageText {
+                role: TextRole.prompt;
+                text: root.note;
+                vertical-alignment: center;
+            }
         }
     }
 }

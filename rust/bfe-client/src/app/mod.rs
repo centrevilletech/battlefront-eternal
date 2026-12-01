@@ -187,7 +187,8 @@ impl AppState {
                     request.battle_at(*playlist_index).family == Swbf2,
                 BattleLoadTarget::Online { launch } => launch.family == Swbf2,
             },
-            Self::Battle(battle) => battle.authority.family() == Swbf2 && battle.wants_pointer_lock(),
+            // The pointer goes too while only the spawn wave count shows (nothing to point at).
+            Self::Battle(battle) => battle.authority.family() == Swbf2 && (battle.wants_pointer_lock() || battle.spawn_waiting_hidden()),
             _ => false,
         }
     }

@@ -250,6 +250,17 @@ impl PageBattle {
         self.strength = 0.;
         self.rig.dragging = false;
     }
+    /// The page put itself away while its player waits for a server battle's spawn wave (only the count shows):
+    /// as a close, so bringing it back plays its entry again.
+    pub fn put_away(&mut self) {
+        if self.was_open {
+            eprintln!("page spawn view put away for the wave");
+        }
+        self.was_open = false;
+        self.kept.forget();
+        self.strength = 0.;
+        self.rig.dragging = false;
+    }
     pub fn update(
         &mut self,
         dt: f64,

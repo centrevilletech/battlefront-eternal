@@ -651,7 +651,11 @@ the four seconds after a death show no number, in either game. The THEME skins
 the count; with the SPAWN COUNTDOWN option at Enhanced (the default) it also
 moves: each second's number pops in and settles, fifteen lights (one a second of
 the wave) go out as it drains, the last three seconds glow and tick, and a short
-ring burst marks the wave. Classic shows the number still, as the game does.
+ring burst marks the wave. Classic shows the number still, as the game does. As in
+the game, once he has pressed SPAWN the page goes (a quick fade) and only the
+count stays over the battle, on the theme's panel, with the key that brings the
+page back: Escape (the game's Back) or the pad's Back. The wait goes on while he
+picks another unit or post, and SPAWN puts the page away again.
 
 The admission counts a mission at the most its records carry: the match, timer
 and class-availability fields, the personal, deployment and class fields of

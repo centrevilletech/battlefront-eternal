@@ -484,6 +484,7 @@ impl StandaloneWindowApp {
         self.pad.pointer = false;
         if let Some(ui) = &self.slint_ui {
             ui.controller_confirm("");
+            ui.controller_back("");
             ui.root.set_pad_hint("".into());
             ui.root.set_pad_cursor(false);
             ui.root.set_pad_settings("".into());
@@ -1136,6 +1137,9 @@ impl StandaloneWindowApp {
             .unwrap_or(3)
         } else if self.pad_text() {
             1
+        } else if matches!(&self.state, AppState::Battle(b) if b.spawn_waiting_hidden()) {
+            // Only the spawn wave count shows: it prints its own Back prompt.
+            0
         } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
         {
             2
@@ -1156,6 +1160,7 @@ impl StandaloneWindowApp {
         );
         if self.pad.last_hint != Some(stamp) {
             ui.controller_confirm(a);
+            ui.controller_back(b);
             let start = settings::glyph(Key::Start, self.pad.face());
             let shoulder = settings::glyph(Key::Rb, self.pad.face());
             let hint = if mode == 6 {
@@ -1212,7 +1217,8 @@ impl StandaloneWindowApp {
             }
             self.pad.last_hint = Some(stamp);
         }
-        ui.root.set_pad_cursor(menu && self.pad.pointer);
+        let waiting = matches!(&self.state, AppState::Battle(b) if b.spawn_waiting_hidden());
+        ui.root.set_pad_cursor(menu && self.pad.pointer && !waiting);
         if self.pad.pointer {
             let scale = self.ui_scale();
             ui.root.set_pad_x((self.cursor_physical[0] / scale) as f32);

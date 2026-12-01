@@ -394,6 +394,112 @@ pub struct MissionLauncher {
     pub hero_offer: Option<(String, f64)>,
 }
 
+/// How long the spawn page takes to put itself away for the wave (the quick fade of the battle's menus).
+pub const WAIT_FADE: f64 = 0.25;
+
+/// Whether only the count shows: the battle holds a chosen deployment that still waits for its wave, and the
+/// player has not brought the page back.
+pub fn waiting_hidden(due: Option<f64>, page_back: bool) -> bool {
+    due.is_some_and(|s| s.is_finite() && s > 0.) && !page_back
+}
+
+/// The spawn page's wave state: the player has chosen in a server battle and waits for his team's spawn wave. The
+/// page fades away (`WAIT_FADE`) and only the count stays over the battle, until the player brings the page back
+/// (`page_back`, Escape or the pad's Back) to pick another unit or post; SPAWN puts it away again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpawnWait {
+    /// The player brought the page back during the wait.
+    pub page_back: bool,
+    /// Seconds into the page's fade away, up to `WAIT_FADE`.
+    pub fade: f64,
+}
+
+impl SpawnWait {
+    /// Only the count shows: the page is open and not under the pause menu, and the wait is hidden.
+    pub fn hidden(&self, open: bool, paused: bool, due: Option<f64>) -> bool {
+        open && !paused && waiting_hidden(due, self.page_back)
+    }
+
+    /// The page has finished fading away.
+    pub fn gone(&self, hidden: bool) -> bool {
+        hidden && self.fade >= WAIT_FADE
+    }
+
+    /// The page's opacity: 1 shown, falling to 0 over the fade.
+    pub fn opacity(&self, hidden: bool) -> f64 {
+        if hidden { 1. - (self.fade / WAIT_FADE).clamp(0., 1.) } else { 1. }
+    }
+
+    /// One frame: a page that closed or a choice the battle no longer holds ends the state; while hidden the fade
+    /// runs, otherwise it restarts. True on the frame the fade ends (the page's stage stops being drawn).
+    pub fn step(&mut self, open: bool, paused: bool, due: Option<f64>, dt: f64) -> bool {
+        if !open || due.is_none() {
+            self.page_back = false;
+        }
+        if self.hidden(open, paused, due) {
+            let before = self.fade;
+            self.fade = (before + dt.max(0.)).min(WAIT_FADE);
+            before < WAIT_FADE && self.fade >= WAIT_FADE
+        } else {
+            self.fade = 0.;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod spawn_wait_tests {
+    use super::*;
+
+    // Only a chosen deployment that still waits hides the page; the player bringing it back shows it.
+    #[test]
+    fn only_a_waiting_choice_hides_the_page() {
+        assert!(!waiting_hidden(None, false), "nothing chosen: the page stays");
+        assert!(waiting_hidden(Some(5.), false));
+        assert!(!waiting_hidden(Some(5.), true), "brought back");
+        assert!(!waiting_hidden(Some(0.), false), "the wave has come");
+        assert!(!waiting_hidden(Some(f64::NAN), false));
+    }
+
+    // Pressing SPAWN in a server battle: the page fades away over WAIT_FADE and is gone; Escape brings it back at
+    // once while the wait goes on; SPAWN hides it again (a new fade); the wave ends the state; the pause menu shows
+    // no clock-only state; a closed page forgets the choice to show it.
+    #[test]
+    fn the_page_fades_away_comes_back_and_goes_again() {
+        let mut wait = SpawnWait::default();
+        let due = Some(9.);
+        let frame = 1. / 60.;
+        assert!(!wait.step(true, false, None, frame), "choosing: nothing waits");
+        assert_eq!(wait.opacity(wait.hidden(true, false, None)), 1.);
+        let mut ended = 0;
+        for _ in 0..20 {
+            ended += u32::from(wait.step(true, false, due, frame));
+        }
+        let hidden = wait.hidden(true, false, due);
+        assert!(hidden && wait.gone(hidden) && wait.opacity(hidden) == 0., "{wait:?}");
+        assert_eq!(ended, 1, "the stage is put away once");
+        // Halfway through a fade the page is half there.
+        let mut half = SpawnWait::default();
+        for _ in 0..((WAIT_FADE / 2. * 60.).round() as u32) {
+            half.step(true, false, due, frame);
+        }
+        assert!((half.opacity(true) - 0.5).abs() < 0.05 && !half.gone(true));
+        // Escape: the page is back at once, the wait goes on.
+        wait.page_back = true;
+        assert!(!wait.step(true, false, due, frame));
+        assert!(!wait.hidden(true, false, due) && wait.opacity(false) == 1.);
+        // SPAWN again: hidden again, a new fade.
+        wait.page_back = false;
+        assert!(!wait.step(true, false, due, frame) && !wait.gone(wait.hidden(true, false, due)));
+        // The pause menu over it: no clock-only state.
+        assert!(!wait.hidden(true, true, due));
+        // The wave: the page closes; the state is over and a later wait starts hidden again.
+        wait.page_back = true;
+        assert!(!wait.step(false, false, None, frame));
+        assert_eq!(wait, SpawnWait::default());
+    }
+}
+
 /// The spawn screen's Math.random (gives its model no
 /// other source): uniform in [0, 1) and different on every run, so a team
 /// switch lands on any of the new team's posts, as the client's does.
@@ -1186,6 +1292,8 @@ pub struct BattleController {
     pub input_tick: u32,
     /// The hero offer was accepted while playing: the deployment screen picks the hero's row when it opens.
     hero_pick_pending: bool,
+    /// The spawn page put away while its player waits for a server battle's spawn wave (only the count shows).
+    spawn_wait: SpawnWait,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -2019,6 +2127,7 @@ impl BattleController {
             input: BattleInput::default(),
             input_tick: 0,
             hero_pick_pending: false,
+            spawn_wait: SpawnWait::default(),
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2219,6 +2328,40 @@ impl BattleController {
             || self.pause_menu.is_open
             || self.pause_menu.waiting()
             || self.chat.is_open()
+    }
+
+    /// Chosen in a server battle and waiting for the spawn wave, with the spawn page put away: only the count shows
+    /// over the battle, as the 2005 game's ready screen. Escape (the game's Back) or the pad's Back brings the page
+    /// back; SPAWN puts it away again.
+    pub fn spawn_waiting_hidden(&self) -> bool {
+        self.spawn_wait.hidden(self.spawn_ctrl.is_open(), self.pause_menu.is_open, self.spawn_port.mission.deploy_due)
+    }
+
+    /// Whether the spawn page is drawn: open, and not yet faded away for the wave.
+    pub fn spawn_page_shown(&self) -> bool {
+        self.spawn_ctrl.is_open() && !self.spawn_wait.gone(self.spawn_waiting_hidden())
+    }
+
+    /// How far the page is through putting itself away for the wave: 1 shown, 0 gone.
+    pub fn spawn_page_opacity(&self) -> f64 {
+        self.spawn_wait.opacity(self.spawn_waiting_hidden())
+    }
+
+    /// One frame of the wave's clock-only state: the page fades away once the player has chosen, and the stage
+    /// behind it stops being drawn when the fade ends.
+    fn step_spawn_wait(&mut self, dt: f64) {
+        let (open, paused, due) = (self.spawn_ctrl.is_open(), self.pause_menu.is_open, self.spawn_port.mission.deploy_due);
+        if self.spawn_wait.step(open, paused, due, dt) {
+            self.page_battle.put_away();
+        }
+    }
+
+    /// SPAWN on the page (key, mouse or its button): the choice goes to the server, and while it waits for the
+    /// wave the page puts itself away again.
+    pub(super) fn commit_spawn(&mut self) {
+        self.spawn_ctrl.spawn(&mut self.spawn_port);
+        self.flush_spawn_requests();
+        self.spawn_wait.page_back = false;
     }
 
     /// Returns true when the window should lock/grab the mouse cursor for 3D camera look.
@@ -3346,7 +3489,7 @@ impl BattleController {
         // PageTheme is a compositor over the finished battle, just as its
         // CSS overlay is over the canvas. Defer only the pause UI until its
         // backdrop has been filtered; the renderer still draws the world.
-        let page_spawn=self.page_battle.spawn&&self.spawn_ctrl.is_open()&&!self.pause_menu.is_open;
+        let page_spawn=self.page_battle.spawn&&self.spawn_page_shown()&&!self.pause_menu.is_open;
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
@@ -3493,6 +3636,7 @@ impl BattleController {
         self.scene.bridge.hud_model.input[H::FOV] = 60.0;
 
 
+        self.step_spawn_wait(dt);
         let spawn_open = self.spawn_ctrl.is_open();
         let menu_open = self.pause_menu.is_open;
 
@@ -3523,6 +3667,11 @@ impl BattleController {
             );
             if self.page_battle.spawn {super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model,self.spawn_ctrl.model.team);}
             self.scene.bridge.hud_model_update();
+            // Put away for the wave: only the page's count (Slint) shows over the battle, no HUD of the page.
+            if self.page_battle.spawn && !self.spawn_page_shown() {
+                self.scene.bridge.hud_model.batch.begin();
+                return;
+            }
             if self.page_battle.spawn {
                 let status = super::slint_battle::spawn_battle_status(self);
                 self.page_battle.scale=self.size[0] as f64/self.page_size[0].max(1) as f64;
@@ -4012,6 +4161,14 @@ impl BattleController {
             return;
         }
 
+        // Waiting for the wave with only the count up: Escape (the game's Back; the pad's Back arrives as Escape)
+        // brings the spawn page back to pick another unit or post, and the wait goes on underneath.
+        if code == "Escape" && down && !repeat && !self.pause_menu.is_open && self.spawn_waiting_hidden() {
+            self.spawn_wait.page_back = true;
+            self.input.clear();
+            return;
+        }
+
         // 3. Escape or open PauseMenu gets priority over gameplay and `Table`/spawn overlays.
         if code == "Escape" && down && !repeat && !self.pause_menu.is_open {
             self.log_control_snapshot();
@@ -4046,8 +4203,8 @@ impl BattleController {
             }
         }
 
-        // 4. Spawn screen input when open.
-        if self.spawn_ctrl.is_open() {
+        // 4. Spawn screen input when open (not while it is put away for the wave: then no key acts on it).
+        if self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden() {
             let fh = self.scene.bridge.hud_model.fonts[0].height;
             let (height, model, view, port) = (
                 self.height,
@@ -4062,8 +4219,7 @@ impl BattleController {
                     view.hit(x, y, height, fh, model, port)
                 });
             if action == SpawnInputAction::Spawn {
-                self.spawn_ctrl.spawn(&mut self.spawn_port);
-                self.flush_spawn_requests();
+                self.commit_spawn();
             }
             return;
         }
@@ -4160,7 +4316,7 @@ impl BattleController {
     /// Coordinates and hit regions also serve click dispatch.
     pub fn cursor_icon(&self) -> winit::window::CursorIcon {
         use winit::window::CursorIcon;
-        if self.page_battle.spawn && self.spawn_ctrl.is_open() && !self.pause_menu.is_open {
+        if self.page_battle.spawn && self.spawn_page_shown() && !self.pause_menu.is_open {
             if self.page_battle.dragging() {
                 return CursorIcon::Grabbing;
             }
@@ -4189,7 +4345,7 @@ impl BattleController {
         );
         if self.pause_menu.is_open {
             self.pause_menu.move_pointer(pt[0], pt[1], self.height);
-        } else if self.spawn_ctrl.is_open() {
+        } else if self.spawn_page_shown() {
             if self.page_battle.spawn {self.page_battle.pointer(self.page_cursor());}
             self.spawn_ctrl.input.move_cursor(pt[0], pt[1], self.height);
         } else if self.scoreboard_ctrl.model.is_open() {
@@ -4240,6 +4396,8 @@ impl BattleController {
             return;
         }
         if self.spawn_ctrl.is_open() {
+            // Put away for the wave: no click acts on the hidden page (and none fires).
+            if self.spawn_waiting_hidden() {return;}
             if self.page_battle.spawn && self.page_battle.button(self.page_cursor(),button,down) {return;}
             if (button == 0 || button == 2) && down {
                 let fh = self.scene.bridge.hud_model.fonts[0].height;
@@ -4258,8 +4416,7 @@ impl BattleController {
                     |x, y| view.hit(x, y, height, fh, model, port),
                 );
                 if action == SpawnInputAction::Spawn {
-                    self.spawn_ctrl.spawn(&mut self.spawn_port);
-                    self.flush_spawn_requests();
+                    self.commit_spawn();
                 }
             }
             return;
@@ -4322,7 +4479,9 @@ impl BattleController {
                 return;
             }
         }
-        if self.spawn_ctrl.is_open() {
+        if self.spawn_waiting_hidden() {
+            // Put away for the wave: the wheel turns nothing on the hidden page.
+        } else if self.spawn_ctrl.is_open() {
             self.spawn_ctrl
                 .input
                 .wheel(&self.spawn_ctrl.model, delta_y, true);
