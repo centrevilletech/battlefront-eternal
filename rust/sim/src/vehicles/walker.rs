@@ -143,7 +143,8 @@ fn terrain_free<W: VehicleWorld>(w: &mut W, start: &Vector3, sx: f64, sz: f64) -
 
 /// standOnLegs: a walker on its legs, as the 2004 game stands
 /// one (docs/vehicles.md "Standing on the ground"). A 2005 walker with one
-/// pair stands still while its feet are within 0.1 m below the floor.
+/// pair stands still while its feet are within 0.1 m below the floor and
+/// falls freely when they are over it.
 pub fn stand_on_legs<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, legs: &super::hull::Legs) {
     let l = legs.ray_length;
     let k = dt * 60.0;
@@ -214,7 +215,9 @@ pub fn stand_on_legs<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, legs: &s
         }
     } else {
         v.velocity.y -= 29.4 * dt;
-        v.position.y += max(v.velocity.y * dt, h);
+        // The 2005 walker falls by its speed and is lifted back the next step;
+        // stopping the fall at the floor kept its speed growing on a slope down.
+        v.position.y += if legs.swbf2 { v.velocity.y * dt } else { max(v.velocity.y * dt, h) };
     }
     v.support_heights = heights;
 }

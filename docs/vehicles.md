@@ -672,7 +672,9 @@ works it out for the hulls it draws from the ground under them (`feelLegs`).
 A 2005 walker with one leg pair (the AT-RT, the AT-ST) walks by two more of
 that game's rules. It stands still while its feet are up to 0.1 m below the
 floor, where the 2004 rule settles it to exactly 0.1 m every step (on uneven
-ground that rule made it twitch up and down several times a second). And on a
+ground that rule made it twitch up and down several times a second), and with
+its feet over the floor it falls by its speed, to be lifted back by the next
+step, where the 2004 rule stops the fall at the floor. And on a
 map with terrain it feels ahead: two level lines from 0.85 x
 `LegRayHitLength` over its origin, 0.68 of that length along its heading
 (against it when it backs) and 0.6 to either side; it is moved back by the
