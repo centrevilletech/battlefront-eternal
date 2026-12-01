@@ -678,10 +678,13 @@ fn an_online_hero_observes_what_the_local_world_shows_in_mos_eisley() {
     eprintln!("FOUGHT {marked} ticks with a hit marker, {locked} with a power lock");
 }
 
-// Mustafar as a server hosts it, one client: he spawns and walks to the Imperial platform's edge and off it into
-// the lava's damage region, or 25 s pass. Both views of the server
+// Mustafar as a server hosts it, one client: he spawns at an Imperial post and walks toward the platform's edge at
+// (-65, -47), over the lava pit, until its damage region kills him, or 25 s pass. Both views of the server
 // world agree on every tick, his death and the launcher after it among them. `BFE_LAVA_QUERY` may name another
 // battle and side (default the Empire on Mustafar's Galactic Civil War Conquest).
+/// An Imperial post whose way to the edge (-65, -47) crosses Mustafar's lava pit, by its number in the server's list.
+const LAVA_POST: u16 = 2;
+
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
 fn an_online_soldier_dies_in_a_region_in_both_views() {
@@ -695,7 +698,9 @@ fn an_online_soldier_dies_in_a_region_in_both_views() {
         pair.turn(&[], vec![]);
         judge.see(&pair);
     }
-    pair.turn(&[], vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+    // The post he asks for, by its number in the server's list (`BFE_LAVA_POST`; 0 lets the server choose).
+    let post: u16 = std::env::var("BFE_LAVA_POST").ok().and_then(|v| v.parse().ok()).unwrap_or(LAVA_POST);
+    pair.turn(&[], vec![(3, [class.to_le_bytes(), post.to_le_bytes()].concat())]);
     // Steered as the headless walker goes: to the Imperial platform's edge (-65, -47), then off it (-65, -70).
     let points = [[-65.0, -47.0], [-65.0, -70.0]];
     let (mut alive_at, mut died, mut next, mut look) = (None, None, 0usize, [0.0f64; 2]);
@@ -718,7 +723,9 @@ fn an_online_soldier_dies_in_a_region_in_both_views() {
     }
     eprintln!("LAVA {query}: alive from {alive_at:?}, died {died:?}");
     judge.verdict(600);
-    assert!(died.is_some(), "the walk ended in a death");
+    // Over the pit, at the height of its damage region's top (59.6) and a soldier's radius above it.
+    let (_, at) = died.expect("the walk ended in a death");
+    assert!((-112.0..-10.0).contains(&at[0]) && (-57.0..41.0).contains(&at[2]) && at[1] < 62.0, "a death over the lava pit: {at:?}");
 }
 
 // A hosted ground battle with hulls and its bots, one client in the launcher: what reaches the client of each hull
