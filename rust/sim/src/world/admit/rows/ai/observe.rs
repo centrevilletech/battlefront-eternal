@@ -6,7 +6,7 @@
 //! random stream registry's ids and states are the host's F3Random facts:
 //! they come on the receipts from the stage before, not from here.
 use super::super::{fleet, Cx};
-use super::{attach_post_ai, error, mission_calls, swbf2_post_values, HullReceipt, PostReceipt};
+use super::{attach_post_ai, error, mission_calls, swbf2_post_allies, swbf2_post_values, HullReceipt, PostReceipt};
 use crate::gen::{AiNavPost, SpawnPost};
 use crate::world::admit::AdmitError;
 use crate::world::owner::World;
@@ -46,7 +46,7 @@ pub fn observe(world: &mut World, cx: &mut Cx) -> Result<(), AdmitError> {
         let name = Value::str(&String::from_utf16_lossy(world.sim.strings.units(post.name)));
         let ai = attach_post_ai(desc, Some(&name), post.position, index, mission.as_ref(), spawns)?;
         // A 2005 post carries its bots' Conquest weights by side and its vehicle bans among its placed properties.
-        let ai = if battle.family == bfe_content::GameFamily::Swbf2 { swbf2_post_values(desc, ai) } else { ai };
+        let ai = if battle.family == bfe_content::GameFamily::Swbf2 { swbf2_post_allies(desc, swbf2_post_values(desc, ai), spawns) } else { ai };
         receipts.setup.navigation_posts.push(AiNavPost { post: SpawnPost::Post(*reference), name: post.name, position: post.position });
         receipts.posts.push(PostReceipt { reference: SpawnPost::Post(*reference), building: post.building, name: Some(name), desc: desc.clone(), ai });
     }

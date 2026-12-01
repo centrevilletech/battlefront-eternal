@@ -215,6 +215,26 @@ fn atoi(text: &str) -> i32 {
     sign * value
 }
 
+/// A 2005 post's AI record with the ally path and ally count the map gives the post (a friend's locals spawn on
+/// that path), when the record has none of its own.
+pub fn swbf2_post_allies(desc: &Value, ai: Value, spawns: Option<&Value>) -> Value {
+    let Some(name) = desc.get("allyPath").filter(|v| v.truthy()) else { return ai };
+    let Some(record) = ai.as_object() else { return ai };
+    if record.get("allyPath").is_some_and(Value::truthy) {
+        return ai;
+    }
+    let key = string(Some(name)).to_lowercase();
+    let present = spawns
+        .and_then(Value::as_object)
+        .and_then(|o| o.entries().find(|(k, _)| k.to_lowercase() == key))
+        .and_then(|(_, p)| p.as_array())
+        .is_some_and(|p| !p.is_empty());
+    let mut record = record.clone();
+    record.set(Rc::from("allyPath"), object(vec![("name", name.clone()), ("present", Value::Bool(present))]));
+    record.set(Rc::from("allyCount"), Value::Number(jsrt::to_int32(to_number(desc.get("allyCount"))) as f64));
+    Value::Object(Rc::new(record))
+}
+
 /// A 2005 post's AI record with the side weights and bans its placed properties name (the game reads them as whole
 /// numbers); a side the post does not name keeps the record's weight.
 pub fn swbf2_post_values(desc: &Value, ai: Value) -> Value {

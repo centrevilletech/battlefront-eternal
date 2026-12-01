@@ -1868,6 +1868,7 @@ impl MapAdmission {
         }
 
         let mut cp_spawn_keys: Vec<String> = Vec::new();
+        let mut cp_ally_keys: Vec<String> = Vec::new();
         let mut command_posts = Vec::with_capacity(raw_cps.len());
         for (cp_idx, cp) in raw_cps.into_iter().enumerate() {
             let mut cp_obj = cp
@@ -1896,6 +1897,16 @@ impl MapAdmission {
                 cp_obj.set(Rc::from("spawnPath"), Value::str(&canon));
                 if !cp_spawn_keys.iter().any(|k| k == &canon) {
                     cp_spawn_keys.push(canon);
+                }
+            }
+            // The path a friend's locals spawn on while a friend holds the post (Kashyyyk's Wookiees at
+            // the Republic base): kept with the spawn paths. A post naming a path the map lacks spawns none.
+            if let Some(ally) = cp.get("allyPath").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Some(canon) = canonicalize_key(ally, |k| spawns_obj.has(k), &spawn_lower, &mut canonicalized_refs) {
+                    cp_obj.set(Rc::from("allyPath"), Value::str(&canon));
+                    if !cp_ally_keys.iter().any(|k| k == &canon) {
+                        cp_ally_keys.push(canon);
+                    }
                 }
             }
             // Resolve named captureRegion -> `capture` region object for simulation consumers.
@@ -1934,6 +1945,15 @@ impl MapAdmission {
         // formation paths and camera rails). Keep all authored paths in `paths`
         // and restrict `world.spawns` to spawn paths actually named by composed
         // command posts so simulation fallback spawns never pick non-spawn paths.
+        // Append ally paths after the post spawn paths to preserve the default spawn at index zero.
+        // When no post has a spawn path, keep all authored paths.
+        if !cp_spawn_keys.is_empty() {
+            for key in cp_ally_keys {
+                if !cp_spawn_keys.contains(&key) {
+                    cp_spawn_keys.push(key);
+                }
+            }
+        }
         let filtered_spawns_obj = if !cp_spawn_keys.is_empty() {
             let mut only_cp = Object::new();
             for key in &cp_spawn_keys {

@@ -236,56 +236,9 @@ impl Default for SetupFacts {
 
 /// callsFromMapMission is used only when the selected AI script is absent.
 /// Its object iteration order differs from sorting by a team's numeric id.
+/// The same calls the off-AI team reader builds (one builder for both readers).
 pub fn calls_from_map_mission(mission: Option<&Value>) -> Vec<Value> {
-    let mut calls = Vec::new();
-    let mut push = |name: &str, args: Vec<Value>| {
-        calls.push(Value::Object(Rc::new(Object::from_written(vec![
-            (Rc::from("name"), Value::str(name)),
-            (Rc::from("args"), Value::Array(Rc::new(args))),
-        ]))));
-    };
-    if let Some(teams) = mission
-        .and_then(|m| m.get("teams"))
-        .and_then(Value::as_object)
-    {
-        for (team, t) in teams.entries() {
-            let n = Value::Number(to_number(Some(&Value::str(team))));
-            if let Some(name) = t.get("name").filter(|v| v.truthy()) {
-                push("SetTeamName", vec![n.clone(), name.clone()]);
-            }
-            for class in t.get("classes").and_then(Value::as_array).unwrap_or(&[]) {
-                push(
-                    "AddUnitClass",
-                    vec![
-                        n.clone(),
-                        class.at(0).cloned().unwrap_or(Value::Null),
-                        class.at(1).cloned().unwrap_or(Value::Null),
-                    ],
-                );
-            }
-            if let Some(hero) = t.get("hero").filter(|v| v.truthy()) {
-                push("SetHeroClass", vec![n.clone(), hero.clone()]);
-            }
-            for (field, call) in [
-                ("units", "SetUnitCount"),
-                ("reinforcements", "SetReinforcementCount"),
-            ] {
-                if let Some(value) = present(t.get(field)) {
-                    push(call, vec![n.clone(), value.clone()]);
-                }
-            }
-        }
-    }
-    if let Some(delay) = mission
-        .and_then(|m| m.get("spawnDelay"))
-        .filter(|v| v.truthy())
-    {
-        push("SetSpawnDelay", delay.as_array().unwrap_or(&[]).to_vec());
-    }
-    if let Some(attacker) = present(mission.and_then(|m| m.get("attacker"))) {
-        push("SetAttackingTeam", vec![attacker.clone()]);
-    }
-    calls
+    super::super::teams::calls_from_map(mission)
 }
 
 pub fn mission_calls(battle: &Battle) -> (Option<Value>, Vec<Value>) {

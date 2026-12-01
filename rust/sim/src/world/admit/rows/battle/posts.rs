@@ -61,8 +61,9 @@ fn built(region: &Value) -> Result<Built, AdmitError> {
 /// postAI / attachPostAI: a post's AI record from the
 /// mission's record of the same name (an unnamed post's by its position),
 /// else the map's own facts: the spawn path the map resolved, the yaw of
-/// its placement, no ally path.
-fn post_ai(desc: &Value, index: usize, position: [f64; 3], records: &[Value], spawns: Option<&Value>) -> PostAi {
+/// its placement, no ally path (a 2005 post: the ally path and count the map
+/// gives it, where a friend's locals spawn).
+fn post_ai(desc: &Value, index: usize, position: [f64; 3], records: &[Value], spawns: Option<&Value>, swbf2: bool) -> PostAi {
     let name = desc.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("#{index}"));
     let world_name = desc.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or(name.clone());
     let record = records.iter().find(|r| r.get("name").and_then(Value::as_str).is_some_and(|n| n.to_lowercase() == world_name.to_lowercase()))
@@ -83,16 +84,26 @@ fn post_ai(desc: &Value, index: usize, position: [f64; 3], records: &[Value], sp
                 class_spawn_world: points_of(record.get("classSpawnWorld")), yaw: record.get("yaw").filter(|v| !matches!(v, Value::Null)).map(|v| to_number(Some(v))).unwrap_or(0.0) }
         }
         None => {
+            let named = |path: &Value| -> Vec<[f64; 4]> {
+                let wanted = path.as_str().unwrap_or("").to_lowercase();
+                spawns.and_then(Value::as_object).and_then(|o| o.entries().find(|(k, _)| k.to_lowercase() == wanted)).map(|(_, v)| points_of(Some(v))).unwrap_or_default()
+            };
             let spawn_path = desc.get("spawnPath").filter(|v| v.truthy()).map(|path| {
                 let mut points = points_of(desc.get("spawnPoints"));
                 if points.is_empty() {
-                    let wanted = path.as_str().unwrap_or("").to_lowercase();
-                    points = spawns.and_then(Value::as_object).and_then(|o| o.entries().find(|(k, _)| k.to_lowercase() == wanted)).map(|(_, v)| points_of(Some(v))).unwrap_or_default();
+                    points = named(path);
                 }
                 SpawnPath { present: !points.is_empty(), points }
             });
+            let (ally_path, ally_count) = match desc.get("allyPath").filter(|v| swbf2 && v.truthy()) {
+                Some(path) => {
+                    let points = named(path);
+                    (Some(SpawnPath { present: !points.is_empty(), points }), jsrt::to_int32(to_number(desc.get("allyCount"))) as f64)
+                }
+                None => (None, 0.0),
+            };
             let yaw = desc.get("matrix").and_then(Value::as_array).map(|m| v8math::atan2(to_number(m.get(8)), to_number(m.get(10)))).unwrap_or(0.0);
-            PostAi { spawn_path, ally_path: None, ally_count: 0.0, class_spawn_points: 0.0, class_spawn_world: Vec::new(), yaw }
+            PostAi { spawn_path, ally_path, ally_count, class_spawn_points: 0.0, class_spawn_world: Vec::new(), yaw }
         }
     }
 }
@@ -121,7 +132,7 @@ pub fn posts(cx: &mut Cx, interns: &mut Call) -> Result<Vec<Post>, AdmitError> {
                 Nullable::Value(RegionDesc { r#type: kind, matrix: list(region.get("matrix")), center: list(region.get("center")), size: list(region.get("size")).unwrap_or_default() })
             }
         };
-        let ai = post_ai(desc, index, position, &records, world.get("spawns"));
+        let ai = post_ai(desc, index, position, &records, world.get("spawns"), cx.battle.family == bfe_family::GameFamily::Swbf2);
         let (building, radius) = attached_building(cx, &name).unzip();
         let (neutralize_time, capture_time) = if cx.battle.family == bfe_family::GameFamily::Swbf2 {
             (desc.get("neutralizeTime").and_then(Value::as_f64).unwrap_or(neutralize_time),
