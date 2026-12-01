@@ -262,13 +262,13 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> head-pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.inner-w - 2 * root.head-pad-x - 6 * root.col-gap);
-    property <length> w-name: root.avail-w * (3.6 / 10.7);
+    property <length> w-name: root.avail-w * (3.35 / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
     property <length> w-map: root.avail-w * (1.65 / 10.7);
     property <length> w-mode: root.avail-w * (1.0 / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
-    property <length> w-loc: root.avail-w * (1.1 / 10.7);
+    property <length> w-loc: root.avail-w * (1.35 / 10.7);
 
     // 1. Backdrop movies come from the native GL underlay (same pattern as MainMenuScreen/ProfileScreen)
     BackdropMovies {
@@ -323,7 +323,32 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> full-x: root.mods-x + root.mods-w + root.mods-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
     property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
-    property <length> info-h: min(300px, max(160px, 26 * Theme.vh));
+    // GAME INFO grows by the lines a long server name wraps to, so its facts stay whole; the list
+    // above gives up that height.
+    property <length> info-h: min(300px, max(160px, 26 * Theme.vh)) + root.info-name-extra;
+    // The details column's width, told by the column itself (it lives inside the selected server's panel).
+    property <length> info-details-w: 0px;
+    property <length> info-name-extra: !MpModel.has-selected-server || root.info-details-w < 80px ? 0px
+        : max(0px, info-name-wrapped.preferred-height - info-name-line.preferred-height);
+    info-name-wrapped := Text {
+        x: 0px; y: 0px;
+        width: root.info-details-w;
+        visible: false;
+        text: MpModel.info-name;
+        font-family: Theme.font-family;
+        font-size: min(22px, max(15px, 2.2 * Theme.vh));
+        font-weight: 800;
+        letter-spacing: 0.02 * self.font-size;
+        wrap: word-wrap;
+    }
+    info-name-line := Text {
+        x: 0px; y: 0px;
+        visible: false;
+        text: "M";
+        font-family: Theme.font-family;
+        font-size: min(22px, max(15px, 2.2 * Theme.vh));
+        font-weight: 800;
+    }
     property <length> info-y: root.body-bottom - root.info-h;
     property <length> status-h: 16px;
     property <length> status-y: root.info-y - root.v-gap - root.status-h;
@@ -785,7 +810,9 @@ export component MultiplayerScreen inherits Rectangle {
                 }
 
                 // Details column (`.bfe-browser-details`)
-                VerticalLayout {
+                details := VerticalLayout {
+                    init => { root.info-details-w = self.width; }
+                    changed width => { root.info-details-w = self.width; }
                     horizontal-stretch: 1;
                     spacing: 0.7 * Theme.vh;
                     alignment: start;

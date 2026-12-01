@@ -224,15 +224,15 @@ export component BrowserServerRow inherits Interaction {
     property <length> pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.width - 2 * root.pad-x - 6 * root.col-gap);
-    // Column weights: 3.6fr 0.95fr 1.65fr 1fr 1.55fr 0.85fr 1.1fr (sum = 10.7). The name takes
-    // what map and location names never need; the screen's header uses the same weights.
-    property <length> w-name: root.avail-w * (3.6 / 10.7);
+    // Column weights: 3.35fr 0.95fr 1.65fr 1fr 1.55fr 0.85fr 1.35fr (sum = 10.7). The name takes
+    // what map names never need; the screen's header uses the same weights.
+    property <length> w-name: root.avail-w * (3.35 / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
     property <length> w-map: root.avail-w * (1.65 / 10.7);
     property <length> w-mode: root.avail-w * (1.0 / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
-    property <length> w-loc: root.avail-w * (1.1 / 10.7);
+    property <length> w-loc: root.avail-w * (1.35 / 10.7);
 
     property <color> text-ink: root.item.compatible ? Theme.bfe-text : Theme.bfe-text-faint;
     property <length> cell-font: min(16px, max(12px, 1.6 * Theme.vh));
