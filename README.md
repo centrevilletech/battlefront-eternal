@@ -220,7 +220,7 @@ or on a server, can mix battles from both.
   (four at most), and in 15-minute bot battles of Space one-flag CTF the bots
   never captured the flag; players can capture flags on every map offering
   the mode. On Polis Massa's Conquest the attacking army won all 24 of our
-  bot battles (both eras, 5 to 9 minutes each); a bot battle of the 2005 game
+  bot battles (both eras, 5 to 12 minutes each); a bot battle of the 2005 game
   itself went the same way (the CIS won in about nine minutes).
 - **Sound and look.** Some mission sounds are still missing. The shield
   generator's glass tank in the capital ship rooms is brighter than in the
