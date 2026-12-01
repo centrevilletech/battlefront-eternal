@@ -652,6 +652,22 @@ fn filter_classes(all: Vec<Class>, config: &SweepConfig) -> Vec<Class> {
     out
 }
 
+/// The configured games that ran no weapon-action at all: every game the run asked for must run
+/// something. A game counts as asked for when a class of it was selected, or, with no class or
+/// weapon filter, whenever its files are configured (the shards deal classes round the list, so
+/// each one gets classes of both games).
+fn games_without_runs(config: &SweepConfig, selected: &[Class], ran: &HashMap<GameFamily, usize>) -> Vec<&'static str> {
+    let unfiltered = config.only.is_empty() && config.weapon_only.is_empty();
+    config
+        .games
+        .iter()
+        .map(|(game, _)| *game)
+        .filter(|game| unfiltered || selected.iter().any(|class| class.game == *game))
+        .filter(|game| ran.get(game).copied().unwrap_or(0) == 0)
+        .map(game_name)
+        .collect()
+}
+
 /// Every class's weapons under every action; the rows are the result. It fails if
 /// game files are configured but missing/unreadable, if a filter matches nothing or
 /// zero runs execute, on a bad shard value, or if any run ended, panicked, left a
@@ -687,6 +703,7 @@ fn every_class_every_weapon_every_action() {
     let mut missions: HashMap<(GameFamily, String, String), String> = HashMap::new();
     let mut failures = Vec::new();
     let mut ran = 0usize;
+    let mut ran_by_game: HashMap<GameFamily, usize> = HashMap::new();
 
     for class in &selected_classes {
         let root = roots[&class.game];
@@ -742,6 +759,7 @@ fn every_class_every_weapon_every_action() {
                     continue;
                 }
                 ran += 1;
+                *ran_by_game.entry(class.game).or_default() += 1;
                 let result = catch_unwind(AssertUnwindSafe(|| run(class, root, &mission, weapon, action, config.ticks)))
                     .unwrap_or_else(|panic| {
                         let why = panic
@@ -766,6 +784,8 @@ fn every_class_every_weapon_every_action() {
         config.shard,
         config.shards
     );
+    let idle = games_without_runs(&config, &selected_classes, &ran_by_game);
+    assert!(idle.is_empty(), "weapon_sweep: configured game(s) {idle:?} ran no weapon-action (every class refused or none selected)");
     assert!(failures.is_empty(), "{} runs failed:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -889,5 +909,30 @@ mod harness_honesty_tests {
         assert_eq!(format_run_result(None, 3, Some("bad"), 0), "faults 3: bad");
         assert_eq!(format_run_result(None, 0, None, 2), "world_faults 2");
         assert_eq!(format_run_result(None, 1, Some("bad"), 2), "faults 1: bad; world_faults 2");
+    }
+
+    #[test]
+    fn a_configured_game_that_ran_nothing_fails_the_sweep() {
+        let class = |game, name: &str| Class { game, side: "all".into(), name: name.into(), weapons: Vec::new() };
+        let selected = vec![class(GameFamily::Swbf1, "all_inf_soldier"), class(GameFamily::Swbf2, "all_inf_rifleman")];
+        let mut cfg = SweepConfig {
+            games: vec![(GameFamily::Swbf1, PathBuf::from("a")), (GameFamily::Swbf2, PathBuf::from("b"))],
+            shard: 0,
+            shards: 1,
+            only: Vec::new(),
+            weapon_only: String::new(),
+            actions: vec!["tap".into()],
+            ticks: 60,
+        };
+        let ran = |pairs: &[(GameFamily, usize)]| pairs.iter().copied().collect::<HashMap<_, _>>();
+        // Both games ran: nothing idle.
+        assert!(games_without_runs(&cfg, &selected, &ran(&[(GameFamily::Swbf1, 13), (GameFamily::Swbf2, 12)])).is_empty());
+        // 2004 ran but every 2005 class was refused: the sweep must fail on 2005.
+        assert_eq!(games_without_runs(&cfg, &selected, &ran(&[(GameFamily::Swbf1, 13)])), vec!["2005"]);
+        // Unfiltered, a configured game with no selected class at all still counts.
+        assert_eq!(games_without_runs(&cfg, &selected[..1], &ran(&[(GameFamily::Swbf1, 13)])), vec!["2005"]);
+        // A class filter that selects only 2004 classes asks nothing of 2005.
+        cfg.only = vec!["all_inf_soldier".into()];
+        assert!(games_without_runs(&cfg, &selected[..1], &ran(&[(GameFamily::Swbf1, 13)])).is_empty());
     }
 }
