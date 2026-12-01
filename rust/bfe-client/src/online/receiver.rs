@@ -568,7 +568,6 @@ impl Receiver {
             self.clock.reset();
             self.doors.clear();
             if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
-            self.world_anim_clocks = None;
             self.publications.reset();
             self.roster.reset();
         }
@@ -910,6 +909,9 @@ impl Receiver {
             self.estimator.reset();
             self.clock.reset();
             self.doors.clear();
+            if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
+            // The next battle's world animation clocks come with its own snapshots.
+            self.world_anim_clocks = None;
             self.publications.reset();
             self.roster.reset();
         }
@@ -2386,6 +2388,34 @@ mod tests {
         let plan = Plan { kinds: vec![(SOLDIER_DISPLAY, Use::Revision(1))] };
         assert!(install_display(&mut displays, Some(&plan), bfe_family::GameFamily::Swbf2, 100_000 + 512, 1, &[1, 0, 0, 128, 1]).is_err());
         assert!(displays.is_empty());
+    }
+
+    // A 2005 battle's next epoch (the next battle on the server) forgets the
+    // world animation clocks of the last one; its own arrive with its first
+    // snapshot that has any (review finding 3).
+    #[test]
+    fn a_new_epoch_forgets_the_world_animation_clocks() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::revisions::{Plan, Use, INPUT, SOLDIER, WORLD_ANIM};
+        use bfe_sim::wire::world_anim;
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.network.borrow_mut().admit_swbf2();
+        (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(1))] });
+        let mut payload = world_anim::REVISION.to_le_bytes().to_vec();
+        world_anim::write(&[(0, 1, 40)], &mut payload).unwrap();
+        let field = WireField { id: 0., schema: f64::from(world_anim::SCHEMA), generation: 1., payload };
+        let first = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![field] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&first, None, 3., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, &part, 150.); }
+        assert_eq!(receiver.fault, None);
+        assert_eq!(receiver.world_anim_clocks.as_deref(), Some(&[(0, 1, 40)][..]));
+        let next = WireSnapshot { tick: 2., epoch: 2., slots: vec![], world: vec![] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&next, None, 2., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, &part, 300.); }
+        assert_eq!(receiver.fault, None);
+        assert_eq!(receiver.epoch, 2.);
+        assert_eq!(receiver.world_anim_clocks, None, "the last battle's clocks are kept");
     }
 
     #[test]
