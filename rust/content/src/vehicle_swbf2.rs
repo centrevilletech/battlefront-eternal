@@ -760,6 +760,10 @@ fn walk_record(pairs: &[(String, String)]) -> Value {
     if let Some(speed) = number("MaxSpeed") {
         entries.push(("speed", num(speed)));
     }
+    // How fast the walker turns (radians a second): standing, pushed by its stick, boosting; the class reader's
+    // defaults where a class names none.
+    let turn = [("StoppedTurnSpeed", 0.1), ("ForwardTurnSpeed", 0.1), ("BoostTurnSpeed", 0.01)];
+    entries.push(("turn", arr(turn.iter().map(|(key, default)| num(number(key).unwrap_or(*default))).collect())));
     obj(entries)
 }
 
@@ -1326,6 +1330,15 @@ mod tests {
         assert_eq!((walk.get("speed").and_then(Value::as_f64), walk.get("strafe").and_then(Value::as_f64)), (Some(5.0), Some(3.5)));
         let still = walk_record(&pairs(&[("Acceleraton", "2")]));
         assert_eq!((still.get("speed").and_then(Value::as_f64), still.get("strafe").and_then(Value::as_f64)), (None, Some(0.0)));
+    }
+
+    #[test]
+    fn a_walker_turns_at_its_class_turn_speeds_or_the_readers_defaults() {
+        let turn = |walk: &Value| walk.get("turn").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_f64).collect::<Vec<f64>>();
+        let atrt = walk_record(&pairs(&[("StoppedTurnSpeed", "0.8"), ("ForwardTurnSpeed", "0.6"), ("BoostTurnSpeed", "0.4"), ("MaxTurnSpeed", "2.0")]));
+        assert_eq!(turn(&atrt), [0.8, 0.6, 0.4]);
+        let atte = walk_record(&pairs(&[("StoppedTurnSpeed", "0.13"), ("ForwardTurnSpeed", "0.13")]));
+        assert_eq!(turn(&atte), [0.13, 0.13, 0.01]);
     }
 
     #[test]
