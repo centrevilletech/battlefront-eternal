@@ -145,7 +145,9 @@ pub fn parse_server_packet(
     if !is_lower_hex_64(&info.id) {
         return None;
     }
-    if info.name.is_empty() || info.name.len() > 80 {
+    // The server sends at most 80 characters; counted as characters, so a name in a script of
+    // wide characters (three bytes each) is not refused.
+    if info.name.is_empty() || info.name.chars().count() > 80 {
         return None;
     }
     match info.port {
@@ -153,6 +155,8 @@ pub fn parse_server_packet(
         _ => return None,
     }
     info.address = Some(remote_ip.to_string());
+    // Only the online directory names a logo.
+    info.logo = None;
     Some(info)
 }
 
@@ -394,6 +398,18 @@ mod tests {
         let info: serde_json::Value = serde_json::from_slice(reply).unwrap();
         let direct: ServerEntry = serde_json::from_value(info["info"].clone()).unwrap();
         assert_eq!(server.name, direct.name);
+    }
+
+    #[test]
+    fn a_long_name_in_wide_characters_is_listed() {
+        let nonce = "0".repeat(32);
+        let reply = |name: &str| {
+            format!(r#"{{"magic":"BFE-LAN/1","type":"server","nonce":"{nonce}","info":{{"id":"{}","name":"{name}","port":18451}}}}"#, "ab".repeat(32))
+        };
+        let wide = "\u{6226}".repeat(80);
+        let server = parse_server_packet(reply(&wide).as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).unwrap();
+        assert_eq!(server.name, wide, "80 characters of three bytes each");
+        assert!(parse_server_packet(reply(&"x".repeat(81)).as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).is_none());
     }
 
     #[test]

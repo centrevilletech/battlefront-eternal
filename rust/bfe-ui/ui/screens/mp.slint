@@ -90,6 +90,9 @@ export global MpModel {
     in property <string> info-sponsor-title: "";
     in property <string> info-sponsor-display-link: "";
     in property <string> info-sponsor-url: "";
+    // The selected server's sponsor logo (only a server the directory sponsors).
+    in property <bool> info-has-logo: false;
+    in property <image> info-logo;
     in property <bool> spectate-enabled;
     in property <bool> join-enabled: false;
     // JOIN, or ADD BATTLEFRONT II for a server every battle of which needs a game not prepared.
@@ -262,9 +265,9 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> head-pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.inner-w - 2 * root.head-pad-x - 6 * root.col-gap);
-    property <length> w-name: root.avail-w * (3.1 / 10.7);
+    property <length> w-name: root.avail-w * (3.35 / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
-    property <length> w-map: root.avail-w * (1.9 / 10.7);
+    property <length> w-map: root.avail-w * (1.65 / 10.7);
     property <length> w-mode: root.avail-w * (1.0 / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
@@ -323,7 +326,32 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> full-x: root.mods-x + root.mods-w + root.mods-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
     property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
-    property <length> info-h: min(300px, max(160px, 26 * Theme.vh));
+    // GAME INFO grows by the lines a long server name wraps to, so its facts stay whole; the list
+    // above gives up that height.
+    property <length> info-h: min(300px, max(160px, 26 * Theme.vh)) + root.info-name-extra;
+    // The details column's width, told by the column itself (it lives inside the selected server's panel).
+    property <length> info-details-w: 0px;
+    property <length> info-name-extra: !MpModel.has-selected-server || root.info-details-w < 80px ? 0px
+        : max(0px, info-name-wrapped.preferred-height - info-name-line.preferred-height);
+    info-name-wrapped := Text {
+        x: 0px; y: 0px;
+        width: root.info-details-w;
+        visible: false;
+        text: MpModel.info-name;
+        font-family: Theme.font-family;
+        font-size: min(22px, max(15px, 2.2 * Theme.vh));
+        font-weight: 800;
+        letter-spacing: 0.02 * self.font-size;
+        wrap: word-wrap;
+    }
+    info-name-line := Text {
+        x: 0px; y: 0px;
+        visible: false;
+        text: "M";
+        font-family: Theme.font-family;
+        font-size: min(22px, max(15px, 2.2 * Theme.vh));
+        font-weight: 800;
+    }
     property <length> info-y: root.body-bottom - root.info-h;
     property <length> status-h: 16px;
     property <length> status-y: root.info-y - root.v-gap - root.status-h;
@@ -537,7 +565,7 @@ export component MultiplayerScreen inherits Rectangle {
             height: max(0px, parent.height - table-head.height - 0.8 * Theme.vh);
             clip: true;
 
-            if MpModel.server-rows.length > 0 && MpModel.browser-state == "ready": Flickable {
+            if MpModel.server-rows.length > 0 && MpModel.browser-state == "ready": list := Flickable {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                 content-width: self.width;
                 content-height: 2px + MpModel.server-rows.length * root.row-pitch;
@@ -548,6 +576,9 @@ export component MultiplayerScreen inherits Rectangle {
                     width: parent.width;
                     row-index: idx;
                     item: row;
+                    // A hovered row paints over the rows after it, so its full-name tip shows whole.
+                    z: self.hovered ? 1 : 0;
+                    tip-above: self.y + list.content-y + root.row-h / 2 > list.height / 2;
                     selected-row: idx == MpModel.selected-row-index;
                     browser-focused: MpModel.footer-focus == 0 && !MpModel.modal-open;
                     disabled: MpModel.modal-open;
@@ -782,11 +813,14 @@ export component MultiplayerScreen inherits Rectangle {
                 }
 
                 // Details column (`.bfe-browser-details`)
-                VerticalLayout {
+                details := VerticalLayout {
+                    init => { root.info-details-w = self.width; }
+                    changed width => { root.info-details-w = self.width; }
                     horizontal-stretch: 1;
                     spacing: 0.7 * Theme.vh;
                     alignment: start;
 
+                    // The whole name: a name wider than the column wraps to the next line, never cut.
                     Text {
                         text: MpModel.info-name;
                         font-family: Theme.font-family;
@@ -794,7 +828,7 @@ export component MultiplayerScreen inherits Rectangle {
                         font-weight: 800;
                         letter-spacing: 0.02 * self.font-size;
                         color: Theme.bfe-text;
-                        overflow: elide;
+                        wrap: word-wrap;
                     }
 
                     if MpModel.info-description != "": Text {
@@ -848,6 +882,8 @@ export component MultiplayerScreen inherits Rectangle {
                     sponsor-title: MpModel.info-sponsor-title;
                     sponsor-display-link: MpModel.info-sponsor-display-link;
                     sponsor-url: MpModel.info-sponsor-url;
+                    has-logo: MpModel.info-has-logo;
+                    logo: MpModel.info-logo;
                     disabled: MpModel.modal-open;
                     open-url(url) => { MpModel.open-sponsor-url(url); }
                 }
@@ -1416,15 +1452,26 @@ export component PasswordModal inherits Rectangle {
             color: Theme.bfe-text;
         }
 
-        Text {
+        // A long server name wraps (up to three lines) in a smaller size, above the field.
+        pw-line := Text {
             x: 32px * root.sx;
-            y: 82px;
+            y: 68px;
             width: root.card-w - 64px * root.sx;
+            height: 52px;
             text: MpModel.password-server == "" ? "This server asks for a password." : MpModel.password-server + " asks for a password.";
             font-family: Theme.font-family;
-            font-size: 18px;
+            font-size: pw-measure.preferred-width > self.width ? 14px : 18px;
             color: Theme.bfe-text;
+            vertical-alignment: center;
+            wrap: word-wrap;
             overflow: elide;
+        }
+        pw-measure := Text {
+            x: 0px; y: 0px; width: 0px; height: 0px;
+            visible: false;
+            text: pw-line.text;
+            font-family: Theme.font-family;
+            font-size: 18px;
         }
 
         input := InputField {
