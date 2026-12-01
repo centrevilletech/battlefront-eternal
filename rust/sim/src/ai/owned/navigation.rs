@@ -1285,7 +1285,7 @@ impl Navigation {
         nav_fn!(input_frame,w,nav_store_mut!(w,store),nav_seats_mut!(w,seats),binding,env,&mut unit)?;
         let control=(binding.control!=NO_CONTROL).then(||&self.nav.controls[binding.control]);
         let turn=if self.nav.swbf2.is_some() {crate::ai::nav::swbf2::goto::bot_turn(&unit)} else {1.0};
-        let intent=crate::ai::nav::analogs::analogs_with_turn(&unit,control.map(|control|&control.request),aim,dt,facing,control.and_then(|control|control.executor.as_ref().map(|executor|executor.hold)),turn);
+        let intent=crate::ai::nav::analogs::analogs_with_turn(&unit,control.map(|control|&control.request),aim,dt,facing,control.and_then(|control|control.executor.as_ref().map(|executor|executor.hold)),turn,self.nav.swbf2.is_some());
         Some([intent.forward,intent.right,intent.turn,intent.pitch])
     }
     pub fn dirty(&self) -> &[AiLifeHandle] {

@@ -115,13 +115,48 @@ fn a_four_times_turn_rate_asks_a_quarter_of_the_turn_and_saturates_at_the_same_l
     let dt = 1.0 / 60.0;
     let small = Vec3::new(-0.01, 0.0, 1.0);
     let once = analogs(&unit, None, Some(small), dt, false, None);
-    assert_eq!(once.turn.to_bits(), analogs_with_turn(&unit, None, Some(small), dt, false, None, 1.0).turn.to_bits());
-    let four = analogs_with_turn(&unit, None, Some(small), dt, false, None, 4.0);
+    assert_eq!(once.turn.to_bits(), analogs_with_turn(&unit, None, Some(small), dt, false, None, 1.0, false).turn.to_bits());
+    let four = analogs_with_turn(&unit, None, Some(small), dt, false, None, 4.0, false);
     assert!(once.turn.abs() < 1.0 && once.turn != 0.0, "{}", once.turn);
     assert!((four.turn - once.turn / 4.0).abs() < 1e-12, "{} {}", four.turn, once.turn);
     let behind = Vec3::new(-1.0, 0.0, -1.0);
     for (scale, facing, limit) in [(1.0, false, 1.0), (4.0, false, 1.0), (4.0, true, 2.0)] {
-        let wide = analogs_with_turn(&unit, None, Some(behind), dt, facing, None, scale);
+        let wide = analogs_with_turn(&unit, None, Some(behind), dt, facing, None, scale, false);
         assert_eq!(wide.turn.abs(), limit);
     }
+}
+
+#[test]
+fn a_droideka_walking_its_route_looks_level_at_its_steering_point_only_with_the_level_look() {
+    use super::analogs::analogs_with_turn;
+    use super::control::MovementRequest;
+    use super::units::{kind, NavUnit, SoldierView};
+    let at = Vec3::new(0.0, 3.0, 0.0);
+    let mut unit = NavUnit::new(0, kind::DROIDEKA, at);
+    unit.origin = Some(Vec3::new(0.0, 4.8, 0.0));
+    let mut request = MovementRequest::default();
+    // A stride ahead and a little to the right, at the feet's height, as the lookahead puts it.
+    let steer = Vec3::new(0.5, 3.0, 2.5);
+    request.write(steer, Vec3::new(5.0, 3.0, 25.0), Vec3::new(0.0, 0.0, 1.0), 0.0, -1.0, 1.0);
+    let dt = 1.0 / 60.0;
+    for pitch in [0.0, -0.2, -25f64.to_radians()] {
+        unit.soldier = Some(SoldierView { aim_yaw: Some(0.0), aim_pitch: Some(pitch), max_turn: Some(1.25), ..Default::default() });
+        let floor = analogs_with_turn(&unit, Some(&request), None, dt, false, None, 1.0, false);
+        let level = analogs_with_turn(&unit, Some(&request), None, dt, false, None, 1.0, true);
+        // The turn toward the point and the walk are the same either way.
+        assert_eq!((floor.turn.to_bits(), floor.forward.to_bits()), (level.turn.to_bits(), level.forward.to_bits()));
+        assert!(level.turn != 0.0 && level.forward > 0.0, "{level:?}");
+        // At the floor point the aim keeps pitching down; looking level it comes back up, and holds at level.
+        assert!(floor.pitch < 0.0, "{pitch} {floor:?}");
+        if pitch == 0.0 {
+            assert!(level.pitch.abs() < 1e-9, "{level:?}");
+        } else {
+            assert!(level.pitch > 0.0, "{pitch} {level:?}");
+        }
+    }
+    // A target in sight does not change where a droideka on its route looks: the route's point wins, as before.
+    let target = Some(Vec3::new(0.0, 10.0, 20.0));
+    let with_target = analogs_with_turn(&unit, Some(&request), target, dt, false, None, 1.0, true);
+    let without = analogs_with_turn(&unit, Some(&request), None, dt, false, None, 1.0, true);
+    assert_eq!(with_target, without);
 }

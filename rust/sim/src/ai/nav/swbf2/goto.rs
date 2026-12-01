@@ -519,7 +519,7 @@ impl super::super::route::MapNavigation {
             None if escaping_barrier => (aim, facing, Some(false)),
             None => (aim, facing, hold),
         };
-        let mut intent = analogs_with_turn(unit, Some(&request), aim_used, dt, facing_used, hold_used, bot_turn(unit));
+        let mut intent = analogs_with_turn(unit, Some(&request), aim_used, dt, facing_used, hold_used, bot_turn(unit), true);
         if request.valid {
             if let Some((forward, right)) = landing_stick(unit, request.waypoint) {
                 intent.forward = forward;

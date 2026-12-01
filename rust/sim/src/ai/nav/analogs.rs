@@ -59,12 +59,21 @@ pub struct Intent {
 /// request; `executor_hold` is (has executor, its hold), the two things
 /// options.executor is read for.
 pub fn analogs(unit: &NavUnit, request: Option<&MovementRequest>, aim: Option<Vec3>, dt: f64, facing: bool, executor: Option<bool>) -> Intent {
-    analogs_with_turn(unit, request, aim, dt, facing, executor, 1.0)
+    analogs_with_turn(unit, request, aim, dt, facing, executor, 1.0, false)
 }
 
 /// `analogs` for a body whose turn rate is `turn_scale` times its MaxTurnSpeed: the turn analog is
 /// the one that reaches the aim at that rate (a 2005 bot soldier turns at four times it).
-pub fn analogs_with_turn(unit: &NavUnit, request: Option<&MovementRequest>, aim: Option<Vec3>, dt: f64, facing: bool, executor: Option<bool>, turn_scale: f64) -> Intent {
+///
+/// `level_route_look`: a body that cannot strafe turns toward its steering point, which lies a
+/// stride ahead at its own feet's height, so pitching toward it holds the aim at the bottom of its
+/// limits the whole walk. The original games aim there too, but their droideka never tilts its
+/// body with the aim pitch (only its guns' aimers turn); this body is drawn tilted with it, so a
+/// bot walking its route would be seen looking at the floor. With this set the pitch looks at the
+/// steering point raised to the eye's height instead: level, as the original's body is seen.
+/// The turn toward the point is unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn analogs_with_turn(unit: &NavUnit, request: Option<&MovementRequest>, aim: Option<Vec3>, dt: f64, facing: bool, executor: Option<bool>, turn_scale: f64, level_route_look: bool) -> Intent {
     let coef = coefficients(unit);
     let p = unit.position;
     let yaw = unit.soldier.as_ref().and_then(|s| s.aim_yaw).unwrap_or(0.0);
@@ -119,7 +128,12 @@ pub fn analogs_with_turn(unit: &NavUnit, request: Option<&MovementRequest>, aim:
     }
     let mut out = Intent { forward, right, ..Intent::default() };
     let point = if !can_strafe && !invalid {
-        request.expect("valid implies present").steering_target
+        let t = request.expect("valid implies present").steering_target;
+        if level_route_look {
+            Vec3::new(t.x, unit.origin.map(|o| o.y).unwrap_or(p.y + 1.7), t.z)
+        } else {
+            t
+        }
     } else {
         aim.unwrap_or_else(|| along_path(unit, request))
     };
