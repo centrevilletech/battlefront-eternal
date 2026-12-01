@@ -205,6 +205,9 @@ pub struct Combat {
     // and whether a sniper round's impact (which its drawn tracer delays).
     pending: Vec<(Option<usize>, [f64; 3], u32, f64, bool)>,
     /// The boltEffects and sniperEffects settings: Enhanced unless "classic".
+    // The water the battle's simulation does not know (water::shown_only): shots ending under it
+    // show on its surface.
+    shown_water: Option<bfe_sim::units::water::WaterState>,
     pub enhanced_bolts: bool,
     pub enhanced_sniper: bool,
     /// The rocketEffects setting (2005 battles only): rounds with an Enhanced trail fly with it
@@ -626,6 +629,7 @@ impl Combat {
         scratch.offset.reserve(3);
         Ok(Self {
             mission_effects: None,
+            shown_water: super::water::shown_only(content),
             drop_feet: Vec::with_capacity(256),
             drop_sun: [0., -1., 0.],
             ordnance,
@@ -1012,6 +1016,9 @@ impl Combat {
                 if bfe_sim::wire::cosmetics::decode_bolt_into(schema as f64, stamp, bytes, &mut self.scratch).is_err() {
                     self.refused += 1;
                     continue;
+                }
+                if schema == 2 {
+                    super::water::shot_end(self.shown_water.as_ref(), &mut self.scratch);
                 }
                 let source = &self.scratch;
                 // Reject unavailable styles before claiming a retained slot.

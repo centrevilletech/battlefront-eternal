@@ -383,6 +383,10 @@ pub struct Sound {
     // the listener's space now (Classic's reverb).
     spaces: Vec<(f64, [f64; room::STRIDE])>,
     space_boxes: Vec<super::sound_data::SpaceBox>,
+    // The water's surface for the footsteps' wading sound (minus infinity: no water).
+    water_level: f64,
+    // The water the battle's simulation does not know: shots ending under it are heard as splashes.
+    shown_water: Option<bfe_sim::units::water::WaterState>,
     dry: (f64, [f64; room::STRIDE]),
     space: Option<usize>,
     space_set: bool,
@@ -468,6 +472,8 @@ impl Sound {
             device_seen: crate::audio::device_generation(),
             spaces: prepared.spaces,
             space_boxes: prepared.space_boxes,
+            water_level: prepared.water_level,
+            shown_water: prepared.shown_water,
             dry: (0., { let mut r = [0.; room::STRIDE]; r[room::ROOM_HF] = 1.; r[room::DECAY] = 1.; r[room::HF_RATIO] = 0.5; r[room::REFL_DELAY] = 0.02; r[room::REVERB_DELAY] = 0.04; r[room::DIFFUSION] = 1.; r[room::DENSITY] = 1.; r[room::HF_REFERENCE] = 5000.; r[room::MASK] = 1.; r }),
             space: None,
             space_set: false,
@@ -1382,6 +1388,7 @@ impl Sound {
                 )
                 .is_ok()
                 {
+                    super::water::shot_end(self.shown_water.as_ref(), &mut self.cosmetic);
                     if let Some(&class) = self
                         .combat_classes
                         .get(self.cosmetic.definition as usize)
@@ -1567,6 +1574,7 @@ impl Sound {
             frame[at] = volume.clamp(0., 1.);
         }
         frame[frame::CHANNELS] = rendering.channels as f64;
+        frame[frame::WATER_LEVEL] = self.water_level;
         frame[frame::TICKETS1] = battle.0[0];
         frame[frame::TICKETS2] = battle.0[1];
         // Over: 1 the own team won, 2 it lost, 3 a draw (the 2005 director picks the end music by it).
@@ -3395,6 +3403,8 @@ mod batch_tests {
             sound_names: (0..10).map(|i| format!("s{i}")).collect(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
         };
         let collision = std::rc::Rc::new(std::cell::RefCell::new(Box::new(bfe_sim::collision::CollisionOwner::new())));
         let mut sound = Sound::new(prepared, collision, 0);
@@ -3642,6 +3652,8 @@ mod batch_tests {
             music: Vec::new(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
             enhanced: Vec::new(),
             enhanced_base: 0,
             headphones: None,
@@ -3859,6 +3871,8 @@ mod batch_tests {
             music: Vec::new(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
             enhanced: Vec::new(),
             enhanced_base: 0,
             headphones: None,
@@ -4121,6 +4135,8 @@ mod batch_tests {
             music: Vec::new(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
             enhanced: Vec::new(),
             enhanced_base: 0,
             headphones: None,
