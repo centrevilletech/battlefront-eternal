@@ -1732,6 +1732,22 @@ def extract_side_swbf2(side, units, shared, manifest=None):
         write_text_lf(out / "craftrigs.json", json.dumps({"models": {
             m: {"bones": bind_bones(folded_skeletons[m]), "parts": rig_records.get(m, [])} for m in craft_models}}))
 
+    # The pieces a droid, droideka or hull of this side comes apart in (its
+    # ChunkGeometryName models). Presentation only: chunks.json and its
+    # buffers, beside weapons.json, which the gameplay fingerprint reads.
+    chunk_models = set()
+    for d in defs.values():
+        for k, v in d.get("properties") or ():
+            if k.lower() == "chunkgeometryname" and v.split() and v.split()[0].lower() in folded_models:
+                chunk_models.add(v.split()[0].lower())
+    chunk_models = sorted(chunk_models)
+    if chunk_models:
+        chunk_records = write_meshes(folded_models, chunk_models, out, "chunks", swbf2=True)
+        for parts in chunk_records.values():
+            for part in parts:
+                used_textures.update(part[k] for k in ("texture", "bump") if part.get(k))
+        write_text_lf(out / "chunks.json", json.dumps({"models": chunk_records}))
+
     tex_paths = _write_textures_once(write_textures, textures, used_textures, out / "textures")
     parent_problems = _write_classes(out, all_classes)
     write_text_lf(out / "units.json", json.dumps({

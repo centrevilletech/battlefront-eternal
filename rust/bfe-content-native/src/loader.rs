@@ -808,6 +808,25 @@ impl Loader {
             }
         }
         append_pack_swbf2(&mut models, &rigs, "", &resolve, &mut textures)?;
+        // The pieces droids, droidekas and hulls come apart in (presentation
+        // only; none for a copy prepared without them, when nothing is thrown).
+        let mut chunk_models = bfe_content::models::ModelMap::default();
+        for side in &content.battle.sides {
+            let file = |name: &str| textures.read(&format!("sides/{}/{name}", side.name));
+            if let (Ok(json), Ok(buf), Ok(index)) = (file("chunks.json"), file("chunks.bin"), file("chunks_index.bin")) {
+                let source = format!("sides/{}/chunks.json", side.name);
+                let records = bfe_content::json::parse_bytes(&json).map_err(|e| format!("{source}: {e}"))?;
+                let floats = bfe_content::bin_arrays::f32s(&buf).map_err(|e| format!("{source}: {e}"))?;
+                let indices = bfe_content::bin_arrays::u32s(&index).map_err(|e| format!("{source}: {e}"))?;
+                let pack = bfe_content::models::model_pack_swbf2(records.get("models"), &floats, &indices, &source)?;
+                for (name, parts) in pack.iter() {
+                    if !chunk_models.has(name) {
+                        chunk_models.set(name, parts.clone());
+                    }
+                }
+            }
+        }
+        append_pack_swbf2(&mut models, &chunk_models, "", &resolve, &mut textures)?;
 
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()
