@@ -1359,7 +1359,7 @@ impl super::super::route::MapNavigation {
                 .swbf2
                 .as_mut()
                 .and_then(|s| s.graph.as_mut())
-                .map(|g| Swbf2Cursor::init_graph_from(g, plain, start, dest, mask, can_jet, clearance, rev, &mut walled));
+                .and_then(|g| Swbf2Cursor::init_graph(g, Some(plain), start, dest, mask, can_jet, clearance, rev, &mut walled));
             let Some(cursor) = cursor else {
                 self.swbf2
                     .as_mut()
@@ -1930,6 +1930,7 @@ impl super::super::route::MapNavigation {
                 .and_then(|g| {
                     Swbf2Cursor::init_graph(
                         g,
+                        None,
                         leg_end,
                         h.destination,
                         mask,

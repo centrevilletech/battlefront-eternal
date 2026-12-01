@@ -960,7 +960,7 @@ fn a_walled_direct_walk_on_one_arc_is_refused_like_a_walled_start_hub() {
     assert!(wall(goal), "the goal lies behind the wall");
     let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
     assert_eq!(plain.2.hops, 0, "both ends take the passage arc: a direct walk");
-    let cursor = Swbf2Cursor::init_graph(graph, bot, goal, 1, false, 0., 0, &mut |p, _| wall(p)).unwrap();
+    let cursor = Swbf2Cursor::init_graph(graph, None, bot, goal, 1, false, 0., 0, &mut |p, _| wall(p)).unwrap();
     let first = cursor.current.expect("not a direct walk through the wall");
     assert!(!wall(graph.hubs[first].pos()), "the route starts at a hub reached without meeting the wall");
 }
@@ -981,7 +981,7 @@ fn a_detour_hub_that_holds_the_goal_is_walked_to_first() {
     let (ours, detour) = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
     assert!(detour);
     assert_eq!(ours.0, 2, "the open hub holding the goal replaces the walled start hub");
-    let cursor = Swbf2Cursor::init_graph(graph, bot, goal, 1, false, 0., 0, &mut |p, _| wall(p)).unwrap();
+    let cursor = Swbf2Cursor::init_graph(graph, None, bot, goal, 1, false, 0., 0, &mut |p, _| wall(p)).unwrap();
     assert_eq!(cursor.current, Some(2), "the soldier walks to the open hub first, not straight to the goal");
 }
 

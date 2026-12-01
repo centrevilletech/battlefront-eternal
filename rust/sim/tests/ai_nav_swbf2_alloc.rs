@@ -25,6 +25,8 @@ struct GridWorld {
     busy: bool,
     /// Wall tests that found a wall (route starts refused behind one).
     walled: usize,
+    /// Walls besides the two invented ones (`[x0, z0, x1, z1]`).
+    extra: Vec<[f64; 4]>,
 }
 
 impl GridWorld {
@@ -35,13 +37,14 @@ impl GridWorld {
             rb: ClassicRandom::new(f64::from(seed ^ 0x9e37_79b9)),
             busy: false,
             walled: 0,
+            extra: Vec::new(),
         }
     }
 
     /// Two invented interior building walls so bots must route around corners.
     fn segment_clear(&self, a: Vec3, b: Vec3) -> bool {
         let walls = [[15.0, -5.0, 15.0, 25.0], [35.0, 15.0, 35.0, 55.0]];
-        for [x0, z0, x1, z1] in walls {
+        for &[x0, z0, x1, z1] in walls.iter().chain(&self.extra) {
             let o1 = (b.x - a.x) * (z0 - a.z) - (b.z - a.z) * (x0 - a.x);
             let o2 = (b.x - a.x) * (z1 - a.z) - (b.z - a.z) * (x1 - a.x);
             let o3 = (x1 - x0) * (a.z - z0) - (z1 - z0) * (a.x - x0);
@@ -434,4 +437,83 @@ fn run<const BOTS: usize>() {
         allocs, 0,
         "2005 navigation allocated {allocs} times during 120 ticks with {BOTS} routing bots (routes completed: {total_routes_completed})"
     );
+}
+
+/// A square grid of `side` x `side` planning hubs 20 m apart (radius 4), each joined to its neighbours.
+fn square_grid_text(side: usize) -> String {
+    let mut hubs = Vec::new();
+    let mut arcs = Vec::new();
+    for u in 0..side * side {
+        hubs.push(format!(r#"{{"position":[{},0,{}],"radius":4}}"#, (u % side) * 20, (u / side) * 20));
+        if u % side + 1 < side {
+            arcs.push(format!(r#"{{"start":{u},"end":{},"filterFlags":31}}"#, u + 1));
+        }
+        if u / side + 1 < side {
+            arcs.push(format!(r#"{{"start":{u},"end":{},"filterFlags":31}}"#, u + side));
+        }
+    }
+    format!(r#"{{"schema":2,"plan":{{"branchCount":5,"hubs":[{}],"arcs":[{}]}}}}"#, hubs.join(","), arcs.join(","))
+}
+
+fn square_grid(side: usize) -> Result<MapNavigation, String> {
+    MapNavigation::new_swbf2(&json::parse_bytes(square_grid_text(side).as_bytes()).unwrap(), None, None, PlannerOptions::default())
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[test]
+fn a_planning_graph_past_256_hubs_is_refused_at_load() {
+    // The bound that keeps every per-hub pass of a route start finite, whatever a mod map supplies.
+    assert!(square_grid(16).is_ok(), "256 hubs load");
+    assert!(square_grid(17).is_err(), "289 hubs are refused");
+}
+
+/// Think time of 2005 route starts at their worst: every soldier of a full battle pressed on a wall, with his
+/// nearest hubs behind it, starts a route on the same tick, so each ranks every hub and makes its wall tests.
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+fn measure(side: usize, bots: usize) {
+    let mut nav = square_grid(side).unwrap();
+    nav.prepare_owned();
+    nav.store.reserve_paths(bots * 3 + 8);
+    let mut world = GridWorld::new(7);
+    let mut helpers = Vec::new();
+    let mut units = Vec::new();
+    for i in 0..bots {
+        // Between hub columns, 0.5 m west of a wall that hides the column east of him.
+        let (col, row) = (1 + (i * 3) % (side - 3), 1 + (i * 7) % (side - 3));
+        let at = Vec3::new(col as f64 * 20.0 + 10.5, 0.0, row as f64 * 20.0 + 10.0);
+        world.extra.push([at.x + 0.5, at.z - 60.0, at.x + 0.5, at.z + 60.0]);
+        helpers.push(Swbf2GroundGoto::new(nav.new_control()));
+        let mut unit = make_bot(i);
+        unit.position = at;
+        units.push(unit);
+    }
+    let corner = (side - 1) as f64 * 20.0;
+    let far = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(corner, 0.0, corner)];
+    let (mut worst, mut total, rounds) = (0.0f64, 0.0f64, 20u32);
+    let mut tests = 0;
+    for round in 0..rounds {
+        let before = world.walled;
+        let started = std::time::Instant::now();
+        for i in 0..bots {
+            nav.swbf2_ground_goto(&mut helpers[i], &mut units[i], &mut world, far[(round as usize + i) % 2], GotoMode::Route);
+        }
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        worst = worst.max(ms);
+        total += ms;
+        tests = world.walled - before;
+        world.time += 1.0 / 60.0;
+    }
+    println!(
+        "THINK hubs {} bots {bots}: route starts on one tick, worst {worst:.3} ms, mean {:.3} ms; walls found a tick {tests}",
+        side * side,
+        total / f64::from(rounds)
+    );
+}
+
+/// Run by hand: `cargo test --release -p sim --test ai_nav_swbf2_alloc -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn route_starts_of_a_whole_battle_on_one_tick() {
+    measure(15, 64); // 225 hubs: about the largest shipped graph (Mos Eisley, 200)
+    measure(16, 64); // 256 hubs: the most a planning graph may have
 }
