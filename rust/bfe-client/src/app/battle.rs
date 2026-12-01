@@ -1245,8 +1245,8 @@ pub struct BattleController {
     pub(super) hud_lists_chat: bool,
     /// How black this frame's 2005 end display fade is: the shared chat box darkens with it.
     pub(super) hud_end_darkness: f32,
-    /// This Instant Action battle's medals have joined the profile's career.
-    career_recorded: bool,
+    /// Where this Instant Action battle's medals stand in the profile's career.
+    career: super::settings::CareerRecord,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
     /// The next online battle has been said in the log (the fade holds it for a moment and asks again
@@ -2073,7 +2073,7 @@ impl BattleController {
             chat,
             hud_lists_chat: false,
             hud_end_darkness: 0.,
-            career_recorded: false,
+            career: Default::default(),
             leaving: Default::default(),
             rotation_told: false,
             frame_seconds: 0.,
@@ -2819,9 +2819,11 @@ impl BattleController {
     }
 
     /// An Instant Action 2005 battle's end: the local player's medals join his profile's career,
-    /// once. A network battle's medals never do (the game's network battles keep no career).
+    /// once, on the first End frame that shows his row with a medal (medals stop counting when the
+    /// boards freeze, before End); a failed write is tried again. A network battle's medals never
+    /// join (the game's network battles keep no career).
     fn record_career(&mut self, settings: &mut AppSettingsStore) {
-        if self.career_recorded
+        if self.career == super::settings::CareerRecord::Saved
             || self.playback.is_some()
             || self.scoreboard_ctrl.model.state != BoardState::End
             || self.authority.family() != bfe_family::GameFamily::Swbf2
@@ -2829,15 +2831,13 @@ impl BattleController {
         {
             return;
         }
-        self.career_recorded = true;
-        let Some(local) = self.scoreboard_port.inner.characters.iter().find(|c| c.local) else { return };
-        if local.tally.medals.iter().all(|n| *n == 0) {
-            return;
-        }
-        settings.player.swbf2_career.get_or_insert_with(Default::default).add(local.tally.medals);
-        if let Err(error) = settings.save_player() {
-            eprintln!("Could not keep the career's medals: {error}");
-        }
+        let medals = self.scoreboard_port.inner.characters.iter().find(|c| c.local).map(|c| c.tally.medals);
+        let mut career = settings.player.swbf2_career;
+        self.career.step(medals, &mut career, |kept| {
+            settings.player.swbf2_career = kept;
+            settings.save_player()
+        });
+        settings.player.swbf2_career = career;
     }
 
     /// Steps the battle simulation/network client and renders one complete frame into

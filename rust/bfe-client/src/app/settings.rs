@@ -215,10 +215,59 @@ impl Swbf2Career {
     }
 }
 
-// A career an earlier or later build wrote in another shape is dropped, never the whole file.
+/// Frames between tries to write the profile after a write of a battle's medals failed.
+pub const CAREER_SAVE_RETRY_FRAMES: u16 = 120;
+
+/// Where an Instant Action battle's medals stand in the profile's career.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CareerRecord {
+    /// Not added: no frame has shown the local player with a medal yet.
+    #[default]
+    Pending,
+    /// Added; the profile not yet written (tried again after `wait` frames).
+    Unsaved { wait: u16 },
+    Saved,
+}
+
+impl CareerRecord {
+    /// One frame of a finished battle: the local player's medals (None before his row is known)
+    /// join the career once, then the profile is written until a write succeeds.
+    pub fn step<E: std::fmt::Display>(&mut self, medals: Option<[u8; 9]>, career: &mut Option<Swbf2Career>,
+        save: impl FnOnce(Option<Swbf2Career>) -> Result<(), E>) {
+        if *self == CareerRecord::Pending {
+            let Some(medals) = medals.filter(|m| m.iter().any(|n| *n != 0)) else { return };
+            career.get_or_insert_with(Default::default).add(medals);
+            *self = CareerRecord::Unsaved { wait: 0 };
+        }
+        if let CareerRecord::Unsaved { wait } = self {
+            if *wait > 0 {
+                *wait -= 1;
+                return;
+            }
+            match save(*career) {
+                Ok(()) => *self = CareerRecord::Saved,
+                Err(error) => {
+                    eprintln!("Could not keep the career's medals (trying again): {error}");
+                    *self = CareerRecord::Unsaved { wait: CAREER_SAVE_RETRY_FRAMES };
+                }
+            }
+        }
+    }
+}
+
+// A career an earlier or later build wrote in another shape is dropped, never the whole file;
+// within its list one odd number counts as none (or the most a count holds), the rest kept.
 fn swbf2_career<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Swbf2Career>, D::Error> {
     let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
+    let Some(list) = value.get("medals").and_then(Value::as_array) else {
+        return Ok(serde_json::from_value(value).ok());
+    };
+    let mut career = Swbf2Career::default();
+    for (kept, number) in career.medals.iter_mut().zip(list) {
+        // Clamped into a count, so the conversion cannot fail.
+        *kept = number.as_f64().filter(|n| n.is_finite()).map_or(0, |n| n.clamp(0., f64::from(u16::MAX)) as u16);
+    }
+    Ok(Some(career))
 }
 
 fn ia_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, i32>, D::Error> {
@@ -1121,8 +1170,6 @@ mod tests {
         assert!(!written(&paths).contains("hunter2") && !written(&paths).contains("serverPasswords"));
     }
 
-    /// docs/invariants.md rule 9: starting and quitting without a change writes nothing, even for a
-    /// file an older build wrote (its migrations apply in memory); the next change saves all of it.
     #[test]
     fn a_profile_keeps_its_2005_career_and_drops_one_of_another_shape() {
         let mut kept: PersistedPlayerSettings =
@@ -1136,6 +1183,40 @@ mod tests {
         assert!(serde_json::to_value(PersistedPlayerSettings::default()).unwrap().get("swbf2Career").is_none());
     }
 
+    #[test]
+    fn one_odd_career_number_keeps_the_rest_of_the_career() {
+        let career = |medals: serde_json::Value| {
+            serde_json::from_value::<PersistedPlayerSettings>(serde_json::json!({"swbf2Career": {"medals": medals}}))
+                .unwrap().swbf2_career.map(|c| c.medals)
+        };
+        // Too large, a fraction, not a number, below zero, one too many.
+        assert_eq!(career(serde_json::json!([70000, 2.5, "x", -4, 5, 6, 7, 8, 9, 10])), Some([u16::MAX, 2, 0, 0, 5, 6, 7, 8, 9]));
+        assert_eq!(career(serde_json::json!([3])), Some([3, 0, 0, 0, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn the_career_waits_for_the_local_player_and_tries_a_failed_save_again() {
+        let mut career = None;
+        let mut record = CareerRecord::default();
+        let mut saves = 0;
+        // No local row yet, then one without medals: nothing added, nothing sealed.
+        record.step(None, &mut career, |_| -> Result<(), &str> { saves += 1; Ok(()) });
+        record.step(Some([0; 9]), &mut career, |_| -> Result<(), &str> { saves += 1; Ok(()) });
+        assert_eq!((record, career, saves), (CareerRecord::Pending, None, 0));
+        // The medals arrive; the first write fails and is tried again later; the medals count once.
+        let won = [1, 0, 0, 0, 0, 0, 0, 0, 2];
+        let mut fail = true;
+        for _ in 0..u32::from(CAREER_SAVE_RETRY_FRAMES) + 2 {
+            record.step(Some(won), &mut career, |_| {
+                saves += 1;
+                if std::mem::take(&mut fail) { Err("disk full") } else { Ok(()) }
+            });
+        }
+        assert_eq!((record, career.map(|c| c.medals), saves), (CareerRecord::Saved, Some([1, 0, 0, 0, 0, 0, 0, 0, 2]), 2));
+    }
+
+    /// docs/invariants.md rule 9: starting and quitting without a change writes nothing, even for a
+    /// file an older build wrote (its migrations apply in memory); the next change saves all of it.
     #[test]
     fn a_launch_without_changes_leaves_the_player_file_untouched_until_an_edit() {
         let paths = test_paths();
