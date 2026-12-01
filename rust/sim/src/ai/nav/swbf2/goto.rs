@@ -115,6 +115,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn wall_between(&mut self, _from: Vec3, _to: Vec3) -> bool {
         false
     }
+    /// Whether a soldier at `from` can walk straight to the floor under `to` at its own level (asked only of the
+    /// other start hubs that rule tries). A world without collision says yes.
+    fn walk_reachable(&mut self, _from: Vec3, _to: Vec3) -> bool {
+        true
+    }
     fn crosses(&mut self, from: Vec3, to: Vec3, unit: &NavUnit, _movement: u8) -> bool {
         self.line_of_walk(from, to, unit)
     }
@@ -1350,7 +1355,9 @@ impl super::super::route::MapNavigation {
             let cursor = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| {
                 if soldier {
                     // A rule of ours: no first point behind a wall (see init_graph_unwalled).
-                    Swbf2Cursor::init_graph_unwalled(g, start, dest, mask, can_jet, clearance, rev, &mut |p| world.wall_between(start, p))
+                    Swbf2Cursor::init_graph_unwalled(g, start, dest, mask, can_jet, clearance, rev, &mut |p, other| {
+                        world.wall_between(start, p) || (other && !world.walk_reachable(start, p))
+                    })
                 } else {
                     Swbf2Cursor::init_graph(g, start, dest, mask, can_jet, clearance, rev)
                 }

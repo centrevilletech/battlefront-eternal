@@ -1721,6 +1721,9 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn wall_between(&mut self, from: Vec3, to: Vec3) -> bool {
         super::walk::wall_between(self.w, from, to)
     }
+    fn walk_reachable(&mut self, from: Vec3, to: Vec3) -> bool {
+        super::walk::walk_reachable(self.w, from, to)
+    }
 }
 
 struct World<'a> {
@@ -1859,6 +1862,9 @@ impl Swbf2GotoWorld for World<'_> {
     }
     fn wall_between(&mut self, from: Vec3, to: Vec3) -> bool {
         super::walk::wall_between(self.w, from, to)
+    }
+    fn walk_reachable(&mut self, from: Vec3, to: Vec3) -> bool {
+        super::walk::walk_reachable(self.w, from, to)
     }
 }
 

@@ -918,12 +918,16 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
     let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
     assert!(plain.0 == 0 || plain.0 == 1, "the nearest arc is the passage: {:?}", plain.0);
-    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p| wall(p)).unwrap();
+    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
     assert_eq!(ours.0, 3, "the route starts at the open hub east of the wall");
     assert!(ours.2.reachable);
-    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_| false).unwrap();
+    // Another start hub must also be walkable to (no floor across a gap): the open hub east is not, so the next one
+    // without a wall (the far hub north) starts the route.
+    let gap = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, other| wall(p) || (other && p.x > 5.)).unwrap();
+    assert_eq!(gap.0, 2, "the open hub across a gap is skipped");
+    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| false).unwrap();
     assert_eq!(open.0, plain.0, "no wall: the plain choice stands");
-    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_| true).unwrap();
+    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| true).unwrap();
     assert_eq!(shut.0, plain.0, "every start walled: the plain choice stands");
 }
 
