@@ -409,7 +409,8 @@ pub(crate) fn leave_quietly(w: &mut World, unit: Ref<Unit>) {
     }
 }
 
-/// An open offer of the hero to a human, as the HUD shows it (the game's "Play as %s?" and its countdown).
+/// An open offer of the hero to a human, as the HUD shows it (the game's "Play as %s?" and its countdown), or
+/// one the human has taken and not yet come back as (no question; their deployment screen lists the hero).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeroOfferSight {
     /// The offered character's place in the battle's character list.
@@ -420,27 +421,38 @@ pub struct HeroOfferSight {
     pub class: String,
     /// Seconds left to take it.
     pub seconds: f64,
+    /// Taken: the hero is theirs for their next life.
+    pub taken: bool,
 }
 
 impl World {
-    /// Every open hero offer, for the HUD; none in a battle without heroes.
+    /// Every open hero offer, and every hero taken and not yet fielded by a human, for the HUD and the
+    /// deployment screen; none in a battle without heroes.
     pub fn hero_offers(&self, out: &mut Vec<HeroOfferSight>) {
         out.clear();
         let Some(award) = self.battle.hero_award.as_ref() else { return };
         let s = &self.sim.store;
         for (t, team) in award.teams.iter().enumerate() {
-            let Some((character, since, _)) = team.offer else { continue };
+            let taken = team.holder.filter(|&c| !team.fielded && s.character.get(c).is_some_and(|c| c.human));
+            let (character, seconds) = match (team.offer, taken) {
+                (Some((character, since, _)), _) => {
+                    let elapsed = f64::from(award.tick.saturating_sub(since)) / f64::from(TICKS_PER_SECOND);
+                    (character, Some((f64::from(OFFER_SECONDS) - elapsed).max(0.0)))
+                }
+                (None, Some(character)) => (character, None),
+                (None, None) => continue,
+            };
             let Some(place) = s.spawning.characters.iter().position(|&r| r == character) else { continue };
             let Some(class) = s.spawning.teams.get(t).and_then(|k| k.classes.iter().find(|c| c.hero)).map(|c| c.name) else {
                 continue;
             };
             let name = super::super::f4_core::mission_hero_name(&self.battle, class).unwrap_or(class);
-            let elapsed = f64::from(award.tick.saturating_sub(since)) / f64::from(TICKS_PER_SECOND);
             out.push(HeroOfferSight {
                 place,
                 hero: String::from_utf16_lossy(self.sim.strings.units(name)),
                 class: String::from_utf16_lossy(self.sim.strings.units(class)),
-                seconds: (f64::from(OFFER_SECONDS) - elapsed).max(0.0),
+                seconds: seconds.unwrap_or(0.0),
+                taken: seconds.is_none(),
             });
         }
     }

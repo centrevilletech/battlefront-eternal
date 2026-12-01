@@ -517,7 +517,7 @@ fn a_hero_offer_shows_its_seconds_left_until_its_field_goes() {
     mission.install(wire::HERO_OFFER_SCHEMA, 3, &payload).unwrap();
     let mut sights = Vec::new();
     mission.hero_offer_sights(1_200, &mut sights);
-    assert_eq!(sights, [bfe_sim::battle::rules::hero_award::HeroOfferSight { place: 3, hero: "Mesa Rider".into(), class: "mesa_rider".into(), seconds: 20.0 }]);
+    assert_eq!(sights, [bfe_sim::battle::rules::hero_award::HeroOfferSight { place: 3, hero: "Mesa Rider".into(), class: "mesa_rider".into(), seconds: 20.0, taken: false }]);
     mission.hero_offer_sights(2_500, &mut sights);
     assert_eq!(sights[0].seconds, 0.0, "past its end it shows none left");
     mission.remove(wire::HERO_OFFER_SCHEMA, 3).unwrap();
