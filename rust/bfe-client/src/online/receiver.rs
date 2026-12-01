@@ -2331,12 +2331,13 @@ mod tests {
         split(identity(6), &[5; 20], &mut parts).unwrap();
         receiver.message(false, &parts[0], 0.);
         assert_eq!((receiver.fault, receiver.combat()), (None, Some((identity(9), &[6u8; 40][..]))));
-        // A match whose table does not name checkpoints skips a part.
+        // A match whose table does not name checkpoints, a kind this build
+        // knows, refuses a part: the server's table is wrong.
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed) = (true, true);
         receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1))] });
         receiver.message(false, &parts[0], 0.);
-        assert_eq!((receiver.fault, receiver.combat()), (None, None));
+        assert_eq!(receiver.fault, Some("a Battlefront II record this match does not carry"));
         // A 2004 battle's receiver hands it to the released decoder.
         let mut released = Receiver::new(serde_json::Value::Null);
         (released.registry, released.welcomed) = (true, true);
@@ -2349,9 +2350,10 @@ mod tests {
     // A multipart record of an optional kind this build does not implement,
     // split by the real writer, is dispatched on the kind its own header names
     // and skipped at the revision the match advertises for it, as is one of a
-    // kind the match does not name at any revision; one at another revision
-    // than the advertised one, or a carried kind at another revision than the
-    // match's, is refused.
+    // kind the match does not name and this build does not know; one at
+    // another revision than the advertised one, one of a kind this build knows
+    // that the match does not name, or a carried kind at another revision than
+    // the match's, is refused.
     #[test]
     fn multipart_records_are_dispatched_on_their_own_kind() {
         use bfe_sim::wire::{checkpoint::{split, Anchor, Identity}, revisions::{Plan, Use, COMBAT, INPUT, SIT_OUT, SOLDIER}};
@@ -2377,6 +2379,9 @@ mod tests {
         unnamed.message(false, &part(91, 2), 0.);
         unnamed.message(false, &part(91, 5), 0.);
         assert_eq!((unnamed.fault, unnamed.combat()), (None, None));
+        let mut known = receiver(Plan { kinds: base.clone() });
+        known.message(false, &part(COMBAT, 1), 0.);
+        assert_eq!(known.fault, Some("a Battlefront II record this match does not carry"));
         let mut other = receiver(Plan { kinds: [base, vec![(COMBAT, Use::Revision(1))]].concat() });
         other.message(false, &part(COMBAT, 2), 0.);
         assert_eq!(other.fault, Some("a Battlefront II record of another revision than the match's"));

@@ -936,6 +936,38 @@ mod tests {
         }
     }
 
+    // A record of a kind the match does not name is skipped only when this
+    // build does not know the kind. A kind it implements arriving unannounced
+    // means the server's table is wrong: the match ends with the plain
+    // refusal rather than showing a world without that record.
+    #[test]
+    fn an_unannounced_record_is_skipped_only_when_this_build_does_not_know_its_kind() {
+        use bfe_presentation::network::RecordChecks;
+        const CARRY: &str = "a Battlefront II record this match does not carry";
+        let ground = plan(&Table::of(WRITES), &supports()).unwrap();
+        let checks = Checks::new(ground.clone(), Vec::new());
+        assert_eq!((ground.skips(90, 2), ground.skips(90, 7)), (Ok(true), Ok(true)));
+        assert_eq!(checks.reads(field_schema(90)), Ok(false));
+        assert_eq!(checks.skipped(field_schema(90), &[2, 0, 9]), Ok(()));
+        assert_eq!(sectioned(&ground, &Section { kind: 90, revision: 2, body: &[1] }), Ok(None));
+        assert_eq!(recorded(&ground, &record_message(90, 2, json!(1))), Ok(None));
+        let server_kinds: Vec<Kind> = (1..=u8::MAX).filter(|&kind| writer(kind) == Some(Writer::Server)).collect();
+        assert!(server_kinds.len() >= 19, "{server_kinds:?}");
+        for kind in server_kinds {
+            let unnamed: Vec<Entry> = WRITES_SPACE.iter().copied().filter(|e| e.kind != kind).collect();
+            let plan = plan(&Table::of(&unnamed), &supports()).unwrap();
+            assert_eq!(plan.of(kind), Use::Unnamed, "{kind}");
+            let checks = Checks::new(plan.clone(), Vec::new());
+            for revision in [1, 2, 7] {
+                assert_eq!(plan.skips(kind, revision), Err(CARRY), "{kind} at {revision}");
+                assert_eq!(sectioned(&plan, &Section { kind, revision, body: &[1] }), Err(RECORD), "{kind}");
+                assert_eq!(recorded(&plan, &record_message(kind, revision, json!(1))), Err(RECORD), "{kind}");
+            }
+            assert_eq!(checks.reads(field_schema(kind)), Err(CARRY), "{kind}");
+            assert_eq!(checks.skipped(field_schema(kind), &[1, 0, 9]), Err(RECORD), "{kind}");
+        }
+    }
+
     #[test]
     fn a_match_is_named_whole_and_strictly() {
         let token = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
