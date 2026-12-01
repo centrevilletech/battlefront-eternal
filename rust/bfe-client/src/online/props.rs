@@ -236,10 +236,11 @@ impl Props {
         }
         if receiver.space_online.is_none() {
             // The animated props stand where the newest clocks heard put them;
-            // a server that sends none keeps them where they were placed, as
-            // its own simulation does.
-            if let (Some(anims), Some(clocks)) = (self.ground_anims.as_deref_mut(), receiver.world_anim_clocks.as_deref()) {
-                anims.pose_from_clocks(clocks, receiver.clock.heard());
+            // with none (a server that sends none, a new epoch before its
+            // clocks, a removed record) where they were placed, as such a
+            // server's own simulation has them.
+            if let Some(anims) = self.ground_anims.as_deref_mut() {
+                anims.pose_from_clocks(receiver.world_anim_clocks.as_deref().unwrap_or(&[]), receiver.clock.heard());
                 for building in &self.rows {
                     let Some(object) = building.anim_object.and_then(|at| anims.objects.get(at)) else { continue };
                     for (look, kernel) in building.looks.iter().enumerate() {
