@@ -1237,6 +1237,8 @@ pub struct BattleController {
     pub(super) hud_lists_chat: bool,
     /// How black this frame's 2005 end display fade is: the shared chat box darkens with it.
     pub(super) hud_end_darkness: f32,
+    /// This Instant Action battle's medals have joined the profile's career.
+    career_recorded: bool,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
     /// The next online battle has been said in the log (the fade holds it for a moment and asks again
@@ -1318,6 +1320,7 @@ impl BattleController {
         playlist_index: usize,
         bots: &BotSettings,
         player_name: &str,
+        career: Option<[u16; 9]>,
         textures: crate::scene::TextureOptions,
         scene_ready: impl FnOnce(Result<crate::scene::Prepared, String>) + Send,
     ) -> Result<InstantAdmission, String> {
@@ -1398,6 +1401,8 @@ impl BattleController {
                 score_limit: rules.score_limit,
                 reinforcement_percent: super::bench::reinforcement_percent().or(rules.reinforcement_percent),
                 heroes: Some(hero_settings(&hero)),
+                // The profile's career decides when a medal gives its bonus (Instant Action only).
+                career,
                 ..Default::default()
             };
             // The mission script composes the battle's description in a fraction
@@ -2061,6 +2066,7 @@ impl BattleController {
             chat,
             hud_lists_chat: false,
             hud_end_darkness: 0.,
+            career_recorded: false,
             leaving: Default::default(),
             rotation_told: false,
             frame_seconds: 0.,
@@ -2805,6 +2811,28 @@ impl BattleController {
         resources.shot_aim.borrow().clear_to_unit(origin, target, receiver.own.id as u32, enemy.key.0).then_some((assist, enemy.key.0))
     }
 
+    /// An Instant Action 2005 battle's end: the local player's medals join his profile's career,
+    /// once. A network battle's medals never do (the game's network battles keep no career).
+    fn record_career(&mut self, settings: &mut AppSettingsStore) {
+        if self.career_recorded
+            || self.playback.is_some()
+            || self.scoreboard_ctrl.model.state != BoardState::End
+            || self.authority.family() != bfe_family::GameFamily::Swbf2
+            || !matches!(self.authority, BattleAuthority::InstantAction { .. })
+        {
+            return;
+        }
+        self.career_recorded = true;
+        let Some(local) = self.scoreboard_port.inner.characters.iter().find(|c| c.local) else { return };
+        if local.tally.medals.iter().all(|n| *n == 0) {
+            return;
+        }
+        settings.player.swbf2_career.get_or_insert_with(Default::default).add(local.tally.medals);
+        if let Err(error) = settings.save_player() {
+            eprintln!("Could not keep the career's medals: {error}");
+        }
+    }
+
     /// Steps the battle simulation/network client and renders one complete frame into
     /// `self.scene.canvas.framebuffer`.
     ///
@@ -2847,6 +2875,7 @@ impl BattleController {
         let frame_timer=self.scene.bridge.r.core.profile.clock();
         self.scene.resolution_frame_begin();
         let dt = dt.clamp(0.0, 0.1);
+        self.record_career(settings);
         self.pause_page.save(settings);
         self.elapsed_s += elapsed_dt;
 
@@ -5087,7 +5116,7 @@ mod startup_policy_tests {
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
         let error = BattleController::prepare_instant_action(folder, request, 0, &BotSettings::default(),
-            "Player", textures, |_| panic!("setup draw sent a scene")).err().unwrap();
+            "Player", None, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
         let common: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("common/common.json")).unwrap()).unwrap();
         let label = |key| common["strings"][bfe_content::zero_hash::fnv1a_hex(key)].as_str().unwrap();
         let expected = format!("{} ({}) could not start. The battle ended in a draw.",
@@ -5220,7 +5249,7 @@ mod family_tests {
     fn prepare(request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
         let root = std::path::Path::new("/nonexistent/content");
-        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), "Pilot", textures, |_| {})
+        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), "Pilot", None, textures, |_| {})
             .err()
             .unwrap_or_default()
     }

@@ -169,6 +169,10 @@ pub struct PersistedPlayerSettings {
     /// (an earlier build ignores the key).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "host_settings")]
     pub host: Option<bfe_shell::screens::HostConfig>,
+    /// The profile's Battlefront II career: how many of each medal it has earned in Instant
+    /// Action (an earlier build keeps the key as it found it).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "swbf2_career")]
+    pub swbf2_career: Option<Swbf2Career>,
     /// Unknown top-level keys written by another build, preserved across saves so
     /// an older build does not lose a newer build's settings and vice versa.
     #[serde(flatten, deserialize_with = "extra_top_level_keys")]
@@ -187,6 +191,32 @@ fn extra_top_level_keys<'de, D: serde::Deserializer<'de>>(
 // A saved host section an earlier or later build wrote in another shape is dropped,
 // never the whole file.
 fn host_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bfe_shell::screens::HostConfig>, D::Error> {
+    let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+/// A profile's Battlefront II career, as the 2005 game's profile keeps it: how many of each
+/// medal (Gunslinger, Frenzy, Demolition, Technician, Marksman, Regulator, Endurance, Guardian,
+/// War Hero) it has earned. From 4 of a kind the player is a Veteran of it and earns its bonus
+/// with the medal, from 32 Elite (the medal takes three quarters of its count), from 64
+/// Legendary (the bonus is kept for good in Instant Action). Network battles never read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swbf2Career {
+    #[serde(default)]
+    pub medals: [u16; 9],
+}
+
+impl Swbf2Career {
+    /// Adds a battle's medals, each kind held at the most a count can be.
+    pub fn add(&mut self, medals: [u8; 9]) {
+        for (kept, earned) in self.medals.iter_mut().zip(medals) {
+            *kept = kept.saturating_add(u16::from(earned));
+        }
+    }
+}
+
+// A career an earlier or later build wrote in another shape is dropped, never the whole file.
+fn swbf2_career<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Swbf2Career>, D::Error> {
     let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
 }
@@ -223,6 +253,7 @@ impl Default for PersistedPlayerSettings {
             ia_random: false,
             ia_settings: BTreeMap::new(),
             host: None,
+            swbf2_career: None,
             extra: BTreeMap::new(),
         }
     }
@@ -1092,6 +1123,19 @@ mod tests {
 
     /// docs/invariants.md rule 9: starting and quitting without a change writes nothing, even for a
     /// file an older build wrote (its migrations apply in memory); the next change saves all of it.
+    #[test]
+    fn a_profile_keeps_its_2005_career_and_drops_one_of_another_shape() {
+        let mut kept: PersistedPlayerSettings =
+            serde_json::from_value(serde_json::json!({"swbf2Career": {"medals": [1, 2, 3, 4, 5, 6, 7, 8, 9]}})).unwrap();
+        kept.swbf2_career.as_mut().unwrap().add([1, 0, 0, 0, 0, 0, 0, 0, 255]);
+        let back = serde_json::to_value(&kept).unwrap();
+        assert_eq!((back["swbf2Career"]["medals"][0].as_u64(), back["swbf2Career"]["medals"][8].as_u64()), (Some(2), Some(264)));
+        let odd: PersistedPlayerSettings =
+            serde_json::from_value(serde_json::json!({"swbf2Career": "lots", "profileName": "Amber"})).unwrap();
+        assert_eq!((odd.swbf2_career, odd.profile_name.as_str()), (None, "Amber"));
+        assert!(serde_json::to_value(PersistedPlayerSettings::default()).unwrap().get("swbf2Career").is_none());
+    }
+
     #[test]
     fn a_launch_without_changes_leaves_the_player_file_untouched_until_an_edit() {
         let paths = test_paths();
