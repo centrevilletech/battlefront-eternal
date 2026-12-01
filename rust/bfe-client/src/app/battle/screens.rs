@@ -408,7 +408,7 @@ impl Live {
         self.prepare_team_labels(state);
         let cockpit = receiver.space.as_ref().and_then(|history|
             self.flight.sample(history, receiver.clock.shown, Some(camera), &self.screens.catalog));
-        // The end display's clock starts with the first tick that shows the result.
+        // The end display's clock starts with the earliest tick that shows the result.
         self.decided = state.score.outcome.map(|_| self.decided.unwrap_or(state.tick));
         self.screens.end = self.decided.and_then(|at| view::end_show(state, receiver, hud, at, fraction));
         let stats_due = self.screens.end.is_none_or(|end| end.stats_due());

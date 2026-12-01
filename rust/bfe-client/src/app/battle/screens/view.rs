@@ -126,7 +126,7 @@ pub(in crate::app::battle) fn phase(
 }
 
 /// The end display of a decided battle: the player's result and the seconds since the battle tick
-/// `decided` (the first one that showed the result) at `fraction` of the next tick.
+/// `decided` (the earliest one that showed the result) at `fraction` of the next tick.
 pub(in crate::app::battle) fn end_show(
     observed: &Observation,
     receiver: &Receiver,
