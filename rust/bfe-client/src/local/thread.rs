@@ -1097,6 +1097,19 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
     runtime.close();
 }
 
+/// A local battle's world animation clocks, from the world thread's slot to
+/// the receiver the scene and the client's own collision read them from.
+pub(crate) fn deliver_world_anim_clocks(slot: &PublicationSlot, receiver: &mut Receiver) {
+    match (slot.world_anim_clocks.as_deref(), receiver.world_anim_clocks.as_mut()) {
+        (Some(clocks), Some(held)) => {
+            held.clear();
+            held.extend_from_slice(clocks);
+        }
+        (Some(clocks), None) => receiver.world_anim_clocks = Some(clocks.to_vec()),
+        (None, _) => receiver.world_anim_clocks = None,
+    }
+}
+
 #[cfg(test)]
 mod queue_tests {
     use super::*;
@@ -1136,18 +1149,5 @@ mod queue_tests {
         let slot = queue.ready.pop_front().unwrap();
         queue.release_slot(slot);
         assert!(!queue.full());
-    }
-}
-
-/// A local battle's world animation clocks, from the world thread's slot to
-/// the receiver the scene and the client's own collision read them from.
-pub(crate) fn deliver_world_anim_clocks(slot: &PublicationSlot, receiver: &mut Receiver) {
-    match (slot.world_anim_clocks.as_deref(), receiver.world_anim_clocks.as_mut()) {
-        (Some(clocks), Some(held)) => {
-            held.clear();
-            held.extend_from_slice(clocks);
-        }
-        (Some(clocks), None) => receiver.world_anim_clocks = Some(clocks.to_vec()),
-        (None, _) => receiver.world_anim_clocks = None,
     }
 }
