@@ -44,10 +44,12 @@ pub fn input_codes_for(_family: bfe_family::GameFamily) -> Vec<String> {
 pub struct RegistryInput {
     pub classes: Vec<String>,
     pub weapons: Vec<String>,
+    pub award_weapons: Vec<String>,
     pub posts: Vec<String>,
     pub combat: Vec<(String, ContentValue)>,
-    /// The deployed registry (2005 deployables), numbered after `combat`.
+    /// The deployed registry (2005 deployables), numbered after `combat` (award weapons' entries included).
     pub deployed: Vec<(String, ContentValue)>,
+    pub extra_combat: usize,
 }
 impl RegistryInput {
     /// registryContent restricts sides to the mission before walking combat
@@ -77,14 +79,16 @@ impl RegistryInput {
         if let Some(props) = &battle.props { top.push(("props", props.clone())); }
         if let Some(vehicles) = &battle.vehicle_def { top.push(("vehicles", vehicles.clone())); }
         let walked = object(top);
-        let mut out = Self { combat: bfe_content::registry::combat_registry(&walked).map_err(error)?,
+        let (combat, base_combat) = bfe_content::registry::combat_registry_split(&walked).map_err(error)?;
+        let extra_combat = combat.len() - base_combat;
+        let mut out = Self { combat, extra_combat,
             deployed: bfe_content::registry::deployed_registry(&walked).map_err(error)?, ..Default::default() };
         for (_, side) in entries(Some(&sides)) {
             for (class, def) in entries(side.get("units")) {
                 out.classes.push(class.to_string());
                 for weapon in array(def.get("weapons")) { out.weapons.push(content_name(weapon.get("class"))?); }
-                // A 2005 soldier's award weapons, which a medal's bonus arms.
-                for weapon in array(def.get("awardWeapons")) { out.weapons.push(content_name(weapon.get("class"))?); }
+                // A 2005 soldier's award weapons append after the base weapon table.
+                for weapon in array(def.get("awardWeapons")) { out.award_weapons.push(content_name(weapon.get("class"))?); }
             }
         }
         // Vehicle classes join the infantry names after fielded sides. The
@@ -170,6 +174,7 @@ pub struct Registry {
     pub classes: Vec<String>, pub weapons: Vec<String>, pub posts: Vec<String>, pub combat_paths: Vec<String>,
     /// The deployed registry's paths, named beside the descriptor (never in it).
     pub deployed_paths: Vec<String>,
+    pub extra_weapons: usize, pub extra_combat: usize,
     /// The battle's game: it chooses the registry's held code table.
     pub family: bfe_family::GameFamily,
 }
@@ -178,14 +183,16 @@ impl Registry {
         names.into_iter().map(|n| n.value.map(|id| String::from_utf16_lossy(cx.strings.units(id)))
             .ok_or_else(|| error("invalid native registry result"))).collect()
     }
+    fn base_weapons(&self) -> &[String] { &self.weapons[..self.weapons.len().saturating_sub(self.extra_weapons)] }
+    fn base_combat(&self) -> &[String] { &self.combat_paths[..self.combat_paths.len().saturating_sub(self.extra_combat)] }
     /// Descriptor field order matters to JSON.stringify's registry check.
     pub fn descriptor(&self) -> Value {
-        json!({"combatDefinitions": self.combat_paths, "contentEpoch": 1, "classes": pairs(&self.classes),
-            "weapons": pairs(&self.weapons), "posts": pairs(&self.posts), "inputCodes": input_codes_for(self.family), "bindingProfiles": [[0, {}]]})
+        json!({"combatDefinitions": self.base_combat(), "contentEpoch": 1, "classes": pairs(&self.classes),
+            "weapons": pairs(self.base_weapons()), "posts": pairs(&self.posts), "inputCodes": input_codes_for(self.family), "bindingProfiles": [[0, {}]]})
     }
     pub fn descriptor_text(&self) -> Result<String, AdmitError> {
         Ok(format!("{{\"combatDefinitions\":{},\"contentEpoch\":1,\"classes\":{},\"weapons\":{},\"posts\":{},\"inputCodes\":{},\"bindingProfiles\":[[0,{{}}]]}}",
-            encode(&json!(self.combat_paths))?, encode(&json!(pairs(&self.classes)))?, encode(&json!(pairs(&self.weapons)))?, encode(&json!(pairs(&self.posts)))?, encode(&json!(input_codes_for(self.family)))?))
+            encode(&json!(self.base_combat()))?, encode(&json!(pairs(&self.classes)))?, encode(&json!(pairs(self.base_weapons())))?, encode(&json!(pairs(&self.posts)))?, encode(&json!(input_codes_for(self.family)))?))
     }
 }
 fn pairs(names: &[String]) -> Vec<(usize, &str)> { names.iter().enumerate().map(|(i, n)| (i + 1, n.as_str())).collect() }
@@ -427,9 +434,29 @@ pub fn create_registry(world: &mut World, cx: &mut Cx, input: &RegistryInput, ca
         tables.push(Registry::table(result.classes, cx)?);
     }
     let mut tables = tables.into_iter();
-    let registry = Registry { classes: tables.next().unwrap_or_default(), weapons: tables.next().unwrap_or_default(),
-        posts: tables.next().unwrap_or_default(), combat_paths: input.combat.iter().map(|(path, _)| path.clone()).collect(),
-        deployed_paths: input.deployed.iter().map(|(path, _)| path.clone()).collect(), family: cx.options.family };
+    let classes = tables.next().unwrap_or_default();
+    let mut weapons = tables.next().unwrap_or_default();
+    let base_weapons = weapons.len();
+    if !input.award_weapons.is_empty() {
+        let mut extra = input.award_weapons.clone();
+        extra.sort_by(|a, b| bfe_content::mission::utf16_cmp(a, b));
+        extra.dedup();
+        for name in extra {
+            if !weapons.contains(&name) {
+                weapons.push(name);
+            }
+        }
+        if weapons.len() > 0xffff {
+            return Err(error("entity registry capacity exceeded"));
+        }
+    }
+    let extra_weapons = weapons.len() - base_weapons;
+    let posts = tables.next().unwrap_or_default();
+    let registry = Registry { classes, weapons, posts,
+        combat_paths: input.combat.iter().map(|(path, _)| path.clone()).collect(),
+        deployed_paths: input.deployed.iter().map(|(path, _)| path.clone()).collect(),
+        extra_weapons, extra_combat: input.extra_combat,
+        family: cx.options.family };
     if registry.classes.is_empty() { return Err(error("entity registry has no classes")); }
     Ok(registry)
 }

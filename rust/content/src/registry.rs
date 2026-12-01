@@ -84,9 +84,18 @@ fn is_combat_definition(o: &Object) -> bool {
 
 /// createCombatRegistry(content): each definition's path (as
 /// JSON.stringify writes it) and the definition, by id - 1.
+/// Definitions reached only under `awardWeapons` follow the base definitions,
+/// so the base ids never move for older clients.
 pub fn combat_registry(content: &Value) -> Result<Vec<(String, Value)>, String> {
+    combat_registry_split(content).map(|(all, _)| all)
+}
+
+/// Like [`combat_registry`], also returning how many leading entries belong to
+/// the base (non-award) content walk.
+pub fn combat_registry_split(content: &Value) -> Result<(Vec<(String, Value)>, usize), String> {
     let mut out: Vec<(String, Value)> = Vec::new();
     let mut seen: HashSet<usize> = HashSet::new();
+    let mut deferred: Vec<(Vec<String>, Value)> = Vec::new();
     fn identity(v: &Value) -> Option<usize> {
         match v {
             Value::Object(o) => Some(Rc::as_ptr(o) as *const u8 as usize),
@@ -94,7 +103,14 @@ pub fn combat_registry(content: &Value) -> Result<Vec<(String, Value)>, String> 
             _ => None,
         }
     }
-    fn visit(value: &Value, path: &mut Vec<String>, seen: &mut HashSet<usize>, out: &mut Vec<(String, Value)>) -> Result<(), String> {
+    fn visit(
+        value: &Value,
+        path: &mut Vec<String>,
+        seen: &mut HashSet<usize>,
+        out: &mut Vec<(String, Value)>,
+        deferred: Option<&mut Vec<(Vec<String>, Value)>>,
+    ) -> Result<(), String> {
+        let mut deferred = deferred;
         // Only objects and arrays (a falsy or primitive value stops here).
         let Some(id) = identity(value) else { return Ok(()) };
         if seen.contains(&id) {
@@ -147,13 +163,24 @@ pub fn combat_registry(content: &Value) -> Result<Vec<(String, Value)>, String> 
                 _ => unreachable!(),
             };
             path.push(key);
-            visit(&child, path, seen, out)?;
+            if matches!(value, Value::Object(_)) && path.last().is_some_and(|k| k == "awardWeapons") {
+                if let Some(list) = deferred.as_deref_mut() {
+                    list.push((path.clone(), child));
+                    path.pop();
+                    continue;
+                }
+            }
+            visit(&child, path, seen, out, deferred.as_deref_mut())?;
             path.pop();
         }
         Ok(())
     }
-    visit(content, &mut Vec::new(), &mut seen, &mut out)?;
-    Ok(out)
+    visit(content, &mut Vec::new(), &mut seen, &mut out, Some(&mut deferred))?;
+    let base = out.len();
+    for (mut path, child) in deferred {
+        visit(&child, &mut path, &mut seen, &mut out, None)?;
+    }
+    Ok((out, base))
 }
 
 /// The deployed registry: the 2005 deployables' definitions the combat
@@ -263,8 +290,13 @@ pub struct EntityRegistry {
     pub classes: Vec<String>,
     pub weapons: Vec<String>,
     pub posts: Vec<String>,
-    /// The deployed registry (`deployed_registry`): id = combat.len() + index + 1.
+    /// The deployed registry (`deployed_registry`): id = combat.len() + index + 1 (after the
+    /// award weapons' combat definitions too).
     pub deployed: Vec<(String, Value)>,
+    /// Trailing entries appended for 2005 award weapons (kept out of the core
+    /// descriptor so base ids never shift for older clients).
+    pub extra_weapons: usize,
+    pub extra_combat: usize,
 }
 
 impl EntityRegistry {
@@ -277,6 +309,16 @@ impl EntityRegistry {
     /// only then are its ids after the combat registry's used.
     pub fn deployed_named(&self, named: &[String]) -> bool {
         named.len() == self.deployed.len() && named.iter().zip(&self.deployed).all(|(a, (b, _))| a == b)
+    }
+
+    /// The base weapon table published in `entity-registry` (ids `1..=len`).
+    pub fn base_weapons(&self) -> &[String] {
+        &self.weapons[..self.weapons.len().saturating_sub(self.extra_weapons)]
+    }
+
+    /// The base combat definitions published in `entity-registry` (ids `1..=len`).
+    pub fn base_combat(&self) -> &[(String, Value)] {
+        &self.combat[..self.combat.len().saturating_sub(self.extra_combat)]
     }
 }
 
@@ -304,12 +346,16 @@ pub fn entity_registry(c: &Content) -> Result<EntityRegistry, String> {
     let content = registry_content(c);
     let mut classes: Vec<Option<Value>> = Vec::new();
     let mut weapons: Vec<Option<Value>> = Vec::new();
+    let mut award_weapons: Vec<Option<Value>> = Vec::new();
     if let Some(sides) = content.get("sides").and_then(Value::as_object) {
         for side in sides.values() {
             for (class, def) in side.get("units").and_then(Value::as_object).map(|o| o.entries().collect::<Vec<_>>()).unwrap_or_default() {
                 classes.push(Some(Value::str(class)));
                 for weapon in def.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
                     weapons.push(weapon.get("class").cloned());
+                }
+                for weapon in def.get("awardWeapons").and_then(Value::as_array).unwrap_or(&[]) {
+                    award_weapons.push(weapon.get("class").cloned());
                 }
             }
         }
@@ -332,12 +378,65 @@ pub fn entity_registry(c: &Content) -> Result<EntityRegistry, String> {
         }
     }
     let classes = table(classes)?;
-    let weapons = table(weapons)?;
+    let mut weapons = table(weapons)?;
+    let base_weapons = weapons.len();
+    for name in table(award_weapons)? {
+        if !weapons.contains(&name) {
+            weapons.push(name);
+        }
+    }
+    if weapons.len() > 0xffff {
+        return Err("entity registry capacity exceeded".into());
+    }
+    let extra_weapons = weapons.len() - base_weapons;
     let posts = table(post_names(c))?;
     if classes.is_empty() {
         return Err("entity registry has no classes".into());
     }
-    let combat = combat_registry(&content)?;
+    let (combat, base_combat) = combat_registry_split(&content)?;
+    let extra_combat = combat.len() - base_combat;
     let deployed = deployed_registry(&content)?;
-    Ok(EntityRegistry { combat, classes, weapons, posts, deployed })
+    Ok(EntityRegistry { combat, classes, weapons, posts, deployed, extra_weapons, extra_combat })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn award_weapons_append_after_base_combat_definitions_without_shifting_base_ids() {
+        let base_json = crate::json::parse(r#"{
+            "sides": {
+                "rep": {
+                    "units": {
+                        "rifleman": {
+                            "weapons": [{"class": "rep_rifle", "ordnance": {"base": "bolt", "Velocity": 100, "LifeSpan": 1}}]
+                        }
+                    }
+                }
+            }
+        }"#).unwrap();
+        let with_awards = crate::json::parse(r#"{
+            "sides": {
+                "rep": {
+                    "units": {
+                        "rifleman": {
+                            "weapons": [{"class": "rep_rifle", "ordnance": {"base": "bolt", "Velocity": 100, "LifeSpan": 1}}],
+                            "awardWeapons": [{"class": "rep_award_rifle", "ordnance": {"base": "bolt", "Velocity": 300, "LifeSpan": 0.8}}]
+                        }
+                    }
+                }
+            }
+        }"#).unwrap();
+        let (base_only, base_n) = combat_registry_split(&base_json).unwrap();
+        let (all, split_n) = combat_registry_split(&with_awards).unwrap();
+        assert_eq!(base_n, base_only.len());
+        assert_eq!(split_n, base_n);
+        assert_eq!(all.len(), base_n + 1);
+        assert_eq!(
+            all[..split_n].iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            base_only.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        );
+        assert!(all[split_n].0.contains("awardWeapons"));
+    }
 }

@@ -266,7 +266,7 @@ pub struct Replicas {
 /// own copy of the content.
 pub(crate) fn registry_descriptor(registry: &bfe_content::registry::EntityRegistry, family: bfe_family::GameFamily) -> serde_json::Value {
     let table = |names: &[String]| names.iter().enumerate().map(|(i, n)| serde_json::json!([i + 1, n])).collect::<Vec<_>>();
-    serde_json::json!({"contentEpoch":1,"combatDefinitions":registry.combat.iter().map(|(p,_)|p).collect::<Vec<_>>(),"classes":table(&registry.classes),"weapons":table(&registry.weapons),"posts":table(&registry.posts),"inputCodes":crate::input_family::WireInputs::new(family).codes(),"bindingProfiles":[[0,{}]]})
+    serde_json::json!({"contentEpoch":1,"combatDefinitions":registry.base_combat().iter().map(|(p,_)|p).collect::<Vec<_>>(),"classes":table(&registry.classes),"weapons":table(registry.base_weapons()),"posts":table(&registry.posts),"inputCodes":crate::input_family::WireInputs::new(family).codes(),"bindingProfiles":[[0,{}]]})
 }
 impl Replicas {
     pub(crate) fn reserve_space_fleet(&mut self, slots: usize) {

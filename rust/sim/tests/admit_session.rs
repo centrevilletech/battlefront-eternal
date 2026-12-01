@@ -67,7 +67,7 @@ fn source_definitions_keep_owner_order_and_object_identity() {
 
 #[test]
 fn welcome_text_matches_property_order_and_escaping() {
-    let registry = Registry { classes: vec!["quote\"\\\n".into()], weapons: Vec::new(), posts: Vec::new(), combat_paths: vec!["[\"sides\",\"a\"]".into()], deployed_paths: Vec::new(), family: Default::default() };
+    let registry = Registry { classes: vec!["quote\"\\\n".into()], weapons: Vec::new(), posts: Vec::new(), combat_paths: vec!["[\"sides\",\"a\"]".into()], ..Default::default() };
     let player = LocalPlayer { unit_id: 7, generation: 2.0, team: 1.0, class_name: "quote\"\\\n".into(), team_select: true, ..Default::default() };
     let packets = Session::welcome(&registry, &player).unwrap();
     assert_eq!(packets[1], r#"{"type":"welcome","epoch":1,"snapshotMode":"snapshot-delta-v1","unitId":7,"playerId":7,"generation":2,"team":1,"className":"quote\"\\\n","spectator":false,"teamSelect":true,"tick":0}"#);

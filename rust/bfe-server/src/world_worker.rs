@@ -840,10 +840,10 @@ fn load_entity_registry(
             .collect()
     };
     let descriptor = json!({
-        "combatDefinitions": registry.combat.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+        "combatDefinitions": registry.base_combat().iter().map(|(p, _)| p).collect::<Vec<_>>(),
         "contentEpoch": content_epoch,
         "classes": table(&registry.classes),
-        "weapons": table(&registry.weapons),
+        "weapons": table(registry.base_weapons()),
         "posts": table(&registry.posts),
         "inputCodes": input_tables(family).0,
         "bindingProfiles": [[0, {}]],
