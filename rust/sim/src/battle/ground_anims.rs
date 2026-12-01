@@ -354,6 +354,8 @@ mod call_tests {
         world.battle.ground_anims = Some(Box::new(GroundAnims { anims: platform() }));
         assert!(world.world_animation_call("LAVA_BRIDGE_RAISE", AnimationCall::Play));
         assert!(!world.world_animation_call("no_such_group", AnimationCall::Play));
-        assert!(world.world_animation_clocks(&mut clocks) && clocks.is_empty(), "nothing placed before a tick");
+        // Played, not yet stepped: playing from the battle's tick 0.
+        assert!(world.world_animation_clocks(&mut clocks));
+        assert_eq!(clocks, [(0, 1, 0)]);
     }
 }
