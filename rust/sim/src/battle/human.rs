@@ -34,6 +34,8 @@ pub enum Command {
     Spawn(HumanPick),
     Suicide,
     Cancel,
+    /// Change unit at the command post he stands in (the Enter/Use key and his deployment screen), alive.
+    Change(StrId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -58,6 +60,10 @@ impl Command {
         let valid = |id| (1..=64).contains(&strings.units(id).len());
         (valid(class_name) && post.is_none_or(valid)).then_some(Self::Spawn(HumanPick { class_name, post }))
     }
+
+    pub fn change(class_name: StrId, strings: &Strings) -> Option<Self> {
+        (1..=64).contains(&strings.units(class_name).len()).then_some(Self::Change(class_name))
+    }
 }
 
 /// The game's HumanSpawn world. Calls that can kill, spawn or change team
@@ -76,6 +82,11 @@ pub trait World {
     fn spawn(&mut self, s: &mut HumanSpawn, events: &mut Vec<Event>, choice: &HumanPick);
     fn ready(&mut self, s: &mut HumanSpawn, events: &mut Vec<Event>, choice: &HumanPick) -> bool;
     fn kill(&mut self, s: &mut HumanSpawn, events: &mut Vec<Event>);
+    /// Change unit at the post he stands in: his soldier leaves without a death; the post the new class is
+    /// to spawn at, none when the rule does not allow it.
+    fn change(&mut self, _s: &mut HumanSpawn, _events: &mut Vec<Event>, _class_name: StrId) -> Option<StrId> {
+        None
+    }
     fn cancel(&mut self, s: &mut HumanSpawn, events: &mut Vec<Event>);
     /// The warning when the roster or the world's loaded classes refuse.
     fn rejected(&mut self, s: &mut HumanSpawn, events: &mut Vec<Event>, class_name: StrId, team: f64);
@@ -212,6 +223,14 @@ pub fn apply(s: &mut HumanSpawn, events: &mut Vec<Event>, entry: &Command, world
         if !world.dead() { world.kill(s, events); }
         return;
     }
+    if let Command::Change(class_name) = *entry {
+        if !world.dead() && !world.over() && s.auto.is_none() {
+            if let Some(post) = world.change(s, events, class_name) {
+                s.pending = Some(HumanPick { class_name, post: Some(post) });
+            }
+        }
+        return;
+    }
     if s.auto.is_some() || world.over() { return; }
     match entry {
         Command::Team(team) => {
@@ -224,7 +243,7 @@ pub fn apply(s: &mut HumanSpawn, events: &mut Vec<Event>, entry: &Command, world
             s.pending = None;
             world.cancel(s, events);
         }
-        Command::Suicide => unreachable!(),
+        Command::Suicide | Command::Change(_) => unreachable!(),
     }
 }
 

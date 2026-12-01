@@ -18,6 +18,8 @@ pub trait PlayerServices: SpawningWorld {
     fn linked(&mut self,s:&mut Store,unit:Ref<Unit>,character:Option<Ref<Character>>);
     fn retarget(&mut self,s:&mut Store,team:f64);
     fn kill_player(&mut self,s:&mut Store,events:&mut Vec<Event>);
+    /// Change unit at the post he stands in (the soldier leaves quietly); the post the new class is to spawn at.
+    fn change_player(&mut self,_s:&mut Store,_events:&mut Vec<Event>,_class:StrId)->Option<StrId> {None}
     fn changed(&mut self,s:&Store,character:Option<Ref<Character>>);
     fn rejected(&mut self,class:StrId,team:f64);
 }
@@ -156,6 +158,10 @@ impl<S:PlayerServices> human_owned::Services for Context<'_,S> {
         self.services.changed(s,Some(r));s.character.get(r).unwrap().spawn.as_ref().unwrap().ready
     }
     fn kill(&mut self,s:&mut Store,events:&mut Vec<Event>) {if !self.dead(s) {self.services.kill_player(s,events);}}
+    fn change(&mut self,s:&mut Store,events:&mut Vec<Event>,class:StrId)->Option<StrId> {
+        if self.dead(s) || !self.prepared.classes.contains(&class) {return None;}
+        self.services.change_player(s,events,class)
+    }
     fn cancel(&mut self,s:&mut Store,_:&mut Vec<Event>) {
         if !self.prepared.classic {return;}let Some(r)=self.character(s) else{return};
         let c=s.character.get_mut(r).unwrap();if c.unit.is_none() {if let Some(sp)=&mut c.spawn {sp.ready=false;}}

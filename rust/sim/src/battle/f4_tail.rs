@@ -930,6 +930,7 @@ impl State {
                     .and_then(|class| Command::spawn(class, c.post, strings)),
                 HsCommandKind::Suicide => Some(Command::Suicide),
                 HsCommandKind::Cancel => Some(Command::Cancel),
+                HsCommandKind::Change => c.class_name.and_then(|class| Command::change(class, strings)),
             };
             if let Some(command) = command {
                 self.commands.push(command);

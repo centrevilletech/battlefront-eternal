@@ -54,7 +54,8 @@
       "team",
       "spawn",
       "suicide",
-      "cancel"
+      "cancel",
+      "change"
     ],
     "BrOperation": [
       "update",
