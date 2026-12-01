@@ -4,12 +4,15 @@
 //!
 //! - Battlefront (2004): the post's own `displayName` from the map data
 //!   ("PALACE", "REAR FLANK"), already in the language of the player's copy.
-//! - Battlefront II (2005): the game names a post by its number. The spawn
-//!   screen's map prints that number beside each post that asks for it, and
-//!   the legend reads "Command Post". The number is the post's own HUD index
-//!   property; a post without one takes the lowest number still free, in the
-//!   mission's order. Messages and captions read "Command Post 3", the
-//!   game's own word in the player's language with that number.
+//! - Battlefront II (2005), a shipped map: the post's place name from
+//!   `post_names_2005.tsv` ("Cantina", "Hangar 10"), in Classic and
+//!   Enhanced alike. The original spawn map prints only numbers; players
+//!   asked for names.
+//! - Battlefront II, any other post (a mod map): the game's own number. The
+//!   number is the post's own HUD index property; a post without one takes
+//!   the lowest number still free, in the mission's order. Messages and
+//!   captions read "Command Post 3", the game's own word in the player's
+//!   language, and the map prints the number where the post asks for it.
 //! - A post the data leaves unnamed (a mod map, a 2004 post whose name is
 //!   only its system name): the words of its key when it has any
 //!   (`cp_cantina` -> "CANTINA"), else "COMMAND POST n", numbered in the
@@ -61,18 +64,39 @@ pub fn template_2005(key: &str) -> &'static str {
     }
 }
 
-/// Each post's names. `word` is the game's own "Command Post" in the
-/// player's language.
-pub fn post_names(family: GameFamily, posts: &[PostFacts], word: &str) -> Vec<PostName> {
+/// The place names of every post of the shipped 2005 maps (`map`, post
+/// object name, name), the same in every mode that uses the post.
+const NAMES_2005: &str = include_str!("post_names_2005.tsv");
+
+/// A shipped 2005 post's place name (English in every language).
+pub fn name_2005(map: &str, post: &str) -> Option<&'static str> {
+    NAMES_2005
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            Some((cols.next()?, cols.next()?, cols.next()?))
+        })
+        .find(|(m, p, _)| m.eq_ignore_ascii_case(map) && p.eq_ignore_ascii_case(post))
+        .map(|(_, _, name)| name)
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// Each post's names on `map`. `word` is the game's own "Command Post" in
+/// the player's language.
+pub fn post_names(family: GameFamily, map: &str, posts: &[PostFacts], word: &str) -> Vec<PostName> {
     let word = word.trim();
     let word = if word.is_empty() { "Command Post" } else { word };
     match family {
         GameFamily::Swbf2 => numbered(posts)
             .into_iter()
             .zip(posts)
-            .map(|(number, post)| PostName {
-                title: format!("{word} {number}"),
-                map: if post.show_index { number.to_string() } else { String::new() },
+            .map(|(number, post)| match name_2005(map, &post.name) {
+                Some(name) => PostName { title: name.to_string(), map: name.to_string() },
+                None => PostName {
+                    title: format!("{word} {number}"),
+                    map: if post.show_index { number.to_string() } else { String::new() },
+                },
             })
             .collect(),
         _ => posts
@@ -208,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_2004_post_reads_its_own_name() {
-        let names = post_names(GameFamily::Swbf1, &[post("cp2", "PALACE", None, false), post("cp4", "REAR FLANK", None, false), post("cp5", "BETA1", None, false)], "COMMAND POST");
+        let names = post_names(GameFamily::Swbf1, "nab2", &[post("cp2", "PALACE", None, false), post("cp4", "REAR FLANK", None, false), post("cp5", "BETA1", None, false)], "COMMAND POST");
         assert_eq!(names.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["PALACE", "REAR FLANK", "BETA1"]);
         assert_eq!(names[1].map, "REAR FLANK", "the 2004 maps print the same name");
     }
@@ -238,12 +262,45 @@ mod tests {
     }
 
     #[test]
+    fn a_shipped_2005_post_reads_its_place_name_in_every_mode() {
+        let names = post_names(
+            GameFamily::Swbf2,
+            "pol1",
+            &[post("cp2con", "", Some(3), true), post("CP5Con", "", Some(1), true), post("cp9", "", None, true)],
+            "Command Post",
+        );
+        assert_eq!(names[0], PostName { title: "Medical Bay".into(), map: "Medical Bay".into() });
+        assert_eq!(names[1].title, "Docking Control", "the table is read whatever the key's case");
+        assert_eq!(names[2], PostName { title: "Command Post 2".into(), map: "2".into() }, "a post the table lacks keeps its number");
+        assert_eq!(name_2005("tat2", "cp3"), Some("Cantina"));
+        assert_eq!(name_2005("uta1", "con_cp5"), Some("Hangar 10"));
+        assert_eq!(name_2005("spa3", "cp1"), Some("Republic Hangar"));
+    }
+
+    #[test]
+    fn the_2005_table_holds_short_real_names() {
+        let rows: Vec<Vec<&str>> = NAMES_2005.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
+        assert!(rows.len() > 300, "every shipped map's posts are named");
+        for row in &rows {
+            assert_eq!(row.len(), 3, "map, post, name: {row:?}");
+            assert!(has_words(row[2]), "a real name, never a key: {row:?}");
+            assert!(row[2].len() <= 30, "short enough for a map label: {row:?}");
+            assert_eq!(row[1], row[1].to_lowercase(), "post keys in lower case: {row:?}");
+        }
+        let mut maps: Vec<&str> = rows.iter().map(|r| r[0]).collect();
+        maps.dedup();
+        for map in ["cor1", "dag1", "dea1", "end1", "fel1", "geo1", "hot1", "kam1", "kas2", "mus1", "myg1", "nab2", "pol1", "tan1", "tat2", "tat3", "uta1", "yav1", "spa1", "spa3", "spa6", "spa7", "spa8", "spa9"] {
+            assert!(maps.contains(&map), "{map} has names");
+        }
+    }
+
+    #[test]
     fn the_2005_posts_take_the_numbers_the_stock_spawn_map_prints() {
         // Polis Massa Conquest, in the mission's order, and the numbers the
         // stock 2005 spawn screen prints beside them.
         let pol = [("cp2con", 3), ("cp6con", 6), ("cp5con", 1), ("cp4con", 5), ("cp1con", 4), ("cp3con", 2)];
         let posts: Vec<_> = pol.iter().map(|(n, i)| post(n, "", Some(*i), true)).collect();
-        let names = post_names(GameFamily::Swbf2, &posts, "Command Post");
+        let names = post_names(GameFamily::Swbf2, "co2", &posts, "Command Post");
         for ((_, number), name) in pol.iter().zip(&names) {
             assert_eq!(name.map, number.to_string());
             assert_eq!(name.title, format!("Command Post {number}"));
@@ -255,7 +312,7 @@ mod tests {
         // Kashyyyk Conquest: cp4con 3 and cp5con 4 carry their numbers;
         // the stock screen prints 1 by cp1con and 2 by cp3con.
         let posts = [post("cp4con", "", Some(3), true), post("cp1con", "", None, true), post("cp3con", "", None, true), post("cp5con", "", Some(4), true)];
-        let names = post_names(GameFamily::Swbf2, &posts, "Poste commandement");
+        let names = post_names(GameFamily::Swbf2, "co2", &posts, "Poste commandement");
         let maps: Vec<_> = names.iter().map(|n| n.map.as_str()).collect();
         assert_eq!(maps, ["3", "1", "2", "4"]);
         assert_eq!(names[1].title, "Poste commandement 1", "the word comes from the player's own copy");
@@ -263,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_2005_post_the_map_leaves_unnumbered_has_no_map_label() {
-        let names = post_names(GameFamily::Swbf2, &[post("cp1ctf", "", None, false)], "");
+        let names = post_names(GameFamily::Swbf2, "co2", &[post("cp1ctf", "", None, false)], "");
         assert_eq!(names[0], PostName { title: "Command Post 1".into(), map: String::new() });
     }
 
