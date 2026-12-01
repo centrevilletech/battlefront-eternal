@@ -246,7 +246,7 @@ impl Player {
         self.backward = sample.backward;
         let rig = &c.animation.rig;
         let speed = s.velocity[0].hypot(s.velocity[2]);
-        let upper_action = sample.action.is_some_and(|action| {
+        let fresh_upper_action = sample.action.is_some_and(|action| {
             if sample.combo_action {
                 !action.full_body && (speed > 0.3 || s.air != super::state::Air::Ground)
             } else {
@@ -260,6 +260,14 @@ impl Player {
                 ) && (speed > 1e-4 || s.air != super::state::Air::Ground || action.stood)
             }
         });
+        // A throw that started over the gait stays over the gait until it
+        // ends: the speed crossing zero while it plays (a soldier who
+        // throws on the run and stops mid-throw) must not move it to the
+        // whole body half-way through its clip. A throw that started
+        // standing still takes the gait as soon as the soldier moves.
+        let continuing = !sample.combo_action
+            && same_action_continues(self.key, s.weapon, sample.action, sample.action_time, self.last_action_time);
+        let upper_action = fresh_upper_action || (continuing && self.upper_action);
         // Gates every pitch of the body; the torso also needs a gun or an action that aims.
         let aims_gate = s.seat.is_none()
             && s.choke_clip.is_none()
@@ -886,6 +894,22 @@ fn between(mut a: Local, b: Local, t: f64) -> Local {
     a
 }
 
+/// Whether `action` is the same action the last frame played, still
+/// running forward: the same weapon and row, and a time that has not
+/// gone back (a restarted throw of the same row starts its time over).
+fn same_action_continues(
+    key: Option<(usize, Row, Option<Row>)>,
+    weapon: usize,
+    action: Option<Row>,
+    action_time: f64,
+    last_action_time: f64,
+) -> bool {
+    matches!(
+        (key, action),
+        (Some((held, _, Some(old))), Some(new)) if held == weapon && old == new
+    ) && action_time + 1e-6 >= last_action_time
+}
+
 #[cfg(test)]
 mod offhand_tests {
     use super::*;
@@ -895,6 +919,25 @@ mod offhand_tests {
     };
     use bfe_content::{actor::build_actor, json, zero_hash};
     use serde_json::json as j;
+
+    #[test]
+    fn a_throw_continues_only_as_the_same_action_running_forward() {
+        let gait = Row::default();
+        let toss = Row { base: Some(7), ..Row::default() };
+        let other = Row { base: Some(9), ..Row::default() };
+        let key = Some((3, gait, Some(toss)));
+        // Same weapon and row, time moving forward: the same throw.
+        assert!(same_action_continues(key, 3, Some(toss), 0.40, 0.39));
+        assert!(same_action_continues(key, 3, Some(toss), 0.39, 0.39));
+        // A restarted throw of the same row starts its time over.
+        assert!(!same_action_continues(key, 3, Some(toss), 0.02, 0.39));
+        // Another weapon, another row, or no action: a new action.
+        assert!(!same_action_continues(key, 4, Some(toss), 0.40, 0.39));
+        assert!(!same_action_continues(key, 3, Some(other), 0.40, 0.39));
+        assert!(!same_action_continues(key, 3, None, 0.40, 0.39));
+        assert!(!same_action_continues(None, 3, Some(toss), 0.40, 0.39));
+        assert!(!same_action_continues(Some((3, gait, None)), 3, Some(toss), 0.40, 0.39));
+    }
 
     #[test]
     fn animal_seat_places_pelvis_on_saddle_and_cancels_baked_ride_root_offset() {
