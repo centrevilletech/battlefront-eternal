@@ -127,8 +127,13 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     }
     fn settle_spawn(&mut self,at:[f64;3])->[f64;3] {
         let world=f3::collision_world_in(&self.w.units);
-        let ground=crate::collision::spheres::ground(&mut self.w.collision.state,world,at[0],at[2],1e4).map(|(height,_)|height);
-        settle_spawn(ground,at)
+        use crate::units::native::fixed_cast_in;
+        let w=&mut *self.w;
+        // Above: anything but the terrain, of any category; below: what a soldier stands on.
+        let roof=fixed_cast_in(w,world,at,[0.0,1.0,0.0],10.0,u8::MAX,true).is_some();
+        let top=[at[0],at[1]+9.9,at[2]];
+        let floor=if roof {None} else {fixed_cast_in(w,world,top,[0.0,-1.0,0.0],20.0,bfe_content::collision::mask::SOLDIER,false)};
+        settle_spawn(roof,floor,at)
     }
     fn cast_spawn(&mut self,from:Vector3,direction:Vector3,span:f64,body:Ref<Body>)->Option<Vector3> {
         crate::units::native::ordnance_cast_in(self.w, f3::collision_world_in(&self.w.units),array(from),array(direction),span,Some(body),true,false)
@@ -353,13 +358,14 @@ pub(super) fn object_state(w:&Root, s: &Store, object: &ObjectHandle) -> RuleRes
         Ok(ObjectState { alive, team, health })
     }
 
-/// The 2005 game sets a soldier down on the first floor under his spawn point (after a short cast up). Of that rule
-/// this keeps what our collision reproduces faithfully: a point under the terrain (`ground`, the terrain's height
-/// there) comes up onto it, as the game's spawns at Dagobah's capture the flag post do; any other point stays as
-/// authored.
-pub(crate) fn settle_spawn(ground: Option<f64>, at: [f64;3]) -> [f64;3] {
-    match ground {
-        Some(height) if at[1] < height => [at[0], height, at[2]],
+/// The 2005 game's spawn placement: from the spawn point a cast 10 m up (to just under a roof, else 9.9 m), then a
+/// cast 20 m down onto the first floor. Where a roof of any kind is within the 10 m (`roof`), this keeps the point
+/// as authored (our collision's faces do not tell a roof from a floor as the game's do); in the open, the point is
+/// set on the floor found 9.9 m above it and down (`floor`, its distance from there). A point under the terrain in
+/// the open (Dagobah's capture the flag post) so comes up onto the ground, as the game's spawns there do.
+pub(crate) fn settle_spawn(roof: bool, floor: Option<f64>, at: [f64;3]) -> [f64;3] {
+    match floor {
+        Some(d) if !roof => [at[0], at[1] + 9.9 - d, at[2]],
         _ => at,
     }
 }
@@ -369,15 +375,17 @@ mod settle_tests {
     use super::settle_spawn;
 
     #[test]
-    fn a_spawn_point_under_the_terrain_comes_up_onto_it() {
-        // Dagobah: the point 6.2 m under the terrain (1.89).
-        assert_eq!(settle_spawn(Some(1.89), [-35.54, -4.35, -35.54]), [-35.54, 1.89, -35.54]);
+    fn a_spawn_point_under_the_terrain_in_the_open_comes_up_onto_it() {
+        // Dagobah: the point 6.2 m under the terrain (1.89); from 9.9 m up the terrain is 3.66 m down.
+        let at = settle_spawn(false, Some(9.9 - 6.24), [-35.54, -4.35, -35.54]);
+        assert!((at[1] - 1.89).abs() < 1e-9, "{at:?}");
+        // On the ground in the open: the same height.
+        assert!((settle_spawn(false, Some(9.9 + 0.01), [0.0, 3.78, 0.0])[1] - 3.77).abs() < 1e-9);
     }
 
     #[test]
-    fn any_other_spawn_point_stays_as_authored() {
-        assert_eq!(settle_spawn(Some(3.768), [-47.2, 3.78, -78.4]), [-47.2, 3.78, -78.4]);
-        assert_eq!(settle_spawn(Some(1.0), [0.0, 23.73, 0.0]), [0.0, 23.73, 0.0], "on a building over the terrain");
-        assert_eq!(settle_spawn(None, [1.0, 2.0, 3.0]), [1.0, 2.0, 3.0], "no terrain there");
+    fn a_spawn_point_under_a_roof_or_over_nothing_stays_as_authored() {
+        assert_eq!(settle_spawn(true, None, [0.0, 23.73, 0.0]), [0.0, 23.73, 0.0], "in a hall (Polis Massa, Echo Base)");
+        assert_eq!(settle_spawn(false, None, [1.0, 2.0, 3.0]), [1.0, 2.0, 3.0], "no floor within reach");
     }
 }
