@@ -1532,9 +1532,10 @@ impl Core {
         self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_failed())
     }
 
-    /// A 2005 objective walk failed: the game's failed walk reads as arrived, but the bot is not at its post. It
-    /// waits two seconds (the game's walk retry), then walks again from where it stands; the third failure in a row
-    /// to the same post asks for another one.
+    /// A 2005 patrol walk to the centre of a post the team does not hold failed (the game's failed walk reads as
+    /// arrived). The bot waits two seconds, then walks again from where it stands; the third failure in a row to the
+    /// same post asks for another one. (An approach walk that fails asks for another post at once, as the game's
+    /// trooper agent does.)
     fn swbf2_walk_again<W:AiWorld+?Sized>(&mut self, w: &W, ci: usize) -> WalkAgain {
         let now = self.now(w);
         self.objective_mut(ci).map_or(WalkAgain::Wait, |o| walk_again(o, now))
@@ -2070,14 +2071,10 @@ impl Core {
                 let arrived = self.arrived(w, ci, offset);
                 let helper_arrived = self.controllers[ci].agent.as_ref().map(|a| a.helper_arrived()).unwrap_or(false);
                 if self.options.swbf2 && !arrived && helper_arrived && self.walk_failed(ci) {
-                    match self.swbf2_walk_again(w, ci) {
-                        WalkAgain::Wait => self.aim(w, ci, 0.0, None),
-                        WalkAgain::Again => self.approach(w, d, ci),
-                        WalkAgain::Elsewhere => {
-                            if self.request_objective(w, d, ci, true).is_none() {
-                                self.approach(w, d, ci);
-                            }
-                        }
+                    // The game's trooper agent ends its approach the moment its walk arrived and failed, and the
+                    // Conquest goal picks another post: no wait and no second walk to the same one.
+                    if self.request_objective(w, d, ci, true).is_none() {
+                        self.approach(w, d, ci);
                     }
                 } else if !arrived && !helper_arrived {
                     if self.objective_moved(&*w, ci) {
@@ -2161,14 +2158,10 @@ impl Core {
                 let offset = self.objective(ci).map(|o| o.offset);
                 let helper_arrived = self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_arrived());
                 if self.options.swbf2 && helper_arrived && self.walk_failed(ci) && !self.arrived(w, ci, offset) {
-                    match self.swbf2_walk_again(w, ci) {
-                        WalkAgain::Wait => self.aim(w, ci, 0.0, None),
-                        WalkAgain::Again => self.approach(w, d, ci),
-                        WalkAgain::Elsewhere => {
-                            if self.request_objective(w, d, ci, true).is_none() {
-                                self.approach(w, d, ci);
-                            }
-                        }
+                    // The game's trooper agent ends its approach the moment its walk arrived and failed, and the
+                    // Conquest goal picks another post: no wait and no second walk to the same one.
+                    if self.request_objective(w, d, ci, true).is_none() {
+                        self.approach(w, d, ci);
                     }
                 } else if self.can_snipe(w, d, ci) {
                     self.request_state(Owner::Agent(ci), 4.0);
