@@ -1909,11 +1909,12 @@ impl Bank {
             offer.state = fnv(&offer.payload);
         }
 
-        // 3. World animation clocks (`0x0213`, id = 0).
+        // 3. World animation clocks (`0x0213`, id = 0): each group's as a client
+        // applying them in the groups' order follows (`record_clock`).
         self.clocks_scratch.clear();
         let group_count = space.world_anims.group_count().min(MAX_ANIM_GROUPS);
         for g in 0..group_count {
-            if let Some(clock) = space.world_anims.group_clock(g, tick) {
+            if let Some(clock) = space.world_anims.record_clock(g, tick) {
                 self.clocks_scratch.push(clock);
             }
         }

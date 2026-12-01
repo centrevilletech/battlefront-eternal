@@ -80,6 +80,13 @@ pub struct SpaceWorldAnims {
     /// Pre-allocated scratch: the paused groups that place objects, in the
     /// order they apply.
     paused_order: Vec<usize>,
+    /// Pre-allocated scratch per object: the group that placed it last this
+    /// tick (`usize::MAX` for none).
+    placed_by: Vec<usize>,
+    /// Per group: whether a client applying the Space record's groups in
+    /// their own order puts every object it binds where this tick did
+    /// ([`Self::record_clock`]).
+    followable: Vec<bool>,
 }
 
 /// Interpolates a published pair without borrowing the simulation during drawing.
@@ -220,6 +227,8 @@ impl SpaceWorldAnims {
             hierarchy_disabled: vec![false; n],
             touched: vec![false; n],
             paused_order: Vec::with_capacity(anims.groups.len()),
+            placed_by: vec![usize::MAX; n],
+            followable: vec![true; anims.groups.len()],
         }
     }
 
@@ -245,6 +254,35 @@ impl SpaceWorldAnims {
             Some((2, g.applied_ticks))
         } else {
             Some((1, authority_tick.wrapping_sub(g.elapsed_ticks)))
+        }
+    }
+
+    /// The clock the Space record sends for group `index`. A client released
+    /// before missions moved these groups applies the record's groups in
+    /// their own order, paused or playing alike; so a group goes out only
+    /// when, applied in that order, every object it binds ends where this
+    /// tick placed it (stock maps: always, their groups sharing an object
+    /// bind the same objects). Any other reads as stopped, and such a client
+    /// keeps what only it moves where it was placed, never where a group
+    /// the server no longer applies to it would put it. A client of this
+    /// build follows the same record exactly where the groups are followable
+    /// so, and on a map with terrain reads [`Self::applied_clocks`] instead.
+    pub fn record_clock(&self, index: usize, authority_tick: u32) -> Option<(u8, u32)> {
+        let clock = self.group_clock(index, authority_tick)?;
+        Some(if self.followable.get(index).copied().unwrap_or(true) { clock } else { (0, 0) })
+    }
+
+    /// Marks the groups whose clocks the Space record may send
+    /// ([`Self::record_clock`]): applied in the groups' order, each object a
+    /// group binds must end placed by the group that placed it last this
+    /// tick, so that group is the group itself, or a later one sent too.
+    fn mark_followable(&mut self) {
+        for index in (0..self.groups.len()).rev() {
+            let followable = self.groups[index].bindings.iter().all(|b| {
+                let by = self.placed_by[b.object_index];
+                by == index || (by != usize::MAX && by > index && self.followable[by])
+            });
+            self.followable[index] = followable;
         }
     }
 
@@ -412,6 +450,7 @@ impl SpaceWorldAnims {
         }
         self.hierarchy_disabled.fill(false);
         self.touched.fill(false);
+        self.placed_by.fill(usize::MAX);
 
         // The game's rule: each frame only the playing groups place their
         // objects, in the groups' own order, and a paused group places
@@ -440,6 +479,7 @@ impl SpaceWorldAnims {
             let t = group.time_s;
             self.apply_group(index, t);
         }
+        self.mark_followable();
         self.propagate_hierarchies();
         self.move_bodies(collision);
     }
@@ -466,6 +506,7 @@ impl SpaceWorldAnims {
             obj.live_matrix = live.elements;
             obj.live_inverse = inv.elements;
             self.touched[binding.object_index] = true;
+            self.placed_by[binding.object_index] = index;
             if group.disable_hierarchies {
                 self.hierarchy_disabled[binding.object_index] = true;
             }
@@ -804,6 +845,80 @@ mod tests {
         client.sync_from_clocks(&[(0, 0), (0, 0)], 61, Some(&mut coll.state));
         assert_eq!(client.live_matrix_of("arm"), Some(Matrix4::default().elements));
         assert_eq!(coll.state.bodies[arm as usize].matrix, Matrix4::default().elements, "the body stayed where the group left it");
+    }
+
+    /// A bridge as the Death Star's: `open` and `close` move both halves;
+    /// `lamp` sways a lamp and the left half (a map that shares an object
+    /// between groups binding different sets).
+    fn bridge() -> SpaceWorldAnims {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimGroup};
+        let clip = |name: &str, from: [f64; 3], to: [f64; 3]| WorldAnimClip { name: name.into(), duration: 2.0, looping: false,
+            local_translation: false, positions: vec![key3(0.0, from), key3(2.0, to)], rotations: vec![key3(0.0, [0.0; 3])] };
+        let group = |name: &str, clip: &str, objects: &[&str]| WorldAnimGroup { name: name.into(), default_on: false,
+            stop_when_controlled: false, disable_hierarchies: false,
+            bindings: objects.iter().map(|o| WorldAnimBinding { clip: clip.into(), object: (*o).into() }).collect() };
+        let anims = WorldAnimations {
+            clips: vec![clip("extend", [-4.0, 0.0, 0.0], [0.0; 3]), clip("retract", [0.0; 3], [-4.0, 0.0, 0.0]), clip("sway", [0.0; 3], [0.0, 1.0, 0.0])],
+            groups: vec![group("open", "extend", &["left", "right"]), group("close", "retract", &["left", "right"]), group("lamp", "sway", &["lamp", "left"])],
+            hierarchies: vec![],
+        };
+        SpaceWorldAnims::build(&anims, vec![placed("left", 0, [None; 3]), placed("right", 1, [None; 3]), placed("lamp", 2, [None; 3])])
+    }
+
+    // A client released before the mission's calls ran applies the Space
+    // record's groups in their own order, paused or playing alike. Every
+    // object it draws from the record stands where the server has it or
+    // where it was placed, never where a group the server no longer applies
+    // to it would put it (review finding 10).
+    #[test]
+    fn an_old_client_following_the_space_record_never_shows_a_shadowed_pose() {
+        let old_client = |record: &[(u8, u32)], tick: u32| {
+            let mut client = bridge();
+            for (g, &(state, origin)) in record.iter().enumerate() {
+                match state {
+                    1 => client.apply_group(g, f64::from(tick.wrapping_sub(origin)) * SPACE_FIXED_DT),
+                    2 => client.apply_group(g, f64::from(origin) * SPACE_FIXED_DT),
+                    _ => {}
+                }
+            }
+            client
+        };
+        let mut server = bridge();
+        let mut coll = CollisionOwner::new();
+        let mut tick = 0u32;
+        let mut check = |server: &mut SpaceWorldAnims, ticks: u32, exact: bool| {
+            for _ in 0..ticks {
+                tick += 1;
+                server.step(1.0 / 60.0, &mut coll.state);
+                let record: Vec<(u8, u32)> = (0..3).map(|g| server.record_clock(g, tick).unwrap()).collect();
+                let client = old_client(&record, tick);
+                for name in ["left", "right", "lamp"] {
+                    let (shown, held) = (client.live_matrix_of(name).unwrap(), server.live_matrix_of(name).unwrap());
+                    assert!(shown == held || (!exact && shown == Matrix4::default().elements), "{name} at tick {tick}: {shown:?} for {held:?}");
+                }
+            }
+        };
+        // The bridge closes and pauses, then opens: the paused close binds
+        // the same halves as the open (the stock case), so the old client
+        // follows exactly.
+        server.script_play("close");
+        check(&mut server, 60, true);
+        server.script_pause("close");
+        server.script_rewind("open");
+        server.script_play("open");
+        check(&mut server, 180, true);
+        // The lamp (a later group) sways the left half over the open too:
+        // the old client applies it after the open, as the server does.
+        server.script_play("lamp");
+        check(&mut server, 60, true);
+        // The lamp pauses and the open plays again, over the lamp's left
+        // half: applied in the record's order the lamp would put the half
+        // back where it sways, so the record leaves the lamp out and the old
+        // client keeps the lamp where it was placed.
+        server.script_pause("lamp");
+        server.script_rewind("open");
+        server.script_play("open");
+        check(&mut server, 60, false);
     }
 
     #[test]
