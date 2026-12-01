@@ -473,7 +473,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     // Chosen and waiting for his team's spawn wave: the count (still in Classic, moving in Enhanced; the THEME
     // skins it), a plain line above it and the game's own line under it.
     let style = port.mission.count_style;
-    let frame = port.mission.count.frame(port.mission.deploy_due, style);
+    let frame = port.mission.count.frame_now(port.mission.deploy_due, style);
     sync_spawn_count(bm, &frame, style, &port.mission.ready_note);
 
     bm.set_roster_x(layout.roster[0] as f32);
