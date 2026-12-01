@@ -438,7 +438,8 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
                     // A soldier on foot only: a craft's crew may fly lower than where they began.
                     if s.seated { continue; }
                     if s.position[1] < life.lowest[1] { life.lowest = s.position; life.low_tick = tick; }
-                    let rate = world.region_damage_at(s.position, 0);
+                    // A soldier's body as a sphere of 0.9 m about his middle, a metre over his feet.
+                    let rate = world.region_damage_at([s.position[0], s.position[1] + 1.0, s.position[2]], 0.9, 0);
                     if rate > 0.0 {
                         report.hurt += 1;
                         if report.hurt_at.len() < 6 { report.hurt_at.push((s.position, rate)); }

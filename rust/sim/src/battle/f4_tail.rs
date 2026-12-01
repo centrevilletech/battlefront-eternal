@@ -325,10 +325,11 @@ impl Root {
         }).collect()
     }
 
-    /// The damage a second a 2005 damage region at `p` does to a kind of health (0 person, 1 animal, 2 droid,
-    /// 3 vehicle, 4 building); 0 elsewhere. An observation for tests and tools; nothing in a battle reads it.
-    pub fn region_damage_at(&self, p: [f64; 3], kind: usize) -> f64 {
-        self.fleet.map.as_ref().map_or(0.0, |m| m.region_damage(&three::Vector3::new(p[0], p[1], p[2]), kind))
+    /// The damage a second a 2005 damage region a sphere (centre `c`, radius `r`) reaches into does to a kind of
+    /// health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 elsewhere. An observation for tests and
+    /// tools; nothing in a battle reads it.
+    pub fn region_damage_at(&self, c: [f64; 3], r: f64, kind: usize) -> f64 {
+        self.fleet.map.as_ref().map_or(0.0, |m| m.region_damage(&three::Vector3::new(c[0], c[1], c[2]), r, kind))
     }
 
     /// The 2005 navigation's refused ground routes so far, counted by

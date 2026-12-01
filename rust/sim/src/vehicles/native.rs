@@ -652,12 +652,33 @@ impl MapRules {
         true
     }
 
-    /// The damage a second the first damage region holding `p` does to a kind of health (0 person,
-    /// 1 animal, 2 droid, 3 vehicle, 4 building); 0 outside them. The game hurts a body once a frame
-    /// however many of them overlap, by the first in the world's order.
-    pub fn region_damage(&self, p: &Vector3, kind: usize) -> f64 {
-        self.damage.iter().find(|d| in_region(&d.built, p)).map_or(0.0, |d| d.rate_for(kind))
+    /// The damage a second the first damage region a body's sphere (centre `c`, radius `r`) reaches into
+    /// does to its kind of health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 outside them.
+    /// The game hurts a body once a frame however many of them overlap, by the first in the world's order.
+    pub fn region_damage(&self, c: &Vector3, r: f64, kind: usize) -> f64 {
+        self.damage.iter().find(|d| sphere_in_region(&d.built, c, r)).map_or(0.0, |d| d.rate_for(kind))
     }
+}
+
+/// Whether a body's sphere reaches into a region, as the 2005 game tests what a damage region holds: the
+/// sphere's centre nearer the region's shape than its radius (strictly). For a box this is the game's own
+/// test; for a cylinder and a sphere the same rule on their shapes.
+pub fn sphere_in_region(built: &BuiltRegion, c: &Vector3, r: f64) -> bool {
+    let kind = built.kind.as_ref().and_then(Value::as_str);
+    if kind == Some("sphere") {
+        let mut d = *c;
+        d.sub(&Vector3::new(built.center.x, built.center.y, built.center.z));
+        return d.length() < built.radius + r;
+    }
+    let local = collision::apply_matrix4(&built.inverse.elements, [c.x, c.y, c.z]);
+    let half = |i: usize| built.half.get(i).copied().unwrap_or(f64::NAN);
+    let out = |v: f64, h: f64| max(abs(v) - h, 0.0);
+    let d2 = match kind {
+        Some("cylinder") => { let a = out(hypot(local[0], local[2]), built.radius); let b = out(local[1], half(1)); a * a + b * b }
+        Some("box") => { let (a, b, e) = (out(local[0], half(0)), out(local[1], half(1)), out(local[2], half(2))); a * a + b * b + e * e }
+        _ => return false,
+    };
+    d2 < r * r
 }
 
 /// inRegion(built, point).
@@ -826,18 +847,22 @@ mod swbf2_region_tests {
             {"name":"damageregion damagerate=20 personscale=1","type":"sphere","size":[0.1,0.1,6.3],"center":[0,50,0]},
             {"name":"lavaregion damagerate=5 personscale=1","type":"box","size":[100,100,100],"center":[0,0,0]}]}"#);
         assert_eq!(r.damage.len(), 3, "only regions named damageregion");
+        // A body's sphere of radius 0.5.
         let lava = Vector3::new(1.0, 1.0, 1.0);
-        assert_eq!(r.region_damage(&lava, 0), 200_000.0);
-        assert_eq!(r.region_damage(&lava, 2), 200_000.0);
-        assert_eq!(r.region_damage(&lava, 3), 200_000.0);
-        assert_eq!(r.region_damage(&lava, 4), 0.0, "no building scale");
-        // The first region holding the point is the one that hurts, however many overlap.
+        assert_eq!(r.region_damage(&lava, 0.5, 0), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 0.5, 2), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 0.5, 3), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 0.5, 4), 0.0, "no building scale");
+        // The first region the sphere reaches into is the one that hurts, however many overlap.
         let open = Vector3::new(50.0, 1.0, 50.0);
-        assert_eq!(r.region_damage(&open, 0), 60.0);
-        assert_eq!(r.region_damage(&open, 3), 0.0, "a vehicle takes nothing there");
-        assert_eq!(r.region_damage(&Vector3::new(0.0, 55.0, 0.0), 0), 20.0, "a sphere's radius is its size's length");
-        assert_eq!(r.region_damage(&Vector3::new(0.0, 57.0, 0.0), 0), 0.0);
-        assert_eq!(r.region_damage(&Vector3::new(0.0, 6.0, 0.0), 0), 0.0, "above the box");
+        assert_eq!(r.region_damage(&open, 0.5, 0), 60.0);
+        assert_eq!(r.region_damage(&open, 0.5, 3), 0.0, "a vehicle takes nothing there");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 55.0, 0.0), 0.5, 0), 20.0, "a sphere's radius is its size's length");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 57.0, 0.0), 0.5, 0), 0.0);
+        // Above the boxes' top (5): a sphere whose bottom dips into them is in; one clear of them is not.
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 5.4, 0.0), 0.5, 0), 200_000.0);
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 6.0, 0.0), 0.5, 0), 0.0);
+        assert_eq!(r.region_damage(&lava, 0.0, 0), 0.0, "the game's test is strict: a body without size is never in");
         assert!(!r.in_death_region(&lava), "a damage region does not kill outright");
     }
 
