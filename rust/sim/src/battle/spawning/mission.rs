@@ -518,6 +518,8 @@ mod tests {
         assert!(waves.can_deploy(&s, 1, 0, second, &scores));
     }
 
+    use crate::gen::{Building, MobilePost, Post, PostAi, SpawnPath};
+
     struct Yard;
     impl crate::battle::world::PostsWorld for Yard {
         fn capture_team(&mut self, team: f64) -> f64 { team }
