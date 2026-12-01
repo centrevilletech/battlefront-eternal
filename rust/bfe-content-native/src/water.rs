@@ -209,7 +209,7 @@ mod tests {
         let water = standalone(read, "tat3").unwrap();
         assert_eq!(water["textures"]["tat3_water"], "water/tat3/textures/tat3_water.png");
         assert_eq!(water["height"].as_f64(), Some(-10.5));
-        assert_eq!(water["cells"][0][0].as_u64(), Some(31));
+        assert_eq!(water["cells"][0][0].as_f64(), Some(31.));
         assert!(standalone(read, "kam1").is_none(), "a copy prepared before the step");
         let none = |_: &str| Ok(br#"{"water":null}"#.to_vec());
         assert!(standalone(none, "tat3").is_none(), "a world with no water of its own");
