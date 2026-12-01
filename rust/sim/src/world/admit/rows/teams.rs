@@ -96,6 +96,15 @@ pub fn calls_from_map(mission: Option<&Value>) -> Vec<Value> {
             }
         }
     }
+    // A 2005 mission's SetTeamAsFriend/Enemy/Neutral as [team, other, relation], in the script's order.
+    for entry in mission.and_then(|m| m.get("relations")).and_then(Value::as_array).unwrap_or(&[]) {
+        let name = match entry.at(2).and_then(Value::as_f64) {
+            Some(v) if v > 0.0 => "SetTeamAsFriend",
+            Some(v) if v < 0.0 => "SetTeamAsEnemy",
+            _ => "SetTeamAsNeutral",
+        };
+        push(name, vec![entry.at(0).cloned().unwrap_or(Value::Null), entry.at(1).cloned().unwrap_or(Value::Null)]);
+    }
     // Spawn delay is already an argument array, whereas attacking team is
     // one scalar wrapped as an argument array by callsFromMapMission.
     if let Some(value) = mission.and_then(|m| m.get("spawnDelay")).filter(|v| v.truthy()) {

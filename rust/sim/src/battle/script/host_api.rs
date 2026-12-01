@@ -149,6 +149,9 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
         ("SetDefeatMusic", host_set_defeat_music),
         ("SetSoundEffect", host_set_sound_effect),
         ("SetAttackingTeam", host_set_attacking_team),
+        ("SetTeamAsFriend", host_set_team_as_friend),
+        ("SetTeamAsEnemy", host_set_team_as_enemy),
+        ("SetTeamAsNeutral", host_set_team_as_neutral),
         ("ScriptCB_EnableHeroMusic", host_enable_hero_music),
         ("ScriptCB_EnableHeroVO", host_enable_hero_vo),
         ("ScriptCB_SetDopplerFactor", host_set_doppler_factor),
@@ -2180,6 +2183,36 @@ fn host_set_attacking_team(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(),
     charge(ctx)?;
     let team = check_int(ctx, 0)?;
     ctx.host_mut().setup.attacking_team = Some(team);
+    Ok(())
+}
+
+fn host_set_team_as_friend(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    team_relation(ctx, "SetTeamAsFriend", 1)
+}
+
+fn host_set_team_as_enemy(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    team_relation(ctx, "SetTeamAsEnemy", -1)
+}
+
+fn host_set_team_as_neutral(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    team_relation(ctx, "SetTeamAsNeutral", 0)
+}
+
+/// Record how one team regards another while the mission loads. These declarations build the
+/// battle's team table. A running mission can no longer change it through this call.
+fn team_relation(ctx: &mut ScriptCallCtx<'_, HostState>, operation: &str, value: i8) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    if ctx.host().phase == ScriptPhase::Tick {
+        record_rule_error(ctx.host_mut(), RuleError::NotAvailable, operation);
+        return Ok(());
+    }
+    let Some(team) = playable_team(ctx, operation)? else { return Ok(()) };
+    let other = ctx.check_number(1)?;
+    if other.fract() != 0.0 || !(1.0..TEAM_COUNT as f32).contains(&other) {
+        record_rule_error(ctx.host_mut(), RuleError::InvalidValue, operation);
+        return Ok(());
+    }
+    ctx.host_mut().setup.team_relations.push((team, other as i32, value));
     Ok(())
 }
 

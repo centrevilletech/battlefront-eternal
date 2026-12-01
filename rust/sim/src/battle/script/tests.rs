@@ -2565,6 +2565,34 @@ fn invalid_team_declarations_refuse_at_the_call_and_leave_the_roster_usable() {
     assert_eq!(rules.host.team_setup(1).unwrap().classes[0].class_name, "annex_keeper");
     assert_eq!(rules.host.diagnostics.refused_writes, 8);
 }
+#[test]
+fn a_mission_makes_its_locals_friends_of_one_army_and_the_team_calls_carry_it() {
+    // Kashyyyk's script: SetTeamAsFriend(ATT, 3), SetTeamAsFriend(3, ATT), SetTeamAsEnemy(DEF, 3), SetTeamAsEnemy(3, DEF).
+    let mut rules = ScriptRules::new(probe_chain("library", FIXTURE_RNG_DET), ScriptRulesConfig::strict(11)).unwrap();
+    let mut results = Vec::new();
+    for (op, a, b) in [("SetTeamAsFriend", 1.0, 3.0), ("SetTeamAsFriend", 3.0, 1.0), ("SetTeamAsEnemy", 2.0, 3.0),
+        ("SetTeamAsEnemy", 3.0, 2.0), ("SetTeamAsNeutral", 4.0, 1.0), ("SetTeamAsFriend", 3.0, 99.0)] {
+        let function = rules.vm.get_global(op).unwrap();
+        rules.vm.call_into(&mut rules.host, function, &[ScriptValue::Number(a), ScriptValue::Number(b)], &mut results).unwrap();
+    }
+    assert_eq!(rules.host.setup.team_relations, vec![(1, 3, 1), (3, 1, 1), (2, 3, -1), (3, 2, -1), (4, 1, 0)]);
+    // A running mission's call is not carried out.
+    rules.host.phase = ScriptPhase::Tick;
+    let function = rules.vm.get_global("SetTeamAsFriend").unwrap();
+    rules.vm.call_into(&mut rules.host, function, &[ScriptValue::Number(2.0), ScriptValue::Number(3.0)], &mut results).unwrap();
+    assert_eq!(rules.host.setup.team_relations.len(), 5);
+    // The composed 2005 mission's relations become the team calls the roster replays, in the script's order.
+    let number = |n: i32| bfe_content::Value::Number(n.into());
+    let row = |r: &(i32, i32, i8)| bfe_content::Value::Array(std::rc::Rc::new(vec![number(r.0), number(r.1), number(r.2.into())]));
+    let relations = bfe_content::Value::Array(std::rc::Rc::new(rules.host.setup.team_relations.iter().map(row).collect()));
+    let mission = bfe_content::Value::Object(std::rc::Rc::new(bfe_content::value::Object::from_written(vec![("relations".into(), relations)])));
+    let calls = crate::world::admit::rows::teams::calls_from_map(Some(&mission));
+    let named: Vec<(String, Vec<f64>)> = calls.iter().map(|c| (c.get("name").and_then(bfe_content::Value::as_str).unwrap().to_owned(),
+        c.get("args").and_then(bfe_content::Value::as_array).unwrap().iter().filter_map(bfe_content::Value::as_f64).collect())).collect();
+    assert_eq!(named, vec![("SetTeamAsFriend".into(), vec![1., 3.]), ("SetTeamAsFriend".into(), vec![3., 1.]),
+        ("SetTeamAsEnemy".into(), vec![2., 3.]), ("SetTeamAsEnemy".into(), vec![3., 2.]), ("SetTeamAsNeutral".into(), vec![4., 1.])]);
+}
+
 const LIMIT_PROBE: &[u8] = include_bytes!("../../../tests/lua/11_work_limits.luac");
 
 #[test]

@@ -703,6 +703,13 @@ pub(super) fn prepare<T>(
         .filter(|(key, _)| !matches!(*key, "synthesized" | "standIn"))
         .map(|(key, value)| (key.into(), value.clone())).collect());
     mission.set("teams".into(), teams);
+    // How one team regards another as the script declared it ([team, other, 1 friend / -1 enemy / 0 neutral]).
+    if !setup.team_relations.is_empty() {
+        let relations = setup.team_relations.iter().map(|&(team, other, value)| {
+            ContentValue::Array(Rc::new([team, other, i32::from(value)].map(|n| ContentValue::Number(n.into())).to_vec()))
+        }).collect();
+        mission.set("relations".into(), ContentValue::Array(Rc::new(relations)));
+    }
     mission.set("era".into(), ContentValue::str(&selection.era));
     // The regions the script made deadly before the battle runs (AddDeathRegion in its setup).
     if !setup.death_regions.is_empty() {

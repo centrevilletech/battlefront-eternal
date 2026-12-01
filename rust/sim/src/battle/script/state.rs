@@ -387,6 +387,9 @@ pub struct LoadSetup {
     pub audio_streams: Vec<AudioStreamRecord>,
     pub audio_config: AudioConfigSetup,
     pub hero_classes: Vec<String>,
+    /// The mission's friend (1), enemy (-1) and neutral (0) calls in order. Each records how the
+    /// team making the declaration regards the other team.
+    pub team_relations: Vec<(i32, i32, i8)>,
 }
 
 /// Mode-level flags configured by the mission script.
