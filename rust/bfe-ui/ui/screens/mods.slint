@@ -798,7 +798,7 @@ component InstalledBody inherits Rectangle {
             height: parent.height;
             content-height: ModsModel.rows.length * root.row-h;
             // Set by `keep-in-view` when the selection moves, by the wheel otherwise (a
-            // binding here would be broken by the first wheel turn and never follow the keys again).
+            // binding here would be broken by any wheel turn and never follow the keys again).
             interactive: false;
             init => { root.keep-in-view(); }
             for item[index] in ModsModel.rows: ModRow {
