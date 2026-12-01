@@ -139,6 +139,77 @@ fn replay_from_any_correction_reaches_the_authority_exactly() {
     }
 }
 
+// A floor that ends in a 3 m drop at z = 10.
+fn ledge() -> (u32, collision::State) {
+    let ground = vec![-200., 0., -200., 200., 0., -200., 200., 0., 10., -200., 0., 10.,
+        -200., -3., 10., 200., -3., 10., 200., -3., 200., -200., -3., 200.];
+    let positions = vec![-6., -100., -6., 6., -100., -6., 6., -100., 6., -6., -100., 6.];
+    let indices = vec![0, 2, 1, 0, 3, 2];
+    let ground_indices = vec![0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6];
+    let buildings = build(Positions::F32(&positions), &indices);
+    let terrain = build(Positions::F32(&ground), &ground_indices);
+    let map = MapCollision {
+        tri_bounds: triangle_bounds(&positions, &indices),
+        grid: Some(TriangleGrid::new(&ground, &ground_indices).expect("fixture terrain")),
+        positions: positions.into(),
+        indices: indices.into(),
+        polygons: vec![0, 1].into(),
+        terrain_positions: ground.into(),
+        terrain_indices: ground_indices.into(),
+        masks: Vec::<u8>::new().into(),
+        has_terrain: true,
+        kill_y: -200.,
+    };
+    let mut owner = collision::CollisionOwner::new();
+    let world = owner.native_install(&map, &buildings, Some(&terrain)).unwrap().world;
+    (world, owner.state)
+}
+
+// A roll that leaves the ledge goes on rolling while it falls; a client that restores the
+// soldier from any tick of it, in the air or not, replays to the authority's exact bits.
+#[test]
+fn a_roll_off_a_ledge_replays_to_the_authority_exactly() {
+    const RUN: usize = 120;
+    let command = |tick: usize| (MoveInput { forward: 1.0, ..MoveInput::default() },
+        Actions { roll: tick == 58, ..Actions::default() });
+    let tuning = tuning();
+    let (world, mut collision) = ledge();
+    let mut owner = MovementOwner::new();
+    owner.select_family(GameFamily::Swbf2).unwrap();
+    let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..class() };
+    let mut state = State::new(&tuning);
+    let mut history = Vec::new();
+    for tick in 0..RUN {
+        let (input, actions) = command(tick);
+        tick_soldier_in(&mut owner, &mut collision, &mut soldier, &input, DT, world as usize, -1,
+            Some(Step { actions, tuning: &tuning, state: &mut state, override_: None })).unwrap();
+        history.push(Step0 { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), state });
+    }
+    let airborne: Vec<usize> = (0..RUN).filter(|&t| history[t].state.roll.is_some() && !history[t].soldier.grounded).collect();
+    assert!(airborne.len() > 3, "the roll leaves the ledge: {airborne:?}");
+    assert!(history.last().unwrap().soldier.position[1] < -2.5, "and lands below");
+    let last = history.last().unwrap();
+    let (world, mut collision) = ledge();
+    for from in [40, 58, 60, airborne[0], airborne[1], airborne[airborne.len() - 1], airborne[airborne.len() - 1] + 1, 100] {
+        let mut actor = Session::default();
+        actor.configure_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        actor.unit.soldier = UnitBody::Soldier(class());
+        let mut swbf2 = (tuning, State::new(&tuning));
+        restore_swbf2(&mut actor.unit.soldier, &history[from].bytes, &mut swbf2).unwrap();
+        for tick in from + 1..RUN {
+            let (input, actions) = command(tick);
+            actor.unit.input = input;
+            actor.step(&mut collision, world as usize, -1, &[], DT, (0.0, V3::ZERO, false), true, false, false,
+                false, false, false, 0.0, Some(Step { actions, tuning: &swbf2.0, state: &mut swbf2.1, override_: None })).unwrap();
+        }
+        let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
+        assert_eq!(bits(s), bits(&last.soldier), "replay from tick {from}");
+        let mut continuation = Vec::new();
+        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1).unwrap();
+        assert_eq!(continuation, last.bytes, "continuation from tick {from}");
+    }
+}
+
 #[test]
 fn a_correction_the_class_could_not_produce_is_refused_whole() {
     let tuning = tuning();
