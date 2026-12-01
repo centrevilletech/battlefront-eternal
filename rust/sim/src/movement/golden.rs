@@ -56,6 +56,7 @@ enum Phase {
     Walk,
     Crouch,
     GetUp,
+    CrouchFromProne,
     Jump,
     Dive,
     Hover,
@@ -140,6 +141,10 @@ impl Phase {
                 i.pitch = -0.22;
                 i.crouch = matches!(self, Self::Crouch) && tick == 0;
                 i.prone = matches!(self, Self::GetUp) && (tick == 0 || tick == 25);
+            }
+            Self::CrouchFromProne => {
+                i.prone = tick == 0;
+                i.crouch = tick == 45;
             }
             Self::Jump => {
                 i.jump = tick == 0;
@@ -383,6 +388,9 @@ fn trace(phase: Phase, count: usize, checkpoint: bool) -> Wide {
         Phase::GetUp => {
             seen.prone && seen.locked && body.lock == 0. && body.posture == BodyPosture::Stand
         }
+        Phase::CrouchFromProne => {
+            seen.prone && seen.locked && !seen.crouched && body.lock == 0. && body.posture == BodyPosture::Stand
+        }
         Phase::Jump => seen.jumped && body.air.is_none(),
         Phase::Dive => seen.dove && body.dive == 0.,
         Phase::Hover => seen.jetted && seen.fell,
@@ -418,6 +426,15 @@ fn battlefront_movement_exchange_bits() {
     }
 }
 
+
+/// The crouch key while prone stands the soldier up through the getup (never
+/// into a crouch), the same on the server, the client's prediction and a
+/// client restored while prone.
+#[test]
+fn crouch_key_while_prone_stands_up() {
+    trace(Phase::CrouchFromProne, 140, false);
+    trace(Phase::CrouchFromProne, 140, true);
+}
 
 #[test]
 fn battlefront_collision_jet_and_checkpoint_bits() {

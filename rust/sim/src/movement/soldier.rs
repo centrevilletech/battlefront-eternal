@@ -642,8 +642,10 @@ impl Mover {
             let next = if self.posture == Posture::Prone { Posture::Stand } else { Posture::Prone };
             self.set_posture(next, scene);
         }
+        // The crouch key only crouches a standing soldier; crouched or prone it
+        // stands him up (from prone through the getup).
         if input.crouch {
-            let next = if self.posture == Posture::Crouch { Posture::Stand } else { Posture::Crouch };
+            let next = if self.posture == Posture::Stand { Posture::Crouch } else { Posture::Stand };
             self.set_posture(next, scene);
         }
         if !input.jump {
