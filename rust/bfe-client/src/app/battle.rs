@@ -3580,7 +3580,8 @@ impl BattleController {
                 if behind!=super::page_battle::Backdrop::Reuse {
                     let class = self.page_battle.class_id;
                     let fade = self.spawn_page_opacity();
-                    self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port,fade)?;
+                    self.page_battle.set_fade(fade);
+                    self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port)?;
                     if fade >= 0.999 {
                         self.page_battle.drawn_behind(&self.scene);
                     }

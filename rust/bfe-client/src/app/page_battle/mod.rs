@@ -76,6 +76,8 @@ pub(super) struct PageBattle {
     pub shot: Option<bfe_battle_ui::spawn::CameraShot>,
     /// The stage has the 2004 look's room (a 2005 battle's stage stands in the battle behind).
     room: bool,
+    /// Visibility multiplier for the stage as the spawn page fades out to the wave clock.
+    fade: f64,
 }
 /// An explicitly named view wins. Unknown names retain the Classic
 /// fallback; no override follows the front end that launched the battle.
@@ -154,6 +156,7 @@ impl PageBattle {
             director: director::Director::new(scene.spawn_shots.clone()),
             post: None,
             shot: if swbf2 { scene.spawn_shots.first().copied() } else { None },
+            fade: 1.,
         })
     }
     /// The look the stage's backdrop takes: the 2004 look's room hides the
@@ -540,6 +543,9 @@ impl PageBattle {
             ));
         }
     }
+    pub fn set_fade(&mut self, fade: f64) {
+        self.fade = fade.clamp(0., 1.);
+    }
     pub fn draw(
         &mut self,
         scene: &mut Scene,
@@ -548,12 +554,12 @@ impl PageBattle {
         projection: MapProjection,
         model: &SpawnModel,
         port: &super::battle::LiveSpawnPort,
-        fade: f64,
     ) -> Result<(), String> {
         let Some(gpu) = self.gpu.as_mut() else { return Ok(()) };
         let look = BattleLook::new(theme);
         let aspect = self.layout.width / self.layout.height;
-        let strength = self.strength * fade.clamp(0., 1.);
+        let fade = self.fade;
+        let strength = self.strength * fade;
         gpu.before(
             &mut scene.bridge,
             &self.rig,
