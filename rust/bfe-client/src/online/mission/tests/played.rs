@@ -81,6 +81,26 @@ impl Player {
         Self::try_join_at(address, root, key, delay).unwrap()
     }
 
+    /// A 2004 battle's join as the client makes it (the released hello, no
+    /// signed match), every refusal as its text.
+    fn try_join_2004(address: &str, root: &std::path::Path, key: &std::path::Path) -> Result<Self, String> {
+        let (reply, selection, endpoint) = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string())?;
+        if selection.family != GameFamily::Swbf1 || selection.sits_out() { return Err("not a 2004 battle the client plays".into()); }
+        let query = bfe_content::mission::Query::parse(&reply.query);
+        let (mut loader, map) = bfe_content_native::loader::Loader::for_map(root, query.get("map"));
+        (loader.compressed, loader.max_texture_size) = (false, 4096);
+        let content = loader.load_for_family(GameFamily::Swbf1, map, &reply.query)?;
+        let replay = Replay::new(&content)?;
+        let defs = content.defs()?;
+        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf1);
+        let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf1, &content.content.battle.map_data).map_err(|e| e.to_string())?;
+        let mut receiver = Box::new(Receiver::with_bounds(descriptor, bounds));
+        receiver.clock = crate::online::clock::Clock::online();
+        receiver.control_family = GameFamily::Swbf1;
+        let sender = Box::new(Sender::new(&[]));
+        Ok(Self { endpoint, receiver, sender, replay, ceiling_applied: false, started: false, next: Instant::now(), delay: Duration::ZERO, rough: false, states: 0, due: VecDeque::new(), received: 0, results: [0; 2], lenient: false })
+    }
+
     /// A join as the client makes it, every refusal as its text.
     fn try_join_at(address: &str, root: &std::path::Path, key: &std::path::Path, delay: Duration) -> Result<Self, String> {
         let (reply, mut selection, mut endpoint) = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string())?;
@@ -1995,9 +2015,17 @@ struct Joined {
     team: u8,
     moved: f64,
     fired: u64,
+    /// Snaps of the prediction (a correction too large to smooth) once settled:
+    /// three seconds after the player's turns began and half a second into a life.
     snaps: u64,
+    /// Metres corrected once settled.
     corrected: f64,
     late: u64,
+    /// The replay's counts last seen, the life they were seen in and its turns.
+    seen_snaps: u64,
+    seen_metres: f64,
+    life: f64,
+    life_turns: u32,
 }
 
 /// The join matrix's check of one 2005 mission: `BFE_JOIN_ENTRY` (a rotation
@@ -2016,7 +2044,54 @@ fn a_joined_player_on_each_side_plays_one_hosted_mission() {
     let ticks: u32 = std::env::var("BFE_JOIN_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(1800);
     let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
     let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
-    let dir = std::env::temp_dir().join(format!("bfe-client-joinall-{}", std::process::id()));
+    join_matrix_case(&entry, &root, ticks);
+}
+
+/// The same for a 2004 battle (`BFE_JOIN_ENTRY` such as `swbf1/geo1:rep`, the
+/// 2004 game's prepared content at `BFE_CONTENT_DIR`): the control of the matrix.
+#[test]
+#[ignore = "requires BFE_CONTENT_DIR and BFE_JOIN_ENTRY"]
+fn a_joined_player_on_each_side_plays_one_hosted_2004_battle() {
+    let entry = std::env::var("BFE_JOIN_ENTRY").expect("BFE_JOIN_ENTRY");
+    let ticks: u32 = std::env::var("BFE_JOIN_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(1800);
+    let root = std::path::PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").expect("BFE_CONTENT_DIR"));
+    join_matrix_case(&entry, &root, ticks);
+}
+
+/// Every 2005 map can be joined: with the prepared 2005 game present
+/// (`BFE_SWBF2_PREPARED`), the first offered mission of each map is hosted on a
+/// real server and played by a joined player on each side for 300 ticks, four
+/// maps at a time. Without the game's files (public CI) there is nothing to
+/// host and the test says so. The whole matrix (every mission, both games):
+/// `build/join-matrix.sh`.
+#[test]
+fn a_joined_player_on_each_side_plays_a_mission_of_every_2005_map() {
+    let Some(prepared) = std::env::var_os("BFE_SWBF2_PREPARED").map(std::path::PathBuf::from) else {
+        println!("no prepared 2005 game (BFE_SWBF2_PREPARED): no map to join");
+        return;
+    };
+    let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let listed: serde_json::Value = serde_json::from_slice(&std::fs::read(prepared.join("missions.json")).unwrap()).unwrap();
+    let mut entries: Vec<String> = Vec::new();
+    for mission in listed["missions"].as_array().unwrap().iter().filter(|m| m["plays"] == true) {
+        let (id, map) = (mission["id"].as_str().unwrap(), mission["map"].as_str().unwrap());
+        if !entries.iter().any(|e| e.starts_with(&format!("swbf2/{map}:"))) { entries.push(id.to_string()); }
+    }
+    let failed: Vec<String> = entries.chunks(4).flat_map(|chunk| {
+        let handles: Vec<_> = chunk.iter().map(|entry| {
+            let (entry, root) = (entry.clone(), root.clone());
+            (entry.clone(), std::thread::spawn(move || join_matrix_case(&entry, &root, 300)))
+        }).collect();
+        handles.into_iter().filter_map(|(entry, handle)| handle.join().is_err().then_some(entry)).collect::<Vec<_>>()
+    }).collect();
+    assert!(failed.is_empty(), "{} of {} maps could not be joined and played: {failed:?}", failed.len(), entries.len());
+}
+
+/// One row of the join matrix: `entry` hosted from `root`, two players joined, `ticks` played each.
+fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
+    let (entry, root) = (entry.to_string(), root.to_path_buf());
+    let swbf2 = entry.starts_with("swbf2/");
+    let dir = std::env::temp_dir().join(format!("bfe-client-joinall-{}-{}", std::process::id(), entry.replace(['/', ':'], "-")));
     std::fs::create_dir_all(&dir).unwrap();
     let identity = ServerIdentity::load(&dir).unwrap();
     let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec![entry.clone()], ai: "classic".into(),
@@ -2033,7 +2108,9 @@ fn a_joined_player_on_each_side_plays_one_hosted_mission() {
     let mut out: Vec<Joined> = Vec::new();
     let mut players: Vec<Option<Player>> = Vec::new();
     for i in 0..2 {
-        match Player::try_join_at(&address, &root, &dir.join(format!("p{i}.key")), Duration::ZERO) {
+        let key = dir.join(format!("p{i}.key"));
+        let joined = if swbf2 { Player::try_join_at(&address, &root, &key, Duration::ZERO) } else { Player::try_join_2004(&address, &root, &key) };
+        match joined {
             Ok(mut player) => {
                 player.lenient = true;
                 players.push(Some(player));
@@ -2077,8 +2154,18 @@ fn a_joined_player_on_each_side_plays_one_hosted_mission() {
             seen.turns += 1;
             player.sender.preview(&player.receiver);
             player.replay.frame(&player.receiver, &player.sender);
+            // The drawn frame, which eases a correction away as the game's does.
+            player.replay.present(1., 1. / 60., &player.sender.history.loose, &player.receiver.own);
             player.receiver.publications.clear();
             let own = &player.receiver.own;
+            if own.generation != seen.life { (seen.life, seen.life_turns) = (own.generation, 0); }
+            seen.life_turns += 1;
+            let settled = seen.turns > 180 && seen.life_turns > 30;
+            if settled {
+                seen.snaps += player.replay.snaps - seen.seen_snaps;
+                seen.corrected += player.replay.correction_metres - seen.seen_metres;
+            }
+            (seen.seen_snaps, seen.seen_metres) = (player.replay.snaps, player.replay.correction_metres);
             if own.alive {
                 seen.alive += 1;
                 seen.team = own.team;
@@ -2091,7 +2178,7 @@ fn a_joined_player_on_each_side_plays_one_hosted_mission() {
     }
     for (player, seen) in players.iter().zip(out.iter_mut()) {
         let Some(player) = player else { continue };
-        (seen.fired, seen.snaps, seen.corrected, seen.late) = (player.sender.fire_edges, player.replay.snaps, player.replay.correction_metres, player.sender.late);
+        (seen.fired, seen.late) = (player.sender.fire_edges, player.sender.late);
     }
     let wall = begun.elapsed().as_secs_f64();
     let line: Vec<String> = out.iter().enumerate().map(|(i, o)| match &o.refusal {
