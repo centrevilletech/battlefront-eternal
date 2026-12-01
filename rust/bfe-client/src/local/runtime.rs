@@ -392,9 +392,9 @@ impl<E: Engine> Runtime<E> {
     /// The deployment screen's choice after the Enter/Use key at a command post: the player's soldier leaves
     /// without a death and `class` spawns at that post in its place (nothing when the rule does not allow it).
     pub fn change_unit(&mut self, team: u8, class_name: &str) -> Result<(), String> {
-        // A 2005 soldier is changed from here (his mission connection holds him). A 2004 soldier lives in the battle
-        // tail's store: when this does not apply, the change runs inside its step as a human command (a 2005
-        // world ignores that command), and the class picked spawns at the post from there.
+        // A 2005 soldier is changed from here (his mission connection holds him). A 2004 soldier is changed inside
+        // the players step, where his store is live: the human command runs the same rule there (refused again when
+        // the rule does not allow it).
         match self.engine.change_unit_at_post(class_name)? {
             Some(post) => self.spawn_human(team, class_name, &post),
             None => self.engine.human_command(HsCommandKind::Change, team, class_name, ""),
