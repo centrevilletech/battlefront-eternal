@@ -1247,8 +1247,8 @@ fn hosted(case: &str, rotation: &str, ai: &str, rules: serde_json::Value, bound:
     let r = &player.receiver;
     eprintln!("PLAYED {case} | {rotation} | ai={ai} rules={rules} | first {:?} | end {:?} | reinforcements at end {:?} | others alive at most {} | {:.0} s wall | next battle announced at (server tick, s) {:?} | score missing on {} turns after it showed | welcomed {} mission {} alive {} team {}",
         out.first, out.end, out.last_reinforcements, out.others, out.seconds, out.announced, out.gaps, r.welcomed, r.mission.is_some(), r.own.alive, r.own.team);
-    eprintln!("PLAYED {case} | posts held at the end (neutral, team 1, team 2) {:?} of {} | timers {:?} | messages {:?} | server finished at {:?} s",
-        out.held(), out.posts.len(), out.timers, out.messages, out.server_end);
+    eprintln!("PLAYED {case} | posts held at the end (neutral, team 1, team 2) {:?} of {} {:?} | timers {:?} | messages {:?} | server finished at {:?} s",
+        out.held(), out.posts.len(), out.posts, out.timers, out.messages, out.server_end);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
     out
@@ -1307,7 +1307,10 @@ fn a_hosted_conquest_at_half_reinforcements_starts_each_team_at_half_and_ends() 
     assert!(ended(&half), "{half:?}");
 }
 
-// Holding every command post starts the opposing team's defeat timer.
+// Holding every command post starts the opposing team's defeat timer; a hosted Conquest
+// battle with bots may instead end when the opposing team runs out of reinforcements before
+// the last post falls. Check that whichever Conquest rule ended the battle matches the winner
+// and the final post and reinforcement counts.
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED and a tree whose Conquest battles play"]
 fn a_hosted_conquest_ends_when_one_team_holds_every_post() {
@@ -1319,8 +1322,28 @@ fn a_hosted_conquest_ends_when_one_team_holds_every_post() {
         Some(CompactOutcome::Defeat(team)) => 3 - team as usize,
         other => panic!("no winner: {other:?}"),
     };
+    let loser = 3 - winner;
     let held = out.held();
-    assert_eq!((held[winner], held[3 - winner]), (held[1] + held[2] + held[0], 0), "the winner holds every post: {held:?}");
+    let total = held[0] + held[1] + held[2];
+    assert!(total > 0, "no active command posts observed: {out:?}");
+    let loser_reinforcements = out.last_reinforcements[loser - 1];
+    if loser_reinforcements != Some(0) {
+        // Without a host timer or reinforcement depletion, Conquest ends only when the winner
+        // holds every active command post.
+        assert_eq!(
+            (held[winner], held[loser]),
+            (total, 0),
+            "battle ended with loser reinforcements {loser_reinforcements:?}, so the winner must hold every post: {held:?} ({out:?})",
+        );
+    } else {
+        // Ended by the losing team running out of reinforcements before the last post fell
+        // (or on the same tick). Verify the winner still had reinforcements.
+        assert_ne!(
+            out.last_reinforcements[winner - 1],
+            Some(0),
+            "winner also had 0 reinforcements: {out:?}",
+        );
+    }
 }
 
 #[test]
