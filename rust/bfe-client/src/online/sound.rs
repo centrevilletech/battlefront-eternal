@@ -284,6 +284,8 @@ pub struct Sound {
     /// The player's volumes, 0 to 1: master, effects, ambience, music, voice,
     /// interface (applyVolumes and categoryVolume).
     pub volumes: [f64; 6],
+    /// The window's fade between screens, 0 to 1, over the master volume (`set_fade`).
+    fade: f64,
     /// The own body's feet above its origin as drawn (Replicas::own_feet).
     pub own_feet: [f64; 3],
     /// Every turret seat as drawn this frame (Hulls::sound_turrets).
@@ -394,6 +396,7 @@ impl Sound {
         Self {
             ahead: Default::default(),
             volumes: [1.; 6],
+            fade: 1.,
             own_feet: [f64::NAN; 3],
             turret_seats: Vec::new(),
             replaying: false,
@@ -703,6 +706,12 @@ impl Sound {
         self.runtime
             .phase
             .play_vo_tag(class_hash, event_hash, conditions, position, positional)
+    }
+
+    /// The window's fade between screens: the battle's sound goes down and comes up with the
+    /// picture (1 full, 0 silent).
+    pub fn set_fade(&mut self, level: f64) {
+        self.fade = if level.is_finite() { level.clamp(0., 1.) } else { 1. };
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -1036,7 +1045,7 @@ impl Sound {
         listener: &[f64; 16],
         dt: f64,
         prediction: &super::replay::Replay,
-        battle: ([f64; 4], bool),
+        battle: ([f64; 4], bool, u8),
         hulls: &super::hulls::Hulls,
     ) {
         self.frame_inner(receiver, listener, dt, Some(prediction), battle, Some(hulls));
@@ -1049,7 +1058,7 @@ impl Sound {
         listener: &[f64; 16],
         dt: f64,
         prediction: Option<&super::replay::Replay>,
-        battle: ([f64; 4], bool),
+        battle: ([f64; 4], bool, u8),
     ) {
         self.frame_inner(receiver, listener, dt, prediction, battle, None);
     }
@@ -1060,7 +1069,7 @@ impl Sound {
         listener: &[f64; 16],
         dt: f64,
         prediction: Option<&super::replay::Replay>,
-        battle: ([f64; 4], bool),
+        battle: ([f64; 4], bool, u8),
         hulls: Option<&super::hulls::Hulls>,
     ) {
         if self.output.is_some() {
@@ -1533,7 +1542,13 @@ impl Sound {
         frame[frame::CHANNELS] = rendering.channels as f64;
         frame[frame::TICKETS1] = battle.0[0];
         frame[frame::TICKETS2] = battle.0[1];
-        frame[frame::OVER] = battle.1 as u8 as f64;
+        // Over: 1 the own team won, 2 it lost, 3 a draw (the 2005 director picks the end music by it).
+        frame[frame::OVER] = match (battle.1, battle.2) {
+            (false, _) => 0.,
+            (true, 0) => 3.,
+            (true, loser) if loser == receiver.own.team => 2.,
+            _ => 1.,
+        };
         frame[frame::BLEED1] = self.bleed[0];
         frame[frame::BLEED2] = self.bleed[1];
         // Stable receiver storage slots are native emitter ids. Wire ids and
@@ -1987,7 +2002,7 @@ impl Sound {
         batch.placements.clear();
         batch.placements.extend_from_slice(placements);
         batch.mask = runtime.info[info::ROOM_CHANGED] as u32;
-        batch.volume = self.volumes[0].clamp(0., 1.) as f32;
+        batch.volume = (self.volumes[0].clamp(0., 1.) * self.fade) as f32;
         for (i, v) in batch.room.iter_mut().enumerate() {
             *v = runtime.info[info::ROOM + i];
             if batch.mask & (1 << i) != 0 {
@@ -4052,7 +4067,7 @@ mod batch_tests {
         let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
         let step = |sound: &mut Sound, receiver: &mut Receiver| {
             sound.advance_test_clock(800);
-            sound.frame_for_test(receiver, &listener, 1.0 / 60.0, None, ([100., 100., 100., 100.], false));
+            sound.frame_for_test(receiver, &listener, 1.0 / 60.0, None, ([100., 100., 100., 100.], false, 0));
             receiver.publications.clear();
             sound.drain_test_mailbox();
         };

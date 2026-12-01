@@ -1566,7 +1566,7 @@ fn two_clients_on_hero_assault_drive_wire_only_hero_audio_late_join_and_cleanup(
             if schema == 8. && bytes.windows(16).any(|w| w == br#""kind":"contact""#) { contacts_seen += 1; }
         }
         sound1.advance_test_clock(800);
-        sound1.frame_for_test(&first.receiver, &listener, 1.0 / 60.0, Some(&first.replay), ([100., 100., 100., 100.], false));
+        sound1.frame_for_test(&first.receiver, &listener, 1.0 / 60.0, Some(&first.replay), ([100., 100., 100., 100.], false, 0));
         sound1.drain_test_mailbox();
         first.receiver.publications.clear();
         active_sabers_peak = active_sabers_peak.max(sound1.active_swbf2_sabers());
@@ -1583,7 +1583,7 @@ fn two_clients_on_hero_assault_drive_wire_only_hero_audio_late_join_and_cleanup(
         first.receiver.publications.clear();
         if !second.turn(|_| (ClientCommand::default(), ClientLook::default())) { continue; }
         sound2.advance_test_clock(800);
-        sound2.frame_for_test(&second.receiver, &listener, 1.0 / 60.0, Some(&second.replay), ([100., 100., 100., 100.], false));
+        sound2.frame_for_test(&second.receiver, &listener, 1.0 / 60.0, Some(&second.replay), ([100., 100., 100., 100.], false, 0));
         sound2.drain_test_mailbox();
         second.receiver.publications.clear();
         late_sabers_peak = late_sabers_peak.max(sound2.active_swbf2_sabers());
@@ -1591,7 +1591,7 @@ fn two_clients_on_hero_assault_drive_wire_only_hero_audio_late_join_and_cleanup(
     // Simulate a mission epoch transition on client 2: every saber/hold/throw loop must clear.
     second.receiver.epoch += 1.0;
     sound2.advance_test_clock(800);
-    sound2.frame_for_test(&second.receiver, &listener, 1.0 / 60.0, Some(&second.replay), ([100., 100., 100., 100.], false));
+    sound2.frame_for_test(&second.receiver, &listener, 1.0 / 60.0, Some(&second.replay), ([100., 100., 100., 100.], false, 0));
     sound2.drain_test_mailbox();
     let after_epoch_sabers = sound2.active_swbf2_sabers();
     eprintln!("HERO AUDIO ONLINE | hero_classes={hero_class_count} | displays={displays_seen} powers={powers_seen} contacts={contacts_seen} | c1_sabers_peak={active_sabers_peak} | late_c2_sabers_peak={late_sabers_peak} | after_epoch={after_epoch_sabers}");
