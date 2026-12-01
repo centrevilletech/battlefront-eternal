@@ -1296,7 +1296,7 @@ mod tests {
                 app.handle_key(key, false, false, false, browser);
                 at(app)
             };
-            // Down the whole lines to the first shared one, on its left.
+            // Down the full-width lines to a shared one, entering on its left.
             for id in ["mp", "mods", "replays", "options", "profile", "export-content"] {
                 assert_eq!(press(&mut app, &mut browser, "ArrowDown"), id);
             }
