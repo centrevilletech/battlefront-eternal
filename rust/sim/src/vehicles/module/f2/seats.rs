@@ -279,7 +279,7 @@ impl Seats {
     pub fn turret_life<W: SeatWorld + ?Sized>(&mut self, st: &mut Store, world: &mut W, turret: Ref<Turret>, alive: bool) -> bool {
         let Some(t) = self.crews.turrets.iter().position(|t| t.turret == turret) else { return false };
         self.touch_turret(st, t);
-        self.crews.turrets[t].alive = alive;
+        self.crews.turrets[t].set_alive(alive);
         if !alive { self.crews.destroyed(st, world, t); }
         true
     }

@@ -82,6 +82,8 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize, swbf2: boo
     });
     let gun_bind = gun.map(|i| q4(tree.node(bones[i]).quaternion));
     let pair = |name, fallback| odf::pair(key(name)).map(|p| [p[0] * DEG, p[1] * DEG]).unwrap_or(fallback);
+    // The 2005 turn rule from the class (odf::swbf2_turret_turn); the 2004 turret keeps its servo.
+    let turn = odf::swbf2_turret_turn(Some(settings));
     let pitch = pair("PitchLimits", [-45.*DEG, 45.*DEG]); let pitch_limits = [-pitch[1], -pitch[0]];
     let yaw = odf::pair(key("YawLimits")).map(|p| [p[0] * DEG, p[1] * DEG]);
     let wrap = yaw.is_some_and(|p| p[0] > 0. && p[0] <= std::f64::consts::PI && p[1] >= std::f64::consts::PI && p[1] < 2.*std::f64::consts::PI);
@@ -104,6 +106,7 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize, swbf2: boo
         position: [placement[12], placement[13], placement[14]], matrix: placement, pitch_limits, yaw_limits, wrap_yaw: wrap,
         gun_pitch_limits,
         gun_yaw_limits: pair("AimerYawLimits", [-30.*DEG,30.*DEG]), turn_rate: num("MaxTurnSpeed",2.), filter: num("TurnFilter",10.),
+        slew: swbf2, yaw_speed: turn[0], pitch_speed: turn[1], yaw_ramp: turn[2], pitch_ramp: turn[3],
         gun_pitch_rate: num("AimerPitchRate",1.), gun_yaw_rate: num("AimerYawRate",2.), yaw_factor: num("YawTurnFactor",1.), pitch_factor: num("PitchTurnFactor",1.),
         camera_eye: eye, camera_center: center, camera_offset: offset, camera_tilt: num("TiltValue",0.)*DEG,
         pivot: v3(pivot), up: v3(up), drum_parent_turn: parent_turn, gun_bind,

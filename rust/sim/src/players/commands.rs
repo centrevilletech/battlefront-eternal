@@ -429,8 +429,19 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
         } else {
             let horizontal: f64 = looks.iter().fold(0.0, |n, v| n + v[0]);
             let vertical: f64 = looks.iter().fold(0.0, |n, v| n + v[1]);
-            intent.turn += horizontal * scale * 60.0 / 2048.0;
-            intent.pitch = -vertical * scale * 60.0 / 2048.0 * if command.invert_mouse { -1.0 } else { 1.0 };
+            let turn = horizontal * scale * 60.0 / 2048.0;
+            let pitch = -vertical * scale * 60.0 / 2048.0 * if command.invert_mouse { -1.0 } else { 1.0 };
+            // A 2005 turret: the mouse asks it for an angle, taken once with this command; the turn
+            // keys and a pad's right stick (its axes as the client sends them for this seat) ask
+            // for a speed, held from command to command.
+            if seats::turret_ask_in(w, unit, [-turn, pitch], 1.0 / 60.0) {
+                let pad = command.gamepad.map_or([0.0; 4], |(axes, _)| axes);
+                intent.turn = v8math::max(-1.0, v8math::min(1.0, intent.turn + pad[0]));
+                intent.pitch = v8math::max(-1.0, v8math::min(1.0, -pad[1]));
+            } else {
+                intent.turn += turn;
+                intent.pitch = pitch;
+            }
         }
     } else if intent.r#use && !remotes_active {
         match seats::mount_in_reach_in(w, unit, true) {
@@ -708,5 +719,68 @@ mod tests {
 
         stop(&mut world, &mut players, key);
         assert_eq!(players.shadows[unit.slot as usize].swbf2, Swbf2Intent::default());
+    }
+
+    // In a 2005 turret, keyboard turn keys and a pad's look stick set rate intents (never banking
+    // asked aim), while real mouse movement sets asked aim without setting rate intents.
+    #[test]
+    fn turret_turn_keys_and_pad_stick_are_rates_while_mouse_sets_asked_aim() {
+        use crate::gen::{SeatLease, Unit};
+        use crate::players::{commands::{apply, Command}, owner::{Player, Players, Swbf2Names}};
+        use crate::seats::turrets::{Slew, TurretDesc, TurretSide};
+        use crate::store::Ref;
+        let mut world = crate::world::owner::World::new();
+        world.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+        crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
+        let turret_ref = Ref::new(4, 1);
+        let unit = world.sim.store.unit.insert(Unit { generation: 1., alive: true, network_human: Some(true), ..Default::default() });
+        crate::units::f3::adopt_for_test_in(&mut world, unit);
+        let lease = world.sim.store.seat_lease.insert(SeatLease { unit: Some(unit), turret: Some(turret_ref), ..Default::default() });
+        world.sim.store.unit.get_mut(unit).unwrap().seat = Some(lease);
+        let desc = TurretDesc { turn_rate: 3.8, filter: 10.0, pitch_limits: [-0.35, 0.52],
+            slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: 10.0, pitch_ramp: 10.0 }), ..Default::default() };
+        let side = TurretSide { turret: turret_ref, lease: Some(lease), gunner: Some(unit.slot), alive: true, desc, ..Default::default() };
+        crate::vehicles::module::f2::live_seats::add_test_turret_in(&mut world, side);
+
+        let mut players = Players::new();
+        players.activate(&mut world.sim.strings, 1);
+        players.names.as_mut().unwrap().swbf2 = Some(Swbf2Names::new(&mut world.sim.strings));
+        let key = players.admit(Player::new(0, 0., 4)).unwrap();
+        let turn_right = s2(&mut world, "NumpadMultiply");
+        let turn_left = s2(&mut world, "NumpadDivide");
+
+        // Holding NumpadMultiply asks for rate +1.0 and banks no asked aim.
+        assert!(players.pool.get_mut(key).unwrap().controls.accept(1., 1., 1., &[turn_right], &[]));
+        apply(&mut world, &mut players, key, unit, &Command::default(), &[], 1., 1., 0.);
+        let intent = players.shadows[unit.slot as usize].intent.as_ref().unwrap();
+        assert_eq!((intent.turn, intent.pitch), (1.0, 0.0));
+        assert_eq!(crate::vehicles::module::f2::live_seats::test_turret_ask_in(&world, turret_ref), Some([0.0, 0.0]));
+
+        // Holding NumpadDivide asks for rate -1.0 and banks no asked aim.
+        assert!(players.pool.get_mut(key).unwrap().controls.accept(1., 2., 1., &[turn_left], &[]));
+        apply(&mut world, &mut players, key, unit, &Command::default(), &[], 2., 1., 0.);
+        let intent = players.shadows[unit.slot as usize].intent.as_ref().unwrap();
+        assert_eq!((intent.turn, intent.pitch), (-1.0, 0.0));
+        assert_eq!(crate::vehicles::module::f2::live_seats::test_turret_ask_in(&world, turret_ref), Some([0.0, 0.0]));
+
+        // Pad right stick sets rate intents and banks no asked aim.
+        assert!(players.pool.get_mut(key).unwrap().controls.accept(1., 3., 1., &[], &[]));
+        let pad_cmd = Command { gamepad: Some(([1.0, -0.5, 0.0, 0.0], 0)), ..Default::default() };
+        apply(&mut world, &mut players, key, unit, &pad_cmd, &[], 3., 1., 0.);
+        let intent = players.shadows[unit.slot as usize].intent.as_ref().unwrap();
+        assert_eq!((intent.turn, intent.pitch), (1.0, 0.5));
+        assert_eq!(crate::vehicles::module::f2::live_seats::test_turret_ask_in(&world, turret_ref), Some([0.0, 0.0]));
+
+        // Releasing stick sets rate intents back to zero.
+        apply(&mut world, &mut players, key, unit, &Command::default(), &[], 4., 1., 0.);
+        let intent = players.shadows[unit.slot as usize].intent.as_ref().unwrap();
+        assert_eq!((intent.turn, intent.pitch), (0.0, 0.0));
+
+        // Real mouse movement sets asked aim and leaves rate intents zero.
+        apply(&mut world, &mut players, key, unit, &Command { mouse_scale: Some(1.0), ..Default::default() }, &[[100.0, -50.0]], 5., 1., 0.);
+        let intent = players.shadows[unit.slot as usize].intent.as_ref().unwrap();
+        assert_eq!((intent.turn, intent.pitch), (0.0, 0.0));
+        let ask = crate::vehicles::module::f2::live_seats::test_turret_ask_in(&world, turret_ref).unwrap();
+        assert!(ask[0] < -0.1 && ask[1] > 0.05, "{ask:?}");
     }
 }

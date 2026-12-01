@@ -25,6 +25,7 @@ pub fn side(v: PtState, settings: &PtSettings) -> TurretSide {
         desc: TurretDesc { facing: settings.facing, position: v3(settings.position), matrix: settings.matrix,
             pitch_limits: settings.pitch_limits, yaw_limits: settings.yaw_limits, wrap_yaw: settings.wrap_yaw,
             gun_pitch_limits: settings.gun_pitch_limits, gun_yaw_limits: settings.gun_yaw_limits, turn_rate: settings.turn_rate, filter: settings.filter,
+            slew: settings.slew.then_some(crate::seats::turrets::Slew { yaw_speed: settings.yaw_speed, pitch_speed: settings.pitch_speed, yaw_ramp: settings.yaw_ramp, pitch_ramp: settings.pitch_ramp }),
             gun_pitch_rate: settings.gun_pitch_rate, gun_yaw_rate: settings.gun_yaw_rate, yaw_factor: settings.yaw_factor, pitch_factor: settings.pitch_factor,
             camera_eye: v3(settings.camera_eye), camera_center: v3(settings.camera_center), camera_offset: v3(settings.camera_offset), camera_tilt: settings.camera_tilt,
             pivot: v3(settings.pivot), up: v3(settings.up), drum_parent_turn: settings.drum_parent_turn.map(q4), gun_bind: settings.gun_bind.map(q4), ..TurretDesc::default() },

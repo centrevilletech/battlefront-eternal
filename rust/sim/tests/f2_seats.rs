@@ -363,3 +363,175 @@ fn rejected_seat_controls_leave_no_half_boarding_and_failed_promotions_restore_t
     st.seat_lease.get_mut(lease).unwrap().index=f64::NAN;
     assert!(phase.hulls.move_seat(&mut st,&mut world,lease,1).is_none());
 }
+
+// A 2005 turret's turn by its class speeds, through the world's own calls: the mouse asks for an
+// angle once per command, a stick or the turn keys ask for a speed, and the tick turns.
+mod class_speed_turn {
+    use super::*;
+    use bfe_sim::seats::turrets::{Slew, TurretDesc};
+    const DT: f64 = 1.0 / 60.0;
+    const DEG: f64 = std::f64::consts::PI / 180.0;
+    fn gun() -> TurretSide {
+        let desc = TurretDesc { turn_rate: 3.8, filter: 10.0, pitch_limits: [-(20.0 * DEG), 30.0 * DEG],
+            slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: 10.0, pitch_ramp: 10.0 }), ..Default::default() };
+        TurretSide { desc, alive: true, ..Default::default() }
+    }
+    // Mouse counts in the servo's input units, at most 16 a command, then ticks with no input.
+    fn flick(t: &mut TurretSide, mut look: f64, rest: usize) {
+        while look.abs() > 1e-12 {
+            let n = look.clamp(-16.0, 16.0);
+            assert!(t.ask_by([n, 0.0], 1.0, DT));
+            t.steer(DT, 0.0, 0.0, 1.0);
+            look -= n;
+        }
+        for _ in 0..rest {
+            t.steer(DT, 0.0, 0.0, 1.0);
+        }
+    }
+    fn counts(angle: f64) -> f64 {
+        angle / (3.8 * DT)
+    }
+    // An arc wider than half a turn: a flick across it from near one stop ends where it was
+    // aimed, the long way round inside the arc, never across the closed back.
+    #[test]
+    fn a_wide_arc_flick_reaches_the_asked_yaw() {
+        let mut t = gun();
+        t.desc.yaw_limits = Some([-120.0 * DEG, 120.0 * DEG]);
+        t.yaw = -110.0 * DEG;
+        flick(&mut t, counts(200.0 * DEG), 600);
+        assert!((t.yaw - 90.0 * DEG).abs() < 1e-6, "at {} degrees", t.yaw / DEG);
+    }
+    // A narrow arc pushed past its stop, by small moves and by one large one: the turret ends on
+    // that stop, not the other.
+    #[test]
+    fn a_narrow_arc_pushed_past_its_stop_stays_on_it() {
+        for push in [counts(60.0 * DEG), counts(200.0 * DEG)] {
+            let mut t = gun();
+            t.desc.yaw_limits = Some([-90.0 * DEG, 90.0 * DEG]);
+            t.yaw = 86.0 * DEG;
+            flick(&mut t, push, 120);
+            assert!((t.yaw - 90.0 * DEG).abs() < 1e-6, "at {} degrees", t.yaw / DEG);
+            assert_eq!(t.yaw_vel, 0.0);
+        }
+    }
+    // An arc behind the turret's front (its line passes the half turn): both stops are reached
+    // from inside, and a push past either stays on it.
+    #[test]
+    fn a_back_facing_arc_reaches_both_stops() {
+        let mut t = gun();
+        t.desc.yaw_limits = Some([120.0 * DEG, 240.0 * DEG]);
+        t.desc.wrap_yaw = true;
+        t.yaw = 170.0 * DEG;
+        flick(&mut t, counts(150.0 * DEG), 600);
+        let stop = |a: f64| {
+            let (d1, d2) = ((a - 240.0 * DEG).abs(), (a + 120.0 * DEG).abs());
+            if d1 < d2 { d1 } else { d2 }
+        };
+        assert!(stop(t.yaw) < 1e-6, "at {} degrees", t.yaw / DEG);
+        flick(&mut t, counts(-200.0 * DEG), 600);
+        assert!((t.yaw - 120.0 * DEG).abs() < 1e-6, "at {} degrees", t.yaw / DEG);
+    }
+    // A stick held into a stop holds there, and turns back off it at once when pushed the other way.
+    #[test]
+    fn a_stick_on_an_arc_stops_at_the_stop() {
+        let mut t = gun();
+        t.desc.yaw_limits = Some([-30.0 * DEG, 30.0 * DEG]);
+        for _ in 0..240 {
+            t.steer(DT, 1.0, 0.0, 1.0);
+        }
+        assert!((t.yaw - 30.0 * DEG).abs() < 1e-9 && t.yaw_vel == 0.0, "{} {}", t.yaw / DEG, t.yaw_vel);
+        t.steer(DT, -1.0, 0.0, 1.0);
+        assert!(t.yaw < 30.0 * DEG);
+    }
+    // What one gunner asked is not left for the next: cleared on leaving, entering, death,
+    // destruction and rebuild.
+    #[test]
+    fn a_new_gunner_starts_with_nothing_asked() {
+        let mut st = Store::default();
+        let mut p = Phase::default();
+        let mut w = World::default();
+        let rig = TurretRig::new(&Matrix4::default().elements, &[], None);
+        let t = Ref::new(4, 1);
+        let mut side = gun();
+        side.turret = t;
+        side.rig = rig;
+        p.add_turret(side);
+        let a = unit(&mut st, 1, true);
+        assert!(p.man(&mut st, &mut w, a, t));
+        p.crews.turrets[0].ask_yaw = 3.0;
+        p.crews.turrets[0].ask_pitch = 0.4;
+        let ar = seat(&st, a);
+        assert!(p.leave_turret(&mut st, &mut w, ar, Let { placement: false, ..Let::default() }));
+        assert_eq!((p.crews.turrets[0].ask_yaw, p.crews.turrets[0].ask_pitch), (0.0, 0.0), "a gunner gone leaves his asked turn behind");
+        // Entering clears any asked aim left on the hull.
+        p.crews.turrets[0].ask_yaw = 3.0;
+        p.crews.turrets[0].ask_pitch = -0.3;
+        let b = unit(&mut st, 2, true);
+        assert!(p.man(&mut st, &mut w, b, t));
+        assert_eq!((p.crews.turrets[0].ask_yaw, p.crews.turrets[0].ask_pitch), (0.0, 0.0), "a new gunner inherits what the gunner before him asked");
+        // Gunner death clears asked aim.
+        p.crews.turrets[0].ask_yaw = 2.0;
+        p.crews.turrets[0].ask_pitch = 0.2;
+        assert!(bfe_sim::seats::boarding::leave_killed(&mut p.hulls, &mut p.crews, &mut st, &mut w, b.unit.slot));
+        assert_eq!((p.crews.turrets[0].ask_yaw, p.crews.turrets[0].ask_pitch), (0.0, 0.0), "a dead gunner leaves his asked turn behind");
+        // Turret destruction and rebuild clear asked aim.
+        let c = unit(&mut st, 3, true);
+        assert!(p.man(&mut st, &mut w, c, t));
+        p.crews.turrets[0].ask_yaw = -2.5;
+        p.crews.turrets[0].ask_pitch = 0.25;
+        assert!(p.turret_life(&mut st, &mut w, t, false));
+        assert_eq!((p.crews.turrets[0].ask_yaw, p.crews.turrets[0].ask_pitch), (0.0, 0.0), "destruction leaves asked aim behind");
+        p.crews.turrets[0].ask_yaw = 1.5;
+        assert!(p.turret_life(&mut st, &mut w, t, true));
+        assert_eq!((p.crews.turrets[0].ask_yaw, p.crews.turrets[0].ask_pitch), (0.0, 0.0), "rebuild leaves asked aim behind");
+    }
+    // A stick held two seconds then let go: the turret stops within its ramp (a few ticks).
+    #[test]
+    fn a_stick_let_go_stops_within_the_ramp() {
+        let mut t = gun();
+        for _ in 0..120 {
+            t.steer(DT, 1.0, 0.0, 1.0);
+        }
+        assert!((t.yaw_vel.abs() - 1.5).abs() < 1e-9, "{}", t.yaw_vel);
+        let mut ticks = 0;
+        while t.yaw_vel.abs() > 1e-9 && ticks < 2000 {
+            t.steer(DT, 0.0, 0.0, 1.0);
+            ticks += 1;
+        }
+        assert!(ticks <= 10, "it went on turning {ticks} ticks after the stick was let go");
+    }
+    // Class numbers no game data should carry still leave every angle finite.
+    #[test]
+    fn hostile_class_numbers_leave_the_turret_finite() {
+        for slew in [
+            Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: -10.0, pitch_ramp: 0.0 },
+            Slew { yaw_speed: f64::NAN, pitch_speed: f64::INFINITY, yaw_ramp: f64::NAN, pitch_ramp: 1e308 },
+            Slew { yaw_speed: -1.0, pitch_speed: 0.0, yaw_ramp: f64::INFINITY, pitch_ramp: f64::NEG_INFINITY },
+        ] {
+            let mut t = gun();
+            t.desc.slew = Some(slew);
+            t.desc.turn_rate = f64::NAN;
+            t.ask_by([16.0, -16.0], 1.0, DT);
+            t.ask_by([f64::NAN, f64::INFINITY], f64::NAN, DT);
+            t.steer(DT, 1.0, -1.0, 1.0);
+            t.steer(DT, 0.0, 0.0, 0.0);
+            t.steer(0.0, 0.0, 0.0, 1.0);
+            t.steer(f64::NAN, f64::NAN, 0.0, f64::NAN);
+            for v in [t.yaw, t.pitch, t.yaw_vel, t.pitch_vel, t.ask_yaw, t.ask_pitch] {
+                assert!(v.is_finite(), "{slew:?}: {} {} {} {} {} {}", t.yaw, t.pitch, t.yaw_vel, t.pitch_vel, t.ask_yaw, t.ask_pitch);
+            }
+        }
+    }
+    // A client sending the most mouse a command can carry, forever: the turret is never asked
+    // more than half a turn ahead, and stops within half a turn of when it stops.
+    #[test]
+    fn a_hostile_client_cannot_bank_turns() {
+        let mut t = gun();
+        for _ in 0..600 {
+            t.ask_by([16.0, 0.0], 1.0, DT);
+            t.ask_by([16.0, 0.0], 1.0, DT);
+            t.steer(DT, 0.0, 0.0, 1.0);
+            assert!(t.ask_yaw.abs() <= std::f64::consts::PI, "asked {} rad ahead", t.ask_yaw);
+        }
+    }
+}

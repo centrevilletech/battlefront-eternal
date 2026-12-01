@@ -355,15 +355,15 @@ impl Root {
     }
 
     /// Every mounted turret of the battle, in the order a turret record counts them: where it stands,
-    /// whether it stands built, whether someone mans it, and its aim (yaw from its heading, pitch, up
+    /// whether it stands built, whose unit slot mans it, and its aim (yaw from its heading, pitch, up
     /// positive) and its gun's two angles. An observation for tests and tools.
-    pub fn turret_aims(&self, mut visit: impl FnMut(usize, [f64; 3], bool, bool, [f64; 4])) {
+    pub fn turret_aims(&self, mut visit: impl FnMut(usize, [f64; 3], bool, Option<u32>, [f64; 4])) {
         use crate::vehicles::module::f2::live_seats;
         if live_seats::wire_turret_count_in(&self.fleet) == 0 { return; }
         let seats = live_seats::seats_ref(&self.fleet);
         for (index, t) in seats.crews.turrets.iter().enumerate() {
             let p = t.desc.position;
-            visit(index, [p.x, p.y, p.z], t.alive, t.lease.is_some(), [t.yaw, t.pitch, t.gun_yaw, t.gun_pitch]);
+            visit(index, [p.x, p.y, p.z], t.alive, t.lease.and(t.gunner), [t.yaw, t.pitch, t.gun_yaw, t.gun_pitch]);
         }
     }
 

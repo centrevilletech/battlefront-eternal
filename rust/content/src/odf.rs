@@ -68,6 +68,68 @@ pub fn class_setting<'a>(def: Option<&'a Value>, name: &str) -> Option<&'a Value
     None
 }
 
+/// A 2005 turret's turn rule from its class settings: [turn speed, pitch speed, turn speed ramp,
+/// pitch speed ramp] (rad/s, rad/s each second). When a class names both `MaxTurnSpeed` and
+/// `TurnRate`, the later one applies, and the same for `MaxPitchSpeed` and `PitchRate` (2.0 and
+/// 0.5 without either); `TurnFilter` and `PitchFilter` are how fast the turn and pitch speeds may
+/// change (10 without either). Names are matched in any case. A speed is kept when it is a finite
+/// number not below 0 (a later 0 stops that axis); a ramp when it is finite and above 0, at most
+/// 1e6; anything else leaves the earlier value. A repeated name keeps its values in order, but
+/// where two names of a pair alternate (one, the other, then the one again) the order between them
+/// is that of each name's initial appearance.
+pub fn swbf2_turret_turn(settings: Option<&Value>) -> [f64; 4] {
+    let mut out = [2.0, 0.5, 10.0, 10.0];
+    let Some(object) = settings.and_then(Value::as_object) else { return out };
+    let is = |key: &str, names: &[&str]| names.iter().any(|name| key.eq_ignore_ascii_case(name));
+    for (key, value) in object.entries() {
+        let slot = if is(key, &["MaxTurnSpeed", "TurnRate", "5433f589", "0f77c4e8"]) { 0 }
+            else if is(key, &["MaxPitchSpeed", "PitchRate", "b5534be0", "b9b8abc3"]) { 1 }
+            else if is(key, &["TurnFilter", "de721cb4"]) { 2 }
+            else if is(key, &["PitchFilter", "9b0ca8c3"]) { 3 }
+            else { continue };
+        let values: &[Value] = match value {
+            Value::Array(items) => items,
+            other => std::slice::from_ref(other),
+        };
+        for v in values {
+            let n = parse_float_value(Some(v));
+            let keep = if slot < 2 { n.is_finite() && n >= 0.0 } else { n.is_finite() && n > 0.0 };
+            if keep {
+                out[slot] = if slot < 2 || n <= 1.0e6 { n } else { 1.0e6 };
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod turret_turn_tests {
+    use super::swbf2_turret_turn;
+    use crate::json::parse;
+
+    fn turn(text: &str) -> [f64; 4] {
+        swbf2_turret_turn(Some(&parse(text).unwrap()))
+    }
+
+    #[test]
+    fn the_later_of_each_pair_applies_and_names_match_in_any_case() {
+        assert_eq!(swbf2_turret_turn(None), [2.0, 0.5, 10.0, 10.0]);
+        assert_eq!(turn(r#"{"MaxTurnSpeed":"3.8","MaxPitchSpeed":"3.8","PitchRate":"1.0","TurnRate":"1.5"}"#), [1.5, 1.0, 10.0, 10.0]);
+        assert_eq!(turn(r#"{"turnrate":"1.5","maxturnspeed":"2.85","TURNFILTER":"4","9B0CA8C3":"6"}"#), [2.85, 0.5, 4.0, 6.0]);
+        assert_eq!(turn(r#"{"PitchFilter":"8.5"}"#), [2.0, 0.5, 10.0, 8.5]);
+        assert_eq!(turn(r#"{"pitchfilter":"7.0"}"#), [2.0, 0.5, 10.0, 7.0]);
+        // A later zero stops that axis.
+        assert_eq!(turn(r#"{"MaxTurnSpeed":"3.8","TurnRate":"0"}"#), [0.0, 0.5, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn hostile_numbers_leave_the_earlier_value() {
+        assert_eq!(turn(r#"{"MaxTurnSpeed":"-3","MaxPitchSpeed":"nan","TurnFilter":"-1","PitchFilter":"0"}"#), [2.0, 0.5, 10.0, 10.0]);
+        assert_eq!(turn(r#"{"MaxTurnSpeed":"1e400","TurnFilter":"1e308","9b0ca8c3":"-5"}"#), [2.0, 0.5, 1.0e6, 10.0]);
+        assert_eq!(turn(r#"{"TurnRate":["1.0","-2","1.5"]}"#), [1.5, 0.5, 10.0, 10.0]);
+    }
+}
+
 /// num(v, fallback): parseFloat, when finite.
 pub fn num(v: Option<&Value>, fallback: f64) -> f64 {
     let n = parse_float_value(v);

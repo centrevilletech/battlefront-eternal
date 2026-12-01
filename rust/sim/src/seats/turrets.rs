@@ -56,6 +56,9 @@ pub struct TurretDesc {
     pub gun_yaw_limits: [f64; 2],
     pub turn_rate: f64,
     pub filter: f64,
+    /// The 2005 turn rule (None: the 2004 servo): its turn and pitch speed caps and how fast each
+    /// speed may change (rad/s, rad/s per second), from the class data.
+    pub slew: Option<Slew>,
     pub gun_pitch_rate: f64,
     pub gun_yaw_rate: f64,
     pub yaw_factor: f64,
@@ -77,6 +80,16 @@ pub struct TurretDesc {
     /// opposite; and whether rounds meet him there (hash 2b60e217 not 0).
     pub rider: bool,
     pub shootable: bool,
+}
+
+/// How a 2005 turret turns: its yaw and pitch speeds move toward what is
+/// asked at most `*_ramp` rad/s each second, and never past `*_speed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Slew {
+    pub yaw_speed: f64,
+    pub pitch_speed: f64,
+    pub yaw_ramp: f64,
+    pub pitch_ramp: f64,
 }
 
 /// A turret's rig: the scene it hangs from, its root (placed by the
@@ -148,6 +161,10 @@ pub struct TurretSide {
     pub pitch_vel: f64,
     pub gun_yaw: f64,
     pub gun_pitch: f64,
+    /// Under the 2005 rule, how much more yaw and pitch the gunner has asked for than the turret
+    /// has turned yet.
+    pub ask_yaw: f64,
+    pub ask_pitch: f64,
     pub barrel: f64,
     pub last_attacker: Attacker,
     /// Building.sphere as it stands: its centre in the world and radius.
@@ -227,9 +244,59 @@ impl TurretSide {
         clamp(a, arc[0], arc[1])
     }
 
-    /// Turret.steer: turn and pitch rates steer the aim,
-    /// inside the arc and pitch limits.
+    /// A 2005 turret's turn rule and limits (bfe_pose::slew); none for a 2004 turret. The mouse's
+    /// gain is MaxTurnSpeed, as the turret turned at rest before, else the turn speed.
+    pub fn turn_rule(&self) -> Option<(bfe_pose::slew::Rule, bfe_pose::slew::Limits)> {
+        let s = self.desc.slew?;
+        let gain = if self.desc.turn_rate.is_finite() && self.desc.turn_rate > 0.0 { self.desc.turn_rate } else { s.yaw_speed };
+        Some((bfe_pose::slew::Rule { yaw_speed: s.yaw_speed, pitch_speed: s.pitch_speed, yaw_ramp: s.yaw_ramp, pitch_ramp: s.pitch_ramp, gain },
+            bfe_pose::slew::Limits { yaw: self.desc.yaw_limits, wrap: self.desc.wrap_yaw, pitch: self.desc.pitch_limits }))
+    }
+
+    fn slew_state(&self) -> bfe_pose::slew::State {
+        [self.yaw, self.pitch, self.yaw_vel, self.pitch_vel, self.ask_yaw, self.ask_pitch]
+    }
+
+    fn set_slew_state(&mut self, s: bfe_pose::slew::State) {
+        [self.yaw, self.pitch, self.yaw_vel, self.pitch_vel, self.ask_yaw, self.ask_pitch] = s;
+    }
+
+    /// The 2005 gunner's mouse for one command (the servo's input units, as `steer` took them):
+    /// the turret is asked to turn that much more. Nothing on a 2004 turret.
+    pub fn ask_by(&mut self, look: [f64; 2], zoom: f64, dt: f64) -> bool {
+        let Some((rule, limits)) = self.turn_rule() else { return false };
+        let mut s = self.slew_state();
+        bfe_pose::slew::ask(&mut s, &rule, &limits, look, zoom, dt);
+        self.set_slew_state(s);
+        true
+    }
+
+    /// What one gunner asked goes with him: a new gunner, a gunner gone and a turret destroyed or
+    /// rebuilt start with nothing asked.
+    pub fn forget_asked(&mut self) {
+        self.ask_yaw = 0.0;
+        self.ask_pitch = 0.0;
+    }
+
+    /// Building.alive changed: what was asked of the turret before is forgotten.
+    pub fn set_alive(&mut self, alive: bool) {
+        if self.alive != alive {
+            self.forget_asked();
+        }
+        self.alive = alive;
+    }
+
+    /// Turret.steer: turn and pitch rates steer the aim, inside the arc and pitch limits. A 2005
+    /// turret takes them as a stick's or the turn keys' (-1 to 1 of its class speeds, never
+    /// banked) and turns toward what the mouse asked otherwise (bfe_pose::slew); a 2004 turret's
+    /// servo filters them.
     pub fn steer(&mut self, dt: f64, turn_input: f64, pitch_input: f64, zoom: f64) {
+        if let Some((rule, limits)) = self.turn_rule() {
+            let mut s = self.slew_state();
+            bfe_pose::slew::tick(&mut s, &rule, &limits, [turn_input, pitch_input], zoom, dt);
+            self.set_slew_state(s);
+            return;
+        }
         let k = v8math::min(1.0, self.desc.filter * dt);
         let rate = self.desc.turn_rate / zoom;
         self.yaw_vel += (turn_input * rate - self.yaw_vel) * k;
@@ -565,6 +632,7 @@ impl Crews {
         t.gunner = Some(unit);
         t.yaw_vel = 0.0;
         t.pitch_vel = 0.0;
+        t.forget_asked();
         let holder = Holder::Turret(self.turrets[turret].index);
         foreign!(self, st, w, w.seat_policy(holder, 0, network, true));
         if !network {
@@ -633,6 +701,7 @@ impl Crews {
         if t.lease == Some(r) {
             t.lease = None;
             t.gunner = None;
+            t.forget_asked();
         }
         if let Some(i) = st.turret_seats.leases.iter().position(|x| *x == r) {
             st.turret_seats.leases.remove(i);
@@ -676,6 +745,7 @@ impl Crews {
     /// TurretSeats.destroyed (909): whoever mans a destroyed turret dies,
     /// credited to whoever destroyed it.
     pub fn destroyed<W: SeatWorld + ?Sized>(&mut self, st: &mut Store, w: &mut W, turret: usize) {
+        self.turrets[turret].forget_asked();
         let Some(r) = self.turrets[turret].lease else { return };
         if st.seat_lease.get(r).unwrap().human {
             return;
@@ -720,6 +790,15 @@ impl Crews {
             self.drive(st, w, r, dt);
         }
         self.updating = updating;
+    }
+
+    /// A 2005 gunner's mouse for one command, taken once as it arrives (TurretSide::ask_by) at his
+    /// zoom; false when he mans no 2005 turret.
+    pub fn ask(&mut self, turret: Ref<Turret>, lease: Ref<SeatLease>, unit: u32, look: [f64; 2], dt: f64) -> bool {
+        let Some(i) = self.turrets.iter().position(|t| t.turret == turret && t.lease == Some(lease)) else { return false };
+        let facts = self.riders.get(&unit).copied().unwrap_or_default();
+        let zoom = if super::truthy(facts.combat.zoom) { facts.combat.zoom } else { 1.0 };
+        self.turrets[i].ask_by(look, zoom, dt)
     }
 
     /// TurretSeats.drive (939): one frame of a bot or a network human at the
@@ -811,5 +890,133 @@ impl Crews {
             s.aim_pitch = pitch;
         }
         u.tick_count += 1.0;
+    }
+}
+
+#[cfg(test)]
+mod slew_tests {
+    use super::{Slew, TurretDesc, TurretSide};
+    const DT: f64 = 1.0 / 60.0;
+    const DEG: f64 = std::f64::consts::PI / 180.0;
+
+    fn mygeeto() -> TurretSide {
+        // Mygeeto's twin recoilless turret: MaxTurnSpeed 3.8 (the mouse's gain), turn 1.5 and pitch
+        // 1.0 rad/s, ramps 10; pitch -20..30 degrees up (authored -30 20 down positive), any yaw.
+        let desc = TurretDesc { turn_rate: 3.8, filter: 10.0, pitch_limits: [-(20.0 * DEG), 30.0 * DEG],
+            slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: 10.0, pitch_ramp: 10.0 }), ..Default::default() };
+        TurretSide { desc, alive: true, ..Default::default() }
+    }
+
+    #[test]
+    fn a_mouse_flick_turns_the_2005_turret_at_its_speed_and_it_stops_where_the_mouse_stopped() {
+        let mut t = mygeeto();
+        // A 400-count flick over four ticks (the servo's input units: counts x 60 / 2048 a tick).
+        let input = 100.0 * 60.0 / 2048.0;
+        for _ in 0..4 {
+            assert!(t.ask_by([-input, 0.0], 1.0, DT));
+            t.steer(DT, 0.0, 0.0, 1.0);
+        }
+        let asked = -4.0 * input * 3.8 * DT;
+        let (mut ticks, mut fastest, mut last) = (4, 0.0_f64, t.yaw);
+        while t.ask_yaw != 0.0 && ticks < 600 {
+            t.steer(DT, 0.0, 0.0, 1.0);
+            fastest = v8math::max(fastest, v8math::abs(t.yaw - last) / DT);
+            last = t.yaw;
+            ticks += 1;
+        }
+        assert!(v8math::abs(t.yaw - asked) < 1e-9, "turned {} of {asked}", t.yaw);
+        assert!(fastest <= 1.5 + 1e-9, "fastest {fastest} rad/s");
+        let at = t.yaw;
+        for _ in 0..30 { t.steer(DT, 0.0, 0.0, 1.0); }
+        assert_eq!((t.yaw, t.yaw_vel), (at, 0.0));
+    }
+
+    #[test]
+    fn a_2005_turret_keeps_its_pitch_limits_and_a_stick_ramps_to_the_class_speeds() {
+        let mut t = mygeeto();
+        for _ in 0..10 { t.ask_by([0.0, 16.0], 1.0, DT); t.steer(DT, 0.0, 0.0, 1.0); }
+        for _ in 0..120 { t.steer(DT, 0.0, 0.0, 1.0); }
+        assert!(v8math::abs(t.pitch - 30.0 * DEG) < 1e-12, "{}", t.pitch);
+        // A full stick (a bot's, a pad's or the keys'): the speeds ramp at 10 rad/s per second to
+        // 1.5 and 1.0, checked before the pitch reaches its stop.
+        let mut b = mygeeto();
+        for _ in 0..10 { b.steer(DT, 1.0, -1.0, 1.0); }
+        assert!(v8math::abs(b.yaw_vel - 1.5) < 1e-12, "{}", b.yaw_vel);
+        assert!(v8math::abs(b.pitch_vel + 1.0) < 1e-12, "{}", b.pitch_vel);
+        assert_eq!(b.ask_yaw, 0.0);
+        // Let go: it slows to rest at the ramp and nothing was banked.
+        let mut ticks = 0;
+        while (b.yaw_vel != 0.0 || b.pitch_vel != 0.0) && ticks < 60 { b.steer(DT, 0.0, 0.0, 1.0); ticks += 1; }
+        assert!(ticks <= 10, "{ticks} ticks");
+        let at = b.yaw;
+        for _ in 0..60 { b.steer(DT, 0.0, 0.0, 1.0); }
+        assert_eq!(b.yaw, at);
+        // A 2004 turret (no rule) keeps its servo.
+        let mut old = mygeeto();
+        old.desc.slew = None;
+        old.steer(DT, 1.0, 0.0, 1.0);
+        assert!(v8math::abs(old.yaw_vel - 3.8 / 6.0) < 1e-12, "{}", old.yaw_vel);
+        assert!(!old.ask_by([1.0, 0.0], 1.0, DT));
+    }
+
+    #[test]
+    fn a_wide_arc_turret_turns_on_its_line_to_where_it_was_asked() {
+        // Stops at -120 and +120 degrees, gunner near the left stop, a flick asks 200 degrees right.
+        let mut t = mygeeto();
+        t.desc.yaw_limits = Some([-120.0 * DEG, 120.0 * DEG]);
+        t.yaw = -110.0 * DEG;
+        let flick = 200.0 * DEG / (3.8 * DT);
+        let mut left = flick;
+        while left > 0.0 { let n = v8math::min(16.0, left); t.ask_by([n, 0.0], 1.0, DT); left -= n; }
+        for _ in 0..600 { t.steer(DT, 0.0, 0.0, 1.0); }
+        assert!(v8math::abs(t.yaw - 90.0 * DEG) < 1e-9, "at {}", t.yaw / DEG);
+    }
+
+    #[test]
+    fn hostile_class_numbers_and_ticks_leave_the_turret_finite() {
+        let mut t = mygeeto();
+        t.desc.slew = Some(Slew { yaw_speed: f64::NAN, pitch_speed: -2.0, yaw_ramp: -10.0, pitch_ramp: 1e308 });
+        t.desc.turn_rate = f64::INFINITY;
+        for zoom in [0.0, -1.0, f64::NAN, 1.0] {
+            t.ask_by([16.0, 16.0], zoom, DT);
+            t.steer(DT, 0.0, 0.0, zoom);
+            t.steer(0.0, 1.0, 1.0, zoom);
+            t.steer(f64::NAN, 1.0, 1.0, zoom);
+        }
+        for v in [t.yaw, t.pitch, t.yaw_vel, t.pitch_vel, t.ask_yaw, t.ask_pitch] { assert!(v.is_finite(), "{v}"); }
+    }
+
+    #[test]
+    fn what_one_gunner_asked_is_forgotten_with_a_new_life_of_the_turret() {
+        let mut t = mygeeto();
+        t.ask_by([16.0, 16.0], 1.0, DT);
+        assert!(t.ask_yaw != 0.0);
+        t.set_alive(false);
+        assert_eq!((t.ask_yaw, t.ask_pitch), (0.0, 0.0));
+        t.ask_by([16.0, 0.0], 1.0, DT);
+        t.set_alive(true);
+        assert_eq!(t.ask_yaw, 0.0);
+    }
+
+    #[test]
+    fn zoom_divides_speed_and_zero_turn_rate_stops_only_that_axis() {
+        // Zoom 2 halves both the asked turn and the class speed cap.
+        let mut z = mygeeto();
+        assert!(z.ask_by([10.0, 0.0], 2.0, DT));
+        assert!(v8math::abs(z.ask_yaw - 10.0 * (3.8 / 2.0) * DT) < 1e-12, "{}", z.ask_yaw);
+        for _ in 0..30 { z.steer(DT, 1.0, 0.0, 2.0); }
+        assert!(v8math::abs(z.yaw_vel - 0.75) < 1e-12, "{}", z.yaw_vel);
+        // MaxTurnSpeed 0 with TurnRate 1.5 still turns by TurnRate.
+        let mut fallback = mygeeto();
+        fallback.desc.turn_rate = 0.0;
+        assert!(fallback.ask_by([10.0, 0.0], 1.0, DT));
+        assert!(v8math::abs(fallback.ask_yaw - 10.0 * 1.5 * DT) < 1e-12, "{}", fallback.ask_yaw);
+        // Later zero TurnRate stops yaw while pitch still turns.
+        let mut locked = mygeeto();
+        locked.desc.slew.as_mut().unwrap().yaw_speed = 0.0;
+        locked.ask_by([10.0, 10.0], 1.0, DT);
+        for _ in 0..60 { locked.steer(DT, 0.0, 0.0, 1.0); }
+        assert_eq!((locked.yaw, locked.yaw_vel, locked.ask_yaw), (0.0, 0.0, 0.0));
+        assert!(locked.pitch > 0.1, "{}", locked.pitch);
     }
 }
