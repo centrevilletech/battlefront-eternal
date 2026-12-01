@@ -197,6 +197,13 @@ pub fn turret_fire_points(class: &[(String, String)], instance: &[(String, Strin
     (list.len() > 1).then(|| Value::Array(Rc::new(list)))
 }
 
+/// The pieces a placed building throws when destroyed (its `fx.chunks`): the
+/// 2005 game's CHUNKSECTION lists only; a 2004 placed object keeps the pieces
+/// its own effects record names, and gets none from here.
+pub fn placed_chunks(family: GameFamily, pairs: &[(String, String)]) -> Option<Value> {
+    (family == GameFamily::Swbf2).then(|| swbf2_chunks(pairs)).flatten()
+}
+
 /// A 2005 class's chunks (the pieces it comes apart in), in the record shape
 /// the shared debris reads: one object a chunk with its `Chunk*` keys, numbers
 /// as numbers, `ChunkOmega` as three numbers and the model name lower case.
@@ -1680,7 +1687,7 @@ impl MapAdmission {
             // The pieces a destroyed building throws (VehicleEffects.blowApart
             // reads `fx.chunks`); presentation only, nothing simulated reads it.
             if !inst_obj.has("fx") {
-                if let Some(chunks) = swbf2_chunks(&merged_pairs) {
+                if let Some(chunks) = placed_chunks(family, &merged_pairs) {
                     inst_obj.set(Rc::from("fx"), Value::Object(Rc::new(Object::from_written(vec![(Rc::from("chunks"), chunks)]))));
                 }
             }
@@ -2091,6 +2098,14 @@ mod tests {
         assert_eq!(omega, [4.0, 4.0, 4.0]);
         assert_eq!(first.get("ChunkTrailEffect").and_then(Value::as_str), Some("com_sfx_chunksmolder"));
         assert!(swbf2_chunks(&pairs(&[("ChunkFrequency", "0.6"), ("ChunkSpeed", "3")])).is_none());
+    }
+
+    #[test]
+    fn placed_building_pieces_are_the_2005_games_only() {
+        let pairs: Vec<(String, String)> = [("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "turret_chunk1"), ("ChunkSpeed", "5")]
+            .iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert!(placed_chunks(GameFamily::Swbf2, &pairs).is_some());
+        assert!(placed_chunks(GameFamily::Swbf1, &pairs).is_none(), "a 2004 placed object gains no pieces");
     }
 
     #[test]
