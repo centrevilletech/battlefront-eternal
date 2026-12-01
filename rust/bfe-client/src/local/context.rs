@@ -430,8 +430,9 @@ impl Engine for Native {
                     }
                 }
                 if let Some(motion) = &mut self.motion {
-                    let tick = tick.max(0.) as u32;
-                    if motion.sample(&self.context.value, tick).is_ok() && tick % 3_600 == 0 {
+                    // A float tick cast saturates: negative and NaN read as 0.
+                    let tick = tick as u32;
+                    if motion.sample(&self.context.value, tick).is_ok() && tick.is_multiple_of(3_600) {
                         eprintln!("BOTMOTION {{\"tick\":{tick},\"account\":{}}}", motion.json());
                     }
                 }

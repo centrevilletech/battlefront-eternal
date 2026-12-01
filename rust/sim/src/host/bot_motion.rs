@@ -238,7 +238,8 @@ impl BotMotion {
                 let (d, t) = to_segment(p, (s.x, s.z), (e.x, e.z));
                 best = best.lo(d - (s.radius + t * (e.radius - s.radius)));
             }
-        } else if let Some(g) = nav.common.graph.as_ref() {
+        } else {
+            let g = nav.common.graph.as_ref()?;
             for h in &g.hubs {
                 best = best.lo((p.0 - h.x).hyp(p.1 - h.z) - h.radius);
             }
@@ -247,8 +248,6 @@ impl BotMotion {
                 let (d, t) = to_segment(p, (s.x, s.z), (e.x, e.z));
                 best = best.lo(d - (s.radius + t * (e.radius - s.radius)));
             }
-        } else {
-            return None;
         }
         best.is_finite().then_some(best)
     }
@@ -359,8 +358,8 @@ impl BotMotion {
                 }
             }
         }
-        let second = tick % 60 == 0;
-        if tick % 15 == 0 {
+        let second = tick.is_multiple_of(60);
+        if tick.is_multiple_of(15) {
             self.sample_quality(w, tick);
         }
         for character in &store.spawning.characters {
