@@ -4549,6 +4549,10 @@ impl Core {
             0.0
         };
         let teams = &self.teams;
+        if self.options.swbf2 {
+            return goals::select_objective_swbf2(w.posts_len(), &|i| w.objective_post(i), &mut self.objective_scratch,
+                team, faction, d, &|a, b| teams.relation(a, b), driver, vehicle_mask, exclude_previous, previous);
+        }
         goals::select_objective_rows(w.posts_len(), &|i| w.objective_post(i), &mut self.objective_scratch,
             team, faction, d, &|a, b| teams.relation(a, b), driver, vehicle_mask, exclude_previous, previous)
     }

@@ -703,3 +703,26 @@ fn context_receipts_preserve_definition_identity_and_initial_content_cursor() {
         .same(&cx.definitions.classes[1].1));
     assert_eq!(calls.last().unwrap().1, "ai_world_activate");
 }
+
+#[test]
+fn a_2005_post_takes_its_sides_conquest_weights_and_vehicle_bans_from_its_placed_properties() {
+    // Polis Massa's cp2: the preparation keeps names it does not know as their property hash.
+    let desc = value(
+        r#"{"name":"cp2con","spawnPath":"p","spawnPoints":[],"properties":[["Team","2"],["fde7c9d2","10"],
+        ["a340d6b5","20"],["00e73245","20"],["4db44670"," 30"],["9e78b410","20x"],["573c98a4","20"],
+        ["44a2c4a6","7"],["5bf85ae8","0"],["Value_DEF_Empire","9"],["8f5540cb","-4"],["58fc17ee","1"],["c8f3c76b","0"]]}"#,
+    );
+    let ai = swbf2_post_values(&desc, attach_post_ai(&desc, None, [0.0; 3], 0, None, None).unwrap());
+    let row = post_facts(&mut Strings::new(), SpawnPost::default(), None, &desc, &ai).unwrap();
+    // By faction: neutral (no property names it), alliance, empire, republic, cis, locals.
+    assert_eq!(row.policy.attack, [100.0, 20.0, 30.0, 20.0, 20.0, 20.0]);
+    assert_eq!(row.policy.defend, [100.0, 7.0, 9.0, -4.0, 0.0, 100.0]);
+    // HoverBan set; MediumBan 0 sets nothing.
+    assert_eq!(row.policy.bans, 2.0);
+    // A post with none of these properties keeps the record as it was.
+    let plain = value(r#"{"name":"x","spawnPath":"p","spawnPoints":[],"properties":[["Team","1"]]}"#);
+    let before = attach_post_ai(&plain, None, [0.0; 3], 0, None, None).unwrap();
+    let row = post_facts(&mut Strings::new(), SpawnPost::default(), None, &plain, &swbf2_post_values(&plain, before)).unwrap();
+    assert_eq!(row.policy.attack, [100.0; 6]);
+    assert_eq!(row.policy.bans, 0.0);
+}
