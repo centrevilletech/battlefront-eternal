@@ -196,7 +196,7 @@ impl BotStates {
             self.seconds[team][state] += 1;
             let agent = c.agent.as_ref().map_or(-1.0, |a| a.fsm.state);
             *self.plans[state].entry(format!("{goal}/{plan} post {post} agent{agent}")).or_default() += 1;
-            let watched = self.spot.is_some_and(|[x, z, r]| (at[0] - x).hypot(at[2] - z) <= r);
+            let watched = self.spot.is_some_and(|[x, z, r]| v8math::hypot(at[0] - x, at[2] - z) <= r);
             if state >= SPINNING || watched {
                 if state >= SPINNING {
                     let key = (state, (at[0] / CELL).floor() as i32, (at[2] / CELL).floor() as i32);
