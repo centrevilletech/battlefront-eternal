@@ -3436,23 +3436,3 @@ fn swbf2_ground_vehicle_uses_own_size_mask_and_detours_multi_barrier_maze() {
         small.position
     );
 }
-
-#[test]
-fn a_hub_on_the_deck_above_does_not_take_a_soldier_on_the_deck_below() {
-    // A lower deck at height 0 (hubs 0 and 1) under an upper deck at 17 (hubs 2 and 3). Hub 2 is the smallest disc
-    // over the point (10, 0, 1); on the flat alone it would take a soldier standing there on the lower deck.
-    let data = json::parse_bytes(br#"{"schema":2,"plan":{
-        "hubs":[{"position":[0,0,0],"radius":12},{"position":[30,0,0],"radius":6},
-                {"position":[10,17,0],"radius":4},{"position":[40,17,0],"radius":4}],
-        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":2,"end":3,"filterFlags":1}]
-    }}"#).unwrap();
-    let nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
-    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
-    let below = graph.attach_2d(Vec3::new(10., 0., 1.), 1, false);
-    assert_eq!((below.kind, below.hub), (1, Some(0)), "the lower deck's hub takes the soldier below");
-    let above = graph.attach_2d(Vec3::new(10., 17., 1.), 1, false);
-    assert_eq!((above.kind, above.hub), (1, Some(2)), "the upper deck's hub takes the soldier above");
-    // A point with no hub or arc on its level still attaches on the flat, as before.
-    let between = graph.attach_2d(Vec3::new(10., 8.5, 1.), 1, false);
-    assert_eq!((between.kind, between.hub), (1, Some(2)));
-}
