@@ -65,9 +65,13 @@ export component SpawnWaveCount inherits Rectangle {
     }
 
     property <bool> shown: root.count != "";
-    property <bool> bursting: root.motion.on && !root.shown && root.burst < 1;
-    property <float> burst: root.motion.on && !root.shown
-        ? max(0, (animation-tick() - root.ended-at) / (max(1, root.motion.burst-ms) * 1ms)) : 1;
+    // The burst plays over the wave's last moments (the body comes on the tick the count ends, and the page closes
+    // with it), and on after the end while the page is still up.
+    property <float> left-ms: root.ring * 15000;
+    property <float> burst: !root.motion.on ? 1
+        : root.shown ? (root.left-ms < root.motion.burst-ms ? 1 - root.left-ms / max(1, root.motion.burst-ms) : 1)
+        : max(0, (animation-tick() - root.ended-at) / (max(1, root.motion.burst-ms) * 1ms));
+    property <bool> bursting: root.motion.on && root.burst < 1;
     // The pulse: 0 when a number arrives, 1 once it has settled.
     property <float> k: root.motion.on && root.shown
         ? min(1, max(0, (animation-tick() - root.changed-at) / (max(1, root.motion.pulse-ms) * 1ms))) : 1;
