@@ -733,10 +733,12 @@ class PiecesStepTests(StopAndResumeTests):
     test_a_stop_inside_the_second_map_keeps_the_first = None
     test_a_stop_while_a_map_is_installed_redoes_that_map_only = None
     test_a_kept_map_whose_shared_file_changed_is_made_again = None
+    with_side = True
 
     def manifest(self, map_id, script=None):
         manifest = super().manifest(map_id, script)
-        manifest["calls"].append({"name": "ReadDataFile", "args": ["SIDE\\weave.lvl", "weave_inf_soldier"]})
+        if self.with_side:
+            manifest["calls"].append({"name": "ReadDataFile", "args": ["SIDE\\weave.lvl", "weave_inf_soldier"]})
         return manifest
 
     def setUp(self):
@@ -782,6 +784,18 @@ class PiecesStepTests(StopAndResumeTests):
         self.assertTrue(receipt["complete"], "the pieces are optional: the game plays without them")
         self.assertNotIn("pieces:weave", receipt["done"])
         self.assertFalse((self.root / "pieces").exists())
+
+    def test_a_side_no_mission_loads_any_more_leaves_the_done_list(self):
+        # The client asks for pieces from the receipt's done sides: a side the listed missions no longer load
+        # leaves that list at the next run, so it is not asked for again at every start.
+        self.prepare(self.game, self.root)
+        self.assertIn("side:weave", self.receipt()["done"])
+        self.with_side = False
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertNotIn("pieces:weave", ran)
+        done = self.receipt()["done"]
+        self.assertNotIn("side:weave", done)
+        self.assertNotIn("pieces:weave", done)
 
 
 if __name__ == "__main__":
