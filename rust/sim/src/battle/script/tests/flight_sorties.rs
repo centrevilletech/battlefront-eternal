@@ -1240,60 +1240,81 @@ fn prepared_space_landing_heights() {
             let zones: Vec<_> = b.world.space().unwrap().bounds.landing_zones.clone();
             for id in crafts {
                 for zone in &zones {
-                    let (cls, rest, at_seat) = {
-                        let space = b.world.space().unwrap();
-                        let f = &space.fighters[id];
-                        let p = &space.profiles[f.profile_index];
-                        (p.class_name.clone(), p.rest_height(), f.seat_world_position(p, 0))
-                    };
-                    if !b.world.space().unwrap().fighters[id].alive {
-                        println!("LAND {map} {side} {cls} lost");
-                        break;
-                    }
-                    put_soldier(&mut b.world, key.reference(), at_seat);
-                    let Some(seat) = b.world.space_board_seat(&key, id, 0) else {
-                        println!("LAND {map} {side} {cls} could not board");
-                        break;
-                    };
-                    let floor = zone.floor_y.unwrap_or(zone.center[1]);
-                    let hover = [zone.center[0], floor + rest + 8., zone.center[2]];
-                    {
-                        let f = &mut b.world.space_mut().unwrap().fighters[id];
-                        f.position = hover;
-                        f.velocity = [0.; 3];
-                        f.airspeed = 0.;
-                        f.gear = 0.;
-                        f.state = SpaceFlightState::Flying;
-                        f.state_time = 0.;
-                    }
-                    let mut landed = None;
-                    for t in 0..900 {
-                        let f = &b.world.space().unwrap().fighters[id];
-                        if f.state == SpaceFlightState::Landed {
-                            landed = Some(t);
+                    // A grid over the region's deck: some points are open deck, some over parked craft or fittings.
+                    let grid: Vec<[f64; 3]> = [-0.75, -0.25, 0.25, 0.75].iter().flat_map(|&u| [-0.75, -0.25, 0.25, 0.75].iter().map(move |&v| (u, v)))
+                        .map(|(u, v)| {
+                            let (x, z) = (u * zone.half_extents[0], v * zone.half_extents[2]);
+                            let m = &zone.matrix;
+                            [m[0] * x + m[8] * z + m[12], m[13], m[2] * x + m[10] * z + m[14]]
+                        })
+                        .collect();
+                    for (point, spot) in grid.iter().enumerate() {
+                        let (cls, rest, at_seat, alive) = {
+                            let space = b.world.space().unwrap();
+                            let f = &space.fighters[id];
+                            let p = &space.profiles[f.profile_index];
+                            (p.class_name.clone(), p.rest_height(), f.seat_world_position(p, 0), f.alive)
+                        };
+                        if !alive {
+                            println!("LAND {map} {side} craft {id} lost");
                             break;
                         }
-                        let input = SpacePilotInput { takeoff_or_land: f.state == SpaceFlightState::Flying && !f.action_held, ..Default::default() };
-                        b.world.space_control_seat(seat, input);
-                        b.advance();
+                        put_soldier(&mut b.world, key.reference(), at_seat);
+                        let Some(seat) = b.world.space_board_seat(&key, id, 0) else {
+                            println!("LAND {map} {side} {cls} could not board");
+                            break;
+                        };
+                        let floor = zone.floor_y.unwrap_or(zone.center[1]);
+                        let hover = [spot[0], floor + rest + 8., spot[2]];
+                        let ray_y = {
+                            let w = &mut *b.world;
+                            let space = w.space.as_deref().unwrap();
+                            let ignore = space.fighters[id].kernel_body.map_or(-1, |k| k as i32);
+                            crate::space::flight::cast_flyer_ray(hover, [0., -1., 0.], 64., ignore, &space.bounds, &mut w.collision, space.collision_world)
+                                .map(|(_, hit, _)| hit.py)
+                        };
+                        {
+                            let f = &mut b.world.space_mut().unwrap().fighters[id];
+                            f.position = hover;
+                            f.velocity = [0.; 3];
+                            f.airspeed = 0.;
+                            f.gear = 0.;
+                            f.state = SpaceFlightState::Flying;
+                            f.state_time = 0.;
+                        }
+                        let mut landed = None;
+                        for t in 0..900 {
+                            let f = &b.world.space().unwrap().fighters[id];
+                            if f.state == SpaceFlightState::Landed || !f.alive {
+                                landed = Some(t);
+                                break;
+                            }
+                            let input = SpacePilotInput { takeoff_or_land: f.state == SpaceFlightState::Flying && !f.action_held, ..Default::default() };
+                            b.world.space_control_seat(seat, input);
+                            b.advance();
+                        }
+                        let (craft, state) = { let f = &b.world.space().unwrap().fighters[id]; (f.position, f.state) };
+                        let head = format!("LAND {map} {side} {cls} zone={}(team {}) point={point} at=({:.0},{:.0}) zone_floor={:.2} ray_y={}",
+                            zone.name, zone.team, spot[0], spot[2], floor, ray_y.map_or("-".into(), |y| format!("{y:.2}")));
+                        let (Some(ticks), SpaceFlightState::Landed) = (landed, state) else {
+                            println!("{head} not landed state={state:?} y={:.2}", craft[1]);
+                            continue;
+                        };
+                        let Some(exit) = b.world.space_leave_seat(seat) else {
+                            println!("{head} landed but could not leave");
+                            continue;
+                        };
+                        for _ in 0..60 {
+                            b.world.space_drive_unit(key.reference(), None, 0., 0., false, None);
+                            b.advance();
+                        }
+                        let stood = b.world.space_unit_position(key.reference()).unwrap();
+                        let bottom = craft[1] - rest;
+                        println!(
+                            "{head} ticks={ticks} craft_y={:.2} rest={rest:.2} rest_point={bottom:.2} over_ray={} over_zone_floor={:+.2} exit_y={:.2} stood_y={:.2} exit_vs_stood={:+.2} stood_vs_rest_point={:+.2}",
+                            craft[1], ray_y.map_or("-".into(), |y| format!("{:+.2}", bottom - y)), bottom - floor, exit[1], stood[1], exit[1] - stood[1], stood[1] - bottom,
+                        );
                     }
-                    let craft_y = b.world.space().unwrap().fighters[id].position[1];
-                    let Some(ticks) = landed else {
-                        let f = &b.world.space().unwrap().fighters[id];
-                        println!("LAND {map} {side} {cls} zone={} zone_floor={:?} not landed state={:?} y={:.2} alive={}", zone.name, zone.floor_y, f.state, f.position[1], f.alive);
-                        continue;
-                    };
-                    let exit = b.world.space_leave_seat(seat).unwrap();
-                    for _ in 0..90 {
-                        b.world.space_drive_unit(key.reference(), None, 0., 0., false, None);
-                        b.advance();
-                    }
-                    let stood = b.world.space_unit_position(key.reference()).unwrap();
-                    let bottom = craft_y - rest;
-                    println!(
-                        "LAND {map} {side} {cls} zone={} zone_floor={:?} ticks={ticks} craft_y={craft_y:.2} rest={rest:.2} rest_point={bottom:.2} soldier_floor={:.2} sink={:+.2} exit_y={:.2} exit_vs_floor={:+.2}",
-                        zone.name, zone.floor_y, stood[1], bottom - stood[1], exit[1], exit[1] - stood[1],
-                    );
                 }
             }
         }
