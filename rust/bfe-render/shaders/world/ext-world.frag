@@ -621,6 +621,13 @@ void main() {
   #endif
 
   vec4 color = vec4(texel.rgb * light * brightness, texel.a);
+  #if defined(HAS_COLOR) && defined(BLENDED) && !defined(TERRAIN)
+    // A blended surface's vertex colour carries its opacity too: the game
+    // multiplies the texture by the whole vertex colour, alpha included, so
+    // an overlay (Mygeeto's snow over the rock, its low mist) fades out
+    // between vertices instead of covering the ground in flat sheets.
+    color.a *= vColor.a;
+  #endif
   // A glowing surface is unlit: lamps neither add to nor cap its glow.
   #if defined(DYNAMIC) && !defined(GLOW)
     vec3 lamp = vec3(0.0);
