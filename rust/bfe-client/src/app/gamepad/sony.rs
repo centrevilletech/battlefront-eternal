@@ -134,7 +134,8 @@ impl TriggerGate {
         })
     }
 
-    pub fn pressed(&self) -> bool {
+    #[cfg(test)]
+    fn pressed(&self) -> bool {
         self.pressed
     }
 }
