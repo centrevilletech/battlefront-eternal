@@ -108,7 +108,7 @@ impl World {
         }
         self.battle.post_changes.retain(|c| c.character != character);
         self.battle.post_changes.push(carry);
-        Some(post)
+        Ok(post)
     }
 }
 
