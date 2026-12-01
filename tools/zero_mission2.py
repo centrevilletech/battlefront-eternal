@@ -312,6 +312,23 @@ def rows_by_path(rows):
     return {row[0]: row for row in rows if isinstance(row, list) and row and isinstance(row[0], str)}
 
 
+def pieces_listed(root, side, recorded):
+    """A side's pieces are in place: the receipt's shared rows list its pieces/<side>/ files with
+    chunks.json, and each is on disk at its listed size. Anything else (damaged, cut short, never
+    listed) builds them again."""
+    prefix = f"pieces/{side}/"
+    rows = [row for rel, row in rows_by_path(recorded).items() if rel.startswith(prefix)]
+    if not any(row[0] == prefix + "chunks.json" for row in rows):
+        return False
+    for row in rows:
+        try:
+            if len(row) < 2 or (root / row[0]).stat().st_size != row[1]:
+                return False
+        except OSError:
+            return False
+    return True
+
+
 def read_record(path):
     """A JSON object from a prepared file, or an empty one when it is missing or damaged."""
     try:
@@ -529,7 +546,9 @@ def prepare_opening(args, *, initializing=False):
                     return Ran(False, [str(error)])
                 finally:
                     shutil.rmtree(work, ignore_errors=True)
-            steps.append(step(f"pieces:{side}", "extra", f"Wreck pieces of army {side}", 1, True, build_pieces))
+            # Each reads its side and the shared archives into memory: at most two at once.
+            steps.append(step(f"pieces:{side}", "extra", f"Wreck pieces of army {side}", 1, True, build_pieces,
+                              group=("pieces", lambda: 2)))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -624,7 +643,7 @@ def prepare_opening(args, *, initializing=False):
             elif key.startswith("water:"):
                 cached = (PUBLIC / "water" / key[6:] / "water.json").is_file()
             elif key.startswith("pieces:"):
-                cached = (PUBLIC / "pieces" / key[7:] / "chunks.json").is_file()
+                cached = pieces_listed(PUBLIC, key[7:], prior.get("*"))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
