@@ -393,7 +393,7 @@ mod tests {
     #[test]
     fn battle_faults_are_per_world_and_reset_for_each_battle() {
         let mut a = World::new();
-        let mut b = World::new();
+        let b = World::new();
         assert_eq!(a.battle_faults(), 0);
         assert_eq!(b.battle_faults(), 0);
         assert_eq!(a.record_fault(FaultKind::Damage, "test nan damage"), 1);
