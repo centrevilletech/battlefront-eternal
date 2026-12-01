@@ -144,7 +144,9 @@ pub fn optional_share(snapshot: &PrepareSnapshot) -> f64 {
 /// Whether a prepared 2005 tree in `content` has a map without the water record of its optional
 /// step (prepared before the step existed, or the step stopped): the menu's background run writes
 /// just those, and meanwhile the map shows what it showed before (Jabba's Palace's cistern dry).
-pub fn swbf2_water_missing(content: &Path) -> bool {
+/// As for the pieces, only a complete tree of the current tools generation (`generation`) is
+/// asked: an older one would have its core prepared again behind the menu.
+pub fn swbf2_water_missing(content: &Path, generation: u32) -> bool {
     let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
         return false;
     };
@@ -154,6 +156,11 @@ pub fn swbf2_water_missing(content: &Path) -> bool {
     let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
         return false;
     };
+    if record.get("swbf2Version").and_then(serde_json::Value::as_f64) != Some(f64::from(generation))
+        || record.get("complete").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return false;
+    }
     let done = record.get("done").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
     done.iter().filter_map(serde_json::Value::as_str).filter_map(|step| step.strip_prefix("map:")).any(|map| {
         !tree.dir.join("water").join(map).join("water.json").is_file()
@@ -162,8 +169,9 @@ pub fn swbf2_water_missing(content: &Path) -> bool {
 
 /// Leaves the water records a prepared 2005 tree in `content` lacks to the menu's background run
 /// ([`swbf2_water_missing`]).
-pub fn note_swbf2_water(user_data: &Path, content: &Path) {
-    if swbf2_water_missing(content) && !pending_for(user_data, content, GameFamily::Swbf2) {
+pub fn note_swbf2_water(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    if swbf2_water_missing(content, generation) && !pending_for(user_data, content, GameFamily::Swbf2) {
         eprintln!("game content: the water of the 2005 maps without terrain is written in the background");
         remember(user_data, content, GameFamily::Swbf2);
     }
@@ -342,16 +350,23 @@ mod tests {
         let tree = content.join("swbf2").join(".content");
         std::fs::create_dir_all(tree.join("maps/tat3")).unwrap();
         // No receipt: nothing prepared, nothing to write.
-        assert!(!swbf2_water_missing(&content));
-        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"done":["map:tat3","map:geo1","side:imp"]}"#).unwrap();
-        assert!(swbf2_water_missing(&content));
-        note_swbf2_water(&dir, &content);
+        assert!(!swbf2_water_missing(&content, 15));
+        // An older generation or an unfinished receipt is never asked: its core would be prepared again.
+        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"swbf2Version":14,"complete":true,"done":["map:tat3"]}"#).unwrap();
+        assert!(!swbf2_water_missing(&content, 15));
+        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"swbf2Version":15,"complete":false,"done":["map:tat3"]}"#).unwrap();
+        assert!(!swbf2_water_missing(&content, 15));
+        note_swbf2_water(&dir, &content, None);
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"swbf2Version":15,"complete":true,"done":["map:tat3","map:geo1","side:imp"]}"#).unwrap();
+        assert!(swbf2_water_missing(&content, 15));
+        note_swbf2_water(&dir, &content, Some(15));
         assert!(pending_for(&dir, &content, GameFamily::Swbf2));
         for map in ["tat3", "geo1"] {
             std::fs::create_dir_all(tree.join("water").join(map)).unwrap();
             std::fs::write(tree.join("water").join(map).join("water.json"), r#"{"water":null}"#).unwrap();
         }
-        assert!(!swbf2_water_missing(&content));
+        assert!(!swbf2_water_missing(&content, 15));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
