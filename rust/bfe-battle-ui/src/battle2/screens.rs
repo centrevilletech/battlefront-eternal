@@ -1,6 +1,6 @@
 use super::paint::{Painter, WHITE};
 use super::{
-    compare_score_rows, Action, BattleView, Caption, Hit, Menu, Outcome, Phase, Response, Style,
+    compare_score_rows, Action, BattleView, Caption, ChatEntry, Hit, Menu, Outcome, Phase, Response, Style,
     Team,
 };
 use crate::BattleUiSurface;
@@ -53,6 +53,12 @@ pub struct Screens {
     /// The control hints worded for the game pad in use, by hint slot; empty with keyboard and mouse.
     pub pad_hints: Vec<String>,
     pub style: Style,
+    /// The line the player is typing: the team channel and whether the cursor is lit, with
+    /// its text in `draft`. None while the entry line is closed.
+    entry: Option<(bool, bool)>,
+    draft: String,
+    /// The most recent draw showed the playing HUD, with its message list and entry line.
+    pub messages_drawn: bool,
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
     areas: Areas,
@@ -72,12 +78,24 @@ impl Screens {
             hero_keys: Default::default(),
             pad_hints: Vec::new(),
             style: Style::for_theme(theme),
+            entry: None,
+            draft: String::new(),
+            messages_drawn: false,
             omitted_quads: 0,
             areas: Areas(Vec::with_capacity(256)),
             viewport: [1024., 768.],
             playing: Default::default(),
         }
     }
+    /// Opens, updates or closes the entry line the next draws show.
+    pub fn set_chat_entry(&mut self, entry: Option<ChatEntry<'_>>) {
+        self.entry = entry.map(|line| (line.team, line.cursor));
+        self.draft.clear();
+        if let Some(line) = entry {
+            self.draft.push_str(line.draft);
+        }
+    }
+
     pub fn hit(&self, position: [f64; 2]) -> Hit {
         let [w, h] = self.viewport;
         let scale = (w / 1024.).min(h / 768.);
@@ -99,6 +117,7 @@ impl Screens {
     ) {
         self.areas.0.clear();
         self.omitted_quads = 0;
+        self.messages_drawn = false;
         if viewport.iter().any(|n| !n.is_finite() || *n <= 0.) {
             return;
         }
@@ -113,15 +132,21 @@ impl Screens {
             Phase::Playing if self.menu.board => {
                 scoreboard(&mut p, view, &mut self.menu, &mut self.areas, None)
             }
-            Phase::Playing => super::playing::draw(
-                &mut p,
-                view,
-                fraction,
-                &self.takeoff_key,
-                &self.hero_keys,
-                &self.pad_hints,
-                &mut self.playing,
-            ),
+            Phase::Playing => {
+                super::playing::draw(
+                    &mut p,
+                    view,
+                    fraction,
+                    &self.takeoff_key,
+                    &self.hero_keys,
+                    &self.pad_hints,
+                    &mut self.playing,
+                );
+                if let Some((team, cursor)) = self.entry {
+                    super::playing::chat_entry(&mut p, &ChatEntry { team, draft: &self.draft, cursor });
+                }
+                self.messages_drawn = true;
+            }
         }
         self.omitted_quads = p.omitted_quads;
     }

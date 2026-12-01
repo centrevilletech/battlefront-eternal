@@ -372,6 +372,25 @@ impl<'a> Painter<'a> {
         font.height * TEXT_SCALE
     }
 
+    /// The window's width on the plane.
+    pub fn window_width(&self) -> f64 {
+        self.viewport[0] / self.unit
+    }
+
+    /// The width `args` takes on the plane as [`Painter::set_line`] sets it.
+    pub fn text_width(&mut self, setting: Setting<'_>, args: Arguments<'_>) -> f64 {
+        let (_, font) = self.surface.batch_and_font(font_role(setting.font));
+        let mut line = Line {
+            font,
+            chars: [0; 512],
+            len: 0,
+            discarded: 0,
+        };
+        let _ = line.write_fmt(args);
+        let text = &line.chars[..line.len.min(self.glyph_limit)];
+        font.width(text, TEXT_SCALE * setting.scale, setting.spacing)
+    }
+
     /// Draw a text element as the game does: its own font at the game's size, placed by its
     /// alignment inside its text box, with a drop shadow when the definition asks for one. A
     /// text that breaks at words (`TextBreak Word`) and is longer than its box's width goes on

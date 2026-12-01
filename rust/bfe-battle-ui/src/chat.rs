@@ -3,6 +3,8 @@
 
 /// Maximum chat message length in characters (`CHAT_LIMIT`).
 pub const CHAT_LIMIT: usize = 240;
+/// The most characters the 2005 game lets a player type.
+pub const SWBF2_CHAT_LIMIT: usize = 62;
 
 /// Chat channel (`global`, `team`, or `server`).
 ///
@@ -65,6 +67,8 @@ pub struct ChatMessage {
     pub name: String,
     pub text: String,
     pub time: f64,
+    /// The battle tick the line joined the 2005 message list at, which that game's HUD sets.
+    pub tick: Option<u32>,
 }
 
 impl ChatMessage {
@@ -140,6 +144,7 @@ impl ChatLog {
             name: clean_name,
             text: trimmed,
             time: now_ms,
+            tick: None,
         };
         // Evict the oldest message once the 8-line feed is full.
         if self.messages.len() >= 8 {

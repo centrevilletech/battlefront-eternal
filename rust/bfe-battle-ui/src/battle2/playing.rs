@@ -1,7 +1,7 @@
 use super::paint::{point, Painter, Rows, Setting, WHITE};
 use super::{
-    Aim, AimRelation, BattleView, Caption, Event, Gauge, Lock, Message, Mode, Role, Slot,
-    SlotKind, Target,
+    Aim, AimRelation, BattleView, Caption, ChatEntry, Event, Gauge, Lock, Message, Mode, Role, Slot,
+    SlotKind, Target, MESSAGE_TICKS,
 };
 use bfe_render::hud_model2::{Widget, PLANE};
 use bfe_render::interface::{rotate_z, translate, Color, UV};
@@ -105,7 +105,7 @@ pub(super) fn draw(
     stats(p, v, f, &mut memory.stats);
     flags(p, v, f, &mut memory.flag_marks);
     hero_offer(p, v, hero_keys);
-    messages(p, v);
+    messages(p, v, f);
     leaving(p, v, f, &mut memory.leaving);
 }
 
@@ -1222,12 +1222,29 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
     }
 }
 
-/// The message list at the top left: the newest visible messages in the definition's
-/// format, kill messages in the game's own wording ("A killed B").
-/// Glyphs one message may hold: two player names at their longest and the game's wording.
+/// Glyphs one kill message or notice may hold: two player names at their longest and the
+/// game's wording.
 const MESSAGE_GLYPHS: usize = 96;
+/// Glyphs one chat line may hold: a speaker's name and the longest text a server passes on.
+const CHAT_GLYPHS: usize = 320;
+/// The 2005 game's chat colour: every line it lists, and the entry line when speaking to all.
+const CHAT: Color = [223. / 255., 223. / 255., 32. / 255., 1.];
+/// The entry line when speaking to the team.
+const CHAT_TEAM: Color = [32. / 255., 223. / 255., 32. / 255., 1.];
+/// The game's text ids of "Say:", "Say Team:" and the server's own name.
+const SAY: &str = "3dfa66f3";
+const SAY_TEAM: &str = "aebd5182";
+const ADMIN: &str = "10e2f4e1";
+/// Where the entry line's text starts, down from the top of the screen on the plane, and the
+/// opacity of the strip behind it (160 of 255).
+const CHAT_TOP: f64 = 12.;
+const STRIP_ALPHA: f64 = 160. / 255.;
 
-fn messages(p: &mut Painter<'_>, v: &BattleView<'_>) {
+/// The message list at the top left, the one list for kill messages, notices and chat: the
+/// newest messages that fit its `NumLines` rows, oldest at the top, each in its own colour.
+/// A new line fades in; a line past its time fades out and the lines under it then move up at
+/// the definition's `ScrollSpeed`.
+fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
     let layout = &p.catalog.layout;
     let Some(list) = layout.binding("MultilineText", "player1.message") else {
         return;
@@ -1252,47 +1269,127 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>) {
         scale: 1.,
         spacing: super::paint::TEXT_SPACING,
     };
+    let [fade_in, _, fade_out] = format.fade;
+    let speed = list.scroll;
+    let now = f64::from(v.tick) + f64::from(f);
     let catalog = p.catalog;
     let labels = p.glyph_limit;
-    p.glyph_limit = MESSAGE_GLYPHS;
-    // Producers publish sequence order: the newest messages that fit, each with its rows.
-    let mut picked = [(0usize, 0usize); 64];
+    // Producers publish the oldest first: the newest messages that fit, each with its rows,
+    // the room it still takes in rows and how opaque it is.
+    let mut picked = [(0usize, 0usize, 0f64, 0f64); 64];
     let mut count = 0;
     let mut used = 0;
     for (index, e) in v.events.iter().enumerate().rev() {
         if used >= rows || count == picked.len() {
             break;
         }
-        if e.until_tick <= v.tick || !e.audience.includes(v.player, v.team) {
+        if !e.audience.includes(v.player, v.team) {
             continue;
         }
-        let ([a, b, c, d, f], _) = message_text(catalog, v.mode, e, format.color);
+        // Seconds since the line's time ran out.
+        let gone = (e.until_tick <= v.tick).then(|| (now - f64::from(e.until_tick)) / 60.);
+        if gone.is_some_and(|age| age >= fade_out && speed <= 0.) {
+            continue;
+        }
+        let ([a, b, c, d, g], _) = message_text(catalog, v.mode, e, format.color);
+        p.glyph_limit = message_glyphs(e);
         let at = Rows { at: [0.; 2], width, step, count: rows - used };
-        let need = p.wrapped_rows(setting, at, format_args!("{a}{b}{c}{d}{f}"));
-        if need > 0 {
-            picked[count] = (index, need);
+        let need = p.wrapped_rows(setting, at, format_args!("{a}{b}{c}{d}{g}"));
+        if need == 0 {
+            continue;
+        }
+        let (room, opacity) = match gone {
+            // Fading out where it stands, then giving up its rows.
+            Some(age) if age < fade_out => (need as f64, 1. - age / fade_out),
+            Some(age) => ((need as f64 - (age - fade_out) * speed).max(0.), 0.),
+            None => {
+                // Fading in from the tick it joined the list.
+                let opacity = match e.until_tick.checked_sub(MESSAGE_TICKS) {
+                    Some(born) if fade_in > 0. => ((now - f64::from(born)) / 60. / fade_in).clamp(0., 1.),
+                    _ => 1.,
+                };
+                (need as f64, opacity)
+            }
+        };
+        if room > 0. {
+            picked[count] = (index, need, room, opacity);
             count += 1;
             used += need;
         }
     }
     // Oldest at the top, newest at the bottom of the list.
-    let mut row = 0;
-    for &(index, need) in picked[..count].iter().rev() {
-        let ([a, b, c, d, f], color) = message_text(catalog, v.mode, &v.events[index], format.color);
-        let at = Rows {
-            at: [list.rect[0], list.rect[1] + row as f64 * step],
-            width,
-            step,
-            count: need,
-        };
-        p.set_wrapped(setting, at, color, format_args!("{a}{b}{c}{d}{f}"));
-        row += need;
+    let mut row = 0.;
+    for &(index, need, room, opacity) in picked[..count].iter().rev() {
+        if opacity > 0. {
+            let e = &v.events[index];
+            let ([a, b, c, d, g], color) = message_text(catalog, v.mode, e, format.color);
+            p.glyph_limit = message_glyphs(e);
+            let at = Rows {
+                at: [list.rect[0], list.rect[1] + row * step],
+                width,
+                step,
+                count: need,
+            };
+            p.set_wrapped(setting, at, faded(color, opacity as f32), format_args!("{a}{b}{c}{d}{g}"));
+        }
+        row += room;
     }
     p.glyph_limit = labels;
 }
 
+/// Glyphs a message may hold: a chat line is a name and up to the wire's longest text.
+fn message_glyphs(e: &Event<'_>) -> usize {
+    match e.message {
+        Message::Chat { .. } => CHAT_GLYPHS,
+        _ => MESSAGE_GLYPHS,
+    }
+}
+
+/// The line the player is typing: the game's own strip along the top of the screen, above
+/// the message list, with "Say:" or "Say Team:" in the channel's colour, the text after it
+/// and a blinking cursor.
+pub(super) fn chat_entry(p: &mut Painter<'_>, entry: &ChatEntry<'_>) {
+    const FONT: &str = "gamefont_small";
+    p.place([0.; 2]);
+    let left = p
+        .catalog
+        .layout
+        .binding("MultilineText", "player1.message")
+        .map_or(0.01 * PLANE[0], |list| list.rect[0]);
+    let height = p.line_height(FONT);
+    let strip = [-3., CHAT_TOP - 3., p.window_width() + 6., height + 6.];
+    let backdrop = p.art("tooltip_bg");
+    if backdrop != 0 {
+        p.image(strip, backdrop, UV, [1., 1., 1., STRIP_ALPHA], 0);
+    } else {
+        p.solid(strip, [0., 0., 0., STRIP_ALPHA]);
+    }
+    let (key, word, color) = if entry.team {
+        (SAY_TEAM, "Say Team:", CHAT_TEAM)
+    } else {
+        (SAY, "Say:", CHAT)
+    };
+    let label = p.catalog.localized(key).map_or(word, str::trim);
+    let setting = Setting {
+        font: FONT,
+        align: 0,
+        valign: 0,
+        shadow: true,
+        scale: 1.,
+        spacing: super::paint::TEXT_SPACING,
+    };
+    let labels = p.glyph_limit;
+    p.glyph_limit = CHAT_GLYPHS;
+    p.set_line(setting, [left, CHAT_TOP], [0., 0.], color, format_args!("{label}"));
+    let after = left + p.text_width(setting, format_args!("{label}")) + 4.;
+    let cursor = if entry.cursor { "I" } else { "" };
+    p.set_line(setting, [after, CHAT_TOP], [0., 0.], color, format_args!("{}{cursor}", entry.draft));
+    p.glyph_limit = labels;
+}
+
 /// A message's text in five pieces (written one after another) and its colour: a notice in the
-/// player's team colour, a kill in the game's own wording for the case in the list's colour.
+/// player's team colour, a kill in the game's own wording for the case in the list's colour, a
+/// chat line as "name: text" in the game's chat colour (its team chat looks the same).
 fn message_text<'a>(
     catalog: &'a bfe_render::hud_model2::catalog::Catalog,
     mode: Mode,
@@ -1301,6 +1398,10 @@ fn message_text<'a>(
 ) -> ([&'a str; 5], Color) {
     match e.message {
         Message::Notice(c) => ([c.resolve(catalog), "", "", "", ""], team_color(true)),
+        Message::Chat { sender, text } => {
+            let name = sender.unwrap_or_else(|| catalog.localized(ADMIN).map_or("Admin", str::trim));
+            ([name, ": ", text, "", ""], CHAT)
+        }
         Message::Kill {
             killer,
             victim,
