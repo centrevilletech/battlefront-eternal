@@ -341,7 +341,7 @@ def read_record(path):
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
     from prepare import (Ran, SoundStage, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok, has_modules,
-                         run_steps, run_tool, sound_step_cores, step, stream_session, why)
+                         plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
     from zero_scripts2 import script_chain, script_index
@@ -400,7 +400,7 @@ def prepare_opening(args, *, initializing=False):
         listed = listed_missions()
     except (ValueError, OSError, RuntimeError) as error:
         state.save(complete=False, failed=["missions"], failures=[{"id": "missions", "error": str(error)}])
-        emit("error", message=str(error))
+        emit("error", message=plainly(error, "reading the game's list of battles (shell.lvl and mission.lvl)"))
         return 1
     sound_stage = SoundStage(args.jobs)
     with stream_session(PUBLIC) as directory:
@@ -453,7 +453,7 @@ def prepare_opening(args, *, initializing=False):
         except (ValueError, OSError, RuntimeError) as error:
             key = f"map:{map_id}"
             state.save(complete=False, failed=[key], failures=[{"id": key, "error": str(error)}])
-            emit("error", message=str(error))
+            emit("error", message=plainly(error, f"reading what the battles of {map_id} need (mission.lvl)"))
             return 1
         for side, names in sides.items():
             side_key = f"side:{side}"

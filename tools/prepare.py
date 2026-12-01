@@ -323,6 +323,22 @@ def why(result):
     return "It stopped with an error. The preparation log has the details."
 
 
+def plainly(error, during):
+    """A failed run's message for the player: what it was doing, the file it was at (the game's from GameData on)
+    and why, and what to do. Never empty and never a bare exception name alone."""
+    path = getattr(error, "filename", None)
+    reason = (getattr(error, "strerror", None) or str(error).strip() or type(error).__name__).rstrip(".")
+    ours = path is not None and str(path).startswith(str(PUBLIC))
+    shown = str(path).replace(str(GAME.parents[2]) + os.sep, "") if path is not None else None
+    if shown and shown in reason:
+        shown = None
+    advice = ("Check that the drive has free space and that Battlefront Eternal can write to that folder, then choose "
+              "TRY AGAIN." if ours else
+              "Check that the game folder is complete (repair it in Steam or GOG, or install it again from its disc), "
+              "then choose TRY AGAIN.")
+    return f"Preparation stopped while {during}: {f'{shown}: ' if shown else ''}{reason}. {advice} The preparation log has the details."
+
+
 def mission_sides(*, game=None):
     """Every side each map's mission scripts read (SIDE\\<name>.lvl), by map
     id, from mission.lvl and the add-ons'. Empty when the install or its
@@ -1511,7 +1527,7 @@ def main():
             try:
                 return prepare_opening(args, initializing=origin == "empty")
             except (OSError, ValueError) as error:
-                emit("error", message=str(error))
+                emit("error", message=plainly(error, f"preparing {prof.title}"))
                 return 1
         from zero_sound_health import clean_original_temporaries, clean_temporaries
         clean_original_temporaries(PUBLIC / "audio")
@@ -1572,7 +1588,7 @@ def prepare_mod_folder(args, prof):
         try:
             return prepare_mod(args)
         except (OSError, ValueError, RuntimeError) as error:
-            emit("error", message=str(error))
+            emit("error", message=plainly(error, "preparing the mod"))
             return 1
     finally:
         lock.close()
@@ -1725,4 +1741,10 @@ def prepare_all(args, *, stream_session=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as error:  # noqa: BLE001 - the player gets a plain message; the log gets the whole trace
+        import traceback
+        traceback.print_exc()
+        emit("error", message=plainly(error, "preparing the game"))
+        sys.exit(1)
