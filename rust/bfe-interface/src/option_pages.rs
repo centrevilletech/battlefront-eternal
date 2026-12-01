@@ -353,6 +353,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
     for spec in options_for(page) {
         if matches!(spec.key, "exhaustEffects" | "rocketEffects" | "saberEffects") && ctx.battle_family != Some(GameFamily::Swbf2)
             || spec.key == "reticleEffects" && ctx.battle_family == Some(GameFamily::Swbf2)
+            || spec.key == "spawnCountEffects" && ctx.battle_family == Some(GameFamily::Swbf1)
         {
             continue;
         }
@@ -1170,6 +1171,7 @@ mod tests {
             assert_eq!(rows.iter().any(|row| row.id == "saberEffects"), family == Some(GameFamily::Swbf2));
             assert_eq!(rows.iter().any(|row| row.id == "rocketEffects"), family == Some(GameFamily::Swbf2));
             assert_eq!(rows.iter().any(|row| row.id == "reticleEffects"), family != Some(GameFamily::Swbf2));
+            assert_eq!(rows.iter().any(|row| row.id == "spawnCountEffects"), family != Some(GameFamily::Swbf1));
         }
     }
 
@@ -1402,7 +1404,7 @@ mod tests {
         ctrl.on_key_down("Escape", false);
         assert_eq!(ctrl.stack.top().ok_or("missing options top")?.id, "options");
 
-        // Open VIDEO OPTIONS and verify all 40 front-end rendering rows (`performancePreset`..`reticleEffects`).
+        // Open VIDEO OPTIONS and verify all 41 front-end rendering rows (`performancePreset`..`spawnCountEffects`).
         ctrl.open_page("video");
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
@@ -1410,7 +1412,7 @@ mod tests {
             // The browser build's 31 video options in its order, the native RESOLUTION and
             // INTERFACE SCALE next, the four field of view rows and their reset after them,
             // and LIGHT BLOOM after BLOOM AND GLOW.
-            assert_eq!(opts.items.len(), 40);
+            assert_eq!(opts.items.len(), 41);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "displayMode");
             assert_eq!(opts.items[2].id, "interfaceScale");

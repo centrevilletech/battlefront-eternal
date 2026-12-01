@@ -644,6 +644,14 @@ the mission has room for now on either team (tag 6, plus the spawn summary's
 classes on the player's team), the posts (the post
 summaries, and the spawn summary's for those he may take), whether he may choose
 (the spawn summary's phase), what he waits for and whether he has chosen (tag 4).
+Once he has chosen, his spawn screen shows the whole seconds to that wave in large
+type at its centre, plus one (so 1 in the last second), with the game's line
+"Change Unit or Spawn Point" under them, as the 2005 game's ready screen does;
+the four seconds after a death show no number, in either game. The THEME skins
+the count; with the SPAWN COUNTDOWN option at Enhanced (the default) it also
+moves: each second's number pops in and settles, fifteen lights (one a second of
+the wave) go out as it drains, the last three seconds glow and tick, and a short
+ring burst marks the wave. Classic shows the number still, as the game does.
 
 The admission counts a mission at the most its records carry: the match, timer
 and class-availability fields, the personal, deployment and class fields of

@@ -412,6 +412,16 @@ impl Clip {
                         .any(|i| rig.thighs.contains(&Some(i)))
             })
     }
+    /// Whether the clip has any channel of the legs at all (a thigh or a joint below one), moving or not. A
+    /// weapon stance's idle and alert clips carry the upper body and the root only: the legs come from the
+    /// parent stance. A rig without thighs counts as having them.
+    pub fn binds_legs(&self, rig: &Rig) -> bool {
+        rig.thighs == [None; 2]
+            || self.tracks.iter().any(|&joint| {
+                std::iter::successors(Some(joint), |&i| rig.joints[i].parent)
+                    .any(|i| rig.thighs.contains(&Some(i)))
+            })
+    }
     pub fn applied_tracks(&self, mask: Mask) -> usize {
         self.tracks.iter().filter(|&&j| self.owns(j, mask)).count()
     }

@@ -1163,9 +1163,17 @@ impl Scene {
                     .is_some_and(|d| d.has_bank(map.map_anim_banks.as_ref())));
             }
         }
+        // A 2005 world's water kept in its own record names its textures there (loader).
+        let own: std::collections::BTreeMap<String, String> = content.map["water"]["textures"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, path)| Some((name.to_lowercase(), path.as_str()?.to_owned())))
+            .collect();
         let water = crate::water_host::images(&content.map["water"], |name| {
             layers
                 .get(&name.to_lowercase())
+                .or_else(|| own.get(&name.to_lowercase()))
                 .map(|path| content.textures.load(path))
                 .transpose()
         })?;
@@ -1768,6 +1776,7 @@ impl Scene {
                 live,
                 (ocean_mask, stormy),
             )?;
+            host.swbf2 = is_swbf2;
             host.set_scene_wide(&mut bridge, &mut resources, frame.as_ref().is_some_and(|f| f.wide))?;
             host.set_settings(&mut bridge, &mut resources, &crate::water_host::Settings::default())?;
             Some(host)
@@ -2123,6 +2132,13 @@ impl Scene {
     /// The view distance: returns the near fade and the near projection's far plane.
     pub fn set_view_distance(&mut self, choice: &str) -> ([f64; 2], f64) {
         self.distance_scale = match choice { "far" => 2., "max" => 4., _ => 1. };
+        // A 2005 world's far image keeps drawing from the map's own near-scene
+        // start: geometry that exists only in the far scene has no near copy
+        // to stand in for it when a longer view distance moves the fade out.
+        if let Some(l2) = &mut self.light2_data {
+            l2[shader::LIGHT2_LOCAL_META + 2] = self.near_range[0];
+            self.bridge.r.core.set_light2(l2);
+        }
         let far = self.far_reach * self.distance_scale;
         let near = self.far_near;
         self.far_projection[10] = -(far + near) / (far - near);
@@ -2654,6 +2670,7 @@ impl Scene {
                 let hidden = piloting || resources.cameras.hides_infantry(receiver, camera, scale);
                 characters.network(receiver, replay, resources, hidden);
                 resources.present_swbf2_powers(receiver, characters, dt.min(8. / 60.));
+                resources.present_swbf2_deaths(characters, dt.min(8. / 60.));
             }
             let scope_view = if receiver.own.remote.is_some() {
                 camera.first_person

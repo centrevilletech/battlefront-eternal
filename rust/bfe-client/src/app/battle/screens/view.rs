@@ -458,6 +458,16 @@ pub(super) fn observed<R>(
         let wire = rows.iter().find(|r| r.0 == actor.slot).map_or("", |r| r.2.as_ref());
         names.name(player, actor, wire)
     };
+    // Command posts changing hands, in the language's own words with the team's
+    // name and the post's ("CIS captured the Medical Bay").
+    let post_lines: SmallVec<[(u32, u32, String); 8]> = hud
+        .post_changes
+        .iter()
+        .map(|change| {
+            let team = usize::from(change.team).checked_sub(1).and_then(|i| team_labels.get(i)).map_or("", String::as_str);
+            (change.sequence, change.tick, crate::online::hud::post_change_line(&hud.strings, change, team))
+        })
+        .collect();
     let mut events: SmallVec<[_; LISTED]> = observed
         .notices
         .iter()
@@ -496,6 +506,13 @@ pub(super) fn observed<R>(
             })
         })
         .collect();
+    events.extend(post_lines.iter().map(|(sequence, tick, line)| Event {
+        // Apart from the notices' numbers.
+        sequence: sequence | 0x8000_0000,
+        until_tick: tick.saturating_add(MESSAGE_TICKS),
+        audience: Audience::All,
+        message: Message::Notice(Caption::Literal(line.as_str())),
+    }));
     list_chat(&mut events, chat);
     // A seat of a ground hull: its instruments come from the HUD's decoded state (the hull
     // pipeline's records), unless the Space flight frame already holds the player's seat.

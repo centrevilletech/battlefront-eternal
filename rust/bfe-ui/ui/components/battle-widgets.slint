@@ -64,19 +64,30 @@ export struct BattleClassModel {
 
 export struct BattlePinModel {
     id: string,
+    // The name on one line, or on two.
     label: string,
+    label2: string,
+    // The post's point on the screen.
     x: float,
     y: float,
     hit-size: float,
+    // The label's box before it is scaled about its middle.
     label-x: float,
     label-y: float,
     label-w: float,
     label-h: float,
     label-font: float,
+    label-scale: float,
     label-visible: bool,
+    // 0 to 1 as the label comes up with the disc, and as its post is picked.
+    label-up: float,
+    emphasis: float,
+    // A line from the post's ring to a label that stands away from it.
     leader: bool,
-    leader-x: float,
-    leader-y: float,
+    leader-x0: float,
+    leader-y0: float,
+    leader-x1: float,
+    leader-y1: float,
     eligible: bool,
     selected: bool,
     relation: int, // 0 neutral, 1 friendly, 2 enemy

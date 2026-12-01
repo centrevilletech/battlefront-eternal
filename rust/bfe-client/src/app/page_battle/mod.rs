@@ -5,6 +5,8 @@ mod backdrop;
 pub(crate) use backdrop::Backdrop;
 mod director;
 mod gpu;
+mod labels;
+pub(crate) use labels::LiveLabel;
 mod rig;
 mod textures;
 use super::settings::AppSettingsStore;
@@ -65,6 +67,9 @@ pub(super) struct PageBattle {
     pin_waves: Vec<f64>,
     flare: f64,
     pins: Vec<gpu::Pin>,
+    labels: labels::Labels,
+    // The view the stage on screen was drawn in (a kept frame shows an older one).
+    drawn: Option<rig::Pose>,
     kept: backdrop::Kept,
     behind: Backdrop,
     // Seconds since the stage was last drawn (a kept frame skips its draw).
@@ -148,6 +153,8 @@ impl PageBattle {
             pin_waves: Vec::new(),
             flare: 0.,
             pins: Vec::new(),
+            labels: labels::Labels::default(),
+            drawn: None,
             kept: backdrop::Kept::default(),
             behind: Backdrop::Draw,
             undrawn: 0.,
@@ -200,10 +207,21 @@ impl PageBattle {
     pub fn drag_end(&mut self) {
         self.rig.release();
     }
+    /// A post's point on the disc as the stage on screen shows it.
     pub fn pin_point(&self, post: &SpawnPostEntry, projection: MapProjection) -> [f64; 2] {
-        let x = (post.position[0] - projection.map_x) / projection.map_half;
-        let y = -(post.position[2] - projection.map_z) / projection.map_half;
-        self.rig.map_point(x, y, self.layout)
+        let [x, y] = labels::on_disc(post.position, projection);
+        self.rig.point(self.shown_pose(), x, y, self.layout)
+    }
+    fn shown_pose(&self) -> rig::Pose {
+        self.drawn.unwrap_or_else(|| self.rig.now(self.strength))
+    }
+    /// The label of the post at `index` of the spawn port's posts, carried by the disc.
+    pub fn label(&self, index: usize) -> Option<LiveLabel> {
+        self.labels.live(&self.rig, self.shown_pose(), index)
+    }
+    /// How far the labels have come up with the disc, 0 to 1.
+    pub fn labels_up(&self) -> f64 {
+        ((self.strength - 0.35) / 0.5).clamp(0., 1.)
     }
     /// The map is drawn as the selected team sees it. These UI relations
     /// are refreshed from authority facts before the next ordinary HUD frame.
@@ -250,6 +268,8 @@ impl PageBattle {
         self.kept.forget();
         self.strength = 0.;
         self.rig.dragging = false;
+        self.labels.forget();
+        self.drawn = None;
     }
     pub fn update(
         &mut self,
@@ -260,6 +280,7 @@ impl PageBattle {
         theme: &str,
         countdown: bool,
         first_life: bool,
+        projection: MapProjection,
     ) {
         self.dt = dt;
         self.undrawn += dt;
@@ -305,6 +326,8 @@ impl PageBattle {
             self.director.open(!self.room && first_life);
             self.post = None;
             self.fresh = true;
+            self.labels.forget();
+            self.drawn = None;
             self.was_open = true;
         }
         self.class_id = port.class_registry_ids[usize::from(model.team == 2)]
@@ -387,6 +410,16 @@ impl PageBattle {
         }
         self.flare = (self.flare - dt * 2.5).max(0.);
         self.rig.update(dt, size[0] as f64 / size[1] as f64);
+        self.labels.update(
+            &self.rig,
+            self.layout,
+            look,
+            self.map_metrics,
+            projection,
+            &port.posts,
+            model.post.as_deref(),
+            dt,
+        );
         self.behind = self.kept.choose(self.stage_look(look), dt);
     }
     pub fn pointer(&mut self, p: [f64; 2]) {
@@ -519,9 +552,7 @@ impl PageBattle {
             if post.owner != model.team {
                 continue;
             }
-            let x = (post.position[0] - projection.map_x) / projection.map_half;
-            let y = -(post.position[2] - projection.map_z) / projection.map_half;
-            let p = self.rig.map_point(x, y, self.layout);
+            let p = self.pin_point(post, projection);
             let reach = self.map_metrics.hit_diameter_logical * 0.5;
             regions.push((
                 self.layout
@@ -540,6 +571,8 @@ impl PageBattle {
         port: &super::battle::LiveSpawnPort,
     ) -> Result<(), String> {
         let Some(gpu) = self.gpu.as_mut() else { return Ok(()) };
+        let pose = self.rig.now(self.strength);
+        self.drawn = Some(pose);
         let look = BattleLook::new(theme);
         let aspect = self.layout.width / self.layout.height;
         gpu.before(
@@ -608,14 +641,10 @@ impl PageBattle {
         }
         self.pins.clear();
         for (index, post) in port.posts.iter().enumerate() {
-            let x = (post.position[0] - projection.map_x) / projection.map_half;
-            let y = -(post.position[2] - projection.map_z) / projection.map_half;
-            if x.hypot(y) > 1. {
-                continue;
-            }
+            let [x, y] = labels::on_disc(post.position, projection);
             let picked = model.post.as_deref() == Some(post.name.as_str());
             let own = post.owner == model.team;
-            let point = self.rig.map_point(x, y, self.layout);
+            let point = self.rig.point(pose, x, y, self.layout);
             let hover_reach = self.map_metrics.hit_diameter_logical * 0.5;
             let hovered = (point[0] - self.cursor[0]).hypot(point[1] - self.cursor[1]) < hover_reach;
             let target = if picked {

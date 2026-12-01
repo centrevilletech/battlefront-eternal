@@ -50,6 +50,33 @@ pub const AFTER_UPDATE_ENV: &str = "BFE_AFTER_UPDATE";
 /// The file in each build that holds the headlines of its release, one per line.
 pub const WHATS_NEW_FILE: &str = "whats-new.txt";
 
+/// Maximum headlines kept in each group (new features and bug fixes).
+pub const MAX_NOTES_PER_GROUP: usize = 4;
+
+/// Maximum characters kept in one headline (after any `New:` or `Fixed:` prefix).
+pub const MAX_NOTE_CHARS: usize = 200;
+
+/// The headlines of a release, split into new features and bug fixes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReleaseNotes {
+    /// New features and improvements (shown under `"NEW"`).
+    pub new: Vec<String>,
+    /// Bug fixes (shown under `"BUG FIXES"`).
+    pub fixes: Vec<String>,
+}
+
+impl ReleaseNotes {
+    /// True when neither group carries a headline.
+    pub fn is_empty(&self) -> bool {
+        self.new.is_empty() && self.fixes.is_empty()
+    }
+
+    /// Total number of headlines across both groups.
+    pub fn total(&self) -> usize {
+        self.new.len() + self.fixes.len()
+    }
+}
+
 /// What the updater is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -95,8 +122,8 @@ pub struct Status {
     pub checked: Option<Instant>,
     /// One plain line about a failure or a reason updates cannot install.
     pub line: String,
-    /// The headlines of [`Status::target`], up to four.
-    pub notes: Vec<String>,
+    /// The headlines of [`Status::target`], up to four new and four fixes.
+    pub notes: ReleaseNotes,
     /// Where its full notes are, when the channel says it.
     pub notes_url: String,
     /// The release changes the prepared game data: it refreshes after the update.
@@ -340,7 +367,7 @@ pub fn display_version(version: &str) -> String {
 
 /// The newest installed version newer than the running one that is not set aside, with its
 /// headlines: an update that waits for the next start.
-fn waiting_version(ctx: &UpdaterContext) -> Option<(String, Vec<String>)> {
+fn waiting_version(ctx: &UpdaterContext) -> Option<(String, ReleaseNotes)> {
     let resolved = ctx.resolve_active()?;
     let state = read_state(&resolved.root);
     installed_versions(&resolved.root, Some(resolved.plat))
@@ -355,25 +382,69 @@ fn waiting_version(ctx: &UpdaterContext) -> Option<(String, Vec<String>)> {
 }
 
 /// The headlines of a build, read from `resources/whats-new.txt` beside its program.
-pub fn read_notes_beside(program: &Path) -> Vec<String> {
+pub fn read_notes_beside(program: &Path) -> ReleaseNotes {
     let Some(dir) = program.parent() else {
-        return Vec::new();
+        return ReleaseNotes::default();
     };
     std::fs::read(dir.join("resources").join(WHATS_NEW_FILE))
         .map(|bytes| parse_notes(&bytes))
         .unwrap_or_default()
 }
 
-/// The headlines in a `whats-new.txt`: its non-empty lines that are not comments (`#`), up to
-/// four, each at most 200 characters.
-pub fn parse_notes(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| line.chars().take(200).collect())
-        .take(4)
-        .collect()
+/// Strips an ASCII case-insensitive prefix (`New:`, `Fixed:`, `Fix:`) and returns the remainder.
+fn strip_ascii_prefix<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = line.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &line[prefix.len()..])
+}
+
+/// Parses headline lines (from `whats-new.txt` or a channel feed's `notes` list) into
+/// [`ReleaseNotes`].
+///
+/// Non-empty lines not starting with `#` are classified by an optional case-insensitive prefix:
+/// - `Fixed:` (or `Fix:`) goes under [`ReleaseNotes::fixes`].
+/// - `New:` or no prefix goes under [`ReleaseNotes::new`] (so older unprefixed files work).
+///
+/// Each group keeps up to [`MAX_NOTES_PER_GROUP`] headlines, each capped at [`MAX_NOTE_CHARS`]
+/// characters after stripping the prefix.
+pub fn parse_note_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> ReleaseNotes {
+    let mut notes = ReleaseNotes::default();
+    for (index, raw) in lines.into_iter().enumerate() {
+        let stripped = if index == 0 { raw.strip_prefix('\u{feff}').unwrap_or(raw) } else { raw };
+        let line = stripped.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (is_fix, rest) = if let Some(after) = strip_ascii_prefix(line, "fixed:") {
+            (true, after.trim())
+        } else if let Some(after) = strip_ascii_prefix(line, "fix:") {
+            (true, after.trim())
+        } else if let Some(after) = strip_ascii_prefix(line, "new:") {
+            (false, after.trim())
+        } else {
+            (false, line)
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        let target = if is_fix { &mut notes.fixes } else { &mut notes.new };
+        if target.len() >= MAX_NOTES_PER_GROUP {
+            continue;
+        }
+        let clipped: String = rest.chars().take(MAX_NOTE_CHARS).collect();
+        let clipped = clipped.trim_end().to_string();
+        if !clipped.is_empty() {
+            target.push(clipped);
+        }
+    }
+    notes
+}
+
+/// The headlines in a `whats-new.txt`: non-empty lines that are not comments (`#`), split into
+/// up to four new items (`New:` or unprefixed) and four fixes (`Fixed:`), each at most 200
+/// characters.
+pub fn parse_notes(bytes: &[u8]) -> ReleaseNotes {
+    let text = String::from_utf8_lossy(bytes);
+    parse_note_lines(text.lines())
 }
 
 /// Whether a release's content generations differ from those of the build in `own_dir`
@@ -397,13 +468,13 @@ fn refreshes_content(release: &ChannelRelease, own_dir: &Path) -> bool {
 
 /// The headlines of a release not installed yet: its own `whats-new.txt`, fetched through its
 /// verified manifest (the file's blob, checked by the hash the manifest gives).
-fn fetch_notes(base_url: &str, manifest: &PlatformManifest) -> Vec<String> {
+fn fetch_notes(base_url: &str, manifest: &PlatformManifest) -> ReleaseNotes {
     let Some(entry) = manifest
         .files
         .iter()
         .find(|f| f.path.ends_with(&format!("esources/{WHATS_NEW_FILE}")) && f.size <= 16 * 1024)
     else {
-        return Vec::new();
+        return ReleaseNotes::default();
     };
     let fetched = blob_path_for(entry)
         .and_then(|rel| join_url(base_url, &rel))
@@ -411,7 +482,7 @@ fn fetch_notes(base_url: &str, manifest: &PlatformManifest) -> Vec<String> {
         .and_then(|compressed| decompress_zstd_bytes(&compressed, 16 * 1024, "notes are too long"));
     match fetched {
         Ok(bytes) if sha256_bytes(&bytes) == entry.sha256.to_ascii_lowercase() => parse_notes(&bytes),
-        _ => Vec::new(),
+        _ => ReleaseNotes::default(),
     }
 }
 
@@ -447,16 +518,16 @@ enum Found {
     Nothing,
     NotYetHere(String),
     SetAside(String),
-    Installed(String, Vec<String>),
-    PackageManaged { release: ChannelRelease, notes: Vec<String> },
-    Newer { release: ChannelRelease, manifest: Box<PlatformManifest>, notes: Vec<String> },
+    Installed(String, ReleaseNotes),
+    PackageManaged { release: ChannelRelease, notes: ReleaseNotes },
+    Newer { release: ChannelRelease, manifest: Box<PlatformManifest>, notes: ReleaseNotes },
 }
 
 impl Worker {
     fn run(self) {
         let mut next_check = Some(Instant::now());
         let mut failures = 0u32;
-        let mut pending: Option<(ChannelRelease, Box<PlatformManifest>, Vec<String>)> = None;
+        let mut pending: Option<(ChannelRelease, Box<PlatformManifest>, ReleaseNotes)> = None;
         loop {
             let (asked, quiet, automatic, stop) = {
                 let Ok(mut r) = self.shared.requests.lock() else { return };
@@ -561,7 +632,7 @@ impl Worker {
         }
         if self.ctx.is_package_managed() {
             let notes = if !release.notes.is_empty() {
-                release.notes.clone()
+                parse_note_lines(release.notes.iter().map(String::as_str))
             } else {
                 fetch_manifest(&resolved.feed_url, &release, resolved.plat, self.ctx.fetch_timeout_ms)
                     .map(|manifest| fetch_notes(&resolved.feed_url, &manifest))
@@ -573,19 +644,27 @@ impl Worker {
             .into_iter()
             .find(|v| v.version == release.version)
         {
-            let notes = if release.notes.is_empty() { read_notes_beside(&found.executable) } else { release.notes.clone() };
+            let notes = if release.notes.is_empty() {
+                read_notes_beside(&found.executable)
+            } else {
+                parse_note_lines(release.notes.iter().map(String::as_str))
+            };
             return Ok(Found::Installed(release.version, notes));
         }
         if read_state(&resolved.root).bad.contains(&release.version) {
             return Ok(Found::SetAside(release.version));
         }
         let manifest = fetch_manifest(&resolved.feed_url, &release, resolved.plat, self.ctx.fetch_timeout_ms)?;
-        let notes = if release.notes.is_empty() { fetch_notes(&resolved.feed_url, &manifest) } else { release.notes.clone() };
+        let notes = if release.notes.is_empty() {
+            fetch_notes(&resolved.feed_url, &manifest)
+        } else {
+            parse_note_lines(release.notes.iter().map(String::as_str))
+        };
         Ok(Found::Newer { release, manifest: Box::new(manifest), notes })
     }
 
     /// Shows what a look found; returns the release to download, if any.
-    fn settle_found(&self, found: Found) -> Option<(ChannelRelease, Box<PlatformManifest>, Vec<String>)> {
+    fn settle_found(&self, found: Found) -> Option<(ChannelRelease, Box<PlatformManifest>, ReleaseNotes)> {
         match found {
             Found::Nothing => self.shared.set(|s| {
                 if s.phase != Phase::Ready {
@@ -629,7 +708,7 @@ impl Worker {
 
     /// Downloads and installs `release`. Err(Some(pause)) asks for another attempt after the
     /// pause; Err(None) waits for the next regular look; Err(Some(ZERO)) means the service stopped.
-    fn download(&self, release: &ChannelRelease, manifest: PlatformManifest, notes: &[String]) -> Result<(), Option<Duration>> {
+    fn download(&self, release: &ChannelRelease, manifest: PlatformManifest, notes: &ReleaseNotes) -> Result<(), Option<Duration>> {
         let Some(resolved) = self.ctx.resolve_active() else {
             return Err(None);
         };
@@ -645,7 +724,7 @@ impl Worker {
             s.phase = Phase::Downloading;
             s.target = release.version.clone();
             s.target_release = release.id.clone();
-            s.notes = notes.to_vec();
+            s.notes = notes.clone();
             s.notes_url = release.notes_url.clone().unwrap_or_default();
             s.refreshes_content = refreshes;
             s.elsewhere = false;
@@ -758,11 +837,93 @@ mod tests {
     fn says_versions_and_headlines_as_a_player_reads_them() {
         assert_eq!(display_version("0.1.0-preview.396"), "Preview 396");
         assert_eq!(display_version("1.2.0"), "Version 1.2.0");
-        let text = b"# headlines of this release\n\nSpace battles have their turrets back\n  Bots take command posts again  \nOne\nTwo\nThree\n";
+        // Old unprefixed format: treated as New, capped at four.
+        let old = b"# headlines of this release\n\nSpace battles have their turrets back\n  Bots take command posts again  \nOne\nTwo\nThree\n";
+        let parsed = parse_notes(old);
         assert_eq!(
-            parse_notes(text),
-            ["Space battles have their turrets back", "Bots take command posts again", "One", "Two"]
+            parsed,
+            ReleaseNotes {
+                new: vec![
+                    "Space battles have their turrets back".into(),
+                    "Bots take command posts again".into(),
+                    "One".into(),
+                    "Two".into(),
+                ],
+                fixes: Vec::new(),
+            }
         );
+    }
+
+    #[test]
+    fn parses_new_and_fixed_headlines_with_limits_comments_and_clipping() {
+        let long_new = "A".repeat(250);
+        let long_fix = "é".repeat(210);
+        let input = format!(
+            "\u{feff}# comment line\r\n\
+             \r\n\
+                \t  \r\n\
+             New: First feature\r\n\
+             NEW:   Second feature  \n\
+             new: {long_new}\n\
+             Unprefixed legacy line\n\
+             New: Fifth feature dropped\n\
+             New:   \n\
+             Fixed: First fix\n\
+             FIXED: Second fix\n\
+             fix: {long_fix}\n\
+             Fixed: Fourth fix\n\
+             Fixed: Fifth fix dropped\n\
+             Fixed:\n\
+             # trailing comment\n"
+        );
+        let parsed = parse_notes(input.as_bytes());
+        assert_eq!(parsed.new.len(), MAX_NOTES_PER_GROUP);
+        assert_eq!(parsed.fixes.len(), MAX_NOTES_PER_GROUP);
+        assert_eq!(parsed.total(), 8);
+        assert_eq!(parsed.new[0], "First feature");
+        assert_eq!(parsed.new[1], "Second feature");
+        assert_eq!(parsed.new[2].chars().count(), MAX_NOTE_CHARS);
+        assert_eq!(parsed.new[3], "Unprefixed legacy line");
+        assert_eq!(parsed.fixes[0], "First fix");
+        assert_eq!(parsed.fixes[1], "Second fix");
+        assert_eq!(parsed.fixes[2].chars().count(), MAX_NOTE_CHARS);
+        assert_eq!(parsed.fixes[3], "Fourth fix");
+
+        // Interleaved order and fixes-only files work cleanly.
+        let fixes_only = parse_notes(b"# only fixes\nFixed: Stairs on Utapau\nFixed: Menu music\n");
+        assert!(fixes_only.new.is_empty());
+        assert_eq!(fixes_only.fixes, ["Stairs on Utapau", "Menu music"]);
+        assert!(!fixes_only.is_empty());
+
+        // Blank and comment-only files yield empty notes.
+        let empty = parse_notes(b"# comment\n   \nNew: \nFixed:\t\n");
+        assert!(empty.is_empty());
+        assert_eq!(empty.total(), 0);
+    }
+
+    #[test]
+    fn repo_whats_new_file_parses_within_limits() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/native/whats-new.txt");
+        let bytes = std::fs::read(&path).expect("build/native/whats-new.txt must exist");
+        let text = std::str::from_utf8(&bytes).expect("build/native/whats-new.txt must be UTF-8");
+        assert!(!text.contains('\u{2014}'), "build/native/whats-new.txt must not contain em dashes");
+        let parsed = parse_notes(&bytes);
+        assert!(!parsed.new.is_empty(), "build/native/whats-new.txt must contain New headlines");
+        assert!(!parsed.fixes.is_empty(), "build/native/whats-new.txt must contain Fixed headlines");
+        assert!(parsed.new.len() <= MAX_NOTES_PER_GROUP);
+        assert!(parsed.fixes.len() <= MAX_NOTES_PER_GROUP);
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let body = strip_ascii_prefix(line, "fixed:")
+                .or_else(|| strip_ascii_prefix(line, "fix:"))
+                .or_else(|| strip_ascii_prefix(line, "new:"))
+                .unwrap_or(line)
+                .trim();
+            assert!(!body.is_empty(), "empty headline in whats-new.txt: {line:?}");
+            assert!(
+                body.chars().count() <= MAX_NOTE_CHARS,
+                "headline exceeds {MAX_NOTE_CHARS} chars: {body:?}"
+            );
+        }
     }
 
     #[test]

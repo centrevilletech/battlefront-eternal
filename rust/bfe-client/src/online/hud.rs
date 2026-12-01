@@ -109,6 +109,29 @@ impl RecordNames {
     }
 }
 
+/// How many command post changes the HUD keeps for a message list.
+const POST_CHANGES_KEPT: usize = 8;
+
+/// A command post that changed hands: the battle tick its summary gave, the
+/// team that took it (`captured`) or lost it, and the post's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostChange {
+    pub sequence: u32,
+    pub tick: u32,
+    pub team: u8,
+    pub captured: bool,
+    pub post: String,
+}
+
+/// The line a message list shows for a post change: the language's own
+/// "%s captured the %s" / "%s lost the %s" (the 2005 tables' when the 2004
+/// keys are absent) with the team's name and the post's.
+pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, team: &str) -> String {
+    let key = if change.captured { "game.infomsg.captured" } else { "game.infomsg.lost" };
+    let template = strings.get(key).or_else(|| strings.get(super::post_names::template_2005(key))).map(String::as_str);
+    super::hud_feed::fill(template, &[team, &change.post])
+}
+
 #[derive(Clone, Debug)]
 pub struct HudPostMeta {
     pub id: usize,
@@ -232,7 +255,9 @@ fn weapon_lock(row: &[f64; W::WORDS], weapon: &bfe_sim::gen::Weapon) -> Option<L
 // update its mutable capture facts in place. Capture regions and labels are
 // cold resources, while HudModel retains progress animation, icon state,
 // text layout, fades and radar selection across displayed frames.
-struct Post{id:usize,row:[f64;P::WORDS],label:String,region:Option<bfe_content::regions::BuiltRegion>,counts:[[f64;PC::WORDS];8],count:usize,
+struct Post{id:usize,row:[f64;P::WORDS],label:String,
+    // The text the maps print beside the post (post_names), empty for none.
+    map:String,region:Option<bfe_content::regions::BuiltRegion>,counts:[[f64;PC::WORDS];8],count:usize,
     // Whether a destructible building is the post (commandposts.js
     // attachBuildings), and the team and standing its last summary gave.
     building: bool,
@@ -391,6 +416,8 @@ pub struct Hud {
     end_picture: u32,
     pub names: HashMap<String, u32>,
     pub strings: HashMap<String, String>,
+    /// The latest command post changes (newest last), for a message list that words them itself.
+    pub post_changes: Vec<PostChange>,
     pub class_meta: Vec<HudClassMeta>,
     pub post_meta: Vec<HudPostMeta>,
     pub record_names: RecordNames,
@@ -418,6 +445,9 @@ pub struct Hud {
     // The weapons of the ground hull seat the player holds, by trigger, as
     // this frame predicts them (none on foot): the 2005 screens' seat slots.
     seat_weapons: [Option<SeatWeapon>; 2],
+    // The world heading of the manned turret's aim as this frame shows it (online/turrets.rs),
+    // for the 2005 seat's small map; none out of a turret.
+    pub(crate) gunner_yaw: Option<f64>,
     infantry_weapons: usize,
     no_enter: Vec<bool>,
     enterable_mount: Option<bfe_sim::units::infantry::screen::EnterableMount>,
@@ -783,7 +813,17 @@ impl Prepared {
             .filter_map(|instance| instance.get("post").and_then(bfe_content::Value::as_str))
             .filter(|post| !post.is_empty())
             .collect();
-        for (index,desc) in content.content.battle.world.get("commandPosts").and_then(bfe_content::Value::as_array).unwrap_or(&[]).iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let label:String=d["displayName"].as_str().or_else(||d["label"].as_str()).unwrap_or("").into();let y=d["matrix"][13].as_f64().unwrap_or(0.);result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:if label.is_empty(){format!("COMMAND POST {}",index+1)}else{label.clone()},position:[row[P::X],y,row[P::Z]],team:row[P::TEAM]as u8,active:true});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
+        // The names players read for the posts (post_names): never their
+        // system names. The game's own "Command Post" in the copy's language.
+        let descs = content.content.battle.world.get("commandPosts").and_then(bfe_content::Value::as_array).unwrap_or(&[]);
+        let family = content.content.battle.family;
+        let word_key = if family == bfe_family::GameFamily::Swbf2 { super::post_names::COMMAND_POST_2005 } else { "game.spawndisplay.spawnpointtitle" };
+        let word = result.strings[word_key].as_str().filter(|s| !s.trim().is_empty())
+            .unwrap_or("Command Post")
+            .to_string();
+        let map_name = content.content.battle.world.get("name").and_then(bfe_content::Value::as_str).unwrap_or("");
+        let post_names = super::post_names::post_names(family, map_name, &descs.iter().map(super::post_names::facts).collect::<Vec<_>>(), &word);
+        for (index,desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let named=post_names[index].clone();let label=named.title;let y=d["matrix"][13].as_f64().unwrap_or(0.);result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:label.clone(),position:[row[P::X],y,row[P::Z]],team:row[P::TEAM]as u8,active:true});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,map:named.map,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
         // Vehicle pads reserve transport-N identities in the same registry as
         // placed posts. Their live position and owner come from hull records;
         // capture summaries only describe placed posts.
@@ -812,7 +852,7 @@ impl Prepared {
             row[P::MAPPED] = 0.;
             row[P::SCALE] = 2.5;
             result.post_meta.push(HudPostMeta { id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false });
-            result.posts.push(Post { id, row, label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
+            result.posts.push(Post { id, row, map: label.clone(), label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
                 building: false, seen: None, mobile: Some((slot, classes)) });
         }
         let definitions = defs
@@ -1008,7 +1048,7 @@ impl Prepared {
         }
         input[render::IN_SLOTS..render::IN_SLOTS + 3].copy_from_slice(&[2., 3., 4.]);
         input[render::IN_VIEWPORT..render::IN_VIEWPORT + 2].copy_from_slice(&[size[0] as f64, size[1] as f64]);
-        let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=bridge.hud_model_text(&post.label,true)as f64;}
+        let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=if post.map.is_empty(){0.}else{bridge.hud_model_text(&post.map,true)as f64};}
         let names: HashMap<String, u32> = self.names.into_iter().collect();
         let mut strings = HashMap::new();
         if let Some(obj) = self.strings.as_object() {
@@ -1059,12 +1099,14 @@ impl Prepared {
             aimed_building: None,
             feed: super::hud_feed::Feed::new(self.feed),
             team_names: self.team_names,
+            post_changes: Vec::new(),
             targets: super::hud_target::Targets::new(self.target_classes, self.turrets),
             reticles: self.reticles,
             target_icons: self.target_icons,
             aimed: [None; 2],
             locks: [None; 2],
             seat_weapons: [None; 2],
+            gunner_yaw: None,
             infantry_weapons: self.infantry_weapons,
             no_enter: self.no_enter,
             enterable_mount: None,
@@ -1107,9 +1149,12 @@ impl Hud {
         Some((enemy, self.targets.point(enemy.key)?))
     }
     /// A 2005 weapon's loadout and the trigger it answers to, by definition.
-    /// The seat of a ground hull the player holds, as the 2005 screens draw it:
-    /// none on foot, in a turret, or while the hull's record has not come.
+    /// The seat of a ground hull or the turret the player holds, as the 2005 screens draw it:
+    /// none on foot or while the hull's or turret's record has not come.
     pub(crate) fn ground_seat(&self, receiver: &Receiver) -> Option<GroundSeat<'_>> {
+        if receiver.own.alive && receiver.own.mount_kind == k::TURRET {
+            return self.turret_seat(receiver);
+        }
         let lease = receiver.own.mount.filter(|_| receiver.own.alive && receiver.own.mount_kind == k::VEHICLE)?;
         let row = receiver.active().find(|row| {
             row[r::KIND] == k::VEHICLE as f64 && row[r::ID] == lease.0 as f64 && row[r::GENERATION] == lease.1 as f64
@@ -1156,6 +1201,32 @@ impl Hud {
             yaw: super::hulls::hull_heading(row),
             positions,
             holders,
+            weapons: self.seat_weapons,
+        })
+    }
+    /// A manned turret as the 2005 screens draw its seat: the turret's weapon (its reticle,
+    /// heat and refire), the turret's own health over its MaxHealth by its HealthTexture's
+    /// gauge, and the small map turned to the aim. A turret has one seat and no seating chart.
+    fn turret_seat(&self, receiver: &Receiver) -> Option<GroundSeat<'_>> {
+        let lease = receiver.own.mount?;
+        let row = receiver.active().find(|row| {
+            row[r::KIND] == k::TURRET as f64 && row[r::ID] == lease.0 as f64 && row[r::GENERATION] == lease.1 as f64
+        })?;
+        let building = row[r::BUILDING] as usize;
+        let max = self.mounts.iter().find(|m| m.kind == k::TURRET as f64 && m.source == building).map_or(1000., |m| m.health);
+        let position = self.targets.turrets().iter().find(|t| t.0 == building).map_or(receiver.own.position, |t| t.1);
+        Some(GroundSeat {
+            hull: (lease.0, lease.1),
+            seat: 0,
+            seats: 0,
+            health: (row[r::HEALTH] / if max > 0. { max } else { 1000. }).clamp(0., 1.),
+            boost: None,
+            flight_state: None,
+            flight_can_land: false,
+            position,
+            yaw: self.gunner_yaw.unwrap_or(receiver.own.yaw),
+            positions: &[],
+            holders: [None; MAX_SEATS],
             weapons: self.seat_weapons,
         })
     }
@@ -1301,7 +1372,8 @@ impl Hud {
         let (lost, count) = self.feed.lost_posts(receiver);
         for &(team, class) in &lost[..count] {
             let name = self.team_names.get(team as usize).map_or("", String::as_str);
-            let line = super::hud_feed::fill(self.strings.get("game.infomsg.lost").map(String::as_str), &[name, self.feed.post_label(class)]);
+            let template = self.strings.get("game.infomsg.lost").or_else(|| self.strings.get(super::post_names::template_2005("game.infomsg.lost"))).map(String::as_str);
+            let line = super::hud_feed::fill(template, &[name, self.feed.post_label(class)]);
             self.feed.message(&mut bridge.hud_model, &line, self.radar.color_relation(receiver.own.team, team as usize));
         }
         // Only summaries delivered since the previous frame are decoded.
@@ -1385,8 +1457,20 @@ impl Hud {
                     let (team, active) = (bytes[2], bytes[21] != 0);
                     if let Some((key, by)) = super::hud_feed::post_change(post.seen.replace((team, active)), team, active, post.building) {
                         let name = self.team_names.get(by as usize).map_or("", String::as_str);
-                        let line = super::hud_feed::fill(self.strings.get(key).map(String::as_str), &[name, &post.label]);
+                        let template = self.strings.get(key).or_else(|| self.strings.get(super::post_names::template_2005(key))).map(String::as_str);
+                        let line = super::hud_feed::fill(template, &[name, &post.label]);
                         self.feed.message(&mut bridge.hud_model, &line, self.radar.color_relation(receiver.own.team, by as usize));
+                        let sequence = self.post_changes.last().map_or(0, |c| c.sequence.wrapping_add(1));
+                        if self.post_changes.len() == POST_CHANGES_KEPT {
+                            self.post_changes.remove(0);
+                        }
+                        self.post_changes.push(PostChange {
+                            sequence,
+                            tick: field.row[r::TICK].max(0.) as u32,
+                            team: by,
+                            captured: key == "game.infomsg.captured",
+                            post: post.label.clone(),
+                        });
                     }
                     post.row[P::TEAM] = bytes[2] as f64;
                     post.row[P::TOWARD] = bytes[3] as f64;
@@ -1456,6 +1540,7 @@ impl Hud {
                     let label = &classes.iter().find(|(id, _)| *id == hull[r::CLASS_ID] as usize).unwrap().1;
                     if post.label != *label {
                         post.label.clone_from(label);
+                        post.map.clone_from(label);
                         post.row[P::LABEL] = bridge.hud_model_text(label, true) as f64;
                     }
                     if let Some(meta) = self.post_meta.get_mut(i) {
@@ -1653,7 +1738,8 @@ impl Hud {
         self.aimed = [None; 2];
         self.locks = [None; 2];
         self.seat_weapons = [None; 2];
-        let in_hull = receiver.own.mount.is_some() && receiver.own.mount_kind == k::VEHICLE;
+        // A turret's gunner holds its weapon as a hull's seat holds the seat's.
+        let in_hull = receiver.own.mount.is_some() && matches!(receiver.own.mount_kind, k::VEHICLE | k::TURRET);
         let mut any = false;
         self.scope = 0;
         self.scope_weapon = None;
@@ -2219,7 +2305,7 @@ mod tests {
         let capture = bfe_content::json::parse(r#"{"type":"box","center":[0,0,0],"size":[4,4,4]}"#).unwrap();
         let mut row = [0.; P::WORDS];
         row[P::ACTIVE] = 1.;
-        let mut post = Post { id: 1, row, label: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
+        let mut post = Post { id: 1, row, label: String::new(), map: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
             counts: [[0.; PC::WORDS]; 8], count: 0, building: true, seen: None, mobile: None };
         assert!(post.holds([0.5, 0.5, 0.5]));
         assert!(!post.holds([9., 0., 0.]));
@@ -2576,7 +2662,7 @@ mod heading_tests {
         row[P::ACTIVE] = 1.;
         row[P::TEAM] = 2.;
         row[P::NEUTRALIZE] = 0.25;
-        hud.posts.push(Post { id: 1, row, label: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
+        hud.posts.push(Post { id: 1, row, label: String::new(), map: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
             counts: [[0.; PC::WORDS]; 8], count: 0, building: false, seen: None, mobile: None });
         let inside = [0.5, 0.5, 0.5];
         // An enemy post drains its owner's colour as he neutralises it; outside it, or in his own post, nothing.
@@ -2680,12 +2766,14 @@ mod heading_tests {
             aimed_building: None,
             feed: super::super::hud_feed::Feed::new(super::super::hud_feed::Tables::default()),
             team_names: Default::default(),
+            post_changes: Vec::new(),
             targets: super::super::hud_target::Targets::new(Vec::new(), Vec::new()),
             reticles: Vec::new(),
             target_icons: Vec::new(),
             aimed: [None, None],
             locks: [None, None],
             seat_weapons: [None, None],
+            gunner_yaw: None,
             infantry_weapons: 0,
             no_enter: Vec::new(),
             enterable_mount: None,
@@ -2749,10 +2837,45 @@ mod heading_tests {
         hud.mounts[0].has_energy = false;
         assert_eq!(hud.ground_seat(&receiver).and_then(|s| s.boost), None);
 
-        // Turret and on-foot return None.
+        // A turret whose record has not come, and on foot, return None.
         receiver.own.mount_kind = k::TURRET;
         assert!(hud.ground_seat(&receiver).is_none());
         receiver.own.mount = None;
+        assert!(hud.ground_seat(&receiver).is_none());
+    }
+
+    #[test]
+    fn a_manned_turret_is_a_seat_with_its_health_place_aim_and_weapon() {
+        use super::{k, r, Receiver, SeatWeapon};
+        let mut hud = empty_hud();
+        hud.targets = super::super::hud_target::Targets::new(Vec::new(), vec![(3, [10., 2., -40.], 4.)]);
+        hud.mounts.push(super::MountHud { kind: k::TURRET as f64, source: 3, health: 4000., icon: 0, target_icon: 0, seats: vec![], seat_keys: vec![],
+            has_energy: false, energy_bar: 0. });
+        hud.seat_weapons[0] = Some(SeatWeapon { definition: 9, clip: 1., reserve: f64::INFINITY, bottomless: true, heats: false, heat: 0.,
+            overheated: false, wait: 0., shot_delay: 1.5, reload_left: 0., reload_time: 0., charging: false, charge: 0. });
+        hud.gunner_yaw = Some(1.2);
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.alive = true;
+        receiver.own.id = 1.;
+        receiver.own.mount = Some((5, 1, 0));
+        receiver.own.mount_kind = k::TURRET;
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::TURRET as f64;
+        row[r::ID] = 5.;
+        row[r::GENERATION] = 1.;
+        row[r::BUILDING] = 3.;
+        row[r::HEALTH] = 3000.;
+        receiver.insert_fact(k::TURRET, row);
+        let seat = hud.ground_seat(&receiver).expect("a manned turret is a seat");
+        assert_eq!(seat.hull, (5, 1));
+        assert!((seat.health - 0.75).abs() < 1e-12);
+        assert_eq!(seat.position, [10., 2., -40.]);
+        assert_eq!(seat.yaw, 1.2);
+        // One seat, so no seating chart and no seat-change hint; no boost.
+        assert_eq!((seat.seats, seat.boost), (0, None));
+        assert_eq!(seat.weapons[0].map(|w| w.definition), Some(9));
+        // A dead gunner has no seat.
+        receiver.own.alive = false;
         assert!(hud.ground_seat(&receiver).is_none());
     }
 }

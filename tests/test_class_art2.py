@@ -152,7 +152,9 @@ class ClassArtwork(unittest.TestCase):
                     for existing in (False, True):
                         with self.subTest(parent=parent, existing=existing):
                             dest = parent / ("existing" if existing else "fresh")
-                            self.assertEqual(prepare_at(dest.resolve() if existing else dest), {"effects:loom", "map:loom", "common"})
+                            # The map's optional water step runs after the map (an invented map: no water).
+                            self.assertEqual(prepare_at(dest.resolve() if existing else dest),
+                                             {"effects:loom", "map:loom", "water:loom", "common"})
                             receipt = dest / ".prepare-swbf2.json"
                             saved = receipt.read_bytes(), receipt.stat().st_mtime_ns
                             self.assertEqual(prepare_at(dest), set())

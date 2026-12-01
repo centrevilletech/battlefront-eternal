@@ -10,9 +10,9 @@
 use super::first_run::{SetupProgress, SetupView};
 use bfe_desktop::update::handoff::UpdaterContext;
 use bfe_desktop::update::service::{
-    display_version, read_notes_beside, Phase, Status, UpdateService, AFTER_UPDATE_ENV,
+    display_version, read_notes_beside, Phase, ReleaseNotes, Status, UpdateService, AFTER_UPDATE_ENV,
 };
-use bfe_shell::screens::{MultiplayerKind, MultiplayerLaunch, PopupState};
+use bfe_shell::screens::{MultiplayerKind, MultiplayerLaunch, PopupNotes, PopupState};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -69,7 +69,9 @@ pub(super) struct UpdateUi {
     /// The version the player chose to take at the next start (LATER).
     offered: String,
     /// The headlines of this version, to show once over the first menu.
-    whats_new: Option<Vec<String>>,
+    whats_new: Option<ReleaseNotes>,
+    /// The headlines shipped with this running version (for Options > UPDATES when up to date).
+    own_notes: ReleaseNotes,
     /// What the version before this one asked it to do once it is up (`join:...`).
     after: Option<String>,
     restarting: Option<mpsc::Receiver<Result<(), String>>>,
@@ -100,7 +102,12 @@ impl UpdateUi {
         let service = if skip { UpdateService::off() } else { UpdateService::start(ctx.clone(), automatic) };
         let status = service.status();
         let after = std::env::var(AFTER_UPDATE_ENV).ok().filter(|a| !a.is_empty());
-        let whats_new = whats_new_due(user_data, &status.running, &ctx);
+        let own_notes = if status.running.is_empty() {
+            ReleaseNotes::default()
+        } else {
+            std::env::current_exe().ok().map(|p| read_notes_beside(&p)).unwrap_or_default()
+        };
+        let whats_new = whats_new_due(user_data, &status.running, &ctx, &own_notes);
         Self {
             seen: service.generation(),
             ready_at_start: status.phase == Phase::Ready,
@@ -112,6 +119,7 @@ impl UpdateUi {
             asked: String::new(),
             offered: String::new(),
             whats_new,
+            own_notes,
             after,
             restarting: None,
             join_offer: None,
@@ -302,7 +310,7 @@ impl UpdateUi {
         if matches!(self.status.phase, Phase::Failed | Phase::CannotInstall) {
             detail = format!("{} The menus open in a moment with {running}.", self.status.line);
         }
-        let notes = if self.compact { Vec::new() } else { self.status.notes.clone() };
+        let notes = if self.compact { ReleaseNotes::default() } else { self.status.notes.clone() };
         SetupView {
             busy: false,
             title: format!("UPDATING TO {}", target.to_uppercase()),
@@ -315,8 +323,9 @@ impl UpdateUi {
                 show_phases: false,
                 estimating: self.status.phase == Phase::Downloading && progress.total == 0,
             }),
-            left_out_title: if notes.is_empty() { String::new() } else { format!("NEW IN {}", target.to_uppercase()) },
-            left_out_items: notes,
+            release_notes_title: if notes.is_empty() { String::new() } else { format!("NEW IN {}", target.to_uppercase()) },
+            release_notes_new: notes.new,
+            release_notes_fixes: notes.fixes,
             actions: if self.restarting() { Vec::new() } else { vec![format!("PLAY {} NOW", running.to_uppercase())] },
             error: matches!(self.status.phase, Phase::Failed | Phase::CannotInstall),
             ..Default::default()
@@ -374,14 +383,13 @@ impl UpdateUi {
         }
         if let Some(notes) = self.whats_new.take() {
             record_shown(&self.user_data, &self.status.running);
-            let mut message = format!("NEW IN {}", display_version(&self.status.running).to_uppercase());
-            for note in &notes {
-                message.push_str("\n\n");
-                message.push_str(note);
-            }
+            let title = format!("NEW IN {}", display_version(&self.status.running).to_uppercase());
+            let message = plain_notes_message(&title, &notes, None);
+            let structured = popup_notes(title, &notes, String::new());
             return Some(PopupState::Choice {
                 kind: WHATS_NEW.to_string(),
                 message,
+                notes: structured,
                 buttons: vec!["ALL CHANGES".to_string(), "OK".to_string()],
                 selected: 1,
             });
@@ -389,22 +397,27 @@ impl UpdateUi {
         if self.status.phase == Phase::Ready && self.asked != self.status.target && self.join_after.is_none() && self.join_offer.is_none() {
             self.asked = self.status.target.clone();
             let target = display_version(&self.status.target);
-            let mut message = format!("{} IS READY", target.to_uppercase());
-            if self.compact {
-                message.push_str("\n\nRestart to update (a few seconds). Or play on: it starts by itself next time.");
+            let title = format!("{} IS READY", target.to_uppercase());
+            let mut footer = if self.compact {
+                "Restart to update (a few seconds). Or play on: it starts by itself next time.".to_string()
             } else {
-                for note in &self.status.notes {
-                    message.push_str("\n\n");
-                    message.push_str(note);
-                }
-                message.push_str("\n\nRestart to update: it takes a few seconds, and your settings and game files stay as they are. Or play on: it starts by itself next time.");
-            }
+                "Restart to update: it takes a few seconds, and your settings and game files stay as they are. Or play on: it starts by itself next time.".to_string()
+            };
             if self.status.refreshes_content {
-                message.push_str(" After the update the prepared game data is refreshed once.");
+                footer.push_str(" After the update the prepared game data is refreshed once.");
             }
+            let (message, structured) = if self.compact || self.status.notes.is_empty() {
+                (format!("{title}\n\n{footer}"), None)
+            } else {
+                (
+                    plain_notes_message(&title, &self.status.notes, Some(&footer)),
+                    popup_notes(title, &self.status.notes, footer),
+                )
+            };
             return Some(PopupState::Choice {
                 kind: READY.to_string(),
                 message,
+                notes: structured,
                 buttons: vec!["RESTART NOW".to_string(), "LATER".to_string()],
                 selected: 0,
             });
@@ -460,6 +473,7 @@ impl UpdateUi {
                 "STARTING {}\n\nThe game restarts into the update in a moment.",
                 display_version(&self.status.target).to_uppercase()
             ),
+            notes: None,
             buttons: vec!["CANCEL".to_string()],
             selected: 0,
         }
@@ -486,7 +500,7 @@ impl UpdateUi {
             Phase::PackageManaged => format!("UPDATE WITH YOUR PACKAGE MANAGER\n\n{}", self.status.line),
             Phase::Ready | Phase::Waiting => format!("{target} IS READY\n\nThe game restarts into it and joins the server."),
         };
-        PopupState::Choice { kind: JOIN_WAIT.to_string(), message: body, buttons: vec!["CANCEL".to_string()], selected: 0 }
+        PopupState::Choice { kind: JOIN_WAIT.to_string(), message: body, notes: None, buttons: vec!["CANCEL".to_string()], selected: 0 }
     }
 
     /// Keeps an open UPDATE AND JOIN dialog current (its bytes and phase).
@@ -536,11 +550,12 @@ impl UpdateUi {
         };
         if !offer {
             self.join_offer = None;
-            return Some(PopupState::Choice { kind: JOIN.to_string(), message, buttons: vec!["OK".to_string()], selected: 0 });
+            return Some(PopupState::Choice { kind: JOIN.to_string(), message, notes: None, buttons: vec!["OK".to_string()], selected: 0 });
         }
         Some(PopupState::Choice {
             kind: JOIN.to_string(),
             message,
+            notes: None,
             buttons: vec!["UPDATE AND JOIN".to_string(), "CANCEL".to_string()],
             selected: 0,
         })
@@ -614,13 +629,6 @@ impl UpdateUi {
             _ => "LOOKS FOR A NEW VERSION NOW".to_string(),
         };
         rows.push(OptionRow::action("check", "CHECK NOW", "CHECK", &note, "update-check"));
-        if !s.notes.is_empty() && !s.target.is_empty() {
-            rows.push(OptionRow::info("notes", &format!("NEW IN {target}"), ""));
-            for note in s.notes.iter().take(3) {
-                let short: String = note.to_uppercase().chars().take(56).collect();
-                rows.push(OptionRow::info("note", &short, ""));
-            }
-        }
         let automatic_note = if s.package_managed {
             if automatic {
                 "THE GAME CHECKS FOR NEW VERSIONS AT START AND EVERY HALF HOUR; INSTALL UPDATES WITH YOUR PACKAGE MANAGER"
@@ -645,6 +653,20 @@ impl UpdateUi {
         installed.note = self.installed_as.1.to_string();
         rows.push(installed);
         rows
+    }
+
+    /// The grouped release headlines shown below the option rows on Options > UPDATES:
+    /// the coming release's notes when a newer release is available, or this version's own
+    /// notes when already up to date.
+    pub(super) fn options_notes(&self) -> Option<(String, ReleaseNotes)> {
+        let s = &self.status;
+        if !s.target.is_empty() && !s.notes.is_empty() {
+            return Some((format!("NEW IN {}", display_version(&s.target).to_uppercase()), s.notes.clone()));
+        }
+        if s.target.is_empty() && !s.running.is_empty() && !self.own_notes.is_empty() {
+            return Some((format!("NEW IN {}", display_version(&s.running).to_uppercase()), self.own_notes.clone()));
+        }
+        None
     }
 
     /// RESTART NOW in Options.
@@ -743,10 +765,45 @@ fn ago(elapsed: Duration) -> String {
     }
 }
 
+fn popup_notes(title: String, notes: &ReleaseNotes, footer: String) -> Option<PopupNotes> {
+    if notes.is_empty() {
+        return None;
+    }
+    Some(PopupNotes {
+        title,
+        new_items: notes.new.clone(),
+        fix_items: notes.fixes.clone(),
+        footer,
+    })
+}
+
+fn plain_notes_message(title: &str, notes: &ReleaseNotes, footer: Option<&str>) -> String {
+    let mut message = title.to_string();
+    if !notes.new.is_empty() {
+        message.push_str("\n\nNEW");
+        for note in &notes.new {
+            message.push('\n');
+            message.push_str(note);
+        }
+    }
+    if !notes.fixes.is_empty() {
+        message.push_str("\n\nBUG FIXES");
+        for note in &notes.fixes {
+            message.push('\n');
+            message.push_str(note);
+        }
+    }
+    if let Some(footer) = footer.filter(|f| !f.is_empty()) {
+        message.push_str("\n\n");
+        message.push_str(footer);
+    }
+    message
+}
+
 /// The headlines of this version when its What's new panel has not been shown yet and this
 /// start is the first after an update. A copy started for the first time from its own package
 /// (a new installation) records itself without the panel.
-fn whats_new_due(user_data: &Path, running: &str, ctx: &UpdaterContext) -> Option<Vec<String>> {
+fn whats_new_due(user_data: &Path, running: &str, ctx: &UpdaterContext, own_notes: &ReleaseNotes) -> Option<ReleaseNotes> {
     if running.is_empty() {
         return None;
     }
@@ -770,13 +827,11 @@ fn whats_new_due(user_data: &Path, running: &str, ctx: &UpdaterContext) -> Optio
         }
         return None;
     }
-    let program = std::env::current_exe().ok()?;
-    let notes = read_notes_beside(&program);
-    if notes.is_empty() {
+    if own_notes.is_empty() {
         record_shown(user_data, running);
         return None;
     }
-    Some(notes)
+    Some(own_notes.clone())
 }
 
 fn record_shown(user_data: &Path, running: &str) {
@@ -930,5 +985,69 @@ mod tests {
             Some(PopupState::Choice { ref kind, ref message, ref buttons, .. })
                 if kind == JOIN && buttons == &["OK"] && message.contains("Debian package")
         ));
+    }
+
+    #[test]
+    fn whats_new_update_notice_and_options_group_new_and_bug_fixes() {
+        let mut ui = UpdateUi::start(Path::new(""), true, true);
+        ui.status.running = "0.1.0-preview.404".into();
+        ui.status.target = "0.1.0-preview.405".into();
+        ui.status.phase = Phase::Ready;
+        let sample = ReleaseNotes {
+            new: vec!["Sharper aiming reticles".into()],
+            fixes: vec!["Utapau lighting restored".into()],
+        };
+        ui.whats_new = Some(sample.clone());
+        ui.status.notes = sample.clone();
+
+        // First dialog_due shows What's new with grouped sections.
+        let popup = ui.dialog_due(true).expect("whats-new popup");
+        match popup {
+            PopupState::Choice { kind, notes: Some(notes), buttons, selected, .. } => {
+                assert_eq!(kind, WHATS_NEW);
+                assert_eq!(notes.title, "NEW IN PREVIEW 404");
+                assert_eq!(notes.new_items, ["Sharper aiming reticles"]);
+                assert_eq!(notes.fix_items, ["Utapau lighting restored"]);
+                assert!(notes.footer.is_empty());
+                assert_eq!(buttons, ["ALL CHANGES", "OK"]);
+                assert_eq!(selected, 1);
+            }
+            other => panic!("unexpected popup: {other:?}"),
+        }
+
+        // Next dialog_due shows the update-ready notice with grouped sections and footer.
+        let notice = ui.dialog_due(true).expect("ready notice");
+        match notice {
+            PopupState::Choice { kind, notes: Some(notes), buttons, selected, .. } => {
+                assert_eq!(kind, READY);
+                assert_eq!(notes.title, "PREVIEW 405 IS READY");
+                assert_eq!(notes.new_items, ["Sharper aiming reticles"]);
+                assert_eq!(notes.fix_items, ["Utapau lighting restored"]);
+                assert!(notes.footer.contains("Restart to update"));
+                assert_eq!(buttons, ["RESTART NOW", "LATER"]);
+                assert_eq!(selected, 0);
+            }
+            other => panic!("unexpected notice: {other:?}"),
+        }
+
+        // Options > UPDATES exposes the full grouped headlines for the target version.
+        let (title, opt_notes) = ui.options_notes().expect("options notes");
+        assert_eq!(title, "NEW IN PREVIEW 405");
+        assert_eq!(opt_notes, sample);
+
+        // Start-up updating_view exposes both groups too.
+        let view = ui.updating_view();
+        assert_eq!(view.release_notes_title, "NEW IN PREVIEW 405");
+        assert_eq!(view.release_notes_new, ["Sharper aiming reticles"]);
+        assert_eq!(view.release_notes_fixes, ["Utapau lighting restored"]);
+
+        // Up to date with own_notes falls back to the running version's headlines in Options.
+        ui.status.target.clear();
+        ui.status.notes = ReleaseNotes::default();
+        ui.own_notes = ReleaseNotes { new: Vec::new(), fixes: vec!["Stairs on Utapau".into()] };
+        let (title, opt_notes) = ui.options_notes().expect("running options notes");
+        assert_eq!(title, "NEW IN PREVIEW 404");
+        assert!(opt_notes.new.is_empty());
+        assert_eq!(opt_notes.fixes, ["Stairs on Utapau"]);
     }
 }

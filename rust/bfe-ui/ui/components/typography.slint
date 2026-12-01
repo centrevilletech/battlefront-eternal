@@ -179,12 +179,31 @@ export component PageBrand inherits Wordmark {
     corner: true;
 }
 
-// Top-left planet name on the loading screen in eternal and bf2 looks
-// (LOOKS.eternal.type / LOOKS.bf2.type).
+// Top-left planet name on a loading screen, where the look has no bitmap lettering
+// (LOOKS.eternal.type / LOOKS.bf2.type). The Eternal look underlines it in the
+// menus' accent.
 export component LoadingPlanetText inherits Rectangle {
     in property <string> label;
     in property <length> unit: 1px;
-    property <length> size: (Theme.bf2 ? 16 : 15) * root.unit;
+    // The width a long or localized name shrinks to stay inside (0: no limit).
+    in property <length> room: 0px;
+    property <length> full: (Theme.eternal ? 18 : Theme.bf2 ? 16 : 15) * root.unit;
+    property <int> weight: Theme.bf1 ? 700 : 800;
+    natural := Text {
+        visible: false;
+        // Sized by itself: a measure must not size the element that holds it.
+        x: 0px;
+        y: 0px;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        text: root.label;
+        font-family: Theme.font-family;
+        font-size: root.full;
+        font-weight: root.weight;
+        letter-spacing: self.font-size * (Theme.bf2 ? 0.04 : 0.24);
+    }
+    property <float> fit: root.room > 0px ? min(1, root.room / max(1px, natural.preferred-width)) : 1;
+    property <length> size: root.full * root.fit;
     property <length> track: self.size * (Theme.bf2 ? 0.04 : 0.24);
     width: glyph.preferred-width;
     height: glyph.preferred-height;
@@ -194,7 +213,7 @@ export component LoadingPlanetText inherits Rectangle {
         text: root.label;
         font-family: Theme.font-family;
         font-size: root.size;
-        font-weight: Theme.bf2 ? 800 : 700;
+        font-weight: root.weight;
         letter-spacing: root.track;
         color: Theme.bf2 ? rgba(0, 0, 0, 0.6) : rgba(0, 0, 0, 0.85);
         vertical-alignment: center;
@@ -205,13 +224,20 @@ export component LoadingPlanetText inherits Rectangle {
         text: root.label;
         font-family: Theme.font-family;
         font-size: root.size;
-        font-weight: Theme.bf2 ? 800 : 700;
+        font-weight: root.weight;
         letter-spacing: root.track;
         color: Theme.bf2 ? #ffffff : #e8ecf2;
         stroke: Theme.bf2 ? #111111 : transparent;
         stroke-width: Theme.bf2 ? 2 * root.unit : 0px;
         stroke-style: outside;
         vertical-alignment: center;
+    }
+    if Theme.eternal && root.label != "": Rectangle {
+        x: 0px;
+        y: root.size * 1.34;
+        width: min(48 * root.unit, glyph.preferred-width);
+        height: max(2px, 3 * root.unit);
+        background: Theme.bfe-accent-fill;
     }
 }
 
@@ -221,7 +247,25 @@ export component LoadingWordText inherits Rectangle {
     in property <string> label: "LOADING";
     in property <length> unit: 1px;
     in property <angle> tilt: -14deg;
-    property <length> size: (Theme.bf2 ? 15 : 13) * root.unit;
+    // The width a long word shrinks to stay inside (0: no limit).
+    in property <length> room: 0px;
+    property <length> full: (Theme.eternal ? 14 : Theme.bf2 ? 15 : 13) * root.unit;
+    property <int> weight: Theme.bf1 ? 500 : 700;
+    natural := Text {
+        visible: false;
+        // Sized by itself: a measure must not size the element that holds it.
+        x: 0px;
+        y: 0px;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        text: root.label;
+        font-family: Theme.font-family;
+        font-size: root.full;
+        font-weight: root.weight;
+        letter-spacing: self.font-size * (Theme.bf2 ? 0.04 : 0.24);
+    }
+    property <float> fit: root.room > 0px ? min(1, root.room / max(1px, natural.preferred-width)) : 1;
+    property <length> size: root.full * root.fit;
     property <length> track: self.size * (Theme.bf2 ? 0.04 : 0.24);
     // The disk is turned about its vertical axis (DISK.turn), which squeezes the word with it.
     in property <float> turn: 0.866;
@@ -233,7 +277,7 @@ export component LoadingWordText inherits Rectangle {
         text: root.label;
         font-family: Theme.font-family;
         font-size: root.size;
-        font-weight: Theme.bf2 ? 700 : 500;
+        font-weight: root.weight;
         letter-spacing: root.track;
         color: Theme.bf2 ? rgba(0, 0, 0, 0.6) : rgba(0, 0, 0, 0.85);
         transform-scale-x: root.turn;
@@ -245,7 +289,7 @@ export component LoadingWordText inherits Rectangle {
         text: root.label;
         font-family: Theme.font-family;
         font-size: root.size;
-        font-weight: Theme.bf2 ? 700 : 500;
+        font-weight: root.weight;
         letter-spacing: root.track;
         color: Theme.bf2 ? #ffffff : #e8ecf2;
         stroke: Theme.bf2 ? #111111 : transparent;

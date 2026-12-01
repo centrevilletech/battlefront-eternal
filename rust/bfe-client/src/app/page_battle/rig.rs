@@ -25,7 +25,19 @@ impl Spring {
         self.velocity = (self.velocity - w * c * dt) * e;
     }
 }
+/// The share of its radius the disc has unfolded to as it lights.
+pub(super) fn unfold(strength: f64) -> f64 {
+    0.6 + 0.4 * strength
+}
+/// A camera view of the disc: the eye's matrices and how far the disc has unfolded.
+#[derive(Clone, Copy)]
+pub(super) struct Pose {
+    inverse: Matrix4,
+    projection: Matrix4,
+    unfold: f64,
+}
 pub(super) struct Rig {
+    rest: Pose,
     yaw: Spring,
     pitch: Spring,
     dolly: Spring,
@@ -50,6 +62,7 @@ pub(super) struct Rig {
 impl Rig {
     pub fn new() -> Self {
         Self {
+            rest: Pose { inverse: Matrix4::default(), projection: Matrix4::default(), unfold: 1. },
             yaw: Spring::new(0.),
             pitch: Spring::new(0.),
             dolly: Spring::new(1.),
@@ -241,6 +254,7 @@ impl Rig {
         q.set_from_rotation_matrix(&face);
         self.map
             .compose(&self.center, &q, &V::new(radius, radius, radius));
+        self.rest = Pose { inverse: self.inverse, projection: self.projection, unfold: 1. };
         self.pose(aspect, false);
     }
     pub fn update(&mut self, dt: f64, aspect: f64) {
@@ -271,10 +285,20 @@ impl Rig {
         m.compose(&V::default(), &q, &V::new(scale, scale, scale));
         m.elements
     }
-    pub fn map_point(&self, x: f64, y: f64, l: SpawnLayout) -> [f64; 2] {
-        let mut p = V::new(x, y, 0.);
-        p.apply_matrix4(&self.map);
-        let p = self.project(p);
+    /// The view with the camera at rest and the disc unfolded, as `frame` fitted it.
+    pub fn rest(&self) -> Pose {
+        self.rest
+    }
+    /// The view this frame's stage draws, the disc as far open as `strength` has lit it.
+    pub fn now(&self, strength: f64) -> Pose {
+        Pose { inverse: self.inverse, projection: self.projection, unfold: unfold(strength) }
+    }
+    /// Where a point of the disc (`-1..1` across it) stands on the screen in `pose`.
+    pub fn point(&self, pose: Pose, x: f64, y: f64, l: SpawnLayout) -> [f64; 2] {
+        let mut p = V::new(x * pose.unfold, y * pose.unfold, 0.);
+        p.apply_matrix4(&self.map)
+            .apply_matrix4(&pose.inverse)
+            .apply_matrix4(&pose.projection);
         [(p.x + 1.) * 0.5 * l.width, (1. - p.y) * 0.5 * l.height]
     }
 }
@@ -300,13 +324,13 @@ mod tests {
                     .abs()
                     < 1e-4
             );
-            let before = rig.map_point(0., 0., layout);
+            let before = rig.point(rig.now(1.), 0., 0., layout);
             assert!(before[0] > layout.map[0] && before[0] < layout.map[2]);
             rig.dragging = true;
             rig.drag(120., 20., 0.2);
             rig.update(0.1, size[0] / size[1]);
             assert!(rig.turned && rig.spin > 1.);
-            let pick = rig.map_point(0., 0., layout);
+            let pick = rig.point(rig.now(1.), 0., 0., layout);
             assert!(pick.iter().all(|v| v.is_finite()));
             assert_ne!(before, pick);
             rig.release();

@@ -172,9 +172,48 @@ pub fn whole_numbers(value: &mut Value) {
         _ => {}
     }
 }
+/// The water a 2005 world keeps apart from its map record (`water/<map>/water.json`, written
+/// by the optional water step for a world whose water layer has no terrain grid beside it),
+/// with its own texture table (`textures`: name to content-relative path), or None: no such
+/// record (a copy prepared before the step, whose world then shows no water as before), or a
+/// record that says the world has none.
+pub fn standalone(read: impl Fn(&str) -> Result<Vec<u8>, String>, map: &str) -> Option<Value> {
+    let folder = format!("water/{map}");
+    let bytes = read(&format!("{folder}/water.json")).ok()?;
+    let mut record: Value = match serde_json::from_slice(&bytes) {
+        Ok(record) => record,
+        Err(e) => {
+            eprintln!("{folder}/water.json: {e}");
+            return None;
+        }
+    };
+    let mut water = record.get_mut("water").map(Value::take).filter(Value::is_object)?;
+    let table: serde_json::Map<String, Value> = record["textures"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, path)| Some((name.clone(), Value::from(format!("{folder}/{}", path.as_str()?)))))
+        .collect();
+    water["textures"] = Value::Object(table);
+    // Drawn and heard only: the battle's simulation keeps the world as prepared.
+    water["shownOnly"] = Value::Bool(true);
+    Some(water)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_standalone_water_record_brings_its_textures_under_its_own_folder() {
+        let record = br#"{"textures":{"tat3_water":"textures/tat3_water.png"},"water":{"grid":64,"cell":32.0,"height":-10.5,"offset":[1024.0,1024.0],"scale":1,"cells":[[31,30,0]],"patches":[],"look":{"MainTexture":["tat3_water"],"OscillationEnable":[0.0]}}}"#;
+        let read = |path: &str| if path == "water/tat3/water.json" { Ok(record.to_vec()) } else { Err("missing".to_string()) };
+        let water = standalone(read, "tat3").unwrap();
+        assert_eq!(water["textures"]["tat3_water"], "water/tat3/textures/tat3_water.png");
+        assert_eq!(water["height"].as_f64(), Some(-10.5));
+        assert_eq!(water["cells"][0][0].as_f64(), Some(31.));
+        assert!(standalone(read, "kam1").is_none(), "a copy prepared before the step");
+        let none = |_: &str| Ok(br#"{"water":null}"#.to_vec());
+        assert!(standalone(none, "tat3").is_none(), "a world with no water of its own");
+    }
     #[test]
     fn a_2005_water_block_written_with_floats_reads_its_counts_and_indices_as_whole_numbers() {
         let authored = bfe_content::json::parse_bytes(br#"{"grid":6,"cell":8,"height":-1.5,"offset":[24,24],"cells":[[2,3,0],[4,1,1]],

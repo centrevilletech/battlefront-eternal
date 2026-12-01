@@ -6,6 +6,8 @@ export struct BackdropPlacement {
     unit-width: float, title-x: float, title-y: float,
     tip-x: float, tip-y: float, tip-width: float, tip-height: float,
     word-left: float, word-bottom: float, word-opacity: float,
+    // The look has no bitmap lettering: this overlay writes the text.
+    vector: bool,
 }
 
 component TipText inherits PageText {
@@ -35,13 +37,14 @@ export component MapBackdropText inherits Rectangle {
     property <float> word-scale: min(1, 800 / 3 * root.unit / max(1px, natural-word.width + 2 * root.outline));
     out property <float> word-width: (painted-word.width + 2 * root.outline * root.word-scale) / max(0.001px, root.unit);
     background: transparent;
-    visible: !Theme.bf1;
+    visible: root.placement.vector;
 
     LoadingPlanetText {
         x: root.placement.title-x * root.width;
         y: root.placement.title-y * root.height;
         unit: root.unit;
         label: root.title-text;
+        room: 720 * root.unit;
     }
 
     measure := TipText {

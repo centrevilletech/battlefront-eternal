@@ -368,7 +368,7 @@ mod tests {
             "linux-x64",
             &[
                 ("bfe-client", program, 0o755),
-                ("resources/whats-new.txt", b"# made-up headlines\nThe menus say when an update comes\nOne start is enough\n", 0o644),
+                ("resources/whats-new.txt", b"# made-up headlines\nNew: The menus say when an update comes\nFixed: One start is enough\n", 0o644),
                 ("resources/bfe-release.json", br#"{"version":"0.1.0-preview.41","channel":"development-preview"}"#, 0o644),
             ],
             &[],
@@ -403,7 +403,8 @@ mod tests {
         assert_eq!(status.phase, Phase::Ready, "{status:?}");
         assert_eq!(status.running, "0.1.0-preview.40");
         assert_eq!(status.target, "0.1.0-preview.41");
-        assert_eq!(status.notes, ["The menus say when an update comes", "One start is enough"]);
+        assert_eq!(status.notes.new, ["The menus say when an update comes"]);
+        assert_eq!(status.notes.fixes, ["One start is enough"]);
         assert!(status.checked.is_some());
         let progress = service.progress();
         assert_eq!(progress.done, progress.total);
@@ -757,7 +758,8 @@ mod tests {
         assert_eq!(status.phase, Phase::PackageManaged, "{status:?}");
         assert!(status.package_managed);
         assert_eq!(status.target, "0.1.0-preview.42");
-        assert_eq!(status.notes, ["Package manager handles .deb updates"]);
+        assert_eq!(status.notes.new, ["Package manager handles .deb updates"]);
+        assert!(status.notes.fixes.is_empty());
         assert!(status.line.contains("Debian package"), "{}", status.line);
         assert!(service.restart(None).is_err());
         assert!(!update_root.join("versions").exists());
@@ -780,5 +782,48 @@ mod tests {
         assert!(!update_root.join("state.json").exists());
 
         let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn flat_channel_feed_notes_support_new_and_fixed_up_to_eight() {
+        use crate::update::service::parse_note_lines;
+        let signing_key = SigningKey::from_bytes(&[0x44u8; 32]);
+        let key_id = sha256_key_id_for_test(&signing_key.verifying_key());
+        let mut keys = BTreeMap::new();
+        keys.insert(key_id.clone(), encode_spki_pem(&signing_key.verifying_key()));
+        let payload = serde_json::json!({
+            "channel": "development-preview",
+            "release_id": "preview-405",
+            "version": "0.1.0-preview.405",
+            "platforms": {
+                "linux-x64": {
+                    "manifest": "preview-405/update-linux-x64.json.zst",
+                    "sha256": "a".repeat(64)
+                }
+            },
+            "notes": [
+                "New: Feature one",
+                "New: Feature two",
+                "New: Feature three",
+                "New: Feature four",
+                "Fixed: Fix one",
+                "Fixed: Fix two",
+                "Fixed: Fix three",
+                "Fixed: Fix four",
+                "Fixed: Dropped ninth"
+            ]
+        });
+        let raw = serde_json::to_vec(&payload).unwrap();
+        let sig = signing_key.sign(&raw);
+        let env = serde_json::json!({
+            "key": key_id,
+            "payload": BASE64_STANDARD.encode(&raw),
+            "signature": BASE64_STANDARD.encode(sig.to_bytes()),
+        });
+        let verified = verify_envelope(&env, &keys).expect("verify envelope");
+        assert_eq!(verified.release.notes.len(), 8);
+        let parsed = parse_note_lines(verified.release.notes.iter().map(String::as_str));
+        assert_eq!(parsed.new, ["Feature one", "Feature two", "Feature three", "Feature four"]);
+        assert_eq!(parsed.fixes, ["Fix one", "Fix two", "Fix three", "Fix four"]);
     }
 }

@@ -1287,3 +1287,38 @@ fn swbf2_saturated_loop_recovers_on_cadence_when_it_outranks_lowest_voice() {
         "saturated loop that now outranks the lowest active voice must recover on its bounded cadence (got {recovered_at:?})"
     );
 }
+
+#[test]
+fn a_2005_fire_sound_plays_where_the_round_leaves_the_gun_not_at_the_shooters_feet() {
+    use audio_control::layout::weapon as w;
+    let mut phase = setup_phase(GameFamily::Swbf2);
+    phase.engine.sounds.push(plain_3d_sound(0, 0.7, 5.0, 400.0, 400.0, false)); // index 5
+    phase.classes = vec![[-1.0; c::STRIDE]; 1];
+    phase.classes[0][c::FIRE] = 5.0;
+    phase.emitters[0][e::ID] = 0.0;
+    phase.emitters[0][e::KIND] = 1.0;
+    phase.emitters[0][e::ALIVE] = 1.0;
+    phase.emitters[0][e::GENERATION] = 1.0;
+    phase.emitters[0][e::Z] = -2.0;
+    phase.entity_count = 1;
+    phase.frame[f::OWN] = 0.0;
+    phase.weapons[0][w::CLASS] = 0.0;
+    phase.weapons[0][w::OWNER] = 0.0;
+    phase.weapon_count = 1;
+    step_tick(&mut phase, 0);
+    // The gun origin beside his head, 1.6 m over his feet.
+    let gun = [0.3, 1.6, -2.0];
+    phase.fire_weapon_at(0, false, true, Some(gun));
+    let handle = phase.player_weapon_state[0].v1;
+    assert!(phase.playing(handle));
+    let voice = |phase: &Phase| *phase.engine.voices.iter().find(|v| !v.done && v.sound == 5).unwrap();
+    assert_eq!(voice(&phase).position, Some(gun));
+    // His feet move on; the shot stays where it left the gun.
+    phase.emitters[0][e::X] = 3.0;
+    step_tick(&mut phase, 1);
+    assert_eq!(voice(&phase).position, Some(gun));
+    // Without a point (the 2004 game) the sound follows the shooter.
+    phase.fire_weapon(0, false, true);
+    step_tick(&mut phase, 2);
+    assert!(phase.engine.voices.iter().any(|v| !v.done && v.sound == 5 && v.position == Some([3.0, 0.0, -2.0])));
+}

@@ -237,6 +237,9 @@ float sunShadow() { return 1.0; }
 #endif
 
 #ifdef EXTENDED_LIGHT
+// How far this pixel lies inside one of the map's authored shade regions
+// (set by bfeExtRegions): a region with its own ambient or a sun scale below 1.
+float bfeShadeW = 0.0;
 vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
   dir0Scale = 1.0;
   dir1Scale = 1.0;
@@ -263,6 +266,7 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
     if (w > 0.0) {
       vec4 ambTop = bfeRegionAmbTop[r];
       vec4 ambBot = bfeRegionAmbBot[r];
+      if (bfeRegionDirCol[r].w > 0.5 || ambTop.w < 1.0) bfeShadeW = max(bfeShadeW, w);
       dir0Scale = min(dir0Scale, mix(1.0, ambTop.w, w));
       dir1Scale = min(dir1Scale, mix(1.0, ambBot.w, w));
       if (bfeRegionDirCol[r].w > 0.5) {
@@ -429,6 +433,14 @@ void main() {
       base = bfeExtRegions(normal, base, shadow, shadowReg, dir0Scale, dir1Scale, regDirect, regSpecDir, regSpecCol);
     #endif
     float sunShadowFactor = (shadowReg < 0) ? shadow : 1.0;
+    #ifdef EXTENDED_LIGHT
+      // The game shades a moving object from the buildings around it only by
+      // the shade region it stands in: the region's ambient and its sun and
+      // bounce scales (applied above); no map shadow falls on it. Inside a
+      // region the cascades would shade the scaled sun a second time and
+      // leave the unit near black, so there the region alone shades it.
+      if (shadowReg < 0) sunShadowFactor = mix(shadow, 1.0, bfeShadeW);
+    #endif
     float sunLit = dot(geoNormal, -sunDirection) > 0.0 ? max(dot(normal, -sunDirection), 0.0) : 0.0;
     vec3 direct = sunLit * sunColor * sunScale * sunShadowFactor * dir0Scale;
     #ifdef EXTENDED_LIGHT

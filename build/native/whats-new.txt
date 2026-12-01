@@ -1,8 +1,14 @@
-# The headlines of the next release, one per line, at most four, in words a player understands.
-# The game shows them once after it updates (What's new), and before that in the update notice
-# and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
-# shown. Write them for each preview in the change that merges it; no dashes between words.
-Battlefront II bots find their way across each map and pick command posts as the game does
-A detpack goes off with one click, and the 2004 crouch key stands a prone soldier back up
-Battlefront II walkers turn at their own speeds, and soldiers roll over bumps and off ledges
-New Battlefront II scoreboards with emblems and awards, Polis Massa Conquest in both eras, Naboo's night stars
+# The headlines of the next release, one per line, in words a player understands.
+# Prefix each line with "New:" for new features or "Fixed:" for bug fixes (up to four of each,
+# 200 characters per line). Lines with neither prefix are treated as New so older files still work.
+# The game shows them once after it updates (What's new), in the update notice, and in Options,
+# UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
+# not shown. Write them for each preview in the change that merges it; no dashes between words.
+New: Battlefront II bots find their way across each map and pick command posts as the game does
+New: Polis Massa Conquest in both eras, completing all 89 Battlefront II missions
+New: Battlefront II scoreboards with team emblems, awards and network player list
+New: Naboo's night sky shows its star field
+Fixed: Battlefront II walkers turn at their own speeds
+Fixed: Battlefront II soldiers roll over bumps and off ledges
+Fixed: A detpack goes off with one click
+Fixed: Pressing crouch in the 2004 game stands a prone soldier back up

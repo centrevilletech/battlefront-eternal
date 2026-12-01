@@ -9,8 +9,12 @@ use bfe_render::interface::{
     anchor, mul, rotate_y, rotate_z, translate, Batch, Color, Font, Matrix, IDENTITY,
 };
 use std::collections::HashMap;
+mod loading_skin;
 mod screens;
 mod screens2;
+pub use self::loading_skin::{
+    skin_pictures, Lettering, LoadingSkin, SkinPicture, SkinTextures, StockArt,
+};
 pub use self::screens::{draw_loading, LOADING_BACKDROP};
 pub use self::screens2::{
     bitmap_tip_lines, draw_loading2, draw_loading_screen, tip_pages, wrap_bitmap_tip, BackdropDraw,

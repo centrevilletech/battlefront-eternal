@@ -3190,6 +3190,8 @@ impl SoundInputs {
             sound_names,
             spaces,
             space_boxes,
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
         })
     }
 }

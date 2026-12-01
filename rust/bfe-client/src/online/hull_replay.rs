@@ -84,7 +84,7 @@ impl Fleet {
     pub fn new(content: &BattleContent, collision: &mut CollisionOwner, world: u32) -> Result<Self, String> {
         let defs = content.defs()?;
         let mut classes = vec![None; defs.registry.classes.len() + 1];let mut geometries=Vec::new();
-        let mut hulls = Vec::new();let water=super::water::new(content);
+        let mut hulls = Vec::new();let water=super::water::simulated(content);
         let height=content.content.battle.world.get("mission").and_then(|m|m.get("maxFlyHeight")).and_then(bfe_content::Value::as_f64).unwrap_or(200.);
         let mut flight=bfe_content::Object::new();flight.set(std::rc::Rc::from("ceiling"),bfe_content::Value::Number(height));
         let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];for tree in std::iter::once(&content.buildings_bvh).chain(content.terrain_bvh.iter()){for root in &tree.roots{if root.len()<6{continue;}for i in 0..3{lo[i]=lo[i].min(f32::from_bits(root[i])as f64);hi[i]=hi[i].max(f32::from_bits(root[i+3])as f64);}}}

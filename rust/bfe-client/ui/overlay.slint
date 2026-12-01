@@ -32,6 +32,7 @@ import {
     BattleScorePlayerModel,
     BattleStatLineModel,
     BattlePauseActionModel,
+    CountMotionModel,
     BattleScreen,
     BattleModalScreen,
     Stats2Model,
@@ -95,7 +96,8 @@ export {
     Stats2Team,
     Stats2Rect,
     Stats2Column,
-    BoardPlan
+    BoardPlan,
+    CountMotionModel
 } from "screens/battle.slint";
 export { IaModel } from "screens/ia.slint";
 export { ModsModel, ModRowItem, ModCardItem, ModFact, ModStep } from "screens/mods.slint";
@@ -194,6 +196,12 @@ export component GameUi inherits Window {
 
     in property <bool> popup-open: false;
     in property <string> popup-message: "";
+    in property <string> popup-notes-title: "";
+    in property <[string]> popup-notes-new: [];
+    in property <[string]> popup-notes-fixes: [];
+    in property <string> popup-notes-footer: "";
+    in property <int> popup-scroll-tick: 0;
+    in property <length> popup-scroll-delta: 0px;
     in property <string> popup-accept-label: "OK";
     in property <string> popup-middle-label: "";
     in property <string> popup-cancel-label: "";
@@ -472,6 +480,12 @@ export component GameUi inherits Window {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             background: Theme.popup-backdrop.transparentize(root.popup-open ? 1 - Motion.popup-fade : Motion.popup-out);
             message: root.popup-message;
+            notes-title: root.popup-notes-title;
+            notes-new: root.popup-notes-new;
+            notes-fixes: root.popup-notes-fixes;
+            notes-footer: root.popup-notes-footer;
+            scroll-tick: root.popup-scroll-tick;
+            scroll-delta: root.popup-scroll-delta;
             accept-label: root.popup-accept-label;
             middle-label: root.popup-middle-label;
             cancel-label: root.popup-cancel-label;
