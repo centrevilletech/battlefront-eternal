@@ -864,7 +864,11 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
         crate::units::native::ordnance_cast_in(w, world_id,[at.x,at.y,at.z],[0.,-1.,0.],12.,Some(body),true,false)
             .map(|hit|(three::Vector3::new(hit.point[0],hit.point[1],hit.point[2]),three::Vector3::new(hit.normal[0],hit.normal[1],hit.normal[2])))
     });
-    let index=choices.choose(team,post,|a,b|f3::relation_in(&world.services.w.units,a,b),||0.5)?;
+    // A connection's first body is placed before the mission script's post-load hands out the
+    // opening posts (Hoth gives the Empire its first two there): with no post of its own yet it
+    // stands at the world's fallback post until the spawn screen removes it.
+    let index=choices.choose(team,post,|a,b|f3::relation_in(&world.services.w.units,a,b),||0.5)
+        .or_else(||previous.is_none().then(||choices.fallback(team)).flatten())?;
     let point=choices.point_with(&shell,index,team,&mut world,|world,a,b|f3::relation_in(&world.services.w.units,a,b),||(ordinal*0.381966)%1.0)?;
     let name=choices.name(index);
     Some((point, name))
