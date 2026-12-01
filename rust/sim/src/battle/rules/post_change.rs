@@ -107,6 +107,11 @@ impl World {
 
 /// One tick: a changed soldier's new body takes the old one's place, facing and share of health.
 pub(crate) fn advance(w: &mut World) {
+    // A player held for his own choice is free again once he stands.
+    if !w.battle.held_choice.is_empty() {
+        let s = &w.sim.store;
+        w.battle.held_choice.retain(|&c| !s.character.get(c).and_then(|c| c.unit).and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive));
+    }
     if w.battle.post_changes.is_empty() {
         return;
     }

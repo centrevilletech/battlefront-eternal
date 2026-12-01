@@ -414,6 +414,12 @@ pub(crate) fn leave_quietly(w: &mut World, unit: Ref<Unit>) {
     if let Some(spawn) = character.and_then(|r| w.sim.store.character.get_mut(r)).and_then(|c| c.spawn.as_mut()) {
         spawn.timer = 0.0;
     }
+    // A human chooses his next life on his own screen: no automatic respawn takes him back first.
+    if let Some(r) = character.filter(|&r| w.sim.store.character.get(r).is_some_and(|c| c.human)) {
+        if !w.battle.held_choice.contains(&r) {
+            w.battle.held_choice.push(r);
+        }
+    }
 }
 
 /// An open offer of the hero to a human, as the HUD shows it (the game's "Play as %s?" and its countdown), or

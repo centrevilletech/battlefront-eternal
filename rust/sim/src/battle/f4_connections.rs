@@ -63,11 +63,16 @@ pub(crate) fn reassign_in(
 }
 
 fn spawn(w: &mut Root, entry:&mut Entry,character:Ref<Character>,class:Option<crate::store::StrId>,post:Option<crate::store::StrId>,services:f3::WorldServices<'_>)->bool {
-    if entry.mission.is_some() { return mission::request(w, entry, character, class, post); }
+    if entry.mission.is_some() {
+        let asked = mission::request(w, entry, character, class, post);
+        if asked { w.battle.held_choice.retain(|&c| c != character); }
+        return asked;
+    }
     if w.sim.store.battle.game_over {return false;}
     if entry.view.unit.and_then(|r|w.sim.store.unit.get(r)).is_some_and(|u|!u.alive && u.dead_time+1e-6<4.) {return false;}
     let Some(class)=class.or(entry.view.class_name) else{return false};
     let Some((unit,post))=super::f4_tail::connection_spawn(w, character,entry.view.unit,class,post,entry.ordinal,services) else{return false};
+    w.battle.held_choice.retain(|&c| c != character);
     entry.view.unit=Some(unit);entry.view.class_name=Some(class);entry.view.post=Some(post);
     entry.view.phase=HumanPhase::Alive;entry.view.spawned_once=true;true
 }
@@ -116,7 +121,7 @@ pub fn f4_connection_command_in(w: &mut Root)-> Option<&[f64]> {
                 if let Some(unit)=entry.view.unit {
                     f3::advance_removed_clock_in(w, unit,1./60.);
                     let u=w.sim.store.unit.get(unit).unwrap();
-                    if !u.alive && input.auto_respawn && u.dead_time+1e-6>=4. {let post=entry.view.post;spawn(w, &mut entry,character,None,post,services.reborrow());}
+                    if !u.alive && input.auto_respawn && u.dead_time+1e-6>=4. && !w.battle.held_choice.contains(&character) {let post=entry.view.post;spawn(w, &mut entry,character,None,post,services.reborrow());}
                     let u=w.sim.store.unit.get(entry.view.unit.unwrap()).unwrap();
                     if !u.alive {
                         entry.view.phase=if !entry.view.spawned_once {HumanPhase::Unspawned} else if u.dead_time+1e-6>=4. {HumanPhase::Awaiting} else {HumanPhase::Dying};

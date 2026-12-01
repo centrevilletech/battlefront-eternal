@@ -829,6 +829,8 @@ pub(crate) fn owns_player_in(w: &mut Root, unit:crate::store::Ref<Unit>)->bool {
     super::f4_core::owns_lifecycle_in(&mut w.battle) && state(&mut w.battle).owner.local==Some(unit)
 }
 pub(crate) fn auto_respawn_in(w: &mut Root, services:f3::WorldServices<'_>) {
+    // A player taken off for a choice of his own (the hero, a change of unit) chooses on his screen.
+    if w.battle.tail.as_ref().and_then(|s| s.owner.prepared.local_character).is_some_and(|c| w.battle.held_choice.contains(&c)) { return; }
     let mut state = w.battle.tail.take().expect("idle battle tail");
     let mut lifecycle=Native{local:state.owner.local,character:state.owner.prepared.local_character};
     let mut shell = state.shell.take().expect("retained tail shell");
