@@ -348,6 +348,12 @@ export component SteamOfferModal inherits Rectangle {
 // Confirmation / notice popup modal.
 export component ShellPopupModal inherits Rectangle {
     in property <string> message;
+    in property <string> notes-title: "";
+    in property <[string]> notes-new: [];
+    in property <[string]> notes-fixes: [];
+    in property <string> notes-footer: "";
+    in property <int> scroll-tick: 0;
+    in property <length> scroll-delta: 0px;
     in property <string> accept-label: "OK";
     in property <string> middle-label;
     in property <string> cancel-label;
@@ -361,6 +367,12 @@ export component ShellPopupModal inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         message: root.message;
+        notes-title: root.notes-title;
+        notes-new: root.notes-new;
+        notes-fixes: root.notes-fixes;
+        notes-footer: root.notes-footer;
+        scroll-tick: root.scroll-tick;
+        scroll-delta: root.scroll-delta;
         accept-label: root.accept-label;
         middle-label: root.middle-label;
         cancel-label: root.cancel-label;
