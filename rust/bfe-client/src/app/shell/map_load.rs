@@ -179,6 +179,11 @@ impl ShellHost {
         self.upload_and_draw_batch();
     }
 
+    /// A 2005 loading screen of `map` is already up (its clock runs on).
+    pub(crate) fn shows_map_load(&self, map: &str) -> bool {
+        self.map_load.is_some() && self.loading_map.as_deref() == Some(map)
+    }
+
     pub(super) fn map_load_left(&self) -> Option<f64> {
         self.map_load
             .as_ref()

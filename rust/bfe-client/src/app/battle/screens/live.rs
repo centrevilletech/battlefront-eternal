@@ -31,6 +31,8 @@ pub(in crate::app::battle) struct Live {
     pub team_labels: Option<[String; 2]>,
     pub(super) names: super::view::Names,
     pub end_camera: Option<crate::scene::View>,
+    /// The battle tick the battle was decided on, as first shown (the end display's clock).
+    pub(super) decided: Option<u32>,
     pub(super) feed: super::launcher::Feed,
     fonts: [Option<[Font; 4]>; 3],
     look: usize,
@@ -288,6 +290,7 @@ impl Live {
             fonts,
             look: active,
             end_camera: None,
+            decided: None,
             team_labels: None,
             feed: Default::default(),
         })

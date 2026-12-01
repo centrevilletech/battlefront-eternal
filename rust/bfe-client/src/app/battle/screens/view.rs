@@ -7,7 +7,8 @@ use crate::{
         receiver::Receiver,
     },
 };
-use bfe_battle_ui::{battle2::*, spawn::view::MapProjection};
+use bfe_battle_ui::{battle2::*, spawn::view::MapProjection, ChatChannel, ChatMessage};
+use bfe_sim::wire::mission::NOTICE_TICKS;
 use smallvec::SmallVec;
 
 pub(super) struct Names {
@@ -101,13 +102,16 @@ fn name_point(camera: &crate::scene::View, [x, y, z]: [f32; 3]) -> Option<([f32;
     (inside(p.x) && inside(p.y) && inside(p.z)).then(|| ([((1. + p.x) * 0.5) as f32, ((1. - p.y) * 0.5) as f32], distance))
 }
 
+/// The mission's phase. A decided battle goes on under the end display until `stats_due`, and only
+/// then shows its statistics.
 pub(in crate::app::battle) fn phase(
     observed: &Observation,
     receiver: &Receiver,
     hud: &Hud,
+    stats_due: bool,
 ) -> Phase {
     use bfe_sim::battle::script::state::CompactOutcome::*;
-    if let Some(outcome) = observed.score.outcome {
+    if let Some(outcome) = observed.score.outcome.filter(|_| stats_due) {
         let end = match outcome {
             Victory(team @ (1 | 2)) => Outcome::Winner(team as u8),
             Defeat(team @ (1 | 2)) => Outcome::Winner((3 - team) as u8),
@@ -120,6 +124,28 @@ pub(in crate::app::battle) fn phase(
     } else {
         Phase::Spawn
     }
+}
+
+/// The end display of a decided battle: the player's result and the seconds since the battle tick
+/// `decided` (the earliest one that showed the result) at `fraction` of the next tick.
+pub(in crate::app::battle) fn end_show(
+    observed: &Observation,
+    receiver: &Receiver,
+    hud: &Hud,
+    decided: u32,
+    fraction: f32,
+) -> Option<EndShow> {
+    use bfe_sim::battle::script::state::CompactOutcome::*;
+    let outcome = observed.score.outcome?;
+    let team = if receiver.own.team != 0 { receiver.own.team } else { hud.own_summary.team };
+    let won = match outcome {
+        Victory(winner @ (1 | 2)) => Some(winner as u8 == team),
+        Defeat(loser @ (1 | 2)) => Some(loser as u8 != team),
+        _ => None,
+    };
+    let fraction = if fraction.is_finite() { fraction.clamp(0., 1.) } else { 0. };
+    let age = (observed.tick.saturating_sub(decided) as f32 + fraction) / 60.;
+    Some(EndShow { won, age })
 }
 
 fn audience(team: Option<i32>) -> Audience {
@@ -161,6 +187,26 @@ pub(super) fn slot_icons<'a>(
     })
 }
 
+/// The most the message list is handed inline: a view's notices and the chat log's lines.
+const LISTED: usize = 32 + 8;
+
+/// Adds the chat lines to the message list with the kill messages and notices, in the order
+/// they joined it: the 2005 game keeps one list for all of them.
+fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'a [ChatMessage]) {
+    events.extend(chat.iter().zip(0u32..).filter_map(|(line, sequence)| {
+        Some(Event {
+            sequence,
+            until_tick: line.tick?.saturating_add(MESSAGE_TICKS),
+            audience: Audience::All,
+            message: Message::Chat {
+                sender: (line.channel != ChatChannel::Server).then_some(line.name.as_str()),
+                text: &line.text,
+            },
+        })
+    }));
+    events.sort_unstable_by_key(|e| (e.until_tick, matches!(e.message, Message::Chat { .. }), e.sequence));
+}
+
 /// All references expire after the draw or input callback. Normal mission rosters fit inline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observed<R>(
@@ -178,6 +224,8 @@ pub(super) fn observed<R>(
     camera: Option<&crate::scene::View>,
     flag_anchors: &[[f32; 3]],
     seated: super::ground::Seated,
+    stats_due: bool,
+    chat: &[ChatMessage],
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
     let own = &hud.own_summary;
@@ -188,7 +236,7 @@ pub(super) fn observed<R>(
     };
     let local = observed.local_character.or_else(|| receiver.roster.local.map(|slot| (slot, team)));
     let player = local.map_or(u32::MAX, |(slot, _)| slot as u32);
-    let phase = phase(observed, receiver, hud);
+    let phase = phase(observed, receiver, hud, stats_due);
     let teams = std::array::from_fn(|i| {
         let info = &observed.admission.teams[i];
         Team {
@@ -384,7 +432,7 @@ pub(super) fn observed<R>(
         let wire = rows.iter().find(|r| r.0 == actor.slot).map_or("", |r| r.2.as_ref());
         names.name(player, actor, wire)
     };
-    let events: SmallVec<[_; 32]> = observed
+    let mut events: SmallVec<[_; LISTED]> = observed
         .notices
         .iter()
         .filter_map(|n| {
@@ -415,12 +463,14 @@ pub(super) fn observed<R>(
             };
             Some(Event {
                 sequence: n.sequence,
-                until_tick: n.until,
+                // Listed for the message list's own time, from the tick the notice was made.
+                until_tick: n.until.saturating_add(MESSAGE_TICKS - NOTICE_TICKS),
                 audience,
                 message,
             })
         })
         .collect();
+    list_chat(&mut events, chat);
     // A seat of a ground hull: its instruments come from the HUD's decoded state (the hull
     // pipeline's records), unless the Space flight frame already holds the player's seat.
     let ground = (phase == Phase::Playing && !cockpit.is_some_and(|c| c.seated()))

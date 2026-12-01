@@ -1228,7 +1228,7 @@ fn a_message_wider_than_its_box_breaks_at_a_space_and_the_list_keeps_its_line_co
         },
     };
     // Each line is wider than the box (0.12 of the plane): it breaks after "got". Three rows:
-    // the older message keeps only its first row, the newer takes two.
+    // the older message has lost its first row and keeps its last, the newer takes two.
     let events = [kill(1, "Oak", "Wren"), kill(2, "Nettle", "Pine")];
     let mut view = super::screens_tests::view();
     view.mode = Mode::Other;
@@ -1242,8 +1242,8 @@ fn a_message_wider_than_its_box_breaks_at_a_space_and_the_list_keeps_its_line_co
     };
     let line = (surface.fonts[1].height * super::paint::TEXT_SCALE) as f32;
     let row = |y: f32| ((y - 60.) / line).floor() as i32;
-    assert_eq!(top(&surface, 981).map(row), Some(0), "Oak got");
-    assert_eq!(top(&surface, 983), None, "Wren has no row left");
+    assert_eq!(top(&surface, 981), None, "Oak got has left the list");
+    assert_eq!(top(&surface, 983).map(row), Some(0), "Wren");
     assert_eq!(top(&surface, 982).map(row), Some(1), "Nettle got");
     assert_eq!(top(&surface, 984).map(row), Some(2), "Pine");
     // In a box wide enough, two names at the longest a player may choose are drawn whole on

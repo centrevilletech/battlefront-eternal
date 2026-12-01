@@ -1369,3 +1369,134 @@ fn scoreboard_headers_show_reinforcements_in_conquest_and_sort_rows_by_score() {
     let y_z = first_y(973).unwrap();
     assert!(y_q > y_w && y_w > y_z, "y_q={y_q} y_w={y_w} y_z={y_z}");
 }
+
+/// A message list of the game's shape on invented ground, each tested letter its own page.
+fn chat_hud() -> (Screens, OwnedUiSurface) {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["notes"],"children":[
+            {"name":"position","values":[0.01,0.08,0,"Viewport"]},{"name":"Rect","values":[0.5,0.2,"Left","Top","Viewport"]},
+            {"name":"NumLines","values":[8]},{"name":"ScrollSpeed","values":[4]},{"name":"EventText","values":["player1.message"]},
+            {"name":"format","values":["Format"],"children":[{"name":"TextBox","values":[0.5,0.25]},{"name":"TextFont","values":["gamefont_small"]},
+                {"name":"color","values":[223,32,32]},{"name":"FadeInTime","values":[0.25]},{"name":"fadeouttime","values":[0.25]}]}]}]}"#
+            .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    catalog.push_language([("game.infomsg.killed", "%s got %s")]);
+    let mut surface = OwnedUiSurface::default();
+    for (ch, page) in [(b'K', 961), (b'C', 962), (b'S', 963), (b'A', 964)] {
+        surface.fonts[1].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
+    }
+    (Screens::new(catalog, "eternal"), surface)
+}
+
+/// The top (down the screen), tint and bottom of the leading glyph drawn from `page`, after the
+/// shadow under it.
+fn lettered(surface: &OwnedUiSurface, page: u32) -> Option<(f32, f32, [f32; 4])> {
+    let draw = surface.batch.draws.iter().rfind(|d| d.texture == page)?;
+    let quad = draw.first / 6 + draw.count / 6 - 1;
+    let corners = &surface.batch.position[quad * 12..quad * 12 + 12];
+    let tint = &surface.batch.tint[quad * 16..quad * 16 + 4];
+    let ys = (0..4).map(|i| corners[i * 3 + 1]);
+    Some((ys.clone().fold(f32::MIN, f32::max), ys.fold(f32::MAX, f32::min), [tint[0], tint[1], tint[2], tint[3]]))
+}
+
+fn said(sequence: u32, born: u32, message: Message<'_>) -> Event<'_> {
+    Event { sequence, until_tick: born + MESSAGE_TICKS, audience: Audience::All, message }
+}
+
+#[test]
+fn chat_shares_the_kill_message_list_on_rows_of_its_own_in_the_games_chat_colour() {
+    let (mut screens, mut surface) = chat_hud();
+    let events = [
+        said(0, 100, Message::Kill { killer: "Kestrel", victim: "Wren", weapon: "", weapon_name: None }),
+        said(1, 110, Message::Chat { sender: Some("Cedar"), text: "hold" }),
+        said(2, 120, Message::Chat { sender: None, text: "soon" }),
+    ];
+    let mut v = view();
+    v.mode = Mode::Other;
+    v.tick = 400;
+    v.events = &events;
+    screens.draw(&mut surface, &v, [1024., 768.], 0.);
+    assert!(screens.messages_drawn);
+    let [kill, chat, admin] = [961, 962, 964].map(|page| lettered(&surface, page));
+    let (kill, chat) = (kill.unwrap(), chat.unwrap());
+    // A line with no sender is the server's, under its own name, and comes after.
+    let admin = admin.unwrap();
+    // Positions are in clip space, up the screen: each later line lies wholly lower.
+    assert!(chat.0 < kill.1 + 0.01 && admin.0 < chat.1 + 0.01, "{kill:?} {chat:?} {admin:?}");
+    assert!((kill.2[1] - 32. / 255.).abs() < 1e-3 && (kill.2[0] - 223. / 255.).abs() < 1e-3);
+    assert!((chat.2[0] - 223. / 255.).abs() < 1e-3 && (chat.2[1] - 223. / 255.).abs() < 1e-3 && chat.2[3] == 1.);
+}
+
+#[test]
+fn a_new_line_fades_in_and_a_spent_one_fades_before_the_rest_move_up() {
+    let (mut screens, mut surface) = chat_hud();
+    let events = [
+        said(0, 100, Message::Chat { sender: Some("Kite"), text: "one" }),
+        said(1, 700, Message::Chat { sender: Some("Cedar"), text: "two" }),
+    ];
+    let mut v = view();
+    v.events = &events;
+    let mut at = |tick: u32| {
+        v.tick = tick;
+        surface.batch.begin();
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        (lettered(&surface, 961), lettered(&surface, 962))
+    };
+    // Halfway through its quarter second the new line is half there.
+    let (_, new) = at(708);
+    assert!((new.unwrap().2[3] - 8. / 15.).abs() < 1e-3);
+    let (first, second) = at(999);
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!((first.2[3], second.2[3]), (1., 1.));
+    // Its fifteen seconds over, the older line fades where it stands and the newer waits.
+    let (fading, waiting) = at(1008);
+    assert!((fading.unwrap().2[3] - 7. / 15.).abs() < 1e-3);
+    assert_eq!(waiting.unwrap().0, second.0);
+    // Then the second moves up a row in a quarter second.
+    let (gone, moving) = at(1022);
+    assert!(gone.is_none());
+    let moving = moving.unwrap().0;
+    assert!(moving > second.0 && moving < first.0, "{moving} between {} and {}", second.0, first.0);
+    let (_, settled) = at(1060);
+    assert!((settled.unwrap().0 - first.0).abs() < 1e-4);
+}
+
+#[test]
+fn the_entry_line_stands_above_the_full_list_at_every_window_size() {
+    let (mut screens, mut surface) = chat_hud();
+    surface.textures.insert("tooltip_bg".into(), 971);
+    let long = "Cedar ".repeat(10);
+    let events: Vec<_> = (0..10)
+        .map(|i| said(i, 100 + i, Message::Chat { sender: Some("Kite"), text: &long }))
+        .collect();
+    let mut v = view();
+    v.tick = 400;
+    v.events = &events;
+    screens.set_chat_entry(Some(ChatEntry { team: true, draft: "S now", cursor: true }));
+    for size in [[1280., 720.], [1920., 1080.], [2560., 1440.], [1024., 768.], [3440., 1440.], [800., 1000.]] {
+        surface.batch.begin();
+        screens.draw(&mut surface, &v, size, 0.);
+        let bounds = |page: u32| {
+            let mut found = [f32::MIN, f32::MAX];
+            for d in surface.batch.draws.iter().filter(|d| d.texture == page) {
+                for i in d.first / 6 * 4..(d.first + d.count) / 6 * 4 {
+                    let y = surface.batch.position[i * 3 + 1];
+                    found = [found[0].max(y), found[1].min(y)];
+                }
+            }
+            found
+        };
+        let (strip, typed, list) = (bounds(971), bounds(963), bounds(962));
+        assert!(strip[1] > list[0], "{size:?}: strip {strip:?} over list {list:?}");
+        assert!(typed[0] <= strip[0] && typed[1] >= strip[1], "{size:?}: text {typed:?} in strip {strip:?}");
+        // The team channel's green.
+        assert!((lettered(&surface, 963).unwrap().2[0] - 32. / 255.).abs() < 1e-3);
+    }
+    screens.set_chat_entry(None);
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1280., 720.], 0.);
+    assert!(lettered(&surface, 963).is_none() && !surface.batch.draws.iter().any(|d| d.texture == 971));
+}
