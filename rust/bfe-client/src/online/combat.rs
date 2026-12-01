@@ -253,6 +253,10 @@ pub struct Combat {
     /// The droids' Enhanced deaths.
     pub destruction: super::destruction::Destructions,
     droid_explosions: Vec<usize>,
+    /// A 2005 battle's explosions drawn the Enhanced way too, by combat
+    /// definition: the blast's scale, its share of arcs, and whether it is a
+    /// hull's or building's own (then it smoulders as a wreck). Empty in 2004.
+    enhanced_deaths: Vec<Option<(f64, f64, bool)>>,
     /// The map's placed effects (torches, smoke, steam).
     pub map_effects: super::map_effects::MapEffects,
     /// The hulls' thrust, damage and death effects.
@@ -307,6 +311,45 @@ fn wall() -> f64 {
 }
 fn number(v: &bfe_content::Value, key: &str) -> f64 {
     v.get(key).and_then(bfe_content::Value::as_f64).unwrap_or(0.)
+}
+/// Pending effects from here up are Enhanced destruction (this plus the
+/// explosion's combat definition), not effect groups.
+const ENHANCED_DEATH: usize = usize::MAX / 2;
+/// A wreck's half size: a hull's, then a building's (m).
+const WRECK_HALF: [[f64; 3]; 2] = [[1.8, 0.9, 1.8], [1.1, 1.2, 1.1]];
+/// The Enhanced destruction of a 2005 battle's explosions, by combat
+/// definition. An explosion is a blast scaled by its reach (a thermal
+/// detonator's about 1.3, a mine's or a charge's more); a hull's own is a
+/// large wreck that smoulders and a building's (a turret's) a smaller one.
+/// A droid's is left to its own Enhanced death.
+fn enhanced_deaths(defs: &bfe_content::defs::Defs, droid_explosions: &[usize]) -> Vec<Option<(f64, f64, bool)>> {
+    use bfe_content::Value;
+    let mut table: Vec<Option<(f64, f64, bool)>> = vec![None; defs.registry.combat.len() + 1];
+    for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
+        if def.get("base").and_then(Value::as_str) != Some("explosion") {
+            continue;
+        }
+        let reach = number(def, "DamageRadiusOuter").max(number(def, "DamageRadius"));
+        if reach > 0. {
+            table[i + 1] = Some(((0.3 * reach).clamp(0.6, 1.8), 0., false));
+        }
+    }
+    let hulls = defs.vehicles.iter().filter_map(|v| super::destruction::explosion_of(&v.record)).map(|name| (name, (2.2, 0.35, true)));
+    let buildings = defs.props.iter().filter_map(|p| {
+        let settings = p.record.get("settings")?;
+        settings.get("ExplosionName").or_else(|| settings.get("Explosion")).and_then(Value::as_str)
+    });
+    for (name, look) in hulls.chain(buildings.map(|name| (name, (1.6, 0.5, true)))) {
+        for id in super::destruction::explosion_ids(defs, name) {
+            table[id] = Some(look);
+        }
+    }
+    for &id in droid_explosions {
+        if let Some(entry) = table.get_mut(id) {
+            *entry = None;
+        }
+    }
+    table
 }
 /// A definition's colour, 0 to 255 a channel. A 2004 definition holds a list; a Battlefront II
 /// one still holds its file's line of numbers.
@@ -611,6 +654,7 @@ impl Combat {
             .filter_map(|c| super::destruction::explosion_of(&c.record))
             .flat_map(|name| super::destruction::explosion_ids(&defs, name).collect::<Vec<_>>())
             .collect();
+        let enhanced_deaths = if swbf2 { enhanced_deaths(&defs, &droid_explosions) } else { Vec::new() };
         // warmup: each group's longest particle life,
         // at most 4 s.
         let lifetime = |d: &serde_json::Value| d["transformer"]["lifetime"].as_f64().unwrap_or(0.);
@@ -694,9 +738,30 @@ impl Combat {
             map_effects,
             destruction,
             droid_explosions,
+            enhanced_deaths,
             hull_fx: super::hull_effects::HullEffects::new(),
             space_models: Vec::new(),
         })
+    }
+    /// An explosion's Enhanced destruction falls due (2005 battles): a hull's
+    /// or building's wreck, or a blast over the game's own effect. A rocket's
+    /// explosion with Enhanced rockets already has its extras and gets none.
+    fn enhanced_death(&mut self, definition: usize, at: [f64; 3]) {
+        let Some(Some((scale, electric, wreck))) = self.enhanced_deaths.get(definition).copied() else {
+            return;
+        };
+        if !self.destruction.enhanced {
+            return;
+        }
+        if wreck {
+            let half = WRECK_HALF[usize::from(scale < 2.)];
+            self.destruction.wreck(at, half, scale, electric);
+            return;
+        }
+        let rocket = self.definitions.get(definition).copied().flatten().is_some_and(|style| self.styles[style].enhanced_blast.is_some());
+        if !(rocket && self.enhanced_rockets) {
+            self.destruction.blast_scaled(at, scale, electric);
+        }
     }
     // Effects.play for a one-shot: its handle is never used again. A missing
     // group plays nothing; a full batch or pool is counted and dropped.
@@ -1215,6 +1280,11 @@ impl Combat {
                 if self.enhanced_rockets && !quiet {
                     self.defer(extra, position, id, stamp, false);
                 }
+                // Enhanced destruction (2005): a blast, or a hull's wreck, at
+                // the explosion's own tick.
+                if self.destruction.enhanced && self.enhanced_deaths.get(definition).is_some_and(Option::is_some) {
+                    self.defer(Some(ENHANCED_DEATH + definition), position, id, stamp, false);
+                }
             } else if schema == 6 || schema == 7 {
                 let valid = if schema == 6 { bytes.len() == 82 } else { bytes.len() == 4 };
                 if !valid {
@@ -1447,7 +1517,9 @@ impl Combat {
                     // NetworkCombatViews.impact: an Enhanced sniper round's
                     // impact waits for its drawn tracer to arrive
                     // (Ordnance.deferSniperImpact); the trace plays it.
-                    if rail && self.enhanced_sniper && self.rail_impacts.len() < self.rail_impacts.capacity() {
+                    if let Some(definition) = group.and_then(|g| g.checked_sub(ENHANCED_DEATH)) {
+                        self.enhanced_death(definition, position);
+                    } else if rail && self.enhanced_sniper && self.rail_impacts.len() < self.rail_impacts.capacity() {
                         self.rail_impacts.push((group, position, id));
                     } else {
                         self.play(group, position, None, id);
