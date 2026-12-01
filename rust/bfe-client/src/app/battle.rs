@@ -4302,13 +4302,18 @@ impl BattleController {
         }
     }
 
-    /// A controller's face button over the 2004 end table ([`ScoreboardController::pad`]); false
-    /// when that table is not what the player is looking at.
+    /// The 2004 end table as what the player is looking at: `Some(true)` on the table itself,
+    /// `Some(false)` on its DETAILS or AWARDS.
+    pub fn end_board(&self) -> Option<bool> {
+        let covered = self.pause_menu.is_open || self.chat.is_open() || self.options_open;
+        (!covered && self.scoreboard_ctrl.model.state == BoardState::End)
+            .then(|| self.scoreboard_ctrl.model.page == BoardPage::Table)
+    }
+
+    /// A controller's face button over that table ([`ScoreboardController::pad`]); false when it
+    /// is not what the player is looking at.
     pub fn end_board_pad(&mut self, button: ScoreboardPad) -> bool {
-        if self.pause_menu.is_open || self.chat.is_open() || !self.scoreboard_ctrl.model.is_open() {
-            return false;
-        }
-        self.scoreboard_ctrl.pad(button, &mut self.scoreboard_port, self.height)
+        self.end_board().is_some() && self.scoreboard_ctrl.pad(button, &mut self.scoreboard_port, self.height)
     }
 
     /// Opens the pause menu on `Escape` or focus loss, or switches scoreboard pages for the gate.

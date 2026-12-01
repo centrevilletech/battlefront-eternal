@@ -705,7 +705,7 @@ impl StandaloneWindowApp {
             _ => None,
         };
         if let (Some(face), AppState::Battle(battle)) = (face.filter(|_| down), &mut self.state) {
-            if !battle.options_open && battle.end_board_pad(face) {
+            if battle.end_board_pad(face) {
                 self.sync_pointer_lock();
                 return;
             }
@@ -1139,6 +1139,11 @@ impl StandaloneWindowApp {
         } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
         {
             2
+        } else if let Some(table) = match &self.state {
+            AppState::Battle(b) => b.end_board(),
+            _ => None,
+        } {
+            if table { 17 } else { 18 }
         } else {
             3
         };
@@ -1175,6 +1180,10 @@ impl StandaloneWindowApp {
             } else if mode == 15 {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
                 format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {b} Back")
+            } else if mode == 17 {
+                format!("{a} Awards    {b} Done    {y_button} Details    {start} Pause    R stick Pointer")
+            } else if mode == 18 {
+                format!("{b} Back    {start} Pause    R stick Pointer")
             } else if mode == 0 {
                 String::new()
             } else if mode == 7 {
