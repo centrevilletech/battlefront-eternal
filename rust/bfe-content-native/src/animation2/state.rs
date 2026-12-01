@@ -142,6 +142,9 @@ pub struct State {
     pub alert: bool,
     #[serde(skip)]
     pub tumble: Option<TumblePose>,
+    /// This life ended in the air (a jump, fall or jet): the 2005 game throws a hero that
+    /// dies so instead of playing its defeat; an ordinary soldier keeps its death clip.
+    pub death_air: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Motion {
@@ -420,6 +423,8 @@ pub struct Tables {
     pub preview_blades_off: u8,
     weapons: Vec<Weapon>,
     tumble: TumbleRows,
+    /// The class defeats like a hero (FleeLikeAHero).
+    hero: bool,
     run_speed: f64,
     directional_jumps: bool,
     clip_names: Vec<String>,
@@ -921,6 +926,7 @@ impl Tables {
             preview_blades_off,
             weapons,
             tumble,
+            hero,
             run_speed: speed,
             directional_jumps,
             clip_names,
@@ -1086,6 +1092,27 @@ impl Tables {
                     action: None,
                     action_time: 0.,
                     rate: 0.,
+                    travel_yaw: 0.,
+                    backward: false,
+                    gait_clock: false,
+                    combo_action: false,
+                    tumble_turn: None,
+                    overlay: None,
+                };
+            }
+        }
+        // A hero that dies in the air is thrown, as the 2005 game does, rather than taking its
+        // defeat: the thrown flail while it falls, the thrown rest pose once it is down.
+        if s.action == Action::Death && s.death_air && self.hero && s.tumble.is_none() {
+            let down = matches!(s.air, Air::Ground | Air::Land);
+            let motion = if down { self.tumble.rest[1] } else { self.tumble.flail };
+            if motion.exists() {
+                return Sample {
+                    motion,
+                    motion_time: s.elapsed,
+                    action: None,
+                    action_time: 0.,
+                    rate: if down { 0. } else { 1. },
                     travel_yaw: 0.,
                     backward: false,
                     gait_clock: false,
@@ -1488,6 +1515,7 @@ pub(super) mod blend_tests {
                 instant_anim: false,
             }],
             tumble: TumbleRows::default(),
+            hero: false,
             run_speed: 1.,
             directional_jumps: true,
             clip_names: vec![],
@@ -1750,6 +1778,7 @@ pub(super) mod blend_tests {
             run_speed: 1.,
             directional_jumps: true,
             tumble: Default::default(),
+            hero: false,
             clip_names: vec![],
         };
         let jump = Row {
@@ -1866,6 +1895,21 @@ pub(super) mod blend_tests {
             };
             assert_eq!(tables.sample(&character, &s_dead, 0.).motion.base, character.named_clip(name));
         }
+        // A life ended in the air: an ordinary soldier keeps its death (no thrown rows); a hero
+        // (FleeLikeAHero) is thrown: the flail while it falls, the thrown rest once down.
+        let air_death = |air| State { action: Action::Death, death_air: true, air, ..Default::default() };
+        let rest_back = character.named_clip("elm_rifle_thrown_restbacksoft");
+        for air in [Air::Fall, Air::Ground] {
+            let base = tables.sample(&character, &air_death(air), 0.).motion.base;
+            assert!(base != flail && base != rest_back, "an ordinary soldier is not thrown ({air:?})");
+        }
+        let hero_def = json::parse(&j!({"MaxSpeed": 5.0, "FleeLikeAHero": 1, "weapons": [{"AnimationBank": "rifle"}]}).to_string()).unwrap();
+        let hero = Tables::new(&character, &hero_def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+        assert_eq!(hero.sample(&character, &air_death(Air::Fall), 0.).motion.base, flail);
+        assert_eq!(hero.sample(&character, &air_death(Air::Jet), 0.).motion.base, flail);
+        assert_eq!(hero.sample(&character, &air_death(Air::Ground), 0.).motion.base, rest_back);
+        let ground = State { action: Action::Death, air: Air::Ground, ..Default::default() };
+        assert_ne!(hero.sample(&character, &ground, 0.).motion.base, rest_back, "a hero killed on the ground takes its defeat");
         // Ground tumble playback rate scales proportionally with speed with no 0.5..2.0 clamp.
         let slow = State {
             velocity: [0.4, 0., 0.],

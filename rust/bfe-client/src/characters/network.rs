@@ -107,6 +107,8 @@ pub(super) struct Clocks {
     health: f64,
     fire: f64,
     death: Option<u32>,
+    /// The life ended in a jump, fall or jet (not a throw, which has its own rest).
+    death_air: bool,
     action: Option<(Action, u32)>,
     phase: (u8, u32),
     air_start: Option<u32>,
@@ -343,9 +345,13 @@ impl Clocks {
             self.air_start = Some(tick);
         }
         if dead(row) {
+            if self.death.is_none() {
+                self.death_air = matches!(phase, 1 | 2 | 4);
+            }
             self.death.get_or_insert(tick);
         } else if self.last.is_some() {
             if self.death.take().is_some() {
+                self.death_air = false;
                 self.action = None;
                 self.impact = None;
                 self.contact_impact = None;
@@ -408,6 +414,7 @@ impl Clocks {
                 _ => Air::Ground,
             },
             roll: matches!(phase, 5 | 6).then(|| Direction::from_velocity(velocity, yaw)),
+            death_air: self.death.is_some() && self.death_air,
             alert: self
                 .alert_from
                 .is_some_and(|from| tick < from.saturating_add(ALERT_TICKS))
