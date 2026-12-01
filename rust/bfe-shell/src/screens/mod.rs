@@ -136,6 +136,41 @@ impl MenuRow {
     }
 }
 
+/// Main menu rows that share a line when both are there, left then right.
+const SHARED_LINES: [[&str; 2]; 2] = [["export-content", "import-content"], ["game-content", "add-game"]];
+
+/// Which part of its line a menu row takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPart {
+    Whole,
+    Left,
+    Right,
+}
+
+/// Each row's line from the top and its part of that line, as the main menu draws
+/// them and moves over them.
+pub fn menu_places(rows: &[MenuRow]) -> impl Iterator<Item = (usize, MenuPart)> + '_ {
+    let starts_pair = move |at: usize| {
+        rows.get(at + 1).is_some_and(|next| {
+            SHARED_LINES.iter().any(|[left, right]| rows[at].id == *left && next.id == *right)
+        })
+    };
+    let mut line = 0;
+    (0..rows.len()).map(move |at| {
+        let part = if starts_pair(at) {
+            MenuPart::Left
+        } else if at > 0 && starts_pair(at - 1) {
+            MenuPart::Right
+        } else {
+            MenuPart::Whole
+        };
+        if at > 0 && part != MenuPart::Right {
+            line += 1;
+        }
+        (line, part)
+    })
+}
+
 /// Modal popup kind (`Ok` notice, `ConfirmExit` `YES`/`NO`, or `HostClosePrompt` 3-button dialog).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PopupState {
@@ -282,6 +317,8 @@ pub struct ShellApp {
     pub stack: Vec<ScreenId>,
     /// Selected row index per row-based screen.
     pub row_cursor: BTreeMap<&'static str, usize>,
+    /// The half of a shared main menu line the highlight was last on (true: the right one).
+    main_right: bool,
     /// Cached rows for the active base screen, updated when state changes.
     pub cached_rows: Vec<MenuRow>,
     /// Instant Action playlist entries (`[{ family, map, era, mode }]`, capped at `MAX_PLAYLIST`).
@@ -322,6 +359,9 @@ pub struct ShellApp {
     pub pulse_elapsed: f64,
     /// Queued interface sound names (`"shell_select_change"`, `"shell_menu_accept"`, etc.).
     pub sound_queue: Vec<&'static str>,
+    /// The window is still coming up out of black after a change (back from a battle): a row
+    /// the pointer happens to rest on as the menus appear is highlighted without its tick.
+    pub quiet_selection: bool,
     /// Queued media events from the latest screen transition.
     pub media_events: Vec<MediaEvent>,
     /// Latest [`ShellAction`] triggered by the user (`LaunchBattle`, `LaunchMultiplayer`, `ExitToWindows`).
@@ -357,6 +397,7 @@ impl ShellApp {
             version_text,
             stack: vec![ScreenId::Gate],
             row_cursor: BTreeMap::new(),
+            main_right: false,
             cached_rows: Vec::new(),
             ia_entries: Vec::new(),
             ia_random: false,
@@ -378,6 +419,7 @@ impl ShellApp {
             gate_elapsed: 0.0,
             pulse_elapsed: 0.0,
             sound_queue: Vec::new(),
+            quiet_selection: false,
             media_events,
             pending_action: None,
         };
@@ -483,7 +525,32 @@ impl ShellApp {
 
     /// Drains queued interface sound cues (`"shell_select_change"`, etc.).
     pub fn drain_sounds(&mut self) -> Vec<&'static str> {
-        std::mem::take(&mut self.sound_queue)
+        let mut sounds = std::mem::take(&mut self.sound_queue);
+        if self.quiet_selection {
+            sounds.retain(|name| *name != "shell_select_change");
+        }
+        sounds
+    }
+
+    /// A menu track came to its end (or could not be played): the music waits its gap of silence,
+    /// then plays the next track. Nothing reported the end before, so the menus fell silent after
+    /// their first track.
+    pub fn music_ended(&mut self, handle: crate::music::TrackHandle) {
+        let step = self.media.music.ended(Some(handle));
+        if step != crate::music::MusicStep::default() {
+            self.media_events.push(MediaEvent::Music(step));
+        }
+    }
+
+    /// Starts the menus' music again: a battle took the front end's mixer away, so the cue the
+    /// menus last set plays nowhere in the new one (back from a battle the menus were silent).
+    pub fn restart_menu_music(&mut self) {
+        let halt = self.media.music.halt();
+        self.media_events.push(MediaEvent::Music(halt));
+        let step = self.media.music.set(Some(crate::music::SOUNDTRACK));
+        if step != crate::music::MusicStep::default() {
+            self.media_events.push(MediaEvent::Music(step));
+        }
     }
 
     /// Drains queued [`MediaEvent`]s from recent transitions or music ticks.
@@ -759,6 +826,13 @@ impl ShellApp {
         let rows = self.rows_for(screen);
         if index < rows.len() && !rows[index].disabled {
             let key = Self::screen_key(screen);
+            if screen == ScreenId::Main {
+                match menu_places(&rows).nth(index) {
+                    Some((_, MenuPart::Left)) => self.main_right = false,
+                    Some((_, MenuPart::Right)) => self.main_right = true,
+                    _ => {}
+                }
+            }
             // Queue `"shell_select_change"` whenever the highlighted row changes.
             let prev = self.row_cursor.insert(key, index);
             if prev != Some(index) {
@@ -860,6 +934,7 @@ impl ShellApp {
                 .unwrap_or(0);
             self.row_cursor
                 .insert(Self::screen_key(ScreenId::Main), first_enabled);
+            self.main_right = false;
             self.sound_queue.push("shell_menu_enter");
             let evs = self.media.begin_enter(&self.data, "main", false);
             self.media_events.extend(evs);
@@ -888,6 +963,11 @@ impl ShellApp {
             return;
         }
 
+        if screen == ScreenId::Main {
+            self.move_main_vertical(delta);
+            return;
+        }
+
         // Wrap-around vertical navigation across enabled rows on row-based screens.
         let rows = self.rows_for(screen);
         let enabled_indices: Vec<usize> = rows
@@ -908,6 +988,27 @@ impl ShellApp {
         let next_pos = (((pos as isize + delta) % len) + len) % len;
         let next_idx = enabled_indices[next_pos as usize];
         self.set_selected_row_index(screen, next_idx);
+    }
+
+    /// Up/Down on the main menu goes a line at a time (wrapping), and on a shared
+    /// line takes the half the highlight was last on.
+    fn move_main_vertical(&mut self, delta: isize) {
+        let rows = self.rows_for(ScreenId::Main);
+        let places: Vec<_> = menu_places(&rows).collect();
+        let Some(&(line, _)) = places.get(self.selected_row_index(ScreenId::Main)) else {
+            return;
+        };
+        let lines = places.last().map_or(0, |place| place.0) + 1;
+        let want = if self.main_right { MenuPart::Right } else { MenuPart::Left };
+        for step in 1..=lines {
+            let next = if delta < 0 { (line + lines - step) % lines } else { (line + step) % lines };
+            let mut on = (0..rows.len()).filter(|&at| places[at].0 == next && !rows[at].disabled);
+            let first = on.clone().next();
+            if let Some(at) = on.find(|&at| places[at].1 == want).or(first) {
+                self.set_selected_row_index(ScreenId::Main, at);
+                return;
+            }
+        }
     }
 
     /// Moves the highlight across the answers of an open [`PopupState::Choice`] (wrapping).
@@ -945,6 +1046,17 @@ impl ShellApp {
             return;
         }
         let screen = self.current_screen();
+        // Left/Right on the main menu goes between the two rows of a shared line.
+        if screen == ScreenId::Main && self.popup.is_none() && !self.profile.editing {
+            let rows = self.rows_for(screen);
+            let at = self.selected_row_index(screen);
+            let place = menu_places(&rows).nth(at);
+            match place {
+                Some((_, MenuPart::Left)) if delta > 0 => self.set_selected_row_index(screen, at + 1),
+                Some((_, MenuPart::Right)) if delta < 0 => self.set_selected_row_index(screen, at - 1),
+                _ => {}
+            }
+        }
         // Left/Right on an options sub-page steps the selected slider or toggle.
         if let ScreenId::OptionsPage(page) = screen {
             self.adjust_option(page, delta);
@@ -1190,6 +1302,62 @@ mod tests {
             assert_eq!(app.current_screen(), ScreenId::Singleplayer, "{name}");
             let sp_rows = app.rows_for(ScreenId::Singleplayer);
             assert_eq!(sp_rows[app.selected_row_index(ScreenId::Singleplayer)].id, "instant", "{name}");
+        }
+    }
+
+    // EXPORT and IMPORT CONTENT share a line, as do GAME CONTENT and ADD A GAME while
+    // both are there: Left/Right goes between the two, Up/Down goes a line at a time
+    // and keeps to the half last used, and every row can still be reached and chosen.
+    #[test]
+    fn main_menu_rows_sharing_a_line_are_all_reachable() {
+        let mut browser = ServerBrowser::default();
+        let mut both = test_shell_data();
+        both.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        for (data, lines) in [(both, 9), (test_shell_data(), 9)] {
+            let mut app = ShellApp::new(data, None);
+            app.handle_key("Enter", false, false, false, &mut browser);
+            let rows = app.rows_for(ScreenId::Main);
+            let places: Vec<_> = menu_places(&rows).collect();
+            assert_eq!(places.last().map(|p| p.0 + 1), Some(lines));
+            let add = rows.iter().any(|r| r.id == "add-game");
+            let at = |app: &ShellApp| rows[app.selected_row_index(ScreenId::Main)].id.clone();
+            let press = |app: &mut ShellApp, browser: &mut ServerBrowser, key: &str| {
+                app.handle_key(key, false, false, false, browser);
+                at(app)
+            };
+            // Down the full-width lines to a shared one, entering on its left.
+            for id in ["mp", "mods", "replays", "options", "profile", "export-content"] {
+                assert_eq!(press(&mut app, &mut browser, "ArrowDown"), id);
+            }
+            assert_eq!(press(&mut app, &mut browser, "ArrowLeft"), "export-content");
+            assert_eq!(press(&mut app, &mut browser, "ArrowRight"), "import-content");
+            assert_eq!(press(&mut app, &mut browser, "ArrowRight"), "import-content");
+            // The right half is kept on the way down and back up.
+            let below = if add { "add-game" } else { "game-content" };
+            assert_eq!(press(&mut app, &mut browser, "ArrowDown"), below);
+            if add {
+                assert_eq!(press(&mut app, &mut browser, "a"), "game-content");
+                assert_eq!(press(&mut app, &mut browser, "d"), "add-game");
+            }
+            assert_eq!(press(&mut app, &mut browser, "ArrowDown"), "quit");
+            // Left/Right does nothing on a row with a line to itself.
+            assert_eq!(press(&mut app, &mut browser, "ArrowLeft"), "quit");
+            assert_eq!(press(&mut app, &mut browser, "ArrowUp"), below);
+            assert_eq!(press(&mut app, &mut browser, "ArrowUp"), "import-content");
+            assert_eq!(press(&mut app, &mut browser, "ArrowUp"), "profile");
+            assert_eq!(press(&mut app, &mut browser, "ArrowDown"), "import-content");
+            // The pointer over the left half moves the kept half with it.
+            let export = rows.iter().position(|r| r.id == "export-content").unwrap();
+            app.set_selected_row_index(ScreenId::Main, export);
+            assert_eq!(press(&mut app, &mut browser, "ArrowDown"), "game-content");
+            for (key, id, action) in [
+                ("ArrowUp", "export-content", TransferKind::Export),
+                ("ArrowRight", "import-content", TransferKind::Import),
+            ] {
+                assert_eq!(press(&mut app, &mut browser, key), id);
+                app.handle_key("Enter", false, false, false, &mut browser);
+                assert_eq!(app.take_action(), Some(ShellAction::ContentTransfer(action)));
+            }
         }
     }
 

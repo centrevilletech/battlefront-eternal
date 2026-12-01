@@ -378,18 +378,35 @@ fn inherit_sound_properties(
 /// mono `f32` PCM using `audio_decode::Decoder`, returning an error naming
 /// the file if reading or decoding fails.
 pub fn try_decode_audio_file(path: &Path) -> Result<Vec<f32>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let named = |e: String| format!("{}: {e}", path.display());
+    let bytes = std::fs::read(path).map_err(|e| named(e.to_string()))?;
+    decode_audio_bytes(&bytes).map_err(named)
+}
+
+/// Bytes handed to the decoder at a time. It holds at most
+/// 2 MiB of unread input, so a whole menu track
+/// over that size given at once was refused: four of the six menu tracks never
+/// played, and the menus fell silent once their music moved on to one of them
+/// (back from every battle).
+const DECODE_CHUNK: usize = 256 * 1024;
+
+fn decode_audio_bytes(bytes: &[u8]) -> Result<Vec<f32>, String> {
     let mut decoder = Decoder::new(TARGET_RATE, 0.0, false);
-    decoder
-        .push(&bytes, true)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut fed = 0;
+    let mut feed = |decoder: &mut Decoder| -> Result<bool, String> {
+        if fed >= bytes.len() {
+            return Ok(false);
+        }
+        let end = (fed + DECODE_CHUNK).min(bytes.len());
+        decoder.push(&bytes[fed..end], end == bytes.len())?;
+        fed = end;
+        Ok(true)
+    };
+    feed(&mut decoder)?;
     let mut out = Vec::new();
     let mut channels = 1usize;
     loop {
-        let step = decoder
-            .step(4096)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        match step {
+        match decoder.step(4096)? {
             Step::Metadata => {
                 if let Some(info) = &decoder.info {
                     channels = info.channels.max(1);
@@ -408,11 +425,16 @@ pub fn try_decode_audio_file(path: &Path) -> Result<Vec<f32>, String> {
                     }
                 }
             }
-            Step::Done | Step::NeedInput => break,
+            Step::NeedInput => {
+                if !feed(&mut decoder)? {
+                    break;
+                }
+            }
+            Step::Done => break,
         }
     }
     if out.is_empty() {
-        Err(format!("{}: decoded 0 audio frames", path.display()))
+        Err("decoded 0 audio frames".into())
     } else {
         Ok(out)
     }
@@ -424,38 +446,12 @@ pub fn try_decode_audio_file(path: &Path) -> Result<Vec<f32>, String> {
 ///
 /// Mirrors `loadAudioPcm(bytes, { rate: ctx.sampleRate })`.
 pub fn decode_audio_file(path: &Path) -> Option<Vec<f32>> {
-    let bytes = std::fs::read(path).ok()?;
-    let mut decoder = Decoder::new(TARGET_RATE, 0.0, false);
-    decoder.push(&bytes, true).ok()?;
-    let mut out = Vec::new();
-    let mut channels = 1usize;
-    loop {
-        match decoder.step(4096).ok()? {
-            Step::Metadata => {
-                if let Some(info) = &decoder.info {
-                    channels = info.channels.max(1);
-                }
-            }
-            Step::Output(frames) => {
-                // `decoder.output` is channel-major (`channels * frames`); take
-                // channel 0 (or average stereo into mono).
-                if channels == 1 {
-                    out.extend_from_slice(&decoder.output[..frames]);
-                } else {
-                    for i in 0..frames {
-                        let l = decoder.output[i];
-                        let r = decoder.output[frames + i];
-                        out.push(0.5 * (l + r));
-                    }
-                }
-            }
-            Step::Done | Step::NeedInput => break,
+    match try_decode_audio_file(path) {
+        Ok(pcm) => Some(pcm),
+        Err(error) => {
+            eprintln!("menu sound not decoded: {error}");
+            None
         }
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
     }
 }
 
@@ -679,6 +675,11 @@ impl ShellAudioMixer {
                             };
                             if let Some(samples) = self.music_cache.get(&url).cloned() {
                                 ready_music = Some((handle, samples));
+                            } else {
+                                // A track that cannot be played ends at once: the music
+                                // moves on to the next after its gap instead of waiting
+                                // for it for ever.
+                                self.ended_music_handles.push(handle);
                             }
                         }
                     }
@@ -962,6 +963,9 @@ impl ShellAudioMixer {
                         Some(handle),
                     );
                     self.active_music_slot = Some((slot, gen, handle));
+                } else {
+                    // Not playable: ended at once (see `poll_preloads`).
+                    self.ended_music_handles.push(handle);
                 }
             }
         }
@@ -1146,6 +1150,33 @@ impl ShellAudioMixer {
 mod tests {
     use super::*;
     use crate::data::read_shell_data;
+
+    // A menu track larger than the decoder's 2 MiB of unread input decodes whole (four of the six
+    // menu tracks are; they were refused and the menus fell silent).
+    #[test]
+    fn a_file_over_the_decoders_input_budget_decodes_whole() {
+        let frames: u32 = 1_300_000;
+        let mut wav = Vec::with_capacity(44 + frames as usize * 2);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + frames * 2).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&96_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(frames * 2).to_le_bytes());
+        for i in 0..frames {
+            wav.extend_from_slice(&(((i % 200) as i16 - 100) * 100).to_le_bytes());
+        }
+        assert!(wav.len() > 2 * 1024 * 1024);
+        let pcm = decode_audio_bytes(&wav).expect("decoded");
+        assert_eq!(pcm.len(), frames as usize);
+        assert!(pcm.iter().any(|s| s.abs() > 0.1));
+    }
 
     // Verifies that `key_of` passes through pre-hashed `0x`-prefixed 8-digit
     // lowercase hex keys and hashes ASCII sound names with the 2004 engine's

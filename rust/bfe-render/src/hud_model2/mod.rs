@@ -136,6 +136,9 @@ pub struct Widget {
     pub border: [f64; 2],
     /// A multiline list's `NumLines`: the rows it shows, or 0 when not authored.
     pub lines: u16,
+    /// A multiline list's `ScrollSpeed`: the rows a second it moves up once its top line has
+    /// left, or 0 when not authored.
+    pub scroll: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -467,6 +470,7 @@ impl Layout {
                 [bx.max(0.) * scale[0], by.max(0.) * scale[1]]
             },
             lines: node.numbers("NumLines", [0.])?[0].clamp(0., 64.) as u16,
+            scroll: node.numbers("ScrollSpeed", [0.])?[0].max(0.),
         });
         let owner = if node.name == "Model3D" { name } else { owner };
         for child in children {

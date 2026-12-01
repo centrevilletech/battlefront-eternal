@@ -98,6 +98,8 @@ pub struct Catalog {
     pub meshes: HashMap<String, String>,
     /// A model picture's extent in model units: left, bottom, right, top.
     pub bounds: HashMap<String, [f64; 4]>,
+    /// The language whose texts come first (a localized picture is named after it).
+    pub language: String,
     languages: Vec<HashMap<u32, String>>,
 }
 
@@ -159,6 +161,7 @@ impl Catalog {
             };
             (rank, name.clone())
         });
+        let language = locales.first().map(|(name, _)| name.to_ascii_lowercase()).unwrap_or_default();
         let mut languages = Vec::with_capacity(locales.len());
         let mut budget: usize = 32 << 20;
         for (_, rel) in locales {
@@ -189,6 +192,7 @@ impl Catalog {
             textures,
             meshes: index.meshes,
             bounds: index.bounds,
+            language,
             languages,
         })
     }
@@ -239,6 +243,7 @@ mod tests {
             textures: Default::default(),
             meshes: Default::default(),
             bounds: Default::default(),
+            language: String::new(),
             languages: vec![
                 [(text_id("loom.row"), "Trame".into())].into(),
                 [(text_id("loom.edge"), "Hem".into())].into(),

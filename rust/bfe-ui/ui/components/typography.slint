@@ -1,6 +1,7 @@
 import { Theme } from "../theme.slint";
 import { Surface, ChamferStyle } from "surface.slint";
 import { Motion, MotionClock } from "../motion.slint";
+import { LogoArt } from "logo-art.slint";
 
 export enum TextRole { heading, label, note, popup, prompt, corner }
 export component PageText inherits Text {
@@ -114,17 +115,18 @@ export component PageTitle inherits Rectangle {
     }
 }
 
-// The bundled 900 face supplies the expanded wordmark. Depth layers retain
-// the ordered colour steps; the amber/red tag is a separate shape.
+// BATTLEFRONT over the ETERNAL bar, as the website draws it. The art is vector
+// (tools/draw-logo.py) and one size sets both its width and height, so it only
+// ever scales uniformly. `size` is the logo's font size; the box a screen lays
+// out leaves out the room the art keeps around it for its shadows.
 export component Wordmark inherits Rectangle {
     in property <length> size: min(104px, min(5.5 * Theme.vw, 10 * Theme.vh));
-    // The small one in a screen's corner (PageBrand).
+    // The small one in a screen's corner (PageBrand): the site's small logo, with fewer depth steps.
     in property <bool> corner: false;
-    preferred-width: word.preferred-width;
+    preferred-width: root.size * LogoArt.box-width;
     width: self.preferred-width;
-    preferred-height: root.size * 1.35;
+    preferred-height: root.size * LogoArt.box-height;
     height: self.preferred-height;
-    property <float> depth-scale: root.size / 72px;
     // Moving (motion.slint): leaving the main menu for another screen the big logo flies to
     // the corner, and back again coming home; the corner's logo shows once it has landed.
     clock := MotionClock {}
@@ -137,7 +139,7 @@ export component Wordmark inherits Rectangle {
     property <length> to-y: 2.6 * Theme.vh + 9px - self.absolute-position.y;
     flight := Rectangle {
         // Screens set the logo's own visibility; when moving Gate -> Main both screens share the
-        // center logo so the leaving copy hides immediately to avoid doubled depth shadows.
+        // center logo so the leaving copy hides immediately to avoid doubled shadows.
         visible: (!root.corner && !(clock.leaving && Motion.to-home))
             || (root.corner && !((clock.entering && Motion.from-home && Motion.flight-out < 1) || (clock.leaving && Motion.to-home)));
         x: root.away * root.to-x;
@@ -146,51 +148,28 @@ export component Wordmark inherits Rectangle {
         height: root.height;
         transform-origin: { x: 0px, y: 0px };
         transform-scale: 1 + root.away * (root.corner-size / root.size - 1);
-        for shadow in Theme.bfe-logo-depth: Text {
-            x: shadow.x * root.depth-scale;
-            y: -0.37 * root.size + shadow.y * root.depth-scale;
-            height: 1.2 * root.size;
-            text: "BATTLEFRONT";
-            font-family: Theme.font-family;
-            font-size: root.size;
-            font-weight: 900;
-            letter-spacing: -0.01 * root.size;
-            color: shadow.color;
-            visible: shadow.blur == 0px;
+        // The soft shadows are rendered at this many screen pixels to the em and scaled up:
+        // blurs are slow to render large, and this keeps screen changes smooth.
+        property <length> shadow-em: 28phx;
+        Image {
+            x: -LogoArt.bleed-side * root.size;
+            y: -LogoArt.bleed-top * root.size;
+            width: LogoArt.art-width * parent.shadow-em;
+            height: LogoArt.art-height * parent.shadow-em;
+            source: root.corner ? LogoArt.small-shadow(Theme.menu-theme) : LogoArt.large-shadow(Theme.menu-theme);
+            image-fit: contain;
+            transform-origin: { x: 0px, y: 0px };
+            transform-scale: root.size / parent.shadow-em;
         }
-        word := Text {
-            x: 0px;
-            y: -0.37 * root.size;
-            height: 1.2 * root.size;
-            text: "BATTLEFRONT";
-            font-family: Theme.font-family;
-            font-size: root.size;
-            font-weight: 900;
-            letter-spacing: -0.01 * root.size;
-            color: Theme.bfe-logo-text-fill;
-        }
-        tag := Surface {
-            x: root.width - self.width - root.size * 0.1;
-            y: root.size * 0.94;
-            width: tag-text.preferred-width + root.size * 0.25 * 3.3;
-            height: root.size * 0.25 * 1.56;
-            fill: Theme.bfe-tag-fill;
-            edge: {width:0px,color:transparent};
-            radius: 0px;
-            chamfer: root.size * 0.25 * 1.5;
-            chamfer-style: ChamferStyle.top-right;
-            tag-text := Text {
-                x: root.size * 0.25 * 0.9;
-                y: 0px;
-                height: parent.height;
-                text: "ETERNAL";
-                font-family: Theme.font-family;
-                font-size: root.size * 0.25;
-                font-weight: 800;
-                letter-spacing: root.size * 0.25 * 0.5;
-                color: Theme.bfe-tag-ink;
-                vertical-alignment: center;
-            }
+        Image {
+            x: -LogoArt.bleed-side * root.size;
+            y: -LogoArt.bleed-top * root.size;
+            width: LogoArt.art-width * root.size;
+            height: LogoArt.art-height * root.size;
+            source: root.corner ? LogoArt.small(Theme.menu-theme) : LogoArt.large(Theme.menu-theme);
+            image-fit: contain;
+            accessible-role: text;
+            accessible-label: "Battlefront Eternal";
         }
     }
 }

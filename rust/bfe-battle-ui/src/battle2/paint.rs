@@ -372,6 +372,25 @@ impl<'a> Painter<'a> {
         font.height * TEXT_SCALE
     }
 
+    /// The window's width on the plane.
+    pub fn window_width(&self) -> f64 {
+        self.viewport[0] / self.unit
+    }
+
+    /// The width `args` takes on the plane as [`Painter::set_line`] sets it.
+    pub fn text_width(&mut self, setting: Setting<'_>, args: Arguments<'_>) -> f64 {
+        let (_, font) = self.surface.batch_and_font(font_role(setting.font));
+        let mut line = Line {
+            font,
+            chars: [0; 512],
+            len: 0,
+            discarded: 0,
+        };
+        let _ = line.write_fmt(args);
+        let text = &line.chars[..line.len.min(self.glyph_limit)];
+        font.width(text, TEXT_SCALE * setting.scale, setting.spacing)
+    }
+
     /// Draw a text element as the game does: its own font at the game's size, placed by its
     /// alignment inside its text box, with a drop shadow when the definition asks for one. A
     /// text that breaks at words (`TextBreak Word`) and is longer than its box's width goes on
@@ -510,7 +529,7 @@ impl<'a> Painter<'a> {
     /// The rows `args` takes when broken at spaces to fit `rows.width` (the definition's
     /// `TextBreak Word`), at most `rows.count`.
     pub fn wrapped_rows(&mut self, setting: Setting<'_>, rows: Rows, args: Arguments<'_>) -> usize {
-        self.wrap(setting, rows, None, args)
+        self.wrap(setting, rows, 0, None, args)
     }
 
     /// Draw `args` broken at spaces to fit `rows.width`, one row per `rows.step` downward from
@@ -522,13 +541,26 @@ impl<'a> Painter<'a> {
         color: Color,
         args: Arguments<'_>,
     ) -> usize {
-        self.wrap(setting, rows, Some(color), args)
+        self.wrap(setting, rows, 0, Some(color), args)
+    }
+
+    /// [`Painter::set_wrapped`] from the text's row `skip` on: the rows before it are left out.
+    pub fn set_wrapped_after(
+        &mut self,
+        setting: Setting<'_>,
+        rows: Rows,
+        skip: usize,
+        color: Color,
+        args: Arguments<'_>,
+    ) -> usize {
+        self.wrap(setting, rows, skip, Some(color), args)
     }
 
     fn wrap(
         &mut self,
         setting: Setting<'_>,
         rows: Rows,
+        skip: usize,
         color: Option<Color>,
         args: Arguments<'_>,
     ) -> usize {
@@ -563,7 +595,7 @@ impl<'a> Painter<'a> {
                 };
         let mut start = 0;
         let mut row = 0;
-        while row < rows.count {
+        while row < rows.count + skip {
             while start < text.len() && text[start] == space {
                 start += 1;
             }
@@ -590,12 +622,12 @@ impl<'a> Painter<'a> {
             if fit < text.len() {
                 end = last_space.filter(|&b| b > start).unwrap_or(fit.max(start + 1));
             }
-            if let Some(color) = color {
+            if let Some(color) = color.filter(|_| row >= skip) {
                 let run = &text[start..end];
                 let allowed = run.len().min(limit.saturating_sub(batch.count) / layers);
                 omitted += (run.len() - allowed) * layers;
                 let run = &run[..allowed];
-                let y = rows.at[1] + row as f64 * rows.step;
+                let y = rows.at[1] + (row - skip) as f64 * rows.step;
                 if setting.shadow {
                     let black = [0., 0., 0., color[3]];
                     font.draw(batch, matrix, x + 1., y + 1., run, black, setting.align, scale, spacing, 0.);
@@ -606,7 +638,7 @@ impl<'a> Painter<'a> {
             row += 1;
         }
         self.omitted_quads += omitted;
-        row
+        row.saturating_sub(skip)
     }
 
     pub fn game_label(

@@ -1665,6 +1665,18 @@ impl ShellHost {
     /// Shows `map_id`'s planet on a loading screen already under way, once an online server has
     /// said which battle it runs. The loading clock and its sounds carry on, so the screen keeps
     /// its fixed length.
+    /// An online join whose server has not yet said which battle it runs: the window stays black
+    /// (the battle may be the other game's, with a loading screen of its own).
+    pub(crate) fn loading_map_unknown(&self) -> bool {
+        self.loading_map.as_deref() == Some("")
+    }
+
+    /// The server's battle is known, though its own loading screen could not be shown: the one
+    /// up stays, in sight.
+    pub(crate) fn name_loading_map(&mut self, map_id: &str) {
+        self.loading_map = Some(map_id.to_string());
+    }
+
     pub fn retarget_map_loading(&mut self, map_id: &str) {
         if self.stage_map.as_ref().is_some_and(|(id, _)| id == map_id) {
             return;
@@ -1709,8 +1721,12 @@ impl ShellHost {
                 self.app.settings.interface_volume,
             );
             mixer.fade_bus("shellmusic", 0., 0.1);
-            let start = mixer.current_time() + bfe_shell::loading::LEAD;
-            mixer.schedule_loading_plan(&sounds, start);
+            // An online join before the server has named its battle: no planet sounds yet (the
+            // battle may be the other game's); they start with the named map's screen.
+            if !map_id.is_empty() {
+                let start = mixer.current_time() + bfe_shell::loading::LEAD;
+                mixer.schedule_loading_plan(&sounds, start);
+            }
         }
         self.battle_loading_started = Instant::now();
         eprintln!(
@@ -1818,10 +1834,10 @@ impl ShellHost {
         if self.browser.poll() || (self.browser_page() && self.page.browser.source.is_none()) {
             self.sync_page_browser();
         }
-        if dt.is_finite() && dt > 0.0 {
-            self.app.gate_elapsed += dt;
-            self.app.pulse_elapsed += dt;
-        }
+        // The menus' clocks and their music's: the silence after a track counts down to the next
+        // track (the clocks were stepped here by hand, the music's never, so the menus stayed
+        // silent after their first track).
+        self.app.tick(dt);
         if self.is_interface_options_active() {
             self.sync_options_controller(settings);
             if dt.is_finite() && dt > 0.0 {
@@ -2083,6 +2099,8 @@ impl ShellHost {
         self.browser.privacy_accepted = !self.app.mp_needs_notice;
         let _ = settings.capture_from_shell_app(&self.app);
 
+        // Menu tracks that came to their end (or could not be played): the music cycle moves on.
+        let mut ended = Vec::new();
         if !sounds.is_empty() || !media.is_empty() {
             if let Ok(mut guard) = audio_router.shell.lock() {
                 if let Some(mixer) = guard.as_mut() {
@@ -2096,12 +2114,17 @@ impl ShellHost {
                         mixer.play(snd);
                     }
                     mixer.apply_media_events(&media, &self.app.data);
+                    ended = mixer.take_ended_music();
                 }
             }
         } else if let Ok(mut guard) = audio_router.shell.try_lock() {
             if let Some(mixer) = guard.as_mut() {
                 mixer.poll_preloads();
+                ended = mixer.take_ended_music();
             }
+        }
+        for handle in ended {
+            self.app.music_ended(handle);
         }
 
         if let Some(action) = self.app.take_action() {
