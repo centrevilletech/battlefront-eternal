@@ -467,7 +467,7 @@ pub fn select_objective_swbf2<'a>(
                 || (!any && relation(team, p.owner()) >= 1.)
                 || (driver && (v8math::to_int32(p.bans) & v8math::to_int32(vehicle_mask)) != 0)
                 || (exclude_previous && previous == Some(i))
-                || !(weight(p) > 0.) {
+                || weight(p).is_nan() || weight(p) <= 0. {
                 continue;
             }
             scratch.list.push(i);
