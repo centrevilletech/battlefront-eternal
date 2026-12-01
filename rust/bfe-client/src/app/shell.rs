@@ -709,6 +709,16 @@ pub struct ShellHost {
     /// The main menu's update line under the version line (app/updates.rs): empty, or what the
     /// updater does ("DOWNLOADING PREVIEW 396: 12 OF 31 MB").
     pub update_line: String,
+    /// Grouped release headlines displayed on Options > UPDATES (title, NEW and BUG FIXES).
+    pub(super) updates_notes: Option<(String, bfe_desktop::update::service::ReleaseNotes)>,
+    /// Pending vertical scroll request for a release-notes popup (`Some(0.0)` resets to top).
+    pub(super) popup_scroll_delta: Option<f32>,
+    /// Pending vertical scroll request for Options > UPDATES (`Some(0.0)` resets to top).
+    pub(super) options_scroll_delta: Option<f32>,
+    /// Mirrored from `OptionsModel`: whether the Options > UPDATES panel has more content below.
+    pub(super) options_can_scroll_down: bool,
+    /// Mirrored from `OptionsModel`: whether the Options > UPDATES panel is scrolled into notes.
+    pub(super) options_scrolled_into_notes: bool,
     /// An Options > UPDATES request for the window app ("updates", "update-check" ...).
     pub update_request: Option<String>,
     blur: super::page_blur::PageBlur,
@@ -878,6 +888,11 @@ impl ShellHost {
             page: bfe_shell::page::Page::new(Font::default(), Font::default()),
             steam_offer: SteamOfferState::default(),
             update_line: String::new(),
+            updates_notes: None,
+            popup_scroll_delta: None,
+            options_scroll_delta: None,
+            options_can_scroll_down: false,
+            options_scrolled_into_notes: false,
             update_request: None,
             last_page_click: None,
             fonts,
@@ -2516,6 +2531,41 @@ impl ShellHost {
         if self.browser_page() && self.page_browser_key(key) {
             return self.flush_events(settings, audio_router);
         }
+        // Grouped release-notes popups (What's new and Update ready): Up/Down/PageUp/PageDown/Home/End
+        // scroll the notes list, while Left/Right/Tab switch buttons and Enter/Escape act or close.
+        if matches!(self.app.popup, Some(PopupState::Choice { notes: Some(_), .. })) {
+            match key {
+                "ArrowUp" | "w" | "W" => {
+                    self.popup_scroll_delta = Some(-48.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "ArrowDown" | "s" | "S" => {
+                    self.popup_scroll_delta = Some(48.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "PageUp" => {
+                    self.popup_scroll_delta = Some(-200.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "PageDown" => {
+                    self.popup_scroll_delta = Some(200.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "Home" => {
+                    self.popup_scroll_delta = Some(-10_000.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "End" => {
+                    self.popup_scroll_delta = Some(10_000.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "Tab" => {
+                    self.app.move_horizontal(if shift { -1 } else { 1 });
+                    return self.flush_events(settings, audio_router);
+                }
+                _ => {}
+            }
+        }
         if self.is_interface_options_active() {
             self.sync_options_controller(settings);
             if matches!(key, "ArrowLeft" | "ArrowRight")
@@ -2531,6 +2581,27 @@ impl ShellHost {
             if matches!(key, "ArrowLeft" | "ArrowRight") && self.updates_page_open() && self.updates_row_selected("automatic") {
                 self.update_request = Some("update-automatic".to_string());
                 return self.flush_events(settings, audio_router);
+            }
+            if self.updates_page_open() && self.updates_notes.is_some() {
+                match key {
+                    "PageDown" => {
+                        self.options_scroll_delta = Some(180.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    "PageUp" => {
+                        self.options_scroll_delta = Some(-180.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    "ArrowDown" if self.updates_last_selectable_focused() && self.options_can_scroll_down => {
+                        self.options_scroll_delta = Some(72.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    "ArrowUp" if self.updates_last_selectable_focused() && self.options_scrolled_into_notes => {
+                        self.options_scroll_delta = Some(-72.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    _ => {}
+                }
             }
             self.options_ctrl.on_key_down(key, shift);
             self.flush_options_controller(settings);

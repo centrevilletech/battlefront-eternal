@@ -3482,11 +3482,13 @@ impl StandaloneWindowApp {
                                     _ => {}
                                 }
                                 let rows = self.updates.options_rows(self.settings.desktop.auto_check_updates);
-                                shell.show_updates(&rows, true);
+                                let notes = self.updates.options_notes();
+                                shell.show_updates(&rows, notes, true);
                                 let _ = self.updates.page_changed();
                             } else if shell.updates_page_open() && self.updates.page_changed() {
                                 let rows = self.updates.options_rows(self.settings.desktop.auto_check_updates);
-                                shell.show_updates(&rows, false);
+                                let notes = self.updates.options_notes();
+                                shell.show_updates(&rows, notes, false);
                             }
                             self.updates.resume(shell);
                         }
