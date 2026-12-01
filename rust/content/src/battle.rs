@@ -1945,6 +1945,25 @@ fn soldier_authored_channels(pairs: &[(String, String)]) -> Vec<(String, f64)> {
     out
 }
 
+/// A droideka's weapon sections in order: each section's weapon name and the
+/// aimers (`AimerNodeName`, one per gun, chained by `NextAimer`) that take
+/// turns firing it.
+fn walker_section_aimers(pairs: &[(String, String)]) -> Vec<(String, Vec<Value>)> {
+    let mut sections: Vec<(String, Vec<Value>)> = Vec::new();
+    for (k, v) in pairs {
+        if k.eq_ignore_ascii_case("WeaponSection") {
+            sections.push((String::new(), Vec::new()));
+        } else if let Some(section) = sections.last_mut() {
+            if k.eq_ignore_ascii_case("WeaponName") {
+                section.0 = v.trim().to_ascii_lowercase();
+            } else if k.eq_ignore_ascii_case("AimerNodeName") && !v.trim().is_empty() {
+                section.1.push(Value::str(v.trim()));
+            }
+        }
+    }
+    sections
+}
+
 fn swbf2_unit_definition_with_classes(
     raw: &Value,
     starting_infantry: bool,
@@ -1985,6 +2004,9 @@ fn swbf2_unit_definition_with_classes(
             Vec::new()
         };
         let mut used = vec![false; authored_channels.len()];
+        // A droideka's guns: each weapon section's aimers, which the 2005
+        // game fires that weapon from in turn (as the 2004 class data has them).
+        let mut walker_aimers = if base == Some("walkerdroid") { walker_section_aimers(&pairs) } else { Vec::new() };
         let coerced: Vec<Value> = weapons
             .iter()
             .map(|w| {
@@ -2008,6 +2030,21 @@ fn swbf2_unit_definition_with_classes(
                         used[idx] = true;
                         if let Some(mut obj) = weapon.as_object().cloned() {
                             obj.set(Rc::from("channel"), Value::Number(*ch));
+                            weapon = Value::Object(Rc::new(obj));
+                        }
+                    }
+                }
+                if weapon.get("aimers").is_none() && !walker_aimers.is_empty() {
+                    let wname = weapon
+                        .get("class")
+                        .or_else(|| weapon.get("weapon"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if let Some(at) = walker_aimers.iter().position(|(n, _)| *n == wname) {
+                        let (_, aimers) = walker_aimers.remove(at);
+                        if let Some(mut obj) = weapon.as_object().cloned() {
+                            obj.set(Rc::from("aimers"), Value::Array(Rc::new(aimers)));
                             weapon = Value::Object(Rc::new(obj));
                         }
                     }
@@ -3457,5 +3494,45 @@ mod swbf2_tests {
             walker_pairs,
             vec![("inv_twin_blaster", 0.0), ("inv_shield", 1.0)]
         );
+    }
+
+    #[test]
+    fn swbf2_walkerdroid_blaster_takes_its_sections_aimers_one_per_gun() {
+        let raw = crate::json::parse(
+            r#"{
+                "class": "inv_roller_droid",
+                "base": "walkerdroid",
+                "properties": [
+                    ["WeaponSection", "1"],
+                    ["WeaponName", "inv_twin_blaster"],
+                    ["AimerNodeName", "hp_gun_1"],
+                    ["NextAimer", "-"],
+                    ["AimerNodeName", "hp_gun_2"],
+                    ["WeaponSection", "2"],
+                    ["WeaponName", "inv_shield"]
+                ],
+                "weapons": [
+                    {"class": "inv_twin_blaster", "base": "cannon", "channel": 0},
+                    {"class": "inv_shield", "base": "shield", "channel": 1}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let unit = swbf2_unit_definition(&raw, false);
+        let weapons = unit.get("weapons").unwrap().as_array().unwrap();
+        let aimers = |i: usize| -> Vec<&str> {
+            weapons[i].get("aimers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+        };
+        assert_eq!(aimers(0), ["hp_gun_1", "hp_gun_2"]);
+        assert!(aimers(1).is_empty());
+        // A soldier's weapons are fired from its hand: no aimers are added.
+        let soldier = crate::json::parse(
+            r#"{"class": "inv_trooper", "base": "soldier",
+                "properties": [["WeaponSection", "1"], ["WeaponName", "inv_rifle"], ["AimerNodeName", "hp_x"]],
+                "weapons": [{"class": "inv_rifle", "base": "cannon", "channel": 0}]}"#,
+        )
+        .unwrap();
+        let soldier = swbf2_unit_definition(&soldier, false);
+        assert!(soldier.get("weapons").unwrap().as_array().unwrap()[0].get("aimers").is_none());
     }
 }
