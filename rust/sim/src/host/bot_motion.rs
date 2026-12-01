@@ -107,7 +107,7 @@ pub struct BotMotion {
     /// What the controller held, by count kind.
     causes: [BTreeMap<String, u32>; COUNTS.len()],
     /// Where, by count kind, in 8 m cells (x, z) with the mean height.
-    cells: [HashMap<(i32, i32), (u32, f64)>; COUNTS.len()],
+    cells: [BTreeMap<(i32, i32), (u32, f64)>; COUNTS.len()],
     /// Class speeds seen: (MaxSpeed, Acceleration) -> bots.
     classes: BTreeMap<String, u32>,
     /// The public bot-quality measure (four samples a second of each life on
@@ -141,7 +141,7 @@ struct Quality {
     samples: u32,
     mate: u32,
     /// Where the pinball windows ended, in 8 m cells.
-    pinball_cells: HashMap<(i32, i32), (u32, f64)>,
+    pinball_cells: BTreeMap<(i32, i32), (u32, f64)>,
 }
 
 /// Window points (ten seconds at four a second), the step without a direction, and the window bars.
@@ -156,7 +156,7 @@ fn window_stats(points: &[(f64, f64)]) -> (f64, f64, u32) {
     let (mut path, mut reversals, mut previous) = (0.0, 0, None::<(f64, f64)>);
     for pair in points.windows(2) {
         let (dx, dz) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
-        let d = dx.hypot(dz);
+        let d = dx.hyp(dz);
         path += d;
         if d <= MIN_STEP {
             continue;
@@ -167,7 +167,30 @@ fn window_stats(points: &[(f64, f64)]) -> (f64, f64, u32) {
         previous = Some((dx, dz));
     }
     let (first, last) = (points[0], points[points.len() - 1]);
-    (path, (last.0 - first.0).hypot(last.1 - first.1), reversals)
+    (path, (last.0 - first.0).hyp(last.1 - first.1), reversals)
+}
+
+/// The simulation's own float functions (v8math), as methods.
+trait Js {
+    fn hyp(self, other: f64) -> f64;
+    fn at2(self, other: f64) -> f64;
+    fn lo(self, other: f64) -> f64;
+    fn hi(self, other: f64) -> f64;
+}
+
+impl Js for f64 {
+    fn hyp(self, other: f64) -> f64 {
+        v8math::hypot(self, other)
+    }
+    fn at2(self, other: f64) -> f64 {
+        v8math::atan2(self, other)
+    }
+    fn lo(self, other: f64) -> f64 {
+        v8math::min(self, other)
+    }
+    fn hi(self, other: f64) -> f64 {
+        v8math::max(self, other)
+    }
 }
 
 fn wrap(a: f64) -> f64 {
@@ -184,8 +207,8 @@ fn wrap(a: f64) -> f64 {
 fn to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     let (dx, dz) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dz * dz;
-    let t = if l2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    ((p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dz), t)
+    let t = if l2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / l2).hi(0.0).lo(1.0) } else { 0.0 };
+    ((p.0 - a.0 - t * dx).hyp(p.1 - a.1 - t * dz), t)
 }
 
 impl BotMotion {
@@ -208,21 +231,21 @@ impl BotMotion {
         let mut best = f64::INFINITY;
         if let Some(g) = nav.swbf2.as_ref().and_then(|s| s.graph.as_ref()) {
             for h in &g.hubs {
-                best = best.min((p.0 - h.x).hypot(p.1 - h.z) - h.radius);
+                best = best.lo((p.0 - h.x).hyp(p.1 - h.z) - h.radius);
             }
             for a in &g.arcs {
                 let (Some(s), Some(e)) = (g.hubs.get(a.start), g.hubs.get(a.end)) else { continue };
                 let (d, t) = to_segment(p, (s.x, s.z), (e.x, e.z));
-                best = best.min(d - (s.radius + t * (e.radius - s.radius)));
+                best = best.lo(d - (s.radius + t * (e.radius - s.radius)));
             }
         } else if let Some(g) = nav.common.graph.as_ref() {
             for h in &g.hubs {
-                best = best.min((p.0 - h.x).hypot(p.1 - h.z) - h.radius);
+                best = best.lo((p.0 - h.x).hyp(p.1 - h.z) - h.radius);
             }
             for a in &g.arcs {
                 let (Some(s), Some(e)) = (g.hubs.get(a.a), g.hubs.get(a.b)) else { continue };
                 let (d, t) = to_segment(p, (s.x, s.z), (e.x, e.z));
-                best = best.min(d - (s.radius + t * (e.radius - s.radius)));
+                best = best.lo(d - (s.radius + t * (e.radius - s.radius)));
             }
         } else {
             return None;
@@ -252,14 +275,14 @@ impl BotMotion {
             let point = (s.position[0], s.position[2]);
             let life = self.lives.entry(r.slot).or_insert(Life { generation: unit.generation, tick, points: Vec::with_capacity(WINDOW) });
             let cut = life.generation != unit.generation || life.tick + 15 != tick
-                || life.points.last().is_some_and(|p| (p.0 - point.0).hypot(p.1 - point.1) > 15.0);
+                || life.points.last().is_some_and(|p| (p.0 - point.0).hyp(p.1 - point.1) > 15.0);
             if cut {
                 life.generation = unit.generation;
                 life.points.clear();
             }
             life.tick = tick;
             if let Some(p) = life.points.last() {
-                let v = (p.0 - point.0).hypot(p.1 - point.1) / 0.25;
+                let v = (p.0 - point.0).hyp(p.1 - point.1) / 0.25;
                 self.quality.steps[if v < 0.5 { 0 } else if v < 3.5 { 1 } else { 2 }] += 1;
             }
             life.points.push(point);
@@ -292,7 +315,7 @@ impl BotMotion {
         for (i, a) in feet.iter().enumerate() {
             self.quality.samples += 1;
             let near = feet.iter().enumerate().any(|(j, b)| {
-                j != i && b.1 == a.1 && (b.2[0] - a.2[0]).hypot(b.2[2] - a.2[2]) < 1.5 && (b.2[1] - a.2[1]).abs() < 2.0
+                j != i && b.1 == a.1 && (b.2[0] - a.2[0]).hyp(b.2[2] - a.2[2]) < 1.5 && (b.2[1] - a.2[1]).abs() < 2.0
             });
             self.quality.mate += u32::from(near);
         }
@@ -345,7 +368,7 @@ impl BotMotion {
             if ch.human {
                 continue;
             }
-            let team = (ch.team.max(0.0) as usize).min(2);
+            let team = (ch.team.hi(0.0) as usize).min(2);
             let Some((r, unit)) = ch.unit.and_then(|u| store.unit.get(u).map(|b| (u, b))).filter(|(_, b)| b.alive && !b.combat.dead)
             else {
                 continue;
@@ -393,7 +416,7 @@ impl BotMotion {
                     };
                     // How far the waypoint lies on the flat, and above or below the feet.
                     let wp = c.request.waypoint;
-                    let near = (wp.x - s.position[0]).hypot(wp.z - s.position[2]);
+                    let near = (wp.x - s.position[0]).hyp(wp.z - s.position[2]);
                     let near = if !c.request.valid { "-" } else if near < 0.5 { "<0.5" } else if near < 1.0 { "<1" } else if near < 3.0 { "<3" } else { ">3" };
                     let step = if c.request.valid && (wp.y - s.position[1]).abs() >= 0.55 { " dy" } else { "" };
                     let side = c.avoid_side();
@@ -433,11 +456,11 @@ impl BotMotion {
             let mut b = entry.clone();
             self.foot_ticks[team] += 1;
             let (vx, vz) = (s.velocity[0], s.velocity[2]);
-            let speed = vx.hypot(vz);
+            let speed = vx.hyp(vz);
             let (dx, dz) = (at[0] - b.at[0], at[2] - b.at[2]);
-            let step = dx.hypot(dz);
+            let step = dx.hyp(dz);
             let (rx, rz) = (dx / DT, dz / DT);
-            let real = rx.hypot(rz);
+            let real = rx.hyp(rz);
             let teleport = step > 2.0;
             // Facing reversals.
             let dyaw = wrap(s.aim_yaw - b.yaw);
@@ -487,7 +510,7 @@ impl BotMotion {
             }
             // Travel direction turned round within a quarter second.
             if speed >= GO {
-                let heading = vx.atan2(vz);
+                let heading = vx.at2(vz);
                 if let Some((h, t)) = b.heading {
                     if tick - t <= 15 && wrap(heading - h).abs() > 2.094 {
                         self.count(team, DIR_FLIPS, &cause, at);
@@ -501,13 +524,13 @@ impl BotMotion {
             }
             if !teleport {
                 // Feet and body: the drawn stride follows the velocity; the body follows the position.
-                let miss = (rx - vx).hypot(rz - vz);
+                let miss = (rx - vx).hyp(rz - vz);
                 if speed >= GO {
                     self.moving_ticks[team] += 1;
                     if real < 0.4 * speed {
                         self.count(team, TREADMILL, &cause, at);
                     }
-                    let side = wrap(vx.atan2(vz) - s.aim_yaw).abs();
+                    let side = wrap(vx.at2(vz) - s.aim_yaw).abs();
                     if side > 2.094 {
                         self.count(team, BACK, &cause, at);
                     } else if side > 1.047 {
@@ -521,14 +544,14 @@ impl BotMotion {
                         self.count(team, SLIDE_TICKS, &cause, at);
                     }
                 }
-                let dv = (vx - b.velocity[0]).hypot(vz - b.velocity[2]);
+                let dv = (vx - b.velocity[0]).hyp(vz - b.velocity[2]);
                 if dv > 1.5 * std::f64::consts::SQRT_2 * s.accel * DT + 1e-6 {
                     self.count(team, ACCEL, &cause, at);
                 }
                 b.path += step;
             }
             // Travel turn away from a fight: how much the real travel direction turns, tick to tick.
-            let travel = (!teleport && real >= GO).then(|| dx.atan2(dz));
+            let travel = (!teleport && real >= GO).then(|| dx.at2(dz));
             if !fighting {
                 if let (Some(now), Some(before)) = (travel, b.travel) {
                     self.metres[team] += step;
@@ -550,7 +573,7 @@ impl BotMotion {
                 }
                 if b.second_count >= 6 && b.seconds.iter().all(|s| !s.2) {
                     let path = b.seconds[0].1 - b.seconds[5].1;
-                    let net = (b.seconds[0].0[0] - b.seconds[5].0[0]).hypot(b.seconds[0].0[2] - b.seconds[5].0[2]);
+                    let net = (b.seconds[0].0[0] - b.seconds[5].0[0]).hyp(b.seconds[0].0[2] - b.seconds[5].0[2]);
                     if path >= 10.0 && net < 0.4 * path {
                         self.count(team, WANDER, &cause, at);
                     }
