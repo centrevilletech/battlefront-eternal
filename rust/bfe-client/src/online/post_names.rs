@@ -1,0 +1,270 @@
+//! The names a player reads for a battle's command posts: on the spawn
+//! screen, the maps, and the capture messages. Never the post's system name
+//! (`cp3`, `con_cp1a`).
+//!
+//! - Battlefront (2004): the post's own `displayName` from the map data
+//!   ("PALACE", "REAR FLANK"), already in the language of the player's copy.
+//! - Battlefront II (2005): the game names a post by its number. The spawn
+//!   screen's map prints that number beside each post that asks for it, and
+//!   the legend reads "Command Post". The number is the post's own HUD index
+//!   property; a post without one takes the lowest number still free, in the
+//!   mission's order. Messages and captions read "Command Post 3", the
+//!   game's own word in the player's language with that number.
+//! - A post the data leaves unnamed (a mod map, a 2004 post whose name is
+//!   only its system name): the words of its key when it has any
+//!   (`cp_cantina` -> "CANTINA"), else "COMMAND POST n", numbered in the
+//!   mission's order.
+//!
+//! Everything here is read from the battle's content, the same on every
+//! client, so every player of a battle reads the same names. Nothing here
+//! feeds the simulation.
+
+use bfe_family::GameFamily;
+
+/// What the map data says about one post, in the mission's order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PostFacts {
+    /// The post's object name (its system name).
+    pub name: String,
+    /// The 2004 data's player name, when there is one.
+    pub display: String,
+    /// The editor label (often the system name again).
+    pub label: String,
+    /// The 2005 post's HUD index property, when it has one.
+    pub index: Option<u32>,
+    /// Whether the 2005 map prints the post's number (its HUDIndexDisplay).
+    pub show_index: bool,
+}
+
+/// One post's names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PostName {
+    /// The full name: spawn screen caption, capture messages.
+    pub title: String,
+    /// The text the battle maps print beside the post's icon (may be empty).
+    pub map: String,
+}
+
+/// The 2005 HUD index property (its name's hash, as the prepared data keeps it).
+pub const HUD_INDEX_KEY: &str = "66bcdaea";
+
+/// The 2005 language tables' "Command Post" (the spawn map's legend word).
+pub const COMMAND_POST_2005: &str = "7e64bc51";
+
+/// The 2005 language tables' own line for a capture message the 2004 tables
+/// key by name: "%s captured the %s", "%s lost the %s".
+pub fn template_2005(key: &str) -> &'static str {
+    match key {
+        "game.infomsg.captured" => "dd279cfc",
+        "game.infomsg.lost" => "ae1ec790",
+        _ => "",
+    }
+}
+
+/// Each post's names. `word` is the game's own "Command Post" in the
+/// player's language.
+pub fn post_names(family: GameFamily, posts: &[PostFacts], word: &str) -> Vec<PostName> {
+    let word = word.trim();
+    let word = if word.is_empty() { "Command Post" } else { word };
+    match family {
+        GameFamily::Swbf2 => numbered(posts)
+            .into_iter()
+            .zip(posts)
+            .map(|(number, post)| PostName {
+                title: format!("{word} {number}"),
+                map: if post.show_index { number.to_string() } else { String::new() },
+            })
+            .collect(),
+        _ => posts
+            .iter()
+            .enumerate()
+            .map(|(at, post)| {
+                let title = if has_words(&post.display) && !same_key(&post.display, &post.name) && !same_key(&post.display, &post.label) {
+                    post.display.trim().to_string()
+                } else {
+                    let words = key_words(&post.name);
+                    if words.is_empty() { format!("{} {}", word.to_uppercase(), at + 1) } else { words }
+                };
+                PostName { map: title.clone(), title }
+            })
+            .collect(),
+    }
+}
+
+/// The 2005 numbers: a post's own index, else the lowest number no post
+/// holds yet, given out in the mission's order.
+fn numbered(posts: &[PostFacts]) -> Vec<u32> {
+    let mut taken: Vec<u32> = posts.iter().filter_map(|p| p.index).filter(|&n| n > 0).collect();
+    let mut next = 1;
+    posts
+        .iter()
+        .map(|post| match post.index.filter(|&n| n > 0) {
+            Some(n) => n,
+            None => {
+                while taken.contains(&next) {
+                    next += 1;
+                }
+                taken.push(next);
+                next
+            }
+        })
+        .collect()
+}
+
+/// Parts of a post key that only say what kind of object it is or which mode
+/// it belongs to.
+const SYSTEM_WORDS: &[&str] = &[
+    "cp", "cps", "con", "conquest", "ctf", "tdm", "hunt", "cam", "camp", "campaign", "xl", "obj", "eli", "ass", "inviso",
+    "death", "capture", "flg", "flag", "controlzone", "com", "bldg", "invisible", "untakeable", "post", "spawn", "team",
+    "npc", "npccp", "holo", "the", "home", "off", "def", "att",
+];
+
+/// The words of a post key, in capitals, without the parts that only name
+/// the object's kind or its mode, numbers, and fragments too short or
+/// without a vowel to be a word: `cp_cantina` -> "CANTINA",
+/// `warroom_cp` -> "WARROOM", `cp4con` -> "".
+pub fn key_words(key: &str) -> String {
+    tokens(key)
+        .into_iter()
+        .filter(|t| t.chars().all(|c| c.is_ascii_alphabetic()))
+        .filter(|t| t.len() >= 3 && t.chars().any(|c| "aeiouy".contains(c)))
+        .filter(|t| !SYSTEM_WORDS.contains(&t.as_str()))
+        .map(|t| t.to_uppercase())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether a name holds at least one real word (not only a system key such
+/// as `TS1` or `NPCCP1`).
+fn has_words(text: &str) -> bool {
+    !text.trim().is_empty() && (!key_words(text).is_empty() || text.split_whitespace().count() > 1)
+}
+
+/// Two spellings of one key: `CP1CON` and `cp1con`, `Team1_CP` and `team1cp`.
+fn same_key(a: &str, b: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    !b.is_empty() && squash(a) == squash(b)
+}
+
+/// A key cut where letters meet digits, at separators and at a lower-case
+/// letter followed by a capital, in lower case.
+fn tokens(key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut prev: Option<char> = None;
+    for c in key.chars() {
+        let cut = match prev {
+            _ if !c.is_alphanumeric() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                prev = None;
+                continue;
+            }
+            Some(p) => (p.is_ascii_digit() != c.is_ascii_digit()) || (p.is_lowercase() && c.is_uppercase()),
+            None => false,
+        };
+        if cut && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        cur.extend(c.to_lowercase());
+        prev = Some(c);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The facts of one post descriptor of the battle world (`commandPosts[i]`).
+pub fn facts(desc: &bfe_content::Value) -> PostFacts {
+    let text = |key: &str| desc.get(key).and_then(bfe_content::Value::as_str).unwrap_or("").to_string();
+    let mut facts = PostFacts { name: text("name"), display: text("displayName"), label: text("label"), index: None, show_index: false };
+    for pair in desc.get("properties").and_then(bfe_content::Value::as_array).unwrap_or(&[]) {
+        let Some(pair) = pair.as_array() else { continue };
+        let (Some(key), Some(value)) = (pair.first().and_then(bfe_content::Value::as_str), pair.get(1).and_then(bfe_content::Value::as_str)) else {
+            continue;
+        };
+        let number = value.trim().parse::<i32>().ok();
+        if key.eq_ignore_ascii_case(HUD_INDEX_KEY) {
+            facts.index = number.and_then(|n| u32::try_from(n).ok());
+        } else if key.eq_ignore_ascii_case("HUDIndexDisplay") {
+            facts.show_index = number.is_some_and(|n| n != 0);
+        }
+    }
+    facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(name: &str, display: &str, index: Option<u32>, show: bool) -> PostFacts {
+        PostFacts { name: name.into(), display: display.into(), label: name.to_uppercase(), index, show_index: show }
+    }
+
+    #[test]
+    fn a_2004_post_reads_its_own_name() {
+        let names = post_names(GameFamily::Swbf1, &[post("cp2", "PALACE", None, false), post("cp4", "REAR FLANK", None, false), post("cp5", "BETA1", None, false)], "COMMAND POST");
+        assert_eq!(names.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["PALACE", "REAR FLANK", "BETA1"]);
+        assert_eq!(names[1].map, "REAR FLANK", "the 2004 maps print the same name");
+    }
+
+    #[test]
+    fn a_system_name_is_never_shown() {
+        let names = post_names(
+            GameFamily::Swbf1,
+            &[post("ts5", "TS1", None, false), post("npccp1", "NPCCP1", None, false), post("", "", None, false), post("cp_cantina", "", None, false), post("warroom_cp", "CP2", None, false)],
+            "COMMAND POST",
+        );
+        let titles: Vec<_> = names.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["COMMAND POST 1", "COMMAND POST 2", "COMMAND POST 3", "CANTINA", "WARROOM"]);
+    }
+
+    #[test]
+    fn the_2005_posts_take_the_numbers_the_stock_spawn_map_prints() {
+        // Polis Massa Conquest, in the mission's order, and the numbers the
+        // stock 2005 spawn screen prints beside them.
+        let pol = [("cp2con", 3), ("cp6con", 6), ("cp5con", 1), ("cp4con", 5), ("cp1con", 4), ("cp3con", 2)];
+        let posts: Vec<_> = pol.iter().map(|(n, i)| post(n, "", Some(*i), true)).collect();
+        let names = post_names(GameFamily::Swbf2, &posts, "Command Post");
+        for ((_, number), name) in pol.iter().zip(&names) {
+            assert_eq!(name.map, number.to_string());
+            assert_eq!(name.title, format!("Command Post {number}"));
+        }
+    }
+
+    #[test]
+    fn a_2005_post_without_an_index_takes_the_lowest_free_number() {
+        // Kashyyyk Conquest: cp4con 3 and cp5con 4 carry their numbers;
+        // the stock screen prints 1 by cp1con and 2 by cp3con.
+        let posts = [post("cp4con", "", Some(3), true), post("cp1con", "", None, true), post("cp3con", "", None, true), post("cp5con", "", Some(4), true)];
+        let names = post_names(GameFamily::Swbf2, &posts, "Poste commandement");
+        let maps: Vec<_> = names.iter().map(|n| n.map.as_str()).collect();
+        assert_eq!(maps, ["3", "1", "2", "4"]);
+        assert_eq!(names[1].title, "Poste commandement 1", "the word comes from the player's own copy");
+    }
+
+    #[test]
+    fn a_2005_post_the_map_leaves_unnumbered_has_no_map_label() {
+        let names = post_names(GameFamily::Swbf2, &[post("cp1ctf", "", None, false)], "");
+        assert_eq!(names[0], PostName { title: "Command Post 1".into(), map: String::new() });
+    }
+
+    #[test]
+    fn key_words_keep_only_words() {
+        assert_eq!(key_words("cp_cantina"), "CANTINA");
+        assert_eq!(key_words("jawa_cp"), "JAWA");
+        assert_eq!(key_words("con_CP1a"), "");
+        assert_eq!(key_words("Team2FlagHome"), "");
+        assert_eq!(key_words("imp_base"), "IMP BASE");
+        assert_eq!(key_words("landingZone"), "LANDING ZONE");
+        assert_eq!(key_words("cp9"), "");
+    }
+
+    #[test]
+    fn facts_read_the_2005_properties() {
+        let desc = bfe_content::json::parse(r#"{"name":"cp4con","label":"cp4con","properties":[["Label","CP4CON"],["66bcdaea","3"],["HUDIndexDisplay","1"]]}"#).unwrap();
+        assert_eq!(facts(&desc), PostFacts { name: "cp4con".into(), display: String::new(), label: "cp4con".into(), index: Some(3), show_index: true });
+    }
+}

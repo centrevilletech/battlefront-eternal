@@ -232,7 +232,9 @@ fn weapon_lock(row: &[f64; W::WORDS], weapon: &bfe_sim::gen::Weapon) -> Option<L
 // update its mutable capture facts in place. Capture regions and labels are
 // cold resources, while HudModel retains progress animation, icon state,
 // text layout, fades and radar selection across displayed frames.
-struct Post{id:usize,row:[f64;P::WORDS],label:String,region:Option<bfe_content::regions::BuiltRegion>,counts:[[f64;PC::WORDS];8],count:usize,
+struct Post{id:usize,row:[f64;P::WORDS],label:String,
+    // The text the maps print beside the post (post_names), empty for none.
+    map:String,region:Option<bfe_content::regions::BuiltRegion>,counts:[[f64;PC::WORDS];8],count:usize,
     // Whether a destructible building is the post (commandposts.js
     // attachBuildings), and the team and standing its last summary gave.
     building: bool,
@@ -783,7 +785,16 @@ impl Prepared {
             .filter_map(|instance| instance.get("post").and_then(bfe_content::Value::as_str))
             .filter(|post| !post.is_empty())
             .collect();
-        for (index,desc) in content.content.battle.world.get("commandPosts").and_then(bfe_content::Value::as_array).unwrap_or(&[]).iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let label:String=d["displayName"].as_str().or_else(||d["label"].as_str()).unwrap_or("").into();let y=d["matrix"][13].as_f64().unwrap_or(0.);result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:if label.is_empty(){format!("COMMAND POST {}",index+1)}else{label.clone()},position:[row[P::X],y,row[P::Z]],team:row[P::TEAM]as u8,active:true});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
+        // The names players read for the posts (post_names): never their
+        // system names. The game's own "Command Post" in the copy's language.
+        let descs = content.content.battle.world.get("commandPosts").and_then(bfe_content::Value::as_array).unwrap_or(&[]);
+        let family = content.content.battle.family;
+        let word_key = if family == bfe_family::GameFamily::Swbf2 { super::post_names::COMMAND_POST_2005 } else { "game.spawndisplay.spawnpointtitle" };
+        let word = result.strings[word_key].as_str().filter(|s| !s.trim().is_empty())
+            .unwrap_or("Command Post")
+            .to_string();
+        let post_names = super::post_names::post_names(family, &descs.iter().map(super::post_names::facts).collect::<Vec<_>>(), &word);
+        for (index,desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let named=post_names[index].clone();let label=named.title;let y=d["matrix"][13].as_f64().unwrap_or(0.);result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:label.clone(),position:[row[P::X],y,row[P::Z]],team:row[P::TEAM]as u8,active:true});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,map:named.map,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
         // Vehicle pads reserve transport-N identities in the same registry as
         // placed posts. Their live position and owner come from hull records;
         // capture summaries only describe placed posts.
@@ -812,7 +823,7 @@ impl Prepared {
             row[P::MAPPED] = 0.;
             row[P::SCALE] = 2.5;
             result.post_meta.push(HudPostMeta { id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false });
-            result.posts.push(Post { id, row, label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
+            result.posts.push(Post { id, row, map: label.clone(), label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
                 building: false, seen: None, mobile: Some((slot, classes)) });
         }
         let definitions = defs
@@ -1008,7 +1019,7 @@ impl Prepared {
         }
         input[render::IN_SLOTS..render::IN_SLOTS + 3].copy_from_slice(&[2., 3., 4.]);
         input[render::IN_VIEWPORT..render::IN_VIEWPORT + 2].copy_from_slice(&[size[0] as f64, size[1] as f64]);
-        let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=bridge.hud_model_text(&post.label,true)as f64;}
+        let mut posts=self.posts;for post in &mut posts{post.row[P::LABEL]=if post.map.is_empty(){0.}else{bridge.hud_model_text(&post.map,true)as f64};}
         let names: HashMap<String, u32> = self.names.into_iter().collect();
         let mut strings = HashMap::new();
         if let Some(obj) = self.strings.as_object() {
@@ -1301,7 +1312,8 @@ impl Hud {
         let (lost, count) = self.feed.lost_posts(receiver);
         for &(team, class) in &lost[..count] {
             let name = self.team_names.get(team as usize).map_or("", String::as_str);
-            let line = super::hud_feed::fill(self.strings.get("game.infomsg.lost").map(String::as_str), &[name, self.feed.post_label(class)]);
+            let template = self.strings.get("game.infomsg.lost").or_else(|| self.strings.get(super::post_names::template_2005("game.infomsg.lost"))).map(String::as_str);
+            let line = super::hud_feed::fill(template, &[name, self.feed.post_label(class)]);
             self.feed.message(&mut bridge.hud_model, &line, self.radar.color_relation(receiver.own.team, team as usize));
         }
         // Only summaries delivered since the previous frame are decoded.
@@ -1385,7 +1397,8 @@ impl Hud {
                     let (team, active) = (bytes[2], bytes[21] != 0);
                     if let Some((key, by)) = super::hud_feed::post_change(post.seen.replace((team, active)), team, active, post.building) {
                         let name = self.team_names.get(by as usize).map_or("", String::as_str);
-                        let line = super::hud_feed::fill(self.strings.get(key).map(String::as_str), &[name, &post.label]);
+                        let template = self.strings.get(key).or_else(|| self.strings.get(super::post_names::template_2005(key))).map(String::as_str);
+                        let line = super::hud_feed::fill(template, &[name, &post.label]);
                         self.feed.message(&mut bridge.hud_model, &line, self.radar.color_relation(receiver.own.team, by as usize));
                     }
                     post.row[P::TEAM] = bytes[2] as f64;
@@ -1456,6 +1469,7 @@ impl Hud {
                     let label = &classes.iter().find(|(id, _)| *id == hull[r::CLASS_ID] as usize).unwrap().1;
                     if post.label != *label {
                         post.label.clone_from(label);
+                        post.map.clone_from(label);
                         post.row[P::LABEL] = bridge.hud_model_text(label, true) as f64;
                     }
                     if let Some(meta) = self.post_meta.get_mut(i) {
@@ -2219,7 +2233,7 @@ mod tests {
         let capture = bfe_content::json::parse(r#"{"type":"box","center":[0,0,0],"size":[4,4,4]}"#).unwrap();
         let mut row = [0.; P::WORDS];
         row[P::ACTIVE] = 1.;
-        let mut post = Post { id: 1, row, label: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
+        let mut post = Post { id: 1, row, label: String::new(), map: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
             counts: [[0.; PC::WORDS]; 8], count: 0, building: true, seen: None, mobile: None };
         assert!(post.holds([0.5, 0.5, 0.5]));
         assert!(!post.holds([9., 0., 0.]));
@@ -2576,7 +2590,7 @@ mod heading_tests {
         row[P::ACTIVE] = 1.;
         row[P::TEAM] = 2.;
         row[P::NEUTRALIZE] = 0.25;
-        hud.posts.push(Post { id: 1, row, label: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
+        hud.posts.push(Post { id: 1, row, label: String::new(), map: String::new(), region: Some(bfe_content::regions::build_region(&capture)),
             counts: [[0.; PC::WORDS]; 8], count: 0, building: false, seen: None, mobile: None });
         let inside = [0.5, 0.5, 0.5];
         // An enemy post drains its owner's colour as he neutralises it; outside it, or in his own post, nothing.

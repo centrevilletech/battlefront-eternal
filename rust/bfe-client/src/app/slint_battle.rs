@@ -527,7 +527,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         .iter()
         .find(|p| model.post.as_deref() == Some(p.name.as_str()))
     {
-        let post_label = post_caption(post, port.mission.unnamed_posts);
+        let post_label = post_caption(post);
         let vehicles = if post.vehicles.is_empty() {
             "NONE".to_string()
         } else {
@@ -599,11 +599,8 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
             .pin_point(p, battle.spawn_ctrl.view.map_proj);
         let eligible = p.owner == model.team && p.eligible;
         let selected = model.post.as_deref() == Some(p.name.as_str());
-        let caption = if !p.display_name.trim().is_empty() {
-            p.display_name.to_uppercase()
-        } else {
-            p.name.to_uppercase()
-        };
+        // Never the post's system name (post_names gives every post a name).
+        let caption = p.display_name.trim().to_uppercase();
         let chars = caption.chars().count().max(1) as f64;
         let label_w = (chars * font_px * 0.64 + pad_x * 2.0).max(font_px * 2.5);
         let relation = if p.owner == 0 {
@@ -1463,16 +1460,10 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
     battle.pause_menu.set_theme_hotspots(&mut hits);
 }
 
-/// The picked post's caption: its display name; without one, a 2004 post
-/// shows its own name and a post the mission leaves unnamed shows none.
-fn post_caption(post: &bfe_battle_ui::spawn::SpawnPostEntry, unnamed: bool) -> String {
-    if !post.display_name.trim().is_empty() {
-        post.display_name.to_uppercase()
-    } else if unnamed {
-        String::new()
-    } else {
-        post.name.to_uppercase()
-    }
+/// The picked post's caption: its display name (post_names), never its
+/// system name; a post without one shows none.
+fn post_caption(post: &bfe_battle_ui::spawn::SpawnPostEntry) -> String {
+    post.display_name.trim().to_uppercase()
 }
 
 #[cfg(test)]
@@ -1482,10 +1473,10 @@ mod tests {
     #[test]
     fn a_post_left_unnamed_shows_no_label_of_its_own() {
         let post = |name: &str, display: &str| bfe_battle_ui::spawn::SpawnPostEntry { name: name.into(), display_name: display.into(), ..Default::default() };
-        assert_eq!(post_caption(&post("hill_cp4", ""), true), "", "an unnamed post never shows its mission label");
-        assert_eq!(post_caption(&post("hill_cp4", " "), true), "");
-        assert_eq!(post_caption(&post("hill_cp4", "Orchard"), true), "ORCHARD");
-        assert_eq!(post_caption(&post("hill_cp4", ""), false), "HILL_CP4", "a 2004 post keeps its own name");
+        assert_eq!(post_caption(&post("hill_cp4", "")), "", "an unnamed post never shows its mission label");
+        assert_eq!(post_caption(&post("hill_cp4", " ")), "");
+        assert_eq!(post_caption(&post("hill_cp4", "Orchard")), "ORCHARD");
+        assert_eq!(post_caption(&post("cp3", "Command Post 3")), "COMMAND POST 3");
     }
 
     // The ready screen's count: whole seconds plus one, 1 in the last second, nothing once the wave is due.
