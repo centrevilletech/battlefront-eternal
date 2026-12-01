@@ -4463,7 +4463,7 @@ mod camera_tests {
             "lights": [
                 {"name": "zero_range", "type": "point", "position": [1.0, 2.0, 3.0], "range": 0.0, "color": [1.0, 1.0, 1.0]},
                 {"name": "beacon", "type": "point", "position": [-4.0, 5.0, 6.0], "range": 12.0, "color": [0.9, 0.4, 0.2]},
-                {"name": "lamp", "type": "spot", "position": [0.0, 8.0, 0.0], "direction": [0.0, -2.0, 0.0], "range": 10.0, "color": [1.0, 0.2, 0.2], "cone": [0.5, 1.0]},
+                {"name": "lamp", "type": "spot", "static": true, "position": [0.0, 8.0, 0.0], "direction": [0.0, -2.0, 0.0], "range": 10.0, "color": [1.0, 0.2, 0.2], "cone": [0.5, 1.0]},
                 {"name": "sun", "type": "directional", "direction": [0.0, -1.0, 0.0], "color": [1.0, 1.0, 1.0]}
             ]
         });
@@ -4487,6 +4487,8 @@ mod camera_tests {
         assert_eq!(&l2[shader::LIGHT2_LOCAL_SPHERE..shader::LIGHT2_LOCAL_SPHERE + 4], &[-4.0, 5.0, 6.0, 12.0]);
         assert_eq!(&l2[shader::LIGHT2_LOCAL_COLOR..shader::LIGHT2_LOCAL_COLOR + 4], &[0.9, 0.4, 0.2, -2.0]);
         assert_eq!(l2[shader::LIGHT2_LOCAL_SPHERE + 8], 0.0);
+        // A Static spot lights world surfaces too (the posts' red pools in the game).
+        assert_eq!(&l2[shader::LIGHT2_LOCAL_SPHERE + 4..shader::LIGHT2_LOCAL_SPHERE + 8], &[0.0, 8.0, 0.0, 10.0]);
     }
 
     #[test]

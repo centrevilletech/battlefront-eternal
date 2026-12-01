@@ -145,7 +145,9 @@ impl Beams {
                 for j in 0..3 {
                     rgba[j] = (s.color[j] / 255.) as f32;
                 }
-                rgba[3] = (s.color[3] / 255. * alpha) as f32;
+                // A vertex colour holds at most full strength: an intensity above 1
+                // (beam intensity times fade factor, 3.5 on Utapau's posts) draws at 1.
+                rgba[3] = (s.color[3] / 255. * alpha).min(1.0) as f32;
             };
             // The side facing the camera subtends the projected width of the elliptical cross section.
             for (row, (t, intensity)) in [

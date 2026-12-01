@@ -324,6 +324,11 @@ float sunShadow() { return 1.0; }
 #endif
 
 #ifdef EXTENDED_LIGHT
+// How far this pixel lies inside one of the map's authored shade regions
+// (set by bfeExtRegions). The game lights only moving objects by those
+// regions; a static world surface keeps the world ambient and light, its
+// shade being in its vertex colours.
+float bfeShadeW = 0.0;
 vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
   dir0Scale = 1.0;
   dir1Scale = 1.0;
@@ -348,14 +353,7 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
     }
     float w = clamp(inside / band + 0.5, 0.0, 1.0);
     if (w > 0.0) {
-      vec4 ambTop = bfeRegionAmbTop[r];
-      vec4 ambBot = bfeRegionAmbBot[r];
-      dir0Scale = min(dir0Scale, mix(1.0, ambTop.w, w));
-      dir1Scale = min(dir1Scale, mix(1.0, ambBot.w, w));
-      if (bfeRegionDirCol[r].w > 0.5) {
-        vec3 rAmb = mix(ambTop.rgb, ambBot.rgb, 0.5 * (1.0 - n.y));
-        amb = mix(amb, rAmb, w);
-      }
+      if (bfeRegionDirCol[r].w > 0.5 || bfeRegionAmbTop[r].w < 1.0) bfeShadeW = max(bfeShadeW, w);
       if (bfeRegionDir[r].w > 0.5) {
         float rl = max(dot(n, -bfeRegionDir[r].xyz), 0.0);
         float rShadow = (r == shadowReg) ? shadow : 1.0;
@@ -595,12 +593,12 @@ void main() {
       base = bfeExtRegions(normal, base, shadow, shadowReg, dir0Scale, dir1Scale, regDirect, regSpecDir, regSpecCol);
       #ifndef FAR
         // A static sun's own shade from buildings is in the vertex colours
-        // only where the map's authored shade regions scale the sun down
-        // (interiors, overhangs): there the cascades would darken it twice,
+        // only inside the map's authored shade regions (interiors,
+        // overhangs): there the cascades would darken it twice,
         // so only the moving casters shadow it. On open ground the full
         // cascade shadow stays.
         if (bfeTerrainLight.x < 0.5) {
-          float inShade = clamp((1.0 - dir0Scale) * 4.0, 0.0, 1.0);
+          float inShade = bfeShadeW;
           bfeSunShade = mix(shadow, bfeUnitShade(), inShade);
         }
       #endif
