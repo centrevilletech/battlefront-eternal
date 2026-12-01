@@ -79,6 +79,8 @@ pub const SPECIALISTS: Kind = 32;
 /// A human changes unit at the command post they stand in (the Enter/Use key and their deployment screen). The
 /// client writes it.
 pub const POST_CHANGE: Kind = 34;
+/// The clocks of a ground battle's world animation groups (`wire::world_anim`).
+pub const WORLD_ANIM: Kind = 35;
 /// A human takes the hero currently offered to them. The client writes it. (Kind 33 is the player statistics',
 /// 35 the world animation clocks'.)
 pub const HERO_ACCEPT: Kind = 36;
@@ -98,7 +100,7 @@ pub fn writer(kind: Kind) -> Option<Writer> {
     match kind {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
-        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS | TURRET_AIM => Some(Writer::Server),
+        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS | WORLD_ANIM | TURRET_AIM => Some(Writer::Server),
         _ => None,
     }
 }
@@ -150,6 +152,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
+    Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
 ];
@@ -209,6 +212,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: HERO_DECLINE, min: 1, max: 1 },
     Support { kind: SPECIALISTS, min: 1, max: 1 },
     Support { kind: POST_CHANGE, min: 1, max: 1 },
+    Support { kind: WORLD_ANIM, min: super::world_anim::REVISION, max: super::world_anim::REVISION },
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
 ];
@@ -720,6 +724,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 Ok(())
             }
             (SPECIALISTS, super::mission::REVISION) if id < 2 => super::mission::read_specialists(body).map(drop),
+            (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
             (HERO_OFFER, super::mission::REVISION) => {
                 let offer = super::mission::read_hero_offer(body)?;
                 if u32::from(offer.slot) != id { return Err(RECORD); }

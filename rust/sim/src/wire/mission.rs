@@ -882,6 +882,8 @@ pub struct Bank {
     flags: Vec<crate::battle::ctf::FlagSight>,
     // The battle's open hero offers as last sampled (kept for its storage).
     hero_offers: Vec<crate::battle::rules::hero_award::HeroOfferSight>,
+    // A ground battle's world animation clocks as last sampled (kept for its storage).
+    anim_clocks: Vec<(u16, u8, u32)>,
 }
 
 // A flag's name as its field carries it: none, or one too long for the
@@ -1066,6 +1068,21 @@ impl Bank {
         }
         drop(fields);
         self.hero_offers = offers;
+        // A ground battle's world animation clocks: they change only when the
+        // mission plays, pauses or rewinds a group.
+        if let Some(ground) = world.battle.ground_anims.as_deref() {
+            let mut clocks = std::mem::take(&mut self.anim_clocks);
+            ground.anims.applied_clocks(tick, &mut clocks);
+            // The most recently applied ones place the objects last.
+            let skip = clocks.len().saturating_sub(super::world_anim::MAX_GROUPS);
+            let offer = self.add(super::world_anim::SCHEMA, 0, 60., |out| {
+                out.truncate(0);
+                out.extend(super::world_anim::REVISION.to_le_bytes());
+                let _ = super::world_anim::write(&clocks[skip..], out);
+            });
+            offer.state = fnv(&offer.payload);
+            self.anim_clocks = clocks;
+        }
     }
 }
 

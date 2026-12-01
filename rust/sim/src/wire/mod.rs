@@ -21,6 +21,7 @@ pub mod revisions;
 pub mod checkpoint;
 pub mod mission;
 pub mod space;
+pub mod world_anim;
 pub use module::Runtime;
 pub mod registry;
 pub mod shots;
