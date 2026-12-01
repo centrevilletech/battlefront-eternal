@@ -83,6 +83,44 @@ pub struct PersonalScore {
     pub points: i32,
 }
 
+/// The 2005 game's medals, in its own order (the Personal Stats medal list and the award table).
+pub const MEDALS: usize = 9;
+
+/// A player's tallies the 2005 boards show beside his points: the flags he captured (the
+/// game's flags column counts its flag capture award), the points he scored while he was a
+/// hero (Personal Stats' Hero Points; the rest are his Player Points), and each medal he
+/// earned this battle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerTally {
+    pub character: Ref<Character>,
+    pub flags: u16,
+    pub hero_points: i32,
+    pub medals: [u8; MEDALS],
+}
+
+impl PlayerTally {
+    pub fn new(character: Ref<Character>) -> Self {
+        Self { character, flags: 0, hero_points: 0, medals: [0; MEDALS] }
+    }
+}
+
+/// The tally of `who` in `rows`, a fresh one if his place had another character's.
+pub(crate) fn tally_of(rows: &mut Vec<PlayerTally>, who: Ref<Character>) -> &mut PlayerTally {
+    let index = match rows.iter().position(|row| row.character.slot == who.slot) {
+        Some(index) => {
+            if rows[index].character != who {
+                rows[index] = PlayerTally::new(who);
+            }
+            index
+        }
+        None => {
+            rows.push(PlayerTally::new(who));
+            rows.len() - 1
+        }
+    };
+    &mut rows[index]
+}
+
 use super::events::{Event, ObjectHandle, ObjectProperty, ObjectState, RuleError, RuleResult};
 use crate::world::owner::World;
 

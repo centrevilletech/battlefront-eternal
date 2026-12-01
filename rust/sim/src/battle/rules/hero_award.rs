@@ -283,8 +283,8 @@ pub(crate) fn advance(w: &mut World) {
         if award.specialist_scores {
             if let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) {
                 for (who, delta) in award.points.drain(..) {
-                    if w.sim.store.character.get(who).is_some() {
-                        rules.credit_match_points(who, delta);
+                    if let Some(c) = w.sim.store.character.get(who) {
+                        rules.credit_match_points(who, delta, c.hero == Some(true));
                     }
                 }
             }

@@ -193,6 +193,18 @@ pub struct HumanBody {
 
 /// One living soldier of [`Root::living_soldiers`]: his character's slot, his body's slot and generation
 /// (a new life has a new body), his team, where he is and whether he is in a seat.
+/// One character as [`Root::roster_sight`] shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RosterSight<'a> {
+    pub name: &'a str,
+    pub team: i32,
+    pub human: bool,
+    pub hero: bool,
+    pub kills: i32,
+    pub deaths: i32,
+    pub tally: Option<super::rules::awards::PlayerTally>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LivingSoldier {
     pub character: u32,
@@ -314,6 +326,23 @@ impl Root {
             }
         }
         out
+    }
+
+    /// Each character of the battle's list, in its order: its name, team, whether it is a person
+    /// and plays a hero now, its kills and deaths, and its 2005 tallies (flags captured, hero
+    /// points, medals) if it has any. An observation for tests and tools.
+    pub fn roster_sight(&self, mut visit: impl FnMut(RosterSight<'_>)) {
+        let s = &self.sim.store;
+        let tallies = self.event_rules().map(|rules| rules.player_tallies()).unwrap_or_default();
+        for r in &s.battle.characters {
+            let Some(c) = s.character.get(*r) else { continue };
+            let name = c.name.map(|id| String::from_utf16_lossy(self.sim.strings.units(id))).unwrap_or_default();
+            visit(RosterSight {
+                name: &name, team: c.team as i32, human: c.human, hero: c.hero == Some(true),
+                kills: c.kills as i32, deaths: c.deaths as i32,
+                tally: tallies.iter().find(|t| t.character == *r).copied(),
+            });
+        }
     }
 
     /// Every living soldier's unit slot, life, team and feet: an observation

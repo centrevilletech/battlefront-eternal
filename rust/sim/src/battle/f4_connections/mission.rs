@@ -293,7 +293,7 @@ mod tests {
         assert!(!request(&mut w, &mut entry, human, Some(other), None));
         assert_eq!(entry.view.class_name, Some(scout));
 
-        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta);
+        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta, false);
         credit(&mut w, 8);
         assert!(!request(&mut w, &mut entry, human, Some(guard), None), "the bot holds the only place");
         w.sim.store.unit.get_mut(body_guard).unwrap().alive = false;

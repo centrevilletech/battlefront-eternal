@@ -2526,7 +2526,11 @@ fn host_can_character_interact_with_flag(ctx: &mut ScriptCallCtx<'_, HostState>)
 fn host_add_flag_capture_points(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let Some(character) = arg_character(ctx, 0) else { return Ok(()) };
-    match with_actions(|a| a.award_personal(character, crate::battle::rules::events::FLAG_CAPTURE_POINTS)) {
+    // The 2005 game counts the capture on the capturer's flags column and gives him its points.
+    match with_actions(|a| {
+        a.count_flag_capture(character)?;
+        a.award_personal(character, crate::battle::rules::events::FLAG_CAPTURE_POINTS)
+    }) {
         Some(Ok(())) => {}
         other => record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "AddFlagCapturePoints"),
     }

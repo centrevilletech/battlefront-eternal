@@ -1,7 +1,7 @@
 //! Events and world operations for an authority-side rules handler.
 
 use super::RulesWorld;
-use super::awards::{Credit, Destroyed, SystemTransition, PersonalScore};
+use super::awards::{tally_of, Credit, Destroyed, PersonalScore, PlayerTally, SystemTransition};
 pub use super::objects::{MissionObjects, NamedObject, ObjectProperty, ObjectState, RuleError, RuleResult};
 use crate::battle::spawning::TEAM_COUNT;
 use crate::gen::{Character, F3UnitKey, F4Handle, MobilePost, Post, SpawnPost, Store, Vehicle};
@@ -221,6 +221,8 @@ pub trait RuleActions {
     fn reset_flag(&mut self, _flag: u32) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// Credit one character's own score without touching his team's.
     fn award_personal(&mut self, _character: Ref<Character>, _points: i32) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    /// Count a flag one character captured (the boards' flags column).
+    fn count_flag_capture(&mut self, _character: Ref<Character>) -> RuleResult<()> { Err(RuleError::NotAvailable) }
 }
 
 /// The game's personal awards for a flag taken and a flag captured, as its
@@ -276,6 +278,9 @@ pub struct EventDriven {
     scores: [u32; TEAM_COUNT],
     target_winner: Option<f64>,
     personal: Vec<PersonalScore>,
+    /// What the boards count beside the points. Kept apart from the mission's digest: nothing
+    /// in the battle reads it back.
+    tallies: Vec<PlayerTally>,
     pub(crate) waves: Option<crate::battle::spawning::mission::Waves>,
     timers: Vec<Timer>,
     timer_limit: usize,
@@ -313,6 +318,7 @@ impl EventDriven {
             scores: Default::default(),
             target_winner: None,
             personal: Vec::new(),
+            tallies: Vec::new(),
             waves: None,
             timers: Vec::new(),
             timer_limit,
@@ -355,6 +361,9 @@ impl EventDriven {
             None => self.personal.push(PersonalScore { character: who, points }),
         }
     }
+    /// Each player's flags captured, hero points and medals (none until he has one).
+    pub fn player_tallies(&self) -> &[PlayerTally] { &self.tallies }
+    pub(crate) fn tally_mut(&mut self, who: Ref<Character>) -> &mut PlayerTally { tally_of(&mut self.tallies, who) }
     pub(crate) fn reset_personal_points(&mut self, who: Ref<Character>) {
         self.personal.retain(|row| row.character != who);
     }
@@ -363,10 +372,14 @@ impl EventDriven {
         Some((self.waves.as_mut()?, &self.personal))
     }
 
-    pub(crate) fn credit_match_points(&mut self, who: Ref<Character>, delta: i32) {
+    pub(crate) fn credit_match_points(&mut self, who: Ref<Character>, delta: i32, hero: bool) {
         let index = self.personal.iter().position(|p| p.character.slot == who.slot);
         if index.is_some() || self.personal.len() < self.personal.capacity() {
             record_personal(&mut self.personal, index, who, delta);
+            if hero {
+                let tally = tally_of(&mut self.tallies, who);
+                tally.hero_points = tally.hero_points.saturating_add(delta);
+            }
         }
     }
     /// Armed native deadlines in insertion order, with remaining time in 60 Hz ticks.
@@ -516,6 +529,7 @@ impl EventDriven {
                 scores: &mut self.scores,
                 target_winner: &mut self.target_winner,
                 personal: &mut self.personal,
+                tallies: &mut self.tallies,
                 score_limit: self.score_limit,
                 command_limit: self.command_limit,
                 commands_used: 0,
@@ -565,6 +579,7 @@ struct Actions<'a, W: ?Sized> {
     scores: &'a mut [u32],
     target_winner: &'a mut Option<f64>,
     personal: &'a mut Vec<PersonalScore>,
+    tallies: &'a mut Vec<PlayerTally>,
     objects: &'a MissionObjects,
     score_limit: Option<u32>,
     command_limit: usize,
@@ -604,6 +619,11 @@ impl<W: RulesWorld + ?Sized> Actions<'_, W> {
         let total = if team_delta == 0 { current } else { self.add_team_points(team, team_delta)? };
         if let Some(r) = live {
             record_personal(self.personal, index, r, delta);
+            // The 2005 game keeps what a player scores as a hero apart (Personal Stats' Hero Points).
+            if self.s.character.get(r).is_some_and(|c| c.hero == Some(true)) {
+                let tally = tally_of(self.tallies, r);
+                tally.hero_points = tally.hero_points.saturating_add(delta);
+            }
         }
         Ok(total)
     }
@@ -810,6 +830,14 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn award_personal(&mut self, character: Ref<Character>, points: i32) -> RuleResult<()> {
         let team = self.character_team(character)?;
         self.apply_award(team, Some(character), points, 0).map(|_| ())
+    }
+    fn count_flag_capture(&mut self, character: Ref<Character>) -> RuleResult<()> {
+        self.character_team(character)?;
+        if !self.s.battle.game_over {
+            let tally = tally_of(self.tallies, character);
+            tally.flags = tally.flags.saturating_add(1);
+        }
+        Ok(())
     }
     fn reset_flag(&mut self, flag: u32) -> RuleResult<()> {
         self.command()?;

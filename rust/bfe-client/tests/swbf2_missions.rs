@@ -361,6 +361,10 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             }
         }
     }
+    // With BFE_MISSION_ROSTER set, each character's name as it changes (a hero's life included)
+    // and every character's name, kills, deaths and tallies at the end.
+    let roster_trace = std::env::var_os("BFE_MISSION_ROSTER").is_some();
+    let mut names: Vec<(String, bool)> = Vec::new();
     for tick in 1..=ticks {
         if let Err(error) = runtime.step_into_slot(&mut slot) {
             report.error = Some(format!("tick {tick}: {error}"));
@@ -385,6 +389,19 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
                         println!("TRACK tick {tick} unit {slot}/{life} team {team} at [{:.2},{:.2},{:.2}]", at[0], at[1], at[2]);
                     }
                 }
+            }
+            if roster_trace && tick % 30 == 0 {
+                let mut slot = 0;
+                world.roster_sight(|c| {
+                    if names.len() <= slot {
+                        names.push((c.name.to_owned(), c.hero));
+                        println!("NAME tick {tick} slot {slot} {:?} hero {}", c.name, c.hero);
+                    } else if names[slot].0 != c.name || names[slot].1 != c.hero {
+                        println!("NAME tick {tick} slot {slot} {:?} -> {:?} hero {} -> {}", names[slot].0, c.name, names[slot].1, c.hero);
+                        names[slot] = (c.name.to_owned(), c.hero);
+                    }
+                    slot += 1;
+                });
             }
             for (slot, life, _, at) in world.soldier_spots() {
                 began.entry((slot, life.max(0.) as u32)).or_insert((tick, at[0], at[2]));
@@ -585,6 +602,17 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     }
     report.stage = if report.error.is_some() { "tick" } else { "done" };
     if let Some(trace) = &anim_trace { trace.finish(); }
+    if roster_trace {
+        let _ = context.owned(|world| {
+            let mut slot = 0;
+            world.roster_sight(|c| {
+                let t = c.tally.unwrap_or_else(|| bfe_sim::battle::rules::awards::PlayerTally::new(bfe_sim::store::Ref::new(0, 0)));
+                println!("ROSTER {{\"slot\":{slot},\"name\":{},\"team\":{},\"human\":{},\"hero\":{},\"kills\":{},\"deaths\":{},\"flags\":{},\"heroPoints\":{},\"medals\":{:?}}}",
+                    quoted(c.name), c.team, c.human, c.hero, c.kills, c.deaths, t.flags, t.hero_points, t.medals);
+                slot += 1;
+            });
+        });
+    }
     if let Some(states) = &states {
         println!("BOTSTATES {{\"mission\":{},\"seed\":{},\"ticks\":{},\"account\":{}}}", quoted(mission), seed, report.ticks, states.json());
     }
