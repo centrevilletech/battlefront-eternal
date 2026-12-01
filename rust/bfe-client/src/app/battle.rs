@@ -4604,7 +4604,7 @@ mod tests {
     // list's first post when that is the enemy's.
     #[test]
     fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
-        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true };
+        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0. };
         let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
         let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
         let request = |port: &mut LiveSpawnPort, post: &str| {
@@ -4623,7 +4623,7 @@ mod tests {
     fn mobile_spawn_choice_follows_live_position_and_authority_eligibility() {
         let mut meta = HudPostMeta {
             id: 22, name: "transport-14".into(), display_name: "AT-AT".into(),
-            position: [158., -6., 119.], team: 1, active: false,
+            position: [158., -6., 119.], team: 1, active: false, switch_radius: 0.,
         };
         let mut port = LiveSpawnPort::from_hud_meta(&[], &[meta.clone()], &std::collections::HashMap::new(), "gcw");
         assert!(!port.posts(1)[0].eligible);
