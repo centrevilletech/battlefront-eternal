@@ -1273,6 +1273,8 @@ struct SoundInputs {
     registry_classes: Vec<String>,
     registry_weapons: Vec<String>,
     registry_combat: Vec<(String, String)>,
+    // A 2005 auto turret round's wire definition id and its gun's class.
+    registry_turret_guns: Vec<(usize, String)>,
     registry_posts: Vec<String>,
     objectives: Vec<String>,
     stations_raw: Vec<(String, [f64; 3], bool)>,
@@ -1511,6 +1513,14 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         .definitions()
         .map(|(name, def)| (name.clone(), text(def.get("class")).to_string()))
         .collect();
+    let mut registry_turret_guns = Vec::new();
+    for (_, item) in defs.registry.deployed.iter().filter(|(_, d)| text(d.get("base")) == "portableturret") {
+        let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
+        let Some(round) = gun.get("ordnance") else { continue };
+        if let Some(at) = defs.registry.definitions().position(|(_, d)| d.same(round)) {
+            registry_turret_guns.push((at + 1, text(gun.get("class")).to_string()));
+        }
+    }
     let registry_posts = defs.registry.posts.clone();
 
     let mut team_sides = ["", "", ""];
@@ -1609,6 +1619,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         registry_classes,
         registry_weapons,
         registry_combat,
+        registry_turret_guns,
         registry_posts,
         objectives,
         stations_raw,
@@ -3060,6 +3071,12 @@ impl SoundInputs {
                 if c != usize::MAX { c } else { lookup_class(name) }
             }))
             .collect();
+        let mut turret_fire = vec![usize::MAX; self.registry_combat.len() + 1];
+        for (id, gun) in &self.registry_turret_guns {
+            if let Some(slot) = turret_fire.get_mut(*id) {
+                *slot = lookup_class(gun);
+            }
+        }
 
         let objectives_set: HashSet<&str> = self.objectives.iter().map(String::as_str).collect();
         let mut posts = Vec::new();
@@ -3167,6 +3184,7 @@ impl SoundInputs {
             actor_classes,
             weapon_classes,
             combat_classes,
+            turret_fire,
             stations,
             posts,
             post_building,

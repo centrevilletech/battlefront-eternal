@@ -304,6 +304,8 @@ pub struct Sound {
     held: Vec<Held>,
     cosmetic: bfe_sim::wire::cosmetics::Compact,
     combat_classes: Vec<usize>,
+    // A 2005 auto turret round's gun's sound class, by wire definition id.
+    turret_fire: Vec<usize>,
     stations: Vec<(usize, [f64; 3], bool)>,
     // Whether each live building stands ("built"), as the server last said.
     built: Vec<bool>,
@@ -414,6 +416,7 @@ impl Sound {
             held: Vec::with_capacity(HELD),
             cosmetic: Default::default(),
             combat_classes: prepared.combat_classes,
+            turret_fire: prepared.turret_fire,
             built: vec![true; prepared.stations.len()],
             stations: prepared.stations,
             voices_heard: Default::default(),
@@ -1342,6 +1345,20 @@ impl Sound {
                             }
                         }
                     }
+                }
+            }
+            // A 2005 auto turret has no soldier to fire: each of its rounds
+            // plays its gun's FireSound where the round leaves.
+            if field.row[r::KIND] == k::COMBAT as f64 && field.row[r::SCHEMA] == 1. && !self.turret_fire.is_empty()
+                && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], &field.bytes[..field.length], &mut self.cosmetic).is_ok()
+            {
+                let class = self.turret_fire.get(self.cosmetic.definition as usize).copied().filter(|&c| c != usize::MAX);
+                if let (Some(class), Some(at)) = (class, self.cosmetic.view.position) {
+                    if self.pending_effects.len() == self.pending_effects.capacity() {
+                        self.pending_effects.remove(0);
+                        self.refused += 1;
+                    }
+                    self.pending_effects.push(super::sound_events::placed(event_kind::FIRE, class, at));
                 }
             }
             // NetworkCombatViews dispatches the terminal's sound as well as
@@ -3257,6 +3274,7 @@ mod batch_tests {
             actor_classes: Vec::new(),
             weapon_classes: Vec::new(),
             combat_classes: Vec::new(),
+            turret_fire: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),
@@ -3513,6 +3531,7 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
+            turret_fire: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),
@@ -3730,6 +3749,7 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
+            turret_fire: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),
@@ -3992,6 +4012,7 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
+            turret_fire: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),
