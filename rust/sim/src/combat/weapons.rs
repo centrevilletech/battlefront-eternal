@@ -1428,6 +1428,9 @@ mod tests {
     #[derive(Clone, Copy, Debug)]
     enum Path { Infantry, Mounted, Recon, Prediction }
 
+    /// A weapon class's fields as its definition lists them.
+    type Fields = Vec<(Rc<str>, Js)>;
+
     /// Six seconds of play: taps, a held burst, a two-second charge, a reload, a deselect in the
     /// middle of firing and fast presses. Every tick checks every number of the weapon and its shots.
     fn play(defs: &WeaponDefs, family: bfe_family::GameFamily, path: Path, value: f64, label: &str) {
@@ -1492,7 +1495,7 @@ mod tests {
         for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
             for base in bases {
                 let full = full_weapon(base);
-                let mut variants: Vec<(String, Vec<(Rc<str>, Js)>)> = Vec::new();
+                let mut variants: Vec<(String, Fields)> = Vec::new();
                 let as_fields = |list: &[(&'static str, Js)]| list.iter().map(|(k, v)| (Rc::from(*k), v.clone())).collect::<Vec<_>>();
                 variants.push(("full".into(), as_fields(&full)));
                 variants.push(("bare".into(), as_fields(&full[..1])));
