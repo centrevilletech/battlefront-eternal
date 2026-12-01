@@ -3484,7 +3484,13 @@ impl StandaloneWindowApp {
                                 // A client without the 2005 game's data (one that sits the battle
                                 // out) keeps the loading screen it shows: the sit-out needs none.
                                 bfe_family::GameFamily::Swbf2 => {
-                                    if let Err(error) = shell.prepare_family_loading(family, &map, &self.audio_router) {
+                                    // Already up (the next battle of a rotation): its clock runs on.
+                                    let failed = if shell.shows_map_load(&map) {
+                                        None
+                                    } else {
+                                        shell.prepare_family_loading(family, &map, &self.audio_router).err()
+                                    };
+                                    if let Some(error) = failed {
                                         eprintln!("battle loading: no Battlefront II loading screen here ({error}); the current one stays");
                                     }
                                 }
@@ -3891,7 +3897,15 @@ impl StandaloneWindowApp {
                             }
                             BattleTransition::NextOnlineBattle { launch } => {
                                 if let Some(shell) = &mut self.shell {
-                                    shell.prepare_map_loading(&launch.map, &self.audio_router);
+                                    // The announced battle's own game's loading screen at once: a 2005
+                                    // battle showed the 2004 planet screen (and its first sound) for a
+                                    // moment before its own replaced it.
+                                    let own = launch.family == bfe_family::GameFamily::Swbf2
+                                        && !launch.map.is_empty()
+                                        && shell.prepare_family_loading(launch.family, &launch.map, &self.audio_router).is_ok();
+                                    if !own {
+                                        shell.prepare_map_loading(&launch.map, &self.audio_router);
+                                    }
                                 }
                                 self.state = AppState::BattleLoading {
                                     target: BattleLoadTarget::Online { launch },
