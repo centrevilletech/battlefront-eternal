@@ -872,11 +872,7 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
         crate::units::native::ordnance_cast_in(w, world_id,[at.x,at.y,at.z],[0.,-1.,0.],12.,Some(body),true,false)
             .map(|hit|(three::Vector3::new(hit.point[0],hit.point[1],hit.point[2]),three::Vector3::new(hit.normal[0],hit.normal[1],hit.normal[2])))
     });
-    // A connection's first body is placed before the mission script's post-load hands out the
-    // opening posts (Hoth gives the Empire its first two there): with no post of its own yet it
-    // stands at the world's fallback post until the spawn screen removes it.
-    let index=choices.choose(team,post,|a,b|f3::relation_in(&world.services.w.units,a,b),||0.5)
-        .or_else(||previous.is_none().then(||choices.fallback(team)).flatten())?;
+    let index=pick_connection_post(choices,&world.services.w.units,&world.services.w.battle,team,post,previous)?;
     let point=choices.point_with(&shell,index,team,&mut world,|world,a,b|f3::relation_in(&world.services.w.units,a,b),||(ordinal*0.381966)%1.0)?;
     let name=choices.name(index);
     Some((point, name))
@@ -900,6 +896,24 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     })();
     w.battle.tail=Some(state);
     result
+}
+
+fn pick_connection_post(
+    choices: &super::human_posts::Choices,
+    units: &crate::units::owner::Units,
+    battle: &super::owner::BattleOwner,
+    team: f64,
+    post: Option<StrId>,
+    previous: Option<crate::store::Ref<Unit>>,
+) -> Option<usize> {
+    choices.choose(team, post, |a, b| f3::relation_in(units, a, b), || 0.5).or_else(|| {
+        let pre_start_2005 = previous.is_none()
+            && battle.has_rule_events()
+            && f3::tick_in(units) == 0.0;
+        pre_start_2005
+            .then(|| choices.pre_start_fallback(team, |a, b| f3::relation_in(units, a, b)))
+            .flatten()
+    })
 }
 
 /// StubAI's body request is an explicit command outside the owned AI span.
@@ -974,6 +988,62 @@ mod native_commands {
         assert_eq!(state(&mut w.battle).commands.len(), 2);
         assert!(f4_tail_write_commands_in(&mut w, &[]));
         assert_eq!(super::super::f4_live::tail_input(&mut w.battle).human_count, 0);
+    }
+
+    #[test]
+    fn a_2004_joiner_with_no_post_is_refused_and_2005_pre_start_never_picks_an_enemy_post() {
+        use super::super::human_posts::Choices;
+        use super::super::mobile::Pad;
+        use super::super::world::PostsWorld;
+
+        struct StubPosts;
+        impl PostsWorld for StubPosts {
+            fn capture_team(&mut self, t: f64) -> f64 { t }
+            fn building_alive(&mut self, _: crate::store::Ref<Building>) -> bool { true }
+            fn pad(&mut self, _: &Store, _: f64) -> Pad { unreachable!() }
+            fn vehicle_position(&mut self, _: &Store, _: crate::store::Ref<Vehicle>) -> [f64; 3] { unreachable!() }
+            fn class_spawn_world(&mut self, _: &Store, _: crate::store::Ref<MobilePost>) -> Vec<[f64; 4]> { unreachable!() }
+        }
+
+        let mut w = Root::new();
+        f3::f3_init_in(&mut w, 0, f64::NAN, 0);
+        let mut s = Store::default();
+        let enemy = s.post.insert(Post {
+            name: StrId(1), active: true, team: 2.0, position: [10.0, 0.0, 0.0],
+            ai: Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[10.0, 0.0, 0.0, 0.0]] }), ..PostAi::default() }),
+            ..Post::default()
+        });
+        s.command_posts.posts.push(enemy);
+        let mut choices = Choices::new(2, 0, 0);
+        choices.raw_post(enemy, Some(vec![[10.0, 0.0, 0.0, 0.0]]));
+        choices.begin(&mut s, &mut StubPosts, |_, _| None);
+
+        // 2004 battle (no rule events): a joiner on a team with no post is refused.
+        assert_eq!(pick_connection_post(&choices, &w.units, &w.battle, 1.0, None, None), None);
+
+        // 2005 pre-start (tick 0) with only an enemy post: still refused (never choose an enemy post).
+        w.battle.rule_events = Some(super::super::rules::events::EventQueue::new(64));
+        assert_eq!(pick_connection_post(&choices, &w.units, &w.battle, 1.0, None, None), None);
+
+        // 2005 pre-start (Hoth pattern): team 1 owns an invisible control zone without a spawn path,
+        // while team 2 owns the path posts. Pre-start picks team 1's own post, not the enemy post.
+        let own_zone = s.post.insert(Post {
+            name: StrId(2), active: true, team: 1.0, position: [251.0, -44.0, 83.0],
+            ..Post::default()
+        });
+        s.command_posts.posts.push(own_zone);
+        choices.raw_post(own_zone, None);
+        choices.begin(&mut s, &mut StubPosts, |_, _| None);
+        assert_eq!(pick_connection_post(&choices, &w.units, &w.battle, 1.0, None, None), Some(1));
+
+        // 2005 mid-battle (tick > 0): pre-start fallback is off, so a joiner with no friendly spawn post is refused.
+        f3::set_tick_in(&mut w.units, 1.0);
+        assert_eq!(pick_connection_post(&choices, &w.units, &w.battle, 1.0, None, None), None);
+
+        // 2004 even when team 1 has an own post without spawn path: refused as before.
+        f3::set_tick_in(&mut w.units, 0.0);
+        w.battle.rule_events = None;
+        assert_eq!(pick_connection_post(&choices, &w.units, &w.battle, 1.0, None, None), None);
     }
 }
 

@@ -81,3 +81,19 @@ fn empty_authored_auto_path_stays_present_and_consumes_its_uniform_before_reject
     }
     assert_eq!(choices.point(&s,usize::MAX,1.0,&mut World,relation,||0.0),None);
 }
+
+#[test]
+fn fallback_skips_empty_raw_point_lists() {
+    let mut s = Store::default();
+    let empty = post(&mut s, 1, 1.0, 0.0, None);
+    let good = post(&mut s, 2, 1.0, 5.0, None);
+    let mut choices = Choices::new(2, 0, 0);
+    choices.raw_post(empty, Some(vec![]));
+    choices.raw_post(good, Some(vec![[5.0, 0.0, 0.0, 0.0]]));
+    choices.begin(&mut s, &mut World, |_, _| None);
+    assert_eq!(choices.fallback(1.0), Some(1));
+    let mut only_empty = Choices::new(1, 0, 0);
+    only_empty.raw_post(empty, Some(vec![]));
+    only_empty.begin(&mut s, &mut World, |_, _| None);
+    assert_eq!(only_empty.fallback(1.0), None);
+}
