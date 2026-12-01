@@ -229,6 +229,12 @@ impl PlayerTally {
     }
 }
 
+/// Whether medals still count: until the boards freeze (`game_over`, when scoring stops), for
+/// kills, points, flags and a hero's points alike.
+pub(crate) fn medals_count(s: &Store) -> bool {
+    !s.battle.game_over
+}
+
 /// A person killed an enemy soldier: the killing weapon's medal (`ScoreForMedalsType`) counts
 /// the kill, a head shot as a critical hit. Bots earn no medals, as in the game.
 pub(crate) fn credit_soldier_medal(
@@ -240,7 +246,7 @@ pub(crate) fn credit_soldier_medal(
     use crate::units::infantry::contact::Weapon;
     let Some(killer) = credit.character else { return };
     let store = &w.sim.store;
-    if store.battle.over || !store.character.get(killer).is_some_and(|c| c.human) {
+    if !medals_count(store) || !store.character.get(killer).is_some_and(|c| c.human) {
         return;
     }
     let relation = usize::try_from(credit.team).ok().zip(usize::try_from(victim_team).ok())
@@ -270,23 +276,19 @@ pub const GUARDIAN_DEFENSE: f64 = 0.5;
 const MEDAL_BUFF_SECONDS: f64 = 340.0;
 
 /// Each tick: a living person holding War Hero's or Guardian's bonus has the game's damage or
-/// defense buff, set anew as the game sets it every frame. Endurance's bonus (energy restored
-/// 1.5 times as fast) and the award weapons are not made here.
+/// defense buff, set anew as the game sets it every frame. The buff shares its slot with the
+/// powers': the game writes the slot every frame while the bonus is held, so a power's buff on
+/// that soldier gives way to it (a power's lasts seconds, the medal's 340 s). Never a bot's.
 pub(crate) fn medal_buffs(w: &mut World) {
     use crate::combat::powers::{Buff, LifeKey};
     let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
-    let mut given = [None; 64];
-    let mut count = 0;
-    for tally in rules.player_tallies() {
-        let (offense, defense) = (tally.bonus & 1 << 8 != 0, tally.bonus & 1 << 7 != 0);
-        if (offense || defense) && count < given.len() {
-            given[count] = Some((tally.character, offense, defense));
-            count += 1;
-        }
-    }
-    for (character, offense, defense) in given.into_iter().flatten() {
+    let given: Vec<_> = rules.player_tallies().iter()
+        .map(|tally| (tally.character, tally.bonus & 1 << 8 != 0, tally.bonus & 1 << 7 != 0))
+        .filter(|(_, offense, defense)| *offense || *defense)
+        .collect();
+    for (character, offense, defense) in given {
         let store = &w.sim.store;
-        let Some(body) = store.character.get(character).and_then(|c| c.unit) else { continue };
+        let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
         let Some(life) = store.unit.get(body).filter(|u| u.alive && !u.combat.dead).map(|u| LifeKey::of(body, u)) else { continue };
         let effects = &mut w.combat.power_effects;
         effects.reserve(body.slot as usize + 1);
@@ -304,13 +306,10 @@ pub(crate) fn medal_buffs(w: &mut World) {
 /// bonus and carrying no award weapon is left as his class armed him.
 pub(crate) fn medal_arsenals(w: &mut World) {
     let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
-    let mut people = [None; 64];
-    for (slot, tally) in people.iter_mut().zip(rules.player_tallies()) {
-        *slot = Some((tally.character, tally.bonus));
-    }
+    let people: Vec<_> = rules.player_tallies().iter().map(|tally| (tally.character, tally.bonus)).collect();
     let defs = crate::combat::module::defs_ref(&w.combat);
     let mut want = Vec::new();
-    for (character, bonus) in people.into_iter().flatten() {
+    for (character, bonus) in people {
         let store = &mut w.sim.store;
         let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
         let Some(unit) = store.unit.get_mut(body).filter(|u| u.alive && !u.combat.dead) else { continue };

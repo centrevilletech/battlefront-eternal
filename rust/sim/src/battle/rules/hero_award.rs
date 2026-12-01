@@ -285,7 +285,7 @@ pub(crate) fn advance(w: &mut World) {
                 for (who, delta) in award.points.drain(..) {
                     if let Some(c) = w.sim.store.character.get(who) {
                         rules.credit_match_points(who, delta, c.hero == Some(true));
-                        if c.human {
+                        if c.human && super::awards::medals_count(&w.sim.store) {
                             rules.credit_life_points(who, delta);
                         }
                     }

@@ -588,8 +588,11 @@ impl EventDriven {
             crate::ai::owned::tests::rules_handler(||self.handler.tick(dt,&self.batch,&mut actions));
             #[cfg(not(test))]
             self.handler.tick(dt,&self.batch,&mut actions);
+            // A bonus is a person's: a bot's row (a flag, a hero's points) holds none, whatever
+            // the career.
             for tally in self.tallies.iter_mut() {
-                tally.bonus = tally.bonuses(&self.career);
+                let human = s.character.get(tally.character).is_some_and(|c| c.human);
+                tally.bonus = if human { tally.bonuses(&self.career) } else { 0 };
             }
             if let Some(bots) = self.bots.as_deref_mut() {
                 bots.see_flags(self.ctf.as_deref());
@@ -672,7 +675,7 @@ impl<W: RulesWorld + ?Sized> Actions<'_, W> {
                 if hero {
                     tally.hero_points = tally.hero_points.saturating_add(delta);
                 }
-                if human && !self.s.battle.game_over {
+                if human && super::awards::medals_count(self.s) {
                     tally.score(delta, self.ticks, &self.career);
                 }
             }
@@ -885,7 +888,7 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     }
     fn count_flag_capture(&mut self, character: Ref<Character>) -> RuleResult<()> {
         self.character_team(character)?;
-        if !self.s.battle.game_over {
+        if super::awards::medals_count(self.s) {
             let tally = tally_of(self.tallies, character);
             tally.flags = tally.flags.saturating_add(1);
         }
