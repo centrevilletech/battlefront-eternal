@@ -7,7 +7,7 @@
 //!
 //! `BFE_SWBF2_PREPARED` names the prepared 2005 content (`<content>/swbf2/.content`),
 //! `BFE_MISSION` the mission (`map:era:mode`, for example `kas2:cw:con`); `BFE_MISSION_SEED`
-//! (default 1), `BFE_MISSION_SIDE` (the player's side, `rep`/`cis` or `all`/`imp`; default the first),
+//! (default 1), `BFE_MISSION_SIDE` (the player's side, `rep`/`cis` or `all`/`imp`; default team one's),
 //! `BFE_MISSION_TICKS` (default 3,600, one minute) and `BFE_MISSION_BOTS` (bots per
 //! team, default the mission's own), `BFE_MISSION_HEROES=1` (the battle's heroes on, the hero page as it opens)
 //! and `BFE_MISSION_HERO_SECONDS` (the hero unlocking by time instead) are optional;
@@ -81,7 +81,7 @@ struct Report {
     falls: Vec<Fall>,
     /// The lowest height any living soldier reached.
     lowest: Option<f64>,
-    /// Half-second samples of soldiers on foot standing in a damage region that hurts them, and the first few
+    /// Half-second samples of soldiers on foot standing in a damage region that hurts them, and a few
     /// such places with the damage a second there.
     hurt: u32,
     hurt_at: Vec<([f64; 3], f64)>,
@@ -210,7 +210,7 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         family: bfe_content::GameFamily::Swbf2,
         map: map.into(),
         mode: mode.into(),
-        // BFE_MISSION_SIDE plays the other side (`cis` or `imp`); the first side by default.
+        // BFE_MISSION_SIDE plays the other side (`cis` or `imp`); team one's side by default.
         side: std::env::var("BFE_MISSION_SIDE").ok().filter(|s| !s.is_empty())
             .unwrap_or_else(|| if era == "cw" { "rep" } else { "all" }.into()),
         seed,
@@ -274,7 +274,7 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     }
     if let Some(states) = states.as_mut() { states.post_log = std::env::var_os("BFE_BOT_POSTS").is_some(); }
     // BFE_MISSION_GROUND=x,z: the terrain height under the spot in each collision world, searched down from 500 m;
-    // x0,z0,x1,z1,step: collision world 0's heights over that grid, a row of z a line.
+    // x0,z0,x1,z1,step: world 0's heights over that grid, a row of z a line.
     if let Some(spot) = std::env::var("BFE_MISSION_GROUND").ok()
         .map(|v| v.split(',').filter_map(|n| n.parse::<f64>().ok()).collect::<Vec<_>>()) {
         if spot.len() == 2 {

@@ -652,9 +652,9 @@ impl MapRules {
         true
     }
 
-    /// The damage a second the first damage region a body's sphere (centre `c`, radius `r`) reaches into
+    /// The damage a second the earliest damage region a body's sphere (centre `c`, radius `r`) reaches into
     /// does to its kind of health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 outside them.
-    /// The game hurts a body once a frame however many of them overlap, by the first in the world's order.
+    /// The game hurts a body once a frame however many of them overlap, by the earliest in the world's order.
     pub fn region_damage(&self, c: &Vector3, r: f64, kind: usize) -> f64 {
         self.damage.iter().find(|d| sphere_in_region(&d.built, c, r)).map_or(0.0, |d| d.rate_for(kind))
     }
@@ -853,7 +853,7 @@ mod swbf2_region_tests {
         assert_eq!(r.region_damage(&lava, 0.5, 2), 200_000.0);
         assert_eq!(r.region_damage(&lava, 0.5, 3), 200_000.0);
         assert_eq!(r.region_damage(&lava, 0.5, 4), 0.0, "no building scale");
-        // The first region the sphere reaches into is the one that hurts, however many overlap.
+        // The earliest region the sphere reaches into is the one that hurts, however many overlap.
         let open = Vector3::new(50.0, 1.0, 50.0);
         assert_eq!(r.region_damage(&open, 0.5, 0), 60.0);
         assert_eq!(r.region_damage(&open, 0.5, 3), 0.0, "a vehicle takes nothing there");
