@@ -69,7 +69,7 @@ pub struct CombatDefs {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere> }
+struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere> }
 
 /// What a blast and a mine's trigger measure a droideka to: the sphere
 /// around its model box, carried with its body (the centre in the body's
@@ -136,6 +136,9 @@ impl CombatDefs {
         // Resolve its handles now instead of collecting a Vec on each spawn.
         let list = obj.get("weapons");
         let loadout = (0..list.len()).filter_map(|i| list.at(i).obj().and_then(|o| o.def).map(|(_,d)| d)).collect();
+        // A 2005 soldier's award weapons, armed only while their medal's bonus is held.
+        let list = obj.get("awardWeapons");
+        let awards = (0..list.len()).filter_map(|i| list.at(i).obj().and_then(|o| o.def).map(|(_,d)| d)).collect();
         // The class's cameras as admission parsed them (units::class::camera_def):
         // STAND, CROUCH, PRONE, then their ZOOM sections, ten numbers each.
         let numbers = obj.get("cameras");
@@ -146,7 +149,7 @@ impl CombatDefs {
         let walkerdroid = obj.get("base").is_str("walkerdroid");
         let sphere = if walkerdroid { model_sphere(obj.get("bounds")) } else { None };
         self.facts[i] = ClassFacts {
-            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,cameras,sphere,
+            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,awards,cameras,sphere,
         };
         self.classes[i] = Some(obj);
     }
@@ -157,6 +160,25 @@ impl CombatDefs {
 
     /// A class's loadout (`def.weapons || []`), as weapon classes.
     pub fn loadout(&self, id: DefId) -> &[DefId] { &self.facts[id.0 as usize].loadout }
+
+    /// A 2005 soldier class's award weapons, in its authored order (none for any other class).
+    pub fn awards(&self, id: DefId) -> &[DefId] { self.facts.get(id.0 as usize).map_or(&[], |f| &f.awards) }
+
+    /// The weapons a soldier of class `id` carries while he holds the medal bonuses `bonus`
+    /// (a bit per medal), in the game's order: each ordinary weapon unless a held bonus locks
+    /// it (`MedalsTypeToLock`), then each award weapon whose bonus is held
+    /// (`MedalsTypeToUnlock`) and that no held bonus locks.
+    pub fn arsenal(&self, id: DefId, bonus: u16, out: &mut Vec<DefId>) {
+        let medal = |def: DefId, key: &str| -> Option<u16> {
+            let v = self.weapons.class(def).base().field(key).num();
+            (v >= 0.0 && v < 16.0 && v.fract() == 0.0).then_some(v as u16)
+        };
+        let held = |m: Option<u16>| m.is_some_and(|m| bonus & 1 << m != 0);
+        out.clear();
+        out.extend(self.loadout(id).iter().copied().filter(|&d| !held(medal(d, "MedalsTypeToLock"))));
+        out.extend(self.awards(id).iter().copied()
+            .filter(|&d| held(medal(d, "MedalsTypeToUnlock")) && !held(medal(d, "MedalsTypeToLock"))));
+    }
 
     /// A droideka class's sphere about its model box, read once as the class
     /// is prepared; None for any other class, or without a box.
@@ -1677,6 +1699,79 @@ pub fn reset(c: &mut Combat, u: &Unit, defs: &CombatDefs) {
     c.pending_muzzles.clear();
 }
 
+/// A weapon's share of its full ammunition (0 to 1): its clip and reserve against the clips its
+/// class gives; one for a weapon without a limit.
+pub fn ammo_share(w: &crate::gen::Weapon, defs: &WeaponDefs) -> f64 {
+    let ammo = defs.class(w.def).base().get(K::Ammo).num();
+    if w.bottomless || !w.reserve.is_finite() || !(ammo > 0.0) {
+        return 1.0;
+    }
+    ((w.clip + w.reserve) / ammo).clamp(0.0, 1.0)
+}
+
+/// Fill `w` to `share` of its full ammunition, a clip first, never above what it holds now.
+fn set_ammo_share(w: &mut crate::gen::Weapon, defs: &WeaponDefs, share: f64) {
+    let ammo = defs.class(w.def).base().get(K::Ammo).num();
+    if w.bottomless || !w.reserve.is_finite() || !(ammo > 0.0) || share >= ammo_share(w, defs) {
+        return;
+    }
+    let total = (share.clamp(0.0, 1.0) * ammo).max(0.0);
+    w.clip = total.min(1.0);
+    w.reserve = total - w.clip;
+}
+
+/// Re-arm a living soldier with `want` (a medal bonus came or went): a weapon he keeps keeps its
+/// state; a weapon that comes in gets, per trigger channel, the lowest share of the weapons that
+/// left it (else the lowest of those staying), so no share of ammunition ever rises through a
+/// swap. A channel's selection follows its weapon, or its replacement. Returns whether anything
+/// changed.
+pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
+    if c.weapons.len() == want.len() && c.weapons.iter().zip(want).all(|(w, d)| w.def == *d) {
+        return false;
+    }
+    let channel = |d: DefId| -> usize { usize::from(matches!(defs.class(d).base().get(K::Channel), Js::Num(x) if *x == 1.0)) };
+    let selected = |weapons: &[crate::gen::Weapon], selected: [f64; 2], ch: usize| -> Option<DefId> {
+        weapons.iter().filter(|w| channel(w.def) == ch).nth(selected[ch].max(0.0) as usize).map(|w| w.def)
+    };
+    let old = std::mem::take(&mut c.weapons);
+    let was = [selected(&old, c.selected, 0), selected(&old, c.selected, 1)];
+    let mut gone = [f64::INFINITY; 2];
+    let mut staying = [f64::INFINITY; 2];
+    for w in &old {
+        let share = ammo_share(w, defs);
+        let slot = if want.contains(&w.def) { &mut staying } else { &mut gone };
+        slot[channel(w.def)] = slot[channel(w.def)].min(share);
+    }
+    let mut kept: Vec<Option<crate::gen::Weapon>> = old.into_iter().map(Some).collect();
+    let mut fresh = [None; 2];
+    for &d in want {
+        let found = kept.iter().position(|w| w.as_ref().is_some_and(|w| w.def == d));
+        let weapon = match found.and_then(|i| kept[i].take()) {
+            Some(w) => w,
+            None => {
+                let ch = channel(d);
+                let mut w = crate::gen::Weapon::create(d, defs, c.player);
+                w.prepare_melee(defs.class(d));
+                let share = if gone[ch].is_finite() { gone[ch] } else if staying[ch].is_finite() { staying[ch] } else { 1.0 };
+                set_ammo_share(&mut w, defs, share);
+                fresh[ch].get_or_insert(d);
+                w
+            }
+        };
+        c.weapons.push(weapon);
+    }
+    for ch in 0..2 {
+        let in_channel: Vec<DefId> = c.weapons.iter().filter(|w| channel(w.def) == ch).map(|w| w.def).collect();
+        let target = was[ch].filter(|d| in_channel.contains(d)).or(fresh[ch]);
+        let index = target.and_then(|d| in_channel.iter().position(|x| *x == d)).unwrap_or(0);
+        c.selected[ch] = if in_channel.is_empty() { 0.0 } else { index as f64 };
+    }
+    c.seen.resize_with(c.weapons.len(), Seen::default);
+    c.seen.fill(Seen::default());
+    c.pending_muzzles.clear();
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2409,5 +2504,54 @@ mod tests {
             assert!((w.clip - (1.0 - w.per_shot)).abs() < 1e-6, "an ordinary outcome keeps the throw spent for weapon {weapon_idx}");
             assert!((w.heat - 0.25).abs() < 1e-6, "an ordinary outcome keeps the heat for weapon {weapon_idx}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rearm_tests {
+    use super::*;
+
+    // Rifle (channel 0, 4 clips), pistol (channel 0, bottomless), grenade (channel 1, 3 clips),
+    // award rifle (channel 0, 5 clips).
+    fn defs() -> WeaponDefs {
+        let mut defs = WeaponDefs::default();
+        for (i, (channel, rounds, ammo)) in [(0., 50., 4.), (0., 0., 0.), (1., 1., 3.), (0., 40., 5.)].into_iter().enumerate() {
+            let fields = vec![
+                ("base".into(), Js::Str("cannon".into())),
+                ("channel".into(), Js::Num(channel)),
+                ("RoundsPerClip".into(), Js::Num(rounds)),
+                ("ammo".into(), Js::Num(ammo)),
+            ];
+            defs.set(DefId(i as u32), WeaponClass::new(Rc::new(JsObj { fields, def: None })));
+        }
+        defs
+    }
+
+    #[test]
+    fn a_swap_and_back_never_raises_a_share_of_ammunition_and_keeps_the_rest() {
+        let defs = defs();
+        let mut c = Combat { player: true, ..Combat::default() };
+        super::super::weapons::arm_into(&[DefId(0), DefId(1), DefId(2)], &defs, true, &mut c.weapons);
+        // The rifle has a third of a clip and one more left (1.33 of 4: a third), the grenades two of three.
+        (c.weapons[0].clip, c.weapons[0].reserve) = (1. / 3., 1.);
+        (c.weapons[2].clip, c.weapons[2].reserve) = (1., 1.);
+        c.selected = [0., 0.];
+        let rifle = ammo_share(&c.weapons[0], &defs);
+        // A: rifle. B: the award rifle in its place.
+        assert!(rearm(&mut c, &[DefId(1), DefId(2), DefId(3)], &defs));
+        let award = ammo_share(&c.weapons[2], &defs);
+        assert!((award - rifle).abs() < 1e-9, "{award} {rifle}");
+        assert_eq!((c.weapons[0].def, c.weapons[1].def, c.weapons[2].def), (DefId(1), DefId(2), DefId(3)));
+        // The selection follows the replaced weapon to its replacement; the grenades kept theirs.
+        assert_eq!(c.selected, [1., 0.]);
+        assert_eq!((c.weapons[1].clip, c.weapons[1].reserve), (1., 1.));
+        // The award rifle fires half its rounds, then the bonus is lost: A again.
+        (c.weapons[2].clip, c.weapons[2].reserve) = (0.5, 0.);
+        let spent = ammo_share(&c.weapons[2], &defs);
+        assert!(rearm(&mut c, &[DefId(0), DefId(1), DefId(2)], &defs));
+        let back = ammo_share(&c.weapons[0], &defs);
+        assert!(back <= spent + 1e-9 && back <= rifle + 1e-9, "{back} {spent} {rifle}");
+        // Nothing to change: nothing changes.
+        assert!(!rearm(&mut c, &[DefId(0), DefId(1), DefId(2)], &defs));
     }
 }

@@ -83,6 +83,8 @@ impl RegistryInput {
             for (class, def) in entries(side.get("units")) {
                 out.classes.push(class.to_string());
                 for weapon in array(def.get("weapons")) { out.weapons.push(content_name(weapon.get("class"))?); }
+                // A 2005 soldier's award weapons, which a medal's bonus arms.
+                for weapon in array(def.get("awardWeapons")) { out.weapons.push(content_name(weapon.get("class"))?); }
             }
         }
         // Vehicle classes join the infantry names after fielded sides. The

@@ -2226,11 +2226,30 @@ fn swbf2_unit_definition_with_classes(
                 }
                 weapon
             })
-            .filter(|weapon| !starting_infantry || starting_infantry_weapon(weapon))
-            .collect();
+            .collect::<Vec<Value>>();
+        // A soldier starts with his ordinary weapons; the award weapons a medal's bonus
+        // unlocks (`MedalsTypeToUnlock` 0 and up, on the two trigger channels) are kept apart,
+        // for the battle to arm while their bonus is held.
+        let (coerced, awards): (Vec<Value>, Vec<Value>) = if starting_infantry {
+            let awards = coerced.iter().filter(|weapon| award_weapon(weapon)).cloned().collect();
+            (coerced.into_iter().filter(starting_infantry_weapon).collect(), awards)
+        } else {
+            (coerced, Vec::new())
+        };
         out.set(Rc::from("weapons"), Value::Array(Rc::new(coerced)));
+        if !awards.is_empty() {
+            out.set(Rc::from("awardWeapons"), Value::Array(Rc::new(awards)));
+        }
     }
     Value::Object(Rc::new(out))
+}
+
+/// A weapon a medal's bonus unlocks, on one of the two trigger channels.
+fn award_weapon(weapon: &Value) -> bool {
+    let channel = weapon.get("channel").filter(|v| !v.is_null());
+    let unlock = weapon.get("MedalsTypeToUnlock").filter(|v| !v.is_null()).and_then(Value::as_f64);
+    channel.is_none_or(|v| matches!(v.as_f64(), Some(0.0 | 1.0)))
+        && unlock.is_some_and(|medal| (0.0..9.0).contains(&medal) && medal.fract() == 0.0)
 }
 
 fn canonicalize_swbf2_actor_bones(actor_def: &Value) -> Value {

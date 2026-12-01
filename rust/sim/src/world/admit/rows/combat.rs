@@ -154,6 +154,9 @@ impl CombatRows {
         let weapons = def.get("weapons").filter(|value| value.truthy()).unwrap_or(&empty);
         let list = weapons.as_array().ok_or_else(|| AdmitError::Content { stage: Stage::Combat, message: "class weapons are not an array".into() })?;
         for weapon in list { self.weapon(weapon, strings)?; }
+        // A 2005 soldier's award weapons, armed while their medal's bonus is held.
+        let awards = def.get("awardWeapons").filter(|value| value.as_array().is_some_and(|a| !a.is_empty()));
+        for weapon in awards.and_then(Value::as_array).into_iter().flatten() { self.weapon(weapon, strings)?; }
         // A soldier's held rounds converge on his crosshair's point in the
         // world (combat's crosshair_aim), from his class's cameras; `bounds`
         // (the model's box) gives a droideka's blast sphere.
@@ -165,6 +168,10 @@ impl CombatRows {
             ("cameras", Some(&cameras)), ("bounds", def.get("bounds"))] {
             row.push(strings.intern_str(key).0 as f64);
             row.extend(value_words(value, strings, Some(&self.weapons)));
+        }
+        if let Some(awards) = awards {
+            row.push(strings.intern_str("awardWeapons").0 as f64);
+            row.extend(value_words(Some(awards), strings, Some(&self.weapons)));
         }
         self.calls.push(ExportCall::new("cmb_class", vec![id.0 as f64], row).with_strings(strings));
         self.sent_classes.insert(id.0);

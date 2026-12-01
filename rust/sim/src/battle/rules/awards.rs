@@ -299,6 +299,31 @@ pub(crate) fn medal_buffs(w: &mut World) {
     }
 }
 
+/// Each tick: a living person carries the weapons his held bonuses allow (the award weapon in
+/// place of the ordinary one its medal locks), re-armed when they change; a person holding no
+/// bonus and carrying no award weapon is left as his class armed him.
+pub(crate) fn medal_arsenals(w: &mut World) {
+    let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
+    let mut people = [None; 64];
+    for (slot, tally) in people.iter_mut().zip(rules.player_tallies()) {
+        *slot = Some((tally.character, tally.bonus));
+    }
+    let defs = crate::combat::module::defs_ref(&w.combat);
+    let mut want = Vec::new();
+    for (character, bonus) in people.into_iter().flatten() {
+        let store = &mut w.sim.store;
+        let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
+        let Some(unit) = store.unit.get_mut(body).filter(|u| u.alive && !u.combat.dead) else { continue };
+        let class = unit.class_def;
+        let awards = defs.awards(class);
+        if awards.is_empty() || (bonus == 0 && !unit.combat.weapons.iter().any(|w| awards.contains(&w.def))) {
+            continue;
+        }
+        defs.arsenal(class, bonus, &mut want);
+        crate::combat::combat::rearm(&mut unit.combat, &want, &defs.weapons);
+    }
+}
+
 /// The tally of `who` in `rows`, a fresh one if his place had another character's.
 pub(crate) fn tally_of(rows: &mut Vec<PlayerTally>, who: Ref<Character>) -> &mut PlayerTally {
     let index = match rows.iter().position(|row| row.character.slot == who.slot) {
