@@ -27,6 +27,9 @@ pub(super) const MAX_DELTA_BYTES: usize = 32 * 1024 * 1024;
 /// shortest-path routing so equivalent flat ground routes are preferred.
 /// How many other start hubs a soldier's route tries when a wall stands before its first one (a rule of ours).
 pub const START_TRIES: usize = 4;
+/// How near in front of a soldier a wall must stand for that rule to refuse his first start hub (metres): he is
+/// pressed on it. Other start hubs must have no wall anywhere on the way.
+pub const NEAR_WALL: f64 = 2.0;
 const JUMP_ARC_PENALTY: f64 = 2.5;
 const JET_JUMP_ARC_PENALTY: f64 = 4.0;
 
@@ -887,11 +890,11 @@ impl Swbf2Graph {
         to: Vec3,
         mask: u32,
         can_jet: bool,
-        walled: &mut dyn FnMut(Vec3) -> bool,
+        walled: &mut dyn FnMut(Vec3, bool) -> bool,
     ) -> Option<(usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach)> {
         let plain = self.best_hub_route_2d(from, to, mask, can_jet)?;
         let (s_hub, _, q, s_att, e_att) = plain;
-        if s_att.kind == 1 || q.hops == 0 || self.contains_hub_2d(s_hub, from) || !walled(self.hubs[s_hub].pos()) {
+        if s_att.kind == 1 || q.hops == 0 || self.contains_hub_2d(s_hub, from) || !walled(self.hubs[s_hub].pos(), true) {
             return Some(plain);
         }
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
@@ -919,7 +922,7 @@ impl Swbf2Graph {
                 continue;
             }
             tests += 1;
-            if !walled(self.hubs[hub].pos()) {
+            if !walled(self.hubs[hub].pos(), false) {
                 return Some((hub, e_hub, q, Swbf2Attach::default(), e_att));
             }
         }

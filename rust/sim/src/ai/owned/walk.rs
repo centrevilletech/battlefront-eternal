@@ -74,10 +74,10 @@ pub(super) fn sees_approach(world: &mut World, at: Vec3, target: Vec3) -> bool {
     length <= 0.05 || cast(world, start, delta.map(|x| x / length), length - 0.05).is_none()
 }
 
-/// Whether a wall stands between a soldier at `a` and a route point at `b`: one ray against the soldier collision
-/// from knee height at `a` to knee height over the floor found under `b` at `a`'s level. A wall (|n.y| < 0.3, the
-/// mover's own wall test) on the way blocks; a floor or ramp does not. A rule of ours, not the 2005 game's.
-pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3) -> bool {
+/// Whether a wall stands within `within` metres on the way from a soldier at `a` to a route point at `b`: one ray
+/// against the soldier collision from knee height at `a` toward knee height over the floor found under `b` at `a`'s
+/// level. A wall (|n.y| < 0.3, the mover's own wall test) blocks; a floor or ramp does not. A rule of ours.
+pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
     const KNEE: f64 = 0.6;
     if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) {
         return false;
@@ -86,7 +86,8 @@ pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3) -> bool {
     let start = Vec3::new(a.x, a.y + KNEE, a.z);
     let delta = [b.x - start.x, floor + KNEE - start.y, b.z - start.z];
     let length = v8math::hypot(v8math::hypot(delta[0], delta[2]), delta[1]);
-    length > 0.05 && cast(world, start, delta.map(|x| x / length), length).is_some_and(|hit| hit.normal.y.abs() < 0.3)
+    length > 0.05
+        && cast(world, start, delta.map(|x| x / length), v8math::min(length, within)).is_some_and(|hit| hit.normal.y.abs() < 0.3)
 }
 
 fn headroom(world: &mut World, p: Vec3) -> bool {

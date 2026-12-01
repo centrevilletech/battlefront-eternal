@@ -147,8 +147,10 @@ impl Swbf2GotoWorld for TestWorld {
         self.drives += 1;
         self.segment_clear(from, to)
     }
-    fn wall_between(&mut self, from: Vec3, to: Vec3) -> bool {
-        !self.segment_clear(from, to)
+    fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        let d = v8math::hypot(to.x - from.x, to.z - from.z);
+        let s = if d > within { within / d } else { 1. };
+        !self.segment_clear(from, Vec3::new(from.x + (to.x - from.x) * s, to.y, from.z + (to.z - from.z) * s))
     }
     fn try_crosses(
         &mut self,
@@ -920,19 +922,25 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
     let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
     assert_eq!(plain.0, 1, "the nearest arc is the passage");
-    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p| wall(p)).unwrap();
+    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
     assert_eq!(ours.0, 3, "the route starts at the open hub east of the wall");
     assert!(ours.2.reachable);
-    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_| false).unwrap();
+    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| false).unwrap();
     assert_eq!(open.0, plain.0, "no wall: the plain choice stands");
-    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_| true).unwrap();
+    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| true).unwrap();
     assert_eq!(shut.0, plain.0, "every start walled: the plain choice stands");
     // When the open hub's arc runs straight back to the walled hub (through the wall, as on Kamino's lower deck,
     // whose graph is drawn for the deck above), it would only lead the soldier back: the next hub is taken.
     let nav = plan(&format!(r#"{passage},{{"start":3,"end":1,"filterFlags":1}}"#));
     let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
-    let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p| wall(p)).unwrap();
+    let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
     assert_eq!(back.0, 2, "the open hub leading back is passed over for the far hub north");
+    // The first start hub is refused only for a wall the soldier is pressed on (within NEAR_WALL in front of him).
+    let mut world = TestWorld::new(1).with_wall(0., -5., 0., 15.);
+    let hub = Vec3::new(-1., 0., 5.);
+    assert!(world.wall_between(Vec3::new(1., 0., 5.), hub, super::graph::NEAR_WALL), "a wall a metre in front");
+    assert!(!world.wall_between(Vec3::new(4., 0., 5.), hub, super::graph::NEAR_WALL), "a wall four metres on");
+    assert!(world.wall_between(Vec3::new(4., 0., 5.), hub, f64::INFINITY), "anywhere on the way");
 }
 
 #[test]

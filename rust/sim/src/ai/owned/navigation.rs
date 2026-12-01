@@ -1718,8 +1718,8 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn line_of_walk(&mut self, from: Vec3, to: Vec3, _unit: &NavUnit) -> bool {
         super::live::crosses(self.w, from, to, 0)
     }
-    fn wall_between(&mut self, from: Vec3, to: Vec3) -> bool {
-        super::walk::wall_between(self.w, from, to)
+    fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        super::walk::wall_between(self.w, from, to, within)
     }
 }
 
@@ -1857,8 +1857,8 @@ impl Swbf2GotoWorld for World<'_> {
     fn line_of_walk(&mut self, from: Vec3, to: Vec3, _unit: &NavUnit) -> bool {
         self.env.line_of_walk(self.w, from, to)
     }
-    fn wall_between(&mut self, from: Vec3, to: Vec3) -> bool {
-        super::walk::wall_between(self.w, from, to)
+    fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        super::walk::wall_between(self.w, from, to, within)
     }
 }
 

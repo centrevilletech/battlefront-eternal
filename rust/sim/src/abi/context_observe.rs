@@ -577,8 +577,8 @@ impl Context {
             fn line_of_walk(&mut self, a: Vec3, b: Vec3, _unit: &NavUnit) -> bool {
                 crate::ai::owned::live::crosses(self.w, a, b, 0)
             }
-            fn wall_between(&mut self, a: Vec3, b: Vec3) -> bool {
-                crate::ai::owned::live::wall_between(self.w, a, b)
+            fn wall_between(&mut self, a: Vec3, b: Vec3, within: f64) -> bool {
+                crate::ai::owned::live::wall_between(self.w, a, b, within)
             }
         }
 
