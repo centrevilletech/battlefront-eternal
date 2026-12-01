@@ -250,6 +250,15 @@ impl Devices {
         self.face = Face::of(pad.vendor_id(), pad.name());
         self.name = pad.name().trim().to_owned();
         self.triggers = Default::default();
+        // gilrs files a trigger's first press at full value and then drops the value report
+        // that follows when it is equal (a trigger pulled straight to the end): start both
+        // at zero so every value reaches the gate.
+        let codes = [Button::LeftTrigger2, Button::RightTrigger2].map(|b| (b, pad.button_code(b)));
+        for (button, code) in codes {
+            if let Some(code) = code {
+                self.gilrs.update(&gilrs::Event::new(id, EventType::ButtonChanged(button, 0., code)));
+            }
+        }
         self.seat = Some(id);
     }
 
