@@ -116,6 +116,8 @@ struct Line<'a> {
     chars: [u16; 512],
     len: usize,
     discarded: usize,
+    /// A line end was passed over: a space goes before the next word.
+    gap: bool,
 }
 
 impl Write for Line<'_> {
@@ -123,13 +125,20 @@ impl Write for Line<'_> {
         let mut chars = s.chars();
         while let Some(ch) = chars.next() {
             // Line ends and other control characters draw nothing in the game's text (some of
-            // its names end in a line end); the font has no glyph for them.
+            // its names end in a line end); the font has no glyph for them. A line end inside
+            // a one-line text parts its words with a space.
             if ch.is_control() {
+                self.gap |= ch == '\n' && self.len > 0;
                 continue;
             }
-            if self.len == self.chars.len() {
-                self.discarded += 1 + chars.count();
+            let space = std::mem::take(&mut self.gap) && ch != ' ' && self.chars[self.len - 1] != glyph(self.font, ' ');
+            if self.len + usize::from(space) >= self.chars.len() {
+                self.discarded += 1 + usize::from(space) + chars.count();
                 break;
+            }
+            if space {
+                self.chars[self.len] = glyph(self.font, ' ');
+                self.len += 1;
             }
             self.chars[self.len] = glyph(self.font, ch);
             self.len += 1;
@@ -390,6 +399,7 @@ impl<'a> Painter<'a> {
             chars: [0; 512],
             len: 0,
             discarded: 0,
+            gap: false,
         };
         let _ = line.write_fmt(args);
         let text = &line.chars[..line.len.min(self.glyph_limit)];
@@ -482,6 +492,7 @@ impl<'a> Painter<'a> {
             chars: [0; 512],
             len: 0,
             discarded: 0,
+            gap: false,
         };
         let _ = line.write_fmt(args);
         let allowed = self
@@ -582,6 +593,7 @@ impl<'a> Painter<'a> {
             chars: [0; 512],
             len: 0,
             discarded: 0,
+            gap: false,
         };
         let _ = line.write_fmt(args);
         let text = &line.chars[..line.len.min(glyph_limit)];
@@ -676,6 +688,7 @@ impl<'a> Painter<'a> {
             chars: [0; 512],
             len: 0,
             discarded: 0,
+            gap: false,
         };
         let _ = line.write_fmt(args);
         let preferred_px = if role == 0 { 11. } else { 9. };
@@ -841,13 +854,16 @@ mod line_tests {
     #[test]
     fn a_name_ending_in_a_line_end_draws_no_marks() {
         let mut font = Font::default();
-        for ch in "Torpedo?".chars() {
+        for ch in "Torpedo? ".chars() {
             let glyph = Glyph { page: 0, advance: 1., bounds: [0., 0., 1., 1.], uv: [0.; 4] };
             font.glyphs.insert(u16::try_from(u32::from(ch)).unwrap(), glyph);
         }
-        let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0 };
+        let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0, gap: false };
         let _ = write!(line, "{}", "Torpedo\r\n");
-        let drawn: String = line.chars[..line.len].iter().map(|&c| char::from_u32(u32::from(c)).unwrap()).collect();
-        assert_eq!(drawn, "Torpedo");
+        let drawn = |line: &Line<'_>| -> String { line.chars[..line.len].iter().map(|&c| char::from_u32(u32::from(c)).unwrap()).collect() };
+        assert_eq!(drawn(&line), "Torpedo");
+        let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0, gap: false };
+        let _ = write!(line, "{}", "Torpedo\r\nTorpedo\r\n");
+        assert_eq!(drawn(&line), "Torpedo Torpedo");
     }
 }
