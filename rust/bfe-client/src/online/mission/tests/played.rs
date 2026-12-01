@@ -1529,6 +1529,7 @@ fn a_hero_taken_online_removes_the_soldier_without_a_death() {
     let start = Instant::now();
     let mut sent: Option<(usize, Instant)> = None;
     let mut seen = (false, false);
+    let mut last = None;
     while start.elapsed() < Duration::from_secs(330) && !(seen.0 && seen.1) {
         for (i, player) in [&mut first, &mut second].into_iter().enumerate() {
             let alive = player.receiver.own.alive;
@@ -1543,9 +1544,14 @@ fn a_hero_taken_online_removes_the_soldier_without_a_death() {
                     let _ = player.endpoint.flush();
                     sent = Some((i, Instant::now()));
                 }
-                Some((who, _)) if who == i => {
+                Some((who, at)) if who == i => {
                     seen.0 |= own == Some(true);
                     seen.1 |= !player.receiver.own.alive;
+                    let now = (own, player.receiver.own.alive, player.receiver.own.generation);
+                    if last != Some(now) {
+                        eprintln!("HERO ACCEPT after {:.2}s: offer {own:?} alive {} generation {}", at.elapsed().as_secs_f64(), now.1, now.2);
+                        last = Some(now);
+                    }
                 }
                 _ => {}
             }
