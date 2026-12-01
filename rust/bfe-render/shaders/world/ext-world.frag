@@ -416,7 +416,15 @@ void main() {
     vec2 bumpDy = dFdy(vUv);
   #endif
   #ifdef FAR
-    if (vDepth < fade.x) discard;
+    // The far image fills what the near scene leaves out. A longer view
+    // distance moves the near scene's fade out, but geometry that exists
+    // only in the far scene (a sinkhole's outer walls) has no near copy:
+    // it keeps drawing from the map's own near-scene start.
+    float farStart = fade.x;
+    #ifdef EXTENDED_LIGHT
+      if (bfeLocalMeta.z > 0.0) farStart = min(farStart, bfeLocalMeta.z);
+    #endif
+    if (vDepth < farStart) discard;
   #endif
   #ifdef TERRAIN
     vec2 ground = vWorld.xz;

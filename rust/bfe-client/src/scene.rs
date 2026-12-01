@@ -2132,6 +2132,13 @@ impl Scene {
     /// The view distance: returns the near fade and the near projection's far plane.
     pub fn set_view_distance(&mut self, choice: &str) -> ([f64; 2], f64) {
         self.distance_scale = match choice { "far" => 2., "max" => 4., _ => 1. };
+        // A 2005 world's far image keeps drawing from the map's own near-scene
+        // start: geometry that exists only in the far scene has no near copy
+        // to stand in for it when a longer view distance moves the fade out.
+        if let Some(l2) = &mut self.light2_data {
+            l2[shader::LIGHT2_LOCAL_META + 2] = self.near_range[0];
+            self.bridge.r.core.set_light2(l2);
+        }
         let far = self.far_reach * self.distance_scale;
         let near = self.far_near;
         self.far_projection[10] = -(far + near) / (far - near);
