@@ -176,7 +176,7 @@ fn corners(points: &[P]) -> Vec<bool> {
             if turn[i] >= CORNER_COS {
                 return false;
             }
-            // The sharpest point of the turn only (the first of equals).
+            // The sharpest point of the turn only (the earliest of equals).
             let (ahead, close_ahead) = walk.run(i, arm, arm, true, &none);
             let (behind, close_behind) = walk.run(i, arm, arm, false, &none);
             let sharper = |j: &usize| turn[*j] < turn[i] || (turn[*j] == turn[i] && *j < i);

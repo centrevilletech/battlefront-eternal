@@ -383,7 +383,7 @@ impl Preview {
         let due = ((self.clock * 60.).floor() as u32).saturating_add(1);
         while self.tick < due {
             self.tick += 1;
-            // The first drawn pose stands idle: the stage fits the body's size to it.
+            // The opening drawn pose stands idle: the stage fits the body's size to it.
             if !changed {
                 step_reload(&mut self.reload, &mut self.highlight, self.tick, class);
             }
