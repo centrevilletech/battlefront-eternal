@@ -47,27 +47,32 @@ impl Battle {
     }
 
     fn start_mode(mode: &str, class: &str, bots: u32, flying: Flying) -> Self {
+        Self::start_on(("spa6", "cw", "rep"), mode, class, bots, flying).unwrap()
+    }
+
+    fn start_on((map, era, side): (&str, &str, &str), mode: &str, class: &str, bots: u32, flying: Flying) -> Result<Self, String> {
         let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
         let options = Options {
-            family: GameFamily::Swbf2, mode: mode.into(), practice_target: None, map: "spa6".into(),
-            side: "rep".into(), unit: Some(class.into()), seed: 81, heroes: false, enhanced: false,
+            family: GameFamily::Swbf2, mode: mode.into(), practice_target: None, map: map.into(),
+            side: side.into(), unit: Some(class.into()), seed: 81, heroes: false, enhanced: false,
             name: None, bots: Bots::default(),
         };
         let selection = MissionSelection {
-            family: GameFamily::Swbf2, map: "spa6".into(), era: "cw".into(), mode: mode.into(), seed: 81,
+            family: GameFamily::Swbf2, map: map.into(), era: era.into(), mode: mode.into(), seed: 81,
         };
         let mut world = World::new();
         let preferences = MissionPreferences { bots_per_team: Some(bots), direct_spawn: true, ..Default::default() };
-        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences)
+            .map_err(|e| format!("{e:?}"))?;
         world.step_init(&admitted.setup);
         if flying == Flying::Nobody {
             assert!(world.space_set_pilots_disabled(true));
         }
         println!("SORTIE class={class} bots={bots} flying={flying:?} notify={:?}", world.space_pilot_notify_radius());
-        Battle {
+        Ok(Battle {
             world, admitted, tick: 0, flying, human_hits: Vec::new(),
             clock: WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() },
-        }
+        })
     }
 
     fn advance(&mut self) {
@@ -1080,6 +1085,108 @@ fn prepared_parked_craft_drawn_gaps() {
                     landed.map_or("-".into(), |h| format!("{:+6.3}", h + bottom)),
                     root_moves[0], root_moves[1],
                 );
+            }
+        }
+    }
+}
+
+/// The prepared Space Assault missions with their sides and their two soldier
+/// classes each.
+const SPACE_MISSIONS: [(&str, &str); 6] = [("spa1", "gcw"), ("spa3", "cw"), ("spa6", "cw"), ("spa7", "cw"), ("spa8", "gcw"), ("spa9", "gcw")];
+
+fn space_classes(era: &str) -> [(&'static str, [&'static str; 2]); 2] {
+    if era == "cw" {
+        [("rep", ["rep_inf_ep3_pilot", "rep_inf_ep3_marine"]), ("cis", ["cis_inf_pilot", "cis_inf_marine"])]
+    } else {
+        [("all", ["all_inf_pilot", "all_inf_marine"]), ("imp", ["imp_inf_pilot", "imp_inf_marine"])]
+    }
+}
+
+fn put_soldier(world: &mut World, unit: Ref<Unit>, at: [f64; 3]) {
+    if let Some(crate::gen::UnitBody::Soldier(body)) = world.sim.store.unit.get_mut(unit).map(|u| &mut u.soldier) {
+        body.previous = at;
+        body.position = at;
+        body.settled = at;
+        body.velocity = [0.; 3];
+    }
+}
+
+// Measurement, not a check: on every prepared Space Assault mission, for each
+// side and soldier class, the player stands at the exit point of each parked
+// craft and presses use through the same calls the player's key goes through.
+// One BOARD line per craft: its class, team, pad, distance from the player's
+// spawn, and yes or the reason for no.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_boarding_matrix() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    let modes = std::env::var("BFE_BOARD_MODES").unwrap_or_else(|_| "ass,1flag".into());
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        for mode in modes.split(',') {
+            for (side, classes) in space_classes(era) {
+                for class in classes {
+                    let mut b = match Battle::start_on((map, era, side), mode, class, 0, Flying::Nobody) {
+                        Ok(b) => b,
+                        Err(e) => { println!("BOARD {map} {mode} {side} {class} admission failed: {e}"); continue }
+                    };
+                    for _ in 0..3 {
+                        b.advance();
+                    }
+                    let Some(key) = b.world.space_player_unit(b.admitted.handles.player) else {
+                        println!("BOARD {map} {mode} {side} {class} no player unit");
+                        continue;
+                    };
+                    let team = key.validate(&b.world.sim.store).map(|u| u.team as i32).unwrap_or(-1);
+                    let spawn = b.world.space_unit_position(key.reference()).unwrap();
+                    let parked: Vec<usize> = b.world.space().unwrap().fighters.iter()
+                        .filter(|f| f.alive && f.state == SpaceFlightState::Landed).map(|f| f.id).collect();
+                    let (mut home_yes, mut home_all) = (0, 0);
+                    for id in parked {
+                        let (cls, craft_team, pad, exit, from_spawn) = {
+                            let space = b.world.space().unwrap();
+                            let f = &space.fighters[id];
+                            let p = &space.profiles[f.profile_index];
+                            let pad = space.pads.get(f.pad_index).map_or(String::from("-"), |p| format!("{}(team {}) pad_y={:.2} deck_y={:.2}", p.name, p.team, p.position[1], p.floor_y));
+                            let pad = format!("{pad} craft_y={:.2}", f.position[1]);
+                            (p.class_name.clone(), f.team, pad, f.dismount_position(p), distance(spawn, f.position))
+                        };
+                        // Dropped beside the craft, the soldier settles on whatever deck is there.
+                        put_soldier(&mut b.world, key.reference(), [exit[0], exit[1] + 0.5, exit[2]]);
+                        for _ in 0..90 {
+                            b.world.space_drive_unit(key.reference(), None, 0., 0., false, None).unwrap();
+                            b.advance();
+                        }
+                        let exit = b.world.space_unit_position(key.reference()).unwrap();
+                        let pad = format!("{pad} feet_y={:.2}", exit[1]);
+                        let nearest = b.world.space_nearest_boardable(exit, team);
+                        let result = match nearest {
+                            None if craft_team != team => "no: craft team".to_string(),
+                            None => "no: nothing boardable".to_string(),
+                            Some(n) => match b.world.space_board_person(&key, n) {
+                                Some(seat) => {
+                                    let r = if seat.fighter == id { format!("yes seat {}", seat.seat) } else { format!("other craft {n}") };
+                                    assert!(b.world.space_leave_seat(seat).is_some());
+                                    r
+                                }
+                                None if n != id => format!("no: nearest is craft {n}"),
+                                None => "no: reach".to_string(),
+                            },
+                        };
+                        let home = from_spawn < 300.;
+                        if home {
+                            home_all += 1;
+                            home_yes += usize::from(result.starts_with("yes"));
+                        }
+                        println!("BOARD {map} {mode} {side} {class} player_team={team} craft={id} {cls} craft_team={craft_team} pad={pad} from_spawn={from_spawn:.0} home={home} -> {result}");
+                    }
+                    println!("BOARDSUM {map} {mode} {era} {side} {class} player_team={team} home_boardable={home_yes}/{home_all}");
+                }
             }
         }
     }
