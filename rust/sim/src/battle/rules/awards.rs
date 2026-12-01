@@ -340,6 +340,7 @@ pub(crate) fn medal_arsenals(w: &mut World) {
     let people: Vec<_> = rules.player_tallies().iter().map(|tally| (tally.character, tally.bonus)).collect();
     let defs = crate::combat::module::defs_ref(&w.combat);
     let mut want = Vec::new();
+    let mut rearmed = Vec::new();
     for (character, bonus) in people {
         let store = &mut w.sim.store;
         let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
@@ -350,7 +351,13 @@ pub(crate) fn medal_arsenals(w: &mut World) {
             continue;
         }
         defs.arsenal(class, bonus, &mut want);
-        crate::combat::combat::rearm(&mut unit.combat, &want, &defs.weapons);
+        if crate::combat::combat::rearm(&mut unit.combat, &want, &defs.weapons) {
+            rearmed.push((body, unit.combat.weapons.len()));
+        }
+    }
+    for (body, count) in rearmed {
+        crate::units::f3::sync_rearmed_in(&mut w.units, body, count);
+        crate::units::f3::changed_in(w, body);
     }
 }
 

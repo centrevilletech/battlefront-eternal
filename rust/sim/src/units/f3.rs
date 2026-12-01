@@ -1154,6 +1154,34 @@ pub(crate) fn arsenal_reset_in(units: &mut super::owner::Units, id: u32) {
     if active_in(units) { units.state.as_mut().expect("prepared unit service").arsenals[id as usize] = units.state.as_mut().expect("prepared unit service").arsenals[id as usize].wrapping_add(1); }
 }
 
+/// Synchronizes a living unit's random bindings and delta publication cache
+/// after a medal re-arm changes its arsenal (for example when Demolition
+/// appends Remote Rockets without locking the ordinary launcher).
+pub(crate) fn sync_rearmed_in(units: &mut super::owner::Units, reference: Ref<Unit>, weapons: usize) {
+    let Some(state) = units.state.as_mut() else { return };
+    let slot = reference.slot as usize;
+    if slot < state.arsenals.len() {
+        state.arsenals[slot] = state.arsenals[slot].wrapping_add(1);
+    }
+    if let Some(row) = state.random_bindings.get_mut(slot) {
+        let stream = row.iter().skip(1).copied().find(|&id| id != NO_STREAM).unwrap_or(NO_STREAM);
+        if row.len() < weapons + 1 {
+            row.resize(weapons + 1, stream);
+        }
+    }
+    if let Some(cache) = state.publication.get_mut(slot) {
+        let words = crate::store::block::HEADER
+            + F3Publication::WORDS
+            + weapons * F3WeaponView::WORDS
+            + F3ControlView::WORDS;
+        if cache.next.words.capacity() < words {
+            *cache = crate::vehicles::f2_delta::Cache::borrowed(words);
+        } else {
+            cache.invalidate();
+        }
+    }
+}
+
 // Game.step increments the dormant viewpoint before AI can observe shapes.
 // The native world driver calls this at that slot; its host only consumes
 // the touched publication, so no setter export reenters the driver.

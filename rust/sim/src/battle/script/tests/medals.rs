@@ -190,3 +190,13 @@ fn demolition_counts_critical_rocket_kills_of_enemy_vehicles_only() {
     }
     assert_eq!(demolition(&w), (4, 1));
 }
+
+#[test]
+fn an_appended_award_weapon_extends_random_bindings_and_draws_without_panicking() {
+    let mut w = combat_arena();
+    let (player, _) = member(&mut w, 1., true);
+    let start = w.sim.store.unit.get(player).unwrap().combat.weapons.len();
+    crate::units::f3::sync_rearmed_in(&mut w.units, player, start + 1);
+    let draw = crate::units::f3::random_draw_in(&mut w.units, player, Some(start as u32));
+    assert!((0.0..1.0).contains(&draw));
+}

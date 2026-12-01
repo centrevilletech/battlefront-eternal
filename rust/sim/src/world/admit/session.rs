@@ -238,7 +238,11 @@ fn census(world: &World, cx: &Cx, values: &DefinitionValues) -> crate::wire::bou
 fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::wire::bounds::Producer> {
     use crate::wire::bounds::{json_field_largest, summaries, unit_field_largest, Producer};
     let weapons = cx.defs.classes.iter().filter(|c| c.record.get("base").and_then(ContentValue::as_str) == Some("soldier"))
-        .map(|c| c.weapons.len().min(12)).max().unwrap_or(0);
+        .map(|c| {
+            let awards = c.record.get("awardWeapons").and_then(ContentValue::as_array).map_or(0, <[ContentValue]>::len);
+            (c.weapons.len() + awards).min(12)
+        })
+        .max().unwrap_or(0);
     let (animations, traps) = crate::battle::f4_live::census_counts_in(&world.battle);
     let props = crate::units::f3_props::census_count_in(&world.units);
     let store = &world.sim.store;
