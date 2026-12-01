@@ -82,15 +82,16 @@ pub fn map_rules(world: &Value) -> Result<String, AdmitError> {
         // Battlefront II: only the regions the mission script names are deadly (AddDeathRegion), and a
         // region named `damageregion ...` hurts what stands in it.
         let regions = world.get("regions").and_then(Value::as_array).unwrap_or(&[]);
-        let max_regions = bfe_content::regions::MAX_REGIONS;
-        let max_name = bfe_content::regions::MAX_REGION_NAME_LEN;
-        let named = |damage: bool| array(regions.iter().take(max_regions).filter(|r| r.get("name").and_then(Value::as_str).is_some_and(|n|
-            n.len() <= max_name && n.split_ascii_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("damageregion")) == damage)).cloned());
+        bfe_content::regions::validate_region_limits(regions, "regions").map_err(error)?;
+        let named = |damage: bool| array(regions.iter().filter(|r| r.get("name").and_then(Value::as_str).is_some_and(|n|
+            n.split_ascii_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("damageregion")) == damage)).cloned());
         return json(&object([
             ("water", Some(water)), ("damageRegions", Some(named(true))), ("scriptRegions", Some(named(false))),
             ("scriptedDeath", world.get("mission").and_then(|m| m.get("deathRegions")).cloned()),
         ]));
     }
+    let death_regions = world.get("deathRegions").and_then(Value::as_array).unwrap_or(&[]);
+    bfe_content::regions::validate_region_limits(death_regions, "deathRegions").map_err(error)?;
     json(&object([
         ("water", Some(water)), ("deathRegions", world.get("deathRegions").cloned()),
         ("mission", Some(object([("deathRegions", world.get("mission").and_then(|m| m.get("deathRegions")).cloned())]))),
@@ -518,4 +519,39 @@ pub fn retain_holders(cx: &mut Cx) -> Result<(), AdmitError> {
     holders.extend(cx.holders.iter().filter(|holder| matches!(holder, Holder::Turret { .. })).cloned());
     cx.holders = holders;
     Ok(())
+}
+
+#[cfg(test)]
+mod region_limit_tests {
+    use super::*;
+
+    #[test]
+    fn map_rules_rejects_over_cap_regions_without_truncating() {
+        let mut over = Vec::new();
+        for i in 0..=bfe_content::regions::MAX_REGIONS {
+            over.push(object([
+                ("name", Some(Value::str(&format!("r{i}")))),
+                ("type", Some(Value::str("box"))),
+                ("size", Some(array(vec![number(1.0), number(1.0), number(1.0)]))),
+                ("center", Some(array(vec![number(0.0), number(0.0), number(0.0)]))),
+            ]));
+        }
+        let world_over = object([
+            ("family", Some(Value::str("swbf2"))),
+            ("regions", Some(array(over))),
+        ]);
+        assert!(map_rules(&world_over).is_err(), "map_rules must refuse > MAX_REGIONS instead of silently truncating");
+
+        let long_name = "a".repeat(bfe_content::regions::MAX_REGION_NAME_LEN + 1);
+        let world_long = object([
+            ("family", Some(Value::str("swbf2"))),
+            ("regions", Some(array(vec![object([
+                ("name", Some(Value::str(&long_name))),
+                ("type", Some(Value::str("box"))),
+                ("size", Some(array(vec![number(1.0), number(1.0), number(1.0)]))),
+                ("center", Some(array(vec![number(0.0), number(0.0), number(0.0)]))),
+            ])]))),
+        ]);
+        assert!(map_rules(&world_long).is_err(), "map_rules must refuse > MAX_REGION_NAME_LEN instead of silently dropping");
+    }
 }

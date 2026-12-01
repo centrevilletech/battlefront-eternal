@@ -11,6 +11,22 @@ pub const MAX_REGIONS: usize = 512;
 /// Maximum region name length in bytes (largest shipped map: 92 bytes on mus1).
 pub const MAX_REGION_NAME_LEN: usize = 256;
 
+/// Enforce [`MAX_REGIONS`] and [`MAX_REGION_NAME_LEN`] identically across content loading and
+/// simulation admission so neither path silently truncates or disagrees on valid maps.
+pub fn validate_region_limits(regions: &[Value], label: &str) -> Result<(), String> {
+    if regions.len() > MAX_REGIONS {
+        return Err(format!("{label}: too many regions ({} > {MAX_REGIONS})", regions.len()));
+    }
+    for (i, reg) in regions.iter().enumerate() {
+        if let Some(name) = reg.get("name").and_then(Value::as_str) {
+            if name.len() > MAX_REGION_NAME_LEN {
+                return Err(format!("{label}[{i}]: region name too long ({} > {MAX_REGION_NAME_LEN})", name.len()));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct BuiltRegion {
     pub kind: Option<Value>,
@@ -189,9 +205,6 @@ impl DamageRegion {
     /// The region's settings from its name, or None when it is no damage region.
     pub fn from_region(region: &Value) -> Option<DamageRegion> {
         let name = region.get("name").and_then(Value::as_str)?;
-        if name.len() > MAX_REGION_NAME_LEN {
-            return None;
-        }
         let mut words = name.split_ascii_whitespace();
         if !words.next()?.eq_ignore_ascii_case("damageregion") {
             return None;
@@ -221,32 +234,27 @@ impl DamageRegion {
     }
 }
 
-/// The world's damage regions (`damageRegions`), in its order, capped at [`MAX_REGIONS`].
+/// The world's damage regions (`damageRegions`), in its order.
 pub fn damage_regions(world: &Value) -> Vec<DamageRegion> {
     world
         .get("damageRegions")
         .and_then(Value::as_array)
         .unwrap_or(&[])
         .iter()
-        .take(MAX_REGIONS)
         .filter_map(DamageRegion::from_region)
         .collect()
 }
 
 /// The world's named regions a mission script may make deadly (`scriptRegions`): each lower-cased name and
-/// its region, in the world's order, capped at [`MAX_REGIONS`] and [`MAX_REGION_NAME_LEN`].
+/// its region, in the world's order.
 pub fn script_regions(world: &Value) -> Vec<(String, BuiltRegion)> {
     world
         .get("scriptRegions")
         .and_then(Value::as_array)
         .unwrap_or(&[])
         .iter()
-        .take(MAX_REGIONS)
         .filter_map(|region| {
             let name = region.get("name").and_then(Value::as_str)?;
-            if name.len() > MAX_REGION_NAME_LEN {
-                return None;
-            }
             Some((name.to_ascii_lowercase(), build_region(region)))
         })
         .collect()

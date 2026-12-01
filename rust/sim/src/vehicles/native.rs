@@ -591,9 +591,13 @@ pub struct MapRules {
     pub damage: Vec<bfe_content::regions::DamageRegion>,
     /// Union world-space axis-aligned bounds of all active damage regions, for fast rejection.
     pub damage_bounds: Option<([f64; 3], [f64; 3])>,
+    /// True if any positive-rate damage region had overflowing world-space bounds and must bypass AABB rejection.
+    pub damage_unbounded: bool,
     /// Battlefront II (2005): the world's named regions a mission script may make deadly.
     pub named: Vec<(String, BuiltRegion)>,
-    /// The named regions the mission script has made deadly (AddDeathRegion), at most [`SCRIPTED_DEATH`].
+    /// Active AddDeathRegion calls (at most [`SCRIPTED_DEATH`]), matching setup's 32-slot count.
+    pub scripted_names: Vec<String>,
+    /// Deduplicated indices into [`Self::named`] for every region matching [`Self::scripted_names`].
     pub scripted: Vec<usize>,
 }
 
@@ -629,11 +633,15 @@ impl MapRules {
         let regions = bfe_content::regions::death_regions(map).into_iter().map(|(_, built)| built).collect();
         let damage = bfe_content::regions::damage_regions(map);
         let mut damage_bounds: Option<([f64; 3], [f64; 3])> = None;
+        let mut damage_unbounded = false;
         for d in &damage {
             if !(d.rate > 0.0 && d.rate.is_finite() && d.scales.iter().any(|&s| s > 0.0 && s.is_finite())) {
                 continue;
             }
-            let Some((lo, hi)) = d.built.bounds else { continue };
+            let Some((lo, hi)) = d.built.bounds else {
+                damage_unbounded = true;
+                continue;
+            };
             damage_bounds = Some(match damage_bounds {
                 None => (lo, hi),
                 Some((mut u_lo, mut u_hi)) => {
@@ -646,7 +654,18 @@ impl MapRules {
             });
         }
         let named = bfe_content::regions::script_regions(map);
-        let mut rules = MapRules { water, level: f64::NAN, kill_y, regions, damage, damage_bounds, named, scripted: Vec::new() };
+        let mut rules = MapRules {
+            water,
+            level: f64::NAN,
+            kill_y,
+            regions,
+            damage,
+            damage_bounds,
+            damage_unbounded,
+            named,
+            scripted_names: Vec::new(),
+            scripted: Vec::new(),
+        };
         for name in map.get("scriptedDeath").and_then(Value::as_array).unwrap_or(&[]) {
             if let Some(name) = name.as_str() {
                 let _ = rules.script_death_region(name, true);
@@ -667,23 +686,25 @@ impl MapRules {
     }
 
     /// AddDeathRegion(name) (`add`) and RemoveRegion(name): a 2005 mission script makes every world region of
-    /// that name deadly, or no longer deadly. The game holds at most [`SCRIPTED_DEATH`] active entries and
-    /// refuses an unknown name or an addition that would exceed the cap; a removal drops every entry of the name.
+    /// that name deadly, or no longer deadly. Both setup and runtime count active calls against [`SCRIPTED_DEATH`]
+    /// (32), so duplicate world regions sharing one name consume one slot while all matching boxes toggle together.
     pub fn script_death_region(&mut self, name: &str, add: bool) -> Result<(), ScriptRegionError> {
-        let count = self.named.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).count();
-        if count == 0 {
+        let has_match = self.named.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
+        if !has_match {
             return Err(ScriptRegionError::UnknownName);
         }
         if add {
-            if self.scripted.len() + count > SCRIPTED_DEATH {
+            if self.scripted_names.len() >= SCRIPTED_DEATH {
                 return Err(ScriptRegionError::LimitReached);
             }
+            self.scripted_names.push(name.to_ascii_lowercase());
             for (i, (n, _)) in self.named.iter().enumerate() {
-                if n.eq_ignore_ascii_case(name) {
+                if n.eq_ignore_ascii_case(name) && !self.scripted.contains(&i) {
                     self.scripted.push(i);
                 }
             }
         } else {
+            self.scripted_names.retain(|n| !n.eq_ignore_ascii_case(name));
             let named = &self.named;
             self.scripted.retain(|&i| !named[i].0.eq_ignore_ascii_case(name));
         }
@@ -697,14 +718,16 @@ impl MapRules {
         if !(r > 0.0 && r.is_finite()) {
             return 0.0;
         }
-        let Some(union) = self.damage_bounds else { return 0.0 };
-        if !sphere_hits_bounds(union, c, r) {
-            return 0.0;
+        if !self.damage_unbounded {
+            let Some(union) = self.damage_bounds else { return 0.0 };
+            if !sphere_hits_bounds(union, c, r) {
+                return 0.0;
+            }
         }
         for d in &self.damage {
             let rate = d.rate_for(kind);
             if rate > 0.0
-                && d.built.bounds.is_some_and(|b| sphere_hits_bounds(b, c, r))
+                && d.built.bounds.is_none_or(|b| sphere_hits_bounds(b, c, r))
                 && sphere_in_region(&d.built, c, r)
             {
                 return rate;
@@ -957,7 +980,7 @@ mod swbf2_region_tests {
         for _ in 1..SCRIPTED_DEATH {
             assert_eq!(r.script_death_region("fall", true), Ok(()));
         }
-        assert_eq!(r.scripted.len(), SCRIPTED_DEATH);
+        assert_eq!(r.scripted_names.len(), SCRIPTED_DEATH);
         assert_eq!(r.script_death_region("fall", true), Err(ScriptRegionError::LimitReached));
         assert!(!r.in_death_region(&Vector3::new(1.0, -6.0, 1.0)), "under the box and above the kill height");
         assert!(r.in_death_region(&Vector3::new(1.0, -111.0, 1.0)));
@@ -1093,6 +1116,32 @@ mod swbf2_region_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn thirty_two_setup_death_regions_with_duplicates_all_activate() {
+        // Setup allows 32 AddDeathRegion calls; when one name has 4 duplicate boxes (like yav1's death6),
+        // runtime admission must activate all 32 names (all 35 boxes) without silently dropping later names.
+        let mut regs = Vec::new();
+        let mut names = Vec::new();
+        for box_i in 0..4 {
+            regs.push(format!(r#"{{"name":"death0","type":"box","size":[2,2,2],"center":[{},0,0]}}"#, box_i * 10));
+        }
+        names.push("\"death0\"".to_string());
+        for i in 1..SCRIPTED_DEATH {
+            regs.push(format!(r#"{{"name":"death{i}","type":"box","size":[2,2,2],"center":[{},50,0]}}"#, i * 10));
+            names.push(format!("\"death{i}\""));
+        }
+        let json = format!(r#"{{"scriptRegions":[{}],"scriptedDeath":[{}]}}"#, regs.join(","), names.join(","));
+        let mut r = rules(&json);
+        for box_i in 0..4 {
+            assert!(r.in_death_region(&Vector3::new((box_i * 10) as f64, 0.0, 0.0)), "duplicate box {box_i} of death0 must be deadly");
+        }
+        for i in 1..SCRIPTED_DEATH {
+            assert!(r.in_death_region(&Vector3::new((i * 10) as f64, 50.0, 0.0)), "setup death region {i} must not be silently dropped");
+        }
+        // 33rd call at runtime must report LimitReached.
+        assert_eq!(r.script_death_region("death0", true), Err(ScriptRegionError::LimitReached));
     }
 }
 

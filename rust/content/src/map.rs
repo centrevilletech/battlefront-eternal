@@ -408,17 +408,12 @@ fn validate_spawns_strict(spawns: &Object, label: &str) -> Result<(), String> {
 }
 
 fn validate_regions_strict(regions: &[Value], label: &str) -> Result<(), String> {
-    if regions.len() > crate::regions::MAX_REGIONS {
-        return Err(format!("{label}: too many regions ({} > {})", regions.len(), crate::regions::MAX_REGIONS));
-    }
+    crate::regions::validate_region_limits(regions, label)?;
     for (i, reg) in regions.iter().enumerate() {
         let obj = reg
             .as_object()
             .ok_or_else(|| format!("{label}[{i}]: expected region object"))?;
         let rname = obj.get("name").and_then(Value::as_str).unwrap_or("(unnamed)");
-        if rname.len() > crate::regions::MAX_REGION_NAME_LEN {
-            return Err(format!("{label}[{i}]: region name too long ({} > {})", rname.len(), crate::regions::MAX_REGION_NAME_LEN));
-        }
         if let Some(sz) = obj.get("size").filter(|v| !v.is_null()) {
             let size = read_vec3_strict(Some(sz), [0.0; 3], &format!("{label}[{i}] '{rname}'.size"))?;
             if size.iter().any(|n| *n < 0.0) { return Err(format!("{label}[{i}]: negative region size")); }
@@ -2672,17 +2667,13 @@ mod tests {
         let one = crate::json::parse(r#"{"name":"r","type":"box","size":[1,1,1],"center":[0,0,0]}"#).unwrap();
         let at_cap: Vec<Value> = vec![one.clone(); crate::regions::MAX_REGIONS];
         assert!(validate_regions_strict(&at_cap, "regions").is_ok());
+        assert!(crate::regions::validate_region_limits(&at_cap, "regions").is_ok());
         let over_cap: Vec<Value> = vec![one; crate::regions::MAX_REGIONS + 1];
         assert!(validate_regions_strict(&over_cap, "regions").is_err(), "over-cap regions must be rejected");
+        assert!(crate::regions::validate_region_limits(&over_cap, "regions").is_err());
         let long_name = "a".repeat(crate::regions::MAX_REGION_NAME_LEN + 1);
         let long_reg = crate::json::parse(&format!(r#"{{"name":"{long_name}","type":"box","size":[1,1,1],"center":[0,0,0]}}"#)).unwrap();
-        assert!(validate_regions_strict(&[long_reg], "regions").is_err(), "over-cap region name must be rejected");
-
-        let dmg_world = crate::json::parse(&format!(
-            r#"{{"damageRegions":[{{"name":"damageregion damagerate=10 personscale=1 {pad}","type":"box","size":[1,1,1],"center":[0,0,0]}}],"scriptRegions":[{{"name":"{long_name}","type":"box","size":[1,1,1],"center":[0,0,0]}}]}}"#,
-            pad = "x".repeat(crate::regions::MAX_REGION_NAME_LEN),
-        )).unwrap();
-        assert!(crate::regions::damage_regions(&dmg_world).is_empty());
-        assert!(crate::regions::script_regions(&dmg_world).is_empty());
+        assert!(validate_regions_strict(std::slice::from_ref(&long_reg), "regions").is_err(), "over-cap region name must be rejected");
+        assert!(crate::regions::validate_region_limits(&[long_reg], "regions").is_err());
     }
 }

@@ -592,8 +592,9 @@ fn remove_region_removes_space_landing_region_and_mid_tick_toggles_report_limit(
     callback(&mut w, 40, |_, actions| {
         assert_eq!(actions.script_death_region("hangar_bay", false), Ok(()));
         assert_eq!(actions.script_death_region("pit", true), Ok(()));
-        // 16 calls x 2 duplicate regions = 32 entries (the cap); the next call must return LimitReached.
-        for _ in 1..16 {
+        // 32 calls (matching setup's 32-call cap) fill the table even when "pit" has 2 duplicate boxes;
+        // the 33rd call must return LimitReached.
+        for _ in 1..crate::vehicles::native::SCRIPTED_DEATH {
             assert_eq!(actions.script_death_region("pit", true), Ok(()));
         }
         assert_eq!(actions.script_death_region("pit", true), Err(crate::battle::rules::events::RuleError::LimitReached));
@@ -603,7 +604,8 @@ fn remove_region_removes_space_landing_region_and_mid_tick_toggles_report_limit(
     let map = w.fleet.map.as_ref().unwrap();
     assert!(map.in_death_region(&three::Vector3::new(0.0, 0.0, 0.0)));
     assert!(map.in_death_region(&three::Vector3::new(50.0, 0.0, 0.0)));
-    assert_eq!(map.scripted.len(), crate::vehicles::native::SCRIPTED_DEATH);
+    assert_eq!(map.scripted_names.len(), crate::vehicles::native::SCRIPTED_DEATH);
+    assert_eq!(map.scripted.len(), 2);
 }
 
 #[test]
