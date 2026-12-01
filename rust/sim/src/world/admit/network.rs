@@ -276,7 +276,7 @@ impl Context {
             let Some(character) = crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, &handle) else {
                 return false;
             };
-            w.change_unit_at_post(character, class).is_some()
+            w.change_unit_at_post(character, class).is_ok()
         })
     }
 

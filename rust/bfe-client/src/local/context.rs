@@ -310,7 +310,7 @@ impl Engine for Native {
     fn change_unit_at_post(&mut self, class: &str) -> Result<Option<String>, String> {
         self.context
             .value
-            .owned(|w| w.change_local_unit_at_post(class))
+            .owned(|w| w.change_local_unit_at_post(class).map_err(|why| eprintln!("post change refused: {why}")).ok())
             .map_err(|e| e.to_string())
     }
     // The admission's own impact rule export, run again on the live world.

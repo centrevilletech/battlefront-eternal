@@ -52,46 +52,53 @@ pub fn facing(at: &Vector3, look: &Vector3, centre: &Vector3) -> bool {
 
 /// The living soldier a human may change, and the post he may change at: none for a bot, a hero, a soldier in
 /// a seat or out of every post that allows it.
-pub fn post_for(w: &World, character: Ref<Character>) -> Option<(Ref<Unit>, StrId)> {
+pub fn post_for(w: &World, character: Ref<Character>) -> Result<(Ref<Unit>, StrId), &'static str> {
     let s = &w.sim.store;
-    let c = s.character.get(character).filter(|c| c.human && c.hero != Some(true))?;
-    let unit = c.unit?;
-    let u = s.unit.get(unit).filter(|u| u.alive && !u.combat.dead && u.seat.is_none() && !u.hero)?;
-    if !matches!(u.soldier, UnitBody::Soldier(_)) && !matches!(u.soldier, UnitBody::Droideka(_)) {
-        return None;
+    let c = s.character.get(character).ok_or("no character")?;
+    if !c.human || c.hero == Some(true) {
+        return Err("not a human trooper");
+    }
+    let unit = c.unit.ok_or("no soldier")?;
+    let u = s.unit.get(unit).ok_or("no soldier")?;
+    if !u.alive || u.combat.dead || u.seat.is_some() || u.hero {
+        return Err("not a living trooper on foot");
     }
     let (at, look) = (u.position(), u.forward_on_foot());
-    s.command_posts
-        .posts
-        .iter()
-        .filter_map(|&r| s.post.get(r))
-        .find(|post| may_change_at(post, u.team, &at, &look))
-        .map(|post| (unit, post.name))
+    let posts = || s.command_posts.posts.iter().filter_map(|&r| s.post.get(r));
+    if let Some(post) = posts().find(|post| may_change_at(post, u.team, &at, &look)) {
+        return Ok((unit, post.name));
+    }
+    Err(if !posts().any(|post| post.active && post.team == u.team && super::super::posts::contains(post, &at)) {
+        "in no capture region of a post his team holds"
+    } else {
+        "not facing the post"
+    })
 }
 
 impl World {
-    /// The Instant Action player changes unit at the post they stand in (`change_unit_at_post`): the post's name.
-    pub fn change_local_unit_at_post(&mut self, class: &str) -> Option<String> {
-        let unit = crate::battle::f4_core::local_unit(&self.battle)?;
-        let character = self.sim.store.unit.get(unit)?.character?;
+    /// The Instant Action player changes unit at the post they stand in (`change_unit_at_post`): the post's name,
+    /// or why the rule refuses.
+    pub fn change_local_unit_at_post(&mut self, class: &str) -> Result<String, &'static str> {
+        let unit = crate::battle::f4_core::local_unit(&self.battle).ok_or("no local player")?;
+        let character = self.sim.store.unit.get(unit).and_then(|u| u.character).ok_or("no local character")?;
         let post = self.change_unit_at_post(character, class)?;
-        Some(String::from_utf16_lossy(self.sim.strings.units(post)))
+        Ok(String::from_utf16_lossy(self.sim.strings.units(post)))
     }
 
     /// `character` changes unit at the post they stand in, to `class` of their team's roster: their soldier
     /// leaves the field without a death and the post where the new class is to spawn is returned; that soldier
-    /// then takes the old one's place, facing and share of health. None, and nothing changes, when the rule
-    /// does not allow it now.
-    pub fn change_unit_at_post(&mut self, character: Ref<Character>, class: &str) -> Option<StrId> {
+    /// then takes the old one's place, facing and share of health. When the rule does not allow it now, why, and
+    /// nothing changes.
+    pub fn change_unit_at_post(&mut self, character: Ref<Character>, class: &str) -> Result<StrId, &'static str> {
         let (unit, post) = post_for(self, character)?;
         let s = &self.sim.store;
-        let team = s.character.get(character)?.team;
+        let team = s.character.get(character).ok_or("no character")?.team;
         let class = self.sim.strings.intern_str(class);
-        let roster = s.spawning.teams.iter().find(|t| t.index == team)?;
+        let roster = s.spawning.teams.iter().find(|t| t.index == team).ok_or("no roster")?;
         if !roster.classes.iter().any(|c| c.name == class && !c.hero) {
-            return None;
+            return Err("not a class of his team's roster");
         }
-        let u = s.unit.get(unit)?;
+        let u = s.unit.get(unit).ok_or("no soldier")?;
         let p = u.position();
         let health = if u.combat.max_health > 0.0 { v8math::min(v8math::max(u.combat.health / u.combat.max_health, 0.0), 1.0) } else { 1.0 };
         let carry = Carry { character, old: unit, at: [p.x, p.y, p.z], yaw: u.aim_yaw(), health, waited: 0 };
