@@ -244,6 +244,54 @@ mod tests {
         assert!(defaults.is_empty());
     }
 
+    // The game's rule: a paused group places nothing more, so an object
+    // stands where the group that placed it last left it, whatever the
+    // groups' order; a paused group rewound stays where it stood until it
+    // plays; one paused before it ever placed anything places nothing. A
+    // client joining at any of these ticks places it the same from the
+    // clocks (review finding 11).
+    #[test]
+    fn an_object_stands_where_the_group_that_placed_it_last_left_it() {
+        let mut server = platform();
+        let mut collision = crate::collision::CollisionOwner::new();
+        let mut clocks = Vec::new();
+        let mut tick = 0u32;
+        let mut run = |server: &mut SpaceWorldAnims, ticks: u32| {
+            for _ in 0..ticks {
+                tick += 1;
+                server.step(1.0 / 60.0, &mut collision.state);
+                server.applied_clocks(tick, &mut clocks);
+                let mut client = platform();
+                client.pose_from_clocks(&clocks, f64::from(tick));
+                assert_eq!(client.live_matrix_of("lavatrap"), server.live_matrix_of("lavatrap"), "tick {tick}");
+            }
+        };
+        // Played and paused before any tick: it never placed the platform.
+        call(&mut server, "lava_bridge_raise", AnimationCall::Play);
+        call(&mut server, "lava_bridge_raise", AnimationCall::Pause);
+        run(&mut server, 10);
+        assert_eq!(height(&server), 0.0, "a group paused before it played placed the platform");
+        // The drop (the later group) lowers it all the way and pauses ...
+        call(&mut server, "lava_bridge_drop", AnimationCall::Play);
+        run(&mut server, 200);
+        call(&mut server, "lava_bridge_drop", AnimationCall::Pause);
+        assert!((height(&server) - -7.0).abs() < 1e-9);
+        // ... then the raise (the earlier group) lifts it half way and pauses.
+        call(&mut server, "lava_bridge_raise", AnimationCall::Rewind);
+        call(&mut server, "lava_bridge_raise", AnimationCall::Play);
+        run(&mut server, 120);
+        call(&mut server, "lava_bridge_raise", AnimationCall::Pause);
+        run(&mut server, 30);
+        assert!((height(&server) - -3.5).abs() < 1e-9, "both paused: the raise placed it last, {}", height(&server));
+        // Rewinding the paused raise moves nothing until it plays again.
+        call(&mut server, "lava_bridge_raise", AnimationCall::Rewind);
+        run(&mut server, 30);
+        assert!((height(&server) - -3.5).abs() < 1e-9, "a paused group rewound moved the platform");
+        call(&mut server, "lava_bridge_raise", AnimationCall::Play);
+        run(&mut server, 1);
+        assert!(height(&server) < -6.9, "played again from its start");
+    }
+
     // A client of a map without terrain hears a group the mission rewound and
     // played on the very tick it hears it: the tick before stands at the
     // clip's start too, not at its end (review finding 1).

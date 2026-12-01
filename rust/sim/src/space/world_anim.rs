@@ -48,6 +48,11 @@ struct ResolvedGroup {
     disable_hierarchies: bool,
     elapsed_ticks: u32,
     time_s: f64,
+    /// The ticks into its clips it last placed its objects at (a paused
+    /// group keeps them there).
+    applied_ticks: u32,
+    /// The runtime's tick it last placed them on; 0 for never.
+    applied_at: u32,
     bindings: Vec<ResolvedBinding>,
 }
 
@@ -72,6 +77,9 @@ pub struct SpaceWorldAnims {
     hierarchy_disabled: Vec<bool>,
     /// Pre-allocated scratch flag per object: true when animated this tick.
     touched: Vec<bool>,
+    /// Pre-allocated scratch: the paused groups that place objects, in the
+    /// order they apply.
+    paused_order: Vec<usize>,
 }
 
 /// Interpolates a published pair without borrowing the simulation during drawing.
@@ -171,6 +179,8 @@ impl SpaceWorldAnims {
                 disable_hierarchies: group.disable_hierarchies,
                 elapsed_ticks: 0,
                 time_s: 0.0,
+                applied_ticks: 0,
+                applied_at: 0,
                 bindings,
             });
         }
@@ -209,6 +219,7 @@ impl SpaceWorldAnims {
             sim_tick: 0,
             hierarchy_disabled: vec![false; n],
             touched: vec![false; n],
+            paused_order: Vec::with_capacity(anims.groups.len()),
         }
     }
 
@@ -221,17 +232,19 @@ impl SpaceWorldAnims {
     }
 
     /// Wire clock `(state, origin)` for group `index` at `authority_tick`:
-    /// - `0` = stopped (`origin = 0`)
-    /// - `1` = playing (`origin = authority_tick.wrapping_sub(elapsed_ticks as u32)`, constant while running)
-    /// - `2` = paused (`origin = elapsed_ticks as u32`, constant while paused)
+    /// - `0` = places nothing (`origin = 0`): off, or paused before it ever
+    ///   placed its objects
+    /// - `1` = playing (`origin = authority_tick.wrapping_sub(elapsed_ticks)`, constant while running)
+    /// - `2` = paused (`origin` = the ticks into its clips it last placed its
+    ///   objects at, constant while paused, a rewind included)
     pub fn group_clock(&self, index: usize, authority_tick: u32) -> Option<(u8, u32)> {
         let g = self.groups.get(index)?;
-        if !g.active {
+        if !g.active || (g.paused && g.applied_at == 0) {
             Some((0, 0))
         } else if g.paused {
-            Some((2, g.elapsed_ticks as u32))
+            Some((2, g.applied_ticks))
         } else {
-            Some((1, authority_tick.wrapping_sub(g.elapsed_ticks as u32)))
+            Some((1, authority_tick.wrapping_sub(g.elapsed_ticks)))
         }
     }
 
@@ -275,6 +288,8 @@ impl SpaceWorldAnims {
                         g.time_s = (g.elapsed_ticks as f64) * SPACE_FIXED_DT;
                     }
                 }
+                // The record's group places its objects at this time.
+                (g.applied_ticks, g.applied_at) = if state == 0 { (0, 0) } else { (g.elapsed_ticks, 1) };
             }
             this.hierarchy_disabled.fill(false);
             this.touched.fill(false);
@@ -398,23 +413,32 @@ impl SpaceWorldAnims {
         self.hierarchy_disabled.fill(false);
         self.touched.fill(false);
 
-        // Paused groups first, then the playing ones: where two groups move one
-        // object (a bridge's opening and closing, a platform's rise and drop,
-        // each started by a mission after it paused the other), the one
-        // playing places it. With nothing paused, the groups' own order.
-        for paused in [true, false] {
-            for index in 0..self.groups.len() {
-                let group = &mut self.groups[index];
-                if !group.active || group.paused != paused {
-                    continue;
-                }
-                if !paused {
-                    group.elapsed_ticks = group.elapsed_ticks.saturating_add(1);
-                    group.time_s = (group.elapsed_ticks as f64) * SPACE_FIXED_DT;
-                }
-                let t = group.time_s;
-                self.apply_group(index, t);
+        // The game's rule: each frame only the playing groups place their
+        // objects, in the groups' own order, and a paused group places
+        // nothing, so an object stands where the group that placed it last
+        // left it. Placing afresh, the paused groups that ever placed
+        // anything go first, each where it last placed its objects, the
+        // earliest placed first, then the playing ones in their order.
+        self.paused_order.clear();
+        let groups = &self.groups;
+        self.paused_order.extend((0..groups.len()).filter(|&i| groups[i].active && groups[i].paused && groups[i].applied_at != 0));
+        self.paused_order.sort_unstable_by_key(|&i| (groups[i].applied_at, i));
+        for at in 0..self.paused_order.len() {
+            let index = self.paused_order[at];
+            let t = f64::from(self.groups[index].applied_ticks) * SPACE_FIXED_DT;
+            self.apply_group(index, t);
+        }
+        let tick = self.sim_tick;
+        for index in 0..self.groups.len() {
+            let group = &mut self.groups[index];
+            if !group.active || group.paused {
+                continue;
             }
+            group.elapsed_ticks = group.elapsed_ticks.saturating_add(1);
+            group.time_s = f64::from(group.elapsed_ticks) * SPACE_FIXED_DT;
+            (group.applied_ticks, group.applied_at) = (group.elapsed_ticks, tick);
+            let t = group.time_s;
+            self.apply_group(index, t);
         }
         self.propagate_hierarchies();
         self.move_bodies(collision);
@@ -505,7 +529,8 @@ impl SpaceWorldAnims {
     }
 
     /// A mission's `RewindAnimation`: the group goes back to the start of its
-    /// clips, playing or not.
+    /// clips, playing or not; a paused group leaves its objects where they
+    /// stand until it plays again.
     pub fn script_rewind(&mut self, name: &str) -> bool {
         let Some(index) = self.group_named(name) else { return false };
         let group = &mut self.groups[index];
@@ -515,25 +540,32 @@ impl SpaceWorldAnims {
     }
 
     /// The clocks of the groups that place objects: `(group, state, origin)`
-    /// as [`Self::group_clock`] gives them, the paused ones first, as they
-    /// apply (a group that never played places nothing and is left out).
+    /// as [`Self::group_clock`] gives them, in the order [`Self::step`]
+    /// applies them: the paused ones, the earliest to have placed their
+    /// objects first, then the playing ones in the groups' order (a group
+    /// that places nothing is left out).
     pub fn applied_clocks(&self, authority_tick: u32, out: &mut Vec<(u16, u8, u32)>) {
         out.clear();
         for wanted in [2, 1] {
+            let from = out.len();
             for index in 0..self.groups.len() {
+                let Ok(group) = u16::try_from(index) else { break };
                 if let Some((state, origin)) = self.group_clock(index, authority_tick).filter(|(state, _)| *state == wanted) {
-                    out.push((index as u16, state, origin));
+                    out.push((group, state, origin));
                 }
+            }
+            if wanted == 2 {
+                out[from..].sort_unstable_by_key(|&(group, _, _)| (self.groups[usize::from(group)].applied_at, group));
             }
         }
     }
 
     /// Places every object as `clocks` (from [`Self::applied_clocks`]) put
     /// them at `tick`, which may lie between ticks (drawing): each group at
-    /// its time, the paused ones first and the playing ones over them (as
-    /// [`Self::step`] applies them), then the hierarchies. An object no group
-    /// moves stands where it was placed. Touches no collision; groups past
-    /// the runtime's own are ignored.
+    /// its time in the clocks' order (the order the server applies them
+    /// in), then the hierarchies. An object no group moves stands where it
+    /// was placed. Touches no collision; groups past the runtime's own are
+    /// ignored.
     pub fn pose_from_clocks(&mut self, clocks: &[(u16, u8, u32)], tick: f64) {
         self.hierarchy_disabled.fill(false);
         self.touched.fill(false);
@@ -541,15 +573,13 @@ impl SpaceWorldAnims {
             obj.live_matrix = obj.base_matrix;
             obj.live_inverse = obj.base_inverse;
         }
-        for wanted in [2, 1] {
-            for &(index, state, origin) in clocks {
-                let index = usize::from(index);
-                if index >= self.groups.len() || state != wanted {
-                    continue;
-                }
-                let ticks = if state == 1 { v8math::max(0.0, tick - f64::from(origin)) } else { f64::from(origin) };
-                self.apply_group(index, ticks * SPACE_FIXED_DT);
+        for &(index, state, origin) in clocks {
+            let index = usize::from(index);
+            if index >= self.groups.len() {
+                continue;
             }
+            let ticks = if state == 1 { v8math::max(0.0, tick - f64::from(origin)) } else { f64::from(origin) };
+            self.apply_group(index, ticks * SPACE_FIXED_DT);
         }
         self.propagate_hierarchies();
     }

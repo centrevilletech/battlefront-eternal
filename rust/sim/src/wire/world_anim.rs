@@ -1,17 +1,19 @@
 //! A 2005 battle on a map with terrain: its world animation clocks (kind
 //! `WORLD_ANIM` = 35, shared world field `0x0223`, id 0, revision 1,
-//! little-endian): which of the map's animation groups place objects (the
-//! paused ones first, then the playing ones, as they apply), each with its
-//! clock (a map without terrain sends its clocks in the Space record):
+//! little-endian): which of the map's animation groups place objects, in
+//! the order they apply (the paused ones, the earliest to have placed their
+//! objects first, then the playing ones in the groups' order; a client
+//! applies them in the field's order), each with its clock (a map without
+//! terrain sends its clocks in the Space record):
 //!
 //! - u16 revision (the field's), u8 count (at most [`MAX_GROUPS`]);
 //! - per group: u16 group (its place in the map's groups), u8 state (1
 //!   playing, 2 paused), u32 origin (playing: the tick its clip time was 0;
-//!   paused: the ticks into its clip).
+//!   paused: the ticks into its clip it last placed its objects at).
 //!
-//! The groups that never played are left out. A client places every animated
-//! prop from these alone (`SpaceWorldAnims::pose_from_clocks`), the same at
-//! any tick it joins. The kind is optional: a client that does not implement
+//! The groups that place nothing (never played, or paused before they
+//! did) are left out. A client places every animated prop from these alone
+//! (`SpaceWorldAnims::pose_from_clocks`), the same at any tick it joins. The kind is optional: a client that does not implement
 //! it skips the field, and a server that does not name it sends none (its
 //! clients run the groups on from the start).
 use super::revisions::{field_schema, WORLD_ANIM};
