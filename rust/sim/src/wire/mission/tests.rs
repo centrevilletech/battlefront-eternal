@@ -337,3 +337,25 @@ fn specialist_rows_keep_mission_limits_and_reject_incomplete_records() {
     body[2..6].copy_from_slice(&0i32.to_le_bytes());
     assert!(read_specialists(&body).is_err());
 }
+
+#[test]
+fn a_tally_field_carries_each_present_slots_flags_hero_points_and_medals() {
+    let mut rows = [None; PERSONAL_SLOTS];
+    rows[0] = Some(Tally { flags: 3, hero_points: -2, medals: [0, 0, 0, 0, 0, 0, 1, 0, 0] });
+    rows[31] = Some(Tally { flags: 0, hero_points: 40, medals: [9; 9] });
+    let tallies = Tallies { field: 2, rows };
+    let mut body = Vec::new();
+    write_tallies(&tallies, &mut body);
+    assert_eq!(body.len(), 1 + 4 + 2 * (2 + 4 + 9));
+    assert_eq!(read_tallies(&body), Ok(tallies));
+    // A byte missing or left over, a field past the battle's or no slot at all refuses it.
+    assert!(read_tallies(&body[..body.len() - 1]).is_err());
+    let mut longer = body.clone();
+    longer.push(0);
+    assert!(read_tallies(&longer).is_err());
+    let mut far = body.clone();
+    far[0] = PERSONAL_FIELDS as u8;
+    assert!(read_tallies(&far).is_err());
+    assert!(read_tallies(&[0, 0, 0, 0, 0]).is_err());
+    assert!(TALLY_BYTES >= 2 + 1 + 4 + PERSONAL_SLOTS * (2 + 4 + 9));
+}
