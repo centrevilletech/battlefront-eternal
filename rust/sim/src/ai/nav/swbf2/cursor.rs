@@ -33,6 +33,9 @@ pub struct Swbf2Cursor {
     pub(super) waypoint: Vec3,
     pub(super) finished: bool,
     pub(super) steps: u16,
+    /// The start hub was taken instead of one behind a wall (a rule of ours): its point is walked to first, even
+    /// when the destination lies in its disc.
+    pub(super) detour: bool,
 }
 
 impl Swbf2Cursor {
@@ -54,6 +57,7 @@ impl Swbf2Cursor {
             waypoint: destination,
             finished: true,
             steps: 0,
+            detour: false,
         }
     }
 
@@ -72,10 +76,10 @@ impl Swbf2Cursor {
         revision: u64,
         walled: &mut dyn FnMut(Vec3, bool) -> bool,
     ) -> Option<Self> {
-        let (s_hub, e_hub, q, s_att, e_att) =
+        let ((s_hub, e_hub, q, s_att, e_att), detour) =
             graph.best_hub_route_2d_unwalled(start, destination, mask, can_jet, walled)?;
-        // Same hub or same corridor: walk directly to the exact destination.
-        if q.hops == 0 {
+        // Same hub or same corridor: walk directly to the exact destination (a detour hub is walked to first).
+        if q.hops == 0 && !detour {
             return Some(Self::direct(destination, revision));
         }
         let secondary = if e_att.kind != 1 {
@@ -107,6 +111,7 @@ impl Swbf2Cursor {
             waypoint: start,
             finished: false,
             steps: 0,
+            detour,
         })
     }
 
@@ -126,7 +131,7 @@ impl Swbf2Cursor {
             self.need_entry = false;
             let hub = self.current?;
             let entry_arc = self.entry_arc.take();
-            if Some(hub) == self.primary && self.attach_type == 1 {
+            if Some(hub) == self.primary && self.attach_type == 1 && !self.detour {
                 self.finished = true;
                 self.waypoint = self.exact;
                 return Some((self.exact, entry_arc, 0, true));

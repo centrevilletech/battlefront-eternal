@@ -922,18 +922,18 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
     let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
     assert_eq!(plain.0, 1, "the nearest arc is the passage");
-    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
+    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap().0;
     assert_eq!(ours.0, 3, "the route starts at the open hub east of the wall");
     assert!(ours.2.reachable);
-    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| false).unwrap();
+    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| false).unwrap().0;
     assert_eq!(open.0, plain.0, "no wall: the plain choice stands");
-    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| true).unwrap();
+    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| true).unwrap().0;
     assert_eq!(shut.0, plain.0, "every start walled: the plain choice stands");
     // When the open hub's arc runs straight back to the walled hub (through the wall, as on Kamino's lower deck,
     // whose graph is drawn for the deck above), it would only lead the soldier back: the next hub is taken.
     let mut nav = plan(&format!(r#"{passage},{{"start":3,"end":1,"filterFlags":1}}"#));
     let graph = nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap();
-    let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
+    let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap().0;
     assert_eq!(back.0, 2, "the open hub leading back is passed over for the far hub north");
     // The plain start hub is refused only for a wall the soldier is pressed on (within NEAR_WALL in front of him).
     let mut world = TestWorld::new(1).with_wall(0., -5., 0., 15.);
@@ -941,6 +941,48 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     assert!(world.wall_between(Vec3::new(1., 0., 5.), hub, super::graph::NEAR_WALL), "a wall a metre in front");
     assert!(!world.wall_between(Vec3::new(4., 0., 5.), hub, super::graph::NEAR_WALL), "a wall four metres on");
     assert!(world.wall_between(Vec3::new(4., 0., 5.), hub, f64::INFINITY), "anywhere on the way");
+}
+
+#[test]
+fn a_walled_direct_walk_on_one_arc_is_refused_like_a_walled_start_hub() {
+    // Both ends fall back to the same nearest arc, so the plan is a direct walk with no hop: the route-start rule
+    // must still refuse a first point behind the wall the soldier is pressed on.
+    use super::cursor::Swbf2Cursor;
+    let text = r#"{"schema":2,"plan":{
+        "hubs":[{"position":[-1,0,0],"radius":0.5},{"position":[-1,0,10],"radius":0.5},
+                {"position":[-1,0,40],"radius":0.5},{"position":[8,0,5],"radius":1}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1},
+                {"start":3,"end":0,"filterFlags":1}]}}"#;
+    let mut nav = MapNavigation::new_swbf2(&json::parse_bytes(text.as_bytes()).unwrap(), None, None, Default::default()).unwrap();
+    let graph = nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap();
+    let (bot, goal) = (Vec3::new(1., 0., 5.), Vec3::new(-3., 0., 5.));
+    let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
+    assert!(wall(goal), "the goal lies behind the wall");
+    let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
+    assert_eq!(plain.2.hops, 0, "both ends take the passage arc: a direct walk");
+    let cursor = Swbf2Cursor::init_graph(graph, bot, goal, 1, false, 0., 0, &mut |p, _| wall(p)).unwrap();
+    let first = cursor.current.expect("not a direct walk through the wall");
+    assert!(!wall(graph.hubs[first].pos()), "the route starts at a hub reached without meeting the wall");
+}
+
+#[test]
+fn a_detour_hub_that_holds_the_goal_is_walked_to_first() {
+    // The open hub taken instead of a walled start hub is also the goal's hub. The plan then has no hop; it must
+    // still lead the soldier to that hub first, not straight to the goal back through the wall.
+    use super::cursor::Swbf2Cursor;
+    let text = r#"{"schema":2,"plan":{
+        "hubs":[{"position":[-1,0,0],"radius":0.5},{"position":[-1,0,10],"radius":0.5},{"position":[2,0,20],"radius":4}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}]}}"#;
+    let mut nav = MapNavigation::new_swbf2(&json::parse_bytes(text.as_bytes()).unwrap(), None, None, Default::default()).unwrap();
+    let graph = nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap();
+    let (bot, goal) = (Vec3::new(0.5, 0., 5.), Vec3::new(-1., 0., 20.));
+    let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 25.);
+    assert!(wall(goal) && wall(graph.hubs[1].pos()) && !wall(graph.hubs[2].pos()));
+    let (ours, detour) = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
+    assert!(detour);
+    assert_eq!(ours.0, 2, "the open hub holding the goal replaces the walled start hub");
+    let cursor = Swbf2Cursor::init_graph(graph, bot, goal, 1, false, 0., 0, &mut |p, _| wall(p)).unwrap();
+    assert_eq!(cursor.current, Some(2), "the soldier walks to the open hub first, not straight to the goal");
 }
 
 #[test]

@@ -30,6 +30,8 @@ pub const START_TRIES: usize = 4;
 /// How near in front of a soldier a wall must stand for that rule to refuse his first start hub (metres): he is
 /// pressed on it. Other start hubs must have no wall anywhere on the way.
 pub const NEAR_WALL: f64 = 2.0;
+/// A planned route: `(start_hub, end_hub, apsp_query, start_attach, end_attach)`.
+pub type HubRoute = (usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach);
 const JUMP_ARC_PENALTY: f64 = 2.5;
 const JET_JUMP_ARC_PENALTY: f64 = 4.0;
 
@@ -830,15 +832,14 @@ impl Swbf2Graph {
         (att, pair)
     }
 
-    /// Best reachable `(start_hub, end_hub, apsp_query, start_attach, end_attach)`
-    /// between `from` and `to` on the 2D XZ planning graph, in O(1) via cached APSP.
+    /// Best reachable [`HubRoute`] between `from` and `to` on the 2D XZ planning graph, in O(1) via cached APSP.
     pub fn best_hub_route_2d(
         &self,
         from: Vec3,
         to: Vec3,
         mask: u32,
         can_jet: bool,
-    ) -> Option<(usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach)> {
+    ) -> Option<HubRoute> {
         if self.hubs.is_empty() || self.table(mask) == NO_TABLE {
             return None;
         }
@@ -886,11 +887,14 @@ impl Swbf2Graph {
     }
 
     /// [`Self::best_hub_route_2d`] for a soldier, with a rule of ours: when `from` lies outside every hub disc the
-    /// route's first point is its start hub, and a start hub with a wall between (`walled`) is not taken. The nearest
-    /// hubs (by distance from their disc's edge) that reach the destination are tried in turn, up to
-    /// [`START_TRIES`] tests; the nearest one without a wall starts the route. A hub whose best route goes straight on to
-    /// the walled hub (an arc joins them and the walled hub lies on its best route) is passed over: the soldier
-    /// would only be led back to the same wall. If none passes, the plain choice stands.
+    /// route's first point is its start hub (the destination itself for a plan with no hop: the same hub at both
+    /// ends, or both ends on one arc by nearness), and a first point with a wall between (`walled`) is not taken. The
+    /// nearest hubs (by distance from their disc's edge) that reach the destination are tried in turn, up to
+    /// [`START_TRIES`] tests; the nearest without a wall starts the route, and the flag says so (a detour: its point is
+    /// walked to first even when the destination lies in its disc). A hub whose best route goes straight on to the
+    /// walled hub (an arc joins them and the walled hub lies on its best route) is passed over: the soldier would
+    /// only be led back to the same wall. If none passes, the plain choice stands. A walk inside an arc's corridor
+    /// is left alone.
     pub fn best_hub_route_2d_unwalled(
         &mut self,
         from: Vec3,
@@ -898,12 +902,13 @@ impl Swbf2Graph {
         mask: u32,
         can_jet: bool,
         walled: &mut dyn FnMut(Vec3, bool) -> bool,
-    ) -> Option<(usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach)> {
+    ) -> Option<(HubRoute, bool)> {
         let plain = self.best_hub_route_2d(from, to, mask, can_jet)?;
         let (s_hub, _, q, s_att, e_att) = plain;
         let inside = s_att.kind == 1 || self.contains_hub_2d(s_hub, from);
-        if inside || q.hops == 0 || !walled(self.hubs[s_hub].pos(), true) {
-            return Some(plain);
+        let first = if q.hops == 0 { to } else { self.hubs[s_hub].pos() };
+        if inside || (q.hops == 0 && s_att.kind == 2) || !walled(first, true) {
+            return Some((plain, false));
         }
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
         // The other hubs nearest first (by distance from their disc's edge, then index), in the candidate list the
@@ -935,10 +940,10 @@ impl Swbf2Graph {
             }
             tests += 1;
             if !walled(self.hubs[hub].pos(), false) {
-                return Some((hub, e_hub, q, Swbf2Attach::default(), e_att));
+                return Some(((hub, e_hub, q, Swbf2Attach::default(), e_att), true));
             }
         }
-        Some(plain)
+        Some((plain, false))
     }
 
     /// Whether `hub`'s best route to `e_hub` (of length `best`) goes straight on to `back`: an arc joins the two and
