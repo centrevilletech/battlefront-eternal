@@ -219,6 +219,14 @@ pub fn run(w: &mut World, input: &WorldTickInput) {
                         }
                     }
                 }
+                // Back on the page that waits for the wave: a mission's player takes his choice back.
+                HsCommandKind::Cancel if !was_alive => {
+                    let character = p.character.as_ref()
+                        .and_then(|h| crate::battle::f4_connections::wire_character_in(&w.battle, &w.sim.store, h));
+                    if let Some(character) = character {
+                        p.changed |= crate::battle::f4_connections::mission::cancel(w, character);
+                    }
+                }
                 _ => {}
             }
         }

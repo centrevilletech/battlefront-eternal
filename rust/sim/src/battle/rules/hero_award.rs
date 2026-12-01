@@ -103,6 +103,12 @@ impl HeroAward {
         Self { settings, specialist_scores: false, mission_scores_kills: false, tick: 0, draw: seed, teams: Default::default(), points: Vec::new(), posts: Default::default() }
     }
 
+    /// Opens the team's hero to `character` now, as the award does when it chooses him.
+    #[cfg(test)]
+    pub(crate) fn offer_for_test(&mut self, team: usize, character: Ref<Character>) {
+        self.teams[team].offer = Some((character, self.tick, None));
+    }
+
     pub(crate) fn add_points(&mut self, character: Ref<Character>, points: i32) {
         match self.points.iter_mut().find(|(c, _)| *c == character) {
             Some((_, total)) => *total = total.saturating_add(points),

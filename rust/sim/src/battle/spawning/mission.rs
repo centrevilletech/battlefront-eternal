@@ -518,6 +518,91 @@ mod tests {
         assert!(waves.can_deploy(&s, 1, 0, second, &scores));
     }
 
+    struct Yard;
+    impl crate::battle::world::PostsWorld for Yard {
+        fn capture_team(&mut self, team: f64) -> f64 { team }
+        fn building_alive(&mut self, _: Ref<Building>) -> bool { true }
+        fn pad(&mut self, _: &Store, _: f64) -> crate::battle::mobile::Pad { unreachable!("no hull") }
+        fn vehicle_position(&mut self, _: &Store, _: Ref<Vehicle>) -> [f64; 3] { unreachable!("no hull") }
+        fn class_spawn_world(&mut self, _: &Store, _: Ref<MobilePost>) -> Vec<[f64; 4]> { unreachable!("no hull") }
+    }
+    impl SpawningWorld for Yard {
+        fn health(&mut self, _: &Store, _: Ref<Unit>) -> f64 { 100.0 }
+        fn force_kill(&mut self, _: &mut Store, _: Ref<Character>, _: Ref<Unit>) { unreachable!("no forced kill") }
+        fn request_objective(&mut self, _: &mut Store, _: Ref<Character>) {}
+        fn republish(&mut self, _: &mut Store, _: Ref<Character>) {}
+        fn hero_name(&mut self, _: StrId) -> Option<StrId> { None }
+        fn spawn_unit(&mut self, s: &mut Store, r: Ref<Character>, class: Option<StrId>, _: SpawnPost, _: [f64; 3], _: Option<f64>) -> Option<Ref<Unit>> {
+            let team = ch(s, r).team;
+            Some(s.unit.insert(Unit { alive: true, team, class_name: class.unwrap(), ..Default::default() }))
+        }
+    }
+    struct Zero;
+    impl Draws for Zero { fn next(&mut self) -> f64 { 0.0 } }
+
+    /// A network battle's one player falls at its start, chooses the scout as
+    /// soon as he may and waits for his wave; `meanwhile` runs before each
+    /// tick's deployments. The tick his body comes, its class and his post.
+    fn deploys(mut meanwhile: impl FnMut(u32, &mut Store, &Strings, Ref<Character>)) -> (u32, StrId, PostRef) {
+        let (mut s, mut strings) = (Store::default(), Strings::default());
+        let scout = strings.intern_str("scout");
+        s.spawning.teams = make_teams(8.0);
+        s.spawning.teams[1].classes = ["scout", "guard"].map(|name| SpawnClass { name: strings.intern_str(name), target: 1.0, hero: false }).to_vec();
+        s.spawning.teams[1].tickets = 100.0;
+        for (name, x) in [("gate", 0.0), ("keep", 50.0)] {
+            let ai = Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[x, 0.0, 0.0, 0.0]] }), ..Default::default() });
+            let post = s.post.insert(Post { name: strings.intern_str(name), team: 1.0, active: true, position: [x, 0.0, 0.0], ai, ..Default::default() });
+            s.command_posts.posts.push(post);
+        }
+        let human = s.character.insert(Character { team: 1.0, human: true, spawn: Some(Spawn { timer: 4.0, ordinal: Some(-1.0), ..Default::default() }), ..Default::default() });
+        s.spawning.characters.push(human);
+        s.spawning.teams[1].characters.push(human);
+        prepare_runtime(&mut s, 2, 1);
+        let mut waves = Waves::new(10.0, 0.5, true, &Default::default());
+        let mut scratch = Scratch::default();
+        for tick in 1..3000 {
+            waves.advance(&mut s);
+            if awaiting_human(ch(&s, human)) {
+                let gate = s.command_posts.posts[0];
+                on_human_ready_named(&mut s, human, HumanChoice { class_name: Some(scout), post: Some(Some(SpawnPost::Post(gate))), ..Default::default() }, &strings, |_| None);
+            }
+            meanwhile(tick, &mut s, &strings, human);
+            waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &[]);
+            if let Some(unit) = ch(&s, human).unit {
+                return (tick, s.unit.get(unit).unwrap().class_name, sp(ch(&s, human)).post);
+            }
+        }
+        panic!("he never deployed");
+    }
+
+    // What he chooses while he waits changes what he deploys as, never when.
+    #[test]
+    fn a_choice_changed_during_the_wait_deploys_with_the_same_wave() {
+        let (tick, class, post) = deploys(|_, _, _, _| {});
+        assert!(tick > 900, "he waited for a wave: {tick}");
+        // The same names in the same order: the same ids as in each battle.
+        let mut strings = Strings::default();
+        let (scout, guard) = (strings.intern_str("scout"), strings.intern_str("guard"));
+        assert_eq!(class, scout);
+        // Changed once or many times, he comes on the same tick as the last class he chose.
+        let changed = deploys(|tick, s, strings, human| {
+            if (300..700).contains(&tick) && chosen_human(ch(s, human)) {
+                let class = if tick % 2 == 1 { guard } else { scout };
+                on_human_ready_named(s, human, HumanChoice { class_name: Some(class), ..Default::default() }, strings, |_| None);
+            }
+        });
+        assert_eq!(changed, (tick, guard, post));
+        // His post lost while he waits: the same wave puts him at his team's other post.
+        let lost = deploys(|tick, s, _, _| {
+            if tick == 500 {
+                let gate = s.command_posts.posts[0];
+                s.post.get_mut(gate).unwrap().team = 2.0;
+            }
+        });
+        assert_eq!((lost.0, lost.1), (tick, scout));
+        assert_ne!(lost.2, post);
+    }
+
     #[test]
     fn alive_ignores_classes_past_class_capacity() {
         let (mut s, mut strings) = (Store::default(), Strings::default());

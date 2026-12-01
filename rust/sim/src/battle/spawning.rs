@@ -871,6 +871,18 @@ pub fn awaiting_human(c: &Character) -> bool {
     c.human && c.unit.is_none() && !sp(c).ready && sp(c).timer <= 0.0
 }
 
+/// A human who has made his choice and waits for the wave to take him: he may
+/// still replace it, or take it back, until he has a body.
+pub fn chosen_human(c: &Character) -> bool {
+    c.human && c.unit.is_none() && c.spawn.as_ref().is_some_and(|spawn| spawn.ready && spawn.timer <= 0.0)
+}
+
+/// Whether `team` may come out of `post` now, as the wave judges the post it
+/// was given: standing, and the team's own or a friend's that lets allies out.
+pub fn may_spawn_at(s: &Store, post: SpawnPost, team: f64) -> bool {
+    friendly_spawn(&s.spawning, &posts::standing_facts(s, post), team)
+}
+
 /// clock(dt): the manager's two clocks, one step each, and
 /// the locals' living cap.
 pub fn clock<W: SpawningWorld + ?Sized>(s: &mut Store, dt: f64, world: &mut W) {

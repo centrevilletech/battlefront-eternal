@@ -122,3 +122,23 @@ fn auto_without_placed_paths_uses_the_prepared_world_fallback_and_no_policy_is_a
     assert_eq!(bodies.point,[91.0;4]);assert_eq!(index,12.0);assert_eq!(game.draws,1);
     assert!(matches!(human.events(),[Event::Spawned{post:None,..}]));
 }
+#[test]
+fn classic_waiting_choice_is_replaced_until_its_wave_and_taken_back_by_cancel() {
+    // The 2004 game's player who has chosen and waits for his wave may choose again, or take his choice
+    // back with Back; neither moves the wave he waits for.
+    let (mut s,mut human,mut bodies,strings,classes,names)=setup(true);let mut ai=Random{draws:0};let mut game=Random{draws:0};
+    human.prepared.rosters[1].push(classes[1]);
+    s.spawning.teams[1].classes.push(SpawnClass{name:classes[1],target:1.0,hero:false});
+    let me=bodies.character;let gate=PostRef::Post(s.command_posts.posts[0]);
+    s.character.get_mut(me).unwrap().spawn.as_mut().unwrap().wave=Some(4.0);
+    let spawn=|s:&Store|{let c=s.character.get(me).unwrap();let sp=c.spawn.as_ref().unwrap();(c.class_name,sp.ready,sp.wave,sp.post)};
+    human.step(&mut s,0.0,&[Command::Spawn(HumanPick{class_name:classes[0],post:Some(names[0])})],&mut bodies,&strings,&mut ai,&mut game);
+    assert_eq!(spawn(&s),(Some(classes[0]),true,Some(4.0),gate));
+    human.step(&mut s,0.0,&[Command::Spawn(HumanPick{class_name:classes[1],post:Some(names[0])})],&mut bodies,&strings,&mut ai,&mut game);
+    assert_eq!(spawn(&s),(Some(classes[1]),true,Some(4.0),gate));
+    human.step(&mut s,0.0,&[Command::Cancel],&mut bodies,&strings,&mut ai,&mut game);
+    assert_eq!(spawn(&s),(Some(classes[1]),false,Some(4.0),gate));
+    human.step(&mut s,0.0,&[Command::Spawn(HumanPick{class_name:classes[0],post:Some(names[0])})],&mut bodies,&strings,&mut ai,&mut game);
+    assert_eq!(spawn(&s),(Some(classes[0]),true,Some(4.0),gate));
+    assert_eq!((bodies.spawns,ai.draws,game.draws),(0,0,0));
+}
