@@ -48,7 +48,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `discovery` | `true` | Enables the `BFE-LAN/1` UDP discovery responder |
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
-| `rotationDelayMs` | `8000` | Delay before advancing to the next rotation entry after victory |
+| `rotationDelayMs` | `10000` after a Battlefront battle, `38600` after a Battlefront II battle | Delay before advancing to the next rotation entry after victory (Battlefront II: its result and fade, then 30 s of statistics) |
 | `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
 
 The battle rules can also be given on the command line with `--serve`, over

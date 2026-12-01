@@ -1417,6 +1417,28 @@ pub fn entry_has_content(data: &str, entry: &str, ai: &str) -> bool {
     }
 }
 
+/// Whether a 2004 map's prepared battles (`missions.<name>.sides` in its `map.json`) have
+/// `side`; Err with the sides they have when they do not. A map file that cannot be read
+/// decides nothing (the battle's own load reports it).
+fn swbf1_side_plays(map_json: &Path, side: &str) -> Result<(), Vec<String>> {
+    let Some(map) = fs::read(map_json).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
+        return Ok(());
+    };
+    let mut sides: Vec<String> = Vec::new();
+    for mission in map.get("missions").and_then(Value::as_object).into_iter().flat_map(|m| m.values()) {
+        for name in mission.get("sides").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            if !sides.iter().any(|s| s == name) {
+                sides.push(name.to_owned());
+            }
+        }
+    }
+    if sides.is_empty() || sides.iter().any(|s| s == side) {
+        Ok(())
+    } else {
+        Err(sides)
+    }
+}
+
 /// Validates the prepared content directory and rotation, and computes the opening mission's
 /// `bfe-content-sha256-...` digest (`contentHash(workerData.query)`).
 /// Verifies that the content directory contains `version.json`, all required maps referenced by
@@ -1486,9 +1508,20 @@ pub fn check_content_with(data: &str, mods: &Path, rotation: &[String], ai: &str
         let offered = || {
             entry_map(entry, ai).is_some_and(|(family, map)| bfe_content::mods::map_mod(mods, family, &map, None).is_some())
         };
+        let present = absent.is_none();
         if let Some(folder) = absent.filter(|_| !offered()) {
             if at == 0 || !passes_over {
                 return Err(format!("map {map} is not present in {}", folder.display()));
+            }
+        }
+        // A 2004 side the map has no battle for would start a battle with no one in it.
+        if rotation_family(entry) == GameFamily::Swbf1 && present {
+            let side = query.split('&').find_map(|p| p.strip_prefix("side=")).unwrap_or("");
+            if let Err(sides) = swbf1_side_plays(&root.join("maps").join(map).join("map.json"), side) {
+                return Err(format!(
+                    "rotation entry {entry}: map {map} has no side {side:?} (its sides: {})",
+                    sides.join(", ")
+                ));
             }
         }
         queries.push(query);
@@ -2007,6 +2040,26 @@ mod tests {
         fn name(&self) -> &'static str { "test-open" }
     }
     const OPEN: bfe_family::Gate = bfe_family::Gate::new(&OpenGate);
+
+    #[test]
+    fn a_2004_side_its_map_has_no_battle_for_is_refused_with_the_sides_it_has() {
+        let dir = std::env::temp_dir().join(format!("bfe-config-sides-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let map = dir.join("map.json");
+        fs::write(&map, json!({"missions": {
+            "nab2a": {"sides": ["all", "imp"]}, "nab2c": {"sides": ["rep", "cis"]}, "nab2h": {"sides": ["gar", "cis"]}
+        }}).to_string()).unwrap();
+        for side in ["rep", "imp", "gar"] {
+            assert_eq!(swbf1_side_plays(&map, side), Ok(()), "{side}");
+        }
+        assert_eq!(swbf1_side_plays(&map, "cw"), Err(vec!["all".into(), "imp".into(), "rep".into(), "cis".into(), "gar".into()]));
+        // A file that cannot be read or lists no sides decides nothing.
+        assert_eq!(swbf1_side_plays(&dir.join("absent.json"), "cw"), Ok(()));
+        fs::write(&map, b"{}").unwrap();
+        assert_eq!(swbf1_side_plays(&map, "cw"), Ok(()));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn check_content_does_not_leak_2005_maps_into_2004_map_list() {

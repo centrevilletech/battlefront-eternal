@@ -15,6 +15,10 @@ pub struct PendingMatch {
     at: Instant,
 }
 
+/// The default wait after a 2005 battle: its result shown and faded (7.6 s and 1 s), then its
+/// statistics for the 30 s the 2005 game's statistics screens stay up without input.
+pub const SWBF2_END_MS: u64 = 7_600 + 1_000 + 30_000;
+
 #[derive(Default)]
 pub struct Rotation {
     index: usize,
@@ -114,9 +118,18 @@ impl Rotation {
             &token,
         );
         let delay_ms = if advance {
+            // A 2005 battle's end shows its result and fades (8.6 s), then its statistics, which
+            // the 2005 game leaves after 30 s without input: by default the next battle waits
+            // for both. A 2004 battle keeps its 10 s.
+            let finished = config.rotation.get(self.index).map(|entry| rotation_family(entry));
+            let default = if finished == Some(bfe_family::GameFamily::Swbf2) {
+                SWBF2_END_MS
+            } else {
+                10_000
+            };
             config
                 .rotation_delay_ms
-                .unwrap_or(10_000)
+                .unwrap_or(default)
                 .clamp(300, 60_000)
         } else {
             3_000
@@ -279,5 +292,21 @@ mod tests {
             rotation.schedule(&config, true, now).unwrap().delay_ms,
             60_000
         );
+    }
+
+    #[test]
+    fn after_a_2005_battle_the_default_wait_covers_its_result_and_thirty_seconds_of_statistics() {
+        let config = ServerConfig {
+            rotation: vec!["swbf2/tat2:gcw:conquest".into(), "swbf1/nab2:rep:conquest".into()],
+            ..ServerConfig::default()
+        };
+        let now = Instant::now();
+        let mut rotation = Rotation::default();
+        assert_eq!(rotation.schedule(&config, true, now).unwrap().delay_ms, 38_600);
+        // A set delay is kept (after a 2004 battle the default stays 10 s, tested above).
+        let mut set = config.clone();
+        set.rotation_delay_ms = Some(12_000);
+        let mut rotation = Rotation::default();
+        assert_eq!(rotation.schedule(&set, true, now).unwrap().delay_ms, 12_000);
     }
 }
