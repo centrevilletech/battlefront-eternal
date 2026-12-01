@@ -1444,6 +1444,18 @@ fn swbf1_side_plays(map_json: &Path, side: &str) -> Result<(), Vec<String>> {
     }
 }
 
+/// The `map.json` a 2004 rotation entry's side is judged by: the one its battle plays, a mod's
+/// prepared copy when a mod serves the map (stock sides may differ), else the library's when the
+/// map is there; None for a 2005 entry or a map with no content here.
+fn swbf1_side_map(mods: &Path, library: &Path, entry: &str, ai: &str, present: bool) -> Option<PathBuf> {
+    let (family, map) = entry_map(entry, ai).filter(|(family, _)| *family == GameFamily::Swbf1)?;
+    let root = match bfe_content::mods::map_mod(mods, family, &map, None) {
+        Some(record) => record.active_prepared_dir(mods)?,
+        None => present.then(|| library.to_path_buf())?,
+    };
+    Some(root.join("maps").join(map).join("map.json"))
+}
+
 /// Validates the prepared content directory and rotation, and computes the opening mission's
 /// `bfe-content-sha256-...` digest (`contentHash(workerData.query)`).
 /// Verifies that the content directory contains `version.json`, all required maps referenced by
@@ -1520,9 +1532,9 @@ pub fn check_content_with(data: &str, mods: &Path, rotation: &[String], ai: &str
             }
         }
         // A 2004 side the map has no battle for would start a battle with no one in it.
-        if rotation_family(entry) == GameFamily::Swbf1 && present {
+        if let Some(map_json) = swbf1_side_map(mods, &root, entry, ai, present) {
             let side = query.split('&').find_map(|p| p.strip_prefix("side=")).unwrap_or("");
-            if let Err(sides) = swbf1_side_plays(&root.join("maps").join(map).join("map.json"), side) {
+            if let Err(sides) = swbf1_side_plays(&map_json, side) {
                 return Err(format!(
                     "rotation entry {entry}: map {map} has no side {side:?} (its sides: {})",
                     sides.join(", ")
@@ -2063,6 +2075,43 @@ mod tests {
         assert_eq!(swbf1_side_plays(&dir.join("absent.json"), "cw"), Ok(()));
         fs::write(&map, b"{}").unwrap();
         assert_eq!(swbf1_side_plays(&map, "cw"), Ok(()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Review of c9/stats, finding 5: a mod's map is judged by the mod's own map.json.
+    #[test]
+    fn a_2004_side_is_judged_by_the_map_its_battle_plays() {
+        use bfe_content::mods::{ModKind, ModMission, ModRecord, ModState, MOD_RECORD_FILE, MOD_RECORD_SCHEMA, MOD_STATE_FILE};
+        let dir = std::env::temp_dir().join(format!("bfe-config-side-mod-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (library, mods) = (dir.join("data"), dir.join("mods"));
+        let entry = "swbf1/nab2:cw:conquest";
+        // No mods: the library's map when it is there, nothing when it is not, never a 2005 entry.
+        assert_eq!(swbf1_side_map(&mods, &library, entry, "off", true), Some(library.join("maps/nab2/map.json")));
+        assert_eq!(swbf1_side_map(&mods, &library, entry, "off", false), None);
+        assert_eq!(swbf1_side_map(&mods, &library, "swbf2/nab2:cw:con", "off", true), None);
+        let mission = ModMission {
+            id: entry.into(), map: "nab2".into(), map_name: "Naboo".into(), era: "cw".into(), era_name: String::new(),
+            mode: "conquest".into(), mode_name: String::new(), script: "nab2c".into(), online: true,
+        };
+        let record = ModRecord {
+            schema: MOD_RECORD_SCHEMA, id: "naboo-sides".into(), name: "Naboo Sides".into(), version: "1.0".into(),
+            authors: vec!["Invented Author".into()], game: GameFamily::Swbf1, kinds: vec![ModKind::Map],
+            source_url: None, page_url: None, archive_sha256: Some("a".repeat(64)), archive_bytes: 1024.0, licence: None,
+            description: String::new(), addon_dirs: Vec::new(), data_roots: vec![".".into()], missions: vec![mission],
+            replaces: Vec::new(), problems: Vec::new(), requires: Vec::new(), prepared_hash: Some("b".repeat(64)),
+            prepared_generation: Some(3), prepared_bytes: 64.0, local_picture: None, installed_at: None,
+        };
+        let prepared = mods.join("naboo-sides/prepared/3");
+        fs::create_dir_all(prepared.join("maps/nab2")).unwrap();
+        fs::write(mods.join("naboo-sides").join(MOD_RECORD_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut state = ModState::default();
+        state.default.enabled = vec!["naboo-sides".into()];
+        fs::write(mods.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+        // Served by the mod, present in the library or not: the mod's own copy.
+        for present in [true, false] {
+            assert_eq!(swbf1_side_map(&mods, &library, entry, "off", present), Some(prepared.join("maps/nab2/map.json")));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
