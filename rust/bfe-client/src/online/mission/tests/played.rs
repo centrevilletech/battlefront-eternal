@@ -730,8 +730,8 @@ fn a_joined_players_spawn_waits_are_measured() {
             Stage::Chosen { opened, chose, due } if alive => {
                 let first = rows.is_empty();
                 eprintln!("SPAWN WAIT | {} | {} | open after death {} | chose->alive {} ticks | due {:?}",
-                    rows.len(), if first { "first" } else { "respawn" }, opened_at.map_or(-1, |t| t as i64), tick - chose,
-                    due.map(|d| d as i64 - chose as i64));
+                    rows.len(), if first { "first" } else { "respawn" }, opened_at.map_or(-1, |t| t as i32), tick - chose,
+                    due.map(|d| d as i32 - chose as i32));
                 rows.push((first, opened_at.take(), tick - chose, tick - opened));
                 Stage::Living(0)
             }
