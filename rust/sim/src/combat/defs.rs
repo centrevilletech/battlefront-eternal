@@ -353,20 +353,6 @@ impl ArcDef {
             Js::Str(s) if !s.is_empty() => Some(s.clone()),
             _ => None,
         };
-        let mut finite_nn = |key: &str, default: f64| -> f64 {
-            let v = def.get(key);
-            if v.is_nullish() {
-                return default;
-            }
-            let n = v.num();
-            if n.is_finite() {
-                n
-            } else {
-                *faults = faults.saturating_add(1);
-                default
-            }
-        };
-        let angle = finite_nn("ConeAngle", 60.0);
         let first_radius = {
             let v = def.get("FirstRadius");
             if v.is_nullish() {
@@ -381,6 +367,20 @@ impl ArcDef {
                 }
             }
         };
+        let mut finite_nn = |key: &str, default: f64| -> f64 {
+            let v = def.get(key);
+            if v.is_nullish() {
+                return default;
+            }
+            let n = v.num();
+            if n.is_finite() {
+                n
+            } else {
+                *faults = faults.saturating_add(1);
+                default
+            }
+        };
+        let angle = finite_nn("ConeAngle", 60.0);
         Self {
             length: finite_nn("ConeLength", 10.0),
             sine: v8math::sin(((angle / 2.0) * std::f64::consts::PI) / 180.0),
