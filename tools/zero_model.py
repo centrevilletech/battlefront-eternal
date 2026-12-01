@@ -275,6 +275,10 @@ SWBF2_SCROLLING = 0x1000000
 SWBF2_ENERGY = 0x2000000
 SWBF2_ANIMATED = 0x4000000
 SWBF2_ATTACHED_LIGHT = 0x8000000
+# Set by the optional energy step alone: a 2005 energy material then keeps its two parameter bytes
+# (floor brightness, pulse speed) as `energy`. Every other step leaves it off, so the files they
+# write stay what earlier tools wrote.
+KEEP_ENERGY_PARAMS = False
 
 
 def swbf2_surface(raw_flags):
@@ -323,6 +327,8 @@ def parse_material(data, b, e, swbf2=False):
             if not (-128 <= p0 <= 255 and -128 <= p1 <= 255):
                 raise ValueError(f"Invalid 2005 MTRL scroll words at {b}: {(p0, p1)}; expected byte values")
             material["scroll"] = [(p0 & 255) / 255, (p1 & 255) / 255]
+        if KEEP_ENERGY_PARAMS and raw_flags & SWBF2_ENERGY and not raw_flags & (SWBF2_SCROLLING | SWBF2_ANIMATED):
+            material["energy"] = [p0 & 255, p1 & 255]
         if raw_flags & SWBF2_GLOW:
             material["glow"] = True
         if (raw_flags & SWBF2_ATTACHED_LIGHT) and attached_light:

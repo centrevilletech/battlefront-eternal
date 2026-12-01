@@ -1672,6 +1672,12 @@ impl Scene {
             for (i, id) in layer_ids.iter().take(8).enumerate() {
                 samplers[L::SAMPLERS_LAYERS + i] = textures[*id] as i32;
             }
+            // A 2005 energy material pulses: remembered by its place among the static worlds.
+            if let Some((floor, speed)) = crate::static_scene::energy_of(&content.energy, &mesh.material.record, &mesh.name)
+                .filter(|_| !mesh.material.far)
+            {
+                static_content.energy_worlds.push((bridge.static_world_count(), floor, speed));
+            }
             let world_id = bridge.static_world(
                 source,
                 mesh.material.far,
@@ -2625,6 +2631,7 @@ impl Scene {
             // its animated props from the battle's own frames below.
             if receiver.space.is_none() {
                 self.static_content.update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
+                self.static_content.update_energy(&mut self.bridge, receiver.clock.shown / 60.);
             }
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 // Online: the predicted own craft or chair stands in for the

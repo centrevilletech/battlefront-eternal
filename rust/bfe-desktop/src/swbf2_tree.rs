@@ -1287,10 +1287,11 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         } else {
             format!("{relative}/{name}")
         };
-        // The Enhanced sound keeps its own records; the water of a world without a terrain grid and
-        // the pieces units break into are listed with the shared files once their optional steps
-        // end, and one stopped before that is written again.
-        if path == "audio/enhanced" || path == "water" || path == "pieces" {
+        // The Enhanced sound keeps its own records; the water of a world without a terrain grid,
+        // the pieces units break into and the pulse values of the maps' energy materials are listed
+        // with the shared files once their optional steps end, and one stopped before that is
+        // written again.
+        if path == "audio/enhanced" || path == "water" || path == "pieces" || path == "energy" {
             continue;
         }
         let listed = match kind {

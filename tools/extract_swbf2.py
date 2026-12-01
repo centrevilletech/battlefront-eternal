@@ -1858,6 +1858,40 @@ def extract_pieces_swbf2(side, shared):
     print(f"  swbf2 pieces {side}: models={len(records)} textures={len(tex_paths)}", flush=True)
 
 
+def extract_energy_swbf2(name, shared):
+    """The pulse values of a map's energy materials (the game pulses their colour between a floor
+    brightness and full at a speed, both bytes of the material), into PUBLIC/energy/<name>.json,
+    one row per (texture, material flags) as the map's world meshes and prop segments name them.
+    Presentation only and outside the map's folder: a copy prepared before it existed gets it
+    without preparing the map again; written even when the map has none (it marks the step done)."""
+    import zero_model
+    from extract import map_archive
+
+    data = read_archive(map_archive(name))
+    sources = [(data, list(iter_all_archives(data)))]
+    sources.extend((d, list(iter_all_archives(d))) for d in shared)
+    models = {}
+    zero_model.KEEP_ENERGY_PARAMS = True
+    try:
+        for sdata, sections in sources:
+            collect_models(sdata, models, {}, sections=sections, swbf2=True)
+    finally:
+        zero_model.KEEP_ENERGY_PARAMS = False
+    rows = {}
+    for model in sorted(models, key=str.lower):
+        for part in models[model]:
+            material = part.get("material") or {}
+            params, texture = material.get("energy"), part.get("texture")
+            if params and texture:
+                # The first definition of a texture and flags wins, as for the models.
+                rows.setdefault((texture.lower(), material.get("swbf2Flags", 0)), params)
+    out = PUBLIC / "energy"
+    out.mkdir(parents=True, exist_ok=True)
+    table = [{"texture": t, "flags": f, "floor": p[0], "speed": p[1]} for (t, f), p in sorted(rows.items())]
+    write_text_lf(out / f"{name}.json", json.dumps({"version": 1, "materials": table}))
+    print(f"  swbf2 energy {name}: materials={len(table)}", flush=True)
+
+
 def run_extraction(args):
     from extract import shared_archives, side_archive
     from ktx2 import encode_optional
@@ -1901,6 +1935,9 @@ def run_extraction(args):
                     requested = list(dict.fromkeys([*json.loads(previous.read_text()).get("requested", []), *requested]))
                 extract_side_swbf2(side, requested, shared, manifest=manifest)
                 encode_optional([PUBLIC / "sides" / side])
+    if only == "energy":
+        extract_energy_swbf2(args.map, shared)
+        return 0
     if only == "pieces":
         for side in sides:
             extract_pieces_swbf2(side, shared)

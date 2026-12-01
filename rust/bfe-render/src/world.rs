@@ -129,6 +129,23 @@ impl<C: HasContext> WorldPass<C> {
         true
     }
 
+    /// A world draw's float value that changes every frame (a 2005 energy
+    /// material's pulse in `brightness`): set in place of the one it had, so
+    /// the draw's list does not grow. False for a name its program lacks.
+    pub fn world_uniform_set<M: MultiDraw>(&mut self, core: &Core<C, M>, w: u32, name: &str, values: &[f32]) -> bool {
+        let Some(world) = self.world.get_mut(w as usize) else { return false };
+        let program = &core.programs[world.program];
+        let Some(slot) = program.uniforms.iter().position(|(n, _, _)| n == name) else { return false };
+        let mut v = [0.0f32; 4];
+        v[..values.len().min(4)].copy_from_slice(&values[..values.len().min(4)]);
+        let value = Value::F(values.len().min(4), v);
+        match world.uniforms.iter_mut().rev().find(|(s, _)| *s == slot) {
+            Some(entry) => entry.1 = value,
+            None => world.uniforms.push((slot, value)),
+        }
+        true
+    }
+
     // A world draw's lamps this frame (a DYNAMIC bucket's, while lamps are
     // on): values [4 lamp table indices (-1: none), count], its program's
     // WORLD_LAMP_UNIFORMS, set in place of last frame's.
