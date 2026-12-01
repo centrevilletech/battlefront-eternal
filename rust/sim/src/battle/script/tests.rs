@@ -399,7 +399,7 @@ fn taking_the_hero_offer_leaves_the_soldier_without_a_death() {
     tick_world(&mut w, 1.0 / 60.0);
     let c = w.sim.store.character.get(taker_c).unwrap();
     assert_eq!((c.deaths, c.unit), (0.0, None), "no death is counted");
-    assert!(c.spawn.as_ref().is_none_or(|s| s.timer <= 0.0), "the respawn wait is over");
+    assert!(c.spawn.as_ref().is_none_or(|s| s.timer <= 0.001), "the respawn wait is (all but) over");
     assert_eq!(telemetry.read().scores, scores, "nobody scores");
     assert_eq!(w.sim.store.battle.reinforcements.at(2.0), reinforcements, "no reinforcement is spent");
     let mut sights = Vec::new();

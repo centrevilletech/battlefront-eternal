@@ -61,6 +61,9 @@ impl HeroSettings {
 
 /// How long an offer to a human stays open, in seconds.
 const OFFER_SECONDS: u32 = 30;
+/// The respawn wait the game sets for a soldier taken off quietly, in seconds: the spawn manager's own step
+/// still runs when it ends (a human chooses again on his screen).
+const RESPAWN_WAIT: f64 = 0.0001;
 const TICKS_PER_SECOND: u32 = 60;
 
 #[derive(Clone, Debug, Default)]
@@ -412,7 +415,7 @@ pub(crate) fn leave_quietly(w: &mut World, unit: Ref<Unit>) {
     }
     f3::changed_in(w, unit);
     if let Some(spawn) = character.and_then(|r| w.sim.store.character.get_mut(r)).and_then(|c| c.spawn.as_mut()) {
-        spawn.timer = 0.0;
+        spawn.timer = RESPAWN_WAIT;
     }
     // A human chooses his next life on his own screen: no automatic respawn takes him back first.
     if let Some(r) = character.filter(|&r| w.sim.store.character.get(r).is_some_and(|c| c.human)) {
