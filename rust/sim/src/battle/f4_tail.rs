@@ -426,6 +426,18 @@ impl Root {
         });
     }
 
+    /// Every vehicle's attitude: its place in the store, its class name, whether it lives, whether any seat is held,
+    /// where it is, its tilt and roll (radians) and how far its up points up (1 upright, 0 on its side, -1 upside
+    /// down). An observation for tests and tools; nothing in a battle reads it.
+    pub fn vehicle_attitudes(&self, mut visit: impl FnMut(u32, &[u16], bool, bool, [f64; 3], f64, f64, f64)) {
+        for (r, v) in self.sim.store.vehicle.iter() {
+            let q = v.quaternion;
+            let up = 1.0 - 2.0 * (q[0] * q[0] + q[2] * q[2]);
+            let crewed = v.seats.iter().any(|seat| seat.lease.is_some());
+            visit(r.slot, self.sim.strings.units(v.name), v.alive, crewed, v.position, v.tilt, v.roll, up);
+        }
+    }
+
     /// A vehicle's heading (radians), its speed, whether it flies and its height above the floor under it. An
     /// observation for tests and tools; nothing in a battle reads it.
     pub fn vehicle_heading(&self, slot: u32) -> Option<(f64, f64, bool)> {
