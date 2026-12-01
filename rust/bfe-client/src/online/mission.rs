@@ -565,7 +565,7 @@ impl Mission {
         out.notices.extend(self.notices.iter());
         // A network battle's medals: the bonus each starts, on the message list (the game names
         // the medal itself only in Instant Action).
-        let local = receiver.roster.local.and_then(|slot| Some((slot, (*self.tallies.get(slot)?)?)));
+        let local = receiver.roster.local.map(|slot| (slot, self.tallies.get(slot).copied().flatten().unwrap_or_default()));
         let (notices, sequence) = (&mut self.medal_notices, &mut self.medal_sequence);
         notices.retain(|notice| crate::local::mission_view::listed(notice.until, tick));
         crate::local::mission_view::medal_notices(&mut self.medal_seen, local, false, |value| {

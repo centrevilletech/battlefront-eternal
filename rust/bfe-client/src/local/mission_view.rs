@@ -770,7 +770,8 @@ impl History {
             }
         }
         // Instant Action: the medal earned and the bonus that comes with it, on the message list.
-        let local = out.local_character.and_then(|(slot, _)| out.tallies.iter().find(|(at, _)| *at == slot).copied());
+        // A place without a tally yet counts as none earned, so its first medal still shows.
+        let local = out.local_character.map(|(slot, _)| (slot, out.tallies.iter().find(|(at, _)| *at == slot).map_or_else(Default::default, |(_, t)| *t)));
         medal_notices(&mut self.medal_seen, local, true, &mut notice);
         let participant = |life| out.roster.get(world.screen_character(life)?).copied().flatten();
         // The host lists the deaths it delivered on this rules tick. A death that
@@ -1030,5 +1031,34 @@ mod timer_tests {
         assert_eq!(hud_timer(name, Some(930), false), Some((name, 930)));
         assert_eq!(hud_timer(name, None, false), None);
         assert_eq!(hud_timer(name, Some(930), true), None);
+    }
+}
+
+#[cfg(test)]
+mod medal_tests {
+    use super::{medal_notices, Notice};
+    use bfe_sim::wire::mission::Tally;
+
+    fn said(seen: &mut Option<(usize, Tally)>, now: Option<(usize, Tally)>, career: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        medal_notices(seen, now, career, |n| {
+            if let Notice::Message { key, .. } = n {
+                out.push(key.to_string());
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn a_medal_and_the_bonus_it_starts_are_said_once_and_a_network_battle_says_the_bonus_only() {
+        let mut seen = None;
+        assert!(said(&mut seen, Some((3, Tally::default())), true).is_empty());
+        let earned = Tally { medals: [0, 1, 0, 0, 0, 0, 0, 0, 0], bonus: 0b10, ..Tally::default() };
+        assert_eq!(said(&mut seen, Some((3, earned)), true), ["game.awards.medal.frenzy", "game.awards.bonus.frenzy"]);
+        assert!(said(&mut seen, Some((3, earned)), true).is_empty());
+        let mut net = Some((3, Tally::default()));
+        assert_eq!(said(&mut net, Some((3, earned)), false), ["game.awards.bonus.frenzy"]);
+        // Another place is a new player: nothing is said for what it had.
+        assert!(said(&mut net, Some((4, Tally { medals: [2; 9], bonus: 0x1ff, ..Tally::default() })), false).is_empty());
     }
 }
