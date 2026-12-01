@@ -485,6 +485,25 @@ impl Engine for Native {
     fn mission_call(&mut self, name: &str) -> bool {
         self.context.value.owned(|w| w.mission_call(name)).unwrap_or(false)
     }
+    fn bench_place(&mut self, is_hover: bool, at: [f64; 3]) -> bool {
+        self.context.value.owned(|w| {
+            if is_hover {
+                let mut picked = None;
+                for want in ["combatspeeder", "tank", ""] {
+                    w.vehicle_places(|i, name, pos, hovers, walks| {
+                        if pos == [0.0; 3] || !hovers || walks || picked.is_some() { return; }
+                        if want.is_empty() || name.to_ascii_lowercase().contains(want) {
+                            picked = Some(i);
+                        }
+                    });
+                    if picked.is_some() { break; }
+                }
+                picked.is_some_and(|i| w.place_vehicle(i, at))
+            } else {
+                (0..64).any(|slot| w.probe_place(slot, at, 0.))
+            }
+        }).unwrap_or(false)
+    }
     fn world_animation_call(&mut self, name: &str, call: bfe_sim::battle::ground_anims::AnimationCall) -> bool {
         self.context.value.owned(|w| w.world_animation_call(name, call)).unwrap_or(false)
     }

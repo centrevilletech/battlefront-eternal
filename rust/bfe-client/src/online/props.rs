@@ -121,6 +121,11 @@ impl Props {
                     return Err("the collision world has no room for a prop".into());
                 }
                 let body = body as u32;
+                let det = Matrix4 { elements: inst_matrix }.determinant();
+                collision.state.bodies[body as usize].prop = prop.world_animated;
+                collision.state.bodies[body as usize].prop_closed = prop.world_animated
+                    && det > 0.0
+                    && bfe_sim::collision::mesh_is_closed_outward(&shape.positions, &shape.indices);
                 serial += 1.;
                 collision.state.bodies[body as usize].offset = serial * 16777216.;
                 let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&shape.positions, &shape.indices);
@@ -223,9 +228,11 @@ impl Props {
                         continue;
                     };
                     if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
-                        body.bounds = transform_aabb(lo, hi, &live_matrix);
-                        body.matrix = live_matrix;
-                        body.inverse = live_inverse;
+                        if body.matrix != live_matrix {
+                            body.bounds = transform_aabb(lo, hi, &live_matrix);
+                            body.matrix = live_matrix;
+                            body.inverse = live_inverse;
+                        }
                     }
                 }
             }
@@ -246,9 +253,11 @@ impl Props {
                     for (look, kernel) in building.looks.iter().enumerate() {
                         let (Some(kernel), Some((lo, hi))) = (*kernel, building.local_bounds[look]) else { continue };
                         if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
-                            body.bounds = transform_aabb(lo, hi, &object.live_matrix);
-                            body.matrix = object.live_matrix;
-                            body.inverse = object.live_inverse;
+                            if body.matrix != object.live_matrix {
+                                body.bounds = transform_aabb(lo, hi, &object.live_matrix);
+                                body.matrix = object.live_matrix;
+                                body.inverse = object.live_inverse;
+                            }
                         }
                     }
                 }
@@ -279,5 +288,78 @@ mod tests {
         for body in [0, 1, 3, 5] {
             assert_eq!(props.building_for_body(body), None);
         }
+    }
+
+    // Non-blocker 7 & Finding 12: when a terrain battle's world animation
+    // clocks clear (EPOCH_CHANGED or empty WORLD_ANIM removal), its animated
+    // prop collision bodies return to base_matrix instead of staying stale.
+    #[test]
+    fn terrain_animated_prop_collision_resets_when_clocks_clear() {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimClip, WorldAnimGroup, WorldAnimKey, WorldAnimations};
+        use bfe_sim::space::world_anim::{AnimatedObject, SpaceWorldAnims};
+
+        let mut coll = CollisionOwner::new();
+        let body = coll.body_new(0, 1) as u32;
+        let id = Matrix4::default().elements;
+        coll.state.bodies[body as usize].matrix = id;
+        coll.state.bodies[body as usize].inverse = id;
+        coll.state.bodies[body as usize].bounds = [-1., -1., -1., 1., 1., 1.];
+
+        let anims = WorldAnimations {
+            clips: vec![WorldAnimClip {
+                name: "slide".into(),
+                duration: 1.0,
+                looping: false,
+                local_translation: false,
+                positions: vec![
+                    WorldAnimKey { time: 0.0, value: [0.0; 3], kind: 1, tangents: [0.0; 6] },
+                    WorldAnimKey { time: 1.0, value: [10.0, 0.0, 0.0], kind: 1, tangents: [0.0; 6] },
+                ],
+                rotations: vec![WorldAnimKey { time: 0.0, value: [0.0; 3], kind: 1, tangents: [0.0; 6] }],
+            }],
+            groups: vec![WorldAnimGroup {
+                name: "g".into(),
+                default_on: false,
+                stop_when_controlled: false,
+                disable_hierarchies: false,
+                bindings: vec![WorldAnimBinding { clip: "slide".into(), object: "gate".into() }],
+            }],
+            hierarchies: vec![],
+        };
+        let obj = AnimatedObject {
+            name: "gate".into(),
+            prop_instance: 5,
+            base_matrix: id,
+            base_inverse: id,
+            prev_matrix: id,
+            live_matrix: id,
+            live_inverse: id,
+            bodies: [None; 3],
+        };
+        let mut props = Props {
+            rows: vec![Building {
+                instance: 5,
+                live: None,
+                world_animated: true,
+                looks: [Some(body), None, None],
+                local_bounds: [Some(([-1., -1., -1.], [1., 1., 1.])), None, None],
+                anim_object: Some(0),
+            }],
+            space_rows: Vec::new(),
+            ground_doors: false,
+            ground_anims: Some(Box::new(SpaceWorldAnims::build(&anims, vec![obj]))),
+        };
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        receiver.clock.arrive(60.0, 1.0, 3.0).unwrap();
+        receiver.world_anim_clocks = Some(vec![(0, 1, 0)]);
+        props.frame(&receiver, &mut coll);
+        assert!((coll.state.bodies[body as usize].matrix[12] - 10.0).abs() < 1e-9, "body moved to x=10");
+        assert!((coll.state.bodies[body as usize].bounds[0] - 9.0).abs() < 1e-9);
+
+        // Epoch change or empty WORLD_ANIM removal clears the clocks: collision returns to base_matrix.
+        receiver.world_anim_clocks = None;
+        props.frame(&receiver, &mut coll);
+        assert_eq!(coll.state.bodies[body as usize].matrix, id, "body reset to base_matrix");
+        assert_eq!(coll.state.bodies[body as usize].bounds, [-1., -1., -1., 1., 1., 1.]);
     }
 }

@@ -98,6 +98,32 @@ fn bench_animation_calls() -> &'static [(f64, String, Option<bfe_sim::battle::gr
     })
 }
 
+/// `place=SECONDS/hover|soldier/X/Y/Z,...` in `BFE_BENCH`: at that battle time
+/// stands a hover vehicle or soldier at `(X, Y, Z)` in the local world so GPU
+/// films can verify moving-prop collision on cue. Inactive outside `BFE_BENCH`.
+fn bench_place_calls() -> &'static [(f64, bool, [f64; 3])] {
+    static PLACES: std::sync::OnceLock<Vec<(f64, bool, [f64; 3])>> = std::sync::OnceLock::new();
+    PLACES.get_or_init(|| {
+        let Ok(query) = std::env::var("BFE_BENCH") else { return Vec::new() };
+        let Some(list) = query.split('&').filter_map(|pair| pair.split_once('=')).find(|(name, _)| *name == "place").map(|(_, list)| list) else {
+            return Vec::new();
+        };
+        list.split(',').filter_map(|item| {
+            let mut parts = item.split('/');
+            let seconds: f64 = parts.next()?.trim().parse().ok()?;
+            let is_hover = match parts.next()?.trim() {
+                "hover" => true,
+                "soldier" => false,
+                _ => return None,
+            };
+            let x: f64 = parts.next()?.trim().parse().ok()?;
+            let y: f64 = parts.next()?.trim().parse().ok()?;
+            let z: f64 = parts.next()?.trim().parse().ok()?;
+            Some((f64::from((seconds * 60. + 0.5) as u32), is_hover, [x, y, z]))
+        }).collect()
+    })
+}
+
 pub trait Engine {
     fn replay_image(&mut self, _tick: u32, _writer: &mut bfe_storage::replay::Recorder) -> Result<(), String> { Ok(()) }
 
@@ -151,6 +177,8 @@ pub trait Engine {
     fn world_animation_call(&mut self, _name: &str, _call: bfe_sim::battle::ground_anims::AnimationCall) -> bool { false }
     /// A mission function run by name from outside its script (the bench's `anim`).
     fn mission_call(&mut self, _name: &str) -> bool { false }
+    /// Places a hover vehicle (`is_hover`) or standing soldier at `at` (the bench's `place`).
+    fn bench_place(&mut self, _is_hover: bool, _at: [f64; 3]) -> bool { false }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
     fn acknowledge(
         &mut self,
@@ -617,6 +645,12 @@ impl<E: Engine> Runtime<E> {
                     None => self.engine.mission_call(name),
                 };
                 eprintln!("bench: animation tick={tick} name={name} call={call:?} made={made}");
+            }
+        }
+        for &(tick, is_hover, at) in bench_place_calls() {
+            if tick == input.tick {
+                let made = self.engine.bench_place(is_hover, at);
+                eprintln!("bench: place tick={tick} hover={is_hover} at={at:?} made={made}");
             }
         }
         self.now_ms += 1000. / 60.;

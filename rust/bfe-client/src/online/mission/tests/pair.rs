@@ -1633,6 +1633,10 @@ fn mission_calls_in_the_tick_tail_reach_every_client_as_the_server_places() {
             for (new, released) in client.objects.iter().zip(&old.objects) {
                 let held = server.get(&new.prop_instance);
                 assert_eq!(Some(&new.live_matrix), held, "{bare} tick {tick}: {} placed as the server has it", new.name);
+                let space_pose = pair.receiver.space_online.as_ref()
+                    .and_then(|s| s.world_anim_matrix(new.prop_instance))
+                    .map(|(m, _)| m);
+                assert_eq!(space_pose.as_ref(), held, "{bare} tick {tick}: OnlineSpace pose and collision for {} match server", new.name);
                 assert!(Some(&released.live_matrix) == held || Some(&released.live_matrix) == base.get(&released.prop_instance),
                     "{bare} tick {tick}: an old client shows {} where the server no longer has it", released.name);
                 followed += u32::from(Some(&released.live_matrix) == held);
@@ -1641,5 +1645,186 @@ fn mission_calls_in_the_tick_tail_reach_every_client_as_the_server_places() {
         eprintln!("TAIL {bare}: {fresh} ticks with a publication, every prop placed as the server has it; an old client followed {followed} prop ticks of {}", fresh as usize * cold.objects.len());
         assert!(fresh >= 150, "{bare}: {fresh}");
         assert_eq!(pair.receiver.error(), None);
+    }
+}
+
+/// A prop's first collision body's world box now, by name.
+fn prop_box(host: &NativeWorldHost, name: &str) -> [f64; 6] {
+    host.context.owned(|w| {
+        let mut found = None;
+        w.world_animation_props(|n, _, _, body| if n.eq_ignore_ascii_case(name) { found = found.or(body); });
+        found
+    }).unwrap().unwrap_or_else(|| panic!("{name} has a body"))
+}
+
+fn within(b: &[f64; 6], p: [f64; 3]) -> bool { (0..3).all(|k| p[k] > b[k] && p[k] < b[k + 3]) }
+
+/// A soldier's slot (a bot's) that can be stood somewhere.
+fn a_soldier(host: &NativeWorldHost, at: [f64; 3]) -> u32 {
+    (0..64).find(|&slot| host.context.owned(|w| w.probe_place(slot, at, 0.)).unwrap()).expect("a soldier to stand")
+}
+
+fn call(host: &NativeWorldHost, name: &str) { assert!(host.context.owned(|w| w.mission_call(name)).unwrap(), "{name}"); }
+
+/// Runs until `name`'s box jumps (moves more than a metre in one tick) or
+/// `ticks` pass, standing the soldier in `slot` at `at` every tick before;
+/// the box before and after the jump.
+fn until_jump(host: &mut NativeWorldHost, now: &mut f64, name: &str, slot: u32, at: [f64; 3], ticks: u32) -> ([f64; 6], [f64; 6]) {
+    let mut before = prop_box(host, name);
+    for _ in 0..ticks {
+        host.context.owned(|w| w.probe_place(slot, at, 0.)).unwrap();
+        idle(host, now, 1);
+        let after = prop_box(host, name);
+        if (0..6).any(|k| (after[k] - before[k]).abs() > 1.0) { return (before, after); }
+        before = after;
+    }
+    panic!("{name} never jumped");
+}
+
+// Kashyyyk's sea gate rises (PlayAnimUp) under vehicles parked across its
+// line while it was down: moving world props are not vehicle hulls, so every
+// ground vehicle kind on Kashyyyk (hover tank, speederbike, treaded tank) is
+// carried/pushed by it and ends outside the gate, never straddling it nor
+// perched atop the 1 m blade (review 2, blocker 3; walkers are also covered
+// by sim's `moving_world_props_carry_hovers_and_push_walkers_unlike_vehicle_hulls`).
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_rising_sea_gate_leaves_every_vehicle_kind_beside_it() {
+    let root = prepared_root();
+    let mut errors = Vec::new();
+    for (label, side, prefer_sub) in [
+        ("hover tank", "imp", "fightertank"),
+        ("combat speeder", "imp", "combatspeeder"),
+        ("speederbike", "imp", "speederbike"),
+        ("treaded tank", "cis", "snail"),
+    ] {
+        let query = format!("?map=swbf2/kas2&side={side}&mode=con&seed=1&bots=0");
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, &query, 1, OPEN).unwrap();
+        let mut now = 1000.;
+        idle(&mut host, &mut now, 30);
+        let shut = prop_box(&host, "gate01");
+        call(&host, "PlayAnimDown");
+        idle(&mut host, &mut now, 220);
+        let down = prop_box(&host, "gate01");
+        assert!(down[4] < shut[4] - 5.0, "the gate went down: {down:?}");
+        let picked = host.context.owned(|w| {
+            let mut found = None;
+            w.vehicle_places(|i, name, at, _, _| {
+                if at == [0.0; 3] || found.is_some() { return; }
+                if name.to_ascii_lowercase().contains(prefer_sub) {
+                    found = Some((i, name.to_string()));
+                }
+            });
+            found
+        }).unwrap();
+        let Some((vehicle, class_name)) = picked else {
+            panic!("no {label} ({prefer_sub}) vehicle found on kas2 ({side})");
+        };
+        let thin_z = shut[5] - shut[2] < shut[3] - shut[0];
+        let across = [0.5 * (shut[0] + shut[3]), shut[1] + 1.5, 0.5 * (shut[2] + shut[5])];
+        assert!(host.context.owned(|w| w.place_vehicle(vehicle, across)).unwrap());
+        idle(&mut host, &mut now, 15);
+        let before_rise = host.context.owned(|w| { let mut p = [0.0; 3]; w.vehicle_places(|i, _, at, _, _| if i == vehicle { p = at; }); p }).unwrap();
+        call(&host, "PlayAnimUp");
+        idle(&mut host, &mut now, 220);
+        let up = prop_box(&host, "gate01");
+        let at = host.context.owned(|w| { let mut p = [0.0; 3]; w.vehicle_places(|i, _, at, _, _| if i == vehicle { p = at; }); p }).unwrap();
+        let (axis, half) = if thin_z { (2, 0.5 * (up[5] - up[2])) } else { (0, 0.5 * (up[3] - up[0])) };
+        let off = (at[axis] - 0.5 * (up[axis] + up[axis + 3])).abs();
+        eprintln!("GATE {label} ({class_name}) before_rise {before_rise:?} -> after {at:?}, gate {up:?}: {off:.2} m off the gate's middle");
+        if (up[4] - shut[4]).abs() >= 0.5 { errors.push(format!("{label}: gate did not rise: {up:?}")); }
+        if !(off > half + 0.8 && off < 12.0) { errors.push(format!("{label} ({class_name}) ends beside the gate, not across it or driven off: {off:.2} m")); }
+        if at[1] >= up[4] - 2.0 { errors.push(format!("{label} ({class_name}) is not perched on the gate's top: {at:?}")); }
+    }
+    assert!(errors.is_empty(), "gate vehicle failures:\n{}", errors.join("\n"));
+}
+
+// A prop that jumps in one tick never leaves a soldier or deployed item inside
+// it (review 2, blocker 4), tested on all three maps' real props with the
+// scripts' real call orders:
+// - Kashyyyk (gate01): PlayAnimUp -> PlayAnimDown (rewinds lowering, snaps shut
+//   through the breach where the soldier stands): put out past nearest side;
+// - Mustafar (lavatrap): PlayAnimDrop -> PlayAnimRise (mid-rise) -> PlayAnimDrop
+//   (rewinds drop, real catwalk at local y = -1.0 jumps up 3+ m under the
+//   soldier and mine standing on the catwalk): both end on the raised catwalk;
+// - Death Star (bridge1 AND takbridgeleft): retract -> mid-extend -> retract
+//   (rewinds retraction, bridge jumps out through where the soldier stands):
+//   stood on the deck.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_jumping_prop_never_leaves_a_soldier_or_item_inside_it() {
+    let root = prepared_root();
+    // 1. Kashyyyk's sea gate.
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/kas2&side=imp&mode=con&seed=1", 1, OPEN).unwrap();
+    let mut now = 1000.;
+    idle(&mut host, &mut now, 30);
+    let shut = prop_box(&host, "gate01");
+    call(&host, "PlayAnimDown");
+    idle(&mut host, &mut now, 900);
+    let breach = [0.5 * (shut[0] + shut[3]), shut[1] + 0.1, 0.5 * (shut[2] + shut[5])];
+    let slot = a_soldier(&host, breach);
+    call(&host, "PlayAnimUp");
+    idle(&mut host, &mut now, 30);
+    call(&host, "PlayAnimDown");
+    let (_, jumped) = until_jump(&mut host, &mut now, "gate01", slot, breach, 30);
+    let feet = host.context.owned(|w| w.probe_feet(slot)).unwrap().expect("the soldier lives");
+    eprintln!("JUMP kas2 gate {jumped:?}: feet {feet:?}");
+    assert!(within(&jumped, breach), "the gate jumped through where he stood");
+    assert!(![0.3, 1.2].iter().any(|up| within(&jumped, [feet[0], feet[1] + up, feet[2]])), "left inside the gate: {feet:?}");
+
+    // 2. Mustafar's lava platform on its REAL catwalk deck (local y = -1.0,
+    //    world x in [-52.65, -48.71], z in [-38.23, 6.78], y = box[1] + 0.1).
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/mus1&side=imp&mode=con&seed=1", 1, OPEN).unwrap();
+    let mut now = 1000.;
+    idle(&mut host, &mut now, 30);
+    call(&host, "PlayAnimDrop");
+    idle(&mut host, &mut now, 400);
+    call(&host, "PlayAnimRise");
+    idle(&mut host, &mut now, 100);
+    let mid = prop_box(&host, "lavatrap");
+    let catwalk_y = mid[1] + 0.1;
+    let deck = [-50.7, catwalk_y + 0.05, -16.0];
+    let slot = a_soldier(&host, deck);
+    let mine = host.context.owned(|w| w.place_test_item([-50.7, catwalk_y + 0.06, -14.0])).unwrap().expect("placed test mine");
+    idle(&mut host, &mut now, 1);
+    let on = host.context.owned(|w| w.probe_feet(slot)).unwrap().unwrap();
+    call(&host, "PlayAnimDrop");
+    let (before, jumped) = until_jump(&mut host, &mut now, "lavatrap", slot, on, 30);
+    let feet = host.context.owned(|w| w.probe_feet(slot)).unwrap().expect("the soldier lives");
+    let mine_after = host.context.owned(|w| w.item_position(mine)).unwrap().expect("mine still live");
+    let raised_catwalk = jumped[1] + 0.1;
+    eprintln!("JUMP mus1 catwalk {before:?} -> {jumped:?} (deck y={raised_catwalk:.2}): feet {feet:?}, mine {mine_after:?}");
+    assert!(jumped[1] > before[1] + 1.0, "the catwalk jumped up");
+    assert!(feet[1] >= raised_catwalk - 0.15 && feet[1] <= raised_catwalk + 1.0,
+        "soldier stood on the raised catwalk (y={raised_catwalk:.2}), not dropped underneath or thrown onto overhead pipes: {feet:?}");
+    assert!((mine_after[1] - raised_catwalk).abs() < 0.5,
+        "mine rode up onto the raised catwalk (y={raised_catwalk:.2}): {mine_after:?}");
+
+    // 3. Death Star's main bridge (bridge1) and Tak bridge (takbridgeleft).
+    for (prop_name, extend_fn, retract_fn, wait_retract, mid_ticks) in [
+        ("bridge1", "PlayAnimExtend", "PlayAnimRetract", 400u32, 20u32),
+        ("takbridgeleft", "PlayAnimTakExtend", "PlayAnimTakRetract", 400u32, 20u32),
+    ] {
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/dea1&side=imp&mode=con&seed=1", 1, OPEN).unwrap();
+        let mut now = 1000.;
+        idle(&mut host, &mut now, 300);
+        let out = prop_box(&host, prop_name);
+        call(&host, retract_fn);
+        idle(&mut host, &mut now, wait_retract);
+        let back = prop_box(&host, prop_name);
+        call(&host, extend_fn);
+        idle(&mut host, &mut now, mid_ticks);
+        let long = if out[3] - out[0] > out[5] - out[2] { 0 } else { 2 };
+        let far_high = (out[long + 3] - back[long + 3]).abs() > (out[long] - back[long]).abs();
+        let mut tip = [0.5 * (out[0] + out[3]), out[4] - 0.2, 0.5 * (out[2] + out[5])];
+        tip[long] = if far_high { out[long + 3] - 0.6 } else { out[long] + 0.6 };
+        let slot = a_soldier(&host, tip);
+        call(&host, retract_fn);
+        let (_, jumped) = until_jump(&mut host, &mut now, prop_name, slot, tip, 30);
+        let feet = host.context.owned(|w| w.probe_feet(slot)).unwrap().expect("the soldier lives");
+        eprintln!("JUMP dea1 {prop_name} {jumped:?}: feet {feet:?}");
+        assert!(within(&jumped, [tip[0], tip[1] + 0.15, tip[2]]), "{prop_name} jumped through where he stood");
+        assert!(![0.15, 1.2].iter().any(|up| within(&jumped, [feet[0], feet[1] + up, feet[2]])), "left inside {prop_name}: {feet:?}");
+        assert!(feet[1] >= jumped[4] - 0.1, "stood on {prop_name}'s deck: {feet:?}");
     }
 }

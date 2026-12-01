@@ -210,6 +210,7 @@ pub struct OnlineSpace {
     /// record's (`Receiver` gives them); `anim_heard` once any arrived.
     anim_clocks: Vec<(u16, u8, u32)>,
     anim_heard: bool,
+    anim_published: bool,
     prev_prop_matrices: Vec<[f64; 16]>,
     fighters: Vec<Option<FighterWireState>>,
     prev_fighters: Vec<Option<(u32, Pose)>>,
@@ -317,6 +318,7 @@ impl OnlineSpace {
             frigate_clocks: Vec::with_capacity(MAX_ANIM_GROUPS),
             anim_clocks: Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS),
             anim_heard: false,
+            anim_published: false,
             prev_prop_matrices,
             fighters: vec![None; slot_cap],
             prev_fighters: vec![None; slot_cap],
@@ -371,6 +373,7 @@ impl OnlineSpace {
         self.frigate_clocks.clear();
         self.anim_clocks.clear();
         self.anim_heard = false;
+        self.anim_published = false;
         self.prev_prop_matrices.clear();
         self.prev_prop_matrices
             .extend(self.world_anims.objects.iter().map(|o| o.base_matrix));
@@ -1020,9 +1023,11 @@ impl OnlineSpace {
         // 2. Animated frigate / world-anim props (`0x0213`).
         frame.props.clear();
         for (i, obj) in self.world_anims.objects.iter().enumerate() {
-            // The opening snapshot (a join, a new epoch) moves from the tick
-            // before as the clocks place it, not from where it was placed.
-            let prev = if self.last_pub_tick == 0 {
+            // The opening animated snapshot (join, epoch reset, or replay seek)
+            // moves from the tick before as the clocks place it, never sliding
+            // from base_matrix even if an earlier snapshot published before
+            // the clocks arrived.
+            let prev = if !self.anim_published {
                 obj.prev_matrix
             } else {
                 self.prev_prop_matrices.get(i).copied().unwrap_or(obj.live_matrix)
@@ -1035,6 +1040,9 @@ impl OnlineSpace {
                 previous: prev,
                 current: obj.live_matrix,
             });
+        }
+        if self.anim_heard {
+            self.anim_published = true;
         }
         frame.props.sort_unstable_by_key(|p| p.instance);
 
@@ -2717,5 +2725,95 @@ mod tests {
         space.publish_snapshot(7, 1, None, &mut history);
         let t2 = history.latest().unwrap().turrets[0];
         assert_eq!((t2.building, t2.alive, t2.health), (7, true, Some(120.0)));
+    }
+
+    // Blocker 1 & Non-blocker 6: on a non-terrain map with partly overlapping
+    // groups (`open` binds [left, right], `lamp` binds [lamp, left]), when the
+    // server omits `lamp` from the filtered Space record (`FRIGATES`), a client
+    // of this build takes pose AND collision (`world_anim_matrix`) from
+    // `WORLD_ANIM` (`set_anim_clocks`), and even if an earlier snapshot already
+    // published before clocks arrived, the opening animated snapshot seeds
+    // `previous` from `obj.prev_matrix` rather than sliding from `base_matrix`.
+    #[test]
+    fn world_anim_record_overrides_filtered_frigates_for_pose_collision_and_opening_frame() {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimClip, WorldAnimGroup, WorldAnimKey, WorldAnimations};
+        use bfe_sim::space::world_anim::AnimatedObject;
+
+        let key = |time: f64, value: [f64; 3]| WorldAnimKey { time, value, kind: 1, tangents: [0.0; 6] };
+        let clip = |name: &str, from: [f64; 3], to: [f64; 3]| WorldAnimClip {
+            name: name.into(),
+            duration: 2.0,
+            looping: false,
+            local_translation: false,
+            positions: vec![key(0.0, from), key(2.0, to)],
+            rotations: vec![key(0.0, [0.0; 3])],
+        };
+        let group = |name: &str, clip: &str, objs: &[&str]| WorldAnimGroup {
+            name: name.into(),
+            default_on: false,
+            stop_when_controlled: false,
+            disable_hierarchies: false,
+            bindings: objs.iter().map(|o| WorldAnimBinding { clip: clip.into(), object: (*o).into() }).collect(),
+        };
+        let anims = WorldAnimations {
+            clips: vec![
+                clip("extend", [-4.0, 0.0, 0.0], [0.0; 3]),
+                clip("sway", [0.0; 3], [0.0, 2.0, 0.0]),
+            ],
+            groups: vec![
+                group("open", "extend", &["left", "right"]),
+                group("lamp", "sway", &["lamp", "left"]),
+            ],
+            hierarchies: vec![],
+        };
+        let id = Matrix4::default().elements;
+        let obj = |name: &str, prop_instance: usize| AnimatedObject {
+            name: name.into(),
+            prop_instance,
+            base_matrix: id,
+            base_inverse: id,
+            prev_matrix: id,
+            live_matrix: id,
+            live_inverse: id,
+            bodies: [None; 3],
+        };
+        let (mut meta, _) = test_meta();
+        let meta_owned = Arc::get_mut(&mut meta).unwrap();
+        meta_owned.data.world_anims = SpaceWorldAnims::build(&anims, vec![obj("left", 10), obj("right", 11), obj("lamp", 12)]);
+        meta_owned.counts.props = 3;
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut history = History::new(meta.counts);
+
+        // An early snapshot arrives at tick 10 before any animation clocks.
+        space.publish_snapshot(10, 1, None, &mut history);
+        assert_eq!(space.last_pub_tick, 10);
+
+        // At tick 100: group 1 (`lamp`) paused at 60 ticks (y = +1.0 m), group 0
+        // (`open`) playing from origin 40 (60 ticks in -> x = -2.0 m).
+        // Filtered FRIGATES drops group 1 to (0, 0), while WORLD_ANIM sends both
+        // in application order [(1, 2, 60), (0, 1, 40)].
+        let mut frigates = REVISION.to_le_bytes().to_vec();
+        frigates.extend([2u8, 1u8]);
+        frigates.extend(40u32.to_le_bytes());
+        frigates.push(0u8);
+        frigates.extend(0u32.to_le_bytes());
+        space.receive_field(FRIGATES_SCHEMA, 0, &frigates).unwrap();
+        space.set_anim_clocks(&[(1, 2, 60), (0, 1, 40)]);
+        space.publish_snapshot(100, 1, None, &mut history);
+
+        let frame = history.latest().unwrap();
+        let left = frame.props.iter().find(|p| p.instance == 10).unwrap();
+        let right = frame.props.iter().find(|p| p.instance == 11).unwrap();
+        let lamp = frame.props.iter().find(|p| p.instance == 12).unwrap();
+        assert!((left.current[12] - -2.0).abs() < 1e-9, "left posed by open: {}", left.current[12]);
+        assert!((right.current[12] - -2.0).abs() < 1e-9, "right posed by open: {}", right.current[12]);
+        assert!((lamp.current[13] - 1.0).abs() < 1e-9, "lamp posed by WORLD_ANIM despite omitted from FRIGATES: {}", lamp.current[13]);
+        // Collision pose matches visual pose for every prop including `lamp`.
+        assert!((space.world_anim_matrix(12).unwrap().0[13] - 1.0).abs() < 1e-9);
+        assert!((space.world_anim_matrix(10).unwrap().0[12] - -2.0).abs() < 1e-9);
+        // Opening animated snapshot does not slide from base_matrix (0.0) even though tick 10 already published.
+        let expected_prev_x = -4.0 + 4.0 * (59.0 / 120.0);
+        assert!((left.previous[12] - expected_prev_x).abs() < 1e-9, "opening animated previous={}", left.previous[12]);
+        assert!((lamp.previous[13] - 1.0).abs() < 1e-9, "paused lamp previous={}", lamp.previous[13]);
     }
 }
