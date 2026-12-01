@@ -332,7 +332,8 @@ export component MultiplayerScreen inherits Rectangle {
     // The details column's width, told by the column itself (it lives inside the selected server's panel).
     property <length> info-details-w: 0px;
     property <length> info-name-extra: !MpModel.has-selected-server || root.info-details-w < 80px ? 0px
-        : max(0px, info-name-wrapped.preferred-height - info-name-line.preferred-height);
+        // At most two more lines: whatever a name holds, the panel never pushes the list away.
+        : min(2 * info-name-line.preferred-height, max(0px, info-name-wrapped.preferred-height - info-name-line.preferred-height));
     info-name-wrapped := Text {
         x: 0px; y: 0px;
         width: root.info-details-w;

@@ -45,12 +45,19 @@ only from the directory it reads the list from
 nothing that names the player), never from the game server or the sponsor's
 own site, so no third party learns who browses the list. The picture is
 treated as hostile: fetched off the interface thread with a 6 second limit,
-at most 256 KB and 1024x512 pixels, PNG only, its bytes must hash to the name
-the list gave, and it is decoded by the `png` crate (safe Rust). A good logo is
-kept on disk under its hash (`<cache>/sponsor-logos/<sha256>.png`, checked
-again on every read). A logo that is missing, slow or broken is not drawn and
-the row looks as it does without one; a failed logo is asked for again after
-five minutes. LAN rows and a server's own `/info` reply never carry a logo.
+over `https:` only and never following a redirect, at most 256 KB and
+1024x512 pixels, PNG only, its bytes must hash to the name the list gave, and
+it is decoded by the `png` crate (safe Rust). A good logo is kept on disk under
+its hash (`<cache>/sponsor-logos/<sha256>.png`, checked again on every read;
+at most 64 files and 16 MB, the oldest removed first). At most 64 logos are
+held and 64 waiting at once; more sponsored servers than that show no logo.
+A logo that is missing, slow or broken is not drawn and the row looks as it
+does without one; a failed logo is asked for again after five minutes. LAN
+rows and a server's own `/info` reply never carry a logo.
+
+Names and the other text a server lists are drawn without control
+characters, line or paragraph separators or direction controls; the directory
+refuses a name with one and the LAN list leaves such a server out.
 
 ## For operators
 
@@ -72,9 +79,12 @@ In the server's `config.json` ([native-server.md](native-server.md)):
 The server reads it when it starts (an update restarts it).
 
 A logo: put a PNG of at most 256 KB and 1024x512 pixels beside the server's
-state (or anywhere it can read) and name it in `sponsor.logoFile` (relative to
-the state folder, or absolute). Without `logoFile`, the server fetches
-`sponsor.logo` (an `https:` address) once when it starts. The server
+state (or anywhere it can read; a regular file) and name it in
+`sponsor.logoFile` (relative to the state folder, or absolute). Without
+`logoFile`, the server fetches `sponsor.logo` (an `https:` address) once when
+it starts, never following a redirect and never from a private or loopback
+address unless `"logoAllowPrivate": true` is in `sponsor`. It sends the logo
+at most once a minute (ten minutes after a refusal). The server
 announces the picture's SHA-256 with its listing and sends the bytes to the
 directory when the directory asks, which it does only for a server it
 sponsors; to be sponsored, ask the directory's operator (for the project's own,
