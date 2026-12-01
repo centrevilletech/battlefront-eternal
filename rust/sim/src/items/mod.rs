@@ -918,6 +918,23 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         best
     }
 
+    /// Every standing 2005 auto turret a piercing ray from `start` along
+    /// `direction` meets within `far`, in the standing list's order.
+    pub(crate) fn turrets_pierced(&mut self, start: Vec3, direction: Vec3, far: f64, out: &mut [Option<Ref<Item>>]) -> usize {
+        let mut count = 0;
+        let mut index = 0;
+        while let Some(r) = self.w.turrets().and_then(|states| states.get(index).map(|s| s.item)) {
+            index += 1;
+            if count < out.len()
+                && self.w.store().item.get(r).and_then(|i| turret_entry(i, start, direction)).is_some_and(|at| at <= far)
+            {
+                out[count] = Some(r);
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// watch: a mine, set off by an enemy near enough and no longer
     /// closing in, unless a friend is near.
     fn watch(&mut self, r: Ref<Item>, targets: usize) {

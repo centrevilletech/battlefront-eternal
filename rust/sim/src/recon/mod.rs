@@ -200,9 +200,20 @@ pub trait World {
         None
     }
     /// A standing 2005 auto turret along a guided missile flight segment: the
-    /// rocket meets it as it meets a wall (none: no turret stands).
-    fn cast_turret(&mut self, _store: &mut Store, _origin: Vector3, _direction: Vector3, _far: f64) -> Option<Hit> {
+    /// rocket meets it like a soldier's body (none: no turret stands).
+    fn cast_turret(&mut self, _store: &mut Store, _origin: Vector3, _direction: Vector3, _far: f64) -> Option<(Ref<crate::gen::Item>, Hit)> {
         None
+    }
+    /// Apply guided-rocket direct impact damage to a struck 2005 auto turret
+    /// before the detonation blast runs.
+    fn direct_hit_turret(
+        &mut self,
+        _authority: &mut Authority,
+        _store: &mut Store,
+        _item: Ref<crate::gen::Item>,
+        _damage: f64,
+        _owner: Ref<OwnerSnapshot>,
+    ) {
     }
     /// Apply guided-rocket direct impact damage (`GuidedMissileDamage` / boosted)
     /// to a struck soldier before the detonation blast runs.
@@ -1310,23 +1321,24 @@ impl Authority {
         next_pos.add_scaled_vector(&dir, step_dist);
 
         let world_hit = world.cast(old_pos, dir, step_dist);
-        // A turret nearer than the wall stops the rocket as the wall would.
-        let world_hit = match (world_hit, world.cast_turret(store, old_pos, dir, step_dist)) {
-            (Some(w), Some(t)) if t.distance < w.distance => Some(t),
-            (None, Some(t)) => Some(t),
-            (w, _) => w,
-        };
+        let turret_hit = world.cast_turret(store, old_pos, dir, step_dist);
         let unit_hit = world.cast_unit(store, old_pos, dir, step_dist, launch_owner);
-        let struck_unit = match (&world_hit, &unit_hit) {
-            (Some(w), Some(u)) if u.hit.distance <= w.distance => Some(*u),
-            (None, Some(u)) => Some(*u),
-            _ => None,
-        };
-        let impact = match (struck_unit, world_hit) {
-            (Some(u), _) => Some((u.hit.point, u.hit.normal, u.hit.distance)),
-            (None, Some(w)) => Some((w.point, w.normal, w.distance)),
-            (None, None) => None,
-        };
+        let mut impact: Option<(Vector3, Vector3, f64)> = world_hit.map(|w| (w.point, w.normal, w.distance));
+        let mut struck_turret: Option<Ref<crate::gen::Item>> = None;
+        if let Some((item, t)) = turret_hit {
+            if impact.is_none_or(|(_, _, d)| t.distance < d) {
+                impact = Some((t.point, t.normal, t.distance));
+                struck_turret = Some(item);
+            }
+        }
+        let mut struck_unit: Option<GuidedUnitHit> = None;
+        if let Some(u) = unit_hit {
+            if impact.is_none_or(|(_, _, d)| u.hit.distance <= d) {
+                impact = Some((u.hit.point, u.hit.normal, u.hit.distance));
+                struck_unit = Some(u);
+                struck_turret = None;
+            }
+        }
         let water_level = world.water(next_pos.x, next_pos.z).filter(|&wl| next_pos.y <= wl);
 
         let d = store.recon_droid.get_mut(r).unwrap();
@@ -1355,6 +1367,15 @@ impl Authority {
                     gm.boost_damage,
                 );
                 world.direct_hit(self, store, u.unit, u.part, direct, point, dir, launch_owner);
+            } else if let Some(item) = struck_turret {
+                let direct = crate::space::combat::guided_rocket_direct_damage(
+                    next_speed,
+                    gm.boost_speed,
+                    gm.boost_threshold,
+                    gm.direct_damage,
+                    gm.boost_damage,
+                );
+                world.direct_hit_turret(self, store, item, direct, launch_owner);
             }
             self.kill(store, world, r);
             return;
@@ -2125,17 +2146,21 @@ mod one_droid_tests {
         // A turret standing across the +z line at this z (a plane, for the test).
         turret_z: Option<f64>,
         blast_z: Vec<f64>,
+        turret_damage: Vec<f64>,
     }
     impl World for Pad {
         fn cast(&mut self, _: Vector3, _: Vector3, _: f64) -> Option<Hit> { None }
-        fn cast_turret(&mut self, _: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit> {
+        fn cast_turret(&mut self, _: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<(Ref<crate::gen::Item>, Hit)> {
             let z = self.turret_z?;
             if direction.z <= 1e-6 || origin.z > z {
                 return None;
             }
             let at = (z - origin.z) / direction.z;
-            (at <= far).then(|| Hit { distance: at, point: Vector3::new(origin.x + direction.x * at, origin.y + direction.y * at, z),
-                normal: Vector3::new(0.0, 0.0, -1.0) })
+            (at <= far).then(|| (Ref::new(0, 1), Hit { distance: at, point: Vector3::new(origin.x + direction.x * at, origin.y + direction.y * at, z),
+                normal: Vector3::new(0.0, 0.0, -1.0) }))
+        }
+        fn direct_hit_turret(&mut self, _: &mut Authority, _: &mut Store, _: Ref<crate::gen::Item>, damage: f64, _: Ref<OwnerSnapshot>) {
+            self.turret_damage.push(damage);
         }
         fn cast_unit(&mut self, _: &mut Store, _: Vector3, _: Vector3, _: f64, _: Ref<OwnerSnapshot>) -> Option<GuidedUnitHit> { None }
         fn direct_hit(&mut self, _: &mut Authority, _: &mut Store, _: Ref<Unit>, _: Nullable<HitPart>, _: f64, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
@@ -2173,7 +2198,7 @@ mod one_droid_tests {
         let owner = F3UnitKey { slot: shooter.slot, generation: shooter.gen, life: 1.0 };
         let ctx = auth.attach(&mut store, 1, owner, 11).unwrap();
         let token = auth.reserve(&store).unwrap();
-        let mut world = Pad { who: None, explosions: Vec::new(), turret_z: Some(6.0), blast_z: Vec::new() };
+        let mut world = Pad { who: None, explosions: Vec::new(), turret_z: Some(6.0), blast_z: Vec::new(), turret_damage: Vec::new() };
         let r = auth.launch(&mut store, &mut world, ctx, token, 0, 1, Vector3::new(0.0, 2.0, 0.0), Vector3::new(0.0, 0.0, 10.0), 0.0, 1.0, true).unwrap();
         for tick in 1..=120 {
             auth.step(&mut store, &mut world, 1, tick as f64, 1.0 / 60.0, Input::default()).unwrap();
@@ -2182,6 +2207,7 @@ mod one_droid_tests {
             }
         }
         assert_eq!(world.explosions, [71], "it blew up");
+        assert_eq!(world.turret_damage, [250.0], "direct hit damage applied like a soldier's body");
         assert!(world.blast_z.iter().all(|&z| z <= 6.0 && z > 5.0), "at the turret: {:?}", world.blast_z);
     }
 
@@ -2200,7 +2226,7 @@ mod one_droid_tests {
             let shooter = store.unit.insert(Unit { alive: true, generation: 1.0, ..Default::default() });
             let owner = F3UnitKey { slot: shooter.slot, generation: shooter.gen, life: 1.0 };
             let ctx = auth.attach(&mut store, 1, owner, 5).unwrap();
-            let mut world = Pad { who: Some(player), explosions: Vec::new(), turret_z: None, blast_z: Vec::new() };
+            let mut world = Pad { who: Some(player), explosions: Vec::new(), turret_z: None, blast_z: Vec::new(), turret_damage: Vec::new() };
             let launch = |auth: &mut Authority, store: &mut Store, world: &mut Pad| {
                 let token = auth.reserve(store).unwrap();
                 auth.launch(store, world, ctx, token, 0, 1, Vector3::new(0.0, 2.0, 0.0), Vector3::new(0.0, 0.0, 5.0), 0.0, 1.0, false).unwrap()

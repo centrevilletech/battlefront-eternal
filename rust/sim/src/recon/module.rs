@@ -118,14 +118,47 @@ impl World for NativeWorld<'_, '_> {
         std::mem::swap(store, &mut self.w.sim.store);
         hit
     }
-    fn cast_turret(&mut self, store: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit> {
+    fn cast_turret(&mut self, store: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<(Ref<crate::gen::Item>, Hit)> {
         let dir = a(direction);
-        let (_, at) = crate::items::turret_struck_among(store, &self.w.ordnance.turrets, a(origin), dir, far)?;
+        let (item, at) = crate::items::turret_struck_among(store, &self.w.ordnance.turrets, a(origin), dir, far)?;
         let mut point = origin;
         point.add_scaled_vector(&direction, at);
         let mut normal = direction;
         normal.negate();
-        Some(Hit { distance: at, point, normal })
+        Some((item, Hit { distance: at, point, normal }))
+    }
+    fn direct_hit_turret(
+        &mut self,
+        authority: &mut Authority,
+        store: &mut Store,
+        item: Ref<crate::gen::Item>,
+        damage: f64,
+        owner: Ref<OwnerSnapshot>,
+    ) {
+        if !damage.is_finite() || damage <= 0.0 {
+            return;
+        }
+        std::mem::swap(store, &mut self.w.sim.store);
+        let item_team = self.w.sim.store.item.get(item).map_or(0.0, |t| t.team);
+        let (owner_team, owner_human, _) = crate::combat::live::owner_facts_in(
+            &self.w.sim,
+            &mut self.w.units,
+            OrdnanceOwner::OwnerSnapshot(owner),
+        );
+        let ff = f3::friendly_fire_in(&self.w.units);
+        let scaled = damage * crate::combat::impacts::team_damage(owner_team, owner_human, item_team, false, ff);
+        if scaled > 0.0 {
+            let services = f3::WorldServices {
+                ai: self.ai.as_mut().map(|ai| &mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks),
+                recon: authority,
+                queries: self.queries,
+            };
+            let mut world = crate::ordnance::module::JsWorld::with_services(self.w, Some(services));
+            let mut cx = crate::ordnance::Cx::new(&mut world);
+            cx.hurt(item, scaled);
+            world.finish();
+        }
+        std::mem::swap(store, &mut self.w.sim.store);
     }
     fn direct_hit(
         &mut self,

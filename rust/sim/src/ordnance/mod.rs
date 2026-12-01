@@ -319,9 +319,13 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
             let any_unit = !hits.is_empty();
             self.w.recycle_piercing_query(hits);
-            // A 2005 piercing beam goes through a turret as through a soldier, hurting it.
+            // A 2005 piercing beam goes through every turret on its line as through soldiers, hurting each.
+            let mut any_turret = false;
             if self.defs().swbf2_tuning(def).is_some() {
-                if let Some((item, _)) = self.turret_struck(position, direction, static_dist) {
+                let mut pierced = [None; crate::items::TURRET_POOL as usize];
+                let count = self.turrets_pierced(position, direction, static_dist, &mut pierced);
+                for item in pierced.into_iter().take(count).flatten() {
+                    any_turret = true;
                     self.beam(r).damage = Some(damage);
                     let team = self.s().item.get(item).map_or(0.0, |t| t.team);
                     let amount = self.w.turret_damage(DefArg::Beam(r), owner, team);
@@ -333,7 +337,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             if let Some(body) = hit.and_then(|h| h.body) {
                 self.w.hit(body, DefArg::Beam(r), owner, direction, end);
             }
-            hit.is_some() || any_unit
+            hit.is_some() || any_unit || any_turret
         } else {
             let unit_hit = match self.cast_units(position, direction, static_dist, owner, history_tick, ignore_body, None, false) {
                 Some(u) => Some(u),
@@ -1472,8 +1476,8 @@ mod beam_tests {
         r
     }
 
-    /// A 2005 piercing beam goes through a turret as through a soldier,
-    /// hurting it on the way.
+    /// A 2005 piercing beam goes through every turret on its line as through
+    /// soldiers, hurting each on the way.
     #[test]
     fn a_piercing_beam_hurts_a_turret_it_passes() {
         let mut defs = Defs::default();
@@ -1486,11 +1490,35 @@ mod beam_tests {
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { range: Some(250.0), pass_through: true, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
             static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new() };
-        let turret = stand_turret(&mut world, 20.0);
+        let near = stand_turret(&mut world, 20.0);
+        let far = stand_turret(&mut world, 40.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
         cx.update(0.05);
-        assert_eq!(world.store.item.get(turret).unwrap().health, 43.0);
+        assert_eq!(world.store.item.get(near).unwrap().health, 43.0);
+        assert_eq!(world.store.item.get(far).unwrap().health, 43.0, "second turret along the piercing beam is also hurt");
+    }
+
+    /// A 2005 fatray round meets a turret on its line and hurts it.
+    #[test]
+    fn a_fatray_round_stops_on_a_turret() {
+        let mut defs = Defs::default();
+        defs.ordnance.push(OrdnanceDef::read(|k| match k {
+            "base" => Field::Str("fatray".into()),
+            "Velocity" => Field::Num(60.0),
+            "LifeSpan" => Field::Num(4.0),
+            _ => Field::Undefined,
+        }));
+        defs.swbf2_tuning.push(Swbf2OrdnanceTuning::default());
+        let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new() };
+        let turret = stand_turret(&mut world, 10.0);
+        let mut cx = Cx::new(&mut world);
+        cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
+        for _ in 0..30 {
+            cx.update(1.0 / 60.0);
+        }
+        assert_eq!(world.store.item.get(turret).unwrap().health, 43.0, "fatray hurts the turret");
     }
 
     /// A 2005 rocket meets a turret on its line as it meets a wall: it stops
