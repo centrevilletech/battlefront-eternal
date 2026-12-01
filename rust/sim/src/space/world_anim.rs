@@ -260,7 +260,12 @@ impl SpaceWorldAnims {
                     1 => {
                         g.active = true;
                         g.paused = false;
-                        g.elapsed_ticks = eval_tick.wrapping_sub(origin);
+                        // The ticks since its origin, which wraps as the
+                        // server's own count does; a group heard on the tick
+                        // it started stood at its start the tick before (a
+                        // difference below zero), not a wrapped lifetime on.
+                        let since = eval_tick.wrapping_sub(origin);
+                        g.elapsed_ticks = if since > i32::MAX.unsigned_abs() { 0 } else { since };
                         g.time_s = (g.elapsed_ticks as f64) * SPACE_FIXED_DT;
                     }
                     _ => {

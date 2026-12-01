@@ -243,4 +243,16 @@ mod tests {
         platform().default_clocks(&mut defaults);
         assert!(defaults.is_empty());
     }
+
+    // A client of a map without terrain hears a group the mission rewound and
+    // played on the very tick it hears it: the tick before stands at the
+    // clip's start too, not at its end (review finding 1).
+    #[test]
+    fn a_group_heard_on_its_starting_tick_stands_at_its_start_the_tick_before() {
+        let mut client = platform();
+        client.sync_from_clocks(&[(1, 500), (0, 0)], 500, None);
+        let (before, now) = client.transform_pair_for_instance(0).unwrap();
+        assert_eq!(now[13], -7.0, "the raise starts 7 m down");
+        assert_eq!(before[13], -7.0, "the tick before stood at the clip's end");
+    }
 }
