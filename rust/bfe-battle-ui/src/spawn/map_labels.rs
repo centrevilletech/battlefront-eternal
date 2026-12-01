@@ -43,6 +43,9 @@ pub struct MapPost {
     pub icon: [f64; 2],
     /// Half width and height of the ring drawn round it while it is picked.
     pub ring: [f64; 2],
+    /// A label this post already shows and keeps: only the others are placed
+    /// round it.
+    pub kept: Option<MapLabel>,
 }
 
 /// The map a placement is worked out for.
@@ -453,7 +456,7 @@ fn order(view: &MapView) -> Vec<usize> {
             .count()
     };
     let mut order: Vec<usize> = (0..view.posts.len())
-        .filter(|&i| !view.posts[i].caption.trim().is_empty())
+        .filter(|&i| view.posts[i].kept.is_none() && !view.posts[i].caption.trim().is_empty())
         .collect();
     order.sort_by(|&a, &b| {
         let (p, q) = (&view.posts[a], &view.posts[b]);
@@ -511,11 +514,17 @@ fn attempt(view: &MapView, names: &[Option<MapLabel>], lead: usize, scratch: &mu
         let first = queue.remove(lead);
         queue.insert(0, first);
     }
-    let mut taken: Vec<Held> = vec![None; view.posts.len()];
+    let kept = || -> Vec<Held> {
+        view.posts
+            .iter()
+            .map(|p| p.kept.clone().map(|label| { let spot = Spot { offset: label.offset, liking: 0. }; (label, spot) }))
+            .collect()
+    };
+    let mut taken = kept();
     // A post left without a place goes first on the next try.
     let mut tries = 0;
     loop {
-        taken.iter_mut().for_each(|t| *t = None);
+        taken = kept();
         let mut stuck = None;
         for (at, &i) in queue.iter().enumerate() {
             let Some(name) = &names[i] else { continue };
@@ -571,10 +580,26 @@ fn trade(view: &MapView, names: &[Option<MapLabel>], queue: &[usize], taken: &mu
     }
 }
 
+/// The view with the kept labels that stand over a newly placed post's icon let
+/// go, to take other places.
+fn released(view: &MapView) -> MapView {
+    let mut free = view.clone();
+    for (post, given) in free.posts.iter_mut().zip(&view.posts) {
+        let Some(label) = &given.kept else { continue };
+        let middle = [given.anchor[0] + label.offset[0], given.anchor[1] + label.offset[1]];
+        let rect = around(middle, [label.size[0] * 0.5 * EMPHASIS, label.size[1] * 0.5 * EMPHASIS]);
+        if view.posts.iter().any(|new| new.kept.is_none() && meets_ellipse(rect, new.anchor, new.icon)) {
+            post.kept = None;
+        }
+    }
+    free
+}
+
 /// Places the labels of one view of the map. `measure` gives a text's width in
 /// font sizes, letter spacing included. The same view always gives the same
 /// placement.
 pub fn place_map_labels(view: &MapView, measure: &dyn Fn(&str) -> f64) -> MapLabels {
+    let view = &released(view);
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in &view.disc {
         low = low.min(p[0]);
@@ -589,7 +614,8 @@ pub fn place_map_labels(view: &MapView, measure: &dyn Fn(&str) -> f64) -> MapLab
             .posts
             .iter()
             .map(|p| {
-                (!p.caption.trim().is_empty()).then(|| set_name(view, disc_width, &p.caption, set, measure))
+                (p.kept.is_none() && !p.caption.trim().is_empty())
+                    .then(|| set_name(view, disc_width, &p.caption, set, measure))
             })
             .collect();
         let mut found: Option<(f64, Vec<usize>, Vec<Held>)> = None;

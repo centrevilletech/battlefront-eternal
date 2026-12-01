@@ -641,9 +641,6 @@ impl PageBattle {
         self.pins.clear();
         for (index, post) in port.posts.iter().enumerate() {
             let [x, y] = labels::on_disc(post.position, projection);
-            if x.hypot(y) > 1. {
-                continue;
-            }
             let picked = model.post.as_deref() == Some(post.name.as_str());
             let own = post.owner == model.team;
             let point = self.rig.point(pose, x, y, self.layout);

@@ -63,7 +63,7 @@ fn update(labels: &mut Labels, stage: &Stage, posts: &[SpawnPostEntry], picked: 
 /// The name stands whole in its box in the face the screen sets it in.
 fn whole(label: &LiveLabel) {
     let face = fontdue::Font::from_bytes(
-        include_bytes!("../../../../assets/fonts/saira-700.ttf").as_slice(),
+        include_bytes!("../../../../assets/fonts/saira-500.ttf").as_slice(),
         fontdue::FontSettings::default(),
     )
     .unwrap();
@@ -255,4 +255,34 @@ fn recorded_maps_show_every_name_whole_and_clear() {
     }
     println!("{cases} views, {given_up} gave something up");
     assert!(cases > 0);
+}
+
+/// Walker posts move and appear while the screen is open.
+#[test]
+fn a_moving_post_carries_its_label_and_a_new_one_moves_no_other() {
+    let mut all = posts(&MAP);
+    let stage = stage([1920., 1080.], 1., 2);
+    let mut labels = Labels::default();
+    update(&mut labels, &stage, &all, None);
+    let was = labels.placed.clone();
+    let before = labels.live(&stage.rig, stage.rig.rest(), 5).unwrap();
+    all[5].position[0] -= 0.2 * 256.;
+    update(&mut labels, &stage, &all, None);
+    assert_eq!(labels.placed, was, "a post that walks keeps every label's place");
+    let after = labels.live(&stage.rig, stage.rig.rest(), 5).unwrap();
+    assert!(after.rect[0] < before.rect[0] - 20., "its label walks with it");
+    all.push(posts(&[("AT-TE", -0.05, 0.1)]).remove(0));
+    all[6].name = "transport-1".into();
+    update(&mut labels, &stage, &all, None);
+    assert_eq!(labels.placed.labels[..6], was.labels[..]);
+    assert!(labels.placed.labels[6].is_some());
+}
+
+#[test]
+fn a_post_off_the_map_is_held_at_the_rim() {
+    let projection = MapProjection::default();
+    let inside = on_disc([128., 0., -64.], projection);
+    assert_eq!(inside, [0.5, 0.25]);
+    let [x, y] = on_disc([314., 0., 123.], projection);
+    assert!((x.hypot(y) - 0.92).abs() < 1e-9 && x > 0. && y < 0.);
 }

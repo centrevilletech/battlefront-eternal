@@ -3,7 +3,7 @@
 use super::rig::{Pose, Rig};
 use bfe_battle_ui::spawn::{
     map_labels::{EMPHASIS, TRACKING},
-    place_map_labels, MapLabels, MapPost, MapProjection, MapView, SpawnMapMetrics, SpawnPostEntry,
+    place_map_labels, MapLabel, MapLabels, MapPost, MapProjection, MapView, SpawnMapMetrics, SpawnPostEntry,
 };
 use bfe_shell::page::SpawnLayout;
 use std::sync::OnceLock;
@@ -13,7 +13,7 @@ fn face() -> Option<&'static fontdue::Font> {
     static FACE: OnceLock<Option<fontdue::Font>> = OnceLock::new();
     FACE.get_or_init(|| {
         fontdue::Font::from_bytes(
-            include_bytes!("../../../assets/fonts/saira-700.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/saira-500.ttf").as_slice(),
             fontdue::FontSettings::default(),
         )
         .ok()
@@ -43,16 +43,25 @@ fn caption(post: &SpawnPostEntry) -> String {
     post.display_name.trim().to_uppercase()
 }
 
-/// A post's place on the disc, `-1..1` across it.
+/// A post off the map stands this far out on the disc, towards where it is.
+const RIM: f64 = 0.92;
+
+/// A post's place on the disc, `-1..1` across it. A post past the map's edge
+/// (the walkers' end of Hoth) is held at the rim, where it can be seen and
+/// picked.
 pub(super) fn on_disc(position: [f64; 3], projection: MapProjection) -> [f64; 2] {
-    [
-        (position[0] - projection.map_x) / projection.map_half,
-        -(position[2] - projection.map_z) / projection.map_half,
-    ]
+    let x = (position[0] - projection.map_x) / projection.map_half;
+    let y = -(position[2] - projection.map_z) / projection.map_half;
+    let out = x.hypot(y);
+    if out > RIM {
+        [x * RIM / out, y * RIM / out]
+    } else {
+        [x, y]
+    }
 }
 
 /// The view of the map at rest, as the placement takes it.
-fn view(rig: &Rig, layout: SpawnLayout, metrics: SpawnMapMetrics, posts: &[(String, [f64; 2])]) -> MapView {
+fn view(rig: &Rig, layout: SpawnLayout, metrics: SpawnMapMetrics, posts: &[Seen], kept: Vec<Option<MapLabel>>) -> MapView {
     let pose = rig.rest();
     let point = |x: f64, y: f64| rig.point(pose, x, y, layout);
     let extent = |at: [f64; 2], r: f64| {
@@ -70,11 +79,13 @@ fn view(rig: &Rig, layout: SpawnLayout, metrics: SpawnMapMetrics, posts: &[(Stri
     MapView {
         posts: posts
             .iter()
-            .map(|(caption, at)| MapPost {
+            .zip(kept)
+            .map(|(Seen { caption, at, .. }, kept)| MapPost {
                 caption: caption.clone(),
                 anchor: point(at[0], at[1]),
                 icon: extent(*at, icon),
                 ring: extent(*at, ring),
+                kept,
             })
             .collect(),
         disc: (0..48)
@@ -108,12 +119,20 @@ pub(crate) struct LiveLabel {
     pub leader: Option<[f64; 4]>,
 }
 
+/// A post as the labels last saw it.
+struct Seen {
+    name: String,
+    caption: String,
+    /// Where it stands on the disc now: a walker post moves.
+    at: [f64; 2],
+}
+
 #[derive(Default)]
 pub(super) struct Labels {
     /// What the placement was worked out for.
     layout: Option<(SpawnLayout, usize)>,
     font: f64,
-    posts: Vec<(String, [f64; 2])>,
+    posts: Vec<Seen>,
     placed: MapLabels,
     emphasis: Vec<f64>,
 }
@@ -124,8 +143,9 @@ impl Labels {
         self.layout = None;
         self.emphasis.clear();
     }
-    /// Keeps the places while the view stays the same: the layout, the look,
-    /// the names and (but for a post that has moved off its place) the posts.
+    /// Keeps the places while the view stays the same (the layout and the
+    /// look). A post that moves carries its label with it; one that appears or
+    /// changes its name takes a place among the others, which keep theirs.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -138,19 +158,30 @@ impl Labels {
         picked: Option<&str>,
         dt: f64,
     ) {
-        let same = self.layout == Some((layout, look))
-            && self.font == metrics.label_font_logical
-            && self.posts.len() == posts.len()
-            && self.posts.iter().zip(posts).all(|((name, at), post)| {
-                let now = on_disc(post.position, projection);
-                (now[0] - at[0]).hypot(now[1] - at[1]) < 0.06 && *name == caption(post)
-            });
-        if !same {
-            self.posts = posts.iter().map(|p| (caption(p), on_disc(p.position, projection))).collect();
+        let view_same = self.layout == Some((layout, look)) && self.font == metrics.label_font_logical;
+        let names_same = self.posts.len() == posts.len()
+            && self.posts.iter().zip(posts).all(|(seen, post)| seen.name == post.name && seen.caption == caption(post));
+        if view_same && names_same {
+            for (seen, post) in self.posts.iter_mut().zip(posts) {
+                seen.at = on_disc(post.position, projection);
+            }
+        } else {
+            let seen: Vec<Seen> = posts
+                .iter()
+                .map(|p| Seen { name: p.name.clone(), caption: caption(p), at: on_disc(p.position, projection) })
+                .collect();
+            let kept: Vec<Option<MapLabel>> = seen
+                .iter()
+                .map(|now| {
+                    let was = self.posts.iter().position(|was| was.name == now.name && was.caption == now.caption)?;
+                    self.placed.labels.get(was).filter(|_| view_same)?.clone()
+                })
+                .collect();
+            let begun = std::time::Instant::now();
+            self.placed = place_map_labels(&view(rig, layout, metrics, &seen, kept), &measure);
+            self.posts = seen;
             self.layout = Some((layout, look));
             self.font = metrics.label_font_logical;
-            let begun = std::time::Instant::now();
-            self.placed = place_map_labels(&view(rig, layout, metrics, &self.posts), &measure);
             eprintln!(
                 "spawn map labels: {} posts at {}x{} font {:.1} in {:.1} ms: style {}, {} overlapping, {} past the disc, {} over a ring: {}",
                 self.posts.len(),
@@ -162,7 +193,7 @@ impl Labels {
                 self.placed.overlaps,
                 self.placed.outside,
                 self.placed.ringed,
-                self.posts.iter().map(|(name, at)| format!("{name}@{:.3},{:.3}", at[0], at[1])).collect::<Vec<_>>().join(";"),
+                self.posts.iter().map(|p| format!("{}@{:.3},{:.3}", p.caption, p.at[0], p.at[1])).collect::<Vec<_>>().join(";"),
             );
         }
         let fresh = self.emphasis.len() != posts.len();
@@ -180,7 +211,7 @@ impl Labels {
     pub fn live(&self, rig: &Rig, pose: Pose, index: usize) -> Option<LiveLabel> {
         let (layout, _) = self.layout?;
         let label = self.placed.labels.get(index)?.as_ref()?;
-        let (_, at) = self.posts.get(index)?;
+        let at = self.posts.get(index)?.at;
         let span = |pose: Pose| {
             let (a, b) = (rig.point(pose, -1., 0., layout), rig.point(pose, 1., 0., layout));
             (b[0] - a[0]).hypot(b[1] - a[1])

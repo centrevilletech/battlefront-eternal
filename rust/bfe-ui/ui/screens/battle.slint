@@ -460,7 +460,7 @@ export component BattleSpawnScreen inherits Rectangle {
     // A label's box and text are drawn at their size at rest and scaled with the disc about the box's
     // middle. The renderer sets text on whole pixels unless it is drawn as shapes, which it does when
     // the two scales differ: so the height is scaled a little more, and the text moves with its box
-    // by parts of a pixel.
+    // by parts of a pixel.  Shapes draw fatter than set text, so the face is a lighter one.
     for pin in BattleModel.pins : Rectangle {
         visible: pin.label-visible;
         x: pin.label-x * 1px;
@@ -496,7 +496,7 @@ export component BattleSpawnScreen inherits Rectangle {
             text: line;
             font-family: Theme.font-family;
             font-size: parent.font;
-            font-weight: 700;
+            font-weight: 500;
             letter-spacing: 0.06 * parent.font;
             color: #e4fff0.mix(parent.tone, pin.emphasis);
             horizontal-alignment: center;
@@ -513,7 +513,7 @@ export component BattleSpawnScreen inherits Rectangle {
             text: line;
             font-family: Theme.font-family;
             font-size: parent.font;
-            font-weight: 700;
+            font-weight: 500;
             letter-spacing: 0.06 * parent.font;
             color: #e4fff0;
             horizontal-alignment: center;

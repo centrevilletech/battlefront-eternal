@@ -26,6 +26,7 @@ fn view(width: f64, font: f64, posts: &[(&str, f64, f64)]) -> MapView {
                 anchor: point(x, y),
                 icon: [width * 0.03, width * 0.024],
                 ring: [width * 0.065, width * 0.05],
+                kept: None,
             })
             .collect(),
         disc: (0..48)
@@ -174,7 +175,7 @@ fn a_free_post_is_labelled_under_its_ring_without_a_line() {
 
 #[test]
 fn a_label_sent_away_from_its_ring_is_tied_to_it_by_a_line() {
-    let post = MapPost { caption: "Far".into(), anchor: [100., 100.], icon: [8., 6.], ring: [20., 15.] };
+    let post = MapPost { caption: "Far".into(), anchor: [100., 100.], icon: [8., 6.], ring: [20., 15.], kept: None };
     let mut label = MapLabel { size: [60., 24.], font: 14., offset: [0., 90.], ..MapLabel::default() };
     let line = leader(&post, &label, label.offset).expect("a far label has a line");
     assert!((line[1] - 15.).abs() < 1e-9, "it starts on the ring: {line:?}");
@@ -226,4 +227,25 @@ fn a_map_with_no_room_still_shows_every_name() {
     let view = view(width, font, &LONG);
     let placed = place_map_labels(&view, &measure);
     assert!(placed.labels.iter().all(Option::is_some));
+}
+
+#[test]
+fn labels_kept_stay_while_a_new_post_takes_a_free_place() {
+    let mut view = view(560., 16., &SIX);
+    let first = place_map_labels(&view, &measure);
+    for (post, label) in view.posts.iter_mut().zip(&first.labels) {
+        post.kept.clone_from(label);
+    }
+    // A walker comes up beside the Courtyard.
+    let mut walker = view.posts[3].clone();
+    walker.caption = "Walker".into();
+    walker.anchor[0] += 60.;
+    walker.kept = None;
+    view.posts.push(walker);
+    let then = place_map_labels(&view, &measure);
+    // Every label that did not stand over the walker stayed.
+    let moved = then.labels[..6].iter().zip(&first.labels).filter(|(a, b)| a != b).count();
+    assert!(moved <= 1, "{moved} labels moved");
+    assert!(then.labels[6].is_some());
+    check(&view, &then);
 }
