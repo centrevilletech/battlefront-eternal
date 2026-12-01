@@ -52,6 +52,8 @@ struct Building {
     looks: [Option<u32>; 3],
     /// Local AABB per look for updating world-animated moving bodies.
     local_bounds: [Option<([f64; 3], [f64; 3])>; 3],
+    /// A ground battle's animated prop: its object in `Props::ground_anims`.
+    anim_object: Option<usize>,
 }
 pub struct Props {
     rows: Vec<Building>,
@@ -149,11 +151,17 @@ impl Props {
                 world_animated: prop.world_animated,
                 looks,
                 local_bounds,
+                anim_object: None,
             });
         }
         let ground_doors = content.battle.family == bfe_content::GameFamily::Swbf2 && content.collision.has_terrain;
         let ground_anims = (content.battle.family == bfe_content::GameFamily::Swbf2 && rows.iter().any(|b| b.world_animated))
             .then(|| Box::new(bfe_sim::space::build_space_world_anims(&content.battle, &[], &[]).0));
+        if let Some(anims) = &ground_anims {
+            for row in rows.iter_mut().filter(|b| b.world_animated) {
+                row.anim_object = anims.objects.iter().position(|o| o.prop_instance == row.instance);
+            }
+        }
         Ok(Self { rows, space_rows: Vec::new(), ground_doors, ground_anims })
     }
     /// Binds a Space battle's buildings (their prop instances, in the battle's
@@ -232,8 +240,8 @@ impl Props {
             // its own simulation does.
             if let (Some(anims), Some(clocks)) = (self.ground_anims.as_deref_mut(), receiver.world_anim_clocks.as_deref()) {
                 anims.pose_from_clocks(clocks, receiver.clock.heard());
-                for building in self.rows.iter().filter(|b| b.world_animated) {
-                    let Some(object) = anims.objects.iter().find(|o| o.prop_instance == building.instance) else { continue };
+                for building in &self.rows {
+                    let Some(object) = building.anim_object.and_then(|at| anims.objects.get(at)) else { continue };
                     for (look, kernel) in building.looks.iter().enumerate() {
                         let (Some(kernel), Some((lo, hi))) = (*kernel, building.local_bounds[look]) else { continue };
                         if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
@@ -255,7 +263,7 @@ mod tests {
     #[test]
     fn only_an_intact_live_building_identifies_a_ray_hit() {
         let prop = |instance, live, looks| Building {
-            instance, live, looks, world_animated: false, local_bounds: [None; 3],
+            instance, live, looks, world_animated: false, local_bounds: [None; 3], anim_object: None,
         };
         let props = Props {
             rows: vec![

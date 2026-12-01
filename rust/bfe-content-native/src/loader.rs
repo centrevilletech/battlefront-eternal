@@ -1708,7 +1708,14 @@ pub fn energy_materials(json: &serde_json::Value) -> Vec<EnergyMaterial> {
     if json.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
         return Vec::new();
     }
-    json.get("materials").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default().iter().filter_map(|row| {
+    let rows = json.get("materials").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    // A map's world names a few (the stock ones at most 4): a file with more
+    // than any map has is not a map's, and none of it pulses.
+    if rows.len() > MAX_ENERGY_MATERIALS {
+        eprintln!("battle loading: {} energy materials, more than the {MAX_ENERGY_MATERIALS} a map may have; none pulse", rows.len());
+        return Vec::new();
+    }
+    rows.iter().filter_map(|row| {
         let byte = |key: &str| row.get(key).and_then(serde_json::Value::as_u64).filter(|v| *v <= 255).map(|v| v as f64);
         Some(EnergyMaterial {
             texture: row.get("texture")?.as_str()?.to_ascii_lowercase(),
@@ -1718,6 +1725,9 @@ pub fn energy_materials(json: &serde_json::Value) -> Vec<EnergyMaterial> {
         })
     }).collect()
 }
+
+/// The most energy materials a map's file may name.
+pub const MAX_ENERGY_MATERIALS: usize = 4096;
 
 /// The 2005 energy pulse: the colour's scale at `seconds` for a material's `floor` and `speed`
 /// bytes, between floor / 255 and 1: w + (floor / 255)(1 - w), w = 0.5 + 0.5 sin(speed x 2 pi x 10 / 255 x seconds).
@@ -1895,5 +1905,15 @@ mod energy_tests {
         assert_eq!(energy_pulse(255., 25., 0.3), 1.);
         // Speed 0: the brightness the sine's zero gives, for good.
         assert!((energy_pulse(0., 0., 7.) - 0.5).abs() < 1e-12);
+    }
+
+    // A file naming more materials than any map has is refused whole, not
+    // read row by row (review finding 9).
+    #[test]
+    fn an_energy_file_past_the_limit_is_refused_whole() {
+        let row = serde_json::json!({"texture": "t", "flags": 33554448, "floor": 64, "speed": 25});
+        let file = |count: usize| serde_json::json!({"version": 1, "materials": vec![row.clone(); count]});
+        assert_eq!(energy_materials(&file(MAX_ENERGY_MATERIALS)).len(), MAX_ENERGY_MATERIALS);
+        assert!(energy_materials(&file(MAX_ENERGY_MATERIALS + 1)).is_empty());
     }
 }
