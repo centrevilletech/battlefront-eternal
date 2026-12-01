@@ -695,21 +695,18 @@ impl Swbf2Graph {
             && (!arc.jet_jump() || can_jet)
     }
 
-    /// Nearest unblocked arc for `(mask, can_jet)` on the 2D XZ plane.
+    /// Nearest unblocked arc for `(mask, can_jet)` on the 2D XZ plane. As the
+    /// game's fallback attach, a one-way arc never takes the point.
     pub fn nearest_arc_2d(&self, p: Vec3, mask: u32, can_jet: bool) -> Option<usize> {
         let mut best_gap = f64::INFINITY;
-        let mut best_one_way = true;
         let mut found = None;
         for arc in &self.arcs {
-            if !self.arc_usable(arc, mask, can_jet) {
+            if !self.arc_usable(arc, mask, can_jet) || arc.one_way() {
                 continue;
             }
             let gap = self.corridor_gap_2d(arc.index, p);
-            let ow = arc.one_way();
-            let better = gap < best_gap || (gap == best_gap && !ow && best_one_way);
-            if better {
+            if gap < best_gap {
                 best_gap = gap;
-                best_one_way = ow;
                 found = Some(arc.index);
             }
         }
@@ -735,9 +732,10 @@ impl Swbf2Graph {
             out.kind = 1;
             return out;
         }
+        // The game's corridor attach takes only plain arcs: no one-way, jump or jet-jump arc.
         best = f64::INFINITY;
         for arc in &self.arcs {
-            if !self.arc_usable(arc, mask, can_jet) {
+            if !self.arc_usable(arc, mask, can_jet) || (arc.type_flags & (ARC_ONE_WAY | ARC_JUMP | ARC_JET_JUMP)) != 0 {
                 continue;
             }
             let sum = f32(self.hubs[arc.start].radius + self.hubs[arc.end].radius);

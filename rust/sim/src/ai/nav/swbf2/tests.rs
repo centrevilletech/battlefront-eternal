@@ -882,16 +882,19 @@ fn oversized_barrier_grid_is_refused_at_load() {
 }
 
 #[test]
-fn short_orders_inside_an_ordinary_corridor_keep_its_direction() {
+fn a_one_way_arc_routes_only_its_way_and_its_corridor_takes_no_point() {
     let data=json::parse_bytes(br#"{"schema":2,"plan":{
         "hubs":[{"position":[0,3,0],"radius":4},{"position":[23,3,0],"radius":4}],
         "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true}]}}"#).unwrap();
     let mut nav=MapNavigation::new_swbf2(&data,None,None,Default::default()).unwrap();
-    let a=Vec3::new(4.,3.,0.5);
-    let b=Vec3::new(19.,3.,0.5);
-    let forward=nav.route_distance(a,b,0.5,1,false,|_,_|true);
-    assert!(forward.reachable && forward.distance == 15.);
+    // Inside the hubs' discs the route keeps the arc's direction.
+    let a=Vec3::new(1.,3.,0.5);
+    let b=Vec3::new(22.,3.,0.5);
+    assert!(nav.route_distance(a,b,0.5,1,false,|_,_|true).reachable);
     assert!(!nav.route_distance(b,a,0.5,1,false,|_,_|true).reachable);
+    // Between the discs, inside the one-way corridor, the game attaches no point: only a plain arc takes a point by
+    // its corridor, and the nearest-arc fallback skips one-way arcs.
+    assert!(!nav.route_distance(Vec3::new(4.,3.,0.5),Vec3::new(19.,3.,0.5),0.5,1,false,|_,_|true).reachable);
 }
 
 #[test]
@@ -3435,4 +3438,23 @@ fn swbf2_ground_vehicle_uses_own_size_mask_and_detours_multi_barrier_maze() {
         "small vehicle should detour both staggered barriers and arrive, at {:?}",
         small.position
     );
+}
+
+#[test]
+fn a_one_way_arc_takes_no_point_and_a_jump_arc_only_as_the_nearest() {
+    // A one-way arc (hubs 0 -> 1) holds the point in its corridor, a jump arc (hubs 2 - 3) passes 1.5 m outside it and a
+    // plain arc (hubs 4 - 5) 3.5 m outside. The game attaches only plain arcs by corridor, and its nearest-arc fallback
+    // skips one-way arcs only: the jump arc takes the point, as the nearest.
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":0.5},{"position":[20,0,0],"radius":0.5},
+                {"position":[0,0,2],"radius":0.5},{"position":[20,0,2],"radius":0.5},
+                {"position":[0,0,-4],"radius":0.5},{"position":[20,0,-4],"radius":0.5}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true},
+                {"start":2,"end":3,"filterFlags":1,"jump":true},
+                {"start":4,"end":5,"filterFlags":1}]
+    }}"#).unwrap();
+    let nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    let att = graph.attach_2d(Vec3::new(10., 0., 0.), 1, false);
+    assert_eq!((att.kind, att.arc), (0, Some(1)), "the jump arc, as the nearest: {att:?}");
 }
