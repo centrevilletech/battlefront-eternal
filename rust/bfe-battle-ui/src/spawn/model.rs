@@ -456,19 +456,22 @@ impl SpawnModel {
     ///
     /// At the start of a battle (`!opened_once`), class index starts at `0`;
     /// after a death, it starts on the class last played (`human.class_index`).
+    /// A class no longer listed (a hero's row, gone with the hero) starts the
+    /// screen on the first class, as the 2005 deployment screen does; and the
+    /// screen never opens on a class the player cannot take while one is open.
     pub fn open(&mut self, port: &dyn SpawnPort, reason: OpenReason) {
         let human = port.human_state();
         let first = !self.opened_once;
         self.opened_once = true;
         self.state = SpawnState::Choosing;
         self.team = if human.team == 2 { 2 } else { 1 };
-        let roster = port.roster(self.team);
-        let max_idx = roster.len().saturating_sub(1);
-        self.class_index = if first {
-            0
-        } else {
-            human.class_index.min(max_idx)
-        };
+        let rows = port.roster_len(self.team);
+        self.class_index = if first || human.class_index >= rows { 0 } else { human.class_index };
+        if !port.class_open(self.team, self.class_index) {
+            if let Some(open) = (0..rows).find(|&i| port.class_open(self.team, i)) {
+                self.class_index = open;
+            }
+        }
         self.class_index = self.open_class_from(port, self.class_index, 0);
         let t_slot = (self.team as usize).min(2);
         let remembered = self.last_post[t_slot].as_deref().or(human.post.as_deref());
