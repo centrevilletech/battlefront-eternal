@@ -2167,7 +2167,7 @@ mod tests {
         use crate::store::StrId;
         use std::rc::Rc;
 
-        struct RefusingWorld;
+        struct RefusingWorld(bool);
         impl WeaponDraws for RefusingWorld {
             fn draw(&mut self, _: u32) -> f64 { 0.5 }
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
@@ -2180,13 +2180,15 @@ mod tests {
             fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
             fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
             fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
-            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { false }
+            // `true`: a launch's ordinary outcome (a droid placed, or no free droid slot) or an item
+            // placed, so the throw is spent. `false`: refused, so the throw comes back.
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { self.0 }
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
             fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
             fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
-            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { self.0 }
             fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
             fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
             fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
@@ -2238,7 +2240,7 @@ mod tests {
         combat.origin = [0.0, 1.5, 0.0];
         combat.shot_dir = [0.0, 0.0, 1.0];
         let mut unit = Unit::default();
-        let mut world = RefusingWorld;
+        let mut world = RefusingWorld(false);
         let mut scratch = ArcScratch::default();
 
         for weapon_idx in [0u32, 1u32] {
@@ -2249,6 +2251,23 @@ mod tests {
             fire(&mut combat, &mut unit, &defs, &shot, &Edges::default(), &mut world, &mut scratch);
             assert!((combat.weapons[weapon_idx as usize].clip - 1.0).abs() < 1e-6, "clip must be refunded for weapon {weapon_idx}");
             assert!((combat.weapons[weapon_idx as usize].heat - 0.0).abs() < 1e-6, "heat must be refunded for weapon {weapon_idx}");
+        }
+
+        // A launch's ordinary outcome (a droid placed, or no free droid slot) spends the throw, as
+        // the original game does, and so does a dispense that placed its item: nothing comes back.
+        let mut world = RefusingWorld(true);
+        for weapon_idx in [0u32, 1u32] {
+            let w = &mut combat.weapons[weapon_idx as usize];
+            w.clip = 1.0 - w.per_shot;
+            w.heat = 0.25;
+            let shot = Shot {
+                weapon: weapon_idx,
+                kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+            };
+            fire(&mut combat, &mut unit, &defs, &shot, &Edges::default(), &mut world, &mut scratch);
+            let w = &combat.weapons[weapon_idx as usize];
+            assert!((w.clip - (1.0 - w.per_shot)).abs() < 1e-6, "an ordinary outcome keeps the throw spent for weapon {weapon_idx}");
+            assert!((w.heat - 0.25).abs() < 1e-6, "an ordinary outcome keeps the heat for weapon {weapon_idx}");
         }
     }
 }

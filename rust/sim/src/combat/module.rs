@@ -546,7 +546,9 @@ impl CombatWorld for JsWorld<'_, '_> {
             return false;
         }
         let (origin, velocity) = (*origin, *velocity);
-        let mut launched = false;
+        // From here the throw is spent whatever happens, as in the original game: no free droid
+        // slot, or a launch the authority refuses, still uses it up. Only the two refusals above
+        // (a droid that cannot be published) hand the throw back.
         self.changing(unit, combat, |w, authority| {
             let mut services = authority.unwrap();
             let authority = services.recon;
@@ -562,10 +564,9 @@ impl CombatWorld for JsWorld<'_, '_> {
                     return;
                 }
                 crate::recon::module::publish_active_in(w, authority);
-                launched = true;
             }
         });
-        launched
+        true
     }
 
     fn lock_on(&mut self, eye: &Vector3, dir: &Vector3, _weapon: u32, tool: &Weapon, current: Option<RepairTarget>, held: bool, team: f64) -> Option<RepairTarget> {
