@@ -155,3 +155,13 @@ pub(crate) fn set_test_unit(w: &mut Root, handle: &F4Handle, unit: Ref<Unit>) {
     entry.view.unit = Some(unit);
 }
 
+
+/// The body a connection (a network player, or a mission's own local player) holds for `character`.
+pub(crate) fn body_of(battle: &super::owner::BattleOwner, character: Ref<Character>) -> Option<Ref<Unit>> {
+    battle.connections.as_ref()?.view(character)?.unit
+}
+
+/// The character a 2005 Instant Action player plays through the mission's own connection.
+pub(crate) fn local_mission(battle: &super::owner::BattleOwner) -> Option<Ref<Character>> {
+    battle.connections.as_ref()?.local_mission
+}

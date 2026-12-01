@@ -970,3 +970,9 @@ mod native_commands {
 
 #[cfg(test)]
 pub(super) mod rule_tests;
+
+/// The Instant Action player's body as the battle tail keeps it, and the character it plays.
+pub(crate) fn local_body(battle: &BattleOwner) -> Option<(crate::store::Ref<Unit>, Option<crate::store::Ref<Character>>)> {
+    let state = battle.tail.as_ref()?;
+    Some((state.owner.local?, state.owner.prepared.local_character))
+}

@@ -78,8 +78,11 @@ impl World {
     /// The Instant Action player changes unit at the post they stand in (`change_unit_at_post`): the post's name,
     /// or why the rule refuses.
     pub fn change_local_unit_at_post(&mut self, class: &str) -> Result<String, &'static str> {
-        let unit = crate::battle::f4_core::local_unit(&self.battle).ok_or("no local player")?;
-        let character = self.sim.store.unit.get(unit).and_then(|u| u.character).ok_or("no local character")?;
+        let core = crate::battle::f4_core::local_unit(&self.battle).and_then(|u| self.sim.store.unit.get(u)?.character);
+        let tail = crate::battle::f4_tail::local_body(&self.battle)
+            .and_then(|(unit, plays)| plays.or_else(|| self.sim.store.unit.get(unit)?.character));
+        let mission = crate::battle::f4_connections::local_mission(&self.battle);
+        let character = mission.or(tail).or(core).ok_or("no local character")?;
         let post = self.change_unit_at_post(character, class)?;
         Ok(String::from_utf16_lossy(self.sim.strings.units(post)))
     }

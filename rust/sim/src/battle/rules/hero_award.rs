@@ -392,15 +392,20 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
     set_class(w, chosen, hero as f64);
 }
 
-/// A character's living soldier: the one the character names, or (the Instant Action player, whose soldier the
-/// battle keeps as its local body) the local body that names the character.
+/// A character's living soldier: the one the character names, the one its connection holds (a network player, or
+/// a 2005 Instant Action player, who plays through the mission's own connection), or the Instant Action player's
+/// local body.
 pub(crate) fn live_body(w: &World, character: Ref<Character>) -> Option<Ref<Unit>> {
-    let living = |u: Ref<Unit>| w.sim.store.unit.get(u).is_some_and(|u| u.alive && !u.combat.dead);
-    let named = w.sim.store.character.get(character).and_then(|c| c.unit).filter(|&u| living(u));
-    named.or_else(|| {
-        crate::battle::f4_core::local_unit(&w.battle)
-            .filter(|&u| living(u) && w.sim.store.unit.get(u).is_some_and(|u| u.character == Some(character)))
-    })
+    let living = |u: &Ref<Unit>| w.sim.store.unit.get(*u).is_some_and(|u| u.alive && !u.combat.dead);
+    let named = w.sim.store.character.get(character).and_then(|c| c.unit);
+    let connection = crate::battle::f4_connections::body_of(&w.battle, character);
+    let local = crate::battle::f4_tail::local_body(&w.battle).and_then(|(unit, plays)| {
+        let own = plays == Some(character) || w.sim.store.unit.get(unit).is_some_and(|u| u.character == Some(character));
+        own.then_some(unit)
+    });
+    let core = crate::battle::f4_core::local_unit(&w.battle)
+        .filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.character == Some(character)));
+    [named, connection, local, core].into_iter().flatten().find(living)
 }
 
 /// The game's quiet way off the field for a soldier taken off for the hero: out of any seat, then gone at
