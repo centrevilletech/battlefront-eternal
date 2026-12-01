@@ -367,14 +367,14 @@ fn swept_floor_rescue(
     now_local: [f64; 3],
     category: u8,
 ) -> Option<[f64; 3]> {
-    if !(now_local[1] < was_local[1] - 1e-4) {
+    if now_local[1] >= was_local[1] - 1e-4 || !now_local[1].is_finite() || !was_local[1].is_finite() {
         return None;
     }
     let start = [was_local[0], was_local[1] + 0.35, was_local[2]];
     let end = [now_local[0], now_local[1] - 0.05, now_local[2]];
     let (dx, dy, dz) = (end[0] - start[0], end[1] - start[1], end[2] - start[2]);
     let len = v8math::hypot3(dx, dy, dz);
-    if !(len > 1e-6) {
+    if len <= 1e-6 || !len.is_finite() {
         return None;
     }
     let ray = crate::collision::Ray {
@@ -440,9 +440,17 @@ fn body_active(world: &mut World, kernel: u32) -> bool {
 ///   them onto floors that swept upward through their feet;
 /// - carries landed deployed items resting on a moved prop and puts any other
 ///   item out of a jumping prop.
+///
 /// Nothing runs in a battle without world animations.
 pub(crate) fn put_out_in(world: &mut World) {
-    let moved_props: Vec<(u32, crate::collision::spheres::Bounds, [f64; 16], [f64; 16], [f64; 16])> = {
+    struct MovedProp {
+        kernel: u32,
+        bounds: crate::collision::spheres::Bounds,
+        prev_matrix: [f64; 16],
+        live_matrix: [f64; 16],
+        live_inverse: [f64; 16],
+    }
+    let moved_props: Vec<MovedProp> = {
         let anims = match (world.space.as_deref(), world.battle.ground_anims.as_deref()) {
             (Some(space), _) => &space.world_anims,
             (None, Some(ground)) => &ground.anims,
@@ -454,7 +462,13 @@ pub(crate) fn put_out_in(world: &mut World) {
                 continue;
             }
             for &(kernel, bounds) in object.bodies.iter().flatten() {
-                list.push((kernel, bounds, object.prev_matrix, object.live_matrix, object.live_inverse));
+                list.push(MovedProp {
+                    kernel,
+                    bounds,
+                    prev_matrix: object.prev_matrix,
+                    live_matrix: object.live_matrix,
+                    live_inverse: object.live_inverse,
+                });
             }
         }
         list
@@ -474,7 +488,7 @@ pub(crate) fn put_out_in(world: &mut World) {
         None => Vec::new(),
     };
     let mut moved_hulls = Vec::new();
-    for (kernel, bounds, prev_matrix, live_matrix, live_inverse) in moved_props {
+    for MovedProp { kernel, bounds, prev_matrix, live_matrix, live_inverse } in moved_props {
         if !body_active(world, kernel) {
             continue;
         }
@@ -1144,18 +1158,12 @@ mod call_tests {
         let add_soldier = |world: &mut World, pos: [f64; 3]| {
             let mut s = Soldier::default();
             (s.position, s.previous, s.settled) = (pos, pos, pos);
-            let mut u = Unit::default();
-            u.alive = true;
-            u.soldier = UnitBody::Soldier(s);
-            world.sim.store.unit.insert(u)
+            world.sim.store.unit.insert(Unit { alive: true, soldier: UnitBody::Soldier(s), ..Default::default() })
         };
         let add_droideka = |world: &mut World, pos: [f64; 3]| {
             let mut d = Droideka::default();
             (d.position, d.previous, d.settled) = (pos, pos, pos);
-            let mut u = Unit::default();
-            u.alive = true;
-            u.soldier = UnitBody::Droideka(d);
-            world.sim.store.unit.insert(u)
+            world.sim.store.unit.insert(Unit { alive: true, soldier: UnitBody::Droideka(d), ..Default::default() })
         };
         let jump_prop = |world: &mut World, to: [f64; 3]| {
             let g = world.battle.ground_anims.as_mut().unwrap();

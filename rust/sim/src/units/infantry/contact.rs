@@ -1091,10 +1091,10 @@ impl World {
     }
     /// Test support: where the living soldier or droideka in `slot` stands (the feet), if one does.
     pub fn probe_feet(&self, slot: u32) -> Option<[f64; 3]> {
-        self.sim.store.unit.iter().filter(|(r, u)| identity(*r, u).slot == slot && !u.removed && u.alive && !u.combat.dead)
-            .find_map(|(_, u)| match &u.soldier {
-                UnitBody::Soldier(b) => Some(b.position),
-                UnitBody::Droideka(d) => Some(d.position),
+        self.sim.store.unit.iter().find(|(r, u)| identity(*r, u).slot == slot && !u.removed && u.alive && !u.combat.dead)
+            .map(|(_, u)| match &u.soldier {
+                UnitBody::Soldier(b) => b.position,
+                UnitBody::Droideka(d) => d.position,
             })
     }
     /// Test support for the client's headless duel probe: stand the soldier in `slot` at `at`, facing `yaw`, at rest.

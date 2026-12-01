@@ -445,7 +445,7 @@ pub fn mesh_is_closed_outward(positions: &[f32], indices: &[u32]) -> bool {
             }
         }
     }
-    if edges.is_empty() || !(vol6 > 1e-6) {
+    if edges.is_empty() || vol6 <= 1e-6 || !vol6.is_finite() {
         return false;
     }
     edges.sort_unstable();
@@ -978,7 +978,7 @@ mod tests {
         assert!(mesh_is_closed_outward(&cube_pos, &outward));
         // Inverted cube (all triangles flipped inward): negative volume.
         let mut inward = outward;
-        for tri in inward.chunks_exact_mut(3) {
+        for tri in inward.as_chunks_mut::<3>().0 {
             tri.swap(1, 2);
         }
         assert!(!mesh_is_closed_outward(&cube_pos, &inward));
