@@ -2582,6 +2582,13 @@ impl Scene {
                 characters.set_chair_riders(&[]);
                 characters.set_saber_enhanced(self.saber_enhanced);
             }
+            // A ground battlefield's own animation groups (fans, spinners,
+            // swaying lamps) run from the battle's start on its shown tick,
+            // so every client draws them where the others do. Space moves
+            // its animated props from the battle's own frames below.
+            if receiver.space.is_none() {
+                self.static_content.update_animations(receiver.clock.shown / 60.);
+            }
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 // Online: the predicted own craft or chair stands in for the
                 // replicated one.
