@@ -413,6 +413,20 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_line_breaks_or_direction_controls_is_refused() {
+        let nonce = "0".repeat(32);
+        let reply = |name: &str| {
+            serde_json::json!({"magic": "BFE-LAN/1", "type": "server", "nonce": nonce,
+                "info": {"id": "ab".repeat(32), "name": name, "port": 18451}}).to_string()
+        };
+        for bad in ["\n".repeat(80), "a\u{2028}b".into(), "a\u{2029}b".into(), "a\u{0085}b".into(), "evil\u{202e}gnp.exe".into(),
+            "a\u{2066}b".into(), "a\u{0090}b".into(), "a\tb".into()] {
+            assert!(parse_server_packet(reply(&bad).as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).is_none(), "{bad:?}");
+        }
+        assert!(parse_server_packet(reply("Café 🚀 戦場").as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).is_some());
+    }
+
+    #[test]
     fn nontext_family_needs_no_string_decoding() {
         let nonce = "0".repeat(32);
         for field in [r#""battle":{"family":{"extension":"BAD"}}"#, r#""rotation":[{"family":["BAD"],"map":"moon"}]"#] {

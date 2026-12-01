@@ -164,3 +164,81 @@ mod tests {
         assert!(insecure.contains("https://"));
     }
 }
+
+#[cfg(test)]
+pub(crate) mod review_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    // A one-answer-per-request HTTP server on loopback; counts the requests it was sent.
+    pub(crate) fn serve(answer: String) -> (u16, Arc<AtomicU32>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicU32::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 65536];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (port, hits)
+    }
+
+    fn state(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bfe-logo-review-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_config_address_is_never_redirected() {
+        let (other, hits) = serve("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        let (port, first) = serve(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{other}/x.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        // Plain http to loopback only with the operator's word for a private address (tests).
+        let sponsor = json!({"name": "S", "logo": format!("http://127.0.0.1:{port}/a.png"), "logoAllowPrivate": true});
+        let err = load(Some(&sponsor), &state("redirect")).unwrap_err();
+        assert!(err.contains("302"), "{err}");
+        assert_eq!(first.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect's target is never contacted");
+    }
+
+    #[test]
+    fn a_private_or_loopback_address_is_refused_unless_the_operator_says_so() {
+        let (port, hits) = serve("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        for url in [format!("https://127.0.0.1:{port}/a.png"), format!("https://localhost:{port}/a.png"), "https://10.0.0.1/a.png".into(),
+            "https://169.254.169.254/latest".into(), "https://[::1]/a.png".into(), format!("http://127.0.0.1:{port}/a.png")] {
+            let err = load(Some(&json!({"name": "S", "logo": url})), &state("private")).unwrap_err();
+            assert!(err.contains("private") || err.contains("https://"), "{url}: {err}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "nothing private was contacted");
+    }
+
+    #[test]
+    fn the_logo_file_must_be_a_regular_file() {
+        let dir = state("regular");
+        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+        let err = load(Some(&json!({"name": "S", "logoFile": "folder.png"})), &dir).unwrap_err();
+        assert!(err.contains("regular file"), "{err}");
+        // A named pipe would hold the server's start forever.
+        if std::process::Command::new("mkfifo").arg(dir.join("pipe.png")).status().is_ok_and(|s| s.success()) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let pipe_dir = dir.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(load(Some(&json!({"name": "S", "logoFile": "pipe.png"})), &pipe_dir));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(5)).expect("a named pipe must not hold the start");
+            assert!(result.unwrap_err().contains("regular file"));
+        }
+    }
+}

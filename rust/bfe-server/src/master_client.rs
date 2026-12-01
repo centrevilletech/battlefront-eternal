@@ -600,3 +600,21 @@ fn ws_loop(
     }
     socket.close();
 }
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::*;
+    use crate::sponsor_logo::review_tests::serve;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn a_directory_answer_that_redirects_is_never_followed() {
+        let (other, hits) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into());
+        let (port, _) = serve(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{other}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        let client = MasterClient::new(&format!("http://127.0.0.1:{port}"), ServerIdentity::generate().unwrap(), true).unwrap();
+        let _ = client.request("/v1/servers/x/logo", "PUT", Some(&serde_json::json!({"png": "AAAA"})), 0);
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "the signed request goes nowhere else");
+    }
+}

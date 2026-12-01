@@ -372,6 +372,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // A one-answer-per-request HTTP server on loopback; counts the requests it was sent.
+    pub(crate) fn serve(answer: String) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (port, hits)
+    }
+
+    #[test]
+    fn a_redirect_is_never_followed() {
+        let bytes = png(4, 4, png::ColorType::Rgba);
+        let hash = sha256_hex(&bytes);
+        let (other, hits) = serve(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()));
+        let (port, _) = serve(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{other}/v1/logos/{hash}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        let result = fetch_logo(&format!("http://127.0.0.1:{port}"), &hash);
+        assert!(result.is_err(), "a redirect answer is no logo");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the other host is never contacted");
+    }
+
+    #[test]
+    fn plain_http_only_for_loopback_itself() {
+        let hash = "a".repeat(64);
+        for base in ["http://localhost.evil.example", "http://127.0.0.1.evil.example", "http://localhostx", "http://[::1].evil"] {
+            assert!(fetch_logo(base, &hash).unwrap_err().contains("https"), "{base}");
+        }
+    }
+
+    #[test]
+    fn the_disk_copy_is_capped_oldest_first() {
+        let dir = temp("cap");
+        let cache = LogoCache::new(&dir);
+        let mut hashes = Vec::new();
+        for i in 0..70u32 {
+            let bytes = png(1 + i, 1, png::ColorType::Rgba);
+            let hash = sha256_hex(&bytes);
+            cache.store(&hash, &bytes).unwrap();
+            let when = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + i * 10);
+            std::fs::File::options().write(true).open(dir.join(format!("{hash}.png"))).unwrap().set_modified(when).unwrap();
+            hashes.push(hash);
+        }
+        let kept = std::fs::read_dir(&dir).unwrap().count();
+        assert!(kept <= 64, "{kept} files kept");
+        assert!(dir.join(format!("{}.png", hashes[69])).exists(), "the newest stays");
+        assert!(!dir.join(format!("{}.png", hashes[0])).exists(), "the oldest goes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_loader_keeps_bounded_books() {
+        fn broken(_: &str, _: &str) -> Result<Vec<u8>, String> {
+            Err("no".into())
+        }
+        let dir = temp("books");
+        let mut loader = LogoLoader::start_with(dir.clone(), broken).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        for i in 0..400u32 {
+            loader.want("https://directory.example", &format!("{i:064x}"));
+            assert!(loader.asked.len() <= 65, "{} pending", loader.asked.len());
+            loader.poll();
+        }
+        while !loader.asked.is_empty() && Instant::now() < until {
+            loader.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(loader.failed.len() <= 256, "{} failures kept", loader.failed.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_logo_is_fetched_only_from_an_https_directory() {
         let hash = "a".repeat(64);
