@@ -168,6 +168,10 @@ struct AnimTrace {
     now: Vec<(u16, u8, u32)>,
     /// Per prop: lowest and highest place [x, y, z], soldier samples on it, the soldiers (unit slot, life).
     props: std::collections::BTreeMap<String, ([f64; 3], [f64; 3], u32, std::collections::BTreeSet<(u32, u32)>)>,
+    /// Per prop: its collision body's box when last sampled.
+    boxes: std::collections::BTreeMap<String, [f64; 6]>,
+    /// Per prop: its height when last sampled (a change is a move: the soldiers on it then get a `RIDE` line).
+    heights: std::collections::BTreeMap<String, f64>,
 }
 
 impl AnimTrace {
@@ -182,7 +186,7 @@ impl AnimTrace {
         }
         if tick % 10 != 0 { return; }
         let soldiers = world.soldier_spots();
-        let props = &mut self.props;
+        let (props, boxes, heights) = (&mut self.props, &mut self.boxes, &mut self.heights);
         world.world_animation_props(|name, instance, live, body| {
             let row = props.entry(format!("{name}#{instance}")).or_insert(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0, Default::default()));
             for (axis, at) in [12, 13, 14].into_iter().enumerate() {
@@ -190,17 +194,21 @@ impl AnimTrace {
                 row.1[axis] = row.1[axis].max(live[at]);
             }
             let Some(b) = body else { return };
+            boxes.insert(format!("{name}#{instance}"), b);
+            let moving = heights.insert(format!("{name}#{instance}"), live[13]).is_some_and(|was| (was - live[13]).abs() > 1e-6);
             for &(slot, life, _, at) in &soldiers {
                 if at[0] > b[0] - 0.5 && at[0] < b[3] + 0.5 && at[2] > b[2] - 0.5 && at[2] < b[5] + 0.5 && at[1] > b[1] - 0.5 && at[1] < b[4] + 2.5 {
                     row.2 += 1;
                     row.3.insert((slot, life.max(0.) as u32));
+                    if moving { println!("RIDE tick {tick} {name} top {:.2} soldier {slot} y {:.2} above top {:.2}", b[4], at[1], at[1] - b[4]); }
                 }
             }
         });
     }
     fn finish(&self) {
         for (name, (low, high, samples, soldiers)) in &self.props {
-            println!("ANIMPROP {name} moved [{:.2}, {:.2}, {:.2}] m, soldier samples {samples}, soldiers {}",
+            let b = self.boxes.get(name).map_or(String::new(), |b| format!(", box [{:.1}, {:.1}, {:.1}] to [{:.1}, {:.1}, {:.1}]", b[0], b[1], b[2], b[3], b[4], b[5]));
+            println!("ANIMPROP {name} moved [{:.2}, {:.2}, {:.2}] m, soldier samples {samples}, soldiers {}{b}",
                 high[0] - low[0], high[1] - low[1], high[2] - low[2], soldiers.len());
         }
     }

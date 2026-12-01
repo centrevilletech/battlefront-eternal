@@ -66,6 +66,37 @@ pub enum ChangeOutcome {
 // This trait fixes the runtime boundary while cold setup and Context bodies
 // develop independently. Production must use Context; observers in tests
 // check host ordering and errors, never replace a gameplay solver.
+/// `anim=SECONDS/FUNCTION,...` or `anim=SECONDS/GROUP/CALL,...` in `BFE_BENCH`:
+/// at that battle time the local world runs the mission's own function of
+/// that name (Kashyyyk's `PlayAnimDown`, which its gate panel's death calls:
+/// the gate, its barrier and the bots' route together), or makes one call
+/// (play, pause or rewind) on that world animation group, so a film can show
+/// on cue what the battle's own event starts. Several at one time run in the
+/// order listed.
+fn bench_animation_calls() -> &'static [(f64, String, Option<bfe_sim::battle::ground_anims::AnimationCall>)] {
+    use bfe_sim::battle::ground_anims::AnimationCall;
+    static CALLS: std::sync::OnceLock<Vec<(f64, String, Option<AnimationCall>)>> = std::sync::OnceLock::new();
+    CALLS.get_or_init(|| {
+        let Ok(query) = std::env::var("BFE_BENCH") else { return Vec::new() };
+        let Some(list) = query.split('&').filter_map(|pair| pair.split_once('=')).find(|(name, _)| *name == "anim").map(|(_, list)| list) else {
+            return Vec::new();
+        };
+        list.split(',').filter_map(|item| {
+            let mut parts = item.split('/');
+            let seconds: f64 = parts.next()?.trim().parse().ok()?;
+            let name = parts.next()?.trim().to_string();
+            let call = match parts.next().map(str::trim) {
+                None => None,
+                Some("play") => Some(AnimationCall::Play),
+                Some("pause") => Some(AnimationCall::Pause),
+                Some("rewind") => Some(AnimationCall::Rewind),
+                Some(_) => return None,
+            };
+            Some(((seconds * 60.).round(), name, call))
+        }).collect()
+    })
+}
+
 pub trait Engine {
     fn replay_image(&mut self, _tick: u32, _writer: &mut bfe_storage::replay::Recorder) -> Result<(), String> { Ok(()) }
 
@@ -115,6 +146,10 @@ pub trait Engine {
     fn door_frame(&self, _out: &mut Vec<bfe_sim::space::SpaceDoorSnapshot>) -> Result<(), String> { Ok(()) }
     /// A ground battle's world animation clocks (None for none).
     fn world_anim_frame(&self, _out: &mut Option<Vec<(u16, u8, u32)>>) -> Result<(), String> { Ok(()) }
+    /// A mission's call on a world animation group, made from outside its script (the bench's `anim`).
+    fn world_animation_call(&mut self, _name: &str, _call: bfe_sim::battle::ground_anims::AnimationCall) -> bool { false }
+    /// A mission function run by name from outside its script (the bench's `anim`).
+    fn mission_call(&mut self, _name: &str) -> bool { false }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
     fn acknowledge(
         &mut self,
@@ -574,6 +609,15 @@ impl<E: Engine> Runtime<E> {
             return Err("local battle is closed".into());
         }
         let mut input = self.clock.input();
+        for (tick, name, call) in bench_animation_calls() {
+            if *tick == input.tick {
+                let made = match call {
+                    Some(call) => self.engine.world_animation_call(name, *call),
+                    None => self.engine.mission_call(name),
+                };
+                eprintln!("bench: animation tick={tick} name={name} call={call:?} made={made}");
+            }
+        }
         self.now_ms += 1000. / 60.;
         input.at = self.now_ms;
         input.mouse_scale = 1.;

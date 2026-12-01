@@ -482,6 +482,12 @@ impl Engine for Native {
         if self.space_door_count > 0 { self.context.value.space_doors_into(out).map_err(|e|e.to_string())?; }
         Ok(())
     }
+    fn mission_call(&mut self, name: &str) -> bool {
+        self.context.value.owned(|w| w.mission_call(name)).unwrap_or(false)
+    }
+    fn world_animation_call(&mut self, name: &str, call: bfe_sim::battle::ground_anims::AnimationCall) -> bool {
+        self.context.value.owned(|w| w.world_animation_call(name, call)).unwrap_or(false)
+    }
     fn world_anim_frame(&self, out: &mut Option<Vec<(u16, u8, u32)>>) -> Result<(), String> {
         self.context.value.world_anim_clocks_into(out).map_err(|e| e.to_string())
     }
