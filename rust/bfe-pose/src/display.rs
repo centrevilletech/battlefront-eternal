@@ -114,6 +114,9 @@ struct WeaponLayer {
     weight: f64,
     blend: f64,
     stopping: bool,
+    // A clip borrowed from the standing posture (a crouched throw): it
+    // plays on the whole body while the soldier stands still.
+    whole: bool,
 }
 
 /// An actor's complete body hierarchy. Children such as weapon hardpoints
@@ -464,7 +467,7 @@ impl Animator {
         }
     }
     /// SoldierAnimator.weaponAction, with the selected clip already resolved.
-    pub fn weapon_action(&mut self, action: u32, clip: usize, shooting: bool) {
+    pub fn weapon_action(&mut self, action: u32, clip: usize, shooting: bool, whole: bool) {
         if clip == NONE {
             return;
         }
@@ -476,6 +479,7 @@ impl Animator {
             weight: keep,
             blend: if shooting { 0.02 } else { 0.5 },
             stopping: false,
+            whole,
         });
     }
     /// The weapon action under way (a reload, a charge, a shot or a throw),
@@ -716,7 +720,7 @@ impl Animator {
         let whole = self.action == Action::Loco
             && self.gait == IDLE
             && self.turn.is_none()
-            && self.posture == STAND;
+            && (self.posture == STAND || w.whole);
         let count = if whole {
             rig.bones.len()
         } else {

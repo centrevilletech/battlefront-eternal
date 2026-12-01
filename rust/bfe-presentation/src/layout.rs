@@ -232,6 +232,9 @@ pub mod unit_command {
     pub const SECONDS: usize = 16;
     pub const WEAPON: usize = 17;
     pub const SHOOTING: usize = 18;
+    /// WEAPON: the action plays on the whole body (a clip borrowed from the
+    /// standing posture); the turn column is unused by that kind.
+    pub const WHOLE_BODY: usize = TURN;
     pub const STRIDE: usize = 19;
 }
 pub mod unit_output {
