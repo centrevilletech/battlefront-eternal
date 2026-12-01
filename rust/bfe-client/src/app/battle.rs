@@ -1186,6 +1186,9 @@ pub struct BattleController {
     post_change: Option<String>,
     /// Online: the change's spawn, sent once the server has taken the old soldier off.
     post_change_spawn: Option<PendingSpawnChoice>,
+    /// The soldier generation a change of unit was asked from: a change that replaces him within one tick (a 2004
+    /// battle) shows only as a new generation, never as a dead soldier.
+    post_change_life: Option<f64>,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -2014,6 +2017,7 @@ impl BattleController {
             hero_pick_pending: None,
             post_change: None,
             post_change_spawn: None,
+            post_change_life: None,
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2310,6 +2314,9 @@ impl BattleController {
             // The screen of a change at a post: the soldier leaves without a death and the class picked spawns
             // where he stood (online, once the server has taken him off).
             let changing = self.post_change.is_some() && self.authority.receiver().own.alive;
+            if changing {
+                self.post_change_life = Some(self.authority.receiver().own.generation);
+            }
             match &mut self.authority {
                 BattleAuthority::InstantAction { world, .. } if changing => {
                     world.send(WorldMessage::ChangeUnit { team: choice.team, class_name: choice.class_name });
@@ -3276,6 +3283,18 @@ impl BattleController {
         // Admission may already publish a living first body before the user
         // commits the screen. A real click must close it even without a new
         // false-to-true alive edge (the scripted driver used to close it itself).
+        // A change that replaced the soldier within one tick (a 2004 battle): his new soldier is another generation.
+        let generation = self.authority.receiver().own.generation;
+        if own_alive && self.post_change.is_some() && self.post_change_life.is_some_and(|life| life != generation) {
+            eprintln!("post change: the new soldier stands; closing spawn screen");
+            self.post_change = None;
+            if self.spawn_ctrl.is_open() {
+                self.spawn_ctrl.close(&mut self.spawn_port);
+            }
+        }
+        if self.post_change.is_none() {
+            self.post_change_life = None;
+        }
         // A change of unit at a post keeps the screen open over the living soldier until his new one stands.
         if own_alive && self.first_life_spawned && self.spawn_ctrl.is_open() && self.post_change.is_none() {
             eprintln!("spawn answer: authoritative player alive; closing spawn screen");
