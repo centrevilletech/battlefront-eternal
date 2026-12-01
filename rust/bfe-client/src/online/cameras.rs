@@ -613,8 +613,11 @@ fn remote_definition(def: &bfe_content::Value) -> (bfe_presentation::cameras::so
     let section = Section { eye, center, offset, tilt };
     let first = bfe_content::odf::num(def.get("FirstPersonFOV"), 48.) * std::f64::consts::PI / 180.;
     let third = bfe_content::odf::num(def.get("ThirdPersonFOV"), 48.) * std::f64::consts::PI / 180.;
+    // A 2005 droid's guns are kept beside the registry (DEPLOYED_KEY).
     let zoom_min = def
         .get("weapons")
+        .filter(|v| v.truthy())
+        .or_else(|| def.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapons")).filter(|v| v.truthy()))
         .and_then(Value::as_array)
         .and_then(|w| w.first())
         .and_then(|w| w.get("ZoomMin"))

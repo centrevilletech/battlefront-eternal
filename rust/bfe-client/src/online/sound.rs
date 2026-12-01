@@ -306,6 +306,11 @@ pub struct Sound {
     combat_classes: Vec<usize>,
     // A 2005 auto turret round's gun's sound class, by wire definition id.
     turret_fire: Vec<usize>,
+    // Ids past the combat registry (deployed ones) sound only while the
+    // server names this client's deployed paths (`deployed_ok`, each frame).
+    combat_count: usize,
+    deployed: Vec<String>,
+    deployed_ok: bool,
     stations: Vec<(usize, [f64; 3], bool)>,
     // Whether each live building stands ("built"), as the server last said.
     built: Vec<bool>,
@@ -417,6 +422,9 @@ impl Sound {
             cosmetic: Default::default(),
             combat_classes: prepared.combat_classes,
             turret_fire: prepared.turret_fire,
+            combat_count: prepared.combat_count,
+            deployed: prepared.deployed,
+            deployed_ok: false,
             built: vec![true; prepared.stations.len()],
             stations: prepared.stations,
             voices_heard: Default::default(),
@@ -727,6 +735,9 @@ impl Sound {
     /// GameAudio.explosion: an explosion's SoundProperty at its point, by
     /// its combat definition (one-based).
     pub fn explosion(&mut self, definition: usize, position: [f64; 3]) {
+        if !self.definition_known(definition) {
+            return;
+        }
         let class = self.combat_classes.get(definition).copied().filter(|&c| c != usize::MAX && definition != 0);
         if self.trace_explosions && class.is_none() {
             eprintln!("fx-sound explosion definition={definition} has no sound class");
@@ -741,6 +752,12 @@ impl Sound {
         if self.trace_explosions {
             eprintln!("fx-sound explosion definition={definition} class={class} at={position:.1?}");
         }
+    }
+
+    /// Whether a wire definition id may be sounded: a combat one always, a
+    /// deployed one only while the server names this client's deployed paths.
+    fn definition_known(&self, definition: usize) -> bool {
+        definition <= self.combat_count || self.deployed_ok
     }
 
     fn ui_event(&mut self, kind: usize, name: &str, value: f64, seconds: f64) {
@@ -1078,6 +1095,7 @@ impl Sound {
         if self.output.is_some() {
             return;
         }
+        self.deployed_ok = receiver.deployed_agrees(&self.deployed);
         // The device was opened again (another width, or a fallback after a
         // width it would not play): resolve the layout against it again.
         if crate::audio::device_generation() != self.device_seen && !self.audio.output.is_empty() {
@@ -1352,7 +1370,8 @@ impl Sound {
             if field.row[r::KIND] == k::COMBAT as f64 && field.row[r::SCHEMA] == 1. && !self.turret_fire.is_empty()
                 && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], &field.bytes[..field.length], &mut self.cosmetic).is_ok()
             {
-                let class = self.turret_fire.get(self.cosmetic.definition as usize).copied().filter(|&c| c != usize::MAX);
+                let definition = self.cosmetic.definition as usize;
+                let class = self.turret_fire.get(definition).copied().filter(|&c| c != usize::MAX && self.definition_known(definition));
                 if let (Some(class), Some(at)) = (class, self.cosmetic.view.position) {
                     if self.pending_effects.len() == self.pending_effects.capacity() {
                         self.pending_effects.remove(0);
@@ -1372,10 +1391,11 @@ impl Sound {
                 )
                 .is_ok()
                 {
+                    let definition = self.cosmetic.definition as usize;
                     if let Some(&class) = self
                         .combat_classes
-                        .get(self.cosmetic.definition as usize)
-                        .filter(|&&c| c != usize::MAX)
+                        .get(definition)
+                        .filter(|&&c| c != usize::MAX && self.definition_known(definition))
                     {
                         if self.pending_effects.len() == self.pending_effects.capacity() {
                             self.pending_effects.remove(0);
@@ -3275,6 +3295,8 @@ mod batch_tests {
             weapon_classes: Vec::new(),
             combat_classes: Vec::new(),
             turret_fire: Vec::new(),
+            combat_count: usize::MAX,
+            deployed: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),
@@ -3532,6 +3554,8 @@ mod batch_tests {
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
             turret_fire: Vec::new(),
+            combat_count: usize::MAX,
+            deployed: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),
@@ -3750,6 +3774,8 @@ mod batch_tests {
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
             turret_fire: Vec::new(),
+            combat_count: usize::MAX,
+            deployed: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),
@@ -4013,6 +4039,8 @@ mod batch_tests {
             prediction_weapons: Vec::new(),
             combat_classes: Vec::new(),
             turret_fire: Vec::new(),
+            combat_count: usize::MAX,
+            deployed: Vec::new(),
             stations: Vec::new(),
             posts: Vec::new(),
             post_building: Vec::new(),

@@ -1275,6 +1275,9 @@ struct SoundInputs {
     registry_combat: Vec<(String, String)>,
     // A 2005 auto turret round's wire definition id and its gun's class.
     registry_turret_guns: Vec<(usize, String)>,
+    // The combat registry's size and the deployed definitions' paths after it.
+    registry_combat_count: usize,
+    registry_deployed: Vec<String>,
     registry_posts: Vec<String>,
     objectives: Vec<String>,
     stations_raw: Vec<(String, [f64; 3], bool)>,
@@ -1620,6 +1623,8 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         registry_weapons,
         registry_combat,
         registry_turret_guns,
+        registry_combat_count: defs.registry.combat.len(),
+        registry_deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
         registry_posts,
         objectives,
         stations_raw,
@@ -3185,6 +3190,8 @@ impl SoundInputs {
             weapon_classes,
             combat_classes,
             turret_fire,
+            combat_count: self.registry_combat_count,
+            deployed: self.registry_deployed.clone(),
             stations,
             posts,
             post_building,

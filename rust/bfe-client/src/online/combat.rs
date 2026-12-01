@@ -996,6 +996,11 @@ impl Combat {
             self.ordnance.net_input[n::KIND] = nk::RESET as f64;
             net_count = 1;
         }
+        // Deployed ids (past the combat registry) only when the server names
+        // what this client does; a disagreeing server's are left undrawn.
+        let deployed = receiver.deployed_agrees(&self.deployed);
+        let combat_count = self.combat_count;
+        let known = |definition: usize| definition <= combat_count || deployed;
         for field in receiver.publications.iter() {
             let row = &field.row;
             if row[wire::KIND] != wk::COMBAT as f64 {
@@ -1019,7 +1024,7 @@ impl Combat {
                     continue;
                 }
                 let source = &self.scratch;
-                if source.definition as usize > self.combat_count && !receiver.deployed_local && receiver.deployed != self.deployed {
+                if !known(source.definition as usize) {
                     continue;
                 }
                 // Reject unavailable styles before claiming a retained slot.
@@ -1195,6 +1200,9 @@ impl Combat {
                 }
             } else if schema == 5 && bytes.len() == 33 {
                 let definition = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                if !known(definition) {
+                    continue;
+                }
                 let group = self
                     .definitions
                     .get(definition)
@@ -1224,6 +1232,9 @@ impl Combat {
                 }
                 let style = if schema == 6 {
                     let definition = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                    if !known(definition) {
+                        continue;
+                    }
                     let Some(style) = self.definitions.get(definition).copied().flatten() else {
                         continue;
                     };

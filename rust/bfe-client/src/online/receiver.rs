@@ -176,12 +176,21 @@ fn read_server_message(bytes: &[u8]) -> Result<Message<'_>, &'static str> {
 /// A 2005 welcome's `flightCeiling`: a JSON number that is a finite IEEE
 /// binary32 (magnitude at most 3.4028234663852886e38) widened exactly, as a
 /// mission script supplies it; none when absent or anything else.
+/// The most deployed definitions an entity registry message may name.
+pub const DEPLOYED_PATHS_MAX: usize = 4096;
+
 /// The deployed definitions' paths an entity registry message names beside
-/// its registry (`deployed`); none from a server that names none.
-fn deployed_paths(message: &serde_json::Value) -> Vec<String> {
-    message.get("deployed").and_then(serde_json::Value::as_array)
-        .map(|paths| paths.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+/// its registry (`deployed`): an empty list from a server that names none;
+/// None (nothing deployed is used) for a field that is not a list of at most
+/// DEPLOYED_PATHS_MAX texts. It is judged whole before anything is kept: one
+/// stray entry would shift every id after it.
+pub(crate) fn deployed_paths(message: &serde_json::Value) -> Option<Vec<String>> {
+    let Some(field) = message.get("deployed") else { return Some(Vec::new()) };
+    let paths = field.as_array()?;
+    if paths.len() > DEPLOYED_PATHS_MAX || !paths.iter().all(serde_json::Value::is_string) {
+        return None;
+    }
+    Some(paths.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
 }
 
 /// The words of a server line that says the battle waits for more players (an operator's line
@@ -326,8 +335,9 @@ pub struct Receiver {
     pub complete: bool,
     pub registry: bool,
     /// The deployed definitions the server names beside its registry (2005
-    /// deployables, numbered after the combat ids); empty when it names none.
-    pub deployed: Vec<String>,
+    /// deployables, numbered after the combat ids); empty when it names none,
+    /// None when what it named was malformed (no deployed id is used).
+    pub deployed: Option<Vec<String>>,
     /// A local battle: its world runs this client's own content, so the deployed
     /// ids are its own without a server naming them.
     pub deployed_local: bool,
@@ -426,7 +436,7 @@ impl Receiver {
             latest: 0.,
             complete: false,
             registry: false,
-            deployed: Vec::new(),
+            deployed: Some(Vec::new()),
             deployed_local: false,
             expected,
             bounds,
@@ -1332,8 +1342,8 @@ impl Receiver {
                     return;
                 }
                 wanted["contentEpoch"] = epoch.into();
-                if let Some(save)=&mut self.recording {save.registry(&wanted); }
                 self.deployed = deployed_paths(&value);
+                if let Some(save)=&mut self.recording {save.registry(&wanted, self.deployed.as_deref().unwrap_or(&[])); }
                 if value["registry"] != wanted {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
@@ -1440,12 +1450,12 @@ impl Receiver {
                     return;
                 }
                 wanted["contentEpoch"] = epoch.into();
-                if let Some(save)=&mut self.recording {save.registry(&wanted); }
+                self.deployed = deployed_paths(&value);
+                if let Some(save)=&mut self.recording {save.registry(&wanted, self.deployed.as_deref().unwrap_or(&[])); }
                 if value["registry"] != wanted {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
                 }
-                self.deployed = deployed_paths(&value);
                 // A 2005 match's dictionaries travel as records beside the registry.
                 if let (Some(plan), Some(records)) = (&self.swbf2_plan, value.get("records")) {
                     let Some(records) = records.as_array().filter(|r| r.len() <= bfe_sim::wire::revisions::MAX_KINDS) else {
@@ -1587,6 +1597,13 @@ impl Receiver {
         self.mission_score = view.as_ref().map(|view| view.score);
         (self.mission, self.mission_view) = (Some(mission), view);
     }
+    /// Whether a deployed id (one past the combat registry) names what this
+    /// client's `local` deployed list does: always in a local battle; online
+    /// only when the server named exactly these paths.
+    pub fn deployed_agrees(&self, local: &[String]) -> bool {
+        self.deployed_local || self.deployed.as_deref() == Some(local)
+    }
+
     pub fn error(&self) -> Option<String> {
         self.fault.map(|error| if self.fault_detail.is_empty() { error.into() } else { self.fault_detail.clone() })
     }
@@ -2452,5 +2469,32 @@ mod tests {
                 assert_eq!(receiver.own.position, [1., 2., 3.], "{family:?}: flag bit {bit:#x} is refused");
             }
         }
+    }
+
+    /// A server's `deployed` list is judged whole.
+    /// A stray entry (which would shift every id after it into agreement) or an
+    /// overlong list makes no deployed id usable; a well formed list agrees
+    /// only when it names this client's paths, and a stream's playback is no
+    /// local battle.
+    #[test]
+    fn a_malformed_deployed_list_agrees_with_nothing() {
+        let local = ["a".to_string(), "b".to_string()];
+        let registry = |deployed: &str| format!(r#"{{"type":"entity-registry","registry":{{"contentEpoch":1}},"deployed":{deployed}}}"#);
+        let agrees = |deployed: &str| {
+            let mut receiver = Receiver::new(serde_json::json!({"contentEpoch":1}));
+            receiver.message(true, registry(deployed).as_bytes(), 0.);
+            assert!(receiver.registry && receiver.fault.is_none(), "{deployed}");
+            receiver.deployed_agrees(&local)
+        };
+        assert!(agrees(r#"["a","b"]"#));
+        assert!(!agrees(r#"["a",123,"b"]"#), "a stray entry");
+        assert!(!agrees(r#""a""#), "not a list");
+        assert!(!agrees(r#"["b","a"]"#), "another order");
+        let long = serde_json::to_string(&vec!["a"; DEPLOYED_PATHS_MAX + 1]).unwrap();
+        assert!(deployed_paths(&serde_json::from_str(&registry(&long)).unwrap()).is_none(), "overlong");
+        // A server naming nothing agrees with a client that has nothing deployed.
+        let mut receiver = Receiver::new(serde_json::json!({"contentEpoch":1}));
+        receiver.message(true, br#"{"type":"entity-registry","registry":{"contentEpoch":1}}"#, 0.);
+        assert!(receiver.deployed_agrees(&[]) && !receiver.deployed_agrees(&local));
     }
 }

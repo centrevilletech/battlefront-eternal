@@ -318,6 +318,10 @@ pub struct Prepared {
     /// By wire definition id: a 2005 auto turret round's gun's sound class (its
     /// FireSound plays where the round leaves); usize::MAX for every other.
     pub turret_fire: Vec<usize>,
+    /// The combat registry's size and the deployed definitions' paths: ids
+    /// past it sound only while the server names these same paths.
+    pub combat_count: usize,
+    pub deployed: Vec<String>,
     pub stations: Vec<(usize, [f64; 3], bool)>,
     pub posts: Vec<(usize,[f64;post::STRIDE])>,
     /// Per post: whether a placed building stands for it (its destruction
@@ -1201,6 +1205,8 @@ impl Prepared {
             weapon_classes,
             combat_classes,
             turret_fire,
+            combat_count: defs.registry.combat.len(),
+            deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
             stations,
             posts,
             post_building,
