@@ -29,7 +29,7 @@
 //! build cannot place costs that record, never the match. A record of a kind
 //! this build knows that the match does not name is refused: the server's
 //! table is wrong, and a world without that record would be a wrong world.
-//! An own correction
+//! Revision 0 is refused on every carrier, skipped or not. An own correction
 //! whose body is of a kind the match does not name is refused, since a
 //! player's own body cannot be skipped. A later change to a
 //! 2005 format is a new revision of its kind, never a new protocol number.
@@ -395,7 +395,7 @@ pub fn check(table: &Table, supports: &Supports) -> Result<(), Unreadable> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
     /// The match does not name the kind. A record of a kind this build does
-    /// not know, at any revision, is skipped where it is read once its
+    /// not know, at any revision but 0, is skipped where it is read once its
     /// carrier's kind, revision and extent check out, and never written; a
     /// record of a kind this build knows is refused (the server's table is
     /// wrong), as is an own correction's body of the kind.
@@ -426,8 +426,9 @@ impl Plan {
     /// read (false): a kind the match does not name is skipped when this build
     /// does not know it, and refused when it does (the server's table is
     /// wrong); a revision other than the one the match names for its kind is
-    /// refused.
+    /// refused, and so is revision 0, which never exists on the wire.
     pub fn skips(&self, kind: Kind, revision: u16) -> Result<bool, &'static str> {
+        if revision == 0 { return Err(RECORD); }
         match self.of(kind) {
             Use::Skip(advertised) if advertised == revision => Ok(true),
             Use::Revision(used) if used == revision => Ok(false),
