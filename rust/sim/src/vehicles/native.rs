@@ -600,6 +600,13 @@ pub struct MapRules {
 /// The most regions a 2005 mission script can have deadly at once.
 pub const SCRIPTED_DEATH: usize = 32;
 
+/// Why a mission script's death-region toggle was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptRegionError {
+    UnknownName,
+    LimitReached,
+}
+
 fn number(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(f64::NAN)
 }
@@ -642,7 +649,7 @@ impl MapRules {
         let mut rules = MapRules { water, level: f64::NAN, kill_y, regions, damage, damage_bounds, named, scripted: Vec::new() };
         for name in map.get("scriptedDeath").and_then(Value::as_array).unwrap_or(&[]) {
             if let Some(name) = name.as_str() {
-                rules.script_death_region(name, true);
+                let _ = rules.script_death_region(name, true);
             }
         }
         rules
@@ -659,21 +666,28 @@ impl MapRules {
         self.scripted.iter().any(|&i| in_region(&self.named[i].1, p))
     }
 
-    /// AddDeathRegion(name) (`add`) and RemoveRegion(name): a 2005 mission script makes the world's region of
-    /// that name deadly, or no longer deadly. The game holds at most [`SCRIPTED_DEATH`] such regions and
-    /// ignores a name the world does not have; a removal drops every entry of the name. Whether the world
-    /// has the region.
-    pub fn script_death_region(&mut self, name: &str, add: bool) -> bool {
-        let Some(found) = self.named.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)) else { return false };
+    /// AddDeathRegion(name) (`add`) and RemoveRegion(name): a 2005 mission script makes every world region of
+    /// that name deadly, or no longer deadly. The game holds at most [`SCRIPTED_DEATH`] active entries and
+    /// refuses an unknown name or an addition that would exceed the cap; a removal drops every entry of the name.
+    pub fn script_death_region(&mut self, name: &str, add: bool) -> Result<(), ScriptRegionError> {
+        let count = self.named.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).count();
+        if count == 0 {
+            return Err(ScriptRegionError::UnknownName);
+        }
         if add {
-            if self.scripted.len() < SCRIPTED_DEATH {
-                self.scripted.push(found);
+            if self.scripted.len() + count > SCRIPTED_DEATH {
+                return Err(ScriptRegionError::LimitReached);
+            }
+            for (i, (n, _)) in self.named.iter().enumerate() {
+                if n.eq_ignore_ascii_case(name) {
+                    self.scripted.push(i);
+                }
             }
         } else {
             let named = &self.named;
             self.scripted.retain(|&i| !named[i].0.eq_ignore_ascii_case(name));
         }
-        true
+        Ok(())
     }
 
     /// The damage a second the earliest damage region a body's sphere (centre `c`, radius `r`) reaches into
@@ -933,19 +947,33 @@ mod swbf2_region_tests {
         // A region named deathregion is deadly only when the script names it.
         assert!(r.in_death_region(&Vector3::new(1.0, 1.0, 1.0)), "named by the setup");
         assert!(!r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)));
-        assert!(r.script_death_region("DeathRegion", true));
+        assert_eq!(r.script_death_region("DeathRegion", true), Ok(()));
         assert!(r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)));
-        assert!(!r.script_death_region("nowhere", true), "the world has no such region");
-        assert!(r.script_death_region("deathregion", true), "added twice");
-        assert!(r.script_death_region("deathregion", false));
+        assert_eq!(r.script_death_region("nowhere", true), Err(ScriptRegionError::UnknownName));
+        assert_eq!(r.script_death_region("deathregion", true), Ok(()), "added twice");
+        assert_eq!(r.script_death_region("deathregion", false), Ok(()));
         assert!(!r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)), "a removal drops every entry of the name");
         assert!(r.in_death_region(&Vector3::new(1.0, 1.0, 1.0)));
-        for _ in 0..40 {
-            r.script_death_region("fall", true);
+        for _ in 1..SCRIPTED_DEATH {
+            assert_eq!(r.script_death_region("fall", true), Ok(()));
         }
         assert_eq!(r.scripted.len(), SCRIPTED_DEATH);
+        assert_eq!(r.script_death_region("fall", true), Err(ScriptRegionError::LimitReached));
         assert!(!r.in_death_region(&Vector3::new(1.0, -6.0, 1.0)), "under the box and above the kill height");
         assert!(r.in_death_region(&Vector3::new(1.0, -111.0, 1.0)));
+    }
+
+    #[test]
+    fn duplicate_region_names_all_toggle() {
+        let r = &mut rules(r#"{"scriptRegions":[
+            {"name":"death6","type":"box","size":[5,5,5],"center":[0,0,0]},
+            {"name":"death6","type":"box","size":[5,5,5],"center":[100,0,0]}]}"#);
+        assert_eq!(r.script_death_region("death6", true), Ok(()));
+        assert!(r.in_death_region(&Vector3::new(0.0, 0.0, 0.0)));
+        assert!(r.in_death_region(&Vector3::new(100.0, 0.0, 0.0)), "every matching region activates");
+        assert_eq!(r.script_death_region("death6", false), Ok(()));
+        assert!(!r.in_death_region(&Vector3::new(0.0, 0.0, 0.0)));
+        assert!(!r.in_death_region(&Vector3::new(100.0, 0.0, 0.0)));
     }
 
     #[test]

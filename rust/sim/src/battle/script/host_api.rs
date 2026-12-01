@@ -1255,15 +1255,17 @@ fn script_death_region(ctx: &mut ScriptCallCtx<'_, HostState>, add: bool, op: &s
             return ctx.push_return(ScriptValue::Bool(false));
         }
     } else {
-        let regions = &mut ctx.host_mut().setup.death_regions;
         if add {
+            let regions = &mut ctx.host_mut().setup.death_regions;
             if regions.len() >= crate::vehicles::native::SCRIPTED_DEATH {
                 record_rule_error(ctx.host_mut(), RuleError::LimitReached, op);
                 return ctx.push_return(ScriptValue::Bool(false));
             }
             regions.push(name);
         } else {
-            regions.retain(|region| !region.eq_ignore_ascii_case(&name));
+            let setup = &mut ctx.host_mut().setup;
+            setup.death_regions.retain(|region| !region.eq_ignore_ascii_case(&name));
+            setup.landing_regions.retain(|region| !region.eq_ignore_ascii_case(&name));
         }
     }
     ctx.push_return(ScriptValue::Bool(true))

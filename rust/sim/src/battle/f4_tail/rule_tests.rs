@@ -565,6 +565,47 @@ fn live_step(w: &mut Root, tick: f64) {
     f4_live::f4_live_in(w);
 }
 
+#[test]
+fn remove_region_removes_space_landing_region_and_mid_tick_toggles_report_limit() {
+    let mut w = world();
+    let json = bfe_content::json::parse(r#"{"regions":[{"name":"hangar_bay","type":"box","size":[20,10,20],"center":[0,0,0]}]}"#).unwrap();
+    let bounds = crate::space::bounds::SpaceBounds::from_world_json(&json);
+    let space = crate::space::SpaceBattlefield::from_parts(
+        bounds,
+        Default::default(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        0,
+        0,
+    );
+    w.space = Some(Box::new(space));
+    assert!(w.space_add_landing_region("hangar_bay").is_some());
+    assert_eq!(w.space().unwrap().bounds.landing_zones.len(), 1);
+    let map_json = bfe_content::json::parse(r#"{"scriptRegions":[
+        {"name":"pit","type":"box","size":[5,5,5],"center":[0,0,0]},
+        {"name":"pit","type":"box","size":[5,5,5],"center":[50,0,0]}]}"#).unwrap();
+    w.fleet.map = Some(crate::vehicles::native::MapRules::from_json(&map_json, -110.0));
+    prepare_tail(&mut w);
+    callback(&mut w, 40, |_, actions| {
+        assert_eq!(actions.script_death_region("hangar_bay", false), Ok(()));
+        assert_eq!(actions.script_death_region("pit", true), Ok(()));
+        // 16 calls x 2 duplicate regions = 32 entries (the cap); the next call must return LimitReached.
+        for _ in 1..16 {
+            assert_eq!(actions.script_death_region("pit", true), Ok(()));
+        }
+        assert_eq!(actions.script_death_region("pit", true), Err(crate::battle::rules::events::RuleError::LimitReached));
+    });
+    tick(&mut w, 1.0 / 60.0);
+    assert_eq!(w.space().unwrap().bounds.landing_zones.len(), 0, "RemoveRegion must remove landing region");
+    let map = w.fleet.map.as_ref().unwrap();
+    assert!(map.in_death_region(&three::Vector3::new(0.0, 0.0, 0.0)));
+    assert!(map.in_death_region(&three::Vector3::new(50.0, 0.0, 0.0)));
+    assert_eq!(map.scripted.len(), crate::vehicles::native::SCRIPTED_DEATH);
+}
+
 mod destruction;
 mod host;
 mod properties;

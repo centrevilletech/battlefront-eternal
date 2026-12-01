@@ -189,8 +189,24 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
         self.w.space_add_landing_region(name).map(|_| ()).ok_or(RuleError::NotAvailable)
     }
     fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
+        if !add {
+            // In the 2005 game, RemoveRegion removes matching entries whether added as a death or landing region.
+            let removed_landing = self.w.space_remove_landing_region(name);
+            let removed_death = self.w.fleet.map.as_mut()
+                .is_some_and(|map| map.script_death_region(name, false).is_ok());
+            return if removed_landing || removed_death {
+                Ok(())
+            } else if self.w.fleet.map.is_none() && self.w.space.is_none() {
+                Err(RuleError::NotAvailable)
+            } else {
+                Err(RuleError::UnknownName)
+            };
+        }
         let map = self.w.fleet.map.as_mut().ok_or(RuleError::NotAvailable)?;
-        if map.script_death_region(name, add) { Ok(()) } else { Err(RuleError::UnknownName) }
+        map.script_death_region(name, true).map_err(|e| match e {
+            crate::vehicles::native::ScriptRegionError::UnknownName => RuleError::UnknownName,
+            crate::vehicles::native::ScriptRegionError::LimitReached => RuleError::LimitReached,
+        })
     }
     fn passage_barrier(&mut self, name: &str, enabled: bool) -> bool {
         // A Space door's passage barrier follows its door; any other named
