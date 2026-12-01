@@ -82,11 +82,11 @@ fn walking_up_a_turning_ramp_of_faces_never_bobs_the_body() {
             return -std::f64::consts::FRAC_PI_2;
         }
         let (dx, dz) = (p.x + 2., p.z);
-        let t = dz.atan2(dx);
-        let r = dx.hypot(dz);
-        let (tx, tz) = (-t.sin(), t.cos());
+        let t = v8math::atan2(dz, dx);
+        let r = v8math::hypot(dx, dz);
+        let (sin, cos) = (v8math::sin(t), v8math::cos(t));
         let pull = (4.5 - r) * 0.5;
-        (tx + pull * t.cos()).atan2(tz + pull * t.sin())
+        v8math::atan2(-sin + pull * cos, cos + pull * sin)
     });
     let rises: Vec<f64> = path.windows(2).map(|w| w[1].y - w[0].y).collect();
     let on_ramp = |p: V3| p.z > 0.3 && p.x > -1.6;
