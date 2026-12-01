@@ -71,11 +71,11 @@ mod tests {
             curtain.step(true, 1. / 60.);
         }
         assert!(curtain.closed());
-        curtain.step(false, 0.25);
-        assert!((curtain.level() - 0.5).abs() < 1e-9);
-        // A stalled frame does not jump the whole fade.
+        curtain.step(false, 0.05);
+        assert!((curtain.level() - 0.9).abs() < 1e-9);
+        // A stalled frame does not jump the whole fade: it counts as 0.1 s.
         curtain.step(false, 5.);
-        assert!((curtain.level() - 0.3).abs() < 1e-9);
+        assert!((curtain.level() - 0.7).abs() < 1e-9);
     }
 
     #[test]
