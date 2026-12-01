@@ -63,6 +63,10 @@ jobs:
           echo "code=${code}"
           echo "code=${code}" >> "$GITHUB_OUTPUT"
 
+      # The tests of the budget checks run Clippy on small planted crates.
+      - name: Install Rust toolchain
+        run: bash build/ci/install-rust.sh
+
       - name: Repository policy (budgets, game files, released battle table)
         run: bash build/ci/policy.sh
 
