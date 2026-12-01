@@ -10,6 +10,8 @@ export component PageButton inherits Interaction {
     in property <string> label;
     in property <ButtonVariant> variant: ButtonVariant.menu;
     in property <bool> highlighted: false;
+    // A menu button sharing its line with another: a smaller, closer set label.
+    in property <bool> compact: false;
     // Dialog buttons: 13.333px in the screen's own dialogs, 16px in the offer and notice dialogs.
     in property <length> dialog-font-size: Theme.dialog-button-font-size;
     // The ring around a highlighted dialog button (the look's value focus unless a dialog says otherwise).
@@ -17,8 +19,9 @@ export component PageButton inherits Interaction {
     property <bool> small: root.variant == ButtonVariant.small;
     property <bool> dialog: root.variant == ButtonVariant.dialog || root.variant == ButtonVariant.accept;
     property <bool> lit: (!root.dialog && (root.active || root.highlighted)) || root.variant == ButtonVariant.accept;
-    property <length> size: root.dialog ? root.dialog-font-size : root.small ? Theme.button-small-font-size : Theme.button-font-size;
-    property <length> pad-x: root.dialog ? Theme.dialog-button-pad-x : 1.4 * root.size;
+    property <length> size: root.dialog ? root.dialog-font-size : root.small ? Theme.button-small-font-size : Theme.button-font-size * (root.compact ? 0.82 : 1);
+    property <float> tracking: root.dialog ? 0.1 : root.small ? Theme.button-small-tracking : root.compact ? min(Theme.button-tracking, 0.12) : Theme.button-tracking;
+    property <length> pad-x: root.dialog ? Theme.dialog-button-pad-x : (root.compact ? 0.6 : 1.4) * root.size;
     preferred-height: root.dialog ? 43px : root.small ? Theme.button-small-height : Theme.button-height;
     height: self.preferred-height;
     in property <length> min-btn-width: root.small ? Theme.button-small-min-width : 0px;
@@ -144,7 +147,7 @@ export component PageButton inherits Interaction {
             font-family: Theme.font-family;
             font-size: root.size;
             font-weight: root.dialog ? 700 : Theme.button-weight;
-            letter-spacing: root.size * (root.dialog ? 0.1 : root.small ? Theme.button-small-tracking : Theme.button-tracking);
+            letter-spacing: root.size * root.tracking;
             color: root.lit ? Theme.bfe-accent-ink : Theme.bfe-text;
             horizontal-alignment: center;
             vertical-alignment: center;

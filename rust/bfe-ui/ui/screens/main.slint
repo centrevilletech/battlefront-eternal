@@ -12,6 +12,10 @@ export struct MenuRowItem {
     id: string,
     label: string,
     disabled: bool,
+    // The main menu: the line the row sits on from the top, and 0 for the whole line,
+    // 1 for its left half or 2 for its right half.
+    line: int,
+    place: int,
 }
 
 // Top-right look selector.
@@ -96,28 +100,39 @@ export component MainMenuScreen inherits Rectangle {
     }
     if !root.use-underlay: PagePattern { x: 0px; y: 0px; width: parent.width; height: parent.height; }
     if !root.use-underlay: PageScrim { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+    // The logo and the rows stand together in the window, with air above and below: their
+    // sizes follow the window's height, and the rows give way before the air does.
     logo := Wordmark {
+        size: min(104px, min(5.5 * Theme.vw, 9.5 * Theme.vh));
         x: (parent.width - self.width) / 2;
-        y: 16 * Theme.vh;
+        y: root.logo-top;
     }
-    property <int> row-count: max(1, root.rows.length);
-    property <length> row-top: min(logo.y + logo.height + 6.5 * Theme.vh + 4px,
-        max(logo.y + logo.height + 4px, root.height - 24px - row-count * (Theme.button-height + Theme.bfe-gap)));
-    property <length> row-gap: min(Theme.bfe-gap, max(2px,
-        (root.height - row-top - 22px - row-count * Theme.button-height) / max(1, row-count - 1)));
-    property <length> row-height: min(Theme.button-height,
-        (root.height - row-top - 22px - (row-count - 1) * row-gap) / row-count);
+    property <int> line-count: root.rows.length > 0 ? root.rows[root.rows.length - 1].line + 1 : 1;
+    property <length> logo-gap: min(64px, max(8px, 4.5 * Theme.vh));
+    property <length> row-gap: min(11px, max(3px, 0.9 * Theme.vh));
+    // In a narrow window the logo reaches under the look selector in the top right corner.
+    property <length> top-least: (root.width + logo.width) / 2 > root.width - Theme.bfe-edge - 251px ? 62px : 8px;
+    property <length> row-height: min(min(52px, max(26px, 4.8 * Theme.vh)),
+        (root.height - root.top-least - logo.height - root.logo-gap - 16px - (root.line-count - 1) * root.row-gap) / root.line-count);
+    property <length> rows-height: root.line-count * root.row-height + (root.line-count - 1) * root.row-gap;
+    property <length> logo-top: max(root.top-least, (root.height - logo.height - root.logo-gap - root.rows-height) * 0.45);
     // The earlier build's .bfe-rows is as wide as its widest button (never under min(400px, 30vw), never over 86vw), and
-    // every button fills it: a layout's preferred width is its widest child's.
+    // every button fills it: a layout's preferred width is its widest child's. It is also wide
+    // enough for two buttons to share a line.
     m-main := VerticalLayout { visible: false; x: 0px; y: 0px; for item in root.rows: PageButton { label: item.label; } }
-    VerticalLayout {
+    Rectangle {
+        property <length> half-gap: max(6px, root.row-gap);
         x: (parent.width - self.width) / 2;
-        y: root.row-top;
-        width: min(max(root.button-width, m-main.preferred-width), 86 * Theme.vw - 16px);
-        spacing: root.row-gap;
+        y: logo.y + logo.height + root.logo-gap;
+        width: min(max(max(root.button-width, m-main.preferred-width), 360px), 86 * Theme.vw - 16px);
+        height: root.rows-height;
         for item[index] in root.rows: PageButton {
-            width: parent.width; height: root.row-height;
+            x: item.place == 2 ? (parent.width + parent.half-gap) / 2 : 0px;
+            y: item.line * (root.row-height + root.row-gap);
+            width: item.place == 0 ? parent.width : (parent.width - parent.half-gap) / 2;
+            height: root.row-height;
             label: item.label;
+            compact: item.place != 0;
             disabled: item.disabled;
             highlighted: index == root.selected-index && !item.disabled;
             selected => { root.row-selected(index); }

@@ -248,7 +248,7 @@ use super::{
     slint_options::{OptionsModels, OptionsUiAction},
 };
 use crate::audio::SharedAudioRouter;
-use bfe_shell::screens::{PopupState, ScreenId};
+use bfe_shell::screens::{menu_places, MenuPart, PopupState, ScreenId};
 
 pub(super) enum UiAction {
     GateUnlocked,
@@ -731,10 +731,17 @@ impl SlintHost {
             let rows = shell.app.active_rows();
             let model: Vec<MenuRowItem> = rows
                 .iter()
-                .map(|r| MenuRowItem {
+                .zip(menu_places(rows))
+                .map(|(r, (line, part))| MenuRowItem {
                     id: r.id.as_str().into(),
                     label: r.label.as_str().into(),
                     disabled: r.disabled,
+                    line: line as i32,
+                    place: match part {
+                        MenuPart::Whole => 0,
+                        MenuPart::Left => 1,
+                        MenuPart::Right => 2,
+                    },
                 })
                 .collect();
             // Each screen its own rows: the one being left keeps showing its own while it leaves.
