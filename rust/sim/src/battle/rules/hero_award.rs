@@ -416,14 +416,22 @@ pub(crate) fn live_body(w: &World, character: Ref<Character>) -> Option<Ref<Unit
 /// respawn wait is over (the game sets it to a ten-thousandth of a second), so their next life can start
 /// on the next tick.
 pub(crate) fn leave_quietly(w: &mut World, unit: Ref<Unit>) {
+    leave_quietly_with(w, unit, None);
+}
+
+/// `leave_quietly` with the battle tail's own services when it runs inside the tail's step.
+pub(crate) fn leave_quietly_with(w: &mut World, unit: Ref<Unit>, step: Option<f3::WorldServices<'_>>) {
     let Some(character) = w.sim.store.unit.get(unit).filter(|u| u.alive && !u.combat.dead).map(|u| u.character) else { return };
-    f3::with_services_in(w, |w, services| {
-        let mut services = services.expect("admitted character services");
+    let leave = |w: &mut World, mut services: f3::WorldServices<'_>| {
         crate::vehicles::module::f2::live_seats::leave_voluntary_in(w, unit, services.reborrow());
         w.battle.quiet_exit = Some(unit);
         crate::combat::live::damage_in(w, unit, f64::INFINITY, Attacker::Null, services);
         w.battle.quiet_exit = None;
-    });
+    };
+    match step {
+        Some(services) => leave(w, services),
+        None => f3::with_services_in(w, |w, services| leave(w, services.expect("admitted character services"))),
+    }
     if let Some(u) = w.sim.store.unit.get_mut(unit) {
         u.dead_time = v8math::max(u.dead_time, crate::units::unit::DEATH_LINGER);
         u.combat.death_time = v8math::max(u.combat.death_time, spawning::RESPAWN_DELAY);

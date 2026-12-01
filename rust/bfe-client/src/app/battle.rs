@@ -336,6 +336,8 @@ pub struct PendingSpawnChoice {
 pub struct LiveSpawnPort {
     /// Current human player life phase, selected team, class, and command post.
     pub human: HumanSpawnFacts,
+    /// The screen is open for a change of unit at a post: no team switch.
+    pub changing_unit: bool,
     /// Team headers, faction icons, objectives, and reinforcement ticket counts for teams 1 and 2.
     pub teams: [SpawnTeamFacts; 2],
     /// Selectable unit class rosters for teams 1 and 2.
@@ -562,6 +564,7 @@ impl LiveSpawnPort {
         }
 
         Self {
+            changing_unit: false,
             human: HumanSpawnFacts {
                 phase: "unspawned".to_string(),
                 team: 1,
@@ -663,7 +666,10 @@ impl LiveSpawnPort {
 impl SpawnPort for LiveSpawnPort {
     /// Returns the human player's current spawn state.
     fn human_state(&self) -> HumanSpawnFacts {
-        self.human.clone()
+        // The screen of a change at a post switches no teams (the game hides its team buttons there).
+        let mut human = self.human.clone();
+        human.can_switch_teams &= !self.changing_unit;
+        human
     }
 
     /// Returns faction metadata and reinforcement ticket count for `team` (`1` or `2`).
@@ -1180,6 +1186,9 @@ pub struct BattleController {
     post_change: Option<String>,
     /// Online: the change's spawn, sent once the server has taken the old soldier off.
     post_change_spawn: Option<PendingSpawnChoice>,
+    /// The soldier generation a change of unit was asked from: a change that replaces him within one tick (a 2004
+    /// battle) shows only as a new generation, never as a dead soldier.
+    post_change_life: Option<f64>,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -2022,6 +2031,7 @@ impl BattleController {
             hero_pick_pending: None,
             post_change: None,
             post_change_spawn: None,
+            post_change_life: None,
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2337,13 +2347,20 @@ impl BattleController {
             // The screen of a change at a post: the soldier leaves without a death and the class picked spawns
             // where he stood (online, once the server has taken him off).
             let changing = self.post_change.is_some() && self.authority.receiver().own.alive;
+            if changing {
+                self.post_change_life = Some(self.authority.receiver().own.generation);
+            }
             match &mut self.authority {
                 BattleAuthority::InstantAction { world, .. } if changing => {
                     world.send(WorldMessage::ChangeUnit { team: choice.team, class_name: choice.class_name });
                 }
                 BattleAuthority::Online { client, .. } if changing => {
-                    if client.change_unit_at_post(&choice.class_name).unwrap_or(false) {
-                        self.post_change_spawn = Some(choice);
+                    if client.changes_unit_at_posts() {
+                        if client.change_unit_at_post(&choice.class_name).unwrap_or(false) {
+                            self.post_change_spawn = Some(choice);
+                        }
+                    } else {
+                        client.sender.request_change(&client.receiver, choice.class_reg_id as usize, choice.post_reg_id as usize);
                     }
                 }
                 BattleAuthority::InstantAction { world, .. } => {
@@ -2648,6 +2665,7 @@ impl BattleController {
         }
         let Some(post) = self.change_unit_post() else { return };
         eprintln!("post change: the deployment screen at {post}");
+        self.spawn_port.changing_unit = true;
         self.sync_ports_cold(&settings.player.profile_name);
         self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Death, self.height);
         let _ = self.spawn_ctrl.model.select_post(&self.spawn_port, &post);
@@ -2657,15 +2675,10 @@ impl BattleController {
     /// The post the player may change unit at now, as his HUD reads the posts: none in a seat, by something
     /// to board (the key boards it first) or as a hero (whose class is on no roster).
     pub(crate) fn change_unit_post(&self) -> Option<String> {
-        // Not yet in a 2004 battle: its Instant Action soldier lives in the battle tail's own store, which the change
-        // does not reach yet (it must run as a tail command, as the Respawn does).
-        if self.authority.family() != GameFamily::Swbf2 {
-            return None;
-        }
-        // Online, only a server that takes the change (a 2005 match naming POST_CHANGE; a 2004 match has no record
-        // for it).
+        // Online 2005: only a server that takes the change (its match names POST_CHANGE). Online 2004: the change
+        // is a spawn asked alive; a server without the rule ignores it.
         if let BattleAuthority::Online { client, .. } = &self.authority {
-            if !client.changes_unit_at_posts() {
+            if self.authority.family() == GameFamily::Swbf2 && !client.changes_unit_at_posts() {
                 return None;
             }
         }
@@ -3313,6 +3326,18 @@ impl BattleController {
         // Admission may already publish a living first body before the user
         // commits the screen. A real click must close it even without a new
         // false-to-true alive edge (the scripted driver used to close it itself).
+        // A change that replaced the soldier within one tick (a 2004 battle): his new soldier is another generation.
+        let generation = self.authority.receiver().own.generation;
+        if own_alive && self.post_change.is_some() && self.post_change_life.is_some_and(|life| life != generation) {
+            eprintln!("post change: the new soldier stands; closing spawn screen");
+            self.post_change = None;
+            if self.spawn_ctrl.is_open() {
+                self.spawn_ctrl.close(&mut self.spawn_port);
+            }
+        }
+        if self.post_change.is_none() {
+            self.post_change_life = None;
+        }
         // A change of unit at a post keeps the screen open over the living soldier until his new one stands.
         if own_alive && self.first_life_spawned && self.spawn_ctrl.is_open() && self.post_change.is_none() {
             eprintln!("spawn answer: authoritative player alive; closing spawn screen");
@@ -3321,6 +3346,7 @@ impl BattleController {
         if self.post_change.is_some() && !self.spawn_ctrl.is_open() {
             self.post_change = None;
         }
+        self.spawn_port.changing_unit = self.post_change.is_some();
         if let Some(choice) = self.post_change_spawn.take_if(|_| !own_alive) {
             if let BattleAuthority::Online { client, .. } = &mut self.authority {
                 dispatch_online_spawn(&mut client.sender, &client.receiver, self.mission_screen.is_some(), choice.team,
@@ -4683,7 +4709,7 @@ mod tests {
     // list's first post when that is the enemy's.
     #[test]
     fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
-        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true };
+        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0. };
         let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
         let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
         let request = |port: &mut LiveSpawnPort, post: &str| {
@@ -4702,7 +4728,7 @@ mod tests {
     fn mobile_spawn_choice_follows_live_position_and_authority_eligibility() {
         let mut meta = HudPostMeta {
             id: 22, name: "transport-14".into(), display_name: "AT-AT".into(),
-            position: [158., -6., 119.], team: 1, active: false,
+            position: [158., -6., 119.], team: 1, active: false, switch_radius: 0.,
         };
         let mut port = LiveSpawnPort::from_hud_meta(&[], &[meta.clone()], &std::collections::HashMap::new(), "gcw");
         assert!(!port.posts(1)[0].eligible);

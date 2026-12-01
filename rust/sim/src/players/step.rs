@@ -195,12 +195,21 @@ pub fn run(w: &mut World, input: &WorldTickInput) {
                         connection(w, p, F4ConnectionOp::Team, None, None);
                     }
                 }
-                HsCommandKind::Spawn => {
+                HsCommandKind::Spawn | HsCommandKind::Change => {
                     // A class change may replace the body; later choices
                     // see the new life (`!p.unit.alive` reads it fresh).
-                    if !body(w, p).is_some_and(|current| alive(w, current)) {
+                    if !body(w, p).is_some_and(|current| alive(w, current)) && matches!(choice.kind, HsCommandKind::Spawn) {
                         p.changed = true;
                         connection(w, p, F4ConnectionOp::Spawn, choice.class_name, choice.post);
+                    } else if let (Some(current), Some(class)) = (body(w, p).filter(|&u| alive(w, u)), choice.class_name) {
+                        // A change of unit at the post he stands in: Instant Action's change command, or an
+                        // online spawn asked while he lives (an older server ignores that spawn).
+                        let character = p.character.as_ref()
+                            .and_then(|h| crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, h));
+                        if let Some(post) = character.and_then(|c| crate::battle::rules::post_change::change_body(w, c, current, class, None).ok()) {
+                            p.changed = true;
+                            connection(w, p, F4ConnectionOp::Spawn, Some(class), Some(post));
+                        }
                     }
                 }
                 _ => {}

@@ -30,6 +30,7 @@ pub(super) fn invalid_entry(e:&crate::gen::ImEntry,codes:&[crate::store::StrId],
     if e.human.iter().any(|h|match h.kind {
         HsCommandKind::Team=>!safe_integer(h.team)||!(1. ..=7.).contains(&h.team),
         HsCommandKind::Spawn=>!named(h.class_name)||h.post.is_some()&&!named(h.post),
+        HsCommandKind::Change=>!named(h.class_name),
         _=>false}) {return Some("invalid human input");}
     if e.look_total.is_some_and(|v|v.iter().any(|n|!n.is_finite()||n.abs()>2_f64.powi(48))) {return Some("invalid cumulative look");}
     if e.fire.iter().any(|v|!safe_integer(v.id)||v.id<1.||(v.button!=0.&&v.button!=1.)) {return Some("invalid trigger edges");}
