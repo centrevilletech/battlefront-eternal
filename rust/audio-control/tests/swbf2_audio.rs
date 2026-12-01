@@ -587,6 +587,34 @@ fn starfighter_boost_proximity_tricks_cockpit_chaingun_buildings_doors_and_scali
     assert_eq!(rt.phase.swbf2().unwrap().vehicles.buildings[0].voice, SILENT);
 }
 
+/// The player (own emitter 1) and the camera over him both move to (x, 0, z).
+fn stand(rt: &mut Runtime, x: f64, z: f64) {
+    rt.phase.frame[frame::PX] = x;
+    rt.phase.frame[frame::PZ] = z;
+    rt.phase.emitters[1][emitter::X] = x;
+    rt.phase.emitters[1][emitter::Z] = z;
+}
+
+#[test]
+fn the_listeners_sound_space_is_where_the_players_body_is_not_where_the_camera_is() {
+    let mut rt = make_synth_swbf2();
+    // The soldier stands in the hall (space 0) and the third-person camera is outside every space.
+    rt.phase.frame[frame::PX] = 100.0;
+    let t = step_n(&mut rt, 1, 0.0);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(0));
+    // His own shot in the hall is heard without the hall-to-core cut, as from inside the hall.
+    assert!((rt.phase.swbf2().unwrap().ambience.voice_space_gain(Some(0), [0.0, 0.0, 0.0]) - 1.0).abs() < 1e-12);
+    // He walks into the core (space 1); the camera stays outside.
+    rt.phase.emitters[1][emitter::X] = 40.0;
+    rt.phase.emitters[1][emitter::Z] = 2.0;
+    let t = step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(1));
+    // Dead (the death camera): the space follows the ear again.
+    rt.phase.emitters[1][emitter::ALIVE] = 0.0;
+    step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, None);
+}
+
 #[test]
 fn enhanced_interior_reverb_blend_never_compounds_across_ticks() {
     let mut rt = make_synth_swbf2();
@@ -632,7 +660,7 @@ fn enhanced_interior_reverb_blend_never_compounds_across_ticks() {
     }
 
     // Leaving the space reverts immediately to raw measured acoustics and flags room change.
-    rt.phase.frame[frame::PX] = 100.0;
+    stand(&mut rt, 100.0, 0.0);
     step_n(&mut rt, 1, t);
     assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, None);
     assert_eq!(rt.info[info::ROOM_CHANGED] as u32, 2047);
@@ -653,15 +681,14 @@ fn interior_spaces_cylinder_region_attenuation_and_trigger_regions() {
     let t = step_n(&mut rt, 1, t);
     assert!(rt.phase.playing(rt.phase.swbf2().unwrap().ambience.triggers[0].voice));
 
-    // Move listener into cylinder space 1 (centered at x = 40, r = 8).
-    rt.phase.frame[frame::PX] = 40.0;
-    rt.phase.frame[frame::PZ] = 2.0;
+    // Move the player into cylinder space 1 (centered at x = 40, r = 8).
+    stand(&mut rt, 40.0, 2.0);
     let t = step_n(&mut rt, 1, t);
     assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(1));
     assert_eq!(rt.phase.swbf2().unwrap().ambience.triggers[0].voice, SILENT, "leaving trigger stops its sound");
 
     rt.phase.trigger_sound_region_enable(trig_h, false);
-    rt.phase.frame[frame::PX] = 100.0;
+    stand(&mut rt, 100.0, 2.0);
     step_n(&mut rt, 1, t);
     assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, None);
 }

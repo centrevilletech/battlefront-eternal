@@ -187,10 +187,19 @@ impl Phase {
     /// `self.acoustics.room`, and `rendered_room` blends the active space preset once
     /// into the published output without compounding across ticks.
     pub(crate) fn swbf2_acoustics(&mut self, game_dt: f64, collision: &mut impl Collision) {
-        let ear = self.engine.listener.ear;
+        // The game takes the listener's sound space where the player's own body (or craft) is,
+        // not at the ear in front of the camera: a third-person camera outside the room the
+        // soldier stands in must not put his own shots behind that room's walls.
+        use crate::layout::emitter as e;
+        let own = crate::phase::index(self.frame[f::OWN]);
+        let at = self
+            .emitters
+            .get(own)
+            .filter(|row| row[e::ALIVE] != 0.0)
+            .map_or(self.engine.listener.ear, |row| [row[e::X], row[e::Y], row[e::Z]]);
         let (next_space, space_changed, preset) = {
             let Some(swbf2) = self.swbf2_mut() else { return };
-            let next_space = swbf2.ambience.resolve_space(swbf2.ambience.current_space, ear);
+            let next_space = swbf2.ambience.resolve_space(swbf2.ambience.current_space, at);
             let space_changed = next_space != swbf2.ambience.current_space || !swbf2.ambience.space_set;
             if space_changed {
                 swbf2.ambience.current_space = next_space;
