@@ -205,6 +205,11 @@ pub struct OnlineSpace {
     bounds: PositionBounds,
     world_anims: SpaceWorldAnims,
     frigate_clocks: Vec<(u8, u32)>,
+    /// The clocks the props are placed from, in the order they apply: the
+    /// world animation record's when the server names it, else the Space
+    /// record's (`Receiver` gives them); `anim_heard` once any arrived.
+    anim_clocks: Vec<(u16, u8, u32)>,
+    anim_heard: bool,
     prev_prop_matrices: Vec<[f64; 16]>,
     fighters: Vec<Option<FighterWireState>>,
     prev_fighters: Vec<Option<(u32, Pose)>>,
@@ -310,6 +315,8 @@ impl OnlineSpace {
             bounds,
             world_anims,
             frigate_clocks: Vec::with_capacity(MAX_ANIM_GROUPS),
+            anim_clocks: Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS),
+            anim_heard: false,
             prev_prop_matrices,
             fighters: vec![None; slot_cap],
             prev_fighters: vec![None; slot_cap],
@@ -362,6 +369,8 @@ impl OnlineSpace {
     pub fn reset(&mut self) {
         self.world_anims = self.meta.data.world_anims.clone();
         self.frigate_clocks.clear();
+        self.anim_clocks.clear();
+        self.anim_heard = false;
         self.prev_prop_matrices.clear();
         self.prev_prop_matrices
             .extend(self.world_anims.objects.iter().map(|o| o.base_matrix));
@@ -694,6 +703,15 @@ impl OnlineSpace {
         &self.frigate_clocks
     }
 
+    /// The clocks to place the animated props from (applied form, in the
+    /// order they apply), from `Receiver`.
+    pub(crate) fn set_anim_clocks(&mut self, clocks: &[(u16, u8, u32)]) {
+        self.anim_clocks.clear();
+        self.anim_clocks.extend_from_slice(clocks);
+        self.anim_heard = true;
+        self.dirty_fields = true;
+    }
+
     pub fn world_anim_matrix(&self, instance: usize) -> Option<([f64; 16], [f64; 16])> {
         self.world_anims
             .objects
@@ -949,9 +967,8 @@ impl OnlineSpace {
         } else {
             tick.saturating_sub(1)
         };
-        if !self.frigate_clocks.is_empty() {
-            self.world_anims
-                .sync_from_clocks(&self.frigate_clocks, tick, None);
+        if self.anim_heard {
+            self.world_anims.sync_from_applied(&self.anim_clocks, tick, None);
         }
 
         let (mount, chair, cockpit, fighter_lock, gunner_aim) =
@@ -1003,11 +1020,13 @@ impl OnlineSpace {
         // 2. Animated frigate / world-anim props (`0x0213`).
         frame.props.clear();
         for (i, obj) in self.world_anims.objects.iter().enumerate() {
-            let prev = self
-                .prev_prop_matrices
-                .get(i)
-                .copied()
-                .unwrap_or(obj.live_matrix);
+            // The opening snapshot (a join, a new epoch) moves from the tick
+            // before as the clocks place it, not from where it was placed.
+            let prev = if self.last_pub_tick == 0 {
+                obj.prev_matrix
+            } else {
+                self.prev_prop_matrices.get(i).copied().unwrap_or(obj.live_matrix)
+            };
             if let Some(slot) = self.prev_prop_matrices.get_mut(i) {
                 *slot = obj.live_matrix;
             }
@@ -1257,7 +1276,7 @@ pub struct SpacePredictor {
     /// newest snapshot and the tick the frame shows them at.
     anims: SpaceWorldAnims,
     anim_bodies: Vec<(usize, u32, [f64; 3], [f64; 3])>,
-    anim_clocks: Vec<(u8, u32)>,
+    anim_clocks: Vec<(u16, u8, u32)>,
     anim_shown: u32,
     active_pilot: Option<(u16, u32, u8, u32)>,
     prev_pose: Pose,
@@ -1302,14 +1321,14 @@ fn quat_angle(a: &Quaternion, b: &Quaternion) -> f64 {
 fn place_animated(
     anims: &mut SpaceWorldAnims,
     bodies: &[(usize, u32, [f64; 3], [f64; 3])],
-    clocks: &[(u8, u32)],
+    clocks: &[(u16, u8, u32)],
     tick: u32,
     collision: &mut bfe_sim::collision::State,
 ) {
-    if bodies.is_empty() || clocks.is_empty() {
+    if bodies.is_empty() {
         return;
     }
-    anims.sync_from_clocks(clocks, tick, None);
+    anims.sync_from_applied(clocks, tick, None);
     for &(object, kernel, lo, hi) in bodies {
         let (Some(o), Some(body)) = (anims.objects.get(object), collision.bodies.get_mut(kernel as usize)) else { continue };
         body.bounds = crate::online::props::transform_aabb(lo, hi, &o.live_matrix);
@@ -1341,7 +1360,7 @@ impl SpacePredictor {
             pending_scratch: Vec::with_capacity(128),
             anims: SpaceWorldAnims::default(),
             anim_bodies: Vec::new(),
-            anim_clocks: Vec::with_capacity(MAX_ANIM_GROUPS),
+            anim_clocks: Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS),
             anim_shown: 0,
             active_pilot: None,
             prev_pose: Pose::default(),
@@ -1403,7 +1422,7 @@ impl SpacePredictor {
             return;
         };
         self.anim_clocks.clear();
-        self.anim_clocks.extend_from_slice(&space.frigate_clocks);
+        self.anim_clocks.extend_from_slice(&space.anim_clocks);
         self.anim_shown = space.world_anims.sim_tick;
         let Some(own_body) = &space.own_body else {
             self.active_pilot = None;

@@ -874,6 +874,13 @@ impl Receiver {
             }
         }
     }
+    /// Whether the server names the world animation record: then a map
+    /// without terrain's props are placed from it, not from the Space record.
+    fn names_world_anim(&self) -> bool {
+        use bfe_sim::wire::revisions::{Use, WORLD_ANIM};
+        self.swbf2_plan.as_ref().is_some_and(|plan| plan.kinds.iter().any(|(kind, used)| *kind == WORLD_ANIM && matches!(used, Use::Revision(_))))
+    }
+
     fn swbf2_state(&mut self, bytes: &[u8], now: f64) {
         // A 2005 match's checkpoint parts are datagrams of their own, read by
         // the match's plan.
@@ -1009,9 +1016,11 @@ impl Receiver {
                         }
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(bfe_sim::wire::world_anim::SCHEMA) {
-                        // A ground battle's world animation clocks; an empty field is their removal.
+                        // The battle's world animation clocks (a map without terrain's
+                        // too, beside its Space record); an empty field is their removal.
                         if bytes.is_empty() {
                             self.world_anim_clocks = None;
+                            if let Some(space) = self.space_online.as_mut() { space.set_anim_clocks(&[]); }
                         } else {
                             let clocks = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS));
                             let read = bfe_sim::wire::revisions::split_revision(bytes)
@@ -1021,6 +1030,7 @@ impl Receiver {
                                 self.fault = Some(error);
                                 return;
                             }
+                            if let Some(space) = self.space_online.as_mut() { space.set_anim_clocks(clocks); }
                         }
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == 7. {
@@ -1043,11 +1053,13 @@ impl Receiver {
                                 return;
                             }
                         }
-                        // A map without terrain sends its world animation clocks here.
-                        if row[r::SCHEMA] == f64::from(bfe_sim::wire::space::FRIGATES_SCHEMA) {
-                            if let Some(space) = &self.space_online {
+                        // A server that does not name the world animation record sends
+                        // a map without terrain's clocks only here.
+                        if row[r::SCHEMA] == f64::from(bfe_sim::wire::space::FRIGATES_SCHEMA) && !self.names_world_anim() {
+                            if let Some(space) = self.space_online.as_mut() {
                                 let held = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::space::MAX_ANIM_GROUPS));
                                 bfe_sim::space::world_anim::SpaceWorldAnims::clocks_from_space_record(space.frigate_clocks(), held);
+                                space.set_anim_clocks(held);
                             }
                         }
                     }

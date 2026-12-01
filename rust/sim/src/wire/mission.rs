@@ -1068,11 +1068,12 @@ impl Bank {
         }
         drop(fields);
         self.hero_offers = offers;
-        // A ground battle's world animation clocks: they change only when the
-        // mission plays, pauses or rewinds a group.
-        if let Some(ground) = world.battle.ground_anims.as_deref() {
+        // The battle's world animation clocks (a map with terrain's own, or a
+        // map without terrain's Space battlefield's, beside its Space record):
+        // they change only when the mission plays, pauses or rewinds a group.
+        if let Some(anims) = world.world_anims().filter(|anims| anims.group_count() > 0) {
             let mut clocks = std::mem::take(&mut self.anim_clocks);
-            ground.anims.applied_clocks(tick, &mut clocks);
+            anims.applied_clocks(tick, &mut clocks);
             // A map holds no more groups than the field carries (refused at load).
             let offer = self.add(super::world_anim::SCHEMA, 0, 60., |out| {
                 out.clear();

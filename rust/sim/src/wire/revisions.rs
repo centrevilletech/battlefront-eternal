@@ -180,6 +180,9 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
+    // A battle without terrain writes its world animation clocks here too
+    // (optional: a client that does not know it follows the Space record).
+    Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
 ];
@@ -813,6 +816,17 @@ mod tests {
             assert_eq!(written(entry.kind).map(|e| (e.revision, e.required)), Some((entry.revision, entry.required)), "kind {}", entry.kind);
         }
         assert!(written(WORLD_ANIM).is_some_and(|e| !e.required));
+    }
+
+    // A battle without terrain writes the world animation record too, so a
+    // client of this build places props from it there as well; it stays
+    // optional, so a client that does not know it skips it (review 2,
+    // blocker 1).
+    #[test]
+    fn both_tables_name_the_world_animation_record_as_optional() {
+        for table in [WRITES, WRITES_SPACE] {
+            assert!(table.iter().any(|e| e.kind == WORLD_ANIM && !e.required));
+        }
     }
 
     #[test]

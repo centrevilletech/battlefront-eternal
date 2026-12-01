@@ -248,9 +248,9 @@ fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::
     producers.extend(summaries(store.command_posts.posts.len(), players));
     producers.extend(mission_producers(world, players));
     producers.extend(space_producers(cx));
-    // A battle on the ground whose map animates props: its world animation
-    // clocks, at the most groups the field carries.
-    if world.battle.ground_anims.is_some() {
+    // A battle whose map animates props (with terrain or without): its world
+    // animation clocks, at the most groups the field carries.
+    if world.world_anims().is_some_and(|anims| anims.group_count() > 0) {
         producers.push(Producer { schema: crate::wire::world_anim::SCHEMA, count: 1, largest: crate::wire::world_anim::LARGEST_BYTES });
     }
     producers
@@ -973,7 +973,11 @@ mod census_tests {
         let counted = |world: &super::World| super::producers(world, &cx, 0, 0).iter()
             .filter(|p| p.schema == crate::wire::world_anim::SCHEMA).map(|p| (p.count, p.largest)).collect::<Vec<_>>();
         assert!(counted(&world).is_empty());
-        world.battle.ground_anims = Some(Box::new(crate::battle::ground_anims::GroundAnims { anims: Default::default() }));
+        let one = bfe_content::world_anim::WorldAnimations { clips: Vec::new(), hierarchies: Vec::new(),
+            groups: vec![bfe_content::world_anim::WorldAnimGroup { name: "g".into(), default_on: true, stop_when_controlled: false,
+                disable_hierarchies: false, bindings: Vec::new() }] };
+        let anims = crate::space::world_anim::SpaceWorldAnims::build(&one, Vec::new());
+        world.battle.ground_anims = Some(Box::new(crate::battle::ground_anims::GroundAnims { anims }));
         assert_eq!(counted(&world), [(1, crate::wire::world_anim::LARGEST_BYTES)]);
     }
 }

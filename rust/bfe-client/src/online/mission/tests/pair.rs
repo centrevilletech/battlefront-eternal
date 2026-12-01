@@ -1584,3 +1584,62 @@ fn a_client_joining_mid_battle_places_the_animated_props_where_the_server_has_th
         &[("thegatedown", Pause), ("thegateup", Rewind), ("thegateup", Play)]);
     assert!(exact >= 460, "{exact}");
 }
+
+// The real mission callbacks in the real phase order (review 2, blockers 1
+// and 2): Mustafar's DingDong callbacks (PlayAnimRise, PlayAnimDrop) and the
+// Death Star's Panel-Chasm ones (PlayAnimExtend, PlayAnimRetract) run in a
+// tick's tail, at every phase of the publication cadence and both ways. The
+// server names the world animation record on these maps without terrain too,
+// and on every tick a publication reaches him, a client of this build places
+// every animated prop where the server has it, while a client released before
+// (the Space record's groups in their order) shows each there or where it was
+// placed, never a pose the server no longer gives it.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn mission_calls_in_the_tick_tail_reach_every_client_as_the_server_places() {
+    use bfe_sim::wire::revisions::{Use, WORLD_ANIM};
+    let root = prepared_root();
+    for (query, bare, up, down) in [("?map=swbf2/mus1&side=imp&mode=con&seed=1", "mus1", "PlayAnimRise", "PlayAnimDrop"),
+        ("?map=swbf2/dea1&side=imp&mode=con&seed=1", "dea1", "PlayAnimExtend", "PlayAnimRetract")] {
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+        let mut now = 1000.;
+        idle(&mut host, &mut now, 60);
+        let mut pair = Pair::join(host, &root, query, bare, now);
+        let named = pair.receiver.swbf2_plan.as_ref().is_some_and(|plan| plan.kinds.iter().any(|(kind, used)| *kind == WORLD_ANIM && matches!(used, Use::Revision(_))));
+        assert!(named, "{bare}: the server names the world animation record");
+        let content_query = bfe_family::swbf2::content_query(query, bare).unwrap();
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&GameFamily::Swbf2.content_dir(&root), bare, &content_query, textures, None).unwrap();
+        let (cold, _) = bfe_sim::space::build_space_world_anims(&content.content.battle, &[], &[]);
+        let base: BTreeMap<usize, [f64; 16]> = cold.objects.iter().map(|o| (o.prop_instance, o.base_matrix)).collect();
+        let (mut fresh, mut followed) = (0u32, 0u32);
+        for step in 0..640u32 {
+            if step % 100 == 0 && step <= 500 {
+                let name = if (step / 100) % 2 == 0 { up } else { down };
+                assert!(pair.host.context.owned(|w| w.mission_call(name)).unwrap(), "{bare} {name}");
+            }
+            pair.turn(&[], vec![]);
+            let tick = pair.host.tick;
+            if pair.receiver.latest as u32 != tick { continue; }
+            let Some(clocks) = pair.receiver.world_anim_clocks.clone() else { continue };
+            fresh += 1;
+            let server = server_props(&pair.host);
+            let mut client = cold.clone();
+            client.pose_from_clocks(&clocks, f64::from(tick));
+            let record = pair.receiver.space_online.as_ref().map(|s| s.frigate_clocks().to_vec()).unwrap_or_default();
+            let in_order: Vec<(u16, u8, u32)> = record.iter().enumerate().filter(|(_, c)| c.0 != 0).map(|(g, &(s, o))| (g as u16, s, o)).collect();
+            let mut old = cold.clone();
+            old.pose_from_clocks(&in_order, f64::from(tick));
+            for (new, released) in client.objects.iter().zip(&old.objects) {
+                let held = server.get(&new.prop_instance);
+                assert_eq!(Some(&new.live_matrix), held, "{bare} tick {tick}: {} placed as the server has it", new.name);
+                assert!(Some(&released.live_matrix) == held || Some(&released.live_matrix) == base.get(&released.prop_instance),
+                    "{bare} tick {tick}: an old client shows {} where the server no longer has it", released.name);
+                followed += u32::from(Some(&released.live_matrix) == held);
+            }
+        }
+        eprintln!("TAIL {bare}: {fresh} ticks with a publication, every prop placed as the server has it; an old client followed {followed} prop ticks of {}", fresh as usize * cold.objects.len());
+        assert!(fresh >= 150, "{bare}: {fresh}");
+        assert_eq!(pair.receiver.error(), None);
+    }
+}
