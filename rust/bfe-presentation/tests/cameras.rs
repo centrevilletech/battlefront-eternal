@@ -267,6 +267,9 @@ fn a_2004_soldier_camera_trails_his_jump_and_dive_and_never_hangs_above_him() {
     }
     assert!(((rest.x + x) - cam.p.x).abs() < 0.01, "caught up a second after he stops");
     // Turning on the spot moves the camera round him at once.
+    for _ in 0..300 {
+        camera.frame::<V8, _>(dt, &input(x, 0., 0.), &def, &motion, &mut cam, &mut world);
+    }
     camera.frame::<V8, _>(dt, &input(x, 0., 1.0), &def, &motion, &mut cam, &mut world);
     let at_once = cam.p;
     camera.frame::<V8, _>(dt, &input(x, 0., 1.0), &def, &motion, &mut cam, &mut world);
