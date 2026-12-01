@@ -904,20 +904,22 @@ fn a_one_way_arc_routes_only_its_way_and_its_corridor_takes_no_point() {
 fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     // A rule of ours, not the game's: a soldier outside every hub disc starts its route at the nearest hub it can
     // reach in a straight line. Here the nearest arc is a narrow passage behind a thin wall (as at Mos Eisley's
-    // Hub142-145): the route starts at the open hub east of the soldier. With no wall, or with every start walled,
-    // the plain choice stands.
-    let data = json::parse_bytes(br#"{"schema":2,"plan":{
-        "hubs":[{"position":[-1,0,0],"radius":0.5},{"position":[-1,0,10],"radius":0.5},
-                {"position":[-1,0,40],"radius":0.5},{"position":[8,0,5],"radius":1}],
-        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1},
-                {"start":3,"end":0,"filterFlags":1},{"start":3,"end":1,"filterFlags":1}]
-    }}"#).unwrap();
-    let nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    // Hub142-145): the route starts at the open hub east of the soldier, which reaches the passage by its south end.
+    // With no wall, or with every start walled, the plain choice stands.
+    let plan = |arcs: &str| {
+        let text = format!(r#"{{"schema":2,"plan":{{
+            "hubs":[{{"position":[-1,0,0],"radius":0.5}},{{"position":[-1,0,10],"radius":0.5}},
+                    {{"position":[-1,0,40],"radius":0.5}},{{"position":[8,0,5],"radius":1}}],
+            "arcs":[{arcs}]}}}}"#);
+        MapNavigation::new_swbf2(&json::parse_bytes(text.as_bytes()).unwrap(), None, None, Default::default()).unwrap()
+    };
+    let passage = r#"{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}"#;
+    let nav = plan(&format!(r#"{passage},{{"start":3,"end":0,"filterFlags":1}}"#));
     let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
     let (bot, goal) = (Vec3::new(1., 0., 5.), Vec3::new(-1., 0., 40.));
     let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
     let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
-    assert!(plain.0 == 0 || plain.0 == 1, "the nearest arc is the passage: {:?}", plain.0);
+    assert_eq!(plain.0, 1, "the nearest arc is the passage");
     let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p| wall(p)).unwrap();
     assert_eq!(ours.0, 3, "the route starts at the open hub east of the wall");
     assert!(ours.2.reachable);
@@ -925,6 +927,12 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     assert_eq!(open.0, plain.0, "no wall: the plain choice stands");
     let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_| true).unwrap();
     assert_eq!(shut.0, plain.0, "every start walled: the plain choice stands");
+    // When the open hub's arc runs straight back to the walled hub (through the wall, as on Kamino's lower deck,
+    // whose graph is drawn for the deck above), it would only lead the soldier back: the next hub is taken.
+    let nav = plan(&format!(r#"{passage},{{"start":3,"end":1,"filterFlags":1}}"#));
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p| wall(p)).unwrap();
+    assert_eq!(back.0, 2, "the open hub leading back is passed over for the far hub north");
 }
 
 #[test]

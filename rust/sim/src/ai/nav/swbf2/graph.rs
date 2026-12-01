@@ -878,7 +878,9 @@ impl Swbf2Graph {
     /// [`Self::best_hub_route_2d`] for a soldier, with a rule of ours: when `from` lies outside every hub disc the
     /// route's first point is its start hub, and a start hub with a wall between (`walled`) is not taken. The nearest
     /// hubs (by distance from their disc's edge) that reach the destination are tried in turn, up to
-    /// [`START_TRIES`] tests; the first without a wall starts the route. If none passes, the plain choice stands.
+    /// [`START_TRIES`] tests; the first without a wall starts the route. A hub whose best route goes straight on to
+    /// the walled hub (an arc joins them and the walled hub lies on its best route) is passed over: the soldier
+    /// would only be led back to the same wall. If none passes, the plain choice stands.
     pub fn best_hub_route_2d_unwalled(
         &self,
         from: Vec3,
@@ -913,12 +915,26 @@ impl Swbf2Graph {
                 }
             }
             let Some((_, e_hub, q)) = best else { continue };
+            if self.leads_back(hub, s_hub, e_hub, q.distance, mask, can_jet) {
+                continue;
+            }
             tests += 1;
             if !walled(self.hubs[hub].pos()) {
                 return Some((hub, e_hub, q, Swbf2Attach::default(), e_att));
             }
         }
         Some(plain)
+    }
+
+    /// Whether `hub`'s best route to `e_hub` (of length `best`) goes straight on to `back`: an arc joins the two and
+    /// going through `back` is as short as the best route.
+    fn leads_back(&self, hub: usize, back: usize, e_hub: usize, best: f64, mask: u32, can_jet: bool) -> bool {
+        let joined = (self.adj_offsets[hub]..self.adj_offsets[hub + 1]).any(|e| self.arcs[self.adj_arcs[e]].other_end(hub) == back);
+        if !joined {
+            return false;
+        }
+        let (to_back, on) = (self.hub_route_distance(hub, back, mask, can_jet), self.hub_route_distance(back, e_hub, mask, can_jet));
+        to_back.reachable && on.reachable && to_back.distance + on.distance <= best + 1e-6
     }
 
     /// Shortest horizontal distance from `from` (already inside `s_hub`) to
