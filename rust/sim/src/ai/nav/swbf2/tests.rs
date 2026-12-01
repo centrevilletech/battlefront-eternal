@@ -3171,10 +3171,10 @@ fn a_hull_goes_round_the_corner_of_a_barrier_across_its_way() {
 }
 
 #[test]
-fn a_soldier_touching_a_wall_ahead_keeps_steering_at_his_node_and_does_not_swing() {
-    // The game's path follower steers straight at the node it heads for. A soldier walking to (10, 0, 0) touches a
-    // wall almost straight ahead on every other tick, its contact tilting a hair to one side or the other: the 2004
-    // follower stepped 5 m aside along the wall, picking the side anew each time, and swung him to and fro.
+fn a_soldier_touching_a_wall_steers_along_it_keeps_his_side_while_touching_and_then_heads_for_his_node() {
+    // The game's path follower: a soldier walking to (10, 0, 0) touches a wall almost straight ahead, its contact
+    // tilting a hair to one side or the other. He steers 5 m along the wall to one side and keeps that side for as
+    // long as he touches it; once the touch ends he steers at his node again.
     let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
     let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
     let mut world = TestWorld::new(41);
@@ -3182,16 +3182,22 @@ fn a_soldier_touching_a_wall_ahead_keeps_steering_at_his_node_and_does_not_swing
     let mut h = Swbf2GroundGoto::new(nav.new_control());
     nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Straight);
     assert!(!h.failed && nav.control_following(h.control));
-    for tick in 0..12 {
-        let side = if tick % 4 < 2 { 0.02 } else { -0.02 };
-        if tick % 2 == 0 {
-            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, side));
-        }
+    let mut first = None;
+    for tick in 0..8 {
+        let tilt = if tick % 2 == 0 { 0.02 } else { -0.02 };
+        unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, tilt));
         world.time += 1. / 60.;
         let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
         let target = nav.controls[h.control].request.steering_target;
-        assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "tick {tick}: steering at the node, not aside: {target:?}");
+        assert!(target.z.abs() > 4.5, "tick {tick}: steering along the wall: {target:?}");
+        let side = target.z.signum();
+        assert_eq!(*first.get_or_insert(side), side, "tick {tick}: the side holds while the touch lasts");
     }
+    unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::default());
+    world.time += 1. / 60.;
+    let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
+    let target = nav.controls[h.control].request.steering_target;
+    assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "the touch over, steering at the node: {target:?}");
 }
 
 #[test]

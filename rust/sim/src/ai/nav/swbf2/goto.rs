@@ -752,10 +752,9 @@ impl super::super::route::MapNavigation {
         world: &mut dyn Swbf2GotoWorld,
     ) -> Intent {
         self.control_attach(control, Some(unit));
-        // The path follower steers straight at its active node without wall-contact swings.
-        if let Some(s) = unit.soldier.as_mut().filter(|s| s.avoidance.is_some()) {
-            s.avoidance = Some(Vec3::default());
-        }
+        // The game's path follower steers along a wall the soldier touches, 5 m to one side, keeping the side
+        // while the touch lasts (the soldier mover reports a 2005 soldier's touch for as long as he stays against
+        // the wall); the stuck bot's random walk turns away on that touch.
         self.swbf2_control_update(control, dt, unit, world);
         let (request, hold) = {
             let c = &self.controls[control];

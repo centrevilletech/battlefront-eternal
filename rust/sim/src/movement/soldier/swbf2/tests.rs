@@ -683,6 +683,30 @@ fn wall_clips_roll_motion_while_its_window_elapses() {
 }
 
 #[test]
+fn a_soldier_sliding_along_a_wall_keeps_reporting_the_touch_until_he_steps_off_it() {
+    let wall = [-8., -1., 1.5, 8., -1., 1.5, 8., 5., 1.5, -8., 5., 1.5];
+    let mut rig = Rig::on(terrain(40.0, 0.0, Some(wall)));
+    for _ in 0..30 {
+        rig.tick(Input { forward: 1., ..Input::default() }, Actions::default());
+    }
+    near(rig.mover().position.z, 1.5 - 0.15 - 0.57);
+    let x = rig.mover().position.x;
+    for tick in 0..30 {
+        rig.mover().avoidance = V3::ZERO;
+        rig.tick(Input { right: 1., ..Input::default() }, Actions::default());
+        let touch = rig.mover().avoidance;
+        assert!(touch.z < -0.9 && touch.x.abs() < 1e-6 && touch.y.abs() < 0.3,
+            "tick {tick}: sliding along the wall still touches it: {touch:?}");
+    }
+    assert!((rig.mover().position.x - x).abs() > 1.0, "he slid along the wall");
+    for _ in 0..30 {
+        rig.mover().avoidance = V3::ZERO;
+        rig.tick(Input { forward: -1., ..Input::default() }, Actions::default());
+    }
+    assert_eq!(rig.mover().avoidance, V3::ZERO, "stepped off the wall, no touch");
+}
+
+#[test]
 fn roll_follows_walkable_slopes_in_both_directions() {
     for slope in [-0.125, 0.125] {
         let mut rig = Rig::on(terrain(40.0, slope, None));
