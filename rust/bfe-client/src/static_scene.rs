@@ -38,6 +38,8 @@ pub struct Admission {
     /// (static world index, floor, speed) of world meshes, from the optional energy values.
     pub energy_records: Vec<(usize, f64, f64)>,
     pub energy_worlds: Vec<(usize, f64, f64)>,
+    /// Whether the first pulse said how many world meshes took it.
+    pub energy_told: bool,
     pub bones: Vec<f32>,
     pub skies: Vec<Sky>,
     pub props: usize,
@@ -296,6 +298,7 @@ pub fn props(
         ground_anims: None,
         energy_records: vec![],
         energy_worlds: vec![],
+        energy_told: false,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -493,6 +496,7 @@ pub fn props_swbf2(
         ground_anims: None,
         energy_records: vec![],
         energy_worlds: vec![],
+        energy_told: false,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -966,8 +970,13 @@ impl Admission {
         for &(record, floor, speed) in &self.energy_records {
             self.records[record][I::REC_LOOK + 3] = bfe_content_native::loader::energy_pulse(floor, speed, seconds);
         }
+        let mut taken = 0;
         for &(world, floor, speed) in &self.energy_worlds {
-            bridge.static_world_value(world, "brightness", &[bfe_content_native::loader::energy_pulse(floor, speed, seconds) as f32]);
+            taken += usize::from(bridge.static_world_value(world, "brightness", &[bfe_content_native::loader::energy_pulse(floor, speed, seconds) as f32]));
+        }
+        if !self.energy_told && !self.energy_worlds.is_empty() {
+            self.energy_told = true;
+            eprintln!("battle: energy pulse taken by {taken} of {} world meshes", self.energy_worlds.len());
         }
     }
 
