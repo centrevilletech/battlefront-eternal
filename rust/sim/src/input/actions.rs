@@ -12,7 +12,6 @@ fn human_valid(value: &IaHuman, strings: &Strings) -> bool {
     match kind {
         HsCommandKind::Team => team.is_finite() && team.trunc() == *team && (1.0..=7.0).contains(team),
         HsCommandKind::Spawn => name(*class_name) && (post.is_none() || name(*post)),
-        HsCommandKind::Change => name(*class_name),
         HsCommandKind::Suicide | HsCommandKind::Cancel => true,
     }
 }

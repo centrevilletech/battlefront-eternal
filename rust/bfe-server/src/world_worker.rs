@@ -2807,7 +2807,7 @@ impl NativeWorldHost {
         body: &Value,
         now_ms: f64,
     ) -> bool {
-        use bfe_sim::wire::revisions::{Use, HERO_ACCEPT, HERO_DECLINE, POST_CHANGE};
+        use bfe_sim::wire::revisions::{Use, HERO_DECLINE};
         self.last_now_ms = self.last_now_ms.max(now_ms);
         if self.family != GameFamily::Swbf2 || !self.world_admitted {
             return false;
@@ -2820,7 +2820,7 @@ impl NativeWorldHost {
             return false;
         }
         match (kind, revision) {
-            (HERO_DECLINE, 1) | (HERO_ACCEPT, 1) => {
+            (HERO_DECLINE, 1) => {
                 if !body.as_object().is_some_and(|o| o.is_empty()) {
                     return false;
                 }
@@ -2830,21 +2830,9 @@ impl NativeWorldHost {
                 let Some(&player) = self.player_by_native.get(native_id) else {
                     return false;
                 };
-                let answer = if kind == HERO_ACCEPT {
-                    self.context.world_network_accept_hero_offer(player)
-                } else {
-                    self.context.world_network_decline_hero_offer(player)
-                };
-                answer.unwrap_or(false)
-            }
-            (POST_CHANGE, 1) => {
-                let Some(class) = body.get("class").and_then(Value::as_str).filter(|c| !c.is_empty() && c.len() <= 64) else {
-                    return false;
-                };
-                let Some(&player) = self.native_by_client.get(peer_id).and_then(|id| self.player_by_native.get(id)) else {
-                    return false;
-                };
-                self.context.world_network_change_unit(player, class).unwrap_or(false)
+                self.context
+                    .world_network_decline_hero_offer(player)
+                    .unwrap_or(false)
             }
             _ => false,
         }

@@ -117,8 +117,6 @@ pub struct HudPostMeta {
     pub position: [f64; 3],
     pub team: u8,
     pub active: bool,
-    /// The class's SwitchClassRadius (2005): changing unit within it of the post object.
-    pub switch_radius: f64,
 }
 
 /// Decoded `Summaries::own` (`SCHEMA == 3.`) record for the local player's spawn screen state.
@@ -785,7 +783,7 @@ impl Prepared {
             .filter_map(|instance| instance.get("post").and_then(bfe_content::Value::as_str))
             .filter(|post| !post.is_empty())
             .collect();
-        for (index,desc) in content.content.battle.world.get("commandPosts").and_then(bfe_content::Value::as_array).unwrap_or(&[]).iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let label:String=d["displayName"].as_str().or_else(||d["label"].as_str()).unwrap_or("").into();let y=d["matrix"][13].as_f64().unwrap_or(0.);result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:if label.is_empty(){format!("COMMAND POST {}",index+1)}else{label.clone()},position:[row[P::X],y,row[P::Z]],team:row[P::TEAM]as u8,active:true,switch_radius:d["switchClassRadius"].as_f64().unwrap_or(0.)});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
+        for (index,desc) in content.content.battle.world.get("commandPosts").and_then(bfe_content::Value::as_array).unwrap_or(&[]).iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let label:String=d["displayName"].as_str().or_else(||d["label"].as_str()).unwrap_or("").into();let y=d["matrix"][13].as_f64().unwrap_or(0.);result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:if label.is_empty(){format!("COMMAND POST {}",index+1)}else{label.clone()},position:[row[P::X],y,row[P::Z]],team:row[P::TEAM]as u8,active:true});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
         // Vehicle pads reserve transport-N identities in the same registry as
         // placed posts. Their live position and owner come from hull records;
         // capture summaries only describe placed posts.
@@ -813,7 +811,7 @@ impl Prepared {
             // Mobile posts are additional spawn choices, not a second icon.
             row[P::MAPPED] = 0.;
             row[P::SCALE] = 2.5;
-            result.post_meta.push(HudPostMeta { id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false, switch_radius: 0. });
+            result.post_meta.push(HudPostMeta { id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false });
             result.posts.push(Post { id, row, label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
                 building: false, seen: None, mobile: Some((slot, classes)) });
         }
@@ -1085,9 +1083,6 @@ impl Prepared {
             .and_then(|codes| codes.first())
             .map_or("", String::as_str);
         hud.set_flight_key(bridge, &bfe_interface::key_name(code));
-        // The change of unit at a post (an addition to 2004 battles): its prompt in the tool-tip line.
-        bridge.hud_model.input[H::POST_CHANGE_TEXT] =
-            bridge.hud_model_text(&format!("{} TO CHANGE UNIT", bfe_interface::key_name("KeyE")), false) as f64;
         Ok(hud)
     }
 }
@@ -1226,37 +1221,6 @@ impl Hud {
             .flatten()
             .map(|c| c[PC::TEAM] as u8);
         Some(((1. - post.row[P::PROGRESS]).clamp(0., 1.), toward as u8, contested))
-    }
-    /// The post a soldier of `team` at `at`, looking along yaw and pitch, may change unit at (the 2005
-    /// game's rule, `bfe_sim::battle::rules::post_change`): its capture region holds him, his team holds
-    /// it, and he faces its centre. Its name.
-    pub fn change_unit_post(&self, team: u8, at: [f64; 3], yaw: f64, pitch: f64) -> Option<&str> {
-        let look = three::Vector3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
-        let here = three::Vector3::new(at[0], at[1], at[2]);
-        let own = |post: &&Post| post.mobile.is_none() && post.row[P::TEAM] == f64::from(team) && post.row[P::ACTIVE] != 0.;
-        let facing = |post: &Post, near: bool| {
-            let meta = self.post_meta.iter().find(|meta| meta.id == post.id)?;
-            let [x, y, z] = meta.position;
-            let centre = three::Vector3::new(x, y, z);
-            // The game's second pass: within the post class's SwitchClassRadius of its object.
-            let inside = if near { here.distance_to(&centre) < meta.switch_radius } else { post.holds(at) };
-            (inside && bfe_sim::battle::rules::post_change::facing(&here, &look, &centre)).then_some(meta.name.as_str())
-        };
-        self.posts.iter().filter(own).find_map(|post| facing(post, false))
-            .or_else(|| self.posts.iter().filter(own).find_map(|post| facing(post, true)))
-    }
-    /// For the bench: the nearest post `team` holds (not a mobile one), its centre and whether its
-    /// capture region holds `at`.
-    pub(crate) fn nearest_own_post(&self, team: u8, at: [f64; 3]) -> Option<(&str, [f64; 3], bool)> {
-        self.posts
-            .iter()
-            .filter(|post| post.mobile.is_none() && post.row[P::TEAM] == f64::from(team) && post.row[P::ACTIVE] != 0.)
-            .filter_map(|post| self.post_meta.iter().find(|meta| meta.id == post.id).map(|meta| (post, meta)))
-            .min_by(|a, b| {
-                let d = |p: [f64; 3]| (p[0] - at[0]).powi(2) + (p[2] - at[2]).powi(2);
-                d(a.1.position).total_cmp(&d(b.1.position))
-            })
-            .map(|(post, meta)| (meta.name.as_str(), meta.position, post.holds(at)))
     }
     /// Every post as its last summary gave it, for the bench's telemetry:
     /// name, owner, active, the team it turns toward, capture and neutralize

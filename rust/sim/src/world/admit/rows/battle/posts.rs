@@ -131,7 +131,6 @@ pub fn posts(cx: &mut Cx, interns: &mut Call) -> Result<Vec<Post>, AdmitError> {
         };
         out.push(Post { name: cx.intern(interns, &name), label: label.map(|l| cx.intern(interns, &l)), team: to_number(desc.get("team")),
             neutralize_time, capture_time, position,
-            switch_class_radius: if cx.battle.family == bfe_family::GameFamily::Swbf2 { desc.get("switchClassRadius").and_then(Value::as_f64).unwrap_or(0.0) } else { 0.0 },
             capture: desc.get("capture").filter(|v| v.truthy()).map(built).transpose()?,
             value_bleed: desc.get("valueBleed").filter(|v| !matches!(v, Value::Null)).map(|v| to_number(Some(v))),
             kill_region, neutralize: 0.0, progress: 0.0, toward: 0.0, counts: NumMap::default(), contested: false, building, active: true, radius, ai: Some(ai) });

@@ -99,9 +99,7 @@ pub(super) fn draw(
     }
     timer(p, v);
     capture(p, v, f);
-    // The change of unit at a post holds the strip while he may (a control hint waits).
-    let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
-    if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing) {
+    if let Some((slot, opacity)) = v.tooltip {
         super::space::hint(p, slot, opacity, takeoff_key, pad_hints);
     }
     stats(p, v, f, &mut memory.stats);

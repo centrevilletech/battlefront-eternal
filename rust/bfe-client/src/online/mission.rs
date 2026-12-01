@@ -337,7 +337,7 @@ impl Mission {
     pub fn hero_offer_sights(&self, tick: u32, out: &mut Vec<bfe_sim::battle::rules::hero_award::HeroOfferSight>) {
         out.clear();
         out.extend(self.hero_offers.iter().map(|(slot, due, hero, class)| bfe_sim::battle::rules::hero_award::HeroOfferSight {
-            place: usize::from(*slot), hero: hero.clone(), class: class.clone(), seconds: f64::from(due.saturating_sub(tick)) / 60.0, taken: *due == 0,
+            place: usize::from(*slot), hero: hero.clone(), class: class.clone(), seconds: f64::from(due.saturating_sub(tick)) / 60.0,
         }));
     }
 

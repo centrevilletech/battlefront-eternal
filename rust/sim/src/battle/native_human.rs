@@ -98,8 +98,6 @@ impl HumanDriver for Driver {
         self.human.journal(&mut w.sim.events);
         // A spectating exit applies to this tick's respawn command only.
         w.battle.spectate_exit = false;
-        // A soldier changed at a post in this store takes the old one's place once he stands.
-        with_store_in(w, s, |w| super::rules::post_change::advance_in_step(w, services.reborrow()));
     }
 }
 use super::stats::WorldText as Text;
@@ -207,20 +205,6 @@ impl<F: Lifecycle> PlayerServices for World<'_, Actions<'_, '_, F, NoHuman>> {
             );
             w.battle.quiet_exit = None;
         });
-    }
-    fn change_player(&mut self, s: &mut Store, events: &mut Vec<super::human::Event>, class: StrId) -> Option<StrId> {
-        // Queued team/choice notices precede the quiet death's own notice, as for a respawn.
-        for event in events.drain(..) {
-            HsEvent::from(event).emit(&mut self.services.w.sim.events);
-        }
-        let unit = self.local?;
-        let services = self.services.services.reborrow();
-        with_store_in(self.services.w, s, |w| {
-            let character = w.sim.store.unit.get(unit)?.character?;
-            super::rules::post_change::change_body(w, character, unit, class, Some(services))
-                .map_err(|why| eprintln!("post change refused: {why}"))
-                .ok()
-        })
     }
     fn changed(&mut self, s: &Store, character: Option<Ref<Character>>) {
         if let Some(r) = character {

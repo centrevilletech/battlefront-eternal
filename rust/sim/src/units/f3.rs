@@ -2678,9 +2678,3 @@ mod native_sensor_masks {
         assert!(w.units.state.as_ref().unwrap().swbf2_effects.capacity() >= initial_cap);
     }
 }
-
-/// A unit command with services the caller already holds (inside the battle tail's step, whose phase has
-/// borrowed them).
-pub(crate) fn f3_command_with_in(world_ctx: &mut crate::world::owner::World, services: WorldServices<'_>) -> u32 {
-    command_in(world_ctx, Some(services))
-}

@@ -17,9 +17,6 @@ pub trait Services {
     fn spawn(&mut self, s: &mut Store, events: &mut Vec<Event>, choice: &HumanPick);
     fn ready(&mut self, s: &mut Store, events: &mut Vec<Event>, choice: &HumanPick) -> bool;
     fn kill(&mut self, s: &mut Store, events: &mut Vec<Event>);
-    fn change(&mut self, _s: &mut Store, _events: &mut Vec<Event>, _class_name: StrId) -> Option<StrId> {
-        None
-    }
     fn cancel(&mut self, s: &mut Store, events: &mut Vec<Event>);
     fn rejected(&mut self, s: &mut Store, events: &mut Vec<Event>, class_name: StrId, team: f64);
 }
@@ -57,9 +54,6 @@ impl<S: Services + ?Sized> human::World for Context<'_, S> {
     }
     fn kill(&mut self, frame: &mut HumanSpawn, events: &mut Vec<Event>) {
         self.action(frame, events, |w, s, e| w.kill(s, e));
-    }
-    fn change(&mut self, frame: &mut HumanSpawn, events: &mut Vec<Event>, class_name: StrId) -> Option<StrId> {
-        self.action(frame, events, |w, s, e| w.change(s, e, class_name))
     }
     fn cancel(&mut self, frame: &mut HumanSpawn, events: &mut Vec<Event>) {
         self.action(frame, events, |w, s, e| w.cancel(s, e));

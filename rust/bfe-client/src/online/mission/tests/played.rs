@@ -1677,57 +1677,6 @@ fn two_same_team_players_pass_a_declined_hero_offer_on() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// Taking the hero online (`HERO_ACCEPT`, the Accept key) while playing: the server takes the soldier off at once
-// (without a death: the sim test taking_the_hero_offer_leaves_the_soldier_without_a_death), and the player's offer
-// turns into a taken hero, listed for his next spawn without the question.
-#[test]
-#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
-fn a_hero_taken_online_removes_the_soldier_without_a_death() {
-    use bfe_sim::wire::revisions::{record_message, HERO_ACCEPT};
-    let rotation = std::env::var("BFE_PLAYED_HERO").unwrap_or("swbf2/kas2:cw:con".into());
-    let rules = serde_json::json!({"heroes": 1, "heroUnlock": 1, "heroSeconds": 20});
-    let (server, mut first, mut second, dir) = two_joined("hero-accept", &rotation, rules);
-    let mut panels = [Plain::default(), Plain::default()];
-    let accept = record_message(HERO_ACCEPT, 1, serde_json::json!({})).to_string();
-    let start = Instant::now();
-    let mut sent: Option<(usize, Instant)> = None;
-    let mut seen = (false, false);
-    let mut last = None;
-    while start.elapsed() < Duration::from_secs(330) && !(seen.0 && seen.1) {
-        for (i, player) in [&mut first, &mut second].into_iter().enumerate() {
-            let alive = player.receiver.own.alive;
-            let Some(view) = idle_turn(player, &mut panels[i]) else { continue };
-            let Some((place, _)) = view.local_character else { continue };
-            let own = view.hero_offers.iter().find(|o| o.place == place).map(|o| o.taken);
-            match sent {
-                None if own == Some(false) && alive => {
-                    // A 2005 client never spawns by itself after a death (its mission screen deploys him).
-                    player.sender.auto_spawn = false;
-                    assert!(player.endpoint.send(Lane::Events, true, accept.as_bytes()).unwrap());
-                    let _ = player.endpoint.flush();
-                    sent = Some((i, Instant::now()));
-                }
-                Some((who, at)) if who == i => {
-                    seen.0 |= own == Some(true);
-                    seen.1 |= !player.receiver.own.alive;
-                    let now = (own, player.receiver.own.alive, player.receiver.own.generation);
-                    if last != Some(now) {
-                        eprintln!("HERO ACCEPT after {:.2}s: offer {own:?} alive {} generation {}", at.elapsed().as_secs_f64(), now.1, now.2);
-                        last = Some(now);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    eprintln!("HERO ACCEPT | {rotation} | sent {:?} | taken {} | soldier off {} | {:.1}s", sent.map(|(i, at)| (i, at.elapsed().as_secs_f64())), seen.0, seen.1, start.elapsed().as_secs_f64());
-    assert!(sent.is_some(), "no living player was offered the hero");
-    assert!(seen.0, "the taken hero is listed for the player");
-    assert!(seen.1, "the soldier left the field");
-    drop(server);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 // Two real clients on Mos Eisley Hero Assault (with a late-joining second client) driving real
 // prepared 2005 audio purely from wire records (`hero_audio == None`, `contacts == None`,
 // `infantry == None`, `powers == None`): proves remote & own sabers, powers, and contacts start

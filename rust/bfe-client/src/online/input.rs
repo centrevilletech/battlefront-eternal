@@ -1400,17 +1400,6 @@ impl Sender {
         }
         self.send_spawn(receiver, class_id, post_id);
     }
-    /// Ask to change unit to `class_id` at the command post he stands in, while he lives: a spawn request
-    /// sent alive, which a server with the rule takes as the change and an older one ignores.
-    pub fn request_change(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
-        if receiver.spectator || !receiver.own.alive || !receiver.complete || receiver.corrections == 0 {
-            return;
-        }
-        let tick = self.last_tick.max(receiver.latest + 1.);
-        let edge = self.edge(3., tick);
-        edge[e::CLASS_ID] = class_id as f64;
-        edge[e::POST_ID] = post_id as f64;
-    }
     fn send_spawn(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
         self.spawned = true;
         self.pick = None;
