@@ -251,6 +251,21 @@ struct Shot {
     position: Option<[f64; 3]>,
     repair: bool,
 }
+// A weapon whose barrels spin or loop while it fires (a 2005 chaingun: WarmUpSound and
+// BarrelSound, no FireSound): its sound slot, owner, class hash, the audio time of its last
+// round, and for the player's own gun the trigger's warm-up timer and whether it is rising.
+#[derive(Clone, Copy)]
+struct Spin {
+    weapon: usize,
+    owner: usize,
+    class_hash: u32,
+    shot: f64,
+    timer: f64,
+    winding: bool,
+}
+// How long after its last round a spinning weapon still counts as firing: rounds of a
+// 0.05 s chaingun arrive in bunches of a frame or a network datagram.
+const SPIN_FIRING: f64 = 0.2;
 // A record whose unit this client did not know yet, kept as it arrived:
 // the tick it stops being worth playing, and its payload.
 #[derive(Clone, Copy)]
@@ -327,6 +342,7 @@ pub struct Sound {
     lives: Vec<Option<(f64, f64)>>,
     pilots: super::index::Index,
     own_weapons: [u32; 2],
+    spins: Vec<Spin>,
     pub batches: u64,
     pub events: u64,
     // With the bench's fx key, a line for each explosion heard.
@@ -433,6 +449,7 @@ impl Sound {
             lives: vec![None; OWN + 1],
             pilots: super::index::Index::new(512),
             own_weapons: [0; 2],
+            spins: Vec::with_capacity(audio_control::swbf2::vehicles::MAX_CHAINGUNS),
             batches: 0,
             events: 0,
             trace_explosions: crate::app::bench::fx().is_some(),
@@ -1833,6 +1850,9 @@ impl Sound {
         let selected = prediction.map_or([0.; 2], |p| p.selected());
         runtime.phase.emitters[OWN][emitter::SELECTED0] = -1.;
         runtime.phase.emitters[OWN][emitter::SELECTED1] = -1.;
+        for spin in self.spins.iter_mut().filter(|s| s.owner == OWN) {
+            spin.winding = false;
+        }
         if let Some(prediction) = prediction {
             for state in prediction.weapons() {
                 let Some((metadata, channel)) = self
@@ -1874,6 +1894,16 @@ impl Sound {
                 // PlayerSounds compares it), so a switch plays WeaponChangeSound.
                 runtime.phase.emitters[OWN][[emitter::SELECTED0, emitter::SELECTED1][channel]] =
                     ordinal as f64;
+                // A held chaingun trigger spins the barrels up before the first round: its
+                // warm-up timer rises (or holds at the top) while the trigger is held.
+                if let Some(class_hash) = (row[weapon::CLASS] >= 0.).then(|| runtime.phase.swbf2_spinning_class(row[weapon::CLASS] as usize)).flatten() {
+                    if state.timer > 0. || self.spins.iter().any(|s| s.weapon == id) {
+                        if let Some(spin) = spin_entry(&mut self.spins, id, OWN, class_hash) {
+                            spin.winding = state.timer > 0. && state.timer >= spin.timer;
+                            spin.timer = state.timer;
+                        }
+                    }
+                }
             }
         }
         for (channel, present) in selected_present.into_iter().enumerate() {
@@ -1940,7 +1970,16 @@ impl Sound {
             if runtime.events.len() + 1 < runtime.events.capacity() {
                 runtime.events.push(event);
             }
+            if let Some(class_hash) = (class >= 0.).then(|| runtime.phase.swbf2_spinning_class(class as usize)).flatten() {
+                let now = runtime.phase.engine.time;
+                if let Some(spin) = spin_entry(&mut self.spins, weapon_id, owner, class_hash) {
+                    spin.shot = now;
+                }
+            }
         }
+        // Spinning weapons: barrels turn while the trigger winds them up or rounds keep
+        // coming, and the barrel loop plays while rounds come. A weapon left out stops both.
+        sync_spins(&mut self.spins, runtime.phase.engine.time, |input| runtime.phase.update_chaingun(input));
         if !runtime.phase.started {
             let mut start = [0.; event::STRIDE];
             start[event::KIND] = event_kind::START as f64;
@@ -2982,6 +3021,46 @@ fn resolve_hero_emitter(receiver: &Receiver, slot: u32, generation: u32) -> Opti
         .map(|(rslot, _)| rslot + 1)
 }
 
+/// The spinning weapon in sound slot `weapon`, made fresh when the slot is new or now holds
+/// another owner's or another class's gun. None when the table is full (no allocation).
+fn spin_entry(spins: &mut Vec<Spin>, weapon: usize, owner: usize, class_hash: u32) -> Option<&mut Spin> {
+    let fresh = Spin { weapon, owner, class_hash, shot: f64::NEG_INFINITY, timer: 0., winding: false };
+    let at = match spins.iter().position(|s| s.weapon == weapon) {
+        Some(at) => {
+            if spins[at].owner != owner || spins[at].class_hash != class_hash {
+                spins[at] = fresh;
+            }
+            at
+        }
+        None if spins.len() < spins.capacity() => {
+            spins.push(fresh);
+            spins.len() - 1
+        }
+        None => return None,
+    };
+    spins.get_mut(at)
+}
+
+/// This frame's state of every spinning weapon at audio time `now`: its barrels turn while
+/// the trigger winds them up or rounds keep coming, and its barrel loop plays while rounds
+/// come. A weapon whose barrels stopped leaves the table (the bank then fades both loops).
+fn sync_spins(spins: &mut Vec<Spin>, now: f64, mut push: impl FnMut(audio_control::swbf2::vehicles::ChaingunInput)) {
+    spins.retain(|spin| {
+        let firing = now - spin.shot <= SPIN_FIRING;
+        let spinning = firing || spin.winding;
+        if spinning {
+            push(audio_control::swbf2::vehicles::ChaingunInput {
+                weapon: spin.weapon,
+                owner: spin.owner,
+                class_hash: spin.class_hash,
+                spinning,
+                firing,
+            });
+        }
+        spinning
+    });
+}
+
 /// The space a listener at `ear` takes (docs/formats.md, "Sound"): the one
 /// he has while still inside one of its boxes, else the earliest box (in load
 /// order) holding him, else none (the dry default).
@@ -3136,6 +3215,40 @@ mod batch_tests {
 
     // A frame may publish up to COMMANDS words of its own; stream completions
     // received after that must not take the batch past the device's reserve.
+    #[test]
+    fn a_chaingun_spins_while_wound_up_or_firing_and_its_barrel_loops_only_while_rounds_come() {
+        let mut spins = Vec::with_capacity(4);
+        let mut sent = Vec::new();
+        // The player's trigger winds the barrels up before the first round: spinning, not firing.
+        spin_entry(&mut spins, OWN, OWN, 7).unwrap().winding = true;
+        sync_spins(&mut spins, 0.0, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert_eq!(sent, [(OWN, 7, true, false)]);
+        // Rounds come (the player's and a bot's): both spin and fire.
+        spin_entry(&mut spins, OWN, OWN, 7).unwrap().shot = 0.5;
+        spin_entry(&mut spins, 3, 3, 7).unwrap().shot = 0.5;
+        sent.clear();
+        sync_spins(&mut spins, 0.6, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert_eq!(sent, [(OWN, 7, true, true), (3, 7, true, true)]);
+        // The bot's rounds stop: it leaves the table; the player still holds the trigger.
+        sent.clear();
+        sync_spins(&mut spins, 0.5 + SPIN_FIRING + 0.01, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert_eq!(sent, [(OWN, 7, true, false)]);
+        assert_eq!(spins.len(), 1);
+        // Released: nothing is sent and the table is empty.
+        spins[0].winding = false;
+        sent.clear();
+        sync_spins(&mut spins, 2.0, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert!(sent.is_empty() && spins.is_empty());
+        // Another class in the same slot starts fresh; a full table refuses without growing.
+        spin_entry(&mut spins, 3, 3, 7).unwrap().shot = 5.0;
+        assert_eq!(spin_entry(&mut spins, 3, 3, 9).unwrap().shot, f64::NEG_INFINITY);
+        for w in 10..13 {
+            spin_entry(&mut spins, w, w, 7).unwrap();
+        }
+        assert!(spin_entry(&mut spins, 20, 20, 7).is_none());
+        assert_eq!(spins.capacity(), 4);
+    }
+
     #[test]
     fn the_listener_keeps_his_space_while_inside_it_else_takes_the_earliest_box() {
         use super::super::sound_data::SpaceBox;

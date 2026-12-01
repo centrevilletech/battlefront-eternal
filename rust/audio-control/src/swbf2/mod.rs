@@ -595,6 +595,17 @@ impl Phase {
         }
     }
 
+    /// A 2005 weapon class whose barrels spin (`WarmUpSound`) or loop while firing (`BarrelSound`),
+    /// such as an infantry chaingun: the class hash `update_chaingun` takes. `None` for any other class.
+    pub fn swbf2_spinning_class(&self, class: usize) -> Option<u32> {
+        let swbf2 = self.swbf2()?;
+        let cls = swbf2.classes.get(class)?;
+        if cls.warm_up == NONE && cls.barrel == NONE {
+            return None;
+        }
+        swbf2.class_hashes.iter().find(|entry| entry.1 == class).map(|entry| entry.0)
+    }
+
     /// Sets the local player's mounted vehicle class (`zero_hash` of vehicle ODF class name)
     /// and first-person state for cockpit audio and vehicle priority music.
     pub fn set_own_mount_swbf2(&mut self, vehicle_class_hash: Option<u32>, first_person: bool) {
