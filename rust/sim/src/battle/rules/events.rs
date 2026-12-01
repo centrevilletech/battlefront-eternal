@@ -363,7 +363,6 @@ impl EventDriven {
     }
     /// Each player's flags captured, hero points and medals (none until he has one).
     pub fn player_tallies(&self) -> &[PlayerTally] { &self.tallies }
-    pub(crate) fn tally_mut(&mut self, who: Ref<Character>) -> &mut PlayerTally { tally_of(&mut self.tallies, who) }
     pub(crate) fn reset_personal_points(&mut self, who: Ref<Character>) {
         self.personal.retain(|row| row.character != who);
     }
