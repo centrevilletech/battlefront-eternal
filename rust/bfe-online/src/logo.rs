@@ -422,7 +422,7 @@ mod tests {
             let bytes = png(1 + i, 1, png::ColorType::Rgba);
             let hash = sha256_hex(&bytes);
             cache.store(&hash, &bytes).unwrap();
-            let when = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + i * 10);
+            let when = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs((1_000_000 + i * 10).into());
             std::fs::File::options().write(true).open(dir.join(format!("{hash}.png"))).unwrap().set_modified(when).unwrap();
             hashes.push(hash);
         }
