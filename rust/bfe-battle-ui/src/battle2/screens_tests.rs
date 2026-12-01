@@ -1394,7 +1394,7 @@ fn chat_hud() -> (Screens, OwnedUiSurface) {
 /// The top (down the screen), tint and bottom of the first glyph drawn from `page`, after the
 /// shadow under it.
 fn lettered(surface: &OwnedUiSurface, page: u32) -> Option<(f32, f32, [f32; 4])> {
-    let draw = surface.batch.draws.iter().filter(|d| d.texture == page).last()?;
+    let draw = surface.batch.draws.iter().rfind(|d| d.texture == page)?;
     let quad = draw.first / 6 + draw.count / 6 - 1;
     let corners = &surface.batch.position[quad * 12..quad * 12 + 12];
     let tint = &surface.batch.tint[quad * 16..quad * 16 + 4];
