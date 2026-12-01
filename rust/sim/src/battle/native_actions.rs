@@ -127,8 +127,8 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     }
     fn settle_spawn(&mut self,at:[f64;3])->[f64;3] {
         let world=f3::collision_world_in(&self.w.units);
-        settle_spawn(&mut |origin,direction,far| crate::units::native::ordnance_cast_in(self.w,world,origin,direction,far,None,true,false)
-            .map(|h|(h.distance,h.terrain)),at)
+        let ground=crate::collision::spheres::ground(&mut self.w.collision.state,world,at[0],at[2],1e4).map(|(height,_)|height);
+        settle_spawn(ground,at)
     }
     fn cast_spawn(&mut self,from:Vector3,direction:Vector3,span:f64,body:Ref<Body>)->Option<Vector3> {
         crate::units::native::ordnance_cast_in(self.w, f3::collision_world_in(&self.w.units),array(from),array(direction),span,Some(body),true,false)
@@ -353,27 +353,14 @@ pub(super) fn object_state(w:&Root, s: &Store, object: &ObjectHandle) -> RuleRes
         Ok(ObjectState { alive, team, health })
     }
 
-/// The 2005 game's spawn placement over a cast (origin, direction, reach) answering the nearest surface's distance
-/// and whether it is the terrain: from the point 10 m up (to 0.1 m under the first surface met), then down 20 m onto
-/// the first surface; a point with nothing under that reach is left as it was. The terrain is a height field and
-/// never a roof: the cast up passes it (a spawn point under Dagobah's terrain comes up onto the ground, as the
-/// game's spawns there do).
-pub(crate) fn settle_spawn(cast: &mut dyn FnMut([f64;3],[f64;3],f64)->Option<(f64,bool)>, at: [f64;3]) -> [f64;3] {
-    let mut up = |from: [f64;3]| -> Option<f64> {
-        let mut gone = 0.0;
-        for _ in 0..8 {
-            let (d, terrain) = cast([from[0], from[1] + gone, from[2]], [0.0, 1.0, 0.0], 10.0 - gone)?;
-            if !terrain { return Some(gone + d); }
-            gone += d + 0.01;
-            if gone >= 10.0 { return None; }
-        }
-        None
-    };
-    let raise = up(at).map_or(9.9, |d| d - 0.1);
-    let top = [at[0], at[1] + raise, at[2]];
-    match cast(top, [0.0, -1.0, 0.0], 20.0) {
-        Some((d, _)) => [at[0], top[1] - d, at[2]],
-        None => at,
+/// The 2005 game sets a soldier down on the first floor under his spawn point (after a short cast up). Of that rule
+/// this keeps what our collision reproduces faithfully: a point under the terrain (`ground`, the terrain's height
+/// there) comes up onto it, as the game's spawns at Dagobah's capture the flag post do; any other point stays as
+/// authored.
+pub(crate) fn settle_spawn(ground: Option<f64>, at: [f64;3]) -> [f64;3] {
+    match ground {
+        Some(height) if at[1] < height => [at[0], height, at[2]],
+        _ => at,
     }
 }
 
@@ -381,28 +368,16 @@ pub(crate) fn settle_spawn(cast: &mut dyn FnMut([f64;3],[f64;3],f64)->Option<(f6
 mod settle_tests {
     use super::settle_spawn;
 
-    /// A world of horizontal faces: (height, whether it is the terrain), met from either side.
-    fn cast_over(faces: &[(f64, bool)]) -> impl FnMut([f64;3],[f64;3],f64)->Option<(f64,bool)> + '_ {
-        move |o, d, far| faces.iter()
-            .map(|&(h, terrain)| ((h - o[1]) * d[1], terrain))
-            .filter(|&(t, _)| t >= 0.0 && t <= far)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-    }
-
     #[test]
     fn a_spawn_point_under_the_terrain_comes_up_onto_it() {
-        // Dagobah: the point 6.2 m under the terrain (1.89), nothing else near.
-        let at = settle_spawn(&mut cast_over(&[(1.89, true)]), [-35.54, -4.35, -35.54]);
-        assert!((at[1] - 1.89).abs() < 1e-9, "{at:?}");
+        // Dagobah: the point 6.2 m under the terrain (1.89).
+        assert_eq!(settle_spawn(Some(1.89), [-35.54, -4.35, -35.54]), [-35.54, 1.89, -35.54]);
     }
 
     #[test]
-    fn a_spawn_point_on_the_ground_or_under_a_roof_stays_on_its_floor() {
-        assert!((settle_spawn(&mut cast_over(&[(3.77, true)]), [0.0, 3.78, 0.0])[1] - 3.77).abs() < 1e-9);
-        // A room: floor 10, ceiling 13, a roof above at 18 (buildings).
-        let faces = [(10.0, false), (13.0, false), (18.0, false)];
-        assert!((settle_spawn(&mut cast_over(&faces), [0.0, 10.02, 0.0])[1] - 10.0).abs() < 1e-9);
-        // Over nothing within reach: left where it was.
-        assert_eq!(settle_spawn(&mut cast_over(&[(-40.0, true)]), [1.0, 2.0, 3.0]), [1.0, 2.0, 3.0]);
+    fn any_other_spawn_point_stays_as_authored() {
+        assert_eq!(settle_spawn(Some(3.768), [-47.2, 3.78, -78.4]), [-47.2, 3.78, -78.4]);
+        assert_eq!(settle_spawn(Some(1.0), [0.0, 23.73, 0.0]), [0.0, 23.73, 0.0], "on a building over the terrain");
+        assert_eq!(settle_spawn(None, [1.0, 2.0, 3.0]), [1.0, 2.0, 3.0], "no terrain there");
     }
 }
