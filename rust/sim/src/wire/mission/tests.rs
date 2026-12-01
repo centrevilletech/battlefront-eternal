@@ -357,5 +357,9 @@ fn a_tally_field_carries_each_present_slots_flags_hero_points_and_medals() {
     far[0] = PERSONAL_FIELDS as u8;
     assert!(read_tallies(&far).is_err());
     assert!(read_tallies(&[0, 0, 0, 0, 0]).is_err());
-    assert!(TALLY_BYTES >= 2 + 1 + 4 + PERSONAL_SLOTS * (2 + 4 + 9));
+    // The field at its largest fits the bound the publication counts.
+    let full = Tallies { field: 0, rows: [Some(Tally::default()); PERSONAL_SLOTS] };
+    let mut largest = REVISION.to_le_bytes().to_vec();
+    write_tallies(&full, &mut largest);
+    assert_eq!(largest.len(), TALLY_BYTES);
 }
