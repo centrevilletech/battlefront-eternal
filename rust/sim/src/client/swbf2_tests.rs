@@ -84,10 +84,13 @@ fn own_bytes(soldier: &Soldier, state: &State) -> Vec<u8> {
 }
 
 fn authority() -> Vec<Step0> {
+    authority_with(tuning())
+}
+
+fn authority_with(tuning: Tuning) -> Vec<Step0> {
     let (world, mut collision) = floor();
     let mut owner = MovementOwner::new();
     owner.select_family(GameFamily::Swbf2).unwrap();
-    let tuning = tuning();
     let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..class() };
     let mut state = State::new(&tuning);
     let mut out = Vec::new();
@@ -232,6 +235,41 @@ fn a_correction_the_class_could_not_produce_is_refused_whole() {
     assert_eq!(format!("{:?}", actor), before);
     // A 2004 restore never reads a 2005 body.
     assert!(super::restore(&mut actor, &rolling.bytes).is_err());
+}
+
+// Endurance's bonus: the authority's soldier gets his energy back 1.5 times as fast, and a client
+// replay holding the bonus (from his published tally) reaches the authority's bits; one that
+// missed it does not.
+#[test]
+fn a_replay_holding_endurance_recovers_energy_as_the_authority_does() {
+    let held = tuning().with_endurance(true);
+    assert_eq!((held.energy_restore, held.energy_restore_idle), (7.5, 11.25));
+    let history = authority_with(held);
+    let plain = authority();
+    // The bonus shows: after the long sprint the boosted soldier has more energy.
+    assert!(history[TICKS - 1].state.energy > plain[TICKS - 1].state.energy);
+    let last = history.last().unwrap();
+    let (world, mut collision) = floor();
+    let replay = |from: usize, endurance: bool, collision: &mut collision::State| {
+        let mut actor = Session::default();
+        actor.configure_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        actor.unit.soldier = UnitBody::Soldier(class());
+        let mut swbf2 = (tuning(), State::new(&tuning()));
+        restore_swbf2(&mut actor.unit.soldier, &history[from].bytes, &mut swbf2).unwrap();
+        let stepped = swbf2.0.with_endurance(endurance);
+        for tick in from + 1..TICKS {
+            let (input, actions) = command(tick);
+            actor.unit.input = input;
+            actor.step(collision, world as usize, -1, &[], DT, (0.0, V3::ZERO, false), true, false, false,
+                false, false, false, 0.0, Some(Step { actions, tuning: &stepped, state: &mut swbf2.1, override_: None })).unwrap();
+        }
+        let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
+        (bits(s), swbf2.1.energy)
+    };
+    for from in [0, 45, 100, 150, 175] {
+        assert_eq!(replay(from, true, &mut collision), (bits(&last.soldier), last.state.energy), "replay from tick {from}");
+    }
+    assert_ne!(replay(0, false, &mut collision).1, last.state.energy);
 }
 
 // A 2005 soldier's melee, thrown blade and powers answer their triggers

@@ -234,6 +234,8 @@ struct Life {
     power_input: crate::combat::powers::PowerInput,
     energy_before: f64,
     power_thrust: f64,
+    /// The person holds Endurance's bonus: energy comes back 1.5 times as fast.
+    endurance: bool,
     blast_pending: bool,
     offhand_gun_salvo: bool,
     offhand_gun_anim: Option<(u32, u8, u32)>,
@@ -1581,6 +1583,20 @@ impl Infantry {
         })
     }
 
+    /// Whether the soldier's present life (its body's `slab` and life `generation`) holds
+    /// Endurance's bonus; another life is left alone.
+    pub(crate) fn set_endurance(&mut self, slot: u32, slab: u32, generation: f64, held: bool) {
+        if let Some(life) = self.lives.get_mut(slot as usize).and_then(Option::as_mut)
+            .filter(|life| life.slab == slab && life.generation == generation) {
+            life.endurance = held;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn endurance(&self, slot: u32) -> Option<bool> {
+        self.lives.get(slot as usize).and_then(Option::as_ref).map(|life| life.endurance)
+    }
+
     pub(crate) fn evasion_flags(&self, slot: u32, generation: f64) -> u8 {
         let Some(life) = self.lives.get(slot as usize).and_then(Option::as_ref) else {
             return 0;
@@ -1837,6 +1853,7 @@ impl Infantry {
                 power_input: Default::default(),
                 energy_before: class.tuning.energy_capacity,
                 power_thrust: 1.0,
+                endurance: false,
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
@@ -1914,9 +1931,10 @@ impl Infantry {
             roll: controls.roll,
             ai: !human,
         };
+        let tuning = class.tuning.with_endurance(life.endurance);
         let step = Step {
             actions,
-            tuning: &class.tuning,
+            tuning: &tuning,
             state,
             override_: carrying.then(|| MovementOverride { end_jet: true, ..MovementOverride::default() }),
         };
@@ -1995,7 +2013,7 @@ impl Infantry {
                     &cmd,
                     mover,
                     step.state,
-                    &class.tuning,
+                    &tuning,
                     &base,
                     actions,
                     scene,
@@ -2217,6 +2235,7 @@ mod presentation_tests {
                 power_input: Default::default(),
                 energy_before: 0.0,
                 power_thrust: 1.0,
+                endurance: false,
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
@@ -2701,6 +2720,7 @@ mod input_tests {
                 power_input: Default::default(),
                 energy_before: 0.0,
                 power_thrust: 1.0,
+                endurance: false,
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
@@ -2758,6 +2778,7 @@ mod input_tests {
                 power_input: Default::default(),
                 energy_before: 0.0,
                 power_thrust: 1.0,
+                endurance: false,
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
@@ -2868,6 +2889,7 @@ mod input_tests {
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
+            endurance: false,
             blast_pending: false,
             allow_reload: true,
             offhand_gun_salvo: false,
@@ -3051,6 +3073,7 @@ mod input_tests {
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
+            endurance: false,
             blast_pending: false,
             allow_reload: true,
             offhand_gun_salvo: false,

@@ -707,6 +707,7 @@ mod tests {
             power_input: Default::default(),
             energy_before: start_energy,
             power_thrust: 1.0,
+            endurance: false,
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,

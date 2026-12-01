@@ -198,7 +198,23 @@ pub struct Tuning {
 
 fn nonnegative(value: f64) -> bool { value.is_finite() && value >= 0.0 }
 
+/// Endurance's bonus (Energy Regen): energy comes back this many times as fast.
+pub const ENDURANCE_RESTORE: f64 = 1.5;
+
 impl Tuning {
+    /// The class's numbers for a soldier who holds Endurance's bonus (or as they are): both
+    /// recovery rates, moving and standing, times [`ENDURANCE_RESTORE`].
+    pub fn with_endurance(&self, held: bool) -> Self {
+        if !held {
+            return *self;
+        }
+        Self {
+            energy_restore: self.energy_restore * ENDURANCE_RESTORE,
+            energy_restore_idle: self.energy_restore_idle * ENDURANCE_RESTORE,
+            ..*self
+        }
+    }
+
     /// May also be checked when resolving a prepared class.
     pub fn validate(&self) -> Result<(), ProfileError> {
         let controls = [self.stand, self.crouch, self.sprint, self.jump, self.jet, self.roll, self.tumble];

@@ -301,6 +301,22 @@ pub(crate) fn medal_buffs(w: &mut World) {
     }
 }
 
+/// Each tick: a living person's soldier steps with Endurance's bonus (energy back 1.5 times as
+/// fast) exactly while he holds it; the client's prediction of his own soldier does the same from
+/// his published bonus. Never a bot's.
+pub(crate) fn medal_endurance(w: &mut World) {
+    use crate::combat::powers::LifeKey;
+    let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
+    let people: Vec<_> = rules.player_tallies().iter().map(|tally| (tally.character, tally.bonus & 1 << 6 != 0)).collect();
+    let Some(infantry) = w.units.infantry.as_mut() else { return };
+    for (character, held) in people {
+        let store = &w.sim.store;
+        let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
+        let Some(life) = store.unit.get(body).filter(|u| u.alive && !u.combat.dead).map(|u| LifeKey::of(body, u)) else { continue };
+        infantry.set_endurance(life.slot, life.generation, life.life, held);
+    }
+}
+
 /// Each tick: a living person carries the weapons his held bonuses allow (the award weapon in
 /// place of the ordinary one its medal locks), re-armed when they change; a person holding no
 /// bonus and carrying no award weapon is left as his class armed him.

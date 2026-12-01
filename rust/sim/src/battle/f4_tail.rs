@@ -827,6 +827,7 @@ pub fn f4_tail_in(w: &mut Root) {
         super::rules::hero_award::advance(w);
         super::rules::awards::medal_buffs(w);
         super::rules::awards::medal_arsenals(w);
+        super::rules::awards::medal_endurance(w);
     }
     super::rules::post_change::advance(w);
     let mut state = {

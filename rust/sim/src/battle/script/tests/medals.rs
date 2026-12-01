@@ -152,3 +152,21 @@ fn a_held_medal_buff_outlasts_a_power_buff_on_the_same_soldier() {
     tick_world(&mut w, 1. / 60.);
     assert_eq!(scales(&w, player).0, WAR_HERO_OFFENSE);
 }
+
+// Endurance's bonus reaches the soldier's movement step on the server: a person's, never a bot's.
+#[test]
+fn endurance_steps_a_persons_soldier_and_never_a_bots() {
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let (bot, bc) = member(&mut w, 2., false);
+    let endurance = |w: &Root, unit: Ref<Unit>| w.units.infantry.as_ref().unwrap().endurance(unit.slot);
+    assert_eq!((endurance(&w, player), endurance(&w, bot)), (Some(false), Some(false)));
+    let r = rules(&mut w);
+    r.set_medal_career(MedalCareer::Network);
+    r.credit_life_points(pc, 12);
+    r.credit_life_points(bc, 12);
+    tick_world(&mut w, 1. / 60.);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(tally(&w, pc).unwrap().bonus, 1 << 6);
+    assert_eq!((endurance(&w, player), endurance(&w, bot)), (Some(true), Some(false)));
+}
