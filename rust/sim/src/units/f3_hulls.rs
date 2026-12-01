@@ -299,7 +299,7 @@ pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Bo
     if world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
         strike_in(world_ctx, r, owner, before, spot > 1.0);
         // The round that destroyed the hull: its weapon's medal counts the kill (Demolition).
-        let destroyed = before > 0.0 && world_ctx.sim.store.vehicle.get(r).is_none_or(|v| !v.alive || !(v.health > 0.0));
+        let destroyed = before > 0.0 && world_ctx.sim.store.vehicle.get(r).is_none_or(|v| !v.alive || v.health <= 0.0 || v.health.is_nan());
         if let (true, Some((weapon, credit)), Some(team)) = (destroyed, firing, hull_team) {
             crate::battle::rules::awards::credit_vehicle_medal(world_ctx, credit, team as i32, weapon, spot > 1.0);
         }
