@@ -454,3 +454,24 @@ fn real_rocket_rounds_credit_demolition_on_direct_and_blast_finish_never_wreck_b
     assert!(!w.sim.store.vehicle.get(hull_e).unwrap().alive, "Hull E must die to non-critical rocket");
     assert_eq!(demolition(&w), 2, "non-weak-spot rocket kill must not credit Demolition");
 }
+
+#[test]
+fn empty_or_null_score_for_medals_type_never_credits_gunslinger() {
+    use crate::combat::defs::Js;
+    let mut w = combat_arena();
+    let (_, pc) = member(&mut w, 1., true);
+    let credit = Credit { character: Some(pc), team: 1, human: true };
+    let bad = [
+        crate::combat::module::test_weapon_js(&mut w.combat, &[("ScoreForMedalsType", Js::Null)]),
+        crate::combat::module::test_weapon_js(&mut w.combat, &[("ScoreForMedalsType", Js::Str("".into()))]),
+        crate::combat::module::test_weapon_js(&mut w.combat, &[("ScoreForMedalsType", Js::Str("  ".into()))]),
+        crate::combat::module::test_weapon_js(&mut w.combat, &[("ScoreForMedalsType", Js::Bool(false))]),
+    ];
+    for def in bad {
+        credit_soldier_medal(&mut w, credit, 2, Some((Some(Weapon::RangedClass(def)), false)));
+    }
+    assert_eq!(tally(&w, pc).map_or(0, |t| t.progress[0]), 0, "null/empty/false ScoreForMedalsType must never credit Gunslinger");
+    let explicit_zero = crate::combat::module::test_weapon_js(&mut w.combat, &[("ScoreForMedalsType", Js::Str("0".into()))]);
+    credit_soldier_medal(&mut w, credit, 2, Some((Some(Weapon::RangedClass(explicit_zero)), false)));
+    assert_eq!(tally(&w, pc).map_or(0, |t| t.progress[0]), 1, "explicit string \"0\" must credit Gunslinger");
+}

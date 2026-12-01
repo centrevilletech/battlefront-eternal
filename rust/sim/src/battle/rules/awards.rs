@@ -273,13 +273,12 @@ fn credit_kill(w: &mut World, credit: Credit, victim_team: i32, def: crate::stor
     if !defs.weapons.has(def) {
         return;
     }
-    let medal = defs.weapons.class(def).base().field("ScoreForMedalsType").num();
-    if !((0.0..MEDALS as f64).contains(&medal) && medal.fract() == 0.) {
+    let Some(medal) = defs.weapons.class(def).base().field("ScoreForMedalsType").medal_index(MEDALS) else {
         return;
-    }
+    };
     let kind = if soldier { 0 } else { VEHICLE_KIND };
     if let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) {
-        rules.credit_medal(killer, medal as usize, soldier, critical, kind, false);
+        rules.credit_medal(killer, medal, soldier, critical, kind, false);
     }
 }
 

@@ -168,10 +168,13 @@ impl CombatDefs {
     /// (a bit per medal): each ordinary weapon stays in its slot unless a held bonus locks it
     /// (`MedalsTypeToLock`), in which case the award weapon that bonus unlocks
     /// (`MedalsTypeToUnlock`) takes its slot; any other unlocked award weapon joins after.
+    /// A channel that had a weapon in the class loadout is never left empty.
     pub fn arsenal(&self, id: DefId, bonus: u16, out: &mut Vec<DefId>) {
         let medal = |def: DefId, key: &str| -> Option<u16> {
-            let v = self.weapons.class(def).base().field(key).num();
-            ((0.0..16.0).contains(&v) && v.fract() == 0.0).then_some(v as u16)
+            self.weapons.class(def).base().field(key).medal_index(16).map(|m| m as u16)
+        };
+        let channel = |def: DefId| -> usize {
+            if matches!(self.weapons.class(def).base().get(K::Channel), Js::Num(x) if *x == 1.0) { 1 } else { 0 }
         };
         let held = |m: Option<u16>| m.is_some_and(|m| bonus & 1 << m != 0);
         let awards = self.awards(id);
@@ -179,9 +182,13 @@ impl CombatDefs {
             let unlock = medal(d, "MedalsTypeToUnlock")?;
             (held(Some(unlock)) && !held(medal(d, "MedalsTypeToLock"))).then_some(unlock)
         };
+        let loadout = self.loadout(id);
         out.clear();
         let mut used_mask = 0u32;
-        for &d in self.loadout(id) {
+        let mut loadout_channels = 0u8;
+        let mut out_channels = 0u8;
+        for &d in loadout {
+            loadout_channels |= 1u8 << channel(d);
             let lock = medal(d, "MedalsTypeToLock");
             if held(lock) {
                 if let Some((idx, &awd)) = awards.iter().enumerate().find(|&(i, &awd)| {
@@ -191,16 +198,30 @@ impl CombatDefs {
                     if idx < 32 {
                         used_mask |= 1u32 << idx;
                     }
+                    out_channels |= 1u8 << channel(awd);
                     out.push(awd);
                 }
             } else {
+                out_channels |= 1u8 << channel(d);
                 out.push(d);
             }
         }
         for (idx, &awd) in awards.iter().enumerate() {
             let already = if idx < 32 { used_mask & (1u32 << idx) != 0 } else { out.contains(&awd) };
             if !already && is_unlocked(awd).is_some() {
+                out_channels |= 1u8 << channel(awd);
                 out.push(awd);
+            }
+        }
+        let missing = loadout_channels & !out_channels;
+        if missing != 0 {
+            for ch in 0..2 {
+                if missing & (1u8 << ch) == 0 {
+                    continue;
+                }
+                if let Some(&fallback) = loadout.iter().find(|&&d| channel(d) == ch) {
+                    out.push(fallback);
+                }
             }
         }
     }
@@ -2563,6 +2584,7 @@ mod tests {
 #[cfg(test)]
 mod rearm_tests {
     use super::*;
+    use crate::combat::defs::DefTable;
 
     // Rifle (channel 0, 4 clips), pistol (channel 0, bottomless), grenade (channel 1, 3 clips),
     // award rifle (channel 0, 5 clips).
@@ -2606,5 +2628,126 @@ mod rearm_tests {
         assert!(back <= spent + 1e-9 && back <= rifle + 1e-9, "{back} {spent} {rifle}");
         // Nothing to change: nothing changes.
         assert!(!rearm(&mut c, &[DefId(0), DefId(1), DefId(2)], &defs));
+    }
+
+    fn weapon_obj(fields: Vec<(&str, Js)>) -> WeaponClass {
+        let mut all: Vec<(Rc<str>, Js)> = vec![("base".into(), Js::Str("cannon".into()))];
+        all.extend(fields.into_iter().map(|(k, v)| (k.into(), v)));
+        WeaponClass::new(Rc::new(JsObj { fields: all, def: None }))
+    }
+
+    fn class_obj(weapons: &[u32], awards: &[u32]) -> Rc<JsObj> {
+        let list = |ids: &[u32]| {
+            Js::Arr(Rc::new(
+                ids.iter()
+                    .map(|&id| Js::Obj(Rc::new(JsObj { fields: vec![], def: Some((DefTable::Weapon, DefId(id))) })))
+                    .collect(),
+            ))
+        };
+        Rc::new(JsObj {
+            fields: vec![("weapons".into(), list(weapons)), ("awardWeapons".into(), list(awards))],
+            def: None,
+        })
+    }
+
+    #[test]
+    fn award_weapon_swaps_never_empty_a_channel_for_any_bonus_combination() {
+        // Five award medals: Gunslinger (0), Frenzy (1), Demolition (2), Marksman (4), Regulator (5).
+        const AWARD_MEDALS: [u16; 5] = [0, 1, 2, 4, 5];
+        let mut defs = CombatDefs::default();
+        // Base ordinary weapons:
+        // 0: rifle (ch 0, locked by Frenzy 1)
+        // 1: pistol (ch 0, locked by Gunslinger 0)
+        // 2: launcher (ch 1, locked by Demolition 2)
+        // 3: sniper (ch 0, locked by Marksman 4)
+        // 4: shotgun (ch 0, locked by Regulator 5)
+        // 5: grenade (ch 1, unlocked always)
+        defs.weapons.set(DefId(0), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(1.))]));
+        defs.weapons.set(DefId(1), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(0.))]));
+        defs.weapons.set(DefId(2), weapon_obj(vec![("channel", Js::Num(1.)), ("MedalsTypeToLock", Js::Num(2.))]));
+        defs.weapons.set(DefId(3), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(4.))]));
+        defs.weapons.set(DefId(4), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(5.))]));
+        defs.weapons.set(DefId(5), weapon_obj(vec![("channel", Js::Num(1.))]));
+        // Award weapons:
+        // 6: Elite Rifle (ch 0, unlocks on 1, cross-locked by 0)
+        // 7: Precision Pistol (ch 0, unlocks on 0, cross-locked by 1)
+        // 8: Remote Rockets (ch 1, unlocks on 2, cross-locked by 4)
+        // 9: Beam Rifle (ch 0, unlocks on 4, cross-locked by 5)
+        // 10: Flechette Shotgun (ch 0, unlocks on 5, cross-locked by 4)
+        defs.weapons.set(DefId(6), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(1.)), ("MedalsTypeToLock", Js::Num(0.))]));
+        defs.weapons.set(DefId(7), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(1.))]));
+        defs.weapons.set(DefId(8), weapon_obj(vec![("channel", Js::Num(1.)), ("MedalsTypeToUnlock", Js::Num(2.)), ("MedalsTypeToLock", Js::Num(4.))]));
+        defs.weapons.set(DefId(9), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(4.)), ("MedalsTypeToLock", Js::Num(5.))]));
+        defs.weapons.set(DefId(10), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(5.)), ("MedalsTypeToLock", Js::Num(4.))]));
+
+        // Class 0: rifle + pistol on ch 0, launcher on ch 1; cross-locked awards on both channels.
+        defs.set_class(DefId(0), class_obj(&[0, 1, 2], &[6, 7, 8]));
+        // Class 1: single locked weapon on ch 0 (no matching award weapon listed at all) + grenade on ch 1.
+        defs.set_class(DefId(1), class_obj(&[3, 5], &[]));
+        // Class 2: sniper + shotgun on ch 0, launcher on ch 1; cross-locked awards.
+        defs.set_class(DefId(2), class_obj(&[3, 4, 2], &[9, 10, 8]));
+
+        let in_ch = |d: DefId, ch: f64| matches!(defs.weapons.class(d).base().get(K::Channel), Js::Num(x) if *x == ch);
+        let mut out = Vec::new();
+        for class_id in [DefId(0), DefId(1), DefId(2)] {
+            let base_has = [0., 1.].map(|ch| defs.loadout(class_id).iter().any(|&d| in_ch(d, ch)));
+            // Every pair of the five award medals (including same-medal singletons).
+            for &a in &AWARD_MEDALS {
+                for &b in &AWARD_MEDALS {
+                    let bonus = (1u16 << a) | (1u16 << b);
+                    defs.arsenal(class_id, bonus, &mut out);
+                    for ch in 0..2 {
+                        if base_has[ch] {
+                            assert!(
+                                out.iter().any(|&d| in_ch(d, ch as f64)),
+                                "class {:?} bonus {bonus:#x} left channel {ch} empty: {out:?}",
+                                class_id
+                            );
+                        }
+                    }
+                }
+            }
+            // All 32 subsets of the five award medals.
+            for mask in 0u16..32 {
+                let mut bonus = 0u16;
+                for (i, &m) in AWARD_MEDALS.iter().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        bonus |= 1 << m;
+                    }
+                }
+                defs.arsenal(class_id, bonus, &mut out);
+                for ch in 0..2 {
+                    if base_has[ch] {
+                        assert!(
+                            out.iter().any(|&d| in_ch(d, ch as f64)),
+                            "class {:?} subset {bonus:#x} left channel {ch} empty: {out:?}",
+                            class_id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_and_null_medal_fields_never_read_as_gunslinger() {
+        let mut defs = CombatDefs::default();
+        // Ordinary weapons whose MedalsTypeToLock is null, empty, whitespace, or false: none may lock on Gunslinger (0).
+        defs.weapons.set(DefId(0), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Null)]));
+        defs.weapons.set(DefId(1), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Str("".into()))]));
+        defs.weapons.set(DefId(2), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Str("   ".into()))]));
+        defs.weapons.set(DefId(3), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Bool(false))]));
+        // Award weapons whose MedalsTypeToUnlock is null, empty, whitespace, or false: none may unlock on Gunslinger (0).
+        defs.weapons.set(DefId(4), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Null)]));
+        defs.weapons.set(DefId(5), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Str("".into()))]));
+        defs.weapons.set(DefId(6), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Str("  ".into()))]));
+        defs.weapons.set(DefId(7), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Bool(false))]));
+        // String "0" IS Gunslinger 0.
+        defs.weapons.set(DefId(8), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Str("0".into()))]));
+        defs.set_class(DefId(0), class_obj(&[0, 1, 2, 3], &[4, 5, 6, 7, 8]));
+
+        let mut out = Vec::new();
+        defs.arsenal(DefId(0), 1 << 0, &mut out);
+        assert_eq!(out, vec![DefId(0), DefId(1), DefId(2), DefId(3), DefId(8)]);
     }
 }

@@ -872,7 +872,7 @@ impl World for JsWorld<'_, '_> {
         if let Some(impact) = observed { impact.finish(self.w, previous); }
     }
 
-    fn projectile(&mut self, shot: Shot, kind: ShotKind) {
+    fn projectile(&mut self, shot: Shot, _kind: ShotKind) {
         if self.w.units.infantry.is_some() {
             // Every round keeps its launching weapon: a bullet's for the soldier it hits, a
             // rocket's for the hull it destroys.

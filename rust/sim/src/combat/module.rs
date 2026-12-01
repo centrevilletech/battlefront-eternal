@@ -1219,6 +1219,16 @@ pub(crate) fn test_weapon(owner: &mut CombatOwner, fields: &[(&str, f64)]) -> De
 }
 
 #[cfg(test)]
+pub(crate) fn test_weapon_js(owner: &mut CombatOwner, fields: &[(&str, Js)]) -> DefId {
+    let defs = Rc::make_mut(&mut content(owner).defs);
+    let id = DefId(u32::try_from(defs.weapons.classes.len()).expect("few weapon classes"));
+    let mut all = vec![("base".into(), Js::Str("cannon".into()))];
+    all.extend(fields.iter().map(|(k, v)| ((*k).into(), v.clone())));
+    defs.weapons.set(id, WeaponClass::new(Rc::new(JsObj { fields: all, def: None })));
+    id
+}
+
+#[cfg(test)]
 #[test]
 fn a_lethal_arc_keeps_the_casting_weapon_in_the_mission_journal() {
     use crate::{

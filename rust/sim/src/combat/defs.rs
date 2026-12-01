@@ -160,6 +160,23 @@ impl Js {
         }
     }
 
+    /// A medal index in `0..limit` from a finite integer number or a non-empty numeric string;
+    /// `null`, empty/whitespace strings, booleans, and non-integers mean no medal.
+    pub fn medal_index(&self, limit: usize) -> Option<usize> {
+        let n = match self {
+            Js::Num(x) => *x,
+            Js::Str(s) => {
+                let s = s.trim();
+                if s.is_empty() {
+                    return None;
+                }
+                bfe_content::js::string_to_number(s)
+            }
+            _ => return None,
+        };
+        (n.is_finite() && (0.0..limit as f64).contains(&n) && n.fract() == 0.0).then_some(n as usize)
+    }
+
     pub fn str(&self) -> Option<&str> {
         match self {
             Js::Str(s) => Some(s),
