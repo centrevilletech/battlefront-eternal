@@ -8,12 +8,12 @@ use bfe_battle_ui::spawn::{
 use bfe_shell::page::SpawnLayout;
 use std::sync::OnceLock;
 
-/// The labels' heavier face (the picked post's): no label is wider than in it.
+/// The labels' face (battle.slint), as the boxes are measured.
 fn face() -> Option<&'static fontdue::Font> {
     static FACE: OnceLock<Option<fontdue::Font>> = OnceLock::new();
     FACE.get_or_init(|| {
         fontdue::Font::from_bytes(
-            include_bytes!("../../../assets/fonts/saira-900.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/saira-700.ttf").as_slice(),
             fontdue::FontSettings::default(),
         )
         .ok()
@@ -153,13 +153,15 @@ impl Labels {
             self.posts = posts.iter().map(|p| (caption(p), on_disc(p.position, projection))).collect();
             self.layout = Some((layout, look));
             self.font = metrics.label_font_logical;
+            let begun = std::time::Instant::now();
             self.placed = place_map_labels(&view(rig, layout, metrics, &self.posts), &measure);
             eprintln!(
-                "spawn map labels: {} posts at {}x{} font {:.1}: style {}, {} overlapping, {} past the disc, {} over a ring: {}",
+                "spawn map labels: {} posts at {}x{} font {:.1} in {:.1} ms: style {}, {} overlapping, {} past the disc, {} over a ring: {}",
                 self.posts.len(),
                 layout.width,
                 layout.height,
                 self.font,
+                begun.elapsed().as_secs_f64() * 1000.,
                 self.placed.style,
                 self.placed.overlaps,
                 self.placed.outside,

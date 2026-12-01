@@ -60,22 +60,21 @@ fn update(labels: &mut Labels, stage: &Stage, posts: &[SpawnPostEntry], picked: 
     labels.update(&stage.rig, stage.layout, stage.look, stage.metrics, MapProjection::default(), posts, picked, 1. / 60.);
 }
 
-/// The name stands whole in its box in either of the label's faces.
+/// The name stands whole in its box in the face the screen sets it in.
 fn whole(label: &LiveLabel) {
-    for bytes in [
+    let face = fontdue::Font::from_bytes(
         include_bytes!("../../../../assets/fonts/saira-700.ttf").as_slice(),
-        include_bytes!("../../../../assets/fonts/saira-900.ttf").as_slice(),
-    ] {
-        let face = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap();
-        for line in &label.lines {
-            let width: f64 = line
-                .chars()
-                .map(|c| f64::from(face.metrics(c, 100.).advance_width) / 100. + TRACKING)
-                .sum::<f64>()
-                * label.font;
-            let room = label.rect[2] - label.rect[0] - 2. * LABEL_PAD[0] * label.font;
-            assert!(width <= room + 1e-6, "{line}: {width} in {room}");
-        }
+        fontdue::FontSettings::default(),
+    )
+    .unwrap();
+    for line in &label.lines {
+        let width: f64 = line
+            .chars()
+            .map(|c| f64::from(face.metrics(c, 100.).advance_width) / 100. + TRACKING)
+            .sum::<f64>()
+            * label.font;
+        let room = label.rect[2] - label.rect[0] - 2. * LABEL_PAD[0] * label.font;
+        assert!(width <= room + 1e-6, "{line}: {width} in {room}");
     }
 }
 
@@ -168,7 +167,8 @@ fn labels_ride_the_disc_and_never_change_places() {
                 assert!(moved <= most * 1.5 + 0.05, "frame {frame}: a label moved {moved}, the disc {most}");
                 assert!((now.scale - was.scale).abs() < 0.05, "frame {frame}: {} to {}", was.scale, now.scale);
                 assert_eq!((now.lines.clone(), now.font), (was.lines.clone(), was.font));
-                assert_eq!(now.rect[2] - now.rect[0], was.rect[2] - was.rect[0], "a box keeps its size");
+                let width = |l: &LiveLabel| l.rect[2] - l.rect[0];
+                assert!((width(now) - width(was)).abs() < 1e-6, "a box keeps its size");
             }
         }
         before = Some((disc, live));

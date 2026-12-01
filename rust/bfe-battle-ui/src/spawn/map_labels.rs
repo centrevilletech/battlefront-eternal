@@ -21,6 +21,8 @@ pub const TRACKING: f64 = 0.06;
 const GAP: f64 = 0.22;
 /// A label this far from its ring (in line pitches) is tied to it with a line.
 const LEADER_AT: f64 = 0.65;
+/// What a line costs a spot beside its distance.
+const LEADER_COST: f64 = 1.2;
 /// The widest a label's box may be, as a share of the disc's width.
 const WIDEST: f64 = 0.55;
 /// The ways to set the labels, tried in this order until every label stands
@@ -297,20 +299,32 @@ fn absolute(post: &MapPost, line: [f64; 4]) -> ([f64; 2], [f64; 2]) {
     ([x + line[0], y + line[1]], [x + line[2], y + line[3]])
 }
 
-/// What a label at a spot costs. `None`: it may not stand there.
+/// A label standing at a spot.
+type Held = Option<(MapLabel, Spot)>;
+
+/// What a label at a spot costs.
 struct Cost {
     total: f64,
     outside: bool,
     ringed: bool,
 }
 
-fn cost(view: &MapView, i: usize, label: &MapLabel, spot: Spot, taken: &[Option<MapLabel>]) -> Option<Cost> {
+/// The cost of post `i`'s label at a spot among the others. `None`: it may not
+/// stand there, or it would cost `limit` or more.
+fn cost(view: &MapView, i: usize, label: &MapLabel, spot: Spot, taken: &[Held], limit: f64) -> Option<Cost> {
     let post = &view.posts[i];
     let gap = GAP * label.font;
+    let line_height = LINE_PITCH * label.font;
     let center = [post.anchor[0] + spot.offset[0], post.anchor[1] + spot.offset[1]];
     // The box as it stands at its largest.
     let half = [label.size[0] * 0.5 * EMPHASIS, label.size[1] * 0.5 * EMPHASIS];
     let rect = around(center, half);
+    let own = distance(rect, post.anchor);
+    let reach = post.ring[0].min(post.ring[1]);
+    let mut total = spot.liking + 1.6 * (own - reach).max(0.) / line_height;
+    if total >= limit {
+        return None;
+    }
     let b = view.bounds;
     if rect[0] < b[0] || rect[1] < b[1] || rect[2] > b[2] || rect[3] > b[3] {
         return None;
@@ -319,9 +333,9 @@ fn cost(view: &MapView, i: usize, label: &MapLabel, spot: Spot, taken: &[Option<
         return None;
     }
     let line = leader(post, label, spot.offset).map(|l| absolute(post, l));
-    let own = distance(rect, post.anchor);
-    let reach = post.ring[0].min(post.ring[1]);
-    let mut total = spot.liking + 1.6 * (own - reach).max(0.) / (LINE_PITCH * label.font);
+    if line.is_some() {
+        total += LEADER_COST;
+    }
     let mut ringed = false;
     for (j, other) in view.posts.iter().enumerate() {
         if j == i {
@@ -334,16 +348,19 @@ fn cost(view: &MapView, i: usize, label: &MapLabel, spot: Spot, taken: &[Option<
             ringed = true;
             total += 2.5;
         }
-        // A label nearer to another post than to its own reads as that post's.
-        if distance(rect, other.anchor) < own {
+        // A label as near to another post as to its own reads as that post's.
+        let theirs_is = distance(rect, other.anchor);
+        if theirs_is < own {
             total += 3.;
+        } else if theirs_is < own + line_height * 0.5 {
+            total += 0.8;
         }
         if let Some((from, to)) = line {
             if crosses(from, to, around(other.anchor, other.icon)) {
                 total += 2.;
             }
         }
-        if let Some(there) = &taken[j] {
+        if let Some((there, _)) = &taken[j] {
             let middle = [other.anchor[0] + there.offset[0], other.anchor[1] + there.offset[1]];
             let theirs = around(middle, [there.size[0] * 0.5 * EMPHASIS, there.size[1] * 0.5 * EMPHASIS]);
             if overlap(around(center, [half[0] + gap, half[1] + gap]), theirs) > 0. {
@@ -366,36 +383,31 @@ fn cost(view: &MapView, i: usize, label: &MapLabel, spot: Spot, taken: &[Option<
         let clear = out == 4 && !inside_polygon(&view.disc, center);
         total += if clear { 7. } else { 9. + out as f64 };
     }
-    Some(Cost { total, outside: out > 0, ringed })
+    (total < limit).then_some(Cost { total, outside: out > 0, ringed })
 }
 
 /// The cheapest place for post `i` among the labels already standing.
-fn best(view: &MapView, i: usize, label: &MapLabel, taken: &[Option<MapLabel>], scratch: &mut Vec<Spot>) -> Option<(MapLabel, Cost)> {
+fn best(view: &MapView, i: usize, label: &MapLabel, taken: &[Held], scratch: &mut Vec<Spot>) -> Held {
     let post = &view.posts[i];
     let half = [label.size[0] * 0.5 * EMPHASIS, label.size[1] * 0.5 * EMPHASIS];
     spots(post, half, label.font, scratch);
-    let mut found: Option<(Spot, Cost)> = None;
+    let mut found: Option<(Spot, f64)> = None;
     for &spot in scratch.iter() {
-        // A spot liked this little cannot be cheaper than the one found.
-        if found.as_ref().is_some_and(|(_, c)| c.total <= spot.liking) {
-            continue;
-        }
-        if let Some(c) = cost(view, i, label, spot, taken) {
-            if found.as_ref().is_none_or(|(_, f)| c.total < f.total) {
-                found = Some((spot, c));
-            }
+        let limit = found.map_or(f64::INFINITY, |(_, total)| total);
+        if let Some(c) = cost(view, i, label, spot, taken, limit) {
+            found = Some((spot, c.total));
         }
     }
-    found.map(|(spot, c)| {
+    found.map(|(spot, _)| {
         let mut placed = label.clone();
         placed.offset = spot.offset;
         placed.leader = leader(post, &placed, spot.offset);
-        (placed, c)
+        (placed, spot)
     })
 }
 
 /// The place covering least of everything, for a map with no free place left.
-fn squeeze(view: &MapView, i: usize, label: &MapLabel, taken: &[Option<MapLabel>]) -> MapLabel {
+fn squeeze(view: &MapView, i: usize, label: &MapLabel, taken: &[Held]) -> (MapLabel, Spot) {
     let post = &view.posts[i];
     let half = [label.size[0] * 0.5, label.size[1] * 0.5];
     let b = view.bounds;
@@ -409,7 +421,7 @@ fn squeeze(view: &MapView, i: usize, label: &MapLabel, taken: &[Option<MapLabel>
             let mut covered = 0.;
             for (j, other) in view.posts.iter().enumerate() {
                 covered += overlap(rect, around(other.anchor, other.icon));
-                if let Some(there) = taken.get(j).and_then(Option::as_ref) {
+                if let Some((there, _)) = taken.get(j).and_then(Option::as_ref) {
                     let middle = [other.anchor[0] + there.offset[0], other.anchor[1] + there.offset[1]];
                     covered += overlap(rect, around(middle, [there.size[0] * 0.5 * EMPHASIS, there.size[1] * 0.5 * EMPHASIS]));
                 }
@@ -425,7 +437,8 @@ fn squeeze(view: &MapView, i: usize, label: &MapLabel, taken: &[Option<MapLabel>
     let mut placed = label.clone();
     placed.offset = [found.0[0] - post.anchor[0], found.0[1] - post.anchor[1]];
     placed.leader = leader(post, &placed, placed.offset);
-    placed
+    let spot = Spot { offset: placed.offset, liking: 1. };
+    (placed, spot)
 }
 
 /// The posts in the order they take their places: the most crowded first,
@@ -453,24 +466,52 @@ fn order(view: &MapView) -> Vec<usize> {
     order
 }
 
-/// One try at a style: the posts take their places in `order`, the one at
-/// `lead` first.
-fn attempt(view: &MapView, style: usize, lead: usize, disc_width: f64, measure: &dyn Fn(&str) -> f64) -> (MapLabels, f64) {
-    let names: Vec<Option<MapLabel>> = view
-        .posts
-        .iter()
-        .map(|p| {
-            (!p.caption.trim().is_empty())
-                .then(|| set_name(view, disc_width, &p.caption, STYLES[style], measure))
-        })
-        .collect();
-    let mut scratch = Vec::with_capacity(320);
+/// How good a whole placement is.
+#[derive(Clone, Copy, Default)]
+struct Score {
+    total: f64,
+    overlaps: usize,
+    outside: usize,
+    ringed: usize,
+}
+
+impl Score {
+    fn faults(self) -> usize {
+        self.overlaps * 1000 + self.outside * 10 + self.ringed * 3
+    }
+    /// Lower is better: first what is given up, then how far the labels stand.
+    fn weight(self) -> f64 {
+        self.faults() as f64 * 100. + self.total
+    }
+}
+
+fn score(view: &MapView, taken: &mut [Held]) -> Score {
+    let mut score = Score::default();
+    for i in 0..taken.len() {
+        let Some((label, spot)) = taken[i].take() else { continue };
+        match cost(view, i, &label, spot, taken, f64::INFINITY) {
+            Some(c) => {
+                score.total += c.total;
+                score.outside += usize::from(c.outside);
+                score.ringed += usize::from(c.ringed);
+            }
+            None => score.overlaps += 1,
+        }
+        taken[i] = Some((label, spot));
+    }
+    score
+}
+
+/// One try at a style: the posts take their places in turn, the one at `lead`
+/// of the usual order first, and then each may move to a better place the
+/// others left free.
+fn attempt(view: &MapView, names: &[Option<MapLabel>], lead: usize, scratch: &mut Vec<Spot>) -> (Vec<usize>, Vec<Held>) {
     let mut queue = order(view);
     if lead < queue.len() {
         let first = queue.remove(lead);
         queue.insert(0, first);
     }
-    let mut taken: Vec<Option<MapLabel>> = vec![None; view.posts.len()];
+    let mut taken: Vec<Held> = vec![None; view.posts.len()];
     // A post left without a place goes first on the next try.
     let mut tries = 0;
     loop {
@@ -478,47 +519,56 @@ fn attempt(view: &MapView, style: usize, lead: usize, disc_width: f64, measure: 
         let mut stuck = None;
         for (at, &i) in queue.iter().enumerate() {
             let Some(name) = &names[i] else { continue };
-            match best(view, i, name, &taken, &mut scratch) {
-                Some((placed, _)) => taken[i] = Some(placed),
-                None => {
-                    if at > 0 && tries < 8 {
-                        stuck = Some(at);
-                        break;
-                    }
-                    taken[i] = Some(squeeze(view, i, name, &taken));
-                }
+            let found = best(view, i, name, &taken, scratch);
+            if found.is_none() && at > 0 && tries < 8 {
+                stuck = Some(at);
+                break;
             }
+            taken[i] = found.or_else(|| Some(squeeze(view, i, name, &taken)));
         }
         let Some(at) = stuck else { break };
         let i = queue.remove(at);
         queue.insert(0, i);
         tries += 1;
     }
-    // Each label may now move to a better place the others left free.
-    let mut result = MapLabels { style, ..MapLabels::default() };
-    let mut total = 0.;
-    for _ in 0..2 {
-        for &i in &queue {
-            let Some(name) = &names[i] else { continue };
-            let held = taken[i].take();
-            taken[i] = best(view, i, name, &taken, &mut scratch).map(|(placed, _)| placed).or(held);
-        }
-    }
     for &i in &queue {
-        let Some(held) = taken[i].take() else { continue };
-        let spot = Spot { offset: held.offset, liking: 0. };
-        match cost(view, i, &held, spot, &taken) {
-            Some(c) => {
-                result.outside += usize::from(c.outside);
-                result.ringed += usize::from(c.ringed);
-                total += c.total;
-            }
-            None => result.overlaps += 1,
-        }
-        taken[i] = Some(held);
+        let Some(name) = &names[i] else { continue };
+        let held = taken[i].take();
+        taken[i] = best(view, i, name, &taken, scratch).or(held);
     }
-    result.labels = taken;
-    (result, total)
+    (queue, taken)
+}
+
+/// Lets two labels give up their places together, for a pair one at a time
+/// cannot improve (each stands where the other should).
+fn trade(view: &MapView, names: &[Option<MapLabel>], queue: &[usize], taken: &mut [Held], scratch: &mut Vec<Spot>) {
+    let mut now = score(view, taken).weight();
+    for _ in 0..3 {
+        let mut better = false;
+        for &i in queue {
+            for &j in queue {
+                let (Some(first), Some(second)) = (&names[j], &names[i]) else { continue };
+                if i == j {
+                    continue;
+                }
+                let held = (taken[i].take(), taken[j].take());
+                taken[j] = best(view, j, first, taken, scratch);
+                taken[i] = best(view, i, second, taken, scratch);
+                if taken[i].is_some() && taken[j].is_some() {
+                    let then = score(view, taken).weight();
+                    if then < now - 1e-6 {
+                        now = then;
+                        better = true;
+                        continue;
+                    }
+                }
+                (taken[i], taken[j]) = held;
+            }
+        }
+        if !better {
+            break;
+        }
+    }
 }
 
 /// Places the labels of one view of the map. `measure` gives a text's width in
@@ -531,19 +581,42 @@ pub fn place_map_labels(view: &MapView, measure: &dyn Fn(&str) -> f64) -> MapLab
         high = high.max(p[0]);
     }
     let disc_width = if high > low { high - low } else { view.bounds[2] - view.bounds[0] };
+    let mut scratch = Vec::with_capacity(320);
     let mut chosen: Option<(f64, MapLabels)> = None;
     let orders = order(view).len().clamp(1, ORDERS);
-    for style in 0..STYLES.len() {
+    for (style, &set) in STYLES.iter().enumerate() {
+        let names: Vec<Option<MapLabel>> = view
+            .posts
+            .iter()
+            .map(|p| {
+                (!p.caption.trim().is_empty()).then(|| set_name(view, disc_width, &p.caption, set, measure))
+            })
+            .collect();
+        let mut found: Option<(f64, Vec<usize>, Vec<Held>)> = None;
         for lead in 0..orders {
-            let (result, total) = attempt(view, style, lead, disc_width, measure);
-            let faults = result.overlaps * 1000 + result.outside * 10 + result.ringed * 3;
-            if faults == 0 {
-                return result;
+            let (queue, mut taken) = attempt(view, &names, lead, &mut scratch);
+            let weight = score(view, &mut taken).weight();
+            if found.as_ref().is_none_or(|(w, ..)| weight < *w) {
+                found = Some((weight, queue, taken));
             }
-            let weight = faults as f64 * 10. + style as f64 * 20. + total;
-            if chosen.as_ref().is_none_or(|(w, _)| weight < *w) {
-                chosen = Some((weight, result));
-            }
+        }
+        let Some((_, queue, mut taken)) = found else { continue };
+        trade(view, &names, &queue, &mut taken, &mut scratch);
+        let end = score(view, &mut taken);
+        let result = MapLabels {
+            labels: taken.into_iter().map(|t| t.map(|(label, _)| label)).collect(),
+            overlaps: end.overlaps,
+            outside: end.outside,
+            ringed: end.ringed,
+            style,
+        };
+        if end.faults() == 0 {
+            return result;
+        }
+        // A smaller size has to give up clearly less to be worth taking.
+        let weight = end.faults() as f64 * 10. + style as f64 * 20. + end.total;
+        if chosen.as_ref().is_none_or(|(w, _)| weight < *w) {
+            chosen = Some((weight, result));
         }
     }
     chosen.map(|(_, result)| result).unwrap_or_default()
