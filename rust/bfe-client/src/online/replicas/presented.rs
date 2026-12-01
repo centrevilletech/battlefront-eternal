@@ -497,7 +497,7 @@ impl Replicas {
                     row[command::ACTION] = action as f64;
                     row[command::CLIP] = clip;
                     row[command::SHOOTING] = ACTIONS[action].starts_with("shoot") as u8 as f64;
-                    row[command::WHOLE_BODY] = whole as u8 as f64;
+                    row[bfe_presentation::units::WEAPON_WHOLE_BODY] = whole as u8 as f64;
                 }
                 self.presented.shown[0] += 1;
             }
