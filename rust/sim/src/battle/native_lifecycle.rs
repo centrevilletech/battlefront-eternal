@@ -253,6 +253,7 @@ pub(crate) fn died(w: &mut Root,
     let team = u.team;
     let mut mission_killer = None;
     let mut mission_victim = None;
+    let mut killing_hit = None;
     // A player going to spectate in Instant Action leaves the battle: no death event, death,
     // reinforcement or credit is recorded for that body.
     let quiet = w.battle.quiet_exit == Some(unit);
@@ -273,6 +274,7 @@ pub(crate) fn died(w: &mut Root,
                 use crate::units::infantry::contact::{identity, DeathRecord};
                 let life = identity(unit, u);
                 let strike = w.units.infantry.as_ref().and_then(|i| i.strike).filter(|s| s.target == life);
+                killing_hit = strike.map(|s| (s.weapon, s.critical));
                 let credit = strike.and_then(|hit| hit.credit).or(credit);
                 let credited_life = credit.and_then(|c| c.character).and_then(|r| s.character.get(r)?.unit)
                     .and_then(|r| s.unit.get(r).map(|body| identity(r, body)));
@@ -301,6 +303,7 @@ pub(crate) fn died(w: &mut Root,
     if let Some(credit)=mission_killer { super::rules::hero_health::credited_kill(w,credit,team as i32); }
     if let (Some(credit), Some((victim, human))) = (mission_killer, mission_victim) {
         super::rules::hero_award::credited_kill(w, credit, victim, human, team as i32);
+        super::rules::awards::credit_soldier_medal(w, credit, team as i32, killing_hit);
     }
     if let Some(r) = character {
         let c = w.sim.store.character.get_mut(r).unwrap();

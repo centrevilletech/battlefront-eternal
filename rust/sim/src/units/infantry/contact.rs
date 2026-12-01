@@ -505,6 +505,7 @@ impl Hero {
                             weapon: Some(Weapon::MeleeBinding(weapon.weapon)),
                             credit: None,
                             reflected: false,
+                            critical: false,
                         },
                     );
                 }
@@ -701,6 +702,8 @@ pub struct Strike {
     pub weapon: Option<Weapon>,
     pub credit: Option<crate::battle::rules::awards::Credit>,
     pub reflected: bool,
+    /// The hit struck a critical spot (a head shot).
+    pub critical: bool,
 }
 
 /// One native death as it entered the mission's reliable rules queue.
@@ -1019,6 +1022,7 @@ impl Impact {
             weapon: self.weapon,
             credit: self.credit,
             reflected: self.reflected,
+            critical: self.critical,
         })
     }
 
@@ -1355,6 +1359,7 @@ mod tests {
             weapon: Some(Weapon::MeleeBinding(71)),
             credit: None,
             reflected: false,
+            critical: false,
         };
         damage_in(
             &mut w,
@@ -1496,6 +1501,7 @@ mod tests {
             weapon: Some(Weapon::MeleeBinding(17)),
             credit: None,
             reflected: false,
+            critical: false,
         };
         for friendly_fire in [false, true] {
             w.sim.calls.result(F3ImpactRules::WORDS, |row, heap| {
@@ -1890,6 +1896,7 @@ mod tests {
             weapon: Some(Weapon::MeleeBinding(77)),
             credit: None,
             reflected: false,
+            critical: false,
         };
         w.units.infantry.as_mut().unwrap().strike = Some(prior);
         w.space_mut().unwrap().ordnance.spawn(SpaceProjectile {

@@ -345,6 +345,32 @@ impl Root {
         }
     }
 
+    /// Each living soldier's character place and its arsenal: each weapon's class name, its
+    /// medal fields (`MedalsTypeToUnlock`, `MedalsTypeToLock`, `ScoreForMedalsType`) and whether
+    /// it is the one selected on its channel. An observation for tests and tools.
+    pub fn soldier_arsenals(&self, mut visit: impl FnMut(usize, &str, &[(String, [f64; 3], bool)])) {
+        let defs = crate::combat::module::defs_ref(&self.combat);
+        let s = &self.sim.store;
+        let mut row = Vec::new();
+        for (place, r) in s.battle.characters.iter().enumerate() {
+            let Some(c) = s.character.get(*r) else { continue };
+            let Some(u) = c.unit.and_then(|u| s.unit.get(u)).filter(|u| u.alive && !u.combat.dead) else { continue };
+            row.clear();
+            for w in &u.combat.weapons {
+                if !defs.weapons.has(w.def) { continue; }
+                let level = defs.weapons.class(w.def).base();
+                let name = level.field("class").str().or_else(|| level.field("weapon").str()).unwrap_or("").to_owned();
+                let medal = |key: &str| { let v = level.field(key).num(); if v.is_nan() { -1.0 } else { v } };
+                let channel = (0..2).find(|&c| w.in_channel(&defs.weapons, c as f64)).unwrap_or(0);
+                let selected = u.combat.weapons.iter().filter(|o| o.in_channel(&defs.weapons, channel as f64))
+                    .position(|o| std::ptr::eq(o, w)).is_some_and(|i| i as f64 == u.combat.selected[channel]);
+                row.push((name, [medal("MedalsTypeToUnlock"), medal("MedalsTypeToLock"), medal("ScoreForMedalsType")], selected));
+            }
+            let class = String::from_utf16_lossy(self.sim.strings.units(u.class_name));
+            visit(place, &class, &row);
+        }
+    }
+
     /// Every living soldier's unit slot, life, team and feet: an observation
     /// for tests and tools.
     pub fn soldier_spots(&self) -> Vec<(u32, f64, f64, [f64; 3])> {
@@ -799,6 +825,7 @@ pub fn f4_tail_in(w: &mut Root) {
     if w.battle.rule_events.as_ref().is_some_and(|q| q.mission_events()) {
         super::rules::hero_health::advance(w,input.dt);
         super::rules::hero_award::advance(w);
+        super::rules::awards::medal_buffs(w);
     }
     super::rules::post_change::advance(w);
     let mut state = {

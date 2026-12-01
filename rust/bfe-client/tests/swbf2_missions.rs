@@ -602,6 +602,13 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     }
     report.stage = if report.error.is_some() { "tick" } else { "done" };
     if let Some(trace) = &anim_trace { trace.finish(); }
+    if std::env::var_os("BFE_MISSION_ARSENAL").is_some() {
+        let _ = context.owned(|world| {
+            world.soldier_arsenals(|place, class, weapons| {
+                println!("ARSENAL place {place} {class} {weapons:?}");
+            });
+        });
+    }
     if roster_trace {
         let _ = context.owned(|world| {
             let mut slot = 0;

@@ -508,6 +508,7 @@ fn with_space_strike(
                 weapon: Some(weapon),
                 credit: None,
                 reflected: false,
+                critical: false,
             }),
         ))
     });

@@ -1,7 +1,7 @@
 //! Events and world operations for an authority-side rules handler.
 
 use super::RulesWorld;
-use super::awards::{tally_of, Credit, Destroyed, PersonalScore, PlayerTally, SystemTransition};
+use super::awards::{tally_of, Credit, Destroyed, MedalCareer, PersonalScore, PlayerTally, SystemTransition};
 pub use super::objects::{MissionObjects, NamedObject, ObjectProperty, ObjectState, RuleError, RuleResult};
 use crate::battle::spawning::TEAM_COUNT;
 use crate::gen::{Character, F3UnitKey, F4Handle, MobilePost, Post, SpawnPost, Store, Vehicle};
@@ -281,6 +281,9 @@ pub struct EventDriven {
     /// What the boards count beside the points. Kept apart from the mission's digest: nothing
     /// in the battle reads it back.
     tallies: Vec<PlayerTally>,
+    /// How medals give their bonus in this battle, and the rules ticks run (medal times).
+    career: MedalCareer,
+    ticks: u32,
     pub(crate) waves: Option<crate::battle::spawning::mission::Waves>,
     timers: Vec<Timer>,
     timer_limit: usize,
@@ -319,6 +322,8 @@ impl EventDriven {
             target_winner: None,
             personal: Vec::new(),
             tallies: Vec::new(),
+            career: MedalCareer::Network,
+            ticks: 0,
             waves: None,
             timers: Vec::new(),
             timer_limit,
@@ -384,7 +389,26 @@ impl EventDriven {
 
     /// Points a person scored outside the rules' own awards count toward his medals for points.
     pub(crate) fn credit_life_points(&mut self, who: Ref<Character>, delta: i32) {
-        tally_of(&mut self.tallies, who).score_in_life(delta);
+        let (ticks, career) = (self.ticks, self.career);
+        tally_of(&mut self.tallies, who).score(delta, ticks, &career);
+    }
+
+    /// How this battle's medals give their bonus (a network battle, or the Instant Action
+    /// player's career).
+    pub fn medal_career(&self) -> MedalCareer { self.career }
+    pub(crate) fn set_medal_career(&mut self, career: MedalCareer) { self.career = career; }
+
+    /// A person's kill counts toward `medal` (the killing weapon's): `soldier` a soldier's
+    /// death (else a vehicle's), `critical` by a critical hit, `kind` the victim's kind (0 to 2
+    /// soldiers, 3 vehicles). A vehicle taken from its driver passes `taken`.
+    pub(crate) fn credit_medal(&mut self, who: Ref<Character>, medal: usize, soldier: bool, critical: bool, kind: u8, taken: bool) {
+        let Some(rule) = super::awards::MEDAL_RULES.get(medal) else { return };
+        let counts = !rule.points && rule.taken == taken && (!rule.soldiers || soldier) && (!rule.critical || critical)
+            && kind < 8 && rule.kinds & 1 << kind != 0;
+        if counts {
+            let (ticks, career) = (self.ticks, self.career);
+            tally_of(&mut self.tallies, who).count(medal, 1, ticks, &career);
+        }
     }
     /// Armed native deadlines in insertion order, with remaining time in 60 Hz ticks.
     pub fn running_timers(&self) -> impl Iterator<Item=(StrId,f64)> + '_ {
@@ -527,6 +551,7 @@ impl EventDriven {
         }
         std::mem::swap(&mut self.batch, pending);
         if active {
+            self.ticks = self.ticks.saturating_add(1);
             let mut actions = Actions {
                 s,
                 world,
@@ -534,6 +559,8 @@ impl EventDriven {
                 target_winner: &mut self.target_winner,
                 personal: &mut self.personal,
                 tallies: &mut self.tallies,
+                career: self.career,
+                ticks: self.ticks,
                 score_limit: self.score_limit,
                 command_limit: self.command_limit,
                 commands_used: 0,
@@ -548,10 +575,10 @@ impl EventDriven {
                     Event::FlagChanged { change: FlagChange::PickedUp(character), .. } => {
                         let _ = actions.award_personal(*character, FLAG_PICKUP_POINTS);
                     }
-                    // A life's points toward the medals for points end with it.
+                    // A life's progress toward medals ends with it, and a held bonus past its grace.
                     Event::MissionSoldierKilled { victim, human: true, .. } => {
                         if let Some(tally) = actions.tallies.iter_mut().find(|t| t.character == *victim) {
-                            tally.life_points = 0;
+                            tally.death(self.ticks, &self.career);
                         }
                     }
                     _ => {}
@@ -561,6 +588,9 @@ impl EventDriven {
             crate::ai::owned::tests::rules_handler(||self.handler.tick(dt,&self.batch,&mut actions));
             #[cfg(not(test))]
             self.handler.tick(dt,&self.batch,&mut actions);
+            for tally in self.tallies.iter_mut() {
+                tally.bonus = tally.bonuses(&self.career);
+            }
             if let Some(bots) = self.bots.as_deref_mut() {
                 bots.see_flags(self.ctf.as_deref());
                 let table = self.handler.ai_goals().unwrap_or(&crate::ai::goals::NO_GOALS);
@@ -593,6 +623,8 @@ struct Actions<'a, W: ?Sized> {
     target_winner: &'a mut Option<f64>,
     personal: &'a mut Vec<PersonalScore>,
     tallies: &'a mut Vec<PlayerTally>,
+    career: MedalCareer,
+    ticks: u32,
     objects: &'a MissionObjects,
     score_limit: Option<u32>,
     command_limit: usize,
@@ -641,7 +673,7 @@ impl<W: RulesWorld + ?Sized> Actions<'_, W> {
                     tally.hero_points = tally.hero_points.saturating_add(delta);
                 }
                 if human && !self.s.battle.game_over {
-                    tally.score_in_life(delta);
+                    tally.score(delta, self.ticks, &self.career);
                 }
             }
         }

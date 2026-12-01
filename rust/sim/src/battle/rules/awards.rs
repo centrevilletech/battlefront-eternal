@@ -96,32 +96,206 @@ pub struct PlayerTally {
     pub flags: u16,
     pub hero_points: i32,
     pub medals: [u8; MEDALS],
-    /// A person's points scored in his present life, toward the medals for points.
-    pub life_points: i32,
+    /// Each medal's progress in the present life, held at its threshold once earned.
+    pub progress: [u16; MEDALS],
+    /// The rules tick each medal was last earned at, plus one (0: not held).
+    pub earned: [u32; MEDALS],
+    /// The medals whose bonus the player holds (bit per medal).
+    pub bonus: u16,
 }
 
-/// The 2005 game's medals for points scored in one life (Endurance, Guardian, War Hero):
-/// each one's place in the medal list and the points it takes.
-pub const POINT_MEDALS: [(usize, i32); 3] = [(6, 12), (7, 24), (8, 36)];
+/// What a medal counts, as the game's own medal table gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MedalRule {
+    /// Kills or points in one life.
+    pub threshold: u16,
+    /// Only kills of soldiers count (not vehicles).
+    pub soldiers: bool,
+    /// Only a kill by a critical hit counts (a head shot, or a vehicle's weak point).
+    pub critical: bool,
+    /// Which kinds of victim count, a bit each (0 to 2 soldiers, 3 vehicles).
+    pub kinds: u8,
+    /// A vehicle taken from its driver counts instead of a kill.
+    pub taken: bool,
+    /// Points scored count instead of kills.
+    pub points: bool,
+}
+
+const fn rule(threshold: u16, soldiers: bool, critical: bool, kinds: u8, taken: bool, points: bool) -> MedalRule {
+    MedalRule { threshold, soldiers, critical, kinds, taken, points }
+}
+
+/// The nine medals: Gunslinger, Frenzy, Demolition, Technician, Marksman, Regulator,
+/// Endurance, Guardian, War Hero.
+pub const MEDAL_RULES: [MedalRule; MEDALS] = [
+    rule(6, true, false, 0xff, false, false),
+    rule(12, true, false, 0xff, false, false),
+    rule(4, false, true, 0x08, false, false),
+    rule(1, false, false, 0x08, true, false),
+    rule(6, false, true, 0x07, false, false),
+    rule(8, true, false, 0xff, false, false),
+    rule(12, false, false, 0xff, false, true),
+    rule(24, false, false, 0xff, false, true),
+    rule(36, false, false, 0xff, false, true),
+];
+
+/// A held bonus survives a death for this many ticks after its medal (30 s).
+pub const BONUS_GRACE_TICKS: u32 = 30 * 60;
+
+/// How medals give their bonus. In a network battle every medal gives it at once. In Instant
+/// Action the player's career decides: a kind's bonus comes with its medal once the profile
+/// holds 4 of that medal (Veteran), at 32 the medal takes three quarters of its count, and at 64
+/// (Legendary) the bonus is never lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MedalCareer {
+    Network,
+    Career([u16; MEDALS]),
+}
+
+impl MedalCareer {
+    /// The career level of a medal kind with `earned` more this battle: 0 to 3.
+    pub fn level(&self, medal: usize, earned: u8) -> u8 {
+        let MedalCareer::Career(counts) = self else { return 1 };
+        match u32::from(counts[medal]) + u32::from(earned) {
+            64.. => 3,
+            32.. => 2,
+            4.. => 1,
+            _ => 0,
+        }
+    }
+
+    /// The count a medal takes at career level `level` (never under one).
+    pub fn threshold(medal: usize, level: u8) -> u16 {
+        let base = MEDAL_RULES[medal].threshold;
+        if level >= 2 { (base * 3 / 4).max(1) } else { base }
+    }
+}
 
 impl PlayerTally {
     pub fn new(character: Ref<Character>) -> Self {
-        Self { character, flags: 0, hero_points: 0, medals: [0; MEDALS], life_points: 0 }
+        Self { character, flags: 0, hero_points: 0, medals: [0; MEDALS], progress: [0; MEDALS], earned: [0; MEDALS], bonus: 0 }
     }
 
-    /// A person scored `points` (above nought) in this life: each medal for points whose
-    /// threshold the points cross is earned once.
-    pub fn score_in_life(&mut self, points: i32) {
-        if points <= 0 {
-            return;
+    /// `amount` (above nought) toward `medal` in this life at rules tick `tick`. Returns whether
+    /// it earned the medal.
+    pub fn count(&mut self, medal: usize, amount: u16, tick: u32, career: &MedalCareer) -> bool {
+        if amount == 0 || medal >= MEDALS {
+            return false;
         }
-        let before = self.life_points;
-        self.life_points = before.saturating_add(points);
-        for (medal, threshold) in POINT_MEDALS {
-            if before < threshold && threshold <= self.life_points {
-                self.medals[medal] = self.medals[medal].saturating_add(1);
+        let threshold = MedalCareer::threshold(medal, career.level(medal, self.medals[medal]));
+        let before = self.progress[medal];
+        let earned = before < threshold && threshold <= before.saturating_add(amount);
+        if earned {
+            self.medals[medal] = self.medals[medal].saturating_add(1);
+            self.earned[medal] = tick.saturating_add(1);
+        }
+        self.progress[medal] = before.saturating_add(amount).min(threshold);
+        earned
+    }
+
+    /// A person scored `points`: each medal for points counts them.
+    pub fn score(&mut self, points: i32, tick: u32, career: &MedalCareer) {
+        let points = u16::try_from(points.max(0)).unwrap_or(u16::MAX);
+        for medal in 0..MEDALS {
+            if MEDAL_RULES[medal].points {
+                self.count(medal, points, tick, career);
             }
         }
+    }
+
+    /// Whether the bonus of `medal` is held: its medal earned this life (or kept through the
+    /// grace) at Veteran or above, or always at Legendary.
+    pub fn holds(&self, medal: usize, career: &MedalCareer) -> bool {
+        let level = career.level(medal, self.medals[medal]);
+        level >= 3 || (level > 0 && self.progress[medal] >= MedalCareer::threshold(medal, level))
+    }
+
+    /// The bonuses held now, a bit per medal.
+    pub fn bonuses(&self, career: &MedalCareer) -> u16 {
+        (0..MEDALS).filter(|&m| self.holds(m, career)).fold(0, |bits, m| bits | 1 << m)
+    }
+
+    /// The person died at rules tick `tick`: progress toward medals whose bonus he does not hold
+    /// is lost, and a held bonus too once its grace has passed.
+    pub fn death(&mut self, tick: u32, career: &MedalCareer) {
+        for medal in 0..MEDALS {
+            let grace = self.earned[medal] != 0 && tick.saturating_sub(self.earned[medal] - 1) <= BONUS_GRACE_TICKS;
+            if !self.holds(medal, career) || !grace {
+                self.progress[medal] = 0;
+                self.earned[medal] = 0;
+            }
+        }
+        self.bonus = self.bonuses(career);
+    }
+}
+
+/// A person killed an enemy soldier: the killing weapon's medal (`ScoreForMedalsType`) counts
+/// the kill, a head shot as a critical hit. Bots earn no medals, as in the game.
+pub(crate) fn credit_soldier_medal(
+    w: &mut World,
+    credit: Credit,
+    victim_team: i32,
+    hit: Option<(Option<crate::units::infantry::contact::Weapon>, bool)>,
+) {
+    use crate::units::infantry::contact::Weapon;
+    let Some(killer) = credit.character else { return };
+    let store = &w.sim.store;
+    if store.battle.over || !store.character.get(killer).is_some_and(|c| c.human) {
+        return;
+    }
+    let relation = usize::try_from(credit.team).ok().zip(usize::try_from(victim_team).ok())
+        .and_then(|(a, b)| store.spawning.teams.get(a)?.relations.get(b).copied());
+    if relation.is_none_or(|r| r >= 0.into()) {
+        return;
+    }
+    let Some((Some(Weapon::RangedClass(def)), critical)) = hit else { return };
+    let defs = crate::combat::module::defs_ref(&w.combat);
+    if !defs.weapons.has(def) {
+        return;
+    }
+    let medal = defs.weapons.class(def).base().field("ScoreForMedalsType").num();
+    if !(medal >= 0. && medal < MEDALS as f64 && medal.fract() == 0.) {
+        return;
+    }
+    if let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) {
+        rules.credit_medal(killer, medal as usize, true, critical, 0, false);
+    }
+}
+
+/// The War Hero medal's bonus (Damage Increase): the game's damage buff, held while the bonus is.
+pub const WAR_HERO_OFFENSE: f64 = 1.5;
+/// The Guardian medal's bonus (Damage Reduction): the game's defense buff, damage taken halved.
+pub const GUARDIAN_DEFENSE: f64 = 0.5;
+/// The buff time the game sets each frame while one of those bonuses is held (340 s).
+const MEDAL_BUFF_SECONDS: f64 = 340.0;
+
+/// Each tick: a living person holding War Hero's or Guardian's bonus has the game's damage or
+/// defense buff, set anew as the game sets it every frame. Endurance's bonus (energy restored
+/// 1.5 times as fast) and the award weapons are not made here.
+pub(crate) fn medal_buffs(w: &mut World) {
+    use crate::combat::powers::{Buff, LifeKey};
+    let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
+    let mut given = [None; 64];
+    let mut count = 0;
+    for tally in rules.player_tallies() {
+        let (offense, defense) = (tally.bonus & 1 << 8 != 0, tally.bonus & 1 << 7 != 0);
+        if (offense || defense) && count < given.len() {
+            given[count] = Some((tally.character, offense, defense));
+            count += 1;
+        }
+    }
+    for (character, offense, defense) in given.into_iter().flatten() {
+        let store = &w.sim.store;
+        let Some(body) = store.character.get(character).and_then(|c| c.unit) else { continue };
+        let Some(life) = store.unit.get(body).filter(|u| u.alive && !u.combat.dead).map(|u| LifeKey::of(body, u)) else { continue };
+        let effects = &mut w.combat.power_effects;
+        effects.reserve(body.slot as usize + 1);
+        effects.give(
+            life,
+            offense.then_some(Buff { seconds: MEDAL_BUFF_SECONDS, value: WAR_HERO_OFFENSE }),
+            defense.then_some(Buff { seconds: MEDAL_BUFF_SECONDS, value: GUARDIAN_DEFENSE }),
+            None,
+        );
     }
 }
 
@@ -248,24 +422,61 @@ mod tests {
 
     #[test]
     fn the_medals_for_points_come_once_a_life_at_twelve_twenty_four_and_thirty_six() {
+        let net = MedalCareer::Network;
         let mut tally = PlayerTally::new(Ref::new(4, 1));
-        for _ in 0..11 {
-            tally.score_in_life(1);
+        for tick in 0..11 {
+            tally.score(1, tick, &net);
         }
         assert_eq!(tally.medals[6..], [0, 0, 0]);
-        tally.score_in_life(1);
+        tally.score(1, 20, &net);
         assert_eq!(tally.medals[6..], [1, 0, 0]);
-        // A loss takes nothing back and counts for nothing; a big award crosses two at once.
-        tally.score_in_life(-5);
-        tally.score_in_life(24);
-        assert_eq!((tally.life_points, tally.medals[6..].to_vec()), (36, vec![1, 1, 1]));
-        tally.score_in_life(50);
+        // A loss counts for nothing; a big award crosses two at once.
+        tally.score(-5, 30, &net);
+        tally.score(24, 40, &net);
         assert_eq!(tally.medals[6..], [1, 1, 1]);
-        // The next life starts again.
-        tally.life_points = 0;
-        tally.score_in_life(12);
-        assert_eq!(tally.medals[6..], [2, 1, 1]);
+        tally.score(50, 50, &net);
+        assert_eq!(tally.medals[6..], [1, 1, 1]);
         assert_eq!(tally.medals[..6], [0; 6]);
+        // In a network battle every medal gives its bonus at once.
+        assert_eq!(tally.bonuses(&net), 0b1_1100_0000);
+    }
+
+    #[test]
+    fn a_held_bonus_survives_a_death_within_thirty_seconds_and_is_lost_after() {
+        let net = MedalCareer::Network;
+        let mut tally = PlayerTally::new(Ref::new(4, 1));
+        for _ in 0..12 {
+            assert!(!tally.medals.iter().any(|n| *n > 1));
+            tally.count(1, 1, 100, &net);
+        }
+        assert_eq!((tally.medals[1], tally.bonuses(&net)), (1, 0b10));
+        // Progress toward a medal not held is lost at death.
+        tally.count(0, 1, 100, &net);
+        tally.death(100 + BONUS_GRACE_TICKS, &net);
+        assert_eq!((tally.progress[0], tally.bonus), (0, 0b10));
+        tally.death(101 + BONUS_GRACE_TICKS, &net);
+        assert_eq!((tally.progress[1], tally.bonus), (0, 0));
+    }
+
+    #[test]
+    fn instant_action_gives_a_bonus_from_the_fourth_medal_of_a_kind_and_legendary_keeps_it() {
+        let fresh = MedalCareer::Career([0; MEDALS]);
+        let mut tally = PlayerTally::new(Ref::new(2, 1));
+        let mut life = |tally: &mut PlayerTally, tick: u32| {
+            for _ in 0..6 {
+                tally.count(4, 1, tick, &fresh);
+            }
+            let held = tally.bonuses(&fresh) & 1 << 4 != 0;
+            tally.death(tick + BONUS_GRACE_TICKS + 1, &fresh);
+            held
+        };
+        let held: Vec<bool> = (0..5).map(|i| life(&mut tally, i * 10_000)).collect();
+        assert_eq!((held, tally.medals[4]), (vec![false, false, false, true, true], 5));
+        // At 32 a Marksman takes four head shots (three quarters of six, rounded down); at 64 the
+        // bonus is never lost.
+        assert_eq!(MedalCareer::threshold(4, MedalCareer::Career([32; MEDALS]).level(4, 0)), 4);
+        let legend = MedalCareer::Career([64; MEDALS]);
+        assert_eq!(PlayerTally::new(Ref::new(1, 1)).bonuses(&legend), 0b1_1111_1111);
     }
 
     #[test]

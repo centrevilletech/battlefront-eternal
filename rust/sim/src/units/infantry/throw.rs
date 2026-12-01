@@ -453,6 +453,7 @@ impl Hero {
                         weapon: Some(contact::Weapon::MeleeBinding(binding.weapon)),
                         credit: None,
                         reflected: false,
+                        critical: false,
                     },
                 );
                 let direction = combo::classify_direction(combo::relative_horizontal_angle_deg(

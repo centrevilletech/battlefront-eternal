@@ -99,6 +99,15 @@ impl crate::world::owner::World {
         Ok(())
     }
 
+    /// How the scripted battle's medals give their bonus, prepared or installed.
+    pub(crate) fn set_medal_career(&mut self, career: awards::MedalCareer) {
+        if let Some(rules) = super::f4_tail::event_rules_mut_in(&mut self.battle) {
+            rules.set_medal_career(career);
+        } else if let Some(RuleSet::EventDriven(rules)) = self.battle.prepared_mission.as_deref_mut() {
+            rules.set_medal_career(career);
+        }
+    }
+
     /// Supply a fresh battle-local handler for a supported family and mode.
     /// A replay supplies its recorded parameters to this same factory.
     pub fn register_rule_factory(&mut self, factory: impl Fn(GameFamily, &str, &ModeParameters) -> RuleResult<Box<dyn EventRules>> + 'static) {
