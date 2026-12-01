@@ -38,6 +38,7 @@ pub struct ObjectState {
 
 pub trait ObjectServices {
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn passage_barrier(&mut self, _name: &str, _enabled: bool) -> bool { false }
     fn planning_arcs(&mut self, _name: &str, _blocked: bool) -> bool { false }
     /// Follow a named instance across lives. Commands always require the exact life.

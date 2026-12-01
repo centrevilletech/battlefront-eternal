@@ -120,3 +120,15 @@ pub fn death_regions(world: &Value) -> Vec<(Value, BuiltRegion)> {
     }
     out
 }
+
+/// The world's named regions a mission script may make deadly (`scriptRegions`): each lower-cased name and
+/// its region, in the world's order.
+pub fn script_regions(world: &Value) -> Vec<(String, BuiltRegion)> {
+    world
+        .get("scriptRegions")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|region| Some((region.get("name").and_then(Value::as_str)?.to_ascii_lowercase(), build_region(region))))
+        .collect()
+}
