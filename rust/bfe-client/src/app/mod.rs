@@ -769,7 +769,7 @@ impl StandaloneWindowApp {
     /// Whether a pointer move may move a menu's selection now: the pointer has the highlight
     /// (it really moved since the last key or pad press, pointer_gate.rs).
     fn pointer_takes_focus(&self) -> bool {
-        self.slint_ui.as_ref().map_or(true, |ui| ui.pointer_has_highlight())
+        self.slint_ui.as_ref().is_none_or(|ui| ui.pointer_has_highlight())
     }
 
     pub(super) fn ui_scale(&self) -> f64 {
