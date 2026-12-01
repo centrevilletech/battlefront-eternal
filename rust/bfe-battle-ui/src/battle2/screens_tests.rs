@@ -61,7 +61,7 @@ fn targeted_messages_expire_on_the_tick_and_drawing_does_not_consume_them() {
         &br#"{"file":"hudtransforms","entries":[]}"#[..]).unwrap();
     let mut catalog = Catalog::default();
     catalog.layout = layout;
-    let mut screens = Screens::new(catalog, "bf1");
+    let mut screens = Screens::new(catalog);
     let initial = draws(&mut screens, &v, 0.);
     let message = Event {
         sequence: 3,
@@ -84,20 +84,16 @@ fn targeted_messages_expire_on_the_tick_and_drawing_does_not_consume_them() {
 }
 
 #[test]
-fn the_spawn_phase_leaves_the_screen_to_the_launcher_and_a_roster_release_returns_to_play() {
-    let mut screens = Screens::new(Catalog::default(), "eternal");
+fn the_spawn_phase_leaves_the_screen_to_the_launcher_and_the_end_is_black() {
+    let mut screens = Screens::new(Catalog::default());
     let mut v = view();
     v.phase = Phase::Spawn;
     assert_eq!(draws(&mut screens, &v, 0.5).0.len(), 0);
-    assert_eq!(screens.hit([448. + 55., 196.]), Hit::None);
-    v.phase = Phase::Playing;
-    let play = draws(&mut screens, &v, 0.);
-    screens.input(&v, Action::Roster(true));
-    assert_ne!(draws(&mut screens, &v, 0.), play);
-    screens.input(&v, Action::Roster(false));
-    assert_eq!(draws(&mut screens, &v, 0.), play);
+    // The boards draw over the end's black: one quad, opaque.
     v.phase = Phase::Ended(Outcome::Draw);
-    assert_eq!(screens.input(&v, Action::Confirm), Response::Done);
+    let (corners, tint) = draws(&mut screens, &v, 0.5);
+    assert_eq!(corners.len(), 12);
+    assert_eq!(&tint[..4], [0., 0., 0., 1.]);
 }
 
 #[test]
@@ -112,7 +108,7 @@ fn a_take_off_hint_names_the_pilots_own_key_in_the_games_words() {
     )
     .unwrap();
     catalog.push_language([(super::tips::DEFS[super::tips::slot::TAKE_OFF].text, "Lift: [SPACE]")]);
-    let mut screens = Screens::new(catalog, "bf1");
+    let mut screens = Screens::new(catalog);
     let mut surface = OwnedUiSurface::default();
     for (ch, page) in [(b'Q', 912), (b'J', 913), (b'S', 914)] {
         surface.fonts[1]
@@ -132,50 +128,12 @@ fn a_take_off_hint_names_the_pilots_own_key_in_the_games_words() {
 }
 
 #[test]
-fn long_player_names_and_full_teams_leave_room_for_the_scoreboard_controls() {
-    let row = ScoreRow {
-        team: 7,
-        player: 10,
-        name: "illillillillillillillillillillii",
-        score: 64052,
-        kills: 126,
-        deaths: 73,
-        assists: 5,
-        ping: None,
-    };
-    let rows: Vec<_> = (0..64)
-        .map(|i| ScoreRow {
-            player: i,
-            team: if i % 2 == 0 { 7 } else { 12 },
-            ..row
-        })
-        .collect();
-    let mut v = view();
-    v.phase = Phase::Ended(Outcome::Draw);
-    v.scores = &rows;
-    let mut screens = Screens::new(Catalog::default(), "bf2");
-    let mut surface = OwnedUiSurface::default();
-    screens.draw(&mut surface, &v, [1280., 720.], 0.);
-    assert!(surface.batch.count < bfe_render::interface::QUADS);
-    assert_eq!(
-        screens.hit([160. + 793. * 0.9375, 690. * 0.9375]),
-        Hit::Done
-    );
-    for _ in 0..40 {
-        screens.input(&v, Action::Next);
-    }
-    surface.batch.begin();
-    screens.draw(&mut surface, &v, [1280., 720.], 0.);
-    assert!(surface.batch.count < bfe_render::interface::QUADS);
-}
-
-#[test]
 fn interpolated_compass_crosses_the_heading_seam_by_the_short_turn() {
     let layout = Layout::read(br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[{"name":"NorthSmall","values":["NorthSmall"],"children":[{"name":"position","values":[0,-68]},{"name":"Bitmap","values":["reed"]}]}]}]}"#.as_slice(),
         br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     let mut catalog = Catalog::default();
     catalog.layout = layout;
-    let mut s = Screens::new(catalog, "bf2");
+    let mut s = Screens::new(catalog);
     let mut v = view();
     let mut surface = OwnedUiSurface::default();
     surface.textures.insert("reed".into(), 619);
@@ -218,119 +176,12 @@ fn interpolated_compass_crosses_the_heading_seam_by_the_short_turn() {
 }
 
 #[test]
-fn one_previous_press_moves_back_from_the_last_scoreboard_page() {
-    let mut v = view();
-    let scores: Vec<_> = (0..64)
-        .map(|i| ScoreRow {
-            player: i,
-            team: if i % 2 == 0 { 7 } else { 12 },
-            name: "Fern",
-            score: 0,
-            kills: 0,
-            deaths: 0,
-            assists: 0,
-            ping: None,
-        })
-        .collect();
-    v.scores = &scores;
-    v.phase = Phase::Ended(Outcome::Draw);
-    let mut s = Screens::new(Catalog::default(), "bf2");
-    let mut surface = OwnedUiSurface::default();
-    s.draw(&mut surface, &v, [1024., 768.], 0.);
-    for _ in 0..100 {
-        s.input(&v, Action::Next);
-    }
-    let end = s.menu.board_offset;
-    assert!((1..32).contains(&end));
-    s.input(&v, Action::Previous);
-    assert_eq!(s.menu.board_offset, end - 1);
-    v.scores = &scores[..2];
-    surface.batch.begin();
-    s.draw(&mut surface, &v, [1024., 768.], 0.);
-    assert_eq!(s.menu.board_offset, 0);
-}
-
-#[test]
-fn rounded_advances_fit_the_last_letter_before_ellipsizing() {
-    use super::paint::{Painter, WHITE};
-    let cat = Catalog::default();
-    let mut s = OwnedUiSurface::default();
-    s.fonts[1].height = 16.;
-    for g in s.fonts[1].glyphs.values_mut() {
-        g.advance = 10.;
-    }
-    s.fonts[1].glyphs.get_mut(&90).unwrap().page = 778;
-    let mut p = Painter::new(&mut s, &cat, Style::for_theme("bf1"), [1024., 768.]);
-    p.text(
-        [20., 30.],
-        131.,
-        16.,
-        0,
-        1,
-        WHITE,
-        format_args!("AAAAAAAAAAAAAAAAAAZ"),
-    );
-    assert!(s.batch.draws.iter().any(|d| d.texture == 778));
-}
-
-#[test]
-fn score_headings_use_the_space_above_the_player_names_in_small_windows() {
-    let mut screens = Screens::new(Catalog::default(), "bf2");
-    let mut view = view();
-    view.phase = Phase::Ended(Outcome::Draw);
-    let mut surface = OwnedUiSurface::new(640, 360);
-    let font = &mut surface.fonts[0];
-    font.height = 16.;
-    for glyph in font.glyphs.values_mut() {
-        glyph.advance = 12.;
-    }
-    // The points heading contains this letter beyond the narrower score field.
-    font.glyphs.get_mut(&u16::from(b'n')).unwrap().page = 792;
-    screens.draw(&mut surface, &view, [640., 360.], 0.);
-    let marked: usize = surface
-        .batch
-        .draws
-        .iter()
-        .filter(|d| d.texture == 792)
-        .map(|d| d.count / 6)
-        .sum();
-    assert_eq!(marked, 6);
-}
-
-#[test]
-fn unsupported_name_characters_draw_one_visible_mark_per_scalar() {
-    use super::paint::{Painter, WHITE};
-    let cat = Catalog::default();
-    let mut s = OwnedUiSurface::default();
-    s.fonts[1].glyphs.get_mut(&63).unwrap().page = 777;
-    let mut p = Painter::new(&mut s, &cat, Style::for_theme("bf1"), [1024., 768.]);
-    p.text([20., 30.], 200., 16., 0, 1, WHITE, format_args!("树𐐀Я"));
-    assert_eq!(
-        s.batch
-            .draws
-            .iter()
-            .filter(|d| d.texture == 777)
-            .map(|d| d.count / 6)
-            .sum::<usize>(),
-        6
-    );
-}
-
-#[test]
-fn death_has_no_crosshair_and_a_draw_uses_the_neutral_board_title() {
-    let mut v = view();
-    let mut s = Screens::new(Catalog::default(), "bf2");
+fn death_has_no_crosshair() {
+    let v = view();
+    let mut s = Screens::new(Catalog::default());
     let mut surface = OwnedUiSurface::default();
     s.draw(&mut surface, &v, [1024., 768.], 0.);
     assert_eq!(surface.batch.count, 0);
-    v.phase = Phase::Ended(Outcome::Draw);
-    surface.fonts[3]
-        .glyphs
-        .get_mut(&u16::from(b'='))
-        .unwrap()
-        .page = 734;
-    s.draw(&mut surface, &v, [1024., 768.], 0.);
-    assert!(!surface.batch.draws.iter().any(|d| d.texture == 734));
 }
 
 #[test]
@@ -338,7 +189,7 @@ fn the_radar_samples_its_authored_window_about_the_player() {
     let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[{"name":"position","values":[110,90]},{"name":"BackdropSmall","values":["BackdropSmall"],"children":[{"name":"texcoords","values":[0.1,0.1,0.5,0.3]}]},{"name":"PlayerDirectionSmall","values":["PlayerDirectionSmall"],"children":[{"name":"Mesh","values":["wedge"]},{"name":"color","values":[194,175,3]},{"name":"alpha","values":[0.3]}]}]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut s = Screens::new(cat, "bf2");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface.textures.extend([
         ("paper".into(), 704),
@@ -395,7 +246,7 @@ fn equipment_change_uses_the_authored_fades_and_unlimited_ammo_art() {
     let mut cat = Catalog::default();
     cat.layout = layout;
     cat.bounds.insert("loop".into(), [-0.3, -0.3, 0.3, 0.3]);
-    let mut s = Screens::new(cat, "bf1");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface.textures.insert("loop".into(), 708);
     surface.fonts[1]
@@ -453,7 +304,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
     let mut cat = Catalog::default();
     cat.layout = layout;
     cat.bounds.insert("sight".into(), [-0.4, -0.4, 0.4, 0.4]);
-    let mut s = Screens::new(cat, "bf2");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface
         .textures
@@ -595,7 +446,7 @@ fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
     cat.meshes.insert("pen".into(), "mesh.pen".into());
     cat.bounds.insert("mesh.pen".into(), [-1., -0.25, 1.5, 0.5]);
     cat.bounds.insert("tray".into(), [-2., -0.5, 0.75, 0.5]);
-    let mut s = Screens::new(cat, "bf1");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface
         .textures
@@ -667,7 +518,7 @@ fn radar_needs_an_observed_map_position() {
     let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut s = Screens::new(cat, "bf2");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface.textures.insert("paper".into(), 744);
     let v = view();
@@ -680,7 +531,7 @@ fn rotated_radar_art_observes_the_same_remaining_batch_limit_as_text() {
     let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut s = Screens::new(cat, "bf2");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     let mut v = view();
     v.body = Some(Body {
@@ -741,7 +592,7 @@ fn turret_seat_draws_heat_ring_symmetric_cooldown_arcs_and_overheat_notice() {
     .unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut screens = Screens::new(cat, "bf2");
+    let mut screens = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface
         .textures
@@ -882,7 +733,7 @@ fn flight_weapon_clip_and_reload_drive_clip_and_refire_rings() {
     .unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut screens = Screens::new(cat, "bf2");
+    let mut screens = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface.textures.extend([
         ("petal".into(), 911),
@@ -980,7 +831,7 @@ fn kill_messages_use_the_games_wording_and_credit_unmanned_guns() {
     .unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut s = Screens::new(cat, "bf2");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     for (ch, page) in [(b'A', 921), (b'g', 922), (b'K', 923), (b'>', 924), (b'S', 925)] {
         surface.fonts[1]
@@ -1046,7 +897,7 @@ fn on_foot_lock_draws_four_corner_bracket_without_missile_progress_bar() {
     .unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
-    let mut screens = Screens::new(cat, "bf2");
+    let mut screens = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     surface.textures.insert("corner_art".into(), 931);
     let quads = |surface: &OwnedUiSurface, tex: u32| -> usize {
@@ -1157,7 +1008,7 @@ fn kill_feed_uses_localized_forms_and_pipe_fallback_without_weapon_labels() {
     let cat = Catalog::open(&root, "english").unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 
-    let mut s = Screens::new(cat, "bf2");
+    let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
     for (ch, page) in [
         (b'S', 941),
@@ -1300,74 +1151,17 @@ fn kill_feed_uses_localized_forms_and_pipe_fallback_without_weapon_labels() {
 }
 
 #[test]
-fn scoreboard_headers_show_reinforcements_in_conquest_and_sort_rows_by_score() {
-    let mut v = view();
-    v.phase = Phase::Ended(Outcome::Draw);
-    v.player = 2;
-    v.teams[0].score = 0;
-    v.teams[0].reinforcements = Some(147);
-    v.teams[0].show_score = false;
-    v.teams[1].score = 9;
-    v.teams[1].reinforcements = Some(82);
-    v.teams[1].show_score = true;
-    let rows = [
-        ScoreRow {
-            player: 0,
-            team: 7,
-            name: "Z",
-            score: 4,
-            kills: 2,
-            deaths: 1,
-            assists: 0,
-            ping: None,
-        },
-        ScoreRow {
-            player: 1,
-            team: 7,
-            name: "Q",
-            score: 12,
-            kills: 5,
-            deaths: 0,
-            assists: 0,
-            ping: None,
-        },
-        ScoreRow {
-            player: 2,
-            team: 7,
-            name: "W",
-            score: 4,
-            kills: 2,
-            deaths: 1,
-            assists: 0,
-            ping: None,
-        },
-    ];
-    v.scores = &rows;
-    let mut s = Screens::new(Catalog::default(), "bf2");
-    let mut surface = OwnedUiSurface::default();
-    // Mark digits in header font (font 3) and player names in row font (font 1).
-    for (ch, page) in [(b'4', 961), (b'7', 962), (b'8', 963), (b'9', 964)] {
-        surface.fonts[3].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
-    }
-    for (ch, page) in [(b'Q', 971), (b'W', 972), (b'Z', 973)] {
-        surface.fonts[1].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
-    }
-    s.draw(&mut surface, &v, [1024., 768.], 0.);
-    // Team 0 (!show_score) drew reinforcements "147"; Team 1 (show_score) drew score "9", not "82".
-    assert!(surface.batch.draws.iter().any(|d| d.texture == 961));
-    assert!(surface.batch.draws.iter().any(|d| d.texture == 962));
-    assert!(surface.batch.draws.iter().any(|d| d.texture == 964));
-    assert!(!surface.batch.draws.iter().any(|d| d.texture == 963));
-    // Row order: "Q" (12 pts) above "W" (local, 4 pts) above "Z" (bot, 4 pts).
-    // In batch coordinates +y is up, so higher rows have larger y.
-    let first_y = |tex: u32| {
-        let d = surface.batch.draws.iter().find(|d| d.texture == tex)?;
-        Some(surface.batch.position[d.first / 6 * 12 + 1])
-    };
-    let y_q = first_y(971).unwrap();
-    let y_w = first_y(972).unwrap();
-    let y_z = first_y(973).unwrap();
-    assert!(y_q > y_w && y_w > y_z, "y_q={y_q} y_w={y_w} y_z={y_z}");
+fn a_teams_headline_is_its_points_where_the_mode_counts_them() {
+    let mut conquest = team(7);
+    conquest.score = 0;
+    conquest.reinforcements = Some(147);
+    conquest.show_score = false;
+    assert_eq!(conquest.headline(), 147);
+    let mut points = team(12);
+    points.score = 9;
+    points.reinforcements = Some(82);
+    points.show_score = true;
+    assert_eq!(points.headline(), 9);
 }
 
 /// A message list of the game's shape on invented ground, each tested letter its own page.
@@ -1388,7 +1182,7 @@ fn chat_hud() -> (Screens, OwnedUiSurface) {
     for (ch, page) in [(b'K', 961), (b'C', 962), (b'S', 963), (b'A', 964)] {
         surface.fonts[1].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
     }
-    (Screens::new(catalog, "eternal"), surface)
+    (Screens::new(catalog), surface)
 }
 
 /// The top (down the screen), tint and bottom of the leading glyph drawn from `page`, after the
@@ -1502,45 +1296,16 @@ fn the_entry_line_stands_above_the_full_list_at_every_window_size() {
 }
 
 #[test]
-fn a_chat_box_over_a_board_has_a_band_that_covers_no_table_or_button() {
-    // The board's panels and buttons on the 1024 by 768 plane.
-    let drawn = [
-        [26., 153., 480., 494.],
-        [518., 153., 480., 494.],
-        [28., 666., 56., 43.],
-        [90., 666., 56., 43.],
-        [764., 666., 231., 49.],
-    ];
-    let [x, y, w, h] = Screens::board_chat_band([1024., 768.]);
-    assert!(x >= 0. && y >= 0. && x + w <= 1024. && y + h <= 768.);
-    for [dx, dy, dw, dh] in drawn {
-        let apart = x + w <= dx || dx + dw <= x || y + h <= dy || dy + dh <= y;
-        assert!(apart, "band {:?} meets {:?}", [x, y, w, h], [dx, dy, dw, dh]);
-    }
-    // A wide window centres the plane and scales it by its height.
-    let wide = Screens::board_chat_band([1920., 1080.]);
-    let scale = 1080. / 768.;
-    let expect = [240. + x * scale, y * scale, w * scale, h * scale];
-    for (a, b) in wide.iter().zip(expect) {
-        assert!((a - b).abs() < 1e-9, "{wide:?} {expect:?}");
-    }
-}
-
-#[test]
-fn a_draw_says_whether_it_showed_a_board_and_how_dark_the_end_fade_was() {
-    let mut screens = Screens::new(Catalog::default(), "eternal");
+fn a_draw_says_how_dark_the_end_fade_was() {
+    let mut screens = Screens::new(Catalog::default());
     let mut v = view();
     draws(&mut screens, &v, 0.);
-    assert!(!screens.board_drawn && screens.end_darkness == 0.);
-    screens.input(&v, Action::Roster(true));
-    draws(&mut screens, &v, 0.);
-    assert!(screens.board_drawn);
-    screens.input(&v, Action::Roster(false));
+    assert!(screens.messages_drawn && screens.end_darkness == 0.);
     // The result shows, then the fade darkens everything drawn: what draws over the battle
     // afterwards (the shared chat box) must darken with it.
     screens.end = Some(super::EndShow { won: Some(true), age: 1. });
     draws(&mut screens, &v, 0.);
-    assert!(!screens.board_drawn && screens.end_darkness == 0.);
+    assert!(screens.end_darkness == 0.);
     screens.end = Some(super::EndShow { won: Some(true), age: super::end::SHOWN + 0.5 });
     draws(&mut screens, &v, 0.);
     assert!((screens.end_darkness - 0.5).abs() < 1e-5);
@@ -1552,5 +1317,5 @@ fn a_draw_says_whether_it_showed_a_board_and_how_dark_the_end_fade_was() {
     v.phase = Phase::Ended(Outcome::Draw);
     screens.end = Some(super::EndShow { won: Some(true), age: 9. });
     draws(&mut screens, &v, 0.);
-    assert!(screens.board_drawn && screens.end_darkness == 0.);
+    assert!(!screens.messages_drawn && screens.end_darkness == 0.);
 }

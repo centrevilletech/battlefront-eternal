@@ -1,0 +1,832 @@
+// The 2005 game's boards in the page looks: Team Stats with its awards, Personal Stats and the
+// network player list, on the same tokens and parts as the 2004 game's themed scoreboard. Every
+// rectangle comes from the client (BoardPlan), which also hit-tests it.
+
+import { Theme } from "../theme.slint";
+import { PageButton, ButtonVariant } from "../components/button.slint";
+import { PageTab, TabStrip } from "../components/tab.slint";
+import { PageTitle } from "../components/typography.slint";
+import { Surface } from "../components/surface.slint";
+import { BoardBar, ScoreSignalMeter, ScoreStatSheet, BattleStatLineModel } from "../components/battle-widgets.slint";
+
+// One row of a team's list or of the player list.
+export struct Stats2Row {
+    index: int,
+    name: string,
+    team: string,
+    tone: int, // 0 neutral, 1 friend, 2 foe
+    points: string,
+    kills: string,
+    deaths: string,
+    flags: string,
+    ping-text: string,
+    ping-bars: int,
+    ping-tone: int, // 0 none, 1 ok, 2 warn, 3 bad
+    local: bool,
+    human: bool,
+    selected: bool,
+}
+
+export struct Stats2Team {
+    name: string,
+    score: string,
+    tone: int,
+    emblem: image,
+    has-emblem: bool,
+    // Rows above or below the ones shown.
+    more-above: bool,
+    more-below: bool,
+}
+
+// A rectangle in the window.
+export struct Stats2Rect { x: length, y: length, w: length, h: length }
+
+// A column inside a list: its left edge from the list's own left edge, and its width.
+export struct Stats2Column { x: length, w: length }
+
+export struct BoardPlan {
+    tabs: Stats2Rect,
+    team1: Stats2Rect,
+    team2: Stats2Rect,
+    awards: Stats2Rect,
+    sheet: Stats2Rect,
+    medals: Stats2Rect,
+    players: Stats2Rect,
+    // The player named above his stats.
+    subject: Stats2Rect,
+    left-foot: Stats2Rect,
+    mid-foot: Stats2Rect,
+    right-foot: Stats2Rect,
+    // The team panel's parts: its name line, column bar, rows (from the panel's top) and the
+    // arrows above and below them.
+    head-h: length,
+    bar-y: length,
+    bar-h: length,
+    row-y: length,
+    row-h: length,
+    pitch: length,
+    up: Stats2Rect,
+    down: Stats2Rect,
+    // The team list's columns: name, ping, points, kills, deaths, flags.
+    name: Stats2Column,
+    ping: Stats2Column,
+    points: Stats2Column,
+    kills: Stats2Column,
+    deaths: Stats2Column,
+    flags: Stats2Column,
+    // The awards box's rows, from its top.
+    award-y: length,
+    award-pitch: length,
+    // The player list's rows and arrows, from its top.
+    p-row-y: length,
+    p-up: Stats2Rect,
+    p-down: Stats2Rect,
+    // The player list's columns: name, team, kills, ping.
+    p-name: Stats2Column,
+    p-team: Stats2Column,
+    p-kills: Stats2Column,
+    p-ping: Stats2Column,
+}
+
+export global Stats2Model {
+    in-out property <bool> active: false;
+    in-out property <BoardPlan> plan;
+    in-out property <string> title;
+    in-out property <string> team-stats-label;
+    in-out property <string> personal-label;
+    in-out property <string> players-label;
+    in-out property <string> awards-label;
+    in-out property <string> medals-label;
+    in-out property <string> name-label;
+    in-out property <string> team-label;
+    in-out property <string> kills-label;
+    in-out property <string> ping-label;
+    // The 2005 game's own column pictures.
+    in-out property <image> points-icon;
+    in-out property <image> kills-icon;
+    in-out property <image> deaths-icon;
+    in-out property <image> flags-icon;
+    in-out property <Stats2Team> team1;
+    in-out property <Stats2Team> team2;
+    in-out property <[Stats2Row]> team1-rows: [];
+    in-out property <[Stats2Row]> team2-rows: [];
+    in-out property <[Stats2Row]> player-rows: [];
+    in-out property <bool> players-more-above;
+    in-out property <bool> players-more-below;
+    in-out property <string> sort-key: "points"; // "points" | "kills" | "deaths" | "name"
+    // The awards in the game's order: four in each column.
+    in-out property <[BattleStatLineModel]> awards-left: [];
+    in-out property <[BattleStatLineModel]> awards-right: [];
+    in-out property <string> subject-name;
+    in-out property <string> subject-team;
+    in-out property <int> subject-tone;
+    in-out property <string> subject-points;
+    in-out property <string> subject-kills;
+    in-out property <string> subject-deaths;
+    in-out property <[BattleStatLineModel]> medal-lines: [];
+    in-out property <string> mid-foot-label: "";
+    in-out property <string> right-foot-label: "";
+}
+
+component BoardText inherits Text {
+    font-family: Theme.font-family;
+    font-weight: 700;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// A list's arrow, as the game shows one above and below a longer list; it turns the list a row.
+component BoardArrow inherits Rectangle {
+    in property <bool> up;
+    callback pressed();
+    background: transparent;
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(parent.width, parent.height * 1.8);
+        height: self.width * 0.5;
+        viewbox-width: 20;
+        viewbox-height: 10;
+        fill: Theme.bfe-accent;
+        opacity: touch.has-hover ? 1 : 0.75;
+        MoveTo { x: 0; y: root.up ? 10 : 0; }
+        LineTo { x: 10; y: root.up ? 0 : 10; }
+        LineTo { x: 20; y: root.up ? 10 : 0; }
+        Close {}
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pressed(); }
+    }
+}
+
+component Stats2Header inherits Rectangle {
+    in property <Stats2Column> column;
+    in property <image> icon;
+    in property <string> key;
+    in property <string> active-key;
+    callback pressed();
+    x: root.column.x;
+    width: root.column.w;
+    background: transparent;
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(parent.width, parent.height * 0.84);
+        height: self.width;
+        source: root.icon;
+    }
+    if root.active-key == root.key || touch.has-hover : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 3px;
+        width: min(parent.width, parent.height * 0.84);
+        height: 2px;
+        background: Theme.bfe-stat-header-ink;
+        opacity: root.active-key == root.key ? 0.95 : 0.45;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pressed(); }
+    }
+}
+
+component Stats2TeamPanel inherits Rectangle {
+    in property <int> side: 1;
+    in property <Stats2Team> team;
+    in property <[Stats2Row]> rows;
+    callback sort(string);
+    callback row-clicked(int, int);
+    callback row-double-clicked(int, int);
+    callback scrolled(int, int);
+    property <BoardPlan> plan: Stats2Model.plan;
+    property <length> u: clamp(root.plan.row-h * 0.5, 11px, 18px);
+    property <length> team-font: clamp(root.plan.head-h * 0.62, 15px, 28px);
+    property <color> team-color: root.team.tone == 1
+        ? Theme.bfe-team-own-header
+        : root.team.tone == 2 ? Theme.bfe-team-foe-header : Theme.bfe-text-dim;
+    background: transparent;
+
+    Rectangle {
+        x: 0px; y: 0px;
+        width: 100%;
+        height: root.plan.head-h;
+        background: transparent;
+        Rectangle {
+            x: 0.2 * Theme.vw;
+            y: (parent.height - self.height) / 2;
+            width: root.team-font * 0.24;
+            height: root.team-font * 0.95;
+            background: root.team-color;
+        }
+        BoardText {
+            x: 0.2 * Theme.vw + root.team-font * 0.8;
+            width: parent.width * 0.7;
+            height: 100%;
+            text: root.team.name;
+            font-size: root.team-font;
+            font-weight: 800;
+            letter-spacing: 0.12 * root.team-font;
+            color: root.team-color;
+        }
+        BoardText {
+            x: parent.width * 0.7;
+            width: parent.width * 0.3 - 0.4 * Theme.vw;
+            height: 100%;
+            text: root.team.score;
+            font-size: root.team-font;
+            font-weight: 800;
+            letter-spacing: 0.04 * root.team-font;
+            color: Theme.bfe-text;
+            horizontal-alignment: right;
+        }
+    }
+
+    Surface {
+        x: 0px;
+        y: root.plan.bar-y;
+        width: 100%;
+        height: parent.height - self.y;
+        fill: Theme.bfe-panel-bg;
+        chamfer: 0px;
+        radius: Theme.bfe-battle-card-radius;
+        edge: Theme.bfe-panel-border;
+    }
+
+    // The team's emblem behind its list, in its side's colour.
+    if root.team.has-emblem : Image {
+        property <length> side-length: min(parent.width * 0.42, (parent.height - root.plan.row-y) * 0.72);
+        x: (parent.width - self.width) / 2;
+        y: root.plan.row-y + (parent.height - root.plan.row-y - self.height) / 2;
+        width: self.side-length;
+        height: self.side-length;
+        source: root.team.emblem;
+        colorize: root.team.tone == 1 ? Theme.bfe-team-own : root.team.tone == 2 ? Theme.bfe-team-foe : Theme.bfe-text;
+        opacity: 0.13;
+    }
+
+    Rectangle {
+        x: 1px;
+        y: root.plan.bar-y + 1px;
+        width: parent.width - 2px;
+        height: root.plan.bar-h;
+        background: transparent;
+        BoardBar {
+            width: 100%;
+            height: 100%;
+            cut: parent.height * 0.7;
+        }
+    }
+
+    Rectangle {
+        x: 0px;
+        y: root.plan.bar-y + 1px;
+        width: 100%;
+        height: root.plan.bar-h;
+        background: transparent;
+        BoardText {
+            x: root.plan.name.x;
+            width: root.plan.name.w;
+            height: 100%;
+            text: Stats2Model.name-label;
+            font-size: root.u * 0.95;
+            font-weight: 600;
+            letter-spacing: 0.14 * root.u;
+            color: Theme.bfe-stat-header-ink;
+        }
+        if root.plan.ping.w > 0 : BoardText {
+            x: root.plan.ping.x;
+            width: root.plan.ping.w;
+            height: 100%;
+            text: Stats2Model.ping-label;
+            font-size: root.u * 0.95;
+            font-weight: 600;
+            letter-spacing: 0.1 * root.u;
+            color: Theme.bfe-stat-header-ink;
+            horizontal-alignment: center;
+        }
+        Stats2Header {
+            height: 100%;
+            column: root.plan.points;
+            icon: Stats2Model.points-icon;
+            key: "points";
+            active-key: Stats2Model.sort-key;
+            pressed => { root.sort(self.key); }
+        }
+        Stats2Header {
+            height: 100%;
+            column: root.plan.kills;
+            icon: Stats2Model.kills-icon;
+            key: "kills";
+            active-key: Stats2Model.sort-key;
+            pressed => { root.sort(self.key); }
+        }
+        Stats2Header {
+            height: 100%;
+            column: root.plan.deaths;
+            icon: Stats2Model.deaths-icon;
+            key: "deaths";
+            active-key: Stats2Model.sort-key;
+            pressed => { root.sort(self.key); }
+        }
+        // The game's flags column sorts by deaths, as its own does.
+        Stats2Header {
+            height: 100%;
+            column: root.plan.flags;
+            icon: Stats2Model.flags-icon;
+            key: "flags";
+            active-key: Stats2Model.sort-key;
+            pressed => { root.sort("deaths"); }
+        }
+    }
+
+    // The wheel turns the list wherever the pointer is over it.
+    TouchArea {
+        y: root.plan.row-y;
+        height: parent.height - self.y;
+        scroll-event(event) => {
+            if event.delta-y < 0px { root.scrolled(root.side, 1); return accept; }
+            if event.delta-y > 0px { root.scrolled(root.side, -1); return accept; }
+            return reject;
+        }
+    }
+
+    for row[idx] in root.rows : row-box := Rectangle {
+        property <color> row-ink: row.local ? Theme.bfe-text : (row.human ? Theme.bfe-value-focus : Theme.bfe-text-dim);
+        x: 0.3 * Theme.vw + 1px;
+        y: root.plan.row-y + idx * root.plan.pitch;
+        width: parent.width - 2 * self.x;
+        height: root.plan.row-h;
+        background: row.selected && !row.local
+            ? Theme.bfe-list-selected
+            : row.local
+                ? Theme.bfe-row-focus
+                : row-touch.has-hover ? Theme.bfe-list-hover : transparent;
+        border-width: row.selected ? 1px : 0px;
+        border-color: row.selected ? Theme.bfe-accent : transparent;
+
+        if row.local : Rectangle {
+            x: 0px;
+            width: 3px;
+            height: 100%;
+            background: Theme.bfe-accent;
+        }
+        BoardText {
+            x: root.plan.name.x - row-box.x;
+            width: root.plan.name.w;
+            height: 100%;
+            text: row.name;
+            font-size: root.u;
+            letter-spacing: 0.04 * root.u;
+            color: row-box.row-ink;
+        }
+        if root.plan.ping.w > 0 && row.ping-bars > 0 : ScoreSignalMeter {
+            x: root.plan.ping.x - row-box.x + max(0px, (root.plan.ping.w - 56px) / 2);
+            y: 0px;
+            width: min(56px, root.plan.ping.w);
+            height: 100%;
+            bars: row.ping-bars;
+            tone: row.ping-tone;
+            label: row.ping-text;
+            font-size: root.u;
+        }
+        for cell in [
+            { text: row.points, column: root.plan.points },
+            { text: row.kills, column: root.plan.kills },
+            { text: row.deaths, column: root.plan.deaths },
+            { text: row.flags, column: root.plan.flags },
+        ] : BoardText {
+            x: cell.column.x - row-box.x;
+            width: cell.column.w;
+            height: 100%;
+            text: cell.text;
+            font-size: root.u;
+            letter-spacing: 0.04 * root.u;
+            color: row-box.row-ink;
+            horizontal-alignment: center;
+        }
+        row-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.row-clicked(row.index, root.side); }
+            double-clicked => { root.row-double-clicked(row.index, root.side); }
+            scroll-event(event) => {
+                if event.delta-y < 0px { root.scrolled(root.side, 1); return accept; }
+                if event.delta-y > 0px { root.scrolled(root.side, -1); return accept; }
+                return reject;
+            }
+        }
+    }
+
+    if root.team.more-above : BoardArrow {
+        x: root.plan.up.x;
+        y: root.plan.up.y;
+        width: root.plan.up.w;
+        height: root.plan.up.h;
+        up: true;
+        pressed => { root.scrolled(root.side, -1); }
+    }
+    if root.team.more-below : BoardArrow {
+        x: root.plan.down.x;
+        y: root.plan.down.y;
+        width: root.plan.down.w;
+        height: root.plan.down.h;
+        up: false;
+        pressed => { root.scrolled(root.side, 1); }
+    }
+}
+
+component Stats2Awards inherits Surface {
+    property <BoardPlan> plan: Stats2Model.plan;
+    property <length> u: clamp(root.plan.award-pitch * 0.55, 10px, 16px);
+    fill: Theme.bfe-panel-bg;
+    chamfer: 0px;
+    radius: Theme.bfe-battle-card-radius;
+    edge: Theme.bfe-panel-border;
+
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: root.plan.bar-h;
+        background: transparent;
+        BoardBar {
+            width: 100%;
+            height: 100%;
+            cut: parent.height * 0.7;
+        }
+        BoardText {
+            width: 100%;
+            height: 100%;
+            text: Stats2Model.awards-label;
+            font-size: root.u;
+            font-weight: 800;
+            letter-spacing: 0.2 * root.u;
+            color: Theme.bfe-stat-header-ink;
+            horizontal-alignment: center;
+        }
+    }
+
+    for half[column] in [Stats2Model.awards-left, Stats2Model.awards-right] : Rectangle {
+        x: column * parent.width / 2 + 1.1 * Theme.vw;
+        y: root.plan.award-y;
+        width: parent.width / 2 - 2.2 * Theme.vw;
+        height: parent.height - self.y;
+        background: transparent;
+        for line[idx] in half : Rectangle {
+            y: idx * root.plan.award-pitch;
+            width: parent.width;
+            height: root.plan.award-pitch;
+            background: transparent;
+            Rectangle {
+                y: parent.height - 1px;
+                width: 100%;
+                height: 1px;
+                background: Theme.bfe-row-line;
+            }
+            BoardText {
+                width: parent.width * 0.42;
+                height: 100%;
+                text: line.label;
+                font-size: root.u;
+                letter-spacing: 0.12 * root.u;
+                color: Theme.bfe-text-dim;
+            }
+            BoardText {
+                x: parent.width * 0.42;
+                width: parent.width * 0.58;
+                height: 100%;
+                text: line.value;
+                font-size: root.u;
+                letter-spacing: 0.04 * root.u;
+                color: line.tag-tone == 2 ? Theme.bfe-team-foe-header
+                    : line.tag-tone == 1 ? Theme.bfe-team-own-header : Theme.bfe-value-focus;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}
+
+// The player whose stats are shown: name, team and the board's own figures.
+component Stats2Subject inherits Rectangle {
+    property <length> name-size: clamp(3.3 * Theme.vh, 20px, 34px);
+    property <length> chip-size: clamp(1.45 * Theme.vh, 11px, 14px);
+    background: transparent;
+    VerticalLayout {
+        alignment: center;
+        spacing: 1.2 * Theme.vh;
+        BoardText {
+            text: Stats2Model.subject-name;
+            font-size: root.name-size;
+            font-weight: 800;
+            letter-spacing: 0.1 * root.name-size;
+            color: Theme.bfe-text;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: root.chip-size * 1.4;
+            if Stats2Model.subject-team != "" : BoardText {
+                text: Stats2Model.subject-team;
+                font-size: root.chip-size;
+                font-weight: 800;
+                letter-spacing: 0.14 * root.chip-size;
+                color: Stats2Model.subject-tone == 1 ? Theme.bfe-team-own-header
+                    : Stats2Model.subject-tone == 2 ? Theme.bfe-team-foe-header : Theme.bfe-text-dim;
+            }
+            for chip in [
+                { icon: Stats2Model.points-icon, value: Stats2Model.subject-points },
+                { icon: Stats2Model.kills-icon, value: Stats2Model.subject-kills },
+                { icon: Stats2Model.deaths-icon, value: Stats2Model.subject-deaths },
+            ] : HorizontalLayout {
+                spacing: root.chip-size * 0.5;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: root.chip-size * 1.8;
+                        height: self.width;
+                        source: chip.icon;
+                    }
+                }
+                BoardText {
+                    text: chip.value;
+                    font-size: root.chip-size * 1.25;
+                    font-weight: 800;
+                    color: Theme.bfe-text;
+                }
+            }
+        }
+    }
+}
+
+component Stats2PlayerList inherits Surface {
+    callback row-clicked(int);
+    callback scrolled(int);
+    property <BoardPlan> plan: Stats2Model.plan;
+    property <length> u: clamp(root.plan.row-h * 0.5, 11px, 18px);
+    fill: Theme.bfe-panel-bg;
+    chamfer: 0px;
+    radius: Theme.bfe-battle-card-radius;
+    edge: Theme.bfe-panel-border;
+
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: root.plan.bar-h;
+        background: transparent;
+        BoardBar {
+            width: 100%;
+            height: 100%;
+            cut: parent.height * 0.7;
+        }
+    }
+    for head in [
+        { text: Stats2Model.name-label, column: root.plan.p-name },
+        { text: Stats2Model.team-label, column: root.plan.p-team },
+        { text: Stats2Model.kills-label, column: root.plan.p-kills },
+        { text: Stats2Model.ping-label, column: root.plan.p-ping },
+    ] : BoardText {
+        x: head.column.x;
+        y: 1px;
+        width: head.column.w;
+        height: root.plan.bar-h;
+        text: head.text;
+        font-size: root.u * 0.95;
+        font-weight: 600;
+        letter-spacing: 0.14 * root.u;
+        color: Theme.bfe-stat-header-ink;
+    }
+
+    TouchArea {
+        y: root.plan.bar-h;
+        height: parent.height - self.y;
+        scroll-event(event) => {
+            if event.delta-y < 0px { root.scrolled(1); return accept; }
+            if event.delta-y > 0px { root.scrolled(-1); return accept; }
+            return reject;
+        }
+    }
+
+    for row[idx] in Stats2Model.player-rows : row-box := Rectangle {
+        property <color> row-ink: row.local ? Theme.bfe-text : Theme.bfe-value-focus;
+        x: 0.3 * Theme.vw + 1px;
+        y: root.plan.p-row-y + idx * root.plan.pitch;
+        width: parent.width - 2 * self.x;
+        height: root.plan.row-h;
+        background: row.selected && !row.local
+            ? Theme.bfe-list-selected
+            : row.local
+                ? Theme.bfe-row-focus
+                : row-touch.has-hover ? Theme.bfe-list-hover : transparent;
+        border-width: row.selected ? 1px : 0px;
+        border-color: row.selected ? Theme.bfe-accent : transparent;
+        if row.local : Rectangle {
+            x: 0px;
+            width: 3px;
+            height: 100%;
+            background: Theme.bfe-accent;
+        }
+        for cell in [
+            { text: row.name, column: root.plan.p-name, ink: row-box.row-ink },
+            { text: row.team, column: root.plan.p-team, ink: row.tone == 1 ? Theme.bfe-team-own-header : row.tone == 2 ? Theme.bfe-team-foe-header : Theme.bfe-text-dim },
+            { text: row.kills, column: root.plan.p-kills, ink: row-box.row-ink },
+        ] : BoardText {
+            x: cell.column.x - row-box.x;
+            width: cell.column.w;
+            height: 100%;
+            text: cell.text;
+            font-size: root.u;
+            letter-spacing: 0.04 * root.u;
+            color: cell.ink;
+        }
+        if row.ping-bars > 0 : ScoreSignalMeter {
+            x: root.plan.p-ping.x - row-box.x;
+            y: 0px;
+            width: root.plan.p-ping.w;
+            height: 100%;
+            bars: row.ping-bars;
+            tone: row.ping-tone;
+            label: row.ping-text;
+            font-size: root.u;
+        }
+        row-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.row-clicked(row.index); }
+            scroll-event(event) => {
+                if event.delta-y < 0px { root.scrolled(1); return accept; }
+                if event.delta-y > 0px { root.scrolled(-1); return accept; }
+                return reject;
+            }
+        }
+    }
+
+    if Stats2Model.players-more-above : BoardArrow {
+        x: root.plan.p-up.x;
+        y: root.plan.p-up.y;
+        width: root.plan.p-up.w;
+        height: root.plan.p-up.h;
+        up: true;
+        pressed => { root.scrolled(-1); }
+    }
+    if Stats2Model.players-more-below : BoardArrow {
+        x: root.plan.p-down.x;
+        y: root.plan.p-down.y;
+        width: root.plan.p-down.w;
+        height: root.plan.p-down.h;
+        up: false;
+        pressed => { root.scrolled(1); }
+    }
+}
+
+// The screen. The client's BattleModel says the page and whether the battle has ended and
+// takes the presses, as for the 2004 board.
+export component BattleStats2Screen inherits Rectangle {
+    in property <string> page: "table"; // "table" | "details" | "players"
+    in property <bool> is-end: false;
+    in property <bool> network: false;
+    in property <[BattleStatLineModel]> detail-lines: [];
+    in property <string> left-foot-label: "BACK";
+    in property <bool> show-left-foot: true;
+    callback select-page(string);
+    callback sort(string);
+    callback row-clicked(int, int);
+    callback row-double-clicked(int, int);
+    callback scrolled(int, int);
+    callback left-foot();
+    callback mid-foot();
+    callback right-foot();
+    property <BoardPlan> plan: Stats2Model.plan;
+    width: 100%;
+    height: 100%;
+    // The end of a battle shows its statistics on black.
+    background: root.is-end ? #000000 : Theme.bfe-overlay;
+
+    Rectangle {
+        y: 0px;
+        height: 22 * Theme.vh;
+        background: Theme.bfe-score-top-vignette;
+    }
+    Rectangle {
+        y: 80 * Theme.vh;
+        height: 20 * Theme.vh;
+        background: Theme.bfe-score-bottom-vignette;
+    }
+
+    PageTitle {
+        x: (parent.width - self.width) * 0.5;
+        y: 5.0 * Theme.vh;
+        title: Stats2Model.title;
+    }
+
+    TabStrip {
+        x: root.plan.tabs.x;
+        y: root.plan.tabs.y;
+        width: root.plan.tabs.w;
+
+        PageTab {
+            label: Stats2Model.team-stats-label;
+            selected-tab: root.page == "table";
+            activated => { root.select-page("table"); }
+        }
+        PageTab {
+            label: Stats2Model.personal-label;
+            selected-tab: root.page == "details";
+            activated => { root.select-page("details"); }
+        }
+        if root.network && !root.is-end : PageTab {
+            label: Stats2Model.players-label;
+            selected-tab: root.page == "players";
+            activated => { root.select-page("players"); }
+        }
+    }
+
+    if root.page == "table" : Stats2TeamPanel {
+        x: root.plan.team1.x;
+        y: root.plan.team1.y;
+        width: root.plan.team1.w;
+        height: root.plan.team1.h;
+        side: 1;
+        team: Stats2Model.team1;
+        rows: Stats2Model.team1-rows;
+        sort(k) => { root.sort(k); }
+        row-clicked(i, s) => { root.row-clicked(i, s); }
+        row-double-clicked(i, s) => { root.row-double-clicked(i, s); }
+        scrolled(s, d) => { root.scrolled(s, d); }
+    }
+    if root.page == "table" : Stats2TeamPanel {
+        x: root.plan.team2.x;
+        y: root.plan.team2.y;
+        width: root.plan.team2.w;
+        height: root.plan.team2.h;
+        side: 2;
+        team: Stats2Model.team2;
+        rows: Stats2Model.team2-rows;
+        sort(k) => { root.sort(k); }
+        row-clicked(i, s) => { root.row-clicked(i, s); }
+        row-double-clicked(i, s) => { root.row-double-clicked(i, s); }
+        scrolled(s, d) => { root.scrolled(s, d); }
+    }
+    if root.page == "table" : Stats2Awards {
+        x: root.plan.awards.x;
+        y: root.plan.awards.y;
+        width: root.plan.awards.w;
+        height: root.plan.awards.h;
+    }
+
+    if root.page == "details" : ScoreStatSheet {
+        x: root.plan.sheet.x;
+        y: root.plan.sheet.y;
+        width: root.plan.sheet.w;
+        height: root.plan.sheet.h;
+        heading: Stats2Model.personal-label;
+        show-subject: false;
+        lines: root.detail-lines;
+    }
+    if root.page == "details" : Stats2Subject {
+        x: root.plan.subject.x;
+        y: root.plan.subject.y;
+        width: root.plan.subject.w;
+        height: root.plan.subject.h;
+    }
+    if root.page == "details" : ScoreStatSheet {
+        x: root.plan.medals.x;
+        y: root.plan.medals.y;
+        width: root.plan.medals.w;
+        height: root.plan.medals.h;
+        heading: Stats2Model.medals-label;
+        show-subject: false;
+        lines: Stats2Model.medal-lines;
+    }
+
+    if root.page == "players" : Stats2PlayerList {
+        x: root.plan.players.x;
+        y: root.plan.players.y;
+        width: root.plan.players.w;
+        height: root.plan.players.h;
+        row-clicked(i) => { root.row-clicked(i, 1); }
+        scrolled(d) => { root.scrolled(1, d); }
+    }
+    if root.show-left-foot : PageButton {
+        x: root.plan.left-foot.x;
+        y: root.plan.left-foot.y + root.plan.left-foot.h - self.height;
+        width: root.plan.left-foot.w;
+        variant: ButtonVariant.small;
+        label: root.left-foot-label;
+        activated => { root.left-foot(); }
+    }
+    if Stats2Model.mid-foot-label != "" : PageButton {
+        x: root.plan.mid-foot.x;
+        y: root.plan.mid-foot.y + root.plan.mid-foot.h - self.height;
+        width: root.plan.mid-foot.w;
+        variant: ButtonVariant.small;
+        label: Stats2Model.mid-foot-label;
+        activated => { root.mid-foot(); }
+    }
+    if Stats2Model.right-foot-label != "" : PageButton {
+        x: root.plan.right-foot.x;
+        y: root.plan.right-foot.y + root.plan.right-foot.h - self.height;
+        width: root.plan.right-foot.w;
+        variant: ButtonVariant.small;
+        label: Stats2Model.right-foot-label;
+        activated => { root.right-foot(); }
+    }
+}

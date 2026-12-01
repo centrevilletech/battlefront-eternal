@@ -15,7 +15,8 @@
 // - `Enter` / `NumpadEnter` is the screen's accept: it presses what the pointer is on, as a
 //   click. In the 2004 game's end table that is the highlighted button and nothing else, its
 //   Back being DONE; here an accept with nothing under a pointer the player has moved, or from
-//   a keyboard alone, is `ScoreboardAction::Accept`, which is DONE on the end table.
+//   a keyboard alone, is `ScoreboardAction::Confirm`, which is DONE on the end table (on a 2005
+//   board, the page's own next step).
 
 use std::collections::HashSet;
 
@@ -42,6 +43,9 @@ pub enum ScoreboardHitTarget {
     Back,
     Details,
     Awards,
+    /// The 2005 network board's switch to the player list and to the team stats.
+    Players,
+    TeamStats,
 }
 
 impl ScoreboardHitTarget {
@@ -93,6 +97,8 @@ impl ScoreboardHitTarget {
             ScoreboardHitTarget::Back => "back::",
             ScoreboardHitTarget::Details => "details::",
             ScoreboardHitTarget::Awards => "awards::",
+            ScoreboardHitTarget::Players => "players::",
+            ScoreboardHitTarget::TeamStats => "teamstats::",
         }
     }
 }
@@ -108,8 +114,12 @@ pub enum ScoreboardAction {
     Back,
     Details,
     Awards,
-    /// `Enter` with no control to press: DONE on the end table, nothing elsewhere.
-    Accept,
+    Players,
+    TeamStats,
+    /// `Enter` (or a 2005 pad's confirm) with no control to press: the 2005 board takes it as the
+    /// page's own next step (DONE on its end table); the 2004 board as DONE on its end table and
+    /// nothing elsewhere.
+    Confirm,
 }
 
 /// `Tab` hold-or-tap state machine (`TabHold`, `ScriptCB_CheckPlayerListDone`).
@@ -281,7 +291,7 @@ impl ScoreboardInput {
             "Enter" | "NumpadEnter" if !repeat => {
                 let (cx, cy) = (self.cursor[0], self.cursor[1]);
                 if !self.moved || self.click(cx, cy, &mut hit_fn).is_none() {
-                    self.actions.push(ScoreboardAction::Accept);
+                    self.actions.push(ScoreboardAction::Confirm);
                 }
             }
             "Enter" | "NumpadEnter" => {}
@@ -381,6 +391,8 @@ impl ScoreboardInput {
             ScoreboardHitTarget::Back => self.actions.push(ScoreboardAction::Back),
             ScoreboardHitTarget::Details => self.actions.push(ScoreboardAction::Details),
             ScoreboardHitTarget::Awards => self.actions.push(ScoreboardAction::Awards),
+            ScoreboardHitTarget::Players => self.actions.push(ScoreboardAction::Players),
+            ScoreboardHitTarget::TeamStats => self.actions.push(ScoreboardAction::TeamStats),
         }
         Some(target)
     }

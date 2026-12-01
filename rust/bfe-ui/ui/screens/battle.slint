@@ -35,6 +35,9 @@ import {
     ScoreTeamPanel,
     ScoreStatSheet,
 } from "../components/battle-widgets.slint";
+import { BattleStats2Screen, Stats2Model, Stats2Row, Stats2Team, Stats2Rect, Stats2Column, BoardPlan } from "battle-stats.slint";
+
+export { Stats2Model, Stats2Row, Stats2Team, Stats2Rect, Stats2Column, BoardPlan }
 
 export {
     BattleTeamModel,
@@ -1010,22 +1013,6 @@ export component BattleScreen inherits Rectangle {
         opacity: BattleModel.chat-opacity;
     }
 
-    // Over a 2005 board: the strip under the team tables, newest line and the entry at its foot,
-    // older lines cut off at its top, so the box covers none of the board.
-    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && BattleModel.chat-in-band: Rectangle {
-        x: BattleModel.chat-band-x;
-        y: BattleModel.chat-band-y;
-        width: BattleModel.chat-band-width;
-        height: BattleModel.chat-band-height;
-        clip: true;
-        opacity: BattleModel.chat-opacity;
-        BattleChat {
-            x: 0px;
-            y: parent.height - self.height;
-            width: parent.width;
-        }
-    }
-
     if BattleModel.spawn-visible
         && BattleModel.page-spawn-look
         && !BattleModel.scoreboard-visible
@@ -1038,11 +1025,52 @@ export component BattleScreen inherits Rectangle {
 
     if BattleModel.scoreboard-visible
         && BattleModel.page-score-look
+        && !Stats2Model.active
         && !BattleModel.pause-open : BattleScoreboardScreen {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
+    }
+
+    // A 2005 battle's boards, with every element of that game's own screens.
+    if BattleModel.scoreboard-visible
+        && BattleModel.page-score-look
+        && Stats2Model.active
+        && !BattleModel.pause-open : BattleStats2Screen {
+        x: 0px;
+        y: 0px;
+        page: BattleModel.score-page;
+        is-end: BattleModel.score-is-end;
+        network: BattleModel.score-show-ping;
+        detail-lines: BattleModel.score-detail-lines;
+        left-foot-label: BattleModel.score-left-foot-label;
+        show-left-foot: BattleModel.score-show-left-foot;
+        select-page(p) => { BattleModel.score-select-page(p); }
+        sort(k) => { BattleModel.score-sort-clicked(k); }
+        row-clicked(i, s) => { BattleModel.score-row-clicked(i, s); }
+        row-double-clicked(i, s) => { BattleModel.score-row-double-clicked(i, s); }
+        scrolled(s, d) => { BattleModel.score-team-scrolled(s, d); }
+        left-foot => { BattleModel.score-left-foot-clicked(); }
+        mid-foot => { BattleModel.score-mid-foot-clicked(); }
+        right-foot => { BattleModel.score-right-foot-clicked(); }
+    }
+
+    // Over a 2005 board, drawn after it: the strip above the page tabs, left of the title, the
+    // newest line and the entry at its foot, older lines cut off at its top, so the box covers
+    // none of the board.
+    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && BattleModel.chat-in-band: Rectangle {
+        x: BattleModel.chat-band-x;
+        y: BattleModel.chat-band-y;
+        width: BattleModel.chat-band-width;
+        height: BattleModel.chat-band-height;
+        clip: true;
+        opacity: BattleModel.chat-opacity;
+        BattleChat {
+            x: 0px;
+            y: parent.height - self.height;
+            width: parent.width;
+        }
     }
 
     if BattleModel.spectate-available : PageButton {

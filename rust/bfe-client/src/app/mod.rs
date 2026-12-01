@@ -41,6 +41,7 @@ mod pace;
 pub(crate) mod instant;
 mod platform_smoke;
 mod slint_battle;
+mod slint_battle_stats;
 mod slint_ia;
 mod slint_models;
 mod slint_motion;

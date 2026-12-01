@@ -1,14 +1,10 @@
 //! Draw a sequence of fixed-tick battle observations into GPU framebuffers.
 #[path = "battle_screens/recording.rs"]
 mod recording;
-use bfe_battle_ui::battle2::Menu;
-use bfe_client::{
-    app::{
-        battle::screens::{device_event, Presentation, ScreenArt},
-        settings::{current_desktop_paths, AppSettingsStore},
-        shell::ShellHost,
-    },
-    input::{BattleInput, InputTrigger},
+use bfe_client::app::{
+    battle::screens::{Presentation, ScreenArt},
+    settings::{current_desktop_paths, AppSettingsStore},
+    shell::ShellHost,
 };
 use bfe_family::GameFamily;
 use bfe_render::{hud_model2::catalog::child, interface::anchor};
@@ -143,12 +139,9 @@ fn save(host: &ShellHost, size: [i32; 2], path: &Path) -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [root, file, theme, locale, resolution, out] = args.as_slice() else {
-        return Err("expected prepared root, observation file, look, locale, WIDTHxHEIGHT and output directory".into());
+    let [root, file, locale, resolution, out] = args.as_slice() else {
+        return Err("expected prepared root, observation file, locale, WIDTHxHEIGHT and output directory".into());
     };
-    if !matches!(theme.as_str(), "bf1" | "bf2" | "eternal") {
-        return Err("unknown look".into());
-    }
     let root = PathBuf::from(root)
         .canonicalize()
         .map_err(|e| e.to_string())?;
@@ -172,7 +165,6 @@ fn main() -> Result<(), String> {
         || Err::<(), _>("expected second game".into()),
         &root,
         locale,
-        theme,
         &settings.interface,
     )?
     else {
@@ -180,20 +172,16 @@ fn main() -> Result<(), String> {
     };
     let mut budget = 128 << 20;
     let installed = ScreenArt::bitmap_fonts(&root, |path| upload(&mut host, path, &mut budget))?;
-    let roles = ScreenArt::font_roles(theme, &host.page, &installed, &host.fonts);
-    let game = ScreenArt::font_roles("bf1", &host.page, &installed, &host.fonts);
-    let mut art = ScreenArt::load(&screens.catalog, roles, host.textures.solid, |path| {
+    let fonts = [installed.tiny, installed.small, installed.medium, installed.large];
+    let mut art = ScreenArt::load(&screens.catalog, fonts, host.textures.solid, |path| {
         upload(&mut host, path, &mut budget)
     })?;
-    art.set_game_fonts(game);
     let mut backgrounds = std::collections::HashMap::new();
     for (name, path) in sequence.images {
         let (handle, w, h) = upload(&mut host, &child(&root, path)?, &mut budget)?;
         art.insert(name.to_owned(), (handle, w, h));
         backgrounds.insert(name, (handle, f64::from(w) / f64::from(h)));
     }
-    let mut input = BattleInput::default();
-    input.set_profile(GameFamily::Swbf2, &settings.interface);
     let out = Path::new(out);
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     for stage in &sequence.stages {
@@ -206,34 +194,6 @@ fn main() -> Result<(), String> {
             return Err("invalid stage name".into());
         }
         let view = stage.view();
-        screens.menu = Menu::default();
-        let mut held_roster = None;
-        for code in &stage.keys {
-            let trigger = InputTrigger::from_dom_code(code).ok_or("invalid recorded input")?;
-            let was_open = screens.menu.board;
-            device_event(
-                &mut screens,
-                &mut input,
-                &view,
-                trigger,
-                true,
-                false,
-                [0.; 2],
-            );
-            if !was_open && screens.menu.board {
-                held_roster = Some(trigger);
-            } else {
-                device_event(
-                    &mut screens,
-                    &mut input,
-                    &view,
-                    trigger,
-                    false,
-                    false,
-                    [0.; 2],
-                );
-            }
-        }
         let mut draw = || {
             host.batch.begin();
             if let Some(&(back, aspect)) = backgrounds.get(stage.backdrop) {
@@ -267,7 +227,7 @@ fn main() -> Result<(), String> {
             return Err(format!("{} exceeded the HUD batch", stage.name));
         }
         host.upload_and_draw_batch();
-        let path = out.join(format!("{}-{theme}-{locale}-{resolution}.png", stage.name));
+        let path = out.join(format!("{}-{locale}-{resolution}.png", stage.name));
         save(&host, size, &path)?;
         println!(
             "{} {} quads {} ns/frame {} allocations {} omitted quads",
@@ -277,17 +237,6 @@ fn main() -> Result<(), String> {
             allocations,
             screens.omitted_quads
         );
-        if let Some(trigger) = held_roster {
-            device_event(
-                &mut screens,
-                &mut input,
-                &view,
-                trigger,
-                false,
-                false,
-                [0.; 2],
-            );
-        }
     }
     Ok(())
 }

@@ -1207,9 +1207,6 @@ pub struct BattleController {
     /// This frame's 2005 HUD lists the chat and shows its entry line itself, so the
     /// shared chat box stays away.
     pub(super) hud_lists_chat: bool,
-    /// This frame's 2005 board (Tab scoreboard or statistics) leaves the shared chat box this
-    /// band, `[x, y, width, height]` in logical pixels, so the box covers none of the board.
-    pub(super) hud_chat_band: Option<[f64; 4]>,
     /// How black this frame's 2005 end display fade is: the shared chat box darkens with it.
     pub(super) hud_end_darkness: f32,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
@@ -1962,7 +1959,11 @@ impl BattleController {
         }
         let mut scoreboard_ctrl = match family {
             GameFamily::Swbf1 => ScoreboardController::try_with_family(family, height).map_err(|e| e.to_string())?,
-            GameFamily::Swbf2 => ScoreboardController::new(height),
+            GameFamily::Swbf2 => {
+                let mut controller = ScoreboardController::new(height);
+                controller.family = family;
+                controller
+            }
         };
 
         // Configure `PauseMenu` (`RESTART MISSION` enabled in Instant Action, `PLAYER LIST` in Online).
@@ -1999,7 +2000,7 @@ impl BattleController {
         let mission_screen = match &authority {
             BattleAuthority::InstantAction { family:GameFamily::Swbf2, map_id, mode, .. }
             | BattleAuthority::Online { family:GameFamily::Swbf2, map_id, mode, .. } =>
-                Some(Box::new(screens::Live::admit(&mut scene, family_root, map_id, mode, &pause_page.theme, &settings.player.profile_name)?)),
+                Some(Box::new(screens::Live::admit(&mut scene, family_root, map_id, mode, &settings.player.profile_name)?)),
             _ => None,
         };
         scene.loading_step().await;
@@ -2035,7 +2036,6 @@ impl BattleController {
             page_battle,
             chat,
             hud_lists_chat: false,
-            hud_chat_band: None,
             hud_end_darkness: 0.,
             leaving: Default::default(),
             rotation_told: false,
@@ -2285,6 +2285,29 @@ impl BattleController {
                 self.flush_spawn_requests();
                 self.spawn_ctrl.close(&mut self.spawn_port);
             }
+        }
+    }
+
+    /// The 2005 boards' pictures and words, in a 2005 battle.
+    pub(super) fn board_art(&self) -> Option<&super::slint_battle_stats::BoardArt> {
+        self.mission_screen.as_ref().map(|screen| &screen.board)
+    }
+
+    /// A tab of the 2005 board: its team stats, the selected player's stats, or the player list.
+    pub(super) fn select_stats_page(&mut self, page: &str) {
+        let now = self.scoreboard_ctrl.model.page;
+        let actions: &[ScoreboardAction] = match (now, page) {
+            (BoardPage::Players, "table") => &[ScoreboardAction::TeamStats],
+            (BoardPage::Players, "details") => &[ScoreboardAction::TeamStats, ScoreboardAction::Details],
+            (BoardPage::Details, "table") => &[ScoreboardAction::Back],
+            (BoardPage::Details, "players") => &[ScoreboardAction::Back, ScoreboardAction::Players],
+            (BoardPage::Table, "details") => &[ScoreboardAction::Details],
+            (BoardPage::Table, "players") => &[ScoreboardAction::Players],
+            _ => &[],
+        };
+        for &action in actions {
+            self.scoreboard_ctrl
+                .act(action, &mut self.scoreboard_port, self.height);
         }
     }
 
@@ -3384,23 +3407,24 @@ impl BattleController {
         if settings.interface.get_bool("showStats") {
             self.update_stats_line();
         }
+        let board_open = self.scoreboard_ctrl.model.is_open();
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
-            if screen.end_shown().is_some_and(|end| end.stats_due()) {
+            screen.observe_end(receiver, &replicas.hud, alpha_interp as f32);
+            let due = screen.end_shown().is_some_and(|end| end.stats_due());
+            if due {
                 view = *screen.end_camera.get_or_insert(view);
             }
-            screen.set_theme(&self.pause_page.theme);
             screen.apply_bindings(&settings.interface);
-            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
+            // Once the statistics are due the board takes the screen (and opens in the overlays' step).
+            let board = board_open || (due && !self.scoreboard_ctrl.ended);
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
         self.hud_lists_chat = mission_drawn && self.mission_screen.as_ref().is_some_and(|screen| screen.messages_drawn());
         let shown = self.mission_screen.as_ref().filter(|_| mission_drawn);
-        self.hud_chat_band = shown.filter(|screen| screen.board_drawn()).map(|_| {
-            bfe_battle_ui::battle2::Screens::board_chat_band(self.page_size.map(f64::from))
-        });
         self.hud_end_darkness = shown.map_or(0., |screen| screen.end_darkness());
         if mission_drawn {
             if !overlay_active && self.frames>2 {self.steady_frames+=1;}
@@ -3550,6 +3574,14 @@ impl BattleController {
                 self.scoreboard_port
                     .sync_from_state(profile_name, &replicas.hud, &client.receiver);
             }
+        }
+        if let Some(screen) = &mut self.mission_screen {
+            screen.fill_board(
+                self.authority.receiver(),
+                &replicas.hud,
+                self.spawn_ctrl.view.map_proj,
+                &mut self.scoreboard_port.inner,
+            );
         }
         if self.pause_menu.show_player_list {
             self.pause_menu.players = self.scoreboard_port.players().unwrap_or_default();
@@ -3967,16 +3999,6 @@ impl BattleController {
         if self.authority.family() != GameFamily::Swbf2 { return false; }
         self.sync_input_settings(settings);
         self.sync_swbf2_context();
-        if !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() {
-            if let (Some(screen),Some(replicas)) =
-                (&mut self.mission_screen,&self.scene.online) {
-                let receiver = self.authority.receiver();
-                if screen.event(receiver,&replicas.hud,self.spawn_ctrl.view.map_proj,&mut self.input,trigger,down,repeat,self.cursor_px,
-                    &mut self.scoreboard_port.done_triggered) {
-                    return true;
-                }
-            }
-        }
         let overlays = shortcuts::Overlays {
             chat: self.chat.is_open(), pause: self.pause_menu.is_open,
             spawn: self.spawn_ctrl.is_open(), scoreboard: self.scoreboard_ctrl.model.is_open(),
@@ -4480,6 +4502,13 @@ impl BattleController {
             BoardPage::Details => {
                 self.scoreboard_ctrl.act(
                     ScoreboardAction::Details,
+                    &mut self.scoreboard_port,
+                    self.height,
+                );
+            }
+            BoardPage::Players => {
+                self.scoreboard_ctrl.act(
+                    ScoreboardAction::Players,
                     &mut self.scoreboard_port,
                     self.height,
                 );

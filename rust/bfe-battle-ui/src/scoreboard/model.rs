@@ -18,7 +18,8 @@
 
 use std::cmp::Ordering;
 
-use super::stats::{ScoreRow, ScoreboardPort, TeamHeader};
+use super::stats::{PlayerListRow, ScoreRow, ScoreboardPort, TeamHeader};
+use bfe_family::GameFamily;
 
 /// Seconds without input before the end-of-match table quits (`IDLE_QUIT`).
 pub const IDLE_QUIT: f64 = 30.0;
@@ -46,6 +47,8 @@ pub enum BoardPage {
     Table,
     Details,
     Awards,
+    /// The 2005 game's network player list.
+    Players,
 }
 
 /// Sort modes matching `ScriptCB_SetTeamStatsSortMode` (`KILLS`, `DEATHS`, `POINTS`, `NAME`).
@@ -114,6 +117,25 @@ pub fn compare_rows(mode: SortMode, reverse: bool, a: &ScoreRow, b: &ScoreRow) -
         }
     }
     a.slot.cmp(&b.slot)
+}
+
+/// The 2005 game's Team Stats order for `mode`: ties keep the player ahead of the bots he is
+/// level with, then the roster's order, so a battle's start lists each team as it joined.
+pub fn compare_rows_swbf2(mode: SortMode, reverse: bool, a: &ScoreRow, b: &ScoreRow) -> Ordering {
+    let keys = match mode {
+        SortMode::Name => [SortMode::Name, SortMode::Points, SortMode::Kills, SortMode::Deaths],
+        _ => [mode, SortMode::Points, SortMode::Kills, SortMode::Deaths],
+    };
+    for (i, &key) in keys.iter().enumerate() {
+        let ord = match key {
+            SortMode::Name => a.name.cmp(&b.name),
+            _ => compare_key(key, a, b),
+        };
+        if ord != Ordering::Equal {
+            return if i == 0 && reverse { ord.reverse() } else { ord };
+        }
+    }
+    b.local.cmp(&a.local).then_with(|| a.slot.cmp(&b.slot))
 }
 
 /// Subject of the `DETAILS` page (`{ side, slot, name }`).
@@ -200,6 +222,17 @@ pub struct ScoreboardModel {
     pub subject: Option<DetailsSubject>,
     /// Events emitted since the last `drain_events` call.
     pub events: Vec<ScoreboardEvent>,
+    /// The battle's game and whether it is a network game, as the port said when the board
+    /// last refreshed.
+    pub family: GameFamily,
+    pub network: bool,
+    /// The player has picked a sort column; until then a 2005 board sorts by points.
+    sort_picked: bool,
+    /// The 2005 network player list's rows, its selection, first visible row and visible count.
+    pub players: Vec<PlayerListRow>,
+    pub player_selected: usize,
+    pub player_first: usize,
+    pub player_shown: usize,
 }
 
 impl Default for ScoreboardModel {
@@ -227,6 +260,13 @@ impl ScoreboardModel {
             page: BoardPage::Table,
             subject: None,
             events: Vec::with_capacity(8),
+            family: GameFamily::Swbf1,
+            network: false,
+            sort_picked: false,
+            players: Vec::new(),
+            player_selected: 0,
+            player_first: 0,
+            player_shown: 16,
         }
     }
 
@@ -266,7 +306,12 @@ impl ScoreboardModel {
         self.state = state;
         self.idle = IDLE_QUIT;
         self.hover = None;
-        self.page = BoardPage::Table;
+        self.family = port.family();
+        self.network = port.network();
+        if self.family == GameFamily::Swbf2 && !self.sort_picked {
+            self.mode = SortMode::Points;
+        }
+        self.page = self.root_page();
         self.subject = None;
         self.refresh(port);
         if let Some((side, index)) = self.find_human() {
@@ -278,10 +323,23 @@ impl ScoreboardModel {
         }
         self.first = self.selected.saturating_sub(ABOVE_PLAYER);
         self.autoscroll();
+        self.player_selected = self.players.iter().position(|p| p.local).unwrap_or(0);
+        self.player_first = self.player_selected.saturating_sub(ABOVE_PLAYER);
+        self.show_selected_player();
         if was != state {
             self.events.push(ScoreboardEvent::Open { state, from: was });
         }
         true
+    }
+
+    /// The page the open board starts on and that BACK leaves it from: the 2005 game shows its
+    /// network player list on the player list key, and the team stats otherwise.
+    pub fn root_page(&self) -> BoardPage {
+        if self.family == GameFamily::Swbf2 && self.network && self.state == BoardState::Peek {
+            BoardPage::Players
+        } else {
+            BoardPage::Table
+        }
     }
 
     /// Closes the scoreboard (`close`).
@@ -301,12 +359,24 @@ impl ScoreboardModel {
         self.team = port.human_team();
         let mode = self.mode;
         let reverse = self.reverse;
+        let family = self.family;
         for (idx, team_num) in [1i32, 2i32].into_iter().enumerate() {
             self.lists[idx].clear();
             self.lists[idx].extend(rows.iter().filter(|r| r.team == team_num).cloned());
-            self.lists[idx].sort_by(|a, b| compare_rows(mode, reverse, a, b));
+            self.lists[idx].sort_by(|a, b| match family {
+                GameFamily::Swbf1 => compare_rows(mode, reverse, a, b),
+                GameFamily::Swbf2 => compare_rows_swbf2(mode, reverse, a, b),
+            });
         }
         self.titles = port.teams();
+        if family == GameFamily::Swbf2 {
+            self.players = port.players().unwrap_or_default();
+            self.players.sort_by_key(|p| (p.team, p.slot));
+            self.player_selected = self.player_selected.min(self.players.len().saturating_sub(1));
+            self.player_first = self
+                .player_first
+                .min(self.players.len().saturating_sub(self.player_shown));
+        }
         self.clamp();
     }
 
@@ -341,6 +411,7 @@ impl ScoreboardModel {
             self.mode = mode;
             self.reverse = false;
         }
+        self.sort_picked = true;
         self.idle = IDLE_QUIT;
         self.refresh(port);
         self.events.push(ScoreboardEvent::Sort {
@@ -390,6 +461,9 @@ impl ScoreboardModel {
 
     /// Moves selection up or down by `step` within the active list (`move`).
     pub fn move_selection(&mut self, step: isize) -> bool {
+        if self.page == BoardPage::Players {
+            return self.select_player(self.player_selected as isize + step);
+        }
         let len = self.lists[Self::side_idx(self.side)].len();
         if len == 0 {
             return false;
@@ -405,6 +479,10 @@ impl ScoreboardModel {
         // - If `selected` is not yet at the top (`step < 0`) or bottom (`step > 0`) edge of the
         //   currently visible window, jump to that window edge first (`first` or `first + shown - 1`).
         // - Once already at the window edge, advance by a full `shown` page.
+        if self.page == BoardPage::Players {
+            let page = self.player_shown.max(1) as isize;
+            return self.select_player(self.player_selected as isize + step.signum() * page);
+        }
         let len = self.lists[Self::side_idx(self.side)].len();
         if len == 0 {
             return false;
@@ -448,6 +526,20 @@ impl ScoreboardModel {
 
     /// Scrolls the view by `step` rows while keeping the selection inside the visible window (`scroll`).
     pub fn scroll(&mut self, step: isize) -> bool {
+        if self.page == BoardPage::Players {
+            let most = self.players.len().saturating_sub(self.player_shown) as isize;
+            let first = (self.player_first as isize + step).clamp(0, most) as usize;
+            if first == self.player_first {
+                return false;
+            }
+            self.player_first = first;
+            self.player_selected = self
+                .player_selected
+                .clamp(first, first + self.player_shown.saturating_sub(1));
+            self.idle = IDLE_QUIT;
+            self.events.push(ScoreboardEvent::Scroll { first });
+            return true;
+        }
         // Clicking the up/down scroll arrows shifts `first` by `step` rows and pulls `selected`
         // inward if it would fall outside the new `[first, first + shown)` window.
         let max_first = self.length().saturating_sub(self.shown) as isize;
@@ -479,6 +571,62 @@ impl ScoreboardModel {
     #[inline]
     pub fn can_scroll_down(&self) -> bool {
         self.first + self.shown < self.length()
+    }
+
+    /// Selects a row of the 2005 player list, scrolling it into view.
+    pub fn select_player(&mut self, index: isize) -> bool {
+        if self.page != BoardPage::Players || self.players.is_empty() {
+            return false;
+        }
+        let index = index.clamp(0, self.players.len() as isize - 1) as usize;
+        let changed = index != self.player_selected;
+        self.player_selected = index;
+        self.show_selected_player();
+        self.idle = IDLE_QUIT;
+        if changed {
+            self.events.push(ScoreboardEvent::Select { side: 1, index });
+        }
+        changed
+    }
+
+    /// The rows the player list has room for, keeping its scroll within the list.
+    pub fn fit_players(&mut self, shown: usize) {
+        self.player_shown = shown.max(1);
+        self.player_first = self
+            .player_first
+            .min(self.players.len().saturating_sub(self.player_shown));
+    }
+
+    fn show_selected_player(&mut self) {
+        let shown = self.player_shown.max(1);
+        let most = self.players.len().saturating_sub(shown);
+        if self.player_first > self.player_selected {
+            self.player_first = self.player_selected;
+        }
+        if self.player_first + shown <= self.player_selected {
+            self.player_first = (self.player_selected + 1).saturating_sub(shown);
+        }
+        self.player_first = self.player_first.min(most);
+    }
+
+    /// The 2005 network board's two lists: from the player list to the team stats and back.
+    pub fn show_page(&mut self, page: BoardPage) -> bool {
+        let from = self.page;
+        let swap = matches!(
+            (from, page),
+            (BoardPage::Players, BoardPage::Table) | (BoardPage::Table, BoardPage::Players)
+        );
+        if !self.is_open() || !swap || self.root_page() != BoardPage::Players {
+            return false;
+        }
+        self.page = page;
+        self.idle = IDLE_QUIT;
+        self.events.push(ScoreboardEvent::Page {
+            page,
+            from,
+            side: None,
+        });
+        true
     }
 
     /// Resets the 30-second end-of-match idle timer on any user input (`touch`).
@@ -533,8 +681,11 @@ impl ScoreboardModel {
 
     /// Returns from `DETAILS` or `AWARDS` to `TABLE`, preserving selection (`back`).
     pub fn back(&mut self, port: &dyn ScoreboardPort) -> bool {
-        if !self.is_open() || self.page == BoardPage::Table {
+        if !self.is_open() || self.page == self.root_page() {
             return false;
+        }
+        if self.page == BoardPage::Table {
+            return self.show_page(BoardPage::Players);
         }
         // Record the inspected team `side` when returning from `DETAILS` so `ClassicScoreboardView`
         // can fly that team's hologram logo from the top corner back to its table column center.
