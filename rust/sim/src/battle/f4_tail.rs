@@ -186,6 +186,7 @@ pub struct HumanBody {
     pub aim_pitch: f64,
     pub team: u32,
     pub alive: bool,
+    pub health: f64,
     /// The vehicle's place in the store and the seat's index.
     pub seat: Option<(u32, u32)>,
 }
@@ -405,7 +406,7 @@ impl Root {
             let crate::gen::UnitBody::Soldier(soldier) = &body.soldier else { continue };
             let seat = body.seat.and_then(|l| s.seat_lease.get(l)).and_then(|l| Some((l.vehicle?.slot, l.index as u32)));
             return Some(HumanBody { position: soldier.position, aim_yaw: soldier.aim_yaw, aim_pitch: soldier.aim_pitch,
-                team: c.team.max(0.) as u32, alive: body.alive && !body.combat.dead, seat });
+                team: c.team.max(0.) as u32, alive: body.alive && !body.combat.dead, health: body.combat.health, seat });
         }
         None
     }
