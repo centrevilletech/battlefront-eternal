@@ -76,7 +76,7 @@ the state folder, or absolute). Without `logoFile`, the server fetches
 `sponsor.logo` (an `https:` address) once when it starts. The server
 announces the picture's SHA-256 with its listing and sends the bytes to the
 directory when the directory asks, which it does only for a server it
-sponsors; to be sponsored, ask the directory's operator (for the official one,
+sponsors; to be sponsored, ask the directory's operator (for the project's own,
 open an issue in its repository) and give your server's ID (the `Online
 server identity` line of its log, or `id` in its `/info`). The service log
 says `Sponsor logo sent to the directory` or why it was not taken.
