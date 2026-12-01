@@ -188,6 +188,16 @@ const MOTIONS: [Motion; 19] = [
 ];
 const PROVISIONAL_BLEND: f64 = 0.1;
 const PROVISIONAL_RUN_FRACTION: f64 = 0.6;
+/// The game's soldier animator: a standing soldier takes up a stride once his
+/// ground speed reaches 0.3 m/s, and a striding one stands again only once it
+/// falls under 0.2 m/s (squared speeds).
+pub const STRIDE_FROM_STAND_SQ: f64 = 0.09;
+pub const STRIDE_HELD_SQ: f64 = 0.04;
+/// Whether a soldier who was (or was not) striding strides at this ground velocity.
+pub fn strides(velocity: [f64; 3], was_striding: bool) -> bool {
+    let speed_sq = velocity[0] * velocity[0] + velocity[2] * velocity[2];
+    speed_sq >= if was_striding { STRIDE_HELD_SQ } else { STRIDE_FROM_STAND_SQ }
+}
 fn number(v: &Value, k: &str) -> Option<f64> {
     v.get(k)
         .and_then(|n| n.as_f64().or_else(|| n.as_str()?.parse().ok()))
@@ -387,6 +397,8 @@ struct Weapon {
     throw_anim: Row,
     transitions: HashMap<(usize, usize), f64>,
     saber: bool,
+    /// A lightsaber or another melee weapon.
+    melee: bool,
     has_alert: bool,
     shot_delay: f64,
     offhand_weapon: bool,
@@ -555,6 +567,7 @@ impl Tables {
             let chain = stance_chain(stance, parent);
             let saber =
                 !array(w, "saberHilts").is_empty() || stance.to_ascii_lowercase().contains("sabr");
+            let melee = saber || chain.iter().any(|s| s == "melee");
             // Combo, saber, tool and melee stances have no alert rows of their own and must
             // stay on their plain rows instead of inheriting a parent stance's alert pose.
             let has_alert = !saber
@@ -843,6 +856,7 @@ impl Tables {
                 throw_anim,
                 transitions,
                 saber,
+                melee,
                 has_alert,
                 shot_delay,
                 offhand_weapon,
@@ -911,6 +925,12 @@ impl Tables {
             directional_jumps,
             clip_names,
         })
+    }
+    /// The seconds of the reload a selection screen plays on a unit shown with
+    /// `weapon`. A lightsaber or another melee weapon plays none.
+    pub fn selection_reload(&self, c: &Character, weapon: usize) -> Option<f64> {
+        self.weapons.get(weapon).filter(|w| !w.melee)?;
+        Some(self.action_duration(c, weapon, false, Action::Reload)).filter(|&seconds| seconds > 0.)
     }
     pub fn clip_name(&self, id: usize) -> &str {
         self.clip_names.get(id).map_or("", String::as_str)
@@ -1010,14 +1030,16 @@ impl Tables {
             .is_some_and(|(row, _)| row.exists())
     }
     pub fn sample(&self, c: &Character, s: &State, gait_phase: f64) -> Sample {
-        self.sample_after(c, s, gait_phase, false, None, None)
+        self.sample_after(c, s, gait_phase, false, strides(s.velocity, false), None, None)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sample_after(
         &self,
         c: &Character,
         s: &State,
         gait_phase: f64,
         was_backward: bool,
+        striding: bool,
         latched_jump: Option<Option<Direction>>,
         jump_elapsed: Option<f64>,
     ) -> Sample {
@@ -1219,7 +1241,7 @@ impl Tables {
             Motion::Sprint
         } else if speed >= self.run_speed * PROVISIONAL_RUN_FRACTION {
             Motion::Run
-        } else if speed > 1e-4 {
+        } else if striding {
             Motion::Walk
         } else {
             Motion::Idle
@@ -1417,6 +1439,14 @@ impl Tables {
 pub(super) mod blend_tests {
     use super::*;
     #[test]
+    fn a_soldier_strides_from_three_tenths_of_a_metre_a_second_and_stands_again_under_two_tenths() {
+        assert!(!strides([0.29, 3.0, 0.0], false), "too slow to take up a stride from a stand");
+        assert!(strides([0.0, 0.0, 0.31], false), "strides from a stand");
+        assert!(strides([0.15, 0.0, 0.15], true), "keeps striding at 0.21 m/s");
+        assert!(!strides([0.19, 0.0, 0.0], true), "stands again under 0.2 m/s");
+    }
+
+    #[test]
     fn deployment_lights_the_held_emitters_and_leaves_named_stowed_ones_dark() {
         let rules = bfe_content::json::parse(r#"{"children":[
             {"key":"TurnOffLightsaber"},
@@ -1450,6 +1480,7 @@ pub(super) mod blend_tests {
                 throw_anim: Row::default(),
                 transitions,
                 saber: false,
+                melee: false,
                 has_alert: true,
                 shot_delay: 0.,
                 offhand_weapon: false,
@@ -1709,6 +1740,7 @@ pub(super) mod blend_tests {
                 throw_anim: Row::default(),
                 transitions: HashMap::new(),
                 saber: false,
+                melee: false,
                 has_alert: true,
                 shot_delay: 0.,
                 offhand_weapon: false,
@@ -1896,6 +1928,7 @@ pub(super) mod blend_tests {
             ("alder_rifle_stand_idle", 0.0f32),
             ("alder_rifle_standalert_idle", 0.0),
             ("alder_rifle_stand_runforward", 0.4),
+            ("alder_rifle_stand_reload", 0.0),
             ("alder_pistol_stand_idle", 0.0),
             ("alder_pistol_standalert_idle", 0.0),
             ("alder_tool_stand_idle", 0.0),
@@ -1960,6 +1993,14 @@ pub(super) mod blend_tests {
         assert_eq!(tables.shot_delay(1), 0.5);
         assert_eq!(tables.shot_delay(2), 0.5);
         assert_eq!(tables.shot_delay(3), 0.2);
+
+        // A gun is shown reloading on the selection screen, its own stance falling
+        // back to the rifle clip; a saber, held or inherited, never is.
+        let reload = character.named_clip("alder_rifle_stand_reload").map(|i| character.clips[i].duration());
+        assert!(reload.is_some());
+        for (weapon, expected) in [(0, None), (1, reload), (2, reload), (3, reload), (4, None)] {
+            assert_eq!(tables.selection_reload(&character, weapon), expected, "weapon {weapon}");
+        }
 
         // Saber, tool and inherited offhand power never fall through to rifle standalert.
         for (weapon, expected) in [

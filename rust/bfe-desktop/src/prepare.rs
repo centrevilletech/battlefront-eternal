@@ -1417,6 +1417,17 @@ pub struct PrepareSpawnOptions {
     pub plan_only: bool,
 }
 
+/// What a run of `prepare.py` is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    /// The steps (or the read-only check) of a preparation from an installation.
+    Preparation,
+    /// `--maintain-sound`: the prepared sound files' own upkeep.
+    SoundMaintenance,
+    /// `--additions`: files added to content already prepared, nothing else.
+    Additions,
+}
+
 /// Handle to a running `prepare.py` child process and its live [`PrepareSnapshot`].
 pub struct PrepareSession {
     /// Shared live snapshot updated as JSON lines arrive from stdout.
@@ -1448,16 +1459,27 @@ impl PrepareSession {
         timings_file: Option<PathBuf>,
         log_file: Option<PathBuf>,
     ) -> Result<Self, String> {
-        Self::spawn(opts, timings_file, log_file, false)
+        Self::spawn(opts, timings_file, log_file, Run::Preparation)
     }
 
     /// Check prepared audio metadata after the menu opens. The optional steps use prepared banks.
     pub fn start_sound_maintenance(opts: PrepareSpawnOptions, log_file: PathBuf) -> Result<Self, String> {
-        Self::spawn(opts, None, Some(log_file), true)
+        Self::spawn(opts, None, Some(log_file), Run::SoundMaintenance)
+    }
+
+    /// Adds to prepared 2004 content the files added since it was prepared that one quick tool
+    /// makes from the installation (`prepare.py --additions`): no step runs, nothing is cleared
+    /// and the preparation's record stays as it is.
+    pub fn start_additions(opts: PrepareSpawnOptions, log_file: PathBuf) -> Result<Self, String> {
+        if opts.family != GameFamily::Swbf1 {
+            return Err("Only the 2004 game's content has files to add.".into());
+        }
+        Self::spawn(opts, None, Some(log_file), Run::Additions)
     }
 
     fn spawn(opts: PrepareSpawnOptions, timings_file: Option<PathBuf>, log_file: Option<PathBuf>,
-             sound_maintenance: bool) -> Result<Self, String> {
+             run: Run) -> Result<Self, String> {
+        let preparation = run == Run::Preparation;
         // Validate the shared content-version.json before launching the Python preparer.
         let _version = read_content_version(&opts.toolchain.tools)?;
 
@@ -1466,18 +1488,18 @@ impl PrepareSession {
         let mut checked_dir = None;
         match opts.family {
             GameFamily::Swbf1 => {
-                if !sound_maintenance && inspect_install_for(&opts.game_dir, opts.family).is_none() {
+                if preparation && inspect_install_for(&opts.game_dir, opts.family).is_none() {
                     return Err(format!(
                         "That folder does not look like a {} install.",
                         game_profile(opts.family).display_name
                     ));
                 }
-                if !opts.plan_only && !sound_maintenance {
+                if !opts.plan_only && preparation {
                     clear_prepared_for(Some(&opts.content_dir), Some(&opts.game_dir), &opts.platform);
                 }
             }
             // Sound maintenance of a 2005 tree validates no install, but it takes the tree's lock like every other writer.
-            GameFamily::Swbf2 if sound_maintenance => {
+            GameFamily::Swbf2 if run == Run::SoundMaintenance => {
                 let tools = swbf2_tree::swbf2_tools(Some(&opts.toolchain.tools))?;
                 let session = swbf2_tree::complete_session(&opts.content_dir, &tools)?;
                 checked_dir = Some(session.tree.dir);
@@ -1538,10 +1560,17 @@ impl PrepareSession {
                 .map_or(1, usize::from)
                 .to_string(),
         );
-        if sound_maintenance {
-            cmd.arg("--maintain-sound");
-        } else if opts.plan_only {
-            cmd.arg("--check");
+        match run {
+            Run::SoundMaintenance => {
+                cmd.arg("--maintain-sound");
+            }
+            Run::Additions => {
+                cmd.arg("--additions");
+            }
+            Run::Preparation if opts.plan_only => {
+                cmd.arg("--check");
+            }
+            Run::Preparation => (),
         }
         if !opts.enhanced_sound {
             cmd.arg("--no-enhanced-sound");
@@ -1678,7 +1707,7 @@ impl PrepareSession {
                     guard.phase_label = est.phase_label;
                     // The menu releases its maintenance session on completion. Send that
                     // notification after wait() below, so dropping it cannot kill the worker.
-                    if !sound_maintenance || !matches!(guard.status.as_str(), "done" | "failed" | "cancelled") {
+                    if preparation || !matches!(guard.status.as_str(), "done" | "failed" | "cancelled") {
                         let _ = tx.send(guard.clone());
                     }
                 }
@@ -2047,6 +2076,26 @@ print('@@{"event":"finished","failed":[]}', flush=True)
         assert_eq!(terminal(&session).status, "done");
         assert_eq!(fs::read_to_string(marker).unwrap(), "prepared");
         drop(session);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn additions_run_beside_prepared_content_without_clearing_it() {
+        let (root, mut options) = fixture();
+        // Not an installation, and content another copy prepared: neither stops it or clears a file.
+        options.game_dir = root.join("moved");
+        fs::create_dir_all(options.content_dir.join("common")).unwrap();
+        let marker = options.content_dir.join("common/common.json");
+        fs::write(&marker, "prepared").unwrap();
+        fs::write(&options.toolchain.script, r#"import sys
+assert '--additions' in sys.argv and '--check' not in sys.argv and '--maintain-sound' not in sys.argv
+print('@@{"event":"finished","failed":[]}', flush=True)
+"#).unwrap();
+        let session = PrepareSession::start_additions(options.clone(), root.join("additions.log")).unwrap();
+        assert_eq!(terminal(&session).status, "done");
+        assert_eq!(fs::read_to_string(marker).unwrap(), "prepared");
+        drop(session);
+        options.family = GameFamily::Swbf2;
+        assert!(PrepareSession::start_additions(options, root.join("additions.log")).is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

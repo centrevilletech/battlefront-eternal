@@ -417,6 +417,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                         id: item.id.as_str().into(),
                         label: item.label.as_str().into(),
                         disabled: item.disabled,
+                        ..Default::default()
                     });
                 }
                 selected_hub_row = rows.selected.min(hub_rows.len().saturating_sub(1)) as i32;

@@ -16,7 +16,7 @@ pub mod pages;
 pub mod stats;
 pub mod view;
 
-pub use controller::ScoreboardController;
+pub use controller::{ScoreboardController, ScoreboardPad};
 pub use input::{
     ScoreboardAction, ScoreboardHitTarget, ScoreboardInput, TabHold, DOUBLE_CLICK, HOLD,
 };

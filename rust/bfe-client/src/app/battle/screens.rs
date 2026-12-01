@@ -13,7 +13,7 @@ pub(super) use live::Live;
 use super::shortcuts::{Overlays, Route};
 use crate::input::{BattleInput, InputTrigger};
 use bfe_battle_ui::battle2::{
-    open_for_map, Action, BattleView, Hit, Phase, Response, Screens,
+    open_for_map, Action, BattleView, ChatEntry, Hit, Phase, Response, Screens,
 };
 use bfe_family::GameFamily;
 use std::path::Path;
@@ -170,6 +170,25 @@ mod tests {
         .unwrap();
         assert!(matches!(result, Presentation::Released(49)));
     }
+}
+
+/// The 2005 game's entry cursor changes every ten frames of its sixty a second.
+const CURSOR_MS: f64 = 1000. / 6.;
+
+/// Joins newly received chat lines to the message list at the battle tick they arrived
+/// (`tick` now, `now_ms` the battle's own clock) and gives the entry line to show.
+fn join_chat(chat: &mut bfe_battle_ui::ChatController, tick: u32, now_ms: f64) -> Option<ChatEntry<'_>> {
+    for message in &mut chat.log.messages {
+        if message.tick.is_none_or(|joined| joined > tick) {
+            let age = ((now_ms - message.time).max(0.) * 0.06) as u32;
+            message.tick = Some(tick.saturating_sub(age));
+        }
+    }
+    chat.active_channel.map(|channel| ChatEntry {
+        team: channel == bfe_battle_ui::ChatChannel::Team,
+        draft: &chat.draft,
+        cursor: (now_ms / CURSOR_MS) as u32 % 2 == 1,
+    })
 }
 
 /// HUD art and font roles acquired at admission. The renderer owns all texture handles.
@@ -361,6 +380,38 @@ mod device_tests {
 }
 
 impl Live {
+    /// A decided battle's statistics are due (the end display has run), or the battle goes on.
+    fn stats_due(
+        &self,
+        state: &crate::local::mission_view::Observation,
+        receiver: &crate::online::receiver::Receiver,
+        hud: &crate::online::hud::Hud,
+    ) -> bool {
+        self.decided
+            .and_then(|at| view::end_show(state, receiver, hud, at, 0.))
+            .is_none_or(|end| end.stats_due())
+    }
+
+    /// The end display as last drawn: the result shows (or fades), or the statistics are up.
+    pub(super) fn end_shown(&self) -> Option<bfe_battle_ui::battle2::EndShow> {
+        self.screens.end
+    }
+
+    /// The last frame drawn here listed the chat in the game's own message list.
+    pub(super) fn messages_drawn(&self) -> bool {
+        self.screens.messages_drawn
+    }
+
+    /// The last frame drawn here showed a board (the Tab scoreboard or the statistics).
+    pub(super) fn board_drawn(&self) -> bool {
+        self.screens.board_drawn
+    }
+
+    /// How black the end display's fade made the last frame drawn here.
+    pub(super) fn end_darkness(&self) -> f32 {
+        self.screens.end_darkness
+    }
+
     pub(super) fn overlay(
         &self,
         receiver: &crate::online::receiver::Receiver,
@@ -370,7 +421,7 @@ impl Live {
             || receiver
                 .mission_view
                 .as_deref()
-                .is_some_and(|s| view::phase(s, receiver, hud) != Phase::Playing)
+                .is_some_and(|s| view::phase(s, receiver, hud, self.stats_due(s, receiver, hud)) != Phase::Playing)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -384,6 +435,8 @@ impl Live {
         batch: &mut bfe_render::interface::Batch,
         size: [i32; 2],
         fraction: f32,
+        chat: &mut bfe_battle_ui::ChatController,
+        now_ms: f64,
     ) -> bool {
         let Some(state) = receiver.mission_view.as_deref() else {
             return false;
@@ -391,9 +444,14 @@ impl Live {
         self.prepare_team_labels(state);
         let cockpit = receiver.space.as_ref().and_then(|history|
             self.flight.sample(history, receiver.clock.shown, Some(camera), &self.screens.catalog));
+        // The end display's clock starts with the earliest tick that shows the result.
+        self.decided = state.score.outcome.map(|_| self.decided.unwrap_or(state.tick));
+        self.screens.end = self.decided.and_then(|at| view::end_show(state, receiver, hud, at, fraction));
+        let stats_due = self.screens.end.is_none_or(|end| end.stats_due());
         let slot_icons = view::slot_icons(state, &self.screens.catalog, &self.art);
         let seat = hud.ground_seat(receiver).map(|g| (g.hull, g.seat));
         let seated = self.seated.observe(seat, state.tick);
+        self.screens.set_chat_entry(join_chat(chat, state.tick, now_ms));
         batch.begin();
         view::observed(
             state,
@@ -410,6 +468,8 @@ impl Live {
             Some(camera),
             flag_anchors,
             seated,
+            stats_due,
+            &chat.log.messages,
             |v| {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
                 // The control hints step once per battle tick, by what this tick's view asks of them.
@@ -467,6 +527,8 @@ impl Live {
             None,
             &[],
             self.seated.last(),
+            self.stats_due(state, receiver, hud),
+            &[],
             |v| {
                 let Some(response) =
                     device_event(&mut self.screens, input, v, trigger, down, repeat, cursor)

@@ -11,7 +11,8 @@ seconds after the last one.
 | `id`, `publicKey`, `fingerprint` | The server's identity | Its key |
 | `name` | Server name (80 characters) | `config.json` `name` |
 | `description` | Free text (280 characters), or null | `config.json` `description` |
-| `sponsor` | `{ name, url, logo }` or null; `url` and `logo` are https addresses, or null | `config.json` `sponsor` |
+| `sponsor` | `{ name, url, logo }` or null; `url` is an https address or null, `logo` is always null (see `logo`) | `config.json` `sponsor` |
+| `logo` | The sponsor logo's SHA-256, only for a server the directory sponsors and whose picture it holds; absent otherwise | The master |
 | `location` | Free text (80), such as "Chicago, US", or null | `config.json` `location` |
 | `players`, `maxPlayers` | People on it now, and room (64: 32 a side) | The game port |
 | `battle` | `{ map, mapName, side, era, mode }`: the battle playing now, e.g. `bes2`, `BESPIN: CLOUD CITY`, `rep`, `cw`, `conquest`. A Battlefront II (2005) battle adds `family: "swbf2"` and names its map `swbf2/<map>`; this build runs none | Its rotation; the name from the prepared catalog |
@@ -31,8 +32,24 @@ the operator's: show it as plain text.
 The front end's server browser (`rust/bfe-shell` and `rust/bfe-client`,
 [shell.md](shell.md)) displays the server list, filters, sort order and
 connection details. Sponsor links open in the system browser only after
-validating an `https:` URL. Fetching logos directly from third-party hosts is
-disabled so sponsor hosts cannot track players browsing the server list.
+validating an `https:` URL.
+
+### Sponsor logos
+
+A sponsored server shows its sponsor's logo in its row and in GAME INFO. The
+online directory decides which servers are sponsored; a server that announces
+a logo without being sponsored there shows none. The client fetches a logo
+only from the directory it reads the list from
+(`GET <directory>/v1/logos/<sha256>`, sending the online notice header and
+nothing that names the player), never from the game server or the sponsor's
+own site, so no third party learns who browses the list. The picture is
+treated as hostile: fetched off the interface thread with a 6 second limit,
+at most 256 KB and 1024x512 pixels, PNG only, its bytes must hash to the name
+the list gave, and it is decoded by the `png` crate (safe Rust). A good logo is
+kept on disk under its hash (`<cache>/sponsor-logos/<sha256>.png`, checked
+again on every read). A logo that is missing, slow or broken is not drawn and
+the row looks as it does without one; a failed logo is asked for again after
+five minutes. LAN rows and a server's own `/info` reply never carry a logo.
 
 ## For operators
 
@@ -52,3 +69,22 @@ In the server's `config.json` ([native-server.md](native-server.md)):
 ```
 
 The server reads it when it starts (an update restarts it).
+
+A logo: put a PNG of at most 256 KB and 1024x512 pixels beside the server's
+state (or anywhere it can read) and name it in `sponsor.logoFile` (relative to
+the state folder, or absolute). Without `logoFile`, the server fetches
+`sponsor.logo` (an `https:` address) once when it starts. The server
+announces the picture's SHA-256 with its listing and sends the bytes to the
+directory when the directory asks, which it does only for a server it
+sponsors; to be sponsored, ask the directory's operator (for the project's own,
+open an issue in its repository) and give your server's ID (the `Online
+server identity` line of its log, or `id` in its `/info`). The service log
+says `Sponsor logo sent to the directory` or why it was not taken.
+
+```json
+  "sponsor": {
+    "name": "Example Sponsor",
+    "url": "https://example.com/",
+    "logoFile": "sponsor-logo.png"
+  }
+```

@@ -622,8 +622,15 @@ impl HudModel {
             } else {
                 1.
             };
-            let color = alpha(self.reticle_color(ch), a);
             let t = self.input[o + W::RETICLE] as u32;
+            let relation = match self.input[if ch == 0 { H::TARGET_RELATION } else { H::SECOND_RELATION }] as u32 {
+                1 => 1,
+                2 | 3 => 2,
+                _ => 0,
+            };
+            let hits = self.hit.iter().sum();
+            let shown = self.reticle_look.observe(ch, relation, t, self.reticle_color(ch), self.input[H::SCOPE] != 0., hits);
+            let color = alpha(shown, a);
             let asset = self.asset(t);
             if t == 0 || !asset.ready {
                 if self.input[H::VEHICLE] == 0. {
@@ -649,11 +656,13 @@ impl HudModel {
                 self.line(at, 0., -ry, 0., -ry - 5., color);
                 continue;
             }
-            let (w, h) = (
-                if asset.width != 0. { asset.width } else { 64. },
-                if asset.height != 0. { asset.height } else { 64. },
-            );
-            self.quad(at, [-w / 2., -h / 2., w / 2., h / 2.], t, UV, color);
+            if let Some((old, pose)) = self.reticle_look.leaving(ch) {
+                if self.asset(old).ready {
+                    self.reticle_quad(at, old, pose, color);
+                }
+            }
+            let pose = self.reticle_look.pose(ch);
+            self.reticle_quad(at, t, pose, color);
             let angle = self.input[o + W::LOCK_OFF_ANGLE];
             if angle <= 0. {
                 continue;
@@ -664,6 +673,25 @@ impl HudModel {
                 let (x, y) = (angle.cos(), angle.sin());
                 self.line(at, rx * x, ry * y, (rx + 5.) * x, (ry + 5.) * y, color);
             }
+        }
+    }
+    // One reticle texture at its size about the aim anchor: the authored texture, or in
+    // Enhanced its sharp picture, scaled, turned and faded by the reticle's motion.
+    fn reticle_quad(&mut self, at: Matrix, t: u32, pose: Pose, color: Color) {
+        let asset = self.asset(t);
+        let (w, h) = (
+            if asset.width != 0. { asset.width } else { 64. },
+            if asset.height != 0. { asset.height } else { 64. },
+        );
+        let color = alpha(color, pose.alpha);
+        let at = if pose.turn != 0. { rotate_z(at, pose.turn) } else { at };
+        if let Some(swap) = self.reticle_look.swap(t) {
+            let anchor = [self.input[H::RETICLE_X], self.input[H::RETICLE_Y]];
+            let rect = swap.rect(anchor, self.reticle_look.canvas, self.input[H::HEIGHT], pose.scale);
+            self.quad(at, rect, swap.to, UV, color);
+        } else {
+            let (w, h) = (w * pose.scale, h * pose.scale);
+            self.quad(at, [-w / 2., -h / 2., w / 2., h / 2.], t, UV, color);
         }
     }
     // Only the launcher's acquisition state draws the target diamond, over
@@ -711,12 +739,13 @@ impl HudModel {
             (32. + 192. * n / max) / 255.,
             128. * max / 255.,
         ];
-        self.quad(
-            self.at(self.input[H::RETICLE_X], self.input[H::RETICLE_Y], false),
-            [-32., -32., 32., 32.],
-            HIT,
-            UV,
-            color,
-        );
+        let at = self.at(self.input[H::RETICLE_X], self.input[H::RETICLE_Y], false);
+        if let Some(swap) = self.reticle_look.swap(HIT) {
+            let anchor = [self.input[H::RETICLE_X], self.input[H::RETICLE_Y]];
+            let rect = swap.rect(anchor, self.reticle_look.canvas, self.input[H::HEIGHT], 1.);
+            self.quad(at, rect, swap.to, UV, color);
+        } else {
+            self.quad(at, [-32., -32., 32., 32.], HIT, UV, color);
+        }
     }
 }

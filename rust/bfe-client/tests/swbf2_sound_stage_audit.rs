@@ -105,6 +105,85 @@ fn write_wav_f32(path: &Path, samples: &[f32], channels: u16, rate: u32) -> Resu
     Ok(())
 }
 
+/// Why a stream sound of a mission's bank cannot play, read from the prepared bank and the
+/// mission's own stream opens. Only "missing" is a sound the game plays and we do not:
+/// - "template": no stream and no segments even after inheritance (a set of properties other
+///   sounds inherit, never played by itself);
+/// - "not_opened": the mission's script never opens or appends the sound's stream, and the game
+///   plays a stream sound only from an open stream (lines of a campaign or another mode sharing
+///   the bank);
+/// - "stream_absent": the script opens a stream the game's files do not have (preparation
+///   writes every opened stream the game has);
+/// - "segment_absent": none of the sound's segments is in the streams the mission opens
+///   (preparation writes those streams whole, so the game does not have them there either);
+/// - "missing": everything else.
+fn stream_miss_cause(
+    content: &BattleContent,
+    objects: &[serde_json::Value],
+    sound: u32,
+    streams_cache: &mut BTreeMap<String, Option<BTreeSet<String>>>,
+) -> &'static str {
+    // A name's earliest definition wins, for the sound and for an Inherit parent (the loader's rule).
+    let named = |name: &str, before: usize| {
+        objects[..before].iter().position(|o| {
+            matches!(o["type"].as_str(), Some("SoundStreamProperties" | "SoundStream"))
+                && o["Name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+    };
+    let Some(at) = named(&format!("{sound:#010x}"), objects.len()) else {
+        return "missing";
+    };
+    let (mut stream, mut segments) = (objects[at].get("Stream"), objects[at].get("SegmentList"));
+    let mut cur = at;
+    for _ in 0..16 {
+        let Some(parent) = objects[cur]["Inherit"].as_str() else { break };
+        let Some(p) = named(parent, cur) else { break };
+        stream = stream.or_else(|| objects[p].get("Stream"));
+        segments = segments.or_else(|| objects[p].get("SegmentList"));
+        cur = p;
+    }
+    let Some(stream) = stream.and_then(serde_json::Value::as_str) else {
+        return if segments.is_none() { "template" } else { "missing" };
+    };
+    let live = content.content.battle.world.get("mission").and_then(|m| m.get("liveAudio"));
+    let mut opened: Vec<String> = Vec::new();
+    for key in ["streams", "appendedStreams"] {
+        for call in live.and_then(|l| l.get(key)).and_then(Value::as_array).unwrap_or(&[]) {
+            if let Some(name) = call.at(1).and_then(Value::as_str) {
+                opened.push(name.to_string());
+            }
+        }
+    }
+    let wanted = u32::from_str_radix(stream.trim_start_matches("0x"), 16).unwrap_or(0);
+    let Some(name) = opened.iter().find(|n| zero_hash(n) == wanted) else {
+        return "not_opened";
+    };
+    let mut prepared = |name: &str| {
+        streams_cache
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| {
+                let raw = content.textures.read(&format!("audio/streams/{name}.json")).ok()?;
+                let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+                Some(v["segments"].as_object()?.keys().map(|k| k.to_ascii_lowercase()).collect())
+            })
+            .clone()
+    };
+    if prepared(name).is_none() {
+        return "stream_absent";
+    }
+    let mut pool = BTreeSet::new();
+    for other in &opened {
+        pool.extend(prepared(other).unwrap_or_default());
+    }
+    let any = segments
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e[0].as_str())
+        .any(|s| pool.contains(&s.to_ascii_lowercase()));
+    if any { "missing" } else { "segment_absent" }
+}
+
 fn load_level_name(content: &BattleContent) -> Result<String, String> {
     let index: serde_json::Value =
         serde_json::from_slice(&content.textures.read("audio/index.json")?).map_err(|e| e.to_string())?;
@@ -1513,6 +1592,13 @@ fn swbf2_missing_sounds_census() {
     let mut total_tracks_missing = 0usize;
     let mut total_odf_missing = 0usize;
     let mut missing_by_prop: BTreeMap<String, usize> = BTreeMap::new();
+    let mut total_causes: BTreeMap<&'static str, usize> = BTreeMap::new();
+    // One row per unresolved stream sound, so each reference can be classified
+    // by cause against the prepared sound index and the game's own archives:
+    // mission, bank, sound name hash, resolved stream id (or -1), entry count.
+    let mut dump: Option<std::fs::File> = std::env::var("BFE_CENSUS_DUMP")
+        .ok()
+        .map(|path| std::fs::File::create(path).expect("create BFE_CENSUS_DUMP"));
 
     println!("\n=== 2005 MISSING SOUNDS CENSUS ===");
     for raw_spec in specs_env.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -1564,6 +1650,43 @@ fn swbf2_missing_sounds_census() {
             .filter(|s| s.kind == 4 && s.stream != NONE && !s.entries.is_empty())
             .count();
         let stream_miss = stream_total - stream_ok;
+        // Each unresolved stream sound by cause; "missing" is the only one the game plays.
+        let bank_objects: Vec<serde_json::Value> = content
+            .textures
+            .read(&format!("audio/{level}/sound.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v["objects"].as_array().cloned())
+            .unwrap_or_default();
+        let mut streams_cache = BTreeMap::new();
+        let mut causes: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let hash_of: std::collections::HashMap<usize, u32> =
+            p.sound_names.iter().map(|(hash, id)| (*id, *hash)).collect();
+        for (sid, s) in p.engine.sounds.iter().enumerate() {
+            if s.kind == 4 && (s.stream == NONE || s.entries.is_empty()) {
+                let hash = hash_of.get(&sid).copied().unwrap_or(0);
+                let cause = stream_miss_cause(&content, &bank_objects, hash, &mut streams_cache);
+                *causes.entry(cause).or_default() += 1;
+                *total_causes.entry(cause).or_default() += 1;
+                if let Some(file) = dump.as_mut() {
+                    use std::io::Write as _;
+                    let _ = writeln!(
+                        file,
+                        "{raw_spec}\t{level}\t{hash:#010x}\t{}\t{}\t{cause}",
+                        s.stream,
+                        s.entries.len()
+                    );
+                }
+            }
+        }
+        println!(
+            "CAUSES | {raw_spec:16} | missing={} | silent in the original: template={} not_opened={} stream_absent={} segment_absent={}",
+            causes.get("missing").unwrap_or(&0),
+            causes.get("template").unwrap_or(&0),
+            causes.get("not_opened").unwrap_or(&0),
+            causes.get("stream_absent").unwrap_or(&0),
+            causes.get("segment_absent").unwrap_or(&0),
+        );
 
         let bank_total = p.engine.sounds.iter().filter(|s| s.kind == 1).count();
         let bank_empty = p
@@ -1688,4 +1811,12 @@ fn swbf2_missing_sounds_census() {
         "CENSUS_TOTAL | missions={total_missions} stream_miss={total_stream_missing} bank_empty={total_bank_empty} reg_miss={total_regions_missing} trig_miss={total_triggers_missing} track_miss={total_tracks_missing} odf_miss={total_odf_missing}"
     );
     println!("ODF_MISS_BY_PROP | {missing_by_prop:?}");
+    println!(
+        "CAUSES_TOTAL | missing={} | silent in the original: template={} not_opened={} stream_absent={} segment_absent={}",
+        total_causes.get("missing").unwrap_or(&0),
+        total_causes.get("template").unwrap_or(&0),
+        total_causes.get("not_opened").unwrap_or(&0),
+        total_causes.get("stream_absent").unwrap_or(&0),
+        total_causes.get("segment_absent").unwrap_or(&0),
+    );
 }

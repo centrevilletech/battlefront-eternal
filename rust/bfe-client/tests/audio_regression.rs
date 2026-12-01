@@ -772,6 +772,77 @@ fn swbf1_six_map_audio_unchanged() {
 
 #[test]
 #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+fn swbf1_missing_sounds_census() {
+    use audio_control::engine::NONE;
+    use std::io::Write as _;
+
+    let root = std::env::var("BFE_CONTENT_DIR").expect("BFE_CONTENT_DIR");
+    let maps = std::env::var("BFE_AUDIO_MAPS").expect("BFE_AUDIO_MAPS (comma-separated map:side)");
+    let mut dump: Option<std::fs::File> = std::env::var("BFE_CENSUS_DUMP")
+        .ok()
+        .map(|path| std::fs::File::create(path).expect("create BFE_CENSUS_DUMP"));
+    let (mut total_missions, mut total_stream_missing, mut total_bank_empty) = (0usize, 0usize, 0usize);
+    println!("\n=== 2004 MISSING SOUNDS CENSUS ===");
+    for spec in maps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let parts: Vec<&str> = spec.split(':').collect();
+        let map = parts[0];
+        let side = parts.get(1).copied().unwrap_or("rep");
+        let args: Vec<String> = ["--local", map, &root, "--side", side, "--seed", "1", "--ai", "classic"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let options = Options::parse(&args, None).unwrap().unwrap();
+        let battle_prep = BattlePrepared::new(&options).unwrap();
+        let query = battle_prep.admission.query.clone();
+        let content = Loader::detect(&root).load(map, &query).unwrap();
+        let mission = content.content.battle.world.get("mission").unwrap().get("name").unwrap().as_str().unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&content.textures.read("audio/index.json").unwrap()).unwrap();
+        let level = index["missions"][mission].as_str().unwrap_or("?").to_string();
+        let sp = SoundPrepared::new(&content).unwrap();
+        let p = &sp.runtime.phase;
+        let stream_total = p.engine.sounds.iter().filter(|s| s.kind == 4).count();
+        let stream_ok = p
+            .engine
+            .sounds
+            .iter()
+            .filter(|s| s.kind == 4 && s.stream != NONE && !s.entries.is_empty())
+            .count();
+        let stream_miss = stream_total - stream_ok;
+        let bank_total = p.engine.sounds.iter().filter(|s| s.kind == 1).count();
+        let bank_empty = p.engine.sounds.iter().filter(|s| s.kind == 1 && s.entries.is_empty()).count();
+        if let Some(file) = dump.as_mut() {
+            let hash_of: std::collections::HashMap<usize, u32> =
+                p.sound_names.iter().map(|(hash, id)| (*id, *hash)).collect();
+            for (sid, s) in p.engine.sounds.iter().enumerate() {
+                if s.kind == 4 && (s.stream == NONE || s.entries.is_empty()) {
+                    let hash = hash_of.get(&sid).copied().unwrap_or(0);
+                    let _ = writeln!(file, "{spec}\t{level}\t{hash:#010x}\t{}\t{}", s.stream, s.entries.len());
+                }
+            }
+        }
+        println!(
+            "MAP | {:16} | bank={:8} | streams={} segs={:4} | stream_miss={:4}/{:4} bank_empty={:3}/{:3}",
+            spec,
+            level,
+            p.streams.definitions.len(),
+            p.streams.segments.len(),
+            stream_miss,
+            stream_total,
+            bank_empty,
+            bank_total,
+        );
+        total_missions += 1;
+        total_stream_missing += stream_miss;
+        total_bank_empty += bank_empty;
+    }
+    println!(
+        "CENSUS_TOTAL | missions={total_missions} stream_miss={total_stream_missing} bank_empty={total_bank_empty}"
+    );
+}
+
+#[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
 fn swbf1_low_reinforcements_threshold_crossing() {
     use audio_control::engine::{NONE, VOICE};
     use std::collections::BTreeSet;

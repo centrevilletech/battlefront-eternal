@@ -41,7 +41,7 @@ pub use scoreboard::{
     DetailsSubject, Flight, FlightPoint, LogoPlacement, MatchStateFlags, NetworkEntitySummary,
     NetworkPlayerRow, PersonalStatRow, PlayerListRow, RowCursor, ScoreButtonBox, ScoreRect,
     ScoreRow, ScoreboardAction, ScoreboardController, ScoreboardEvent, ScoreboardHitTarget,
-    ScoreboardInput, ScoreboardModel, ScoreboardPort, SlotRecord, SortMode, StatsPage,
+    ScoreboardInput, ScoreboardPad, ScoreboardModel, ScoreboardPort, SlotRecord, SortMode, StatsPage,
     StatsPageLayout, StatsPageRow, StatsPageRowsConfig, TabHold, TeamHeader, TeamSideLayout,
     TeamStatsLayout, TimedEntry, WorldScoreboardPort, ABOVE_PLAYER, AWARDS, AWARDS_ROWS, COLUMN,
     DETAILS_ROWS, DISPLAY_PAD, DOUBLE_CLICK, HEADER, HOLD, ICON, IDLE_QUIT, IDLE_STEP, PERSONAL,
@@ -685,6 +685,111 @@ mod tests {
         });
         ctrl.update(0.1, &mut port_mut, &surface, false, false);
         assert_eq!(ctrl.model.page, BoardPage::Details);
+    }
+
+    // The end table's DONE: Return (nothing pointed at, or the pointer on nothing), a click
+    // on it, the pad's back button and the 30 s idle clock; Return on a pointed control
+    // presses that control, and the pad's confirm and third button open AWARDS and DETAILS.
+    #[test]
+    fn test_scoreboard_end_table_done_by_key_pointer_and_pad() {
+        let surface = OwnedUiSurface::new(1024, 768);
+        let finished = || {
+            let mut port = sample_scoreboard_port();
+            port.can_restart = true;
+            port.state = MatchStateFlags { over: true, game_over: true, finished: true };
+            port
+        };
+        let open = |port: &mut WorldScoreboardPort| {
+            let mut ctrl = ScoreboardController::new(768.0);
+            ctrl.update(0.016, port, &surface, false, false);
+            assert_eq!(ctrl.model.state, BoardState::End);
+            ctrl
+        };
+        let enter = |ctrl: &mut ScoreboardController, port: &mut WorldScoreboardPort| {
+            let (model, view) = (&ctrl.model, &ctrl.view);
+            ctrl.input.key("Enter", true, false, true, true, |x, y| view.hit(x, y, model, port, &surface));
+            ctrl.input.key("Enter", false, false, true, true, |_, _| None);
+            ctrl.update(0.016, port, &surface, false, false);
+        };
+
+        // Return as the board opens: DONE, wherever the resting pointer is.
+        let mut port = finished();
+        let mut ctrl = open(&mut port);
+        enter(&mut ctrl, &mut port);
+        assert_eq!(port.restarted_count, 1);
+
+        // A held key's repeat presses nothing.
+        let mut port = finished();
+        let mut ctrl = open(&mut port);
+        ctrl.input.key("Enter", true, true, true, true, |_, _| None);
+        ctrl.update(0.016, &mut port, &surface, false, false);
+        assert_eq!(port.restarted_count, 0);
+
+        // The pointer moved onto DETAILS: Return presses it. On that page Return does not
+        // leave, and the pad's back returns to the table, then leaves.
+        let mut port = finished();
+        let mut ctrl = open(&mut port);
+        let details = (0..768)
+            .step_by(4)
+            .flat_map(|y| (0..1024).step_by(4).map(move |x| [f64::from(x), f64::from(y)]))
+            .find(|p| ctrl.view.hit(p[0], p[1], &ctrl.model, &port, &surface) == Some(ScoreboardHitTarget::Details))
+            .expect("the end table has DETAILS");
+        ctrl.input.move_cursor(details[0], details[1]);
+        enter(&mut ctrl, &mut port);
+        assert_eq!((ctrl.model.page, port.restarted_count), (BoardPage::Details, 0));
+        ctrl.input.move_cursor(1.0, 1.0);
+        enter(&mut ctrl, &mut port);
+        assert_eq!((ctrl.model.page, port.restarted_count), (BoardPage::Details, 0));
+        assert!(ctrl.pad(ScoreboardPad::Back, &mut port, 768.0));
+        assert_eq!((ctrl.model.page, port.restarted_count), (BoardPage::Table, 0));
+        // The pointer on nothing: Return is DONE.
+        ctrl.input.move_cursor(2.0, 2.0);
+        enter(&mut ctrl, &mut port);
+        assert_eq!(port.restarted_count, 1);
+
+        // A click on DONE.
+        let mut port = finished();
+        let mut ctrl = open(&mut port);
+        let done = (0..768)
+            .step_by(4)
+            .flat_map(|y| (0..1024).step_by(4).map(move |x| [f64::from(x), f64::from(y)]))
+            .find(|p| ctrl.view.hit(p[0], p[1], &ctrl.model, &port, &surface) == Some(ScoreboardHitTarget::Done))
+            .expect("the end table has DONE");
+        ctrl.input.move_cursor(done[0], done[1]);
+        let (model, view) = (&ctrl.model, &ctrl.view);
+        ctrl.input.button(0, true, true, |x, y| view.hit(x, y, model, &port, &surface));
+        ctrl.update(0.016, &mut port, &surface, false, false);
+        assert_eq!(port.restarted_count, 1);
+
+        // The pad: confirm is AWARDS, back leaves it and then is DONE, the third DETAILS.
+        let mut port = finished();
+        let mut ctrl = open(&mut port);
+        assert!(ctrl.pad(ScoreboardPad::Confirm, &mut port, 768.0));
+        assert_eq!(ctrl.model.page, BoardPage::Awards);
+        assert!(ctrl.pad(ScoreboardPad::Back, &mut port, 768.0));
+        assert!(ctrl.pad(ScoreboardPad::Details, &mut port, 768.0));
+        assert_eq!(ctrl.model.page, BoardPage::Details);
+        assert!(ctrl.pad(ScoreboardPad::Back, &mut port, 768.0));
+        assert!(ctrl.pad(ScoreboardPad::Back, &mut port, 768.0));
+        assert_eq!(port.restarted_count, 1);
+
+        // The table during play keeps the pad's buttons.
+        let mut port = sample_scoreboard_port();
+        let mut ctrl = ScoreboardController::new(768.0);
+        assert!(ctrl.peek(&port, &surface, false, false));
+        assert!(!ctrl.pad(ScoreboardPad::Back, &mut port, 768.0));
+
+        // Left alone, it leaves after 30 s.
+        let mut port = finished();
+        let mut ctrl = open(&mut port);
+        for _ in 0..59 {
+            ctrl.update(0.5, &mut port, &surface, false, false);
+        }
+        assert_eq!(port.restarted_count, 0);
+        for _ in 0..3 {
+            ctrl.update(0.5, &mut port, &surface, false, false);
+        }
+        assert_eq!(port.restarted_count, 1);
     }
 
     // ------------------------------------------------------------------------

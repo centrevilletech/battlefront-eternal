@@ -28,6 +28,7 @@ mod replays;
 mod replay_browser;
 mod replay_seek;
 mod loading;
+mod curtain;
 mod folder_dialog;
 mod gpu_probe;
 mod host_check;
@@ -47,6 +48,7 @@ mod slint_pictures;
 mod slint_setup;
 mod slint_ui;
 mod sound_repair;
+mod content_additions;
 mod optional_later;
 mod sound_stage;
 mod slint_options;
@@ -435,6 +437,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         host_controller,
         host_watch: host_watch::HostWatch::default(),
         sound_session: None,
+        additions: Default::default(),
         later: None,
         later_resting: false,
         later_reload: None,
@@ -490,6 +493,10 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         paced: false,
         swap_waits: false,
         loading_drawn: 0.,
+        curtain: curtain::Curtain::default(),
+        held_shell: None,
+        held_battle: None,
+        music_rise: false,
         wayland: false,
         last_chance: Instant::now(),
         last_present: Instant::now(),
@@ -605,6 +612,8 @@ struct StandaloneWindowApp {
     /// The hosted server's status as the Host Server screen last read it.
     host_watch: host_watch::HostWatch,
     sound_session: Option<bfe_desktop::prepare::PrepareSession>,
+    /// Files added to prepared content since it was prepared, added in the menus.
+    additions: content_additions::Additions,
     /// The optional work PLAY NOW left for later, running while the player is in the menus.
     later: Option<optional_later::Later>,
     /// The optional work ended without finishing this session (or was far too slow before): the
@@ -693,6 +702,13 @@ struct StandaloneWindowApp {
     swap_waits: bool,
     /// What drawing and presenting the last battle loading frame took (s).
     loading_drawn: f64,
+    /// The window's fade through black between menus, loading screen and battle, and the change it
+    /// holds until the window is black (none while a scripted gate or smoke run drives the window).
+    curtain: curtain::Curtain,
+    held_shell: Option<ShellTransition>,
+    held_battle: Option<BattleTransition>,
+    /// The menu music comes back up out of the fade once the menus draw again.
+    music_rise: bool,
     /// A Wayland surface, whose compositor says when a frame can be shown.
     wayland: bool,
     /// The last chance to present a frame and the last frame presented.
@@ -769,11 +785,14 @@ impl StandaloneWindowApp {
 
     fn text_field(&mut self) -> Option<(&'static str, &mut String, usize)> {
         match &mut self.state {
-            AppState::Battle(battle) if battle.chat.is_open() => Some((
-                "chat",
-                &mut battle.chat.draft,
-                bfe_battle_ui::chat::CHAT_LIMIT,
-            )),
+            AppState::Battle(battle) if battle.chat.is_open() => {
+                let limit = if battle.authority.family() == bfe_family::GameFamily::Swbf2 {
+                    bfe_battle_ui::chat::SWBF2_CHAT_LIMIT
+                } else {
+                    bfe_battle_ui::chat::CHAT_LIMIT
+                };
+                Some(("chat", &mut battle.chat.draft, limit))
+            }
             _ => None,
         }
     }
@@ -1099,11 +1118,19 @@ impl StandaloneWindowApp {
             && self.sound_content.is_none()
             && !self.in_battle;
         if !in_menus {
+            self.additions.stop();
             if let Some(later) = self.later.take() {
                 later.session.note("paused: the menus were left; the next visit to the menus continues it");
                 eprintln!("optional work: paused ({} left the menus)", later.family.as_str());
             }
             return;
+        }
+        // Files added since the content was prepared come first: seconds of work, under the
+        // preparation's lock like the optional work.
+        if let Some(folder) = content.as_ref().filter(|_| self.later.is_none() && self.later_reload.is_none()) {
+            if self.additions.step(folder, &self.settings) {
+                return;
+            }
         }
         if let Some(later) = &mut self.later {
             let Some(finished) = later.poll() else {
@@ -2775,6 +2802,19 @@ impl StandaloneWindowApp {
         let Some(transition) = transition else {
             return;
         };
+        // Going into a battle: the menus fade to black (their music with them) before the
+        // loading screen comes up out of black.
+        let into_battle = matches!(
+            transition,
+            ShellTransition::StartInstantAction(_) | ShellTransition::StartOnline(_) | ShellTransition::StartHost(..)
+        );
+        if into_battle && self.fades() && !self.curtain.closed() {
+            if self.held_shell.is_none() {
+                self.held_shell = Some(transition);
+                self.dip_menu_music(0., curtain::CLOSE);
+            }
+            return;
+        }
         match transition {
             ShellTransition::PlayReplay(path) => {
                 match replays::ScorePlayback::open(&path) {
@@ -3013,6 +3053,29 @@ impl StandaloneWindowApp {
 
     /// Advances the active [`AppState`] by one frame, renders into the offscreen FBO,
     /// blits to the window surface, and checks for OpenGL errors.
+    /// The window fades between screens, except under a scripted gate or smoke run (their pictures
+    /// and frame counts are fixed).
+    fn fades(&self) -> bool {
+        self.gate.is_none() && self.platform_smoke.is_none()
+    }
+
+    /// The fade's black over everything the window draws.
+    fn show_curtain(&self) {
+        if let Some(ui) = &self.slint_ui {
+            ui.root.set_curtain(self.curtain.level() as f32);
+        }
+    }
+
+    /// The menu music's level under the fade: down with the picture before a battle, back up
+    /// once the menus are back.
+    fn dip_menu_music(&self, level: f64, seconds: f64) {
+        if let Ok(mut guard) = self.audio_router.shell.lock() {
+            if let Some(mixer) = guard.as_mut() {
+                mixer.fade_bus("shellmusic", level, seconds);
+            }
+        }
+    }
+
     fn step_frame(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let elapsed_dt = (now - self.last_frame).as_secs_f64();
@@ -3035,6 +3098,24 @@ impl StandaloneWindowApp {
             AppState::Battle(_) => frame_log::Phase::Play,
             _ => frame_log::Phase::Other,
         };
+        // The window's fade: toward black while a change waits for it, else back up out of black
+        // (a loading screen steps its own, by its clock).
+        if !self.fades() {
+            self.curtain = curtain::Curtain::default();
+        } else if !matches!(self.state, AppState::BattleLoading { .. }) {
+            let close = match &self.state {
+                AppState::Shell => self.held_shell.is_some(),
+                AppState::Battle(_) => self.held_battle.is_some(),
+                _ => false,
+            };
+            self.curtain.step(close, elapsed_dt);
+        }
+        self.show_curtain();
+        // A menu row under the resting pointer is highlighted as the menus come up out of black:
+        // no tick for it (back from a battle it clicked twice as the menus appeared).
+        if let Some(shell) = &mut self.shell {
+            shell.app.quiet_selection = self.curtain.level() > 0.;
+        }
 
         // RESOLUTION: count down an untried choice's 15 seconds, then put the chosen mode on the display
         // while full screen and focused (the desktop's otherwise).
@@ -3476,7 +3557,19 @@ impl StandaloneWindowApp {
                     if let Some(bench) = &mut self.bench {
                         transition = bench.launch(self.shell.as_ref().map(|shell| &shell.core.gl)).or(transition);
                     }
+                    // A change held for the fade is made once the window is black; nothing else starts meanwhile.
+                    let released = self.held_shell.is_some() && self.curtain.closed();
+                    if self.held_shell.is_some() {
+                        transition = if released { self.held_shell.take() } else { None };
+                    }
+                    if std::mem::take(&mut self.music_rise) {
+                        self.dip_menu_music(1., curtain::OPEN);
+                    }
                     self.apply_shell_transition(transition, event_loop);
+                    // A held battle that could not start leaves the menus: their music comes back up.
+                    if released && matches!(self.state, AppState::Shell) {
+                        self.music_rise = true;
+                    }
                     if let (Some(smoke), Some(shell), Some(context)) =
                         (&mut self.platform_smoke, &mut self.shell, &self.context)
                     {
@@ -3622,22 +3715,51 @@ impl StandaloneWindowApp {
                     let frame = if let Some(shell) = &mut self.shell {
                         if let Some((family, map)) = work.map.take() {
                             match family {
+                                // First named now (a join): the planet screen from its start, with
+                                // its sounds, out of black.
+                                bfe_family::GameFamily::Swbf1 if shell.loading_map_unknown() => {
+                                    shell.prepare_map_loading(&map, &self.audio_router)
+                                }
                                 bfe_family::GameFamily::Swbf1 => shell.retarget_map_loading(&map),
                                 // A client without the 2005 game's data (one that sits the battle
                                 // out) keeps the loading screen it shows: the sit-out needs none.
                                 bfe_family::GameFamily::Swbf2 => {
-                                    if let Err(error) = shell.prepare_family_loading(family, &map, &self.audio_router) {
+                                    // Already up (the next battle of a rotation): its clock runs on.
+                                    let failed = if shell.shows_map_load(&map) {
+                                        None
+                                    } else {
+                                        shell.prepare_family_loading(family, &map, &self.audio_router).err()
+                                    };
+                                    if let Some(error) = failed {
                                         eprintln!("battle loading: no Battlefront II loading screen here ({error}); the current one stays");
+                                        shell.name_loading_map(&map);
                                     }
                                 }
+                            }
+                        }
+                        // The loading screen comes up out of black, and goes back to black over its last
+                        // half second once the battle is ready (the battle comes up out of black).
+                        let fades = self.gate.is_none() && self.platform_smoke.is_none();
+                        let ready = work.ready();
+                        let left = shell.battle_loading_left();
+                        // A join stays black until the server names its battle (a 2005 battle showed the
+                        // 2004 backdrop for a moment), for a few seconds at most.
+                        let unknown = shell.loading_map_unknown() && shell.loading_time < curtain::UNNAMED;
+                        if fades {
+                            self.curtain.step(unknown || (ready && left < curtain::CLOSE), elapsed_dt);
+                            if left >= 0. {
+                                self.curtain.at_least(curtain::Curtain::loading_end(left, ready));
                             }
                         }
                         shell.draw_battle_loading(dt);
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell(shell, false);
+                            ui.root.set_curtain(self.curtain.level() as f32);
                         }
-                        handover =
-                            work.handover(shell.battle_loading_complete(), &self.audio_router);
+                        handover = work.handover(
+                            shell.battle_loading_complete() && (!fades || self.curtain.closed()),
+                            &self.audio_router,
+                        );
                         if matches!(handover, Some(loading::Handover::Battle(_))) {
                             eprintln!(
                                 "battle loading: frames={} peakFrameMs={:.3} elapsed={:.3}s",
@@ -3793,7 +3915,13 @@ impl StandaloneWindowApp {
                     // that returns before drawing keeps the canvas.
                     battle.direct_allowed = self.platform_smoke.is_none()
                         && self.gate.as_ref().is_none_or(|gate| gate.allows_direct())
-                        && self.slint_ui.as_ref().is_some_and(|ui| !ui.battle_overlay_visible());
+                        && self.slint_ui.as_ref().is_some_and(|ui| !ui.battle_overlay_visible())
+                        // The fade is drawn over the battle by the interface layer.
+                        && self.curtain.level() == 0.;
+                    // The battle's sound goes down and comes up with the fade.
+                    if let Some(replicas) = &mut battle.scene.online {
+                        replicas.sound.set_fade(1. - self.curtain.level());
+                    }
                     battle.scene.set_direct(false);
                     let stepped = Instant::now();
                     let hitch_step = bfe_render::hitch::span("battle step and draw");
@@ -3901,6 +4029,20 @@ impl StandaloneWindowApp {
                         bench::drawn_menu("pause", "pause", "", step_ms, present_ms);
                     }
 
+                    // Leaving the battle (the next battle, a restart, the menus): it fades to black first, the
+                    // battle going on meanwhile; the change is made once the window is black. Closing the
+                    // program and sitting a battle out do not wait.
+                    let fades = self.gate.is_none() && self.platform_smoke.is_none();
+                    let transition = match transition {
+                        Some(t) if fades && !matches!(t, BattleTransition::ExitToWindows | BattleTransition::SitOutOnline) => {
+                            if self.held_battle.is_none() {
+                                self.held_battle = Some(t);
+                            }
+                            None
+                        }
+                        other => other,
+                    };
+                    let transition = transition.or_else(|| if self.curtain.closed() { self.held_battle.take() } else { None });
                     if let Some(t) = transition {
                         self.pad.silence();
                         self.close_departing_battle_options();
@@ -3965,6 +4107,14 @@ impl StandaloneWindowApp {
                             // and transition back to `AppState::Shell`.
                             BattleTransition::QuitToMainMenu => {
                                 self.restore_shell_audio(&content_dir);
+                                // The menu music comes up with the menus out of the fade.
+                                if fades {
+                                    self.dip_menu_music(0., 0.);
+                                    self.music_rise = true;
+                                }
+                                if let Some(shell) = &mut self.shell {
+                                    shell.app.restart_menu_music();
+                                }
                                 if let Some(shell) = &mut self.shell {
                                     shell.app.settings.menu_theme=self.settings.player.shell.menu_theme.clone();
                                     shell.app.stack = vec![ScreenId::Main];
@@ -3991,7 +4141,15 @@ impl StandaloneWindowApp {
                             }
                             BattleTransition::NextOnlineBattle { launch } => {
                                 if let Some(shell) = &mut self.shell {
-                                    shell.prepare_map_loading(&launch.map, &self.audio_router);
+                                    // The announced battle's own game's loading screen at once: a 2005
+                                    // battle showed the 2004 planet screen (and its first sound) for a
+                                    // moment before its own replaced it.
+                                    let own = launch.family == bfe_family::GameFamily::Swbf2
+                                        && !launch.map.is_empty()
+                                        && shell.prepare_family_loading(launch.family, &launch.map, &self.audio_router).is_ok();
+                                    if !own {
+                                        shell.prepare_map_loading(&launch.map, &self.audio_router);
+                                    }
                                 }
                                 self.state = AppState::BattleLoading {
                                     target: BattleLoadTarget::Online { launch },
@@ -4010,6 +4168,13 @@ impl StandaloneWindowApp {
                                     }
                                 }
                                 self.restore_shell_audio(&content_dir);
+                                if fades {
+                                    self.dip_menu_music(0., 0.);
+                                    self.music_rise = true;
+                                }
+                                if let Some(shell) = &mut self.shell {
+                                    shell.app.restart_menu_music();
+                                }
                                 let joined = match &self.state {
                                     AppState::Battle(battle) => battle.online_launch().cloned(),
                                     _ => None,

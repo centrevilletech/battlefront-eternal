@@ -337,7 +337,11 @@ impl FirstPerson {
         } else {
             self.action = NONE;
             self.tossing = false;
-            slot = if self.holding != NONE && weapons[self.holding].reloading {
+            // A thrown weapon whose throw has left the hand empty keeps the
+            // arms down, out of view, until the gun comes back.
+            slot = if self.holding != NONE && weapons[self.holding].hand_empty {
+                HANDS_DOWN
+            } else if self.holding != NONE && weapons[self.holding].reloading {
                 RELOAD
             } else if self.forced_slot != NONE {
                 self.forced_slot
@@ -399,5 +403,38 @@ impl FirstPerson {
         if let Some(i) = rig.root_bone {
             rig.tree.node_mut(rig.bones[i]).position.set(0.0, 0.0, 0.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip() -> DisplayClip {
+        let sample = crate::Clip { frames: 2, fps: 30.0, root_motion: false, tracks: vec![-1], data: Vec::new() };
+        DisplayClip { sample, duration: 1.0 / 30.0, speed: 0.0, idle: false }
+    }
+
+    /// The slot the arms settle in after two seconds of holding weapon 1.
+    fn settled(hand_empty: bool) -> usize {
+        let skeleton = Skeleton { names: vec!["root".into()], parents: vec![-1], bind: vec![TransformNode::default()] };
+        let mut rig = Rig::new(&skeleton, Matrix4::default());
+        let tables = Tables { sets: vec![[0, 1, 2, 3, 4, 5, 6, 7, 8]; 3], forced_set: None };
+        let clips: Vec<DisplayClip> = (0..9).map(|_| clip()).collect();
+        let weapons = [Weapon { set: 0, ..Weapon::default() }, Weapon { set: 2, hand_empty, model: 1, ..Weapon::default() }];
+        let state = SoldierState { yaw: 0.0, pitch: 0.0, velocity: Vector3::new(0.0, 0.0, 0.0), posture: 0, air: 0, dive: 0.0, dive_time: 0.0 };
+        let mut arms = FirstPerson::new(&rig);
+        for _ in 0..120 {
+            arms.update(1.0 / 60.0, true, false, &state, 1, &mut rig, &tables, &clips, &weapons);
+        }
+        arms.slot
+    }
+
+    #[test]
+    fn an_emptied_thrown_weapon_keeps_the_arms_down() {
+        // The stock 2004 view is empty from the throw until the gun comes
+        // back: the arms stay down while the thrown weapon's hand is empty.
+        assert_eq!(settled(true), HANDS_DOWN);
+        assert_eq!(settled(false), IDLE);
     }
 }

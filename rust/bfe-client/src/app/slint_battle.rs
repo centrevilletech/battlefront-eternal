@@ -295,7 +295,10 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         ChatChannel::Team => slint::Color::from_rgb_u8(80, 255, 112),
         ChatChannel::Server => slint::Color::from_rgb_u8(96, 184, 255),
     };
-    let open = battle.chat.is_open();
+    // The 2005 HUD lists chat with its kill messages and draws its own entry line; this
+    // box shows it only over that game's other screens.
+    let shown = !battle.hud_lists_chat;
+    let open = shown && battle.chat.is_open();
     if open && (!bm.get_chat_open() || bm.get_chat_draft().as_str() != battle.chat.draft) {
         bm.set_chat_caret_visible(true);
         let weak = root.as_weak();
@@ -309,12 +312,23 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         lists.chat_caret.stop();
     }
     bm.set_chat_open(open);
+    // Over a 2005 board the box keeps to the strip under the tables; the end display's fade
+    // darkens it with everything else.
+    let band = battle.hud_chat_band.map(|band| band.map(|n| n as f32));
+    bm.set_chat_in_band(band.is_some());
+    if let Some([x, y, width, height]) = band {
+        bm.set_chat_band_x(x);
+        bm.set_chat_band_y(y);
+        bm.set_chat_band_width(width);
+        bm.set_chat_band_height(height);
+    }
+    bm.set_chat_opacity(1. - battle.hud_end_darkness.clamp(0., 1.));
     bm.set_chat_draft(battle.chat.draft.as_str().into());
     let channel = battle.chat.active_channel.unwrap_or(ChatChannel::Global);
     bm.set_chat_prompt(channel.prompt().into());
     bm.set_chat_color(color(channel));
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
-        .filter(|message| open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0)
+        .filter(|message| shown && (open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0))
         .map(|message| BattleChatLine {
             text: message.formatted_line().into(),
             color: color(message.channel),
@@ -965,7 +979,7 @@ pub(super) fn drain_battle_actions(
                         ScoreboardAction::Back => current != BoardPage::Table,
                         ScoreboardAction::Details => current != BoardPage::Details,
                         ScoreboardAction::Awards => current != BoardPage::Awards,
-                        ScoreboardAction::Done => false,
+                        ScoreboardAction::Done | ScoreboardAction::Accept => false,
                     };
                     if valid {
                         battle.scoreboard_ctrl.act(

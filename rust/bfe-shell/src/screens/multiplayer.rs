@@ -57,6 +57,22 @@ impl MultiplayerKind {
     }
 }
 
+/// The longest server name the online directory lists, counted as it counts: in UTF-16 units
+/// (a character outside the Basic Multilingual Plane, such as most emoji, counts twice). A
+/// longer name is refused there and the server is not listed at all.
+pub const SERVER_NAME_MAX_UNITS: usize = 80;
+
+/// `name` cut to the longest prefix of whole characters the directory accepts.
+pub fn clip_server_name(name: &str) -> String {
+    let mut units = 0;
+    name.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= SERVER_NAME_MAX_UNITS
+        })
+        .collect()
+}
+
 /// The HOST A BATTLE form's choices,
 /// mapped to `bfe_desktop::host::HostOptions` when the hosted server starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1484,6 +1500,20 @@ pub fn default_server_browser() -> ServerBrowser {
 
 #[cfg(test)]
 mod endpoint_tests {
+    #[test]
+    fn server_names_are_clipped_as_the_directory_counts() {
+        let plain = "a".repeat(90);
+        assert_eq!(clip_server_name(&plain).len(), 80);
+        let wide = "\u{6226}".repeat(90);
+        assert_eq!(clip_server_name(&wide).chars().count(), 80);
+        // An emoji is two units: 39 of them and one more letter fill the 80.
+        let astral = format!("{}xy", "\u{1F680}".repeat(39));
+        assert_eq!(clip_server_name(&astral), format!("{}xy", "\u{1F680}".repeat(39)));
+        let over = "\u{1F680}".repeat(41);
+        assert_eq!(clip_server_name(&over).chars().count(), 40);
+        assert_eq!(clip_server_name("Short"), "Short");
+    }
+
     use super::*;
     #[test]
     fn lan_join_keeps_advertised_port_and_brackets_ipv6() {

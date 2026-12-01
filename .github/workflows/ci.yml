@@ -51,23 +51,23 @@ jobs:
       - name: Install Rust toolchain
         run: bash build/ci/install-rust.sh
 
-      - name: Cache Cargo registry and build target
-        uses: actions/cache@v6
+      - name: Restore compiled dependencies
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            rust/target/
-          key: cargo-linux-x64-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: |
-            cargo-linux-x64-${{ hashFiles('rust/rust-toolchain.toml') }}-
+          name: linux-x64
 
       - name: Check generated Rust files
         run: bash build/ci/check-generated.sh
 
       - name: Run Linux native lint, tests, and startup checks
         run: bash build/ci/linux.sh
+
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
 
   linux-arm64:
     name: Linux Native (arm64)
@@ -91,22 +91,28 @@ jobs:
       - name: Install Rust toolchain
         run: bash build/ci/install-rust.sh --minimal
 
-      - name: Cache Cargo registry and build target
-        uses: actions/cache@v6
+      - name: Restore compiled dependencies
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            rust/target/
-          key: cargo-linux-arm64-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: |
-            cargo-linux-arm64-${{ hashFiles('rust/rust-toolchain.toml') }}-
+          name: linux-arm64
 
       - name: Run arm64 native determinism gate and workspace tests
         run: bash build/ci/linux-arm64.sh
 
+      # Before the release build, whose own dependencies no pull request could use.
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
+
+      # A pull request's build has the release profile's optimisation without its link-time
+      # optimisation, which takes three times as long; main builds the app as it ships.
       - name: Build release client for the ARM64 app smoke
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'true' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
         run: cargo build --manifest-path rust/Cargo.toml --locked --release -p bfe-client --bin bfe-client
 
       - name: Run release app on ARM64 llvmpipe
@@ -124,7 +130,7 @@ jobs:
     name: Windows Native (x86_64 MSVC)
     if: ${{ inputs.package_run_id == '' }}
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
         with:
@@ -136,17 +142,11 @@ jobs:
           CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
         run: bash build/ci/install-rust.sh --minimal
 
-      - name: Cache Cargo registry and build target
-        uses: actions/cache@v6
+      - name: Restore compiled dependencies
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            rust/target/
-          key: cargo-windows-x64-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: |
-            cargo-windows-x64-${{ hashFiles('rust/rust-toolchain.toml') }}-
+          name: windows-x64
 
       - name: Build and test Windows native crates
         shell: bash
@@ -154,9 +154,44 @@ jobs:
           CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
         run: bash build/ci/windows.sh
 
-      - name: Build release client for the Windows app smoke
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
+
+  # A job of its own, beside the tests: the release build alone took 19 to 33 minutes, and the
+  # tests' job passed its time limit with it.
+  windows-app:
+    name: Windows App (x86_64 MSVC)
+    if: ${{ inputs.package_run_id == '' }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
         shell: bash
-        run: cargo build --manifest-path rust/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p bfe-client --bin bfe-client
+        env:
+          CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+        run: bash build/ci/install-rust.sh --minimal
+
+      # A pull request's build has the release profile's optimisation without its link-time
+      # optimisation, which takes three times as long; main builds the programs as they ship.
+      # Both programs are built without any test dependency's features.
+      - name: Build release client and server for the Windows app smoke
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'true' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --locked --release --target x86_64-pc-windows-msvc \
+            -p bfe-client -p bfe-server --bin bfe-client --bin bfeserver
+          version="$(rust/target/x86_64-pc-windows-msvc/release/bfeserver.exe --version)"
+          echo "bfeserver version: ${version}"
+          [[ "${version}" == bfeserver* ]]
 
       - name: Install pinned and hash-checked Mesa llvmpipe
         shell: pwsh
@@ -179,7 +214,7 @@ jobs:
     if: ${{ inputs.package_run_id == '' }}
     # GitHub's standard Apple silicon runner: three cores, 7 GB of memory.
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -190,17 +225,11 @@ jobs:
           CARGO_BUILD_TARGET: aarch64-apple-darwin
         run: bash build/ci/install-rust.sh
 
-      - name: Cache Cargo registry and build target
-        uses: actions/cache@v6
+      - name: Restore compiled dependencies
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            rust/target/
-          key: cargo-macos-arm64-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: |
-            cargo-macos-arm64-${{ hashFiles('rust/rust-toolchain.toml') }}-
+          name: macos-arm64
 
       - name: Cache toolchain downloads (mac-arm64)
         uses: actions/cache@v6
@@ -219,6 +248,37 @@ jobs:
           BFE_FFMPEG_DIR: ${{ github.workspace }}/toolchain/mac-arm64/bin
           BFE_TOOLCHAIN_FFMPEG: "1"
         run: bash build/ci/macos.sh
+
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
+
+  # A job of its own, beside the tests: after them it ran into the tests' time limit.
+  macos-package:
+    name: macOS Package (arm64)
+    if: ${{ inputs.package_run_id == '' }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        env:
+          CARGO_BUILD_TARGET: aarch64-apple-darwin
+        run: bash build/ci/install-rust.sh --minimal
+
+      - name: Cache toolchain downloads (mac-arm64)
+        uses: actions/cache@v6
+        with:
+          path: toolchain/.downloads
+          key: toolchain-mac-arm64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
+
+      - name: Fetch pinned content preparation toolchain (mac-arm64)
+        run: python3 build/native/fetch-toolchain.py mac arm64
 
       # The release profile's LTO link needs more memory than this runner has; the release
       # workflow builds the shipped programs. This build checks the package that holds them.
@@ -291,21 +351,15 @@ jobs:
       - name: Install Rust toolchain
         run: bash build/ci/install-rust.sh --minimal
 
-      - name: Cache Cargo registry and build target
-        uses: actions/cache@v6
+      # The x86_64 tests' cache, built with the same profile; this job saves none of its own.
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/restore-cargo-deps
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            rust/target/
-          key: cargo-smoke-linux-x64-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-          restore-keys: |
-            cargo-smoke-linux-x64-${{ hashFiles('rust/rust-toolchain.toml') }}-
-            cargo-linux-x64-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-            cargo-linux-x64-${{ hashFiles('rust/rust-toolchain.toml') }}-
+          name: linux-x64
 
       - name: Build native renderer smoke binary
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           cargo build --manifest-path rust/Cargo.toml --locked -p bfe-client --bin render-smoke
 

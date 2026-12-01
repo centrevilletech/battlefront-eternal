@@ -522,6 +522,13 @@ seconds of progress in the window title. The menu remains available, and
 maintenance. It resumes unfinished work at the next launch. Read-only
 content remains playable.
 
+A file added to prepared content by a later release, where one quick tool
+makes it from the game copy, is added without preparing again: in the menus,
+once a launch, the client runs `prepare.py --additions`, which runs no
+preparation step and leaves `.prepare.json` as it is
+(`logs/additions.log`). The one such file is the 2004 end of battle's
+picture ([scoreboard.md](scoreboard.md#the-battles-end)).
+
 **Enhanced sound** is a choice on the confirm screen, on unless the player
 turns it off (`enhancedSound` in `desktop-settings.json`). It is the
 original sound resampled and sharpened for modern speakers

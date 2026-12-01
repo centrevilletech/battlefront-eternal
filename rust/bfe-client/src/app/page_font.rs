@@ -84,6 +84,42 @@ mod tests {
         width + 2. * 1.4 * size
     }
 
+    // The main menu's two rows to a line (button.slint's compact label, main.slint's column
+    // and gap) keep their labels inside their half in every look at every window size.
+    #[test]
+    fn rows_sharing_a_line_keep_their_labels_inside_their_half() {
+        let load = |bytes: &[u8]| fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap();
+        let w700 = load(include_bytes!("../../assets/fonts/saira-700.ttf"));
+        let w800 = load(include_bytes!("../../assets/fonts/saira-800.ttf"));
+        let w800n = load(include_bytes!("../../assets/fonts/saira-800-normal.ttf"));
+        let sizes: [(f32, f32); 10] = [
+            (640., 360.), (640., 480.), (800., 600.), (1024., 768.), (1280., 720.), (1280., 800.),
+            (1600., 900.), (1600., 1200.), (1920., 1080.), (2560., 1440.),
+        ];
+        for (vw, vh) in sizes {
+            // The column is never narrower than this (its widest row only widens it).
+            let column = f32::min(f32::max(f32::min(400., 0.3 * vw) - 16., 360.), 0.86 * vw - 16.);
+            let half = (column - f32::max(6., f32::clamp(0.009 * vh, 3., 11.))) / 2.;
+            let bf2_size = (2.2 * vh / 100.).clamp(15., 23.);
+            for label in ["EXPORT CONTENT", "IMPORT CONTENT", "GAME CONTENT", "ADD A GAME"] {
+                let bf2_label = bfe_ui::format_label(label, false);
+                // button_width pads 1.4 em a side; a compact button pads 0.6 em.
+                let compact = |font: &fontdue::Font, text: &str, base: f32, tracking: f32| {
+                    let size = base * 0.82;
+                    button_width(font, text, size, f32::min(tracking, 0.12)) - 1.6 * size
+                };
+                for (look, width) in [
+                    ("bf1", compact(&w700, label, 16., 0.16)),
+                    ("eternal", compact(&w700, label, 16., 0.24)),
+                    ("bf2", compact(&w800, &bf2_label, bf2_size, 0.02)),
+                    ("bf2", compact(&w800n, &bf2_label, bf2_size, 0.02)),
+                ] {
+                    assert!(width <= half, "{label} in {look} at {vw}x{vh}: {width} > {half}");
+                }
+            }
+        }
+    }
+
     // Every exit row ("EXIT TO ENDEAVOUROS" is the longest) fits the main and pause menus' column
     // in every look at every window size: the column grows to its widest row up to 86vw - 16px.
     // A name that could not would be shown as LINUX instead.

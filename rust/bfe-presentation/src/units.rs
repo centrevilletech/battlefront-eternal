@@ -16,6 +16,10 @@ use crate::layout::unit_limits::{
     ACTORS as MAX_ACTORS, COMMANDS as MAX_COMMANDS, NODES as MAX_NODES, WEAPONS as MAX_WEAPONS,
 };
 
+/// A WEAPON command's column saying the action plays on the whole body (a clip borrowed
+/// from the standing posture); the turn column is unused by that kind.
+pub const WEAPON_WHOLE_BODY: usize = c::TURN;
+
 #[derive(Deserialize)]
 pub struct Attachment {
     pub parent: u32,
@@ -496,6 +500,7 @@ impl Units {
                     cmd[c::ACTION] as u32,
                     index(cmd[c::CLIP]),
                     cmd[c::SHOOTING] != 0.0,
+                    cmd[WEAPON_WHOLE_BODY] != 0.0,
                 ),
                 k::END_WEAPON => a.animator.end_weapon_action(if cmd[c::ACTION] < 0.0 {
                     None

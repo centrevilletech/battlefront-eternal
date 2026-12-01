@@ -616,7 +616,8 @@ fn a_player_rotated_to_the_next_battle_is_shown_its_opening() {
     common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
     let query = "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli";
     let hint = |pair: &Pair| pair.receiver.mission_view.as_deref()
-        .is_some_and(|o| notices(o, None).iter().any(|(_, n)| n.starts_with("message") && n.contains("belfry.hint")));
+        // Current: the message list keeps a notice on after its span.
+        .is_some_and(|o| notices(o, None).iter().any(|(until, n)| *until > o.tick && n.starts_with("message") && n.contains("belfry.hint")));
     let mut first = Pair::start(&root, query, "yard");
     let mut shown = 0;
     for _ in 0..120 {

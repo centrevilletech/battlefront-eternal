@@ -58,6 +58,14 @@ export global BattleModel {
     in-out property <string> chat-draft;
     in-out property <color> chat-color: #ffff40;
     in-out property <bool> chat-caret-visible: true;
+    // A 2005 board is up: the chat box keeps to this band (logical pixels) so it covers none of it.
+    in-out property <bool> chat-in-band: false;
+    in-out property <length> chat-band-x;
+    in-out property <length> chat-band-y;
+    in-out property <length> chat-band-width;
+    in-out property <length> chat-band-height;
+    // The end display's fade darkens the chat box with the rest of the screen.
+    in-out property <float> chat-opacity: 1.0;
     in-out property <bool> page-spawn-look: false;
     in-out property <bool> page-score-look: false;
     in-out property <bool> spawn-visible: false;
@@ -996,9 +1004,26 @@ export component BattleScreen inherits Rectangle {
 
     background: transparent;
 
-    if BattleModel.chat-open || BattleModel.chat-lines.length > 0: BattleChat {
+    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && !BattleModel.chat-in-band: BattleChat {
         x: parent.width * 0.03;
         y: parent.height * 0.2;
+        opacity: BattleModel.chat-opacity;
+    }
+
+    // Over a 2005 board: the strip under the team tables, newest line and the entry at its foot,
+    // older lines cut off at its top, so the box covers none of the board.
+    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && BattleModel.chat-in-band: Rectangle {
+        x: BattleModel.chat-band-x;
+        y: BattleModel.chat-band-y;
+        width: BattleModel.chat-band-width;
+        height: BattleModel.chat-band-height;
+        clip: true;
+        opacity: BattleModel.chat-opacity;
+        BattleChat {
+            x: 0px;
+            y: parent.height - self.height;
+            width: parent.width;
+        }
     }
 
     if BattleModel.spawn-visible

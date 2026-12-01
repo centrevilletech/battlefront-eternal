@@ -21,7 +21,12 @@ use bfe_presentation::{
 use bfe_render::instances as draw;
 use three::Matrix4;
 use crate::app::page_battle::appearance::{self,Appearance};
+use crate::characters::near;
 const POOL: usize = lim::ACTORS;
+/// Where the frame block holds the camera's place.
+static CAMERA_AT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS.iter().position(|(name, _)| *name == "cameraPosition").unwrap_or(0)]
+});
 // FLASH_SCALE: the flash model's size at a muzzle.
 pub(super) const FLASH_SCALE: f64 = 0.6;
 
@@ -148,6 +153,9 @@ pub struct Looks {
     /// rocketEffects: Enhanced 2005 rockets, missiles, torpedoes and bombs and their
     /// explosions only when it says "enhanced".
     pub rockets: bool,
+    /// reticleEffects: the 2004 reticles drawn sharp at any size, with state motion, unless
+    /// it says "classic".
+    pub reticle: bool,
 }
 pub struct Replicas {
     /// A Space battle's rounds, hits, explosions, thrust and damage
@@ -171,6 +179,7 @@ pub struct Replicas {
     pub presented: presented::Presented,
     pub arcs: Box<super::lightning::Arcs>,
     jets: Box<super::jetpacks::Jetpacks>,
+    near_blends: near::Blends,
     pub rain: Option<Box<super::weather::Rain>>,
     pub snow: Option<Box<super::weather::Snow>>,
     pub steam: Option<Box<super::steam::Steam>>,
@@ -232,7 +241,7 @@ pub struct Replicas {
     family: bfe_family::GameFamily,
     preview_banks: Vec<usize>,
     preview_class: usize,
-    preview_rng: jsrt::rng::ClassicRandom,
+    preview_highlight: crate::characters::highlight::Highlight,
     preview_skin: glow::Texture,
     preview_held: Vec<Vec<Appearance>>,
     slots: Vec<Slot>,
@@ -399,9 +408,7 @@ impl Replicas {
             row[draw::REC_LOOK] = 1.;
             row[draw::REC_LOOK + 3] = 1.;
             let inverses: Vec<[f64;16]> = actor.bones.iter().map(|b| b.inverse.elements).collect();
-            let emote=content.content.body_clips.iter().find(|(name,_)|name==body_key)
-                .and_then(|(_,clips)|clips.list.iter().position(|c|c.name=="human_rifle_stand_idle_emote"));
-            let preview_animation=preview::Animation::new(&input,emote);
+            let preview_animation=preview::Animation::new(&input);
             let id = units.load(input);
             let mut preview = Box::new(Units::preview());
             let preview_content = preview.share(units.content(id));
@@ -521,9 +528,16 @@ impl Replicas {
         }
         // buildBody: a class's OverrideTexture re-skins its body.
         // A class the world can field but no body draws would fight unseen.
+        // In a 2005 battle the soldiers are the 2005 character player's (this registry keeps only
+        // the walkers) and the vehicles are drawn as vehicles: neither is this registry's to draw.
+        let drawn_elsewhere = |class: &bfe_content::defs::ClassDef| {
+            family == bfe_family::GameFamily::Swbf2
+                && (class.body.is_none()
+                    || class.record.get("base").and_then(bfe_content::Value::as_str) == Some("soldier"))
+        };
         for class in &defs.classes {
             if let Some(id) = class.registry_id {
-                if classes[id as usize].is_none() {
+                if classes[id as usize].is_none() && !drawn_elsewhere(class) {
                     eprintln!("native unit admission: class {}/{} has no body model; its units would not be drawn", defs.names.text(class.side), defs.names.text(class.name));
                 }
             }
@@ -716,7 +730,8 @@ impl Replicas {
         units.rider_sources.bind(&hulls.owner.sources, &turrets.owner.sources);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let hud = Box::new(hud.admit(bridge, textures, solid, size)?);
+        let mut hud = Box::new(hud.admit(bridge, textures, solid, size)?);
+        hud.draw_reticles(bridge, renderer);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         // The jetpacks' floats sit after the particles', before the arcs'.
@@ -853,6 +868,7 @@ impl Replicas {
             steam,
             fountains,
             trails,
+            near_blends: Default::default(),
             rollers: Vec::with_capacity(16),
             hidden_crew: Vec::with_capacity(64),
             own: (0, 0),
@@ -894,7 +910,7 @@ impl Replicas {
             preview_weapons,
             preview_banks,
             preview_class:usize::MAX,
-            preview_rng:jsrt::rng::ClassicRandom::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.,|t|t.as_nanos()as u32 as f64)),
+            preview_highlight:crate::characters::highlight::Highlight::new(crate::characters::highlight::Highlight::seed()),
             preview_skin,
             preview_held,
             slots,
@@ -2033,6 +2049,7 @@ impl Replicas {
         self.combat.enhanced_sniper = looks.sniper;
         self.combat.enhanced_rockets = looks.rockets;
         self.jets.enhanced = looks.jetpack;
+        self.hud.set_reticle_enhanced(looks.reticle);
         if let Some(rain) = &mut self.rain {
             rain.enhanced = looks.rain;
         }
@@ -2473,6 +2490,13 @@ impl Replicas {
         // Drawing clips at the renderer's existing record and bone budgets.
         // Filling either leaves gameplay, transport and the next frame alive.
         let camera = bridge.r.core.camera();
+        // The 2004 game's soldier near rule (`near`), in third-person views.
+        // 2005 soldiers are the characters', which apply it themselves.
+        let near_rule = (self.family == bfe_family::GameFamily::Swbf1 && !self.cameras.eye_view).then(|| {
+            let eye: [f64; 3] = std::array::from_fn(|i| bridge.r.core.input[*CAMERA_AT + i]);
+            let (forward, near) = near::view(&bridge.r.core.input[..16], &camera.view);
+            (eye, forward, near)
+        });
         for slot in &self.slots {
             if !slot.active {
                 continue;
@@ -2492,6 +2516,19 @@ impl Replicas {
             // its current displayed feet, then place only an actual draw.
             let center = [output[o::POSITION], output[o::POSITION + 1] + 0.9, output[o::POSITION + 2]];
             if !camera.frustum.sphere(&center, 2.2) { continue; }
+            // A soldier's torso nearer than the near distance is not drawn,
+            // gear and all; a little past it he is faded.
+            let fade = match near_rule {
+                Some((eye, forward, near)) if !slot.walker && !mounted => {
+                    let posture = if output[o::DIVE] != 0. { 1 } else if output[o::AIR] != 0. { 0 } else { output[o::POSTURE] as usize };
+                    let feet = [output[o::POSITION], output[o::POSITION + 1], output[o::POSITION + 2]];
+                    near::fade(near::torso(feet, posture), eye, forward, near)
+                }
+                _ => 0.,
+            };
+            if fade >= 1. {
+                continue;
+            }
             self.units.refresh_actor(slot.actor);
             let output = &self.units.output[slot.actor * o::STRIDE..];
             let count = output[o::SKIN_COUNT] as usize;
@@ -2522,6 +2559,7 @@ impl Replicas {
             bridge.r.core.bones[bones * 16..(bones + count) * 16].copy_from_slice(&self.units.skin[start..start + count * 16]);
             let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
             bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+            let body = records;
             records += 1;
             bones += count;
             // PlayerCombat.updateHeld hides personal weapons while dead or
@@ -2537,6 +2575,9 @@ impl Replicas {
                 let first=records;
                 (records, bones) = model.append(bridge, &matrix, records, bones);
                 for part in first..records{let row=&mut bridge.r.core.input[draw::IN_RECORDS+part*draw::REC_STRIDE..][..draw::REC_STRIDE];row[draw::REC_MOTION_ID]=8589934592.+id as f64;row[draw::REC_MOTION_GENERATION]=generation as f64;row[draw::REC_MOTION_PART]=(part-first+1)as f64;row[draw::REC_FLAGS]=(row[draw::REC_FLAGS]as u32|shadow_flags)as f64;}
+            }
+            if fade > 0. {
+                self.near_blends.apply(bridge, body, records, fade);
             }
         }
         let first = records;

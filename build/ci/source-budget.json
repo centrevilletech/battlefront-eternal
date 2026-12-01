@@ -60,7 +60,7 @@
     "wide": 35
   },
   "bfe-render": {
-    "unsafe": 308,
+    "unsafe": 304,
     "wide": 156
   },
   "bfe-script": {
@@ -92,6 +92,10 @@
     "wide": 142
   },
   "bfe-ui": {
+    "unsafe": 0,
+    "wide": 0
+  },
+  "bfe-vectorize": {
     "unsafe": 0,
     "wide": 0
   },

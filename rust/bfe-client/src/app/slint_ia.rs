@@ -163,6 +163,7 @@ fn menu_items(rows: &[bfe_shell::screens::MenuRow]) -> Vec<MenuRowItem> {
             id: r.id.as_str().into(),
             label: r.label.as_str().into(),
             disabled: r.disabled,
+            ..Default::default()
         })
         .collect()
 }
