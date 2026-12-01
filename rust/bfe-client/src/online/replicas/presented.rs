@@ -121,6 +121,8 @@ pub struct Presented {
     pending: Vec<Event>,
     // Unit-state records waiting for their unit, the newest of each unit.
     states: Vec<State>,
+    // 2005 lives seen dead: how long ago, and whether their coming apart was decided.
+    swbf2_deaths: Vec<((u32, u32), f64, bool)>,
     // The server epoch the kept records belong to.
     epoch: f64,
     // `Math.random()` for the blast and its bone; it decides nothing shared.
@@ -164,6 +166,7 @@ impl Presented {
             blasts: BLASTS.map(|name| effects.iter().find(|(n, _)| n == name).map(|(_, id)| *id)),
             pending: Vec::with_capacity(PENDING),
             states: Vec::with_capacity(PENDING),
+            swbf2_deaths: Vec::with_capacity(PENDING),
             epoch: f64::NAN,
             rng: jsrt::rng::ClassicRandom::new(
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| t.as_nanos() as u32 as f64),
@@ -284,6 +287,85 @@ impl Replicas {
     // NetworkEntityGame.apply keeps each unit's newest state record
     // (`pendingState`) and asks applyUnitState again with every packet until
     // the unit is known or the record is more than 120 ticks old.
+    /// A 2005 battle's droids coming apart (its soldiers are drawn by the
+    /// characters, not by these bodies). A life the world blew apart throws its
+    /// class's pieces from where its bones are now and is drawn no more
+    /// (Debris.blowApart, Unit.goUp); one that only died plays its death clip.
+    /// With Enhanced destruction a droid that comes apart goes up the Enhanced
+    /// way, killed on its feet or blown apart. The world's unit state says
+    /// whether it was blown apart; a death waits for it a fifth of a second.
+    pub(crate) fn present_swbf2_deaths(&mut self, characters: &mut crate::characters::Characters, dt: f64) {
+        const WAIT: f64 = 0.2;
+        let dead = characters.dead();
+        self.presented.swbf2_deaths.retain(|(id, _, _)| dead.iter().any(|(d, _, _)| d == id));
+        for (id, class, at) in dead {
+            let entry = match self.presented.swbf2_deaths.iter().position(|(d, _, _)| *d == id) {
+                Some(entry) => entry,
+                None => {
+                    self.presented.swbf2_deaths.push((id, 0., false));
+                    self.presented.swbf2_deaths.len() - 1
+                }
+            };
+            let (_, age, decided) = &mut self.presented.swbf2_deaths[entry];
+            *age += dt;
+            if *decided {
+                continue;
+            }
+            // The blowApart record (with the health it died at), or the unit state's flag.
+            let event = self.presented.pending.iter().find_map(|e| match e.act { Act::BlowApart { health } if e.owner == id => Some(health), _ => None });
+            let blown = event.is_some() || self.presented.states.iter().any(|s| s.owner == id && s.blown);
+            let health = event.unwrap_or(-50.);
+            if !blown && *age < WAIT {
+                continue;
+            }
+            *decided = true;
+            let enhanced = self.combat.destruction.chunked(class);
+            if !blown && !enhanced {
+                continue;
+            }
+            let Some((crcs, parents, world)) = characters.skeleton(id) else {
+                continue;
+            };
+            // The bones the pieces start at, by the names the class gives them.
+            let nodes: Vec<String> = self.combat.debris.parts(class).iter().map(|p| p.node.clone()).collect();
+            let names: Vec<String> = crcs
+                .iter()
+                .map(|crc| nodes.iter().find(|n| bfe_content::zero_hash::crc(n) == *crc).cloned().unwrap_or_default())
+                .collect();
+            if enhanced {
+                let body = crate::online::destruction::Body {
+                    unit: id,
+                    class,
+                    walker: false,
+                    dead: true,
+                    visible: true,
+                    position: at,
+                    velocity: [0.; 3],
+                    names: &names,
+                    parents: &parents,
+                    nodes: &world,
+                    stride: 16,
+                    at: 0,
+                    weapon: None,
+                };
+                if self.combat.destruction.blow_apart(&body) {
+                    characters.blow_away(id);
+                    self.presented.shown[3] += 1;
+                    continue;
+                }
+            }
+            for (part, node) in nodes.iter().enumerate() {
+                let Some(bone) = names.iter().position(|n| n == node && !n.is_empty()) else { continue };
+                let mut matrix = three::Matrix4::default();
+                matrix.elements.copy_from_slice(&world[bone * 16..bone * 16 + 16]);
+                if !self.combat.debris.blow_apart(class, part, matrix, at, [0.; 3], health) {
+                    self.refused += 1;
+                }
+            }
+            characters.blow_away(id);
+            self.presented.shown[3] += 1;
+        }
+    }
     pub(super) fn present_states(&mut self, receiver: &Receiver, prediction: &crate::online::replay::Replay, tick: f64) {
         // A new epoch renumbers ticks and bodies: nothing kept still applies.
         if self.presented.epoch != receiver.epoch {

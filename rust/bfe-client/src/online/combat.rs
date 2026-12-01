@@ -323,7 +323,7 @@ const WRECK_HALF: [[f64; 3]; 2] = [[1.8, 0.9, 1.8], [1.1, 1.2, 1.1]];
 /// The Enhanced destruction of a 2005 battle's explosions, by combat
 /// definition. An explosion is a blast scaled by its reach (a thermal
 /// detonator's about 1.3, a mine's or a charge's more); a hull's own is a
-/// large wreck that smoulders and a building's (a turret's) a smaller one.
+/// large wreck that smoulders (a building's wreck follows its destruction).
 /// A droid's is left to its own Enhanced death.
 fn enhanced_deaths(defs: &bfe_content::defs::Defs, droid_explosions: &[usize]) -> Vec<Option<(f64, f64, bool)>> {
     use bfe_content::Value;
@@ -342,9 +342,16 @@ fn enhanced_deaths(defs: &bfe_content::defs::Defs, droid_explosions: &[usize]) -
         let settings = p.record.get("settings")?;
         settings.get("ExplosionName").or_else(|| settings.get("Explosion")).and_then(Value::as_str)
     });
-    for (name, look) in hulls.chain(buildings.map(|name| (name, (1.6, 0.5, true)))) {
+    for (name, look) in hulls {
         for id in super::destruction::explosion_ids(defs, name) {
             table[id] = Some(look);
+        }
+    }
+    // A building's wreck follows its destruction itself (not every one names an
+    // explosion): its explosion is left to the game's look.
+    for name in buildings {
+        for id in super::destruction::explosion_ids(defs, name) {
+            table[id] = None;
         }
     }
     for &id in droid_explosions {
@@ -745,6 +752,13 @@ impl Combat {
             hull_fx: super::hull_effects::HullEffects::new(),
             space_models: Vec::new(),
         })
+    }
+    /// A 2005 building (a turret) was destroyed at `at`: with Enhanced
+    /// destruction a blast and a wreck that smoulders there.
+    pub fn building_wrecked(&mut self, at: [f64; 3]) {
+        if self.family == bfe_family::GameFamily::Swbf2 && self.destruction.enhanced {
+            self.destruction.wreck([at[0], at[1] + 1.0, at[2]], WRECK_HALF[1], 1.6, 0.5);
+        }
     }
     /// An explosion's Enhanced destruction falls due (2005 battles): a hull's
     /// or building's wreck, or a blast over the game's own effect. A rocket's

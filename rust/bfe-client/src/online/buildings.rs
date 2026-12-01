@@ -130,6 +130,8 @@ pub struct StationFrame {
 }
 pub struct Buildings {
     rows: Vec<Building>,
+    // Whether each row was destroyed when last watched (newly_wrecked).
+    wrecked: Vec<bool>,
 }
 fn number(s: &bfe_content::Value, key: &str, default: f64) -> f64 {
     bfe_content::odf::num(s.get(key), default)
@@ -146,7 +148,7 @@ impl Buildings {
         let mut rows = Vec::new();
         let mut budget = crate::loading_work::Budget::new();
         let Some(data) = content.content.battle.props.as_ref() else {
-            return Ok(Self { rows });
+            return Ok(Self { rows, wrecked: Vec::new() });
         };
         for (id, source) in
             bfe_sim::world::admit::rows::props::live_sources(&content.content.battle)
@@ -359,7 +361,7 @@ impl Buildings {
                 objective,
             });
         }
-        Ok(Self { rows })
+        Ok(Self { rows, wrecked: Vec::new() })
     }
     pub fn frame(&mut self, receiver: &Receiver, dt: f64, effects: &mut HullEffects) {
         for field in receiver.publications.iter() {
@@ -547,6 +549,25 @@ impl Buildings {
             }
             look.refresh();
         }
+    }
+    /// Where each building (not a power-up droid) destroyed since the last
+    /// call stands; one already destroyed when first watched is not new.
+    pub fn newly_wrecked(&mut self) -> Vec<[f64; 3]> {
+        let first = self.wrecked.len() != self.rows.len();
+        if first {
+            self.wrecked = self.rows.iter().map(|b| b.state == 1).collect();
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (b, was) in self.rows.iter().zip(self.wrecked.iter_mut()) {
+            let now = b.state == 1;
+            if now && !*was && !b.station {
+                let p = &b.placement.elements;
+                out.push([p[12], p[13], p[14]]);
+            }
+            *was = now;
+        }
+        out
     }
     pub fn position(&self, id: usize) -> Option<[f64; 3]> {
         let p = &self.rows.iter().find(|b| b.id == id)?.placement.elements;

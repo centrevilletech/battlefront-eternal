@@ -2111,6 +2111,9 @@ impl Replicas {
         let (slots, models, units, names) = (&self.slots, &self.models, &self.units, &self.held_names);
         let mut lookup = |unit: (u32, u32)| slots.iter().position(|s| s.active && s.identity == Some(unit)).and_then(|i| body_of(slots, models, units, names, i));
         self.combat.destruction.stations(self.buildings.station_frames());
+        for at in self.buildings.newly_wrecked() {
+            self.combat.building_wrecked(at);
+        }
         self.combat.destruction.frame(dt, eye, &mut lookup);
         let hidden = std::mem::take(&mut self.combat.destruction.hidden);
         for unit in &hidden {
