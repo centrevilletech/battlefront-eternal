@@ -910,6 +910,32 @@ impl Swbf2Graph {
         best
     }
 
+    /// Whether any traversable arc between `from_hub` and `to_hub` is a jump
+    /// or jet-jump arc.
+    pub fn has_jump_arc_between(
+        &self,
+        from_hub: usize,
+        to_hub: usize,
+        mask: u32,
+        can_jet: bool,
+    ) -> bool {
+        if from_hub >= self.hubs.len() {
+            return false;
+        }
+        let start = self.adj_offsets[from_hub];
+        let end = self.adj_offsets[from_hub + 1];
+        for edge in start..end {
+            let arc_idx = self.adj_arcs[edge];
+            if self.arc_traversable(arc_idx, from_hub, mask, can_jet) {
+                let arc = &self.arcs[arc_idx];
+                if arc.other_end(from_hub) == to_hub && (arc.jump() || arc.jet_jump()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Fast 2D connectivity check between `from` and `to` on the planning graph.
     pub fn may_connect_2d(&self, from: Vec3, to: Vec3, mask: u32, can_jet: bool) -> bool {
         if self.hubs.is_empty() || !self.has_mask(mask) {
