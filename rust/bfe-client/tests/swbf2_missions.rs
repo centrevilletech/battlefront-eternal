@@ -78,7 +78,7 @@ struct Report {
     outcome: String,
     /// Lives that fell more than [`FALL`] metres below where they began: team, where the life began, its lowest
     /// point and that tick, and the last tick it was seen alive.
-    falls: Vec<(u32, [f64; 3], [f64; 3], u32, u32)>,
+    falls: Vec<Fall>,
     /// The lowest height any living soldier reached.
     lowest: Option<f64>,
     /// Half-second samples of soldiers on foot standing in a damage region that hurts them, and the first few
@@ -141,6 +141,10 @@ impl FlagTrack {
 /// tick seen, its team, and whether it ever sat.
 struct Life { first: u32, origin: [f64; 3], farthest: f64, last: u32, team: u32, seated: bool, lowest: [f64; 3], low_tick: u32 }
 
+/// A fall: the soldier's team, where his life began, its lowest point and that tick, and the last tick he was
+/// seen alive.
+struct Fall { team: u32, from: [f64; 3], lowest: [f64; 3], tick: u32, last: u32 }
+
 /// A life whose soldier went more than this many metres below where it began: a fall out of the world.
 const FALL: f64 = 40.0;
 
@@ -161,8 +165,8 @@ impl Report {
             self.still, self.posts_first, self.posts_last, tickets(self.tickets_first), tickets(self.tickets_last), self.most_bleed,
             self.bled, self.set_down, quoted(&self.outcome));
         let spot = |p: [f64; 3]| format!("[{:.0},{:.0},{:.0}]", p[0], p[1], p[2]);
-        let falls: Vec<String> = self.falls.iter().take(12).map(|(team, origin, low, tick, last)|
-            format!("{{\"team\":{team},\"from\":{},\"lowest\":{},\"tick\":{tick},\"lastAlive\":{last}}}", spot(*origin), spot(*low))).collect();
+        let falls: Vec<String> = self.falls.iter().take(12).map(|f|
+            format!("{{\"team\":{},\"from\":{},\"lowest\":{},\"tick\":{},\"lastAlive\":{}}}", f.team, spot(f.from), spot(f.lowest), f.tick, f.last)).collect();
         let _ = write!(out, ",\"lowest\":{},\"fallCount\":{},\"falls\":[{}]", self.lowest.map_or("null".into(), |l| format!("{l:.1}")),
             self.falls.len(), falls.join(","));
         let hurt: Vec<String> = self.hurt_at.iter().map(|(p, rate)| format!("{{\"at\":{},\"rate\":{rate}}}", spot(*p))).collect();
@@ -486,8 +490,8 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         }
     }
     let mut falls: Vec<_> = lives.values().filter(|life| life.origin[1] - life.lowest[1] > FALL)
-        .map(|life| (life.team, life.origin, life.lowest, life.low_tick, life.last)).collect();
-    falls.sort_by_key(|fall| fall.3);
+        .map(|life| Fall { team: life.team, from: life.origin, lowest: life.lowest, tick: life.low_tick, last: life.last }).collect();
+    falls.sort_by_key(|fall| fall.tick);
     report.falls = falls;
     if report.diagnostics.is_empty() {
         if let Ok(Some(text)) = context.owned(|world| world.mission_view().map(|view| diagnostics(&view.host.diagnostics))) {
