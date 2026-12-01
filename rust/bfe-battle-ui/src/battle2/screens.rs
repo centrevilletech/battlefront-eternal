@@ -53,6 +53,8 @@ pub struct Screens {
     /// The control hints worded for the game pad in use, by hint slot; empty with keyboard and mouse.
     pub pad_hints: Vec<String>,
     pub style: Style,
+    /// The end of the battle as the end display shows it this frame (set before each draw).
+    pub end: Option<super::EndShow>,
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
     areas: Areas,
@@ -72,6 +74,7 @@ impl Screens {
             hero_keys: Default::default(),
             pad_hints: Vec::new(),
             style: Style::for_theme(theme),
+            end: None,
             omitted_quads: 0,
             areas: Areas(Vec::with_capacity(256)),
             viewport: [1024., 768.],
@@ -106,6 +109,10 @@ impl Screens {
         let mut p = Painter::new(surface, &self.catalog, self.style, viewport);
         match view.phase {
             Phase::Ended(outcome) => {
+                // The statistics come after the end display's fade, on black.
+                if self.end.is_some() {
+                    super::end::black(&mut p, 1.);
+                }
                 scoreboard(&mut p, view, &mut self.menu, &mut self.areas, Some(outcome))
             }
             // The spawn launcher, shared by both games, is drawn while the player chooses.
@@ -122,6 +129,9 @@ impl Screens {
                 &self.pad_hints,
                 &mut self.playing,
             ),
+        }
+        if let Some(end) = self.end.filter(|_| !matches!(view.phase, Phase::Ended(_))) {
+            super::end::draw(&mut p, end);
         }
         self.omitted_quads = p.omitted_quads;
     }

@@ -2907,7 +2907,8 @@ impl BattleController {
                 // Stopped means what stops the world below: the pause menu or
                 // a hidden window. An unfocused window's world plays on and
                 // must keep getting commands (empty ones: input is shut).
-                let result_shown = self.playback.is_none() && self.mission_screen.is_some() && receiver.mission_score.is_some_and(|s| s.outcome.is_some());
+                // A decided 2005 battle goes on under its end display; it stops once the statistics show.
+                let result_shown = self.playback.is_none() && self.mission_screen.as_ref().and_then(|s| s.end_shown()).is_some_and(|end| end.stats_due());
                 let battle_dt = self.playback.as_ref().map_or(dt, |p| {
                     if p.paused || world.latest_tick() >= f64::from(p.duration) { 0. }
                     else { dt * f64::from(p.quarters) / 4. }
@@ -3221,6 +3222,12 @@ impl BattleController {
             }
         }
 
+        // A 2005 battle decided while the player chooses how to deploy shows its end display.
+        if self.mission_screen.is_some() && self.spawn_ctrl.is_open()
+            && self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some())
+        {
+            self.spawn_ctrl.close(&mut self.spawn_port);
+        }
         if game_over && !self.scoreboard_ctrl.ended {
             self.sync_ports_cold(&settings.player.profile_name);
         }
@@ -3259,7 +3266,7 @@ impl BattleController {
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
-            if receiver.mission_score.is_some_and(|s|s.outcome.is_some()) {
+            if screen.end_shown().is_some_and(|end| end.stats_due()) {
                 view = *screen.end_camera.get_or_insert(view);
             }
             screen.set_theme(&self.pause_page.theme);

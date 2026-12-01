@@ -361,6 +361,23 @@ mod device_tests {
 }
 
 impl Live {
+    /// A decided battle's statistics are due (the end display has run), or the battle goes on.
+    fn stats_due(
+        &self,
+        state: &crate::local::mission_view::Observation,
+        receiver: &crate::online::receiver::Receiver,
+        hud: &crate::online::hud::Hud,
+    ) -> bool {
+        self.decided
+            .and_then(|at| view::end_show(state, receiver, hud, at, 0.))
+            .is_none_or(|end| end.stats_due())
+    }
+
+    /// The end display as last drawn: the result shows (or fades), or the statistics are up.
+    pub(super) fn end_shown(&self) -> Option<bfe_battle_ui::battle2::EndShow> {
+        self.screens.end
+    }
+
     pub(super) fn overlay(
         &self,
         receiver: &crate::online::receiver::Receiver,
@@ -370,7 +387,7 @@ impl Live {
             || receiver
                 .mission_view
                 .as_deref()
-                .is_some_and(|s| view::phase(s, receiver, hud) != Phase::Playing)
+                .is_some_and(|s| view::phase(s, receiver, hud, self.stats_due(s, receiver, hud)) != Phase::Playing)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -391,6 +408,10 @@ impl Live {
         self.prepare_team_labels(state);
         let cockpit = receiver.space.as_ref().and_then(|history|
             self.flight.sample(history, receiver.clock.shown, Some(camera), &self.screens.catalog));
+        // The end display's clock starts with the first tick that shows the result.
+        self.decided = state.score.outcome.map(|_| self.decided.unwrap_or(state.tick));
+        self.screens.end = self.decided.and_then(|at| view::end_show(state, receiver, hud, at, fraction));
+        let stats_due = self.screens.end.is_none_or(|end| end.stats_due());
         let slot_icons = view::slot_icons(state, &self.screens.catalog, &self.art);
         let seat = hud.ground_seat(receiver).map(|g| (g.hull, g.seat));
         let seated = self.seated.observe(seat, state.tick);
@@ -410,6 +431,7 @@ impl Live {
             Some(camera),
             flag_anchors,
             seated,
+            stats_due,
             |v| {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
                 // The control hints step once per battle tick, by what this tick's view asks of them.
@@ -467,6 +489,7 @@ impl Live {
             None,
             &[],
             self.seated.last(),
+            self.stats_due(state, receiver, hud),
             |v| {
                 let Some(response) =
                     device_event(&mut self.screens, input, v, trigger, down, repeat, cursor)
