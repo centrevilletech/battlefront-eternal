@@ -162,7 +162,7 @@ impl Target {
         true
     }
     pub fn hold(&mut self, value: f64) { self.value = value; self.since = f64::NEG_INFINITY; }
-    /// The value last sent (NaN before the first).
+    /// The value last sent (NaN until one is sent).
     pub fn value(&self) -> f64 { self.value }
 }
 

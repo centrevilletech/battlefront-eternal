@@ -1894,7 +1894,7 @@ impl Sound {
                 // PlayerSounds compares it), so a switch plays WeaponChangeSound.
                 runtime.phase.emitters[OWN][[emitter::SELECTED0, emitter::SELECTED1][channel]] =
                     ordinal as f64;
-                // A held chaingun trigger spins the barrels up before the first round: its
+                // A held chaingun trigger spins the barrels up before any round leaves: its
                 // warm-up timer rises (or holds at the top) while the trigger is held.
                 if let Some(class_hash) = (row[weapon::CLASS] >= 0.).then(|| runtime.phase.swbf2_spinning_class(row[weapon::CLASS] as usize)).flatten() {
                     if state.timer > 0. || self.spins.iter().any(|s| s.weapon == id) {
@@ -3219,7 +3219,7 @@ mod batch_tests {
     fn a_chaingun_spins_while_wound_up_or_firing_and_its_barrel_loops_only_while_rounds_come() {
         let mut spins = Vec::with_capacity(4);
         let mut sent = Vec::new();
-        // The player's trigger winds the barrels up before the first round: spinning, not firing.
+        // The player's trigger winds the barrels up before any round leaves: spinning, not firing.
         spin_entry(&mut spins, OWN, OWN, 7).unwrap().winding = true;
         sync_spins(&mut spins, 0.0, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
         assert_eq!(sent, [(OWN, 7, true, false)]);
