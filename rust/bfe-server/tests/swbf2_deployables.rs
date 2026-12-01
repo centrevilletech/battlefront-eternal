@@ -277,6 +277,26 @@ fn a_same_side_choice_keeps_the_turret() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A player who changes sides gives up the credit of what he fired that is
+/// still on its way: no frozen owner names him once he has switched (his old
+/// side's rounds would otherwise score kills on his new teammates as his).
+#[test]
+fn rounds_in_flight_after_a_side_change_credit_nobody() {
+    let (mut yard, root) = Yard::new("turret-switch-credit", 2);
+    yard.deploy(&[0, 1]);
+    let him = yard.character(0);
+    yard.throw(&[0]);
+    let credited = |yard: &Yard| yard.host.context.deployed_facts().unwrap().credited;
+    assert!(credited(&yard).contains(&him), "his turret's owner names him");
+    yard.die(0);
+    yard.switch(0);
+    for _ in 0..5 {
+        yard.tick();
+    }
+    assert!(!credited(&yard).contains(&him), "after the switch nothing names him: {:?}", credited(&yard));
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Many players throw in the same tick, then all change
 /// sides and throw again. Every one holds one turret, the capture publishes
 /// every tick (no fault), and nothing outruns its pool.
