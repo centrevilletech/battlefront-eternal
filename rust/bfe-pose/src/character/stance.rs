@@ -117,7 +117,70 @@ pub fn stance_chain(stance: &str, parent: Option<&str>) -> Vec<String> {
     chain
 }
 
+/// The clips of one form for a stance chain: `[base, lower, upper]`. A clip found without any leg channel (a weapon
+/// stance's or a droid bank's idle, alert, crouched idle or shot carries only the upper body and the root) is an upper
+/// body over the next clip of the same form in the lookup's order (another bank of the stance, then the parent
+/// stances) that has legs: `[None, Some(legs), Some(found)]`, which the caller plays as it plays an inherited gait
+/// (`legs_inherited`). Without such a clip it stays as found.
 pub fn layers(
+    c: &Character,
+    chain: &[String],
+    form: &str,
+    reaction: bool,
+    gait: bool,
+) -> [Option<usize>; 3] {
+    let found = stance_layers(c, chain, form, reaction, gait);
+    if let [Some(own), None, None] = found {
+        if !gait && !c.clips[own].binds_legs(&c.rig) {
+            let legs = bases(c, chain, form, reaction)
+                .skip_while(|&id| id != own)
+                .find(|&id| c.clips[id].binds_legs(&c.rig));
+            if let Some(legs) = legs {
+                return [None, Some(legs), Some(own)];
+            }
+        }
+    }
+    found
+}
+
+/// Whether `layers` gave an upper body over another clip's legs (see there).
+pub fn legs_inherited(c: &Character, layers: [Option<usize>; 3]) -> bool {
+    match layers {
+        [None, Some(lower), Some(upper)] => {
+            c.clips[lower].binds_legs(&c.rig) && !c.clips[upper].binds_legs(&c.rig)
+        }
+        _ => false,
+    }
+}
+
+/// Every whole-body clip of the form, in the lookup's order: per stance of the chain, per bank, the
+/// stance-qualified name and (first stance only) the bank's own.
+fn bases<'a>(
+    c: &'a Character,
+    chain: &'a [String],
+    form: &'a str,
+    reaction: bool,
+) -> impl Iterator<Item = usize> + 'a {
+    chain.iter().enumerate().flat_map(move |(depth, stance)| {
+        c.banks.iter().flat_map(move |name| {
+            let prefix = name
+                .rsplit_once('_')
+                .filter(|(_, n)| n.parse::<u16>().is_ok())
+                .map_or(name.as_str(), |(p, _)| p);
+            std::iter::once(format!("{prefix}_{stance}"))
+                .chain((depth == 0).then(|| prefix.to_owned()))
+                .filter_map(move |root| {
+                    let lookup = |suffix: &str| {
+                        c.clip(name, zero_hash::crc(&format!("{root}_{form}{suffix}")))
+                            .filter(|&id| !reaction || c.clips[id].frames > 1)
+                    };
+                    lookup("_full").or_else(|| lookup(""))
+                })
+        })
+    })
+}
+
+fn stance_layers(
     c: &Character,
     chain: &[String],
     form: &str,

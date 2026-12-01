@@ -64,6 +64,12 @@ pub fn load(sponsor: Option<&serde_json::Value>, state_dir: &Path) -> Result<Opt
     let Some(sponsor) = sponsor else { return Ok(None) };
     if let Some(file) = sponsor.get("logoFile").and_then(|v| v.as_str()).map(str::trim).filter(|f| !f.is_empty()) {
         let path = state_dir.join(file);
+        // A regular file only: a named pipe or a device would hold the server's start, and a
+        // folder is no picture.
+        let meta = std::fs::metadata(&path).map_err(|e| format!("cannot read the logo file {}: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("the logo file {} is not a regular file", path.display()));
+        }
         let read = || -> std::io::Result<Vec<u8>> {
             let mut bytes = Vec::new();
             std::fs::File::open(&path)?.take(READ_LIMIT.into()).read_to_end(&mut bytes)?;
@@ -73,21 +79,71 @@ pub fn load(sponsor: Option<&serde_json::Value>, state_dir: &Path) -> Result<Opt
         return from_bytes(bytes).map(Some);
     }
     if let Some(url) = sponsor.get("logo").and_then(|v| v.as_str()).map(str::trim).filter(|u| !u.is_empty()) {
-        let Some(url) = crate::browser_info::https_url(Some(url)) else {
-            return Err("the logo address must start with https://".to_string());
+        // A picture on the operator's own network (a private or loopback address) only when the
+        // operator says so; plain http then only to this machine itself.
+        let allow_private = sponsor.get("logoAllowPrivate") == Some(&serde_json::Value::Bool(true));
+        let url = if allow_private && bfe_online::http::loopback_http(url) {
+            url.to_string()
+        } else {
+            crate::browser_info::https_url(Some(url)).ok_or("the logo address must start with https://")?
         };
-        return fetch(&url).and_then(from_bytes).map(Some);
+        return fetch(&url, allow_private).and_then(from_bytes).map(Some);
     }
     Ok(None)
 }
 
-// The logo at the operator's address, read by this server once (players never contact it).
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+// Whether `addr` is a public address (not private, loopback, link-local and the like).
+fn public_socket(addr: &std::net::SocketAddr) -> bool {
+    crate::online_server::public_address(&addr.ip().to_string())
+}
+
+// The host and port of an `http(s)://` address.
+fn host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let default = if scheme == "https" { 443 } else { 80 };
+    let port = match port {
+        Some(p) => p.parse().ok()?,
+        None => default,
+    };
+    Some((host.to_string(), port))
+}
+
+// The logo at the operator's address, read by this server once (players never contact it). Never
+// redirected (to another host or down to plain http), and never to a private address unless the
+// operator allowed it: every address the name resolves to is checked before and at connecting.
+fn fetch(url: &str, allow_private: bool) -> Result<Vec<u8>, String> {
+    if !allow_private {
+        let (host, port) = host_port(url).ok_or_else(|| format!("the logo address {url} is not valid"))?;
+        let addresses = bfe_transport::resolve::host(&host, port, std::time::Instant::now() + Duration::from_secs(5))
+            .map_err(|e| format!("cannot fetch the logo from {url}: {e}"))?;
+        if addresses.into_iter().any(|addr| !public_socket(&addr)) {
+            return Err(format!(
+                "the logo address {url} is private or on this machine; set \"logoAllowPrivate\": true in sponsor to fetch it"
+            ));
+        }
+    }
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
+        .max_redirects(0)
+        .https_only(!bfe_online::http::loopback_http(url))
         .timeout_global(Some(FETCH_TIMEOUT))
         .build();
-    let agent = bfe_online::http::agent(config);
+    let agent = if allow_private {
+        bfe_online::http::agent(config)
+    } else {
+        bfe_online::http::agent_accepting(config, public_socket)
+    };
     let mut response = agent.get(url).call().map_err(|e| format!("cannot fetch the logo from {url}: {e}"))?;
     let status = response.status().as_u16();
     if status != 200 {
@@ -162,5 +218,84 @@ mod tests {
         assert!(err("missing.png").contains("cannot read"));
         let insecure = load(Some(&json!({"name": "S", "logo": "http://example.com/logo.png"})), &dir).unwrap_err();
         assert!(insecure.contains("https://"));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod review_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    // A one-answer-per-request HTTP server on loopback; counts the requests it was sent.
+    pub(crate) fn serve(answer: String) -> (u16, Arc<AtomicU32>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicU32::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 65536];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (port, hits)
+    }
+
+    fn state(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bfe-logo-review-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_config_address_is_never_redirected() {
+        let (other, hits) = serve("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        let (port, first) = serve(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{other}/x.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        // Plain http to loopback only with the operator's word for a private address (tests).
+        let sponsor = json!({"name": "S", "logo": format!("http://127.0.0.1:{port}/a.png"), "logoAllowPrivate": true});
+        let err = load(Some(&sponsor), &state("redirect")).unwrap_err();
+        assert!(err.contains("302"), "{err}");
+        assert_eq!(first.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "the redirect's target is never contacted");
+    }
+
+    #[test]
+    fn a_private_or_loopback_address_is_refused_unless_the_operator_says_so() {
+        let (port, hits) = serve("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        for url in [format!("https://127.0.0.1:{port}/a.png"), format!("https://localhost:{port}/a.png"), "https://10.0.0.1/a.png".into(),
+            "https://169.254.169.254/latest".into(), "https://[::1]/a.png".into(), format!("http://127.0.0.1:{port}/a.png")] {
+            let err = load(Some(&json!({"name": "S", "logo": url})), &state("private")).unwrap_err();
+            assert!(err.contains("private") || err.contains("https://"), "{url}: {err}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "nothing private was contacted");
+    }
+
+    #[test]
+    fn the_logo_file_must_be_a_regular_file() {
+        let dir = state("regular");
+        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+        let err = load(Some(&json!({"name": "S", "logoFile": "folder.png"})), &dir).unwrap_err();
+        assert!(err.contains("regular file"), "{err}");
+        // A named pipe would hold the server's start forever. Unix only: the mkfifo a Windows
+        // shell brings makes an ordinary file.
+        if cfg!(unix) && std::process::Command::new("mkfifo").arg(dir.join("pipe.png")).status().is_ok_and(|s| s.success()) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let pipe_dir = dir.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(load(Some(&json!({"name": "S", "logoFile": "pipe.png"})), &pipe_dir));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(5)).expect("a named pipe must not hold the start");
+            assert!(result.unwrap_err().contains("regular file"));
+        }
     }
 }

@@ -849,12 +849,9 @@ impl ClassicSpawnView {
             .as_deref()
             .and_then(|name| posts.iter().find(|p| p.name == name));
         if let Some(p) = post {
-            let title = if !p.display_name.is_empty() {
-                &p.display_name
-            } else {
-                &p.name
-            };
-            if !title.is_empty() {
+            // The post's player name, never its system name.
+            let title = &p.display_name;
+            if !title.trim().is_empty() {
                 let intro = self.post_title;
                 self.draw_title(surface, m, box_l.w, box_l.h, title, &intro, 1.0, layout.fh);
             }

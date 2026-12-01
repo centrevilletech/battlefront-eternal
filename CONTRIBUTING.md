@@ -8,7 +8,7 @@ This guide is written so a capable newcomer can clone the repository, run the sa
 
 ## What this project is and is not
 
-Battlefront Eternal is a fan-made native Rust engine that plays *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005) from your own Steam or GOG copies, with Instant Action against bots and online multiplayer on dedicated servers.
+Battlefront Eternal is a fan-made native Rust engine that plays *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005) from your own Steam, GOG, EA app/Origin, Amazon or retail PC copies, with Instant Action against bots and online multiplayer on dedicated servers.
 
 - **It is an engine and preparation tools only.** No original game files are included in this repository or distributed with the app. Players bring their own copies, and the app prepares game data on the player's own computer.
 - **It is not affiliated with or endorsed by** Lucasfilm, Disney, Electronic Arts, Aspyr, Valve, GOG or the developers and publishers of the original games.
@@ -82,7 +82,7 @@ cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client 
 
 See [docs/crate-map.md](docs/crate-map.md) for the complete crate list and dependency graph. At a glance:
 
-- `rust/`: one Cargo workspace (`rust/Cargo.toml`, 33 crates). Key crates: `bfe-client` (desktop game client), `bfe-server` (`bfeserver` dedicated server), `sim` (`bfe_sim`, 60 Hz world simulation), `bfe-family` (`swbf1`/`swbf2` dispatch), `bfe-script` (deterministic Lua 5.0 runtime for 2005 mission scripts), `bfe-render` / `bfe-presentation` / `bfe-environment` / `bfe-pose` (rendering and animation), `audio` / `audio-control` / `audio-decode` (sound engine), `bfe-shell` / `bfe-interface` / `bfe-battle-ui` / `bfe-ui` (menus and HUD), `bfe-transport` / `bfe-online` (UDP transport and server browser), `bfe-desktop` (discovery, preparation and updates), `bfe-parity` (parity harness) and `xtask` (code generation and checks).
+- `rust/`: one Cargo workspace (`rust/Cargo.toml`, 34 crates). Key crates: `bfe-client` (desktop game client), `bfe-server` (`bfeserver` dedicated server), `sim` (`bfe_sim`, 60 Hz world simulation), `bfe-family` (`swbf1`/`swbf2` dispatch), `bfe-script` (deterministic Lua 5.0 runtime for 2005 mission scripts), `bfe-render` / `bfe-presentation` / `bfe-environment` / `bfe-pose` (rendering and animation), `audio` / `audio-control` / `audio-decode` (sound engine), `bfe-shell` / `bfe-interface` / `bfe-battle-ui` / `bfe-ui` (menus and HUD), `bfe-transport` / `bfe-online` (UDP transport and server browser), `bfe-desktop` (discovery, preparation and updates), `bfe-parity` (parity harness), `bfe-vectorize` and `xtask` (code generation and checks).
 - `tools/`: Python scripts that read the player's own game files and write prepared data ([docs/formats.md](docs/formats.md)).
 - `tests/`: Python unit tests for `tools/` (no game files needed).
 - `build/`: CI scripts (`build/ci/`), packaging scripts (`build/native/`) and the parity regeneration script (`build/parity.sh`).

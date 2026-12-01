@@ -587,6 +587,53 @@ fn starfighter_boost_proximity_tricks_cockpit_chaingun_buildings_doors_and_scali
     assert_eq!(rt.phase.swbf2().unwrap().vehicles.buildings[0].voice, SILENT);
 }
 
+/// The player (own emitter 1) and the camera over him both move to (x, 0, z).
+fn stand(rt: &mut Runtime, x: f64, z: f64) {
+    rt.phase.frame[frame::PX] = x;
+    rt.phase.frame[frame::PZ] = z;
+    rt.phase.emitters[1][emitter::X] = x;
+    rt.phase.emitters[1][emitter::Z] = z;
+}
+
+#[test]
+fn the_listeners_sound_space_is_where_the_players_body_is_not_where_the_camera_is() {
+    let mut rt = make_synth_swbf2();
+    // The soldier stands in the hall (space 0) and the third-person camera is outside every space.
+    rt.phase.frame[frame::PX] = 100.0;
+    let t = step_n(&mut rt, 1, 0.0);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(0));
+    // His own shot in the hall is heard without the hall-to-core cut, as from inside the hall.
+    assert!((rt.phase.swbf2().unwrap().ambience.voice_space_gain(Some(0), [0.0, 0.0, 0.0]) - 1.0).abs() < 1e-12);
+    // He walks into the core (space 1); the camera stays outside.
+    rt.phase.emitters[1][emitter::X] = 40.0;
+    rt.phase.emitters[1][emitter::Z] = 2.0;
+    let t = step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(1));
+    // Dead (the death camera): the space follows the ear again.
+    rt.phase.emitters[1][emitter::ALIVE] = 0.0;
+    step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, None);
+}
+
+#[test]
+fn classic_2005_plays_dry_inside_a_space_as_the_game_does_without_eax_and_enhanced_keeps_its_room() {
+    let mut rt = make_synth_swbf2();
+    let t = step_n(&mut rt, 1, 0.0);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(0));
+    assert!((rt.phase.space_send - 0.9).abs() < 1e-12, "Enhanced keeps the hall's send");
+    rt.phase.frame[frame::ENHANCED] = 0.0;
+    let t = step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.space_send, 0.0, "Classic sends nothing to the room");
+    // Into the core and back: still dry.
+    stand(&mut rt, 40.0, 2.0);
+    let t = step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(1));
+    assert_eq!(rt.phase.space_send, 0.0);
+    stand(&mut rt, 0.0, 0.0);
+    step_n(&mut rt, 1, t);
+    assert_eq!(rt.phase.space_send, 0.0);
+}
+
 #[test]
 fn enhanced_interior_reverb_blend_never_compounds_across_ticks() {
     let mut rt = make_synth_swbf2();
@@ -632,7 +679,7 @@ fn enhanced_interior_reverb_blend_never_compounds_across_ticks() {
     }
 
     // Leaving the space reverts immediately to raw measured acoustics and flags room change.
-    rt.phase.frame[frame::PX] = 100.0;
+    stand(&mut rt, 100.0, 0.0);
     step_n(&mut rt, 1, t);
     assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, None);
     assert_eq!(rt.info[info::ROOM_CHANGED] as u32, 2047);
@@ -653,15 +700,14 @@ fn interior_spaces_cylinder_region_attenuation_and_trigger_regions() {
     let t = step_n(&mut rt, 1, t);
     assert!(rt.phase.playing(rt.phase.swbf2().unwrap().ambience.triggers[0].voice));
 
-    // Move listener into cylinder space 1 (centered at x = 40, r = 8).
-    rt.phase.frame[frame::PX] = 40.0;
-    rt.phase.frame[frame::PZ] = 2.0;
+    // Move the player into cylinder space 1 (centered at x = 40, r = 8).
+    stand(&mut rt, 40.0, 2.0);
     let t = step_n(&mut rt, 1, t);
     assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, Some(1));
     assert_eq!(rt.phase.swbf2().unwrap().ambience.triggers[0].voice, SILENT, "leaving trigger stops its sound");
 
     rt.phase.trigger_sound_region_enable(trig_h, false);
-    rt.phase.frame[frame::PX] = 100.0;
+    stand(&mut rt, 100.0, 2.0);
     step_n(&mut rt, 1, t);
     assert_eq!(rt.phase.swbf2().unwrap().ambience.current_space, None);
 }
@@ -1505,7 +1551,7 @@ fn far_3d_vo_is_culled_and_chatter_respects_logical_group_priority() {
 }
 
 #[test]
-fn swbf2_classic_uses_authored_distance_curve_without_openal_double_falloff_and_honors_reverb_send() {
+fn swbf2_classic_uses_authored_distance_curve_without_openal_double_falloff_and_plays_dry() {
     let mut sw2 = Runtime::new_for_family(9, GameFamily::Swbf2);
     let mut sw1 = Runtime::new_for_family(9, GameFamily::Swbf1);
     for rt in [&mut sw2, &mut sw1] {
@@ -1559,7 +1605,7 @@ fn swbf2_classic_uses_authored_distance_curve_without_openal_double_falloff_and_
         v1.audible,
         expected_sw1
     );
-    // Check SEND command emitted: 2005 Classic honors sound.reverb (0.8 * 0.25 = 0.2), 2004 Classic sends 0.8 * 1.0.
+    // 2005 Classic plays dry (the game reaches its rooms only through EAX); 2004 Classic sends 0.8 * 1.0.
     let find_send = |cmds: &[f64]| -> Option<f64> {
         let mut at = 0;
         let mut last = None;
@@ -1584,9 +1630,9 @@ fn swbf2_classic_uses_authored_distance_curve_without_openal_double_falloff_and_
         }
         last
     };
-    let send2 = find_send(&sw2.phase.engine.commands).expect("2005 SEND command");
+    let send2 = find_send(&sw2.phase.engine.commands).unwrap_or(0.0);
     let send1 = find_send(&sw1.phase.engine.commands).expect("2004 SEND command");
-    assert!((send2 - 0.2).abs() < 1e-6, "2005 Classic SEND must multiply by sound.reverb: got {send2}");
+    assert_eq!(send2, 0.0, "2005 Classic plays dry: got {send2}");
     assert!((send1 - 0.8).abs() < 1e-6, "2004 Classic SEND must stay unchanged: got {send1}");
 }
 

@@ -2607,6 +2607,7 @@ impl BattleController {
         let water = crate::water_host::Settings {
             quality: settings.interface.get_string("waterQuality"),
             ocean: settings.interface.get_string("oceanEffects"),
+            environment: settings.interface.get_string("environmentEffects"),
         };
         if let Err(err) = self.scene.set_water_settings(&water) { eprintln!("battle settings: water not applied: {err}"); }
         let saber_enhanced = settings.interface.get_string("saberEffects") == "enhanced";
@@ -3735,7 +3736,7 @@ impl BattleController {
             if self.page_battle.spawn {
                 let status = super::slint_battle::spawn_battle_status(self);
                 self.page_battle.scale=self.size[0] as f64/self.page_size[0].max(1) as f64;
-                self.page_battle.update(dt,&self.spawn_ctrl.model,&self.spawn_port,self.page_size,&self.pause_page.theme,status.countdown.is_some(),self.player_spawns == 0);
+                self.page_battle.update(dt,&self.spawn_ctrl.model,&self.spawn_port,self.page_size,&self.pause_page.theme,status.countdown.is_some(),self.player_spawns == 0,self.spawn_ctrl.view.map_proj);
                 self.page_battle.map_texture(&mut self.scene,&self.spawn_ctrl.view,self.height);
                 self.scene.bridge.hud_model.batch.begin();
                 super::slint_battle::sync_spawn_hotspots(self);

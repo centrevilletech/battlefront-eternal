@@ -1,5 +1,6 @@
 //! Native front-end host over the existing shell and options screen stacks.
 
+mod loading_art;
 mod map_load;
 use crate::{
     app::{
@@ -708,6 +709,16 @@ pub struct ShellHost {
     /// The main menu's update line under the version line (app/updates.rs): empty, or what the
     /// updater does ("DOWNLOADING PREVIEW 396: 12 OF 31 MB").
     pub update_line: String,
+    /// Grouped release headlines displayed on Options > UPDATES (title, NEW and BUG FIXES).
+    pub(super) updates_notes: Option<(String, bfe_desktop::update::service::ReleaseNotes)>,
+    /// Pending vertical scroll request for a release-notes popup (`Some(0.0)` resets to top).
+    pub(super) popup_scroll_delta: Option<f32>,
+    /// Pending vertical scroll request for Options > UPDATES (`Some(0.0)` resets to top).
+    pub(super) options_scroll_delta: Option<f32>,
+    /// Mirrored from `OptionsModel`: whether the Options > UPDATES panel has more content below.
+    pub(super) options_can_scroll_down: bool,
+    /// Mirrored from `OptionsModel`: whether the Options > UPDATES panel is scrolled into notes.
+    pub(super) options_scrolled_into_notes: bool,
     /// An Options > UPDATES request for the window app ("updates", "update-check" ...).
     pub update_request: Option<String>,
     blur: super::page_blur::PageBlur,
@@ -728,6 +739,11 @@ pub struct ShellHost {
     pub loading_frames: u64,
     pub loading_peak_ms: f64,
     pub(super) loading_overlay: Option<(String, String)>,
+    /// The interface overlay writes the planet screen's name and word (no bitmap lettering).
+    pub(super) loading_vector: bool,
+    /// The loading word's painted width as the overlay measured it, in 2005 frame units.
+    pub(super) loading_word_width: f32,
+    loading_art: loading_art::LoadingArt,
     battle_loading_started: Instant,
     // The map whose loading pictures are in `textures.loading_stages`, and
     // their GL textures: one map's at a time (four 1024-pixel images).
@@ -872,6 +888,11 @@ impl ShellHost {
             page: bfe_shell::page::Page::new(Font::default(), Font::default()),
             steam_offer: SteamOfferState::default(),
             update_line: String::new(),
+            updates_notes: None,
+            popup_scroll_delta: None,
+            options_scroll_delta: None,
+            options_can_scroll_down: false,
+            options_scrolled_into_notes: false,
             update_request: None,
             last_page_click: None,
             fonts,
@@ -892,6 +913,9 @@ impl ShellHost {
             loading_frames: 0,
             loading_peak_ms: 0.,
             loading_overlay: None,
+            loading_vector: false,
+            loading_word_width: 0.,
+            loading_art: Default::default(),
             battle_loading_started: Instant::now(),
             stage_map: None,
             pattern: None,
@@ -988,6 +1012,7 @@ impl ShellHost {
     ) -> Result<(), String> {
         let mut retired = std::mem::take(&mut self.content_textures);
         retired.extend(self.stage_map.take().into_iter().flat_map(|(_, made)| made));
+        self.loading_art.forget_stock();
         let made = std::cell::RefCell::new(Vec::new());
         let mods_dir = settings.paths.user_data.join("mods");
         let swbf1_root = bfe_content::mods::shell_content_root(
@@ -1691,6 +1716,7 @@ impl ShellHost {
         self.suspend_movies();
         self.loading_map = Some(map_id.to_string());
         self.load_map_pictures(map_id);
+        self.prepare_loading_art();
         self.loading_text = self
             .app
             .data
@@ -1774,7 +1800,10 @@ impl ShellHost {
         let kind = self.battle_loading_kind;
         // The overlay's tilted word belongs to the 2004 disk; only the
         // planet screen asks it to draw.
-        self.loading_overlay = planet_overlay(kind, &self.loading_planet, &self.loading_text);
+        let skin = self.loading_art.skin(&self.app.settings.menu_theme, self.textures.get("load_led_0"));
+        self.loading_vector = skin.lettering(&self.fonts).is_none();
+        self.loading_overlay =
+            planet_overlay(kind, &skin.cased(&self.loading_planet), &skin.cased(&self.loading_text));
         draw_loading_screen(
             &mut self.batch,
             &self.fonts,
@@ -1785,7 +1814,7 @@ impl ShellHost {
             self.loading_time,
             &self.loading_planet,
             &self.loading_text,
-            LookId::from_theme(Some(&self.app.settings.menu_theme)),
+            skin,
             w,
             h,
         );
@@ -1806,7 +1835,10 @@ impl ShellHost {
             server_name.to_string()
         };
         let status = format!("STARTING HOSTED SERVER: {shown}");
-        self.loading_overlay = Some((self.loading_planet.clone(), status.clone()));
+        self.prepare_loading_art();
+        let skin = self.loading_art.skin(&self.app.settings.menu_theme, self.textures.get("load_led_0"));
+        self.loading_vector = skin.lettering(&self.fonts).is_none();
+        self.loading_overlay = Some((skin.cased(&self.loading_planet), status.clone()));
         draw_loading(
             &mut self.batch,
             &self.fonts,
@@ -1815,7 +1847,7 @@ impl ShellHost {
             self.loading_time,
             &self.loading_planet,
             &status,
-            LookId::from_theme(Some(&self.app.settings.menu_theme)),
+            skin,
             w,
             h,
         );
@@ -2499,6 +2531,41 @@ impl ShellHost {
         if self.browser_page() && self.page_browser_key(key) {
             return self.flush_events(settings, audio_router);
         }
+        // Grouped release-notes popups (What's new and Update ready): Up, Down, PageUp, PageDown, Home and End
+        // scroll the notes list, while Left/Right/Tab switch buttons and Enter/Escape act or close.
+        if matches!(self.app.popup, Some(PopupState::Choice { notes: Some(_), .. })) {
+            match key {
+                "ArrowUp" | "w" | "W" => {
+                    self.popup_scroll_delta = Some(-48.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "ArrowDown" | "s" | "S" => {
+                    self.popup_scroll_delta = Some(48.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "PageUp" => {
+                    self.popup_scroll_delta = Some(-200.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "PageDown" => {
+                    self.popup_scroll_delta = Some(200.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "Home" => {
+                    self.popup_scroll_delta = Some(-10_000.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "End" => {
+                    self.popup_scroll_delta = Some(10_000.0);
+                    return self.flush_events(settings, audio_router);
+                }
+                "Tab" => {
+                    self.app.move_horizontal(if shift { -1 } else { 1 });
+                    return self.flush_events(settings, audio_router);
+                }
+                _ => {}
+            }
+        }
         if self.is_interface_options_active() {
             self.sync_options_controller(settings);
             if matches!(key, "ArrowLeft" | "ArrowRight")
@@ -2514,6 +2581,27 @@ impl ShellHost {
             if matches!(key, "ArrowLeft" | "ArrowRight") && self.updates_page_open() && self.updates_row_selected("automatic") {
                 self.update_request = Some("update-automatic".to_string());
                 return self.flush_events(settings, audio_router);
+            }
+            if self.updates_page_open() && self.updates_notes.is_some() {
+                match key {
+                    "PageDown" => {
+                        self.options_scroll_delta = Some(180.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    "PageUp" => {
+                        self.options_scroll_delta = Some(-180.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    "ArrowDown" if self.updates_last_selectable_focused() && self.options_can_scroll_down => {
+                        self.options_scroll_delta = Some(72.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    "ArrowUp" if self.updates_last_selectable_focused() && self.options_scrolled_into_notes => {
+                        self.options_scroll_delta = Some(-72.0);
+                        return self.flush_events(settings, audio_router);
+                    }
+                    _ => {}
+                }
             }
             self.options_ctrl.on_key_down(key, shift);
             self.flush_options_controller(settings);

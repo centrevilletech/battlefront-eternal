@@ -337,6 +337,33 @@ pub struct Prepared {
     /// The sub-level's spaces (reverb send and room) and the boxes that pick them.
     pub spaces: Vec<(f64, [f64; room::STRIDE])>,
     pub space_boxes: Vec<SpaceBox>,
+    /// The water's surface (minus infinity without water): a soldier whose feet are under it over
+    /// a water cell steps on the wading material (`water_foley`).
+    pub water_level: f64,
+    /// The water the battle's simulation does not know (`water::shown_only`).
+    pub shown_water: Option<bfe_sim::units::water::WaterState>,
+}
+impl Prepared {
+    /// GameAudio's water: the map's water cells and its surface, as the footsteps read them.
+    fn with_water(mut self, content: &BattleContent) -> Result<Self, String> {
+        let surface = &content.map["water"];
+        let (Some(cell), Some(grid), Some(height)) = (surface["cell"].as_f64(), surface["grid"].as_f64(), surface["height"].as_f64()) else {
+            return Ok(self);
+        };
+        if !(cell > 0. && (1. ..=4096.).contains(&grid) && height.is_finite()) {
+            return Ok(self);
+        }
+        let mut row = vec![0.; water::STRIDE];
+        row[water::CELL] = cell;
+        row[water::GRID] = grid;
+        row[water::OFFSET_X] = surface["offset"][0].as_f64().unwrap_or(0.);
+        row[water::OFFSET_Z] = surface["offset"][1].as_f64().unwrap_or(0.);
+        row.extend(surface["cells"].as_array().into_iter().flatten().filter_map(|c| Some(c[1].as_f64()? * grid + c[0].as_f64()?)));
+        import(&mut self.runtime, import::WATER, &row)?;
+        self.water_level = height;
+        self.shown_water = super::water::shown_only(content);
+        Ok(self)
+    }
 }
 /// A `soundspace` region: a box (its world matrix and half extents) and the
 /// space a listener inside it takes.
@@ -385,8 +412,12 @@ fn read_manifest(read: impl Fn(&str) -> Result<Vec<u8>, String>, mission: &str, 
 impl Prepared {
     pub fn new(content: &BattleContent) -> Result<Self, String> {
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
-            return super::sound_data_swbf2::prepare(content);
+            return super::sound_data_swbf2::prepare(content)?.with_water(content);
         }
+        Self::new_2004(content)?.with_water(content)
+    }
+
+    fn new_2004(content: &BattleContent) -> Result<Self, String> {
         // Select the mission bank through the prepared audio index, just as
         // SoundData.load does. A server supplies a mission query, never an
         // audio path or code. Every byte below comes from installed content.
@@ -1204,6 +1235,8 @@ impl Prepared {
             sound_names,
             spaces,
             space_boxes,
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
         })
     }
 }

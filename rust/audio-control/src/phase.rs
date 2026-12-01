@@ -210,7 +210,9 @@ impl Phase {
         let v = &self.engine.voices[id];
         let shape = if self.engine.enhanced {
             if self.family == bfe_family::GameFamily::Swbf2 {
-                self.acoustics.shape_swbf2(v.category, v.mode3d, v.distance, v.curve, v.occluded.unwrap_or(0.0))
+                let mut shape = self.acoustics.shape_swbf2(v.category, v.mode3d, v.distance, v.curve, v.occluded.unwrap_or(0.0));
+                if v.protected { shape.send *= crate::swbf2::OWN_WEAPON_SEND; }
+                shape
             } else {
                 self.acoustics.shape(v.category, v.mode3d, v.distance, v.occluded.unwrap_or(0.0))
             }
@@ -312,7 +314,10 @@ impl Phase {
     }
     /// ports weapons.js::fireWeapon, including once-per-frame salvo folding
     /// and the repair tool's loop being restarted on each repair cycle.
-    pub fn fire_weapon(&mut self, id: usize, repair: bool, own: bool) {
+    pub fn fire_weapon(&mut self, id: usize, repair: bool, own: bool) { self.fire_weapon_at(id, repair, own, None) }
+    /// `fire_weapon` with the point the round leaves from: a 2005 weapon's fire sound plays there (its
+    /// fire point), not at the shooter's feet. None keeps the shooter's emitter (the 2004 game).
+    pub fn fire_weapon_at(&mut self, id: usize, repair: bool, own: bool, at: Option<crate::Point>) {
         if id >= self.weapon_count { return; } let row = self.weapons[id]; let mut state = if own { self.player_weapon_state[id] } else { self.weapon_state[id] }; state.seen = true;
         if state.last_fire == self.engine.time { return; } state.last_fire = self.engine.time;
         let class = index(row[w::CLASS]); let owner = index(row[w::OWNER]);
@@ -333,6 +338,7 @@ impl Phase {
             let mut ask = Ask::new(self.sound(class, c::FIRE), EFFECTS);
             ask.emitter = owner;
             ask.protected = protect;
+            if let Some(point) = at { ask.emitter = NONE; ask.position = Some(point); }
             state.v1 = self.play(ask);
         }
         if own { self.player_weapon_state[id] = state; } else { self.weapon_state[id] = state; }
@@ -355,7 +361,7 @@ impl Phase {
         let owner = index(row[ev::OWNER]); let class = index(row[ev::CLASS]); let weapon = index(row[ev::WEAPON]); let kind = row[ev::KIND] as usize;
         let position = if row[ev::PLACED] != 0.0 { Some([row[ev::X], row[ev::Y], row[ev::Z]]) } else { None };
         match kind {
-            k::FIRE | k::ACTOR_FIRE => self.fire_weapon(weapon, row[ev::VALUE] != 0.0, kind == k::FIRE),
+            k::FIRE | k::ACTOR_FIRE => self.fire_weapon_at(weapon, row[ev::VALUE] != 0.0, kind == k::FIRE, position),
             k::HURT | k::DEATH | k::ACTOR_HURT | k::ACTOR_DEATH => self.damage(owner, class, row[ev::AMOUNT], row[ev::HEALTH], kind == k::DEATH || kind == k::ACTOR_DEATH, kind == k::HURT || kind == k::DEATH),
             k::IMPACT => { self.play_class(class, c::IMPACT, WEAPONS, NONE, position, None); }
             k::BOUNCE => { self.play_class(class, c::BOUNCE, WEAPONS, NONE, position, None); }

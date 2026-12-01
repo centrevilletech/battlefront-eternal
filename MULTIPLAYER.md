@@ -16,9 +16,13 @@ and servers update themselves from the release channel
 ([docs/server-updates.md](docs/server-updates.md)). `bfe-client` also supports
 direct online joins from the command line ([docs/native-client.md](docs/native-client.md)).
 
-Planned, not built yet: SteamCMD game acquisition and server-data bundles for
-dedicated servers, TURN over TCP or TLS for networks
-that block UDP, and custom maps and mods.
+Built-in mods (add-on maps and replacement mods for both games, with server
+`modsDir`, `allowClientMods`, browser badges and one-sheet **Get and join**)
+and `.bfepack` content packs are implemented ([docs/MODS.md](docs/MODS.md)).
+
+Planned, not built yet: SteamCMD game acquisition and gameplay-only
+server-data bundles for dedicated servers, and TURN over TCP or TLS for
+networks that block UDP.
 
 Battlefront II (2005) battles play online: a server's
 playlist can mix Battlefront (2004) and Battlefront II (2005) battles, and a
@@ -54,7 +58,7 @@ Steam versions of both originals are the reference for behavior. Multiplayer is 
 | Closing the app offers keep-running or stop-server | Background `bfeserver` survives client exit and can be managed on reopening |
 | Stats stay per server | No global aggregation or leaderboard for now |
 | One front end for both games | Family-specific in-match HUDs remain separate from the front-end choice |
-| Custom maps and mods are planned after launch | Reserve pack identities and compatibility metadata now |
+| Custom maps and mods work online and offline | Built-in **MODS** manager for both games (`docs/MODS.md`), `modsDir` and `allowClientMods` on `bfeserver`, browser badges and **Get and join** confirmation |
 | Official releases are stable only | One official stable update channel for client and server (releases currently ship on a development-preview channel) |
 | Check and auto-update the desktop client on boot; enforce versions | Signed updates, recovery, offline startup and an explicit compatibility gate (Windows, Linux and macOS) |
 | Official services are run by the project, and anyone can run their own | The master's web endpoints sit behind an ordinary HTTPS reverse proxy; the relay uses separate ports; capacity and abuse limits remain necessary |
@@ -107,7 +111,7 @@ Steam versions of both originals are the reference for behavior. Multiplayer is 
 | Name | What it is |
 | --- | --- |
 | client | The native desktop app (`bfe-client`) for Windows, Linux (Omarchy/Ubuntu) and macOS |
-| `bfeserver` | The dedicated server (`rust/bfe-server`): a systemd service, with a menu planned |
+| `bfeserver` | The dedicated server (`rust/bfe-server`): a systemd service with an interactive setup and administration menu (`bfeserver` with no arguments); fuller CLI subcommands planned |
 | master server | `online.battlefronteternal.com`: the server list, signaling, identity, relay credentials. It is a directory, not skill-based matchmaking |
 | relay | `relay.battlefronteternal.com`: authenticated forwarding for servers players cannot reach directly |
 | family | Which game a map, its rules and its interface belong to: `swbf1` (2004) or `swbf2` (2005) |
@@ -728,8 +732,8 @@ controls before setting capacity.
   Deduplicate by server key; account for multiple NICs and VPNs.
 - No internet, master, GeoIP or relay is required. JOIN IP remains available
   across routed subnets or where Wi-Fi isolation blocks discovery.
-- Package and test OS firewall/local-network permissions on Windows, Ubuntu
-  and Omarchy (and on macOS once it is supported). Handle denial with a clear
+- Package and test OS firewall/local-network permissions on Windows, Ubuntu,
+  Omarchy and macOS. Handle denial with a clear
   message and retry action.
 - Bind only configured interfaces and validate discovery messages before
   allocation; do not broadcast beyond local links.
@@ -1287,9 +1291,8 @@ Show progress and retry on failure; never apply an update mid-match. A failed
 check must not prevent offline play or compatible offline LAN sessions.
 When online, incompatible servers remain unavailable regardless of update state.
 
-- Windows: signed installer and updater; test a clean machine and upgrades.
-- macOS (planned): signed and notarized distribution outside the App Store;
-  test both supported CPU architectures.
+- Windows: signed installer and updater (planned; preview installers are currently unsigned); test a clean machine and upgrades.
+- macOS: signed with a Developer ID certificate, notarized by Apple and self-updating on Apple silicon ([docs/desktop.md](docs/desktop.md)); Intel Mac support is planned.
 - Linux and Windows (implemented, [docs/desktop-updates.md](docs/desktop-updates.md)):
   every installation, the Debian package, the AppImage or the Windows
   installer, installs signed releases into the user's own folder and hands
@@ -1362,10 +1365,12 @@ and clear descriptions of each server's moderation.
 - **Interface:** one front end for both games, with Battlefront Eternal
   branding. Keep the menu model separate from its view; the map-family HUD
   rule is unchanged.
-- **Custom content:** custom maps and mods are in scope after launch. Reserve
-  namespaced pack IDs, dependency/version manifests and compatibility checks
-  now. Permissions, sandboxing and any opt-in download/distribution flow need
-  a later design; automatic downloads are out of scope until then.
+- **Custom content (implemented):** built-in mod management for both games
+  supports add-on maps and replacement mods (including Battlefront II Lua 5.0
+  mission scripts in `rust/bfe-script`), server `modsDir` and
+  `allowClientMods`, browser **MODS** badges, and opt-in **Get and join**
+  with author credit and catalogue SHA-256 checks ([docs/MODS.md](docs/MODS.md)).
+  No silent automatic downloads occur.
 - Players can choose Spectate from either deployment screen. Dedicated servers
   offer the public scores by default. An operator can allow both-team cameras
   with `"worldSpectators": true` in the server configuration. F6 returns a
@@ -1400,9 +1405,10 @@ direction:
    reallocation across credential expiry, 64-player qualification on separate
    machines, and continued review of the BFE-UDP/1 handshake
    ([docs/native-udp-security-review.md](docs/native-udp-security-review.md)).
-2. Desktop: macOS support (planned), with packaging and signing; boot updates
-   and background-server lifecycle tests on Windows, Ubuntu and Omarchy;
-   extraction helpers and server-data bundles; SteamCMD acquisition.
+2. Desktop: Intel Mac support (planned; Apple silicon builds are signed,
+   notarized and self-updating); boot updates and background-server lifecycle
+   tests on Windows, Ubuntu, Omarchy and macOS; gameplay-only server-data
+   bundles; SteamCMD acquisition.
 3. Original host defaults: AI UNITS PER TEAM with humans, spawn invincibility,
    player caps and hosting bandwidth behavior; check them against the original
    game before setting defaults.
@@ -1410,7 +1416,6 @@ direction:
    relay capacity, regions and abuse policy.
 5. Bundle dependency closure, canonical hashing and retail-edition
    equivalence.
-6. Implementable details for custom packs.
 
 ## Validation plan
 
@@ -1458,7 +1463,7 @@ Each of these answers a question before the design leans on it:
 | Relay hardening: TURN over TCP/TLS, reallocation across credential expiry, capacity and abuse controls | A server behind carrier-grade NAT is joinable, including by players on networks that block UDP; IPv4-only players can join IPv6-only servers |
 | Dedicated-server setup: SteamCMD acquisition, server-data bundles, the menu and CLI, packages | An operator prepares a GPU-free VPS through Steam sign-in or bundle import, then three PCs join without editing config files |
 | 64-player qualification | Full battles on separate machines meet the tick, bandwidth and delivered-state-age gates |
-| macOS | Signed, notarized builds that self-update |
-| More of Battlefront II | The 2005 maps and modes the README lists as not there yet, and spectator transitions between families |
-| Follow-up | Custom maps/mods and downloadable server replays; each gets its own implementation and validation plan |
+| Intel Macs | Signed, notarized Intel Mac builds (Apple silicon is shipped) |
+| Remaining Battlefront II gaps | Polis Massa Conquest in both eras, bot improvements on remaining Conquest and 2-flag CTF maps, and missing mission sounds |
+| Follow-up | Downloadable server replays and Unofficial v1.3 Patch custom eras/modes for mods |
 | Later consideration | Voice, optional account linking, any global stats proposal; no launch dependency |

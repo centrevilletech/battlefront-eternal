@@ -297,7 +297,7 @@ pub struct ChannelRelease {
     /// The release's simulation revision (`bfe-sim-30`), when the channel says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulation: Option<String>,
-    /// Up to four headlines of the release, when the channel carries them.
+    /// Up to eight headlines of the release (`New:` / `Fixed:`), when the channel carries them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
     /// Where the release's full notes are, when the channel says it.
@@ -489,14 +489,16 @@ pub fn verify_envelope(
             platforms,
             content: raw.content,
             simulation: raw.simulation.filter(|s| !s.is_empty() && s.len() <= 64),
-            // A headline is one short line of text; anything else in the list is left out.
+            // A headline is one short line of text (up to four new and four fixes);
+            // anything else in the list is left out.
             notes: raw
                 .notes
                 .iter()
                 .filter_map(|n| n.as_str())
-                .filter(|n| !n.trim().is_empty() && n.len() <= 200)
-                .take(4)
-                .map(|n| n.trim().to_string())
+                .map(str::trim)
+                .filter(|n| !n.is_empty() && n.chars().count() <= 220)
+                .take(8)
+                .map(str::to_string)
                 .collect(),
             notes_url: raw.notes_url.filter(|u| u.starts_with("https://") && u.len() <= 300),
         }

@@ -3,6 +3,7 @@
 //! the automatic updates switch and how the game was installed. It is an option page like the
 //! others, so the keyboard, the mouse, a controller and the three menu looks all work on it.
 use super::{shell::ShellHost, updates::OptionRow};
+use bfe_desktop::update::service::ReleaseNotes;
 use bfe_interface::{
     options::OptionKind,
     screen::MenuScreen,
@@ -51,9 +52,20 @@ impl ShellHost {
         })
     }
 
-    /// Opens Options > UPDATES with `rows`, or brings the open page up to date in place: the
-    /// same rows keep the player's place; a row that comes or goes keeps it as near as it can.
-    pub(super) fn show_updates(&mut self, rows: &[OptionRow], open: bool) {
+    /// Whether the Options widget on Options > UPDATES is focused on its last selectable row.
+    pub(super) fn updates_last_selectable_focused(&self) -> bool {
+        self.options_ctrl.stack.top().filter(|s| s.id == PAGE).is_some_and(|screen| {
+            let Some(wi) = screen.focused else { return false };
+            matches!(screen.widgets.get(wi), Some(Widget::Options(o))
+                if o.items.iter().rposition(|i| !i.hidden && !i.disabled) == Some(o.selected))
+        })
+    }
+
+    /// Opens Options > UPDATES with `rows` and optional grouped release `notes`, or brings the
+    /// open page up to date in place: the same rows keep the player's place; a row that comes or
+    /// goes keeps it as near as it can.
+    pub(super) fn show_updates(&mut self, rows: &[OptionRow], notes: Option<(String, ReleaseNotes)>, open: bool) {
+        self.updates_notes = notes;
         let items: Vec<OptionsItem> = rows.iter().map(item).collect();
         if let Some(screen) = self.options_ctrl.stack.screens.last_mut().filter(|s| s.id == PAGE) {
             for widget in &mut screen.widgets {
@@ -74,6 +86,7 @@ impl ShellHost {
         if !open {
             return;
         }
+        self.options_scroll_delta = Some(0.0);
         let mut options = OptionsWidget::with_layout("rows", OptionsLayoutKind::Game, items, self.interface_surface.height);
         if let Some(first) = options.items.iter().position(|i| !i.disabled) {
             options.selected = first;

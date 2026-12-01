@@ -1,5 +1,7 @@
 //! Validate prepared loading data before using it to allocate or draw.
-use super::{LedBar, MapLoadTicks, MAX_LEDS, MAX_PICTURES, MAX_TIPS, TICKS_PER_SECOND};
+use super::{
+    LedBar, LoadingColours, MapLoadTicks, MAX_LEDS, MAX_PICTURES, MAX_TIPS, TICKS_PER_SECOND,
+};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Read, num::NonZeroU32};
 
@@ -38,6 +40,8 @@ struct Bar {
     led_spacing: f64,
     led_min_intensity: Vec<serde_json::Value>,
     led_texture: Option<String>,
+    #[serde(default)]
+    led_color: Vec<f64>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +60,91 @@ struct Display {
     tip_ticks: u32,
     loading_text_blink_rate: f64,
     max_tip_lines: usize,
+    #[serde(default)]
+    loading_text_colors: Vec<Vec<f64>>,
+    #[serde(default)]
+    tips_color: Vec<f64>,
+}
+
+impl Display {
+    /// The stored 0 to 255 colours; a missing or odd one keeps the retail colour.
+    fn colours(&self) -> LoadingColours {
+        let colour = |stored: &[f64]| match stored {
+            [r, g, b, a] if stored.iter().all(|v| (0. ..=255.).contains(v)) => {
+                Some([r, g, b, a].map(|v| v / 255.))
+            }
+            _ => None,
+        };
+        let mut colours = LoadingColours::default();
+        if let Some([r, g, b, _]) = colour(&self.progress_bar.led_color) {
+            colours.lamp = [r, g, b];
+        }
+        if let [first, second] = self.loading_text_colors.as_slice() {
+            if let (Some(first), Some(second)) = (colour(first), colour(second)) {
+                colours.word = [first, second];
+            }
+        }
+        if let Some(tip) = colour(&self.tips_color) {
+            colours.tip = tip;
+        }
+        colours
+    }
+}
+
+/// The loading manifest's bytes, refused when larger than it can be.
+fn manifest_bytes(input: impl Read) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err("oversized loading manifest".into());
+    }
+    Ok(bytes)
+}
+
+/// A prepared picture path inside the loading pictures' own folder.
+fn picture_path(path: &str) -> bool {
+    path.starts_with("load/")
+        && path.ends_with(".png")
+        && path.len() <= 512
+        && !path.contains(['\\', ':', '?', '\0'])
+        && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
+}
+
+/// What the 2005 look takes from the loading data for a screen of any map: the
+/// lamp picture, the colours and the unlit lamp's light level.
+pub struct PreparedLamps {
+    pub led: Option<String>,
+    pub floor: f64,
+    pub colours: LoadingColours,
+}
+
+impl PreparedLamps {
+    pub fn read(input: impl Read) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Only {
+            display: Display,
+        }
+        let bytes = manifest_bytes(input)?;
+        let display = serde_json::from_slice::<Only>(&bytes)
+            .map_err(|e| format!("loading data: {e}"))?
+            .display;
+        let colours = display.colours();
+        let floor = display
+            .progress_bar
+            .led_min_intensity
+            .first()
+            .and_then(|v| v.as_f64())
+            .filter(|v| (0. ..=1.).contains(v))
+            .ok_or("missing LED intensity")?;
+        let led = display.progress_bar.led_texture;
+        if led.as_deref().is_some_and(|path| !picture_path(path)) {
+            return Err("invalid loading picture path".into());
+        }
+        Ok(Self { led, floor, colours })
+    }
 }
 
 #[derive(Deserialize)]
@@ -77,6 +166,7 @@ pub struct PreparedBackdrop {
     pub border: [f64; 2],
     pub led: Option<String>,
     pub bar: LedBar,
+    pub colours: LoadingColours,
     pub blink_rate: f64,
     pub tips: Vec<Tip>,
     pub max_lines: usize,
@@ -86,17 +176,11 @@ pub struct PreparedBackdrop {
 
 impl PreparedBackdrop {
     pub fn read(input: impl Read, world: &str, language: Option<&str>) -> Result<Self, String> {
-        let mut bytes = Vec::new();
-        input
-            .take(MAX_MANIFEST_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err("oversized loading manifest".into());
-        }
+        let bytes = manifest_bytes(input)?;
         let mut catalog: Catalog =
             serde_json::from_slice(&bytes).map_err(|e| format!("loading data: {e}"))?;
         let display = catalog.display;
+        let colours = display.colours();
         let border = match display.tips_box.border.as_slice() {
             [x, y] if [x, y].iter().all(|&&n| (0. ..=64.).contains(&n)) => [*x, *y],
             [] if display.tips_box.texture.is_none() => [0.; 2],
@@ -146,12 +230,7 @@ impl PreparedBackdrop {
             .chain(display.tips_box.texture.iter())
             .chain(bar.led_texture.iter())
         {
-            if !path.starts_with("load/")
-                || !path.ends_with(".png")
-                || path.len() > 512
-                || path.contains(['\\', ':', '?', '\0'])
-                || path.split('/').any(|s| matches!(s, "" | "." | ".."))
-            {
+            if !picture_path(path) {
                 return Err("invalid loading picture path".into());
             }
         }
@@ -221,6 +300,7 @@ impl PreparedBackdrop {
             border,
             led: bar.led_texture,
             bar: shape,
+            colours,
             blink_rate: display.loading_text_blink_rate,
             tips: locales
                 .iter_mut()

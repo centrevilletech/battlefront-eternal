@@ -15,7 +15,7 @@ from ucfb import chunks, iter_archives, u32
 from zero_hash import fnv1a
 
 NAMES = {fnv1a(name): name for name in """
-SkyInfo SunInfo DomeInfo DomeModel LowResTerrain FlatInfo RainInfo StarsInfo WaterInfo SkyObject
+SkyInfo SunInfo DomeInfo DomeModel LowResTerrain FlatInfo RainInfo StarsInfo WaterInfo SkyObject Stars
 Enable FogColor FogRange NearSceneRange FarSceneRange AmbientColor TopDirectionalAmbientColor
 BottomDirectionalAmbientColor CharacterAmbientColor Angle Color ShadowColor Texture Degree BackAngle BackColor
 BackDegree Geometry Ambient Filter Intensity Softness SoftnessParam PatchResolution MaxDistance TextureScale

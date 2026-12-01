@@ -1166,6 +1166,11 @@ impl StandaloneWindowApp {
             } else if finished {
                 eprintln!("optional work: {} finished in the background", family.as_str());
                 optional_later::forget(&self.settings.paths.user_data, &folder, family);
+                if family == bfe_family::GameFamily::Swbf2 {
+                    // Sides it could not build pieces for are not asked for again at every start.
+                    let generation = optional_later::tools_generation(&self.settings.paths.project_root);
+                    optional_later::pieces_tried(&self.settings.paths.user_data, &folder, generation);
+                }
                 startup::record_sound_update(&folder, &self.settings);
             } else {
                 eprintln!("optional work: {} ended without finishing; tried again next start", family.as_str());
@@ -3487,11 +3492,13 @@ impl StandaloneWindowApp {
                                     _ => {}
                                 }
                                 let rows = self.updates.options_rows(self.settings.desktop.auto_check_updates);
-                                shell.show_updates(&rows, true);
+                                let notes = self.updates.options_notes();
+                                shell.show_updates(&rows, notes, true);
                                 let _ = self.updates.page_changed();
                             } else if shell.updates_page_open() && self.updates.page_changed() {
                                 let rows = self.updates.options_rows(self.settings.desktop.auto_check_updates);
-                                shell.show_updates(&rows, false);
+                                let notes = self.updates.options_notes();
+                                shell.show_updates(&rows, notes, false);
                             }
                             self.updates.resume(shell);
                         }

@@ -156,7 +156,9 @@ pub const LIGHT2_NEAR_FOG_RANGE: usize = LIGHT2_NEAR_FOG_COLOR + 4;
 pub const LIGHT2_TERRAIN_LIGHT: usize = LIGHT2_NEAR_FOG_RANGE + 4;
 // The map's static local lights (points and spots): a count, then a sphere
 // (position, range), a colour (rgb, outer cone cosine, -2 for a point) and a
-// direction (xyz, inner cone cosine) a light.
+// direction (xyz, inner cone cosine) a light. The meta's third value is the
+// map's own near-scene start: the far image keeps drawing from there whatever the
+// view distance (0: the frame's fade start).
 pub const LIGHT2_LOCAL_META: usize = LIGHT2_TERRAIN_LIGHT + 4;
 pub const LIGHT2_LOCAL_SPHERE: usize = LIGHT2_LOCAL_META + 4;
 pub const LIGHT2_LOCAL_COLOR: usize = LIGHT2_LOCAL_SPHERE + 4 * MAX_LOCAL_LIGHTS;

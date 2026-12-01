@@ -242,3 +242,26 @@ fn enter_deploys_unless_the_pointer_is_on_another_control() {
     input.key(&model, "Enter", true, true, true, |_, _| None);
     assert_eq!(input.update(0.016, &mut model, &port, 0.5, nothing), SpawnInputAction::None);
 }
+
+#[test]
+fn after_a_hero_dies_the_screen_opens_on_the_first_class_not_a_locked_one() {
+    let mut port = Port::new();
+    port.inspect_locked = true;
+    port.close(1, 3, false);
+    let mut model = opened(&port);
+    model.close();
+    // The hero's row sat below the four classes; it went with the hero.
+    port.human.class_index = 4;
+    model.open(&port, OpenReason::Death);
+    assert_eq!(model.class_index, 0);
+    // The class last played, when it is still open, is kept.
+    model.close();
+    port.human.class_index = 2;
+    model.open(&port, OpenReason::Death);
+    assert_eq!(model.class_index, 2);
+    // A class the player cannot take now is never the one the screen opens on.
+    model.close();
+    port.human.class_index = 3;
+    model.open(&port, OpenReason::Death);
+    assert_eq!(model.class_index, 0);
+}

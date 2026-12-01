@@ -56,6 +56,8 @@ fn saber_global_on(state: &State, combo_active: bool, flying: bool) -> bool {
 }
 
 const THROWN_HISTORY: usize = 16;
+/// Lives remembered as come apart (a few battles' worth of droids).
+const BLOWN: usize = 256;
 
 #[derive(Clone, Copy, Default)]
 struct ThrownSample {
@@ -350,10 +352,11 @@ impl Slot {
         shown: f64,
         hidden: Option<(u32, u32)>,
         hidden_crew: &[(u32, u32)],
+        blown: &[(u32, u32)],
         camera: &bfe_render::core::Camera,
     ) -> Option<State> {
         let id = self.id?;
-        if hidden == Some(id) || hidden_crew.contains(&id) {
+        if hidden == Some(id) || hidden_crew.contains(&id) || blown.contains(&id) {
             return None;
         }
         let state = self.actor.state_at(shown);
@@ -408,6 +411,8 @@ pub(crate) struct Characters {
     /// the camera follows him (`network::Ahead`).
     ahead: Option<network::Ahead>,
     hidden_crew: Vec<(u32, u32)>,
+    /// Lives that came apart (a droid's pieces fly instead): never drawn again.
+    blown: Vec<(u32, u32)>,
     chairs: Vec<rider::ChairSeat>,
     /// Soldiers working a remote turret chair: the soldier, its seat's world
     /// frame and the chair's seat.
@@ -744,6 +749,7 @@ impl Characters {
             near_rule: true,
             near_blends: near::Blends::default(),
             hidden_crew: Vec::with_capacity(64),
+            blown: Vec::with_capacity(BLOWN),
             chair_riders: Vec::with_capacity(chairs.len()),
             chairs,
             camera_at: bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS
@@ -809,7 +815,7 @@ impl Characters {
                 s.id?;
                 let shown = clock_of(self.ahead, self.shown, s.id);
                 let model = &self.models[s.model];
-                let body_state = s.visible(shown, self.hidden_own, &self.hidden_crew, &camera);
+                let body_state = s.visible(shown, self.hidden_own, &self.hidden_crew, &self.blown, &camera);
                 let thrown_visible = s.thrown.matrix_at(shown).is_some_and(|m| {
                     camera
                         .frustum
@@ -865,6 +871,7 @@ impl Characters {
     }
     pub fn clear(&mut self) {
         self.leases.clear();
+        self.blown.clear();
         self.vacant.clear();
         self.vacant.extend((0..self.slots.len()).rev());
         for slot in &mut self.slots {
@@ -1505,6 +1512,45 @@ impl Characters {
         let m = self.weapon_fire_matrix(id, weapon_registry, fallback_local)?;
         Some([m.elements[12], m.elements[13], m.elements[14]])
     }
+    /// The lives drawn now that are dead: each one's class (registry id) and
+    /// where it lies, for a droid's coming apart.
+    pub(crate) fn dead(&self) -> Vec<((u32, u32), usize, [f64; 3])> {
+        self.slots
+            .iter()
+            .filter_map(|s| {
+                let id = s.id?;
+                let state = s.actor.state_at(clock_of(self.ahead, self.shown, s.id));
+                (state.action == Action::Death && !self.blown.contains(&id)).then(|| (id, self.models[s.model].registry, state.position))
+            })
+            .collect()
+    }
+    /// A life came apart: its body is never drawn again (the oldest such
+    /// life is forgotten when the list is full).
+    pub(crate) fn blow_away(&mut self, id: (u32, u32)) {
+        if self.blown.contains(&id) {
+            return;
+        }
+        if self.blown.len() == BLOWN {
+            self.blown.remove(0);
+        }
+        self.blown.push(id);
+    }
+    /// A life's skeleton as posed now: each joint's name hash, its parent
+    /// (-1 none) and its world matrix (16 numbers a joint).
+    pub(crate) fn skeleton(&mut self, id: (u32, u32)) -> Option<(Vec<u32>, Vec<i32>, Vec<f64>)> {
+        let &i = self.leases.get(&id)?;
+        if self.slots[i].id != Some(id) {
+            return None;
+        }
+        self.place_slot(i);
+        let rig = &self.models[self.slots[i].model].class.animation.rig;
+        let joints = rig.joints.len();
+        let crcs = rig.joints.iter().map(|j| j.crc).collect();
+        let parents = rig.joints.iter().map(|j| j.parent.map_or(-1, |p| p as i32)).collect();
+        let pose = self.poses.slot(i, joints);
+        let world = pose.world.iter().take(joints).flat_map(|m| m.elements).collect();
+        Some((crcs, parents, world))
+    }
     pub(crate) fn is_alive(&self, id: (u32, u32)) -> bool {
         let Some(&i) = self.leases.get(&id) else {
             return false;
@@ -1812,7 +1858,7 @@ impl Characters {
             let Some(id) = s.id else { continue };
             let shown = clock_of(self.ahead, self.shown, s.id);
             let m = &self.models[s.model];
-            let body_visible = s.visible(shown, self.hidden_own, &self.hidden_crew, &camera);
+            let body_visible = s.visible(shown, self.hidden_own, &self.hidden_crew, &self.blown, &camera);
             let fade = match &body_visible {
                 Some(state) if self.near_rule => near::fade(near::torso(s.feet(state), usize::from(state.crouch)), eye, forward, near),
                 _ => 0.,

@@ -197,6 +197,66 @@ pub fn turret_fire_points(class: &[(String, String)], instance: &[(String, Strin
     (list.len() > 1).then(|| Value::Array(Rc::new(list)))
 }
 
+/// The pieces a placed building throws when destroyed (its `fx.chunks`): the
+/// 2005 game's CHUNKSECTION lists only; a 2004 placed object keeps the pieces
+/// its own effects record names, and gets none from here.
+pub fn placed_chunks(family: GameFamily, pairs: &[(String, String)]) -> Option<Value> {
+    (family == GameFamily::Swbf2).then(|| swbf2_chunks(pairs)).flatten()
+}
+
+/// A 2005 class's chunks (the pieces it comes apart in), in the record shape
+/// the shared debris reads: one object a chunk with its `Chunk*` keys, numbers
+/// as numbers, `ChunkOmega` as three numbers and the model name lower case.
+/// The game keeps up to ten chunks a class: `CHUNKSECTION CHUNKn` picks slot
+/// n, and a `ChunkGeometryName` starts that slot afresh, so a child class
+/// naming a slot again replaces the inherited one. Keys before any
+/// `ChunkGeometryName` belong to no chunk. None when the class has none.
+pub fn swbf2_chunks(pairs: &[(String, String)]) -> Option<Value> {
+    const SLOTS: usize = 10;
+    type Chunk = Vec<(Rc<str>, Value)>;
+    let mut slots: Vec<Option<Chunk>> = vec![None; SLOTS];
+    let mut slot = 0usize;
+    for (key, raw) in pairs {
+        if key.eq_ignore_ascii_case("ChunkSection") {
+            // An unknown section name leaves the slot as it was.
+            let t = raw.trim();
+            if t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("chunk")) {
+                if let Some(n) = t.get(5..).and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=SLOTS).contains(n)) {
+                    slot = n - 1;
+                }
+            }
+            continue;
+        }
+        if !key.starts_with("Chunk") || key == "ChunkFrequency" {
+            continue;
+        }
+        let value = match key.as_str() {
+            "ChunkGeometryName" => {
+                let name = raw.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                slots[slot] = (!name.is_empty()).then(|| vec![(Rc::from(key.as_str()), Value::str(&name))]);
+                continue;
+            }
+            "ChunkOmega" => {
+                let n: Vec<Value> = raw.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).filter(|v| v.is_finite()).map(Value::Number).collect();
+                if n.len() < 3 {
+                    continue;
+                }
+                Value::Array(Rc::new(n[..3].to_vec()))
+            }
+            "ChunkNodeName" | "ChunkTerrainEffect" | "ChunkTrailEffect" | "ChunkSmokeEffect" | "ChunkSmokeNodeName" | "ChunkPhysics" => {
+                Value::str(raw.split_whitespace().next().unwrap_or(""))
+            }
+            _ => parse_odf_scalar(raw.split_whitespace().next().unwrap_or("")),
+        };
+        if let Some(chunk) = slots[slot].as_mut() {
+            chunk.retain(|(k, _)| **k != *key.as_str());
+            chunk.push((Rc::from(key.as_str()), value));
+        }
+    }
+    let list: Vec<Value> = slots.into_iter().flatten().map(|c| Value::Object(Rc::new(Object::from_written(c)))).collect();
+    (!list.is_empty()).then(|| Value::Array(Rc::new(list)))
+}
+
 /// Extracts `[[key, value], ...]` pairs from a 2005 `"properties"` JSON array.
 pub fn read_property_pairs(value: Option<&Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -1624,6 +1684,13 @@ impl MapAdmission {
                 }
                 inst_obj.set(Rc::from("unbuilt"), Value::Object(Rc::new(u)));
             }
+            // The pieces a destroyed building throws (VehicleEffects.blowApart
+            // reads `fx.chunks`); presentation only, nothing simulated reads it.
+            if !inst_obj.has("fx") {
+                if let Some(chunks) = placed_chunks(family, &merged_pairs) {
+                    inst_obj.set(Rc::from("fx"), Value::Object(Rc::new(Object::from_written(vec![(Rc::from("chunks"), chunks)]))));
+                }
+            }
             if base == "commandpost" && !name.is_empty() && !inst_obj.has("post") {
                 inst_obj.set(Rc::from("post"), Value::str(&name));
             }
@@ -2003,6 +2070,64 @@ mod tests {
 
     fn u32_bytes(xs: &[u32]) -> Vec<u8> {
         xs.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn chunk_sections_pick_slots_and_a_child_section_replaces_the_inherited_one() {
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let list = pairs(&[
+            ("ChunkFrequency", "0.6"),
+            ("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "Droid_Chunk1"), ("ChunkNodeName", "bone_neck"),
+            ("ChunkOmega", "4.0 4.0 4.0"), ("ChunkSpeed", "8.0"), ("ChunkTrailEffect", "com_sfx_chunksmolder"),
+            ("ChunkSection", "CHUNK2"), ("ChunkGeometryName", "droid_chunk2"), ("ChunkSpeed", "6"),
+            // A child class names slot one again.
+            ("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "head_chunk"), ("ChunkPhysics", "LEAF"),
+        ]);
+        let chunks = swbf2_chunks(&list).expect("two chunks");
+        let chunks = chunks.as_array().unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].get("ChunkGeometryName").and_then(Value::as_str), Some("head_chunk"));
+        assert!(chunks[0].get("ChunkNodeName").is_none(), "a slot started again drops the inherited keys");
+        assert_eq!(chunks[0].get("ChunkPhysics").and_then(Value::as_str), Some("LEAF"));
+        assert_eq!(chunks[1].get("ChunkGeometryName").and_then(Value::as_str), Some("droid_chunk2"));
+        assert_eq!(chunks[1].get("ChunkSpeed").and_then(Value::as_f64), Some(6.0));
+        let first = swbf2_chunks(&list[..7]).unwrap();
+        let first = &first.as_array().unwrap()[0];
+        assert_eq!(first.get("ChunkGeometryName").and_then(Value::as_str), Some("droid_chunk1"));
+        let omega: Vec<f64> = first.get("ChunkOmega").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(omega, [4.0, 4.0, 4.0]);
+        assert_eq!(first.get("ChunkTrailEffect").and_then(Value::as_str), Some("com_sfx_chunksmolder"));
+        assert!(swbf2_chunks(&pairs(&[("ChunkFrequency", "0.6"), ("ChunkSpeed", "3")])).is_none());
+    }
+
+    #[test]
+    fn placed_building_pieces_are_the_2005_games_only() {
+        let pairs: Vec<(String, String)> = [("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "turret_chunk1"), ("ChunkSpeed", "5")]
+            .iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert!(placed_chunks(GameFamily::Swbf2, &pairs).is_some());
+        assert!(placed_chunks(GameFamily::Swbf1, &pairs).is_none(), "a 2004 placed object gains no pieces");
+    }
+
+    #[test]
+    fn non_finite_chunk_numbers_are_refused() {
+        let pairs: Vec<(String, String)> = [
+            ("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "piece"), ("ChunkOmega", "nan 1 1"), ("ChunkSpeed", "inf"),
+            ("ChunkSection", "CHUNK2"), ("ChunkGeometryName", "piece2"), ("ChunkOmega", "1 inf 1 2"), ("ChunkSpeed", "4"),
+        ].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let chunks = swbf2_chunks(&pairs).unwrap();
+        for chunk in chunks.as_array().unwrap().iter() {
+            if let Some(omega) = chunk.get("ChunkOmega").and_then(Value::as_array) {
+                assert!(omega.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{omega:?}");
+            }
+            if let Some(speed) = chunk.get("ChunkSpeed").and_then(Value::as_f64) {
+                assert!(speed.is_finite());
+            }
+        }
+        let first = &chunks.as_array().unwrap()[0];
+        assert!(first.get("ChunkOmega").is_none(), "two finite numbers are not a spin");
+        let second = &chunks.as_array().unwrap()[1];
+        let omega: Vec<f64> = second.get("ChunkOmega").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(omega, [1.0, 1.0, 2.0]);
     }
 
     #[test]

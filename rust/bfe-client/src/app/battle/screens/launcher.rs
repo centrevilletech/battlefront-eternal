@@ -265,15 +265,15 @@ impl Live {
                 facts.side.clone_from(&meta.side);
             }
         }
-        // The 2005 game's spawn screen names none of these posts (its map's
-        // legend reads only "Command Post"), and the prepared strings hold no
-        // name for them: a post shows no name, never its mission label.
+        // The 2005 game names a post by the number its spawn map prints beside
+        // it (legend "Command Post"): the HUD gives each post "Command Post 3"
+        // (post_names), never its mission label.
         port.posts.clear();
         port.post_ids.clear();
         for meta in &hud.post_meta {
             port.posts.push(SpawnPostEntry {
                 name: meta.name.clone(),
-                display_name: String::new(),
+                display_name: meta.display_name.clone(),
                 position: meta.position,
                 owner: meta.team,
                 eligible: meta.active,

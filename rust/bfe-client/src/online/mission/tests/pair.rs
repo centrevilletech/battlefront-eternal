@@ -1177,3 +1177,139 @@ fn two_online_players_drive_and_gun_one_hull() {
         assert!(shown_low[i] < bar.unwrap_or(0.), "client {i} was shown the hull's energy fall: {shown_low:?}");
     }
 }
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+    let env = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
+    let (bare, era) = (env("BFE_CREW_MAP", "myg1"), env("BFE_CREW_ERA", "cw"));
+    let team = 1.0;
+    let options = Options { family: GameFamily::Swbf2, map: bare.clone(), mode: "con".into(), side: if era == "cw" { "rep" } else { "all" }.into(), seed: 1,
+        bots: Bots::read("classic", "medium", "full"), ..Default::default() };
+    let selection = MissionSelection { family: GameFamily::Swbf2, map: bare.clone(), era, mode: "con".into(), seed: 1 };
+    let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let host = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences { bots_per_team: Some(2), ..Default::default() }, 1).unwrap();
+    let query = host.query.clone();
+    let mut crew = Crew::join(host, &prepared_root(), &query, &bare, &["gunner", "other", "watcher"]);
+    let (gunner, watcher) = (0, 2);
+    assert_eq!([0, 2].map(|i| crew.host.player_team(&crew.members[i].peer)), [Some(team); 2], "players one and three are on team 1");
+    let idle = vec![Act::default(); 3];
+    for _ in 0..120 { crew.act(&idle); }
+    // The turret: a standing one nearest a post of the team.
+    let (turret, post) = crew.host.context.owned(|w| {
+        let mut posts = Vec::new();
+        w.post_census(|name, owner, at, active| if owner == team && active { posts.push((String::from_utf16_lossy(name), at)); });
+        let mut best: Option<(f64, usize, String)> = None;
+        w.turret_aims(|index, at, alive, _, _| {
+            if !alive { return; }
+            for (name, p) in &posts {
+                let d = (p[0] - at[0]).hypot(p[2] - at[2]);
+                if best.as_ref().is_none_or(|b| d < b.0) { best = Some((d, index, name.clone())); }
+            }
+        });
+        best.map(|(_, index, name)| (index, name))
+    }).unwrap().expect("a standing turret near a post of the team");
+    let aim = |crew: &Crew| crew.host.context.owned(|w| {
+        let mut out = ([0.; 3], false, [0.; 4]);
+        w.turret_aims(|index, at, _, manned, aim| if index == turret { out = (at, manned, aim); });
+        out
+    }).unwrap();
+    let id_of = |table: &str, name: &str| crew.host.registry_descriptor[table].as_array().unwrap().iter()
+        .find(|e| e[1].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|e| e[0].as_f64().unwrap() as u16);
+    let soldier = crew.members[gunner].class.clone();
+    let (class_id, post_id) = (id_of("classes", &soldier).unwrap(), id_of("posts", &post).unwrap());
+    let deploy = Act { edges: vec![(3, [class_id.to_le_bytes(), post_id.to_le_bytes()].concat())], ..Default::default() };
+    crew.act(&[deploy.clone(), Act::default(), deploy]);
+    for _ in 0..600 {
+        if [gunner, watcher].iter().all(|&i| crew.members[i].receiver.own.alive) { break; }
+        crew.act(&idle);
+    }
+    assert!([gunner, watcher].iter().all(|&i| crew.members[i].receiver.own.alive), "both deploy");
+    let codes = bfe_transport::layout::SWBF2_INPUT_CODES;
+    let code = |name: &str| codes.iter().position(|c| *c == name).unwrap();
+    let (forward, trigger) = (code("KeyW"), code("Mouse0"));
+    let use_key = bfe_transport::layout::SWBF2_INPUT_ACTIONS.iter().position(|a| *a == "use").unwrap() as u8;
+    // To the turret: where something stops him, a second and a half at right angles, each time on the other side.
+    let mut looks = [[0.; 2]; 3];
+    let (mut stood, mut detour, mut side, mut manned) = (crew.members[gunner].receiver.own.position, 0u32, 1.0_f64, false);
+    for tick in 0..1800u32 {
+        let own = &crew.members[gunner].receiver.own;
+        if aim(&crew).1 && own.mount.is_some() && own.mount_kind == k::TURRET { manned = true; break; }
+        let at = aim(&crew).0;
+        let own = &crew.members[gunner].receiver.own;
+        let (dx, dz) = (at[0] - own.position[0], at[2] - own.position[2]);
+        let distance = dx.hypot(dz);
+        if tick % 60 == 59 {
+            if detour == 0 && distance > 5. && (own.position[0] - stood[0]).hypot(own.position[2] - stood[2]) < 0.5 {
+                (side, detour) = (-side, 90);
+            }
+            stood = own.position;
+        }
+        let off = if detour > 0 { side * std::f64::consts::FRAC_PI_2 } else { 0. };
+        detour = detour.saturating_sub(1);
+        let mut turn = dx.atan2(dz) + off - own.yaw;
+        while turn > std::f64::consts::PI { turn -= std::f64::consts::TAU; }
+        while turn < -std::f64::consts::PI { turn += std::f64::consts::TAU; }
+        looks[gunner][0] += (-turn * 120.).clamp(-80., 80.);
+        let mut acts: Vec<Act> = looks.iter().map(|look| Act { look: *look, ..Default::default() }).collect();
+        acts[gunner].held = if distance > 2. || off != 0. { vec![forward] } else { vec![] };
+        if distance < 6. && tick % 10 == 0 { acts[gunner].edges.push((0, vec![use_key])); }
+        crew.act(&acts);
+    }
+    let at = aim(&crew).0;
+    let p = crew.members[gunner].receiver.own.position;
+    assert!(manned, "the gunner mans the turret: {:.1} m from it", (at[0] - p[0]).hypot(at[2] - p[2]));
+    for _ in 0..30 { crew.act(&idle); }
+    // Turn slowly one way, fast the other, fire, then rest for a second: both clients are shown the turret's aim.
+    let start = aim(&crew).2;
+    let (mut most, mut mounted_weapon, mut seen) = ([0.0_f64; 2], 0u32, [0u32; 2]);
+    let mut previous: [Option<f64>; 2] = [None; 2];
+    for tick in 0..480u32 {
+        let mut acts: Vec<Act> = looks.iter().map(|look| Act { look: *look, ..Default::default() }).collect();
+        let counts = if tick < 180 { 4. } else if tick < 300 { -20. } else { 0. };
+        looks[gunner][0] += counts;
+        acts[gunner].look = looks[gunner];
+        if (300..360).contains(&tick) && tick % 20 < 10 { acts[gunner].held.push(trigger); }
+        crew.act(&acts);
+        let lease = crew.members[gunner].receiver.own.mount;
+        if crew.members[gunner].receiver.own.mount_kind == k::TURRET {
+            let receiver = &crew.members[gunner].receiver;
+            if let Ok(Some(m)) = bfe_sim::prediction::corrections::own_mounted(&receiver.checkpoint[..receiver.checkpoint_length]) {
+                if m.mode == 3 && m.weapon_count == 1 { mounted_weapon += 1; }
+            }
+        }
+        for (i, who) in [gunner, watcher].into_iter().enumerate() {
+            let Some((id, generation, _)) = lease else { continue };
+            let Some(row) = crew.members[who].receiver.active().find(|row| row[r::KIND] == f64::from(k::TURRET)
+                && row[r::ID] == f64::from(id) && row[r::GENERATION] == f64::from(generation)) else { continue };
+            seen[i] += 1;
+            if let Some(before) = previous[i] {
+                let mut step = row[r::YAW] - before;
+                while step > std::f64::consts::PI { step -= std::f64::consts::TAU; }
+                while step < -std::f64::consts::PI { step += std::f64::consts::TAU; }
+                most[i] = most[i].max(step.abs());
+            }
+            previous[i] = Some(row[r::YAW]);
+        }
+    }
+    let end = aim(&crew).2;
+    let shown: Vec<f64> = [gunner, watcher].iter().map(|&who| {
+        let (id, generation, _) = crew.members[gunner].receiver.own.mount.unwrap();
+        crew.members[who].receiver.active().find(|row| row[r::KIND] == f64::from(k::TURRET) && row[r::ID] == f64::from(id)
+            && row[r::GENERATION] == f64::from(generation)).map_or(f64::NAN, |row| row[r::YAW])
+    }).collect();
+    let mut turned = end[0] - start[0];
+    while turned > std::f64::consts::PI { turned -= std::f64::consts::TAU; }
+    while turned < -std::f64::consts::PI { turned += std::f64::consts::TAU; }
+    println!("TURRET {{\"query\":\"{query}\",\"turret\":{turret},\"post\":\"{post}\",\"serverStart\":{start:?},\"serverEnd\":{end:?},\"shownYaw\":{shown:?},\"largestStepPerTick\":{most:?},\"ticksSeen\":{seen:?},\"ticksWithMountedWeapon\":{mounted_weapon}}}");
+    assert!(turned.abs() > 0.2, "the gunner's mouse turned the turret: {turned:.3} rad");
+    assert!(mounted_weapon >= 400, "the gunner's checkpoint carries the turret's weapon (its HUD): {mounted_weapon} of 480 ticks");
+    for i in 0..2 {
+        assert!(seen[i] >= 470, "client {i} was shown the turret: {seen:?}");
+        let mut apart = shown[i] - end[0];
+        while apart > std::f64::consts::PI { apart -= std::f64::consts::TAU; }
+        while apart < -std::f64::consts::PI { apart += std::f64::consts::TAU; }
+        assert!(apart.abs() < 1e-3, "client {i} rests on the server's aim: {:.4} against {:.4}", shown[i], end[0]);
+    }
+}

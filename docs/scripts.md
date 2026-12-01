@@ -351,10 +351,10 @@ A post's name reaches its building when it has one; that building answers with t
 
 ## What is planned (not yet implemented)
 
-- Applying mission goals in the AI controller and admitting the full spacecraft fleet.
-- Binding additional host functions required by later 2005 modes (Conquest
-  bleed timers and markers, CTF flag/region callbacks, and Ground Assault
-  object-class kills).
+- Remaining host functions and shell hooks used by Unofficial v1.3 Patch custom
+  eras and extra modes, Galactic Conquest and campaign scripts.
+  (Conquest bleed timers and markers, 1-flag and 2-flag CTF flags and region
+  callbacks, Hunt, XL, Hero Assault and Space Assault are implemented.)
 
 ## Safety limits
 

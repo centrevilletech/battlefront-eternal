@@ -494,7 +494,8 @@
       "died",
       "deathBlast",
       "blast",
-      "clear"
+      "clear",
+      "wreck"
     ],
     "DstEventKind": [
       "flash",

@@ -693,7 +693,7 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
 }
 
 // How long a joined player waits for a body on a real 2005 battle (BFE_PLAYED_WAIT, default Mos Eisley Conquest),
-// measured in server ticks on the stepped server: the first spawn of a battle, then BFE_PLAYED_WAIT_LIVES (30)
+// measured in server ticks on the stepped server: a battle's opening spawn, then BFE_PLAYED_WAIT_LIVES (30)
 // deaths, each followed at once by the same choice as soon as his screen may take one. Per life: the ticks from the
 // death to his screen opening, from his choice to his body, and the due tick his view showed when he chose.
 #[test]

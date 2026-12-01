@@ -214,9 +214,13 @@ pub(super) fn sync_ia(
         [pos.tip_x, pos.tip_y, pos.tip_width, pos.tip_height] = place.tip;
         [pos.word_left, pos.word_bottom] = place.word;
         pos.word_opacity = place.word_opacity;
+        pos.vector = place.vector;
         ia.set_map_placement(pos);
+        // The bar starts after the word as the overlay painted it.
+        shell.loading_word_width = ia.get_map_word_width();
     } else if let Some((planet, word)) = &shell.loading_overlay {
         ia.set_loading_visible(!shell_visible);
+        ia.set_loading_vector(shell.loading_vector);
         if ia.get_loading_planet().as_str() != planet {
             ia.set_loading_planet(planet.as_str().into());
         }

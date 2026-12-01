@@ -1,8 +1,14 @@
-# The headlines of the next release, one per line, at most four, in words a player understands.
-# The game shows them once after it updates (What's new), and before that in the update notice
-# and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
-# shown. Write them for each preview in the change that merges it; no dashes between words.
-Battlefront II infantry and droidekas can leave spawn areas and climb stairs on Utapau and ten other maps
-Your own hero lightsaber swings respond at once online, including Maul, Grievous and Aayla Secura
-Scoreboard fixes, controller rumble per event with a Vibration setting, and Switch Pro defaults
-Update fixes for Debian and Windows installs, replacement mods offered for preparation, untextured props fixed
+# The headlines of the next release, one per line, in words a player understands.
+# Prefix each line with "New:" for new features or "Fixed:" for bug fixes (up to four of each,
+# 200 characters per line). Lines with neither prefix are treated as New so older files still work.
+# The game shows them once after it updates (What's new), in the update notice, and in Options,
+# UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
+# not shown. Write them for each preview in the change that merges it; no dashes between words.
+New: Water in Jabba's Palace and on Kamino's sea with wading sounds and splashes
+New: Enhanced Battlefront II blasts throw pieces and leave smouldering wrecks
+New: Real place names and capture notices for Battlefront II command posts
+New: A countdown to your next spawn wave in online Battlefront II battles
+Fixed: The clone commander's chain gun can now be heard spinning up and firing
+Fixed: Soldiers' feet stay on the ground while standing still
+Fixed: Manned Battlefront II turrets show their weapon, reticle, health and minimap
+Fixed: Parked Battlefront II vehicles sit level on the ground

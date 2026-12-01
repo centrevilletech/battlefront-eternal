@@ -293,6 +293,9 @@ pub(super) struct SlintHost {
     profile_rows: Rc<slint::VecModel<MenuRowItem>>,
     replay_entries: Rc<slint::VecModel<ReplayEntryItem>>,
     steam_paragraphs: Rc<slint::VecModel<slint::SharedString>>,
+    popup_notes_new: Rc<slint::VecModel<slint::SharedString>>,
+    popup_notes_fixes: Rc<slint::VecModel<slint::SharedString>>,
+    was_popup_notes_key: Option<String>,
     cursor_position: slint::LogicalPosition,
     pressed: u8,
     pub frames: Cell<u64>,
@@ -342,6 +345,10 @@ impl SlintHost {
         root.set_profile_rows(slint::ModelRc::from(profile_rows.clone()));
         let steam_paragraphs = Rc::new(slint::VecModel::<slint::SharedString>::default());
         root.set_steam_paragraphs(slint::ModelRc::from(steam_paragraphs.clone()));
+        let popup_notes_new = Rc::new(slint::VecModel::<slint::SharedString>::default());
+        root.set_popup_notes_new(slint::ModelRc::from(popup_notes_new.clone()));
+        let popup_notes_fixes = Rc::new(slint::VecModel::<slint::SharedString>::default());
+        root.set_popup_notes_fixes(slint::ModelRc::from(popup_notes_fixes.clone()));
         let actions: Rc<RefCell<Vec<UiAction>>> = Rc::new(RefCell::new(Vec::new()));
         let options_actions: Rc<RefCell<Vec<OptionsUiAction>>> = Rc::new(RefCell::new(Vec::new()));
         super::slint_options::register_callbacks(&root, options_actions.clone());
@@ -517,6 +524,9 @@ impl SlintHost {
             profile_rows,
             replay_entries,
             steam_paragraphs,
+            popup_notes_new,
+            popup_notes_fixes,
+            was_popup_notes_key: None,
             cursor_position: slint::LogicalPosition::default(),
             pressed: 0,
             frames: Cell::new(0),
@@ -806,10 +816,20 @@ impl SlintHost {
                 .set_steam_selected_button(shell.steam_offer.cursor as i32);
         }
 
+        let clear_popup_notes = |root: &GameUi,
+                                 new_m: &slint::VecModel<slint::SharedString>,
+                                 fix_m: &slint::VecModel<slint::SharedString>| {
+            root.set_popup_notes_title("".into());
+            sync_rows(new_m, &[]);
+            sync_rows(fix_m, &[]);
+            root.set_popup_notes_footer("".into());
+        };
         match &shell.app.popup {
             Some(PopupState::Notice { message }) => {
                 self.root.set_popup_open(true);
                 self.root.set_popup_message(message.as_str().into());
+                clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
+                self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label("OK".into());
                 self.root.set_popup_middle_label("".into());
                 self.root.set_popup_cancel_label("".into());
@@ -821,6 +841,8 @@ impl SlintHost {
             }) => {
                 self.root.set_popup_open(true);
                 self.root.set_popup_message(message.as_str().into());
+                clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
+                self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label("YES".into());
                 self.root.set_popup_middle_label("".into());
                 self.root.set_popup_cancel_label("NO".into());
@@ -835,6 +857,8 @@ impl SlintHost {
             }) => {
                 self.root.set_popup_open(true);
                 self.root.set_popup_message(message.as_str().into());
+                clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
+                self.was_popup_notes_key = None;
                 self.root.set_popup_accept_label(buttons[0].as_str().into());
                 self.root.set_popup_middle_label(buttons[1].as_str().into());
                 self.root
@@ -845,6 +869,7 @@ impl SlintHost {
             // there are three, then the last in the cancel place.
             Some(PopupState::Choice {
                 message,
+                notes,
                 buttons,
                 selected,
                 ..
@@ -852,6 +877,22 @@ impl SlintHost {
                 let label = |i: usize| buttons.get(i).map(String::as_str).unwrap_or("");
                 self.root.set_popup_open(true);
                 self.root.set_popup_message(message.as_str().into());
+                if let Some(notes) = notes {
+                    let new_rows: Vec<slint::SharedString> = notes.new_items.iter().map(|s| s.as_str().into()).collect();
+                    let fix_rows: Vec<slint::SharedString> = notes.fix_items.iter().map(|s| s.as_str().into()).collect();
+                    self.root.set_popup_notes_title(notes.title.as_str().into());
+                    sync_rows(&self.popup_notes_new, &new_rows);
+                    sync_rows(&self.popup_notes_fixes, &fix_rows);
+                    self.root.set_popup_notes_footer(notes.footer.as_str().into());
+                    if self.was_popup_notes_key.as_deref() != Some(notes.title.as_str()) {
+                        self.was_popup_notes_key = Some(notes.title.clone());
+                        self.root.set_popup_scroll_delta(0.0);
+                        self.root.set_popup_scroll_tick(self.root.get_popup_scroll_tick().wrapping_add(1));
+                    }
+                } else {
+                    clear_popup_notes(&self.root, &self.popup_notes_new, &self.popup_notes_fixes);
+                    self.was_popup_notes_key = None;
+                }
                 self.root.set_popup_accept_label(label(0).into());
                 self.root.set_popup_middle_label(if buttons.len() == 3 { label(1) } else { "" }.into());
                 self.root.set_popup_cancel_label(if buttons.len() >= 2 { label(buttons.len() - 1) } else { "" }.into());
@@ -859,7 +900,12 @@ impl SlintHost {
             }
             _ => {
                 self.root.set_popup_open(false);
+                self.was_popup_notes_key = None;
             }
+        }
+        if let Some(delta) = shell.popup_scroll_delta.take() {
+            self.root.set_popup_scroll_delta(delta);
+            self.root.set_popup_scroll_tick(self.root.get_popup_scroll_tick().wrapping_add(1));
         }
         self.sync_mp(shell);
         self.motion.sync_popup(&self.root, shell);

@@ -171,6 +171,20 @@ pub fn menu_places(rows: &[MenuRow]) -> impl Iterator<Item = (usize, MenuPart)> 
     })
 }
 
+/// Structured release-notes body for a [`PopupState::Choice`] (What's new panel and
+/// update-ready notice), grouped under `"NEW"` and `"BUG FIXES"`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopupNotes {
+    /// Heading shown at the top of the panel (e.g. `"NEW IN PREVIEW 405"`).
+    pub title: String,
+    /// Headlines shown under `"NEW"` (group hidden when empty).
+    pub new_items: Vec<String>,
+    /// Headlines shown under `"BUG FIXES"` (group hidden when empty).
+    pub fix_items: Vec<String>,
+    /// Optional closing note below the groups (e.g. the update notice's restart note).
+    pub footer: String,
+}
+
 /// Modal popup kind (`Ok` notice, `ConfirmExit` `YES`/`NO`, or `HostClosePrompt` 3-button dialog).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PopupState {
@@ -207,6 +221,9 @@ pub enum PopupState {
         kind: String,
         /// The text: a first line that names it, then plain sentences.
         message: String,
+        /// Structured release headlines, when the popup displays grouped release notes.
+        #[serde(default)]
+        notes: Option<PopupNotes>,
         /// The answers, first the one Enter takes by default (one to three).
         buttons: Vec<String>,
         /// The highlighted answer.
@@ -948,6 +965,11 @@ impl ShellApp {
             let next = (((*selected as isize + delta) % 3) + 3) % 3;
             *selected = next as usize;
             self.sound_queue.push("shell_select_change");
+            return;
+        }
+        // Popups with grouped release notes use Up/Down to scroll the notes, and Left/Right/Tab
+        // to switch buttons.
+        if matches!(self.popup, Some(PopupState::Choice { notes: Some(_), .. })) {
             return;
         }
         if self.step_choice(delta) {
