@@ -1166,8 +1166,8 @@ impl super::super::route::MapNavigation {
                     &mut flags,
                 )
             };
-            if let Some(n) = built {
-                self.install_leg_nodes(h, unit, &pts[..n], &flags[..n], None, 0, true, true);
+            // With no room left in the node pool the leg is not installed: the straight approach below follows.
+            if built.is_some_and(|n| self.install_leg_nodes(h, unit, &pts[..n], &flags[..n], None, 0, true, true)) {
                 h.destination = dest;
                 h.cursor = Some(Swbf2Cursor::direct(
                     dest,
@@ -1341,7 +1341,10 @@ impl super::super::route::MapNavigation {
                 };
                 if let Some(n) = built {
                     h.cursor = Some(Swbf2Cursor::direct(dest, rev));
-                    self.install_leg_nodes(h, unit, &pts[..n], &flags[..n], None, 0, true, true);
+                    // No room left in the node pool: the walk fails now instead of holding a cursor with no path.
+                    if !self.install_leg_nodes(h, unit, &pts[..n], &flags[..n], None, 0, true, true) {
+                        self.fail_walk(h, unit);
+                    }
                     return;
                 }
             }
@@ -1398,7 +1401,9 @@ impl super::super::route::MapNavigation {
         };
         if let Some(n) = built {
             h.cursor = Some(Swbf2Cursor::direct(dest, rev));
-            self.install_leg_nodes(h, unit, &pts[..n], &flags[..n], None, 0, true, true);
+            if !self.install_leg_nodes(h, unit, &pts[..n], &flags[..n], None, 0, true, true) {
+                self.fail_walk(h, unit);
+            }
         } else if craft(unit) {
             // A large hull on a map without planning arcs for its size still
             // steers as far toward its goal as barriers permit.
@@ -1623,6 +1628,12 @@ impl super::super::route::MapNavigation {
                 return;
             }
         }
+        // The executor copies the leg into its own path before giving this one back: with no room for the copy
+        // the leg would arrive cut short (its end node lost), so it waits for room instead.
+        if self.common.store.pools.nodes.free() < n as f64 {
+            self.common.store.release(path);
+            return;
+        }
         self.common.control_append(h.control, path, unit);
         if let Some(leg) = self.swbf2.as_mut().unwrap().legs[h.control].as_mut() {
             leg.queued_arc = arc;
@@ -1694,6 +1705,10 @@ impl super::super::route::MapNavigation {
             return;
         }
         let old_len = self.common.store.paths[path].nodes.len();
+        // The rounded tail must fit the node pool once the old tail is given back; else the old tail stays whole.
+        if new_tail as f64 > self.common.store.pools.nodes.free() + (old_len - idx) as f64 {
+            return;
+        }
         self.common.store.paths[path].nodes.truncate(idx);
         self.common.store.pools.nodes.used -= (old_len - idx) as f64;
         for k in 1..n {
@@ -1722,6 +1737,18 @@ impl super::super::route::MapNavigation {
                     exec.next.z - exec.waypoint.z,
                 );
                 if d2(exec.next, exec.waypoint) > 1e-8 {
+                    normalize(&mut dir);
+                    exec.direction = dir;
+                }
+            } else {
+                // The waypoint became the last node: aim along the leg to it, as the executor's setup does.
+                exec.next = exec.waypoint;
+                if d2(exec.waypoint, exec.prev) > 1e-8 {
+                    let mut dir = Vec3::new(
+                        exec.waypoint.x - exec.prev.x,
+                        exec.waypoint.y - exec.prev.y,
+                        exec.waypoint.z - exec.prev.z,
+                    );
                     normalize(&mut dir);
                     exec.direction = dir;
                 }

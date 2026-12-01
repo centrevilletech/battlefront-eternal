@@ -986,6 +986,34 @@ fn a_detour_hub_that_holds_the_goal_is_walked_to_first() {
 }
 
 #[test]
+fn a_nearly_full_node_pool_never_cuts_a_streamed_path_short() {
+    // Corner rounding rewrites the streamed tail and can need more path nodes than the pool has left: the rewrite
+    // must keep every streamed segment's end (and so the destination), or not happen.
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[30,0,0],"radius":2},
+                {"position":[30,0,30],"radius":2},{"position":[60,0,30],"radius":2}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1},{"start":2,"end":3,"filterFlags":1}]
+    }}"#).unwrap();
+    let mut streamed = 0;
+    for free in 1..=24u32 {
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let ctrl = nav.new_control();
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(71);
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        let capacity = nav.common.store.pools.nodes.capacity;
+        nav.common.store.pools.nodes.used = capacity - f64::from(free);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(60.0, 0.0, 30.0), GotoMode::Route);
+        let Some(path) = nav.common.controls[ctrl].executor.as_ref().map(|e| e.path) else { continue };
+        let ends = nav.common.store.paths[path].nodes.iter().filter(|n| n.flag & 1 != 0).count();
+        let segments = nav.common.controls[ctrl].segments as usize;
+        streamed += usize::from(segments >= 2);
+        assert_eq!(ends, segments, "{free} nodes free: every streamed segment keeps its end node");
+    }
+    assert!(streamed > 0, "some pool sizes stream the second leg");
+}
+
+#[test]
 fn a_point_outside_its_disc_can_enter_a_nearer_directed_route() {
     let data = json::parse_bytes(br#"{"schema":2,"plan":{
         "hubs":[{"position":[0,0,0],"radius":1},{"position":[9,0,0],"radius":1},
