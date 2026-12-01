@@ -9,8 +9,9 @@ pub const GAMEPLAY: u8 = 11;
 pub const BOARD: u8 = 12;
 pub const COSMETIC: u8 = 13;
 
-/// Save only the selection that describes the battle. Session identifiers and
-/// transport options do not belong to a player's file.
+/// Save only the selection that describes the battle, with the host's rules that change how
+/// it played (`ff` team damage, `sp` spawn protection, `wave` spawn waves). Session identifiers
+/// and transport options do not belong to a player's file.
 pub fn battle_query(query: &str) -> String {
     let mut battle = String::new();
     for pair in query.trim_start_matches('?').split('&') {
@@ -19,7 +20,7 @@ pub fn battle_query(query: &str) -> String {
         };
         if matches!(
             name,
-            "map" | "mission" | "side" | "era" | "mode" | "seed" | "ai"
+            "map" | "mission" | "side" | "era" | "mode" | "seed" | "ai" | "ff" | "sp" | "wave"
         ) {
             battle.push(if battle.is_empty() { '?' } else { '&' });
             battle.push_str(pair);
@@ -165,5 +166,21 @@ impl Drop for Stream {
                 eprintln!("Replay save failed: {error}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::battle_query;
+
+    // A recording keeps the battle and the host's rules it was played with; the session's own
+    // keys stay out.
+    #[test]
+    fn the_battle_and_its_rules_are_kept() {
+        assert_eq!(
+            battle_query("?map=swbf2/tat2&mode=con&era=gcw&ai=3&ff=0&sp=5&wave=0&match=abc&relay=1&seed=7"),
+            "?map=swbf2/tat2&mode=con&era=gcw&ai=3&ff=0&sp=5&wave=0&seed=7"
+        );
+        assert_eq!(battle_query("?map=nab2&side=rep&ai=off&seed=1&match=x"), "?map=nab2&side=rep&ai=off&seed=1");
     }
 }

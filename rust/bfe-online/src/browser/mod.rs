@@ -472,7 +472,7 @@ pub struct BattleSummary {
     #[serde(default)]
     pub heroes: Option<String>,
     // Whether friendly fire damage is enabled on this server.
-    #[serde(rename = "friendlyFire", default)]
+    #[serde(rename = "friendlyFire", default, deserialize_with = "crate::mods::deserialize_optional_bool")]
     pub friendly_fire: Option<bool>,
     // AI difficulty tier when bots are enabled.
     #[serde(default)]
@@ -678,6 +678,18 @@ pub struct ServerEntry {
     // Server-level team assignment override (`TEAMS ASSIGNED` vs `PICK YOUR TEAM`).
     #[serde(rename = "autoAssignTeams", default)]
     pub auto_assign_teams: Option<bool>,
+    // The host's damage rules (`TEAM DAMAGE ON`/`OFF`, `SPAWN PROTECTION n S`/`OFF`): whether a hit
+    // from one's own team hurts, and the seconds a player's soldier takes no damage after it enters.
+    // Absent from servers that do not say.
+    // Each is read leniently: a wrong type or a value out of range is left out, never the row.
+    #[serde(rename = "friendlyFire", default, deserialize_with = "crate::mods::deserialize_optional_bool")]
+    pub friendly_fire: Option<bool>,
+    #[serde(rename = "spawnProtection", default, deserialize_with = "spawn_protection_seconds")]
+    pub spawn_protection: Option<u8>,
+    // Seconds between the spawn waves of its Battlefront II battles (0: at once); absent for a
+    // playlist without them and from servers that do not say.
+    #[serde(rename = "spawnWave", default, deserialize_with = "spawn_wave_seconds")]
+    pub spawn_wave: Option<u8>,
     // Map rotation queue (`rotation[1]` is displayed as `NEXT` in `GAME INFO`).
     #[serde(default, deserialize_with = "crate::declared::rotation")]
     pub rotation: Vec<RotationItem>,
@@ -1503,9 +1515,55 @@ fn null_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A whole number of seconds from 0 to `most`; anything else (another type, a fraction, out of
+/// range) reads as not said.
+fn seconds_up_to<'de, D: serde::Deserializer<'de>>(d: D, most: u8) -> Result<Option<u8>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| *n <= most))
+}
+
+/// `spawnProtection`: 0 to 10 seconds (the host setting's range).
+fn spawn_protection_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    seconds_up_to(d, 10)
+}
+
+/// `spawnWave`: 0 to 30 seconds (the host setting's range).
+fn spawn_wave_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    seconds_up_to(d, 30)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A server's rule fields are read leniently: a wrong type or a value out of range is left out
+    // (the chip is not shown) and never costs the row, so a server that says something odd stays
+    // in the list and can be joined.
+    #[test]
+    fn odd_rule_fields_never_cost_the_row() {
+        let row = |fields: &str| -> ServerEntry { serde_json::from_str(&format!(r#"{{"id":"x","name":"S",{fields}}}"#)).expect(fields) };
+        let kept = row(r#""friendlyFire":false,"spawnProtection":10,"spawnWave":30"#);
+        assert_eq!((kept.friendly_fire, kept.spawn_protection, kept.spawn_wave), (Some(false), Some(10), Some(30)));
+        let zero = row(r#""spawnProtection":0,"spawnWave":0"#);
+        assert_eq!((zero.spawn_protection, zero.spawn_wave), (Some(0), Some(0)));
+        for odd in [r#""yes""#, "1", "null", r#"{"on":true}"#, "[true]"] {
+            assert_eq!(row(&format!(r#""friendlyFire":{odd}"#)).friendly_fire, None, "{odd}");
+            let nested = row(&format!(r#""battle":{{"map":"nab2","friendlyFire":{odd}}}"#));
+            assert_eq!(nested.battle.as_ref().unwrap().friendly_fire, None, "battle {odd}");
+        }
+        for odd in ["11", "300", "-1", "2.5", "5.0", r#""5""#, "null", "true", "1e9"] {
+            assert_eq!(row(&format!(r#""spawnProtection":{odd}"#)).spawn_protection, None, "{odd}");
+        }
+        for odd in ["31", "256", "-15", "15.5", "15.0", r#""15""#, "null", "false"] {
+            assert_eq!(row(&format!(r#""spawnWave":{odd}"#)).spawn_wave, None, "{odd}");
+        }
+        // Direct Connect (/info) reads the same lenient rule fields without rejecting the server.
+        let direct = ServerEntry::read_info(
+            br#"{"id":"x","name":"S","friendlyFire":"no","spawnProtection":300,"spawnWave":"off","battle":{"map":"nab2","friendlyFire":1}}"#,
+        )
+        .expect("direct connect info with odd rules must parse");
+        assert_eq!((direct.friendly_fire, direct.spawn_protection, direct.spawn_wave), (None, None, None));
+        assert_eq!(direct.battle.as_ref().unwrap().friendly_fire, None);
+    }
 
     #[test]
     fn a_logo_is_read_only_as_its_hash_and_never_refuses_the_row() {

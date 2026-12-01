@@ -77,6 +77,11 @@ pub const CONTROLS: &[Control] = &[
     Control { id: "warmUp", page: Page::Host, label: "Warm-up", kind: Kind::Slider { min: 0, max: 120, step: 5, zero: Some("Off") }, start: 45, wired: false, help: "Seconds before the battle starts." },
     Control { id: "votingThreshold", page: Page::Host, label: "Voting Threshold", kind: Kind::Slider { min: 0, max: 100, step: 5, zero: None }, start: 50, wired: false, help: "Percent of players needed to pass a vote." },
     Control { id: "teamDamage", page: Page::Host, label: "Team Damage", kind: Kind::Choice(ON_OFF), start: 0, wired: true, help: "Whether a hit from your own team hurts." },
+    // The 2004 host's own option (its options screen, 0 to 10 seconds, starting at 0); the
+    // 2005 game has none, so here it starts Off for both games.
+    Control { id: "spawnProtection", page: Page::Host, label: "Spawn Protection", kind: Kind::Slider { min: 0, max: 10, step: 1, zero: Some("Off") }, start: 0, wired: true, help: "Seconds a player's soldier takes no damage after it enters the battle." },
+    // The 2005 game spawns a network battle's teams in waves 15 s apart; a host may shorten them (0: at once).
+    Control { id: "spawnWave", page: Page::Host, label: "Spawn Wave", kind: Kind::Slider { min: 0, max: 30, step: 1, zero: Some("At once") }, start: 15, wired: true, help: "Seconds between spawn waves in Battlefront II battles: 15 as in the game, lower to spawn sooner." },
     Control { id: "nameTags", page: Page::Host, label: "Show Player Names", kind: Kind::Choice(ON_OFF), start: 0, wired: true, help: "Show the names of other players over their heads." },
     Control { id: "teams", page: Page::Host, label: "Teams", kind: Kind::Choice(&["Auto Assign", "Player Select"]), start: 0, wired: true, help: "Whether a joining player is given a team or picks one." },
     Control { id: "minPlayers", page: Page::Host, label: "Min Players to Start", kind: Kind::Slider { min: 0, max: 64, step: 1, zero: None }, start: 0, wired: true, help: "Players needed before the battle starts." },
@@ -204,7 +209,7 @@ mod tests {
     #[test]
     fn every_page_has_its_controls_in_the_games_order_and_instant_action_has_no_host_page() {
         assert_eq!(controls(Page::Global).map(|c| c.label).collect::<Vec<_>>(), ["AI Units Per Team", "AI Difficulty Level", "Map Playlist", "AI"]);
-        assert_eq!(controls(Page::Host).count(), 8);
+        assert_eq!(controls(Page::Host).count(), 10);
         // The game's five rows, the unlock value as Points and as Timer (the game swaps the one row).
         assert_eq!(controls(Page::Hero).map(|c| c.label).collect::<Vec<_>>(), ["Heroes", "Unlock Hero", "Points", "Timer", "Assign To", "Hero Respawn"]);
         assert!(!Page::of(false).contains(&Page::Host) && Page::of(true).contains(&Page::Host));

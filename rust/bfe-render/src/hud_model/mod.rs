@@ -716,6 +716,7 @@ impl HudModel {
             self.teams();
             self.weapons();
             self.health();
+            self.spawn_protection();
             self.flight_prompt();
             self.capture();
             self.messages();

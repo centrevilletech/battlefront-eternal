@@ -38,7 +38,7 @@
     "clippy::needless_borrow": 6,
     "clippy::needless_borrows_for_generic_args": 1,
     "clippy::needless_range_loop": 9,
-    "clippy::needless_update": 4,
+    "clippy::needless_update": 3,
     "clippy::neg_cmp_op_on_partial_ord": 3,
     "clippy::not_unsafe_ptr_arg_deref": 1,
     "clippy::option_map_unit_fn": 1,

@@ -327,6 +327,14 @@ pub struct HostOptions {
     /// The host page's Show Player Names (`showNames` in `config.json`); unset: on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_names: Option<bool>,
+    /// The host page's Spawn Protection in whole seconds (`spawnProtection` in `config.json`, 0 to
+    /// 10): a player's soldier takes no damage that long after it enters. Unset or 0: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_protection: Option<u8>,
+    /// The host page's Spawn Wave in seconds (`spawnWave` in `config.json`, 0 to 30) for Battlefront
+    /// II battles. Unset: the game's 15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_wave: Option<u8>,
 }
 
 /// The Conquest, Space Assault and Hunt pages' values a host passes to its
@@ -422,6 +430,8 @@ impl Serialize for HostOptions {
             !self.mode_rules.is_empty(),
             self.min_players.is_some_and(|n| n > 0),
             self.show_names.is_some(),
+            self.spawn_protection.is_some_and(|n| (1..=10).contains(&n)),
+            self.spawn_wave.is_some_and(|n| n <= 30 && n != 15),
         ];
         let mut out = serializer.serialize_struct("HostOptions", 6 + optional.iter().filter(|written| **written).count())?;
         out.serialize_field("name", &self.name)?;
@@ -456,6 +466,8 @@ impl Serialize for HostOptions {
         optional!(optional[14], "modeRules", &self.mode_rules);
         optional!(optional[15], "minPlayers", &self.min_players);
         optional!(optional[16], "showNames", &self.show_names);
+        optional!(optional[17], "spawnProtection", &self.spawn_protection);
+        optional!(optional[18], "spawnWave", &self.spawn_wave);
         out.end()
     }
 }
@@ -489,6 +501,8 @@ impl Default for HostOptions {
             mode_rules: ModeRules::default(),
             min_players: None,
             show_names: None,
+            spawn_protection: None,
+            spawn_wave: None,
         }
     }
 }
@@ -510,6 +524,10 @@ impl HostOptions {
         // A battle that waits for more players than may join would never start.
         if self.min_players.is_some_and(|n| n > self.max_players) {
             return Err("Min Players to Start is more than Max Players.".to_string());
+        }
+        // The host rules' ranges, as the Host page offers them.
+        if self.spawn_protection.is_some_and(|n| n > 10) || self.spawn_wave.is_some_and(|n| n > 30) {
+            return Err("Invalid host settings".to_string());
         }
         // A 2005 map follows the shared 2005 field rules (its side names its era).
         if self.family == GameFamily::Swbf2 && self.swbf2_entry().is_none() {
@@ -650,6 +668,12 @@ impl HostOptions {
         }
         if self.show_names == Some(false) {
             obj.insert("showNames".to_string(), Value::Bool(false));
+        }
+        if let Some(seconds) = self.spawn_protection.filter(|n| (1..=10).contains(n)) {
+            obj.insert("spawnProtection".to_string(), json!(seconds));
+        }
+        if let Some(seconds) = self.spawn_wave.filter(|n| *n <= 30 && *n != 15) {
+            obj.insert("spawnWave".to_string(), json!(seconds));
         }
 
         Value::Object(obj)
@@ -2153,6 +2177,34 @@ mod tests {
         assert_eq!((back.min_players, back.show_names), (Some(4), Some(false)));
         opts.min_players = Some(9);
         assert_eq!(opts.validate().unwrap_err(), "Min Players to Start is more than Max Players.");
+    }
+
+    // Spawn Protection reaches the server's config only when the host sets seconds.
+    #[test]
+    fn spawn_protection_reaches_the_servers_config_only_when_set() {
+        let mut opts = HostOptions { max_players: 8, ..HostOptions::default() };
+        let start = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert!(start.get("spawnProtection").is_none());
+        assert!(!serde_json::to_string(&opts).unwrap().contains("spawnProtection"));
+        opts.spawn_protection = Some(5);
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(set["spawnProtection"], json!(5));
+        let back: HostOptions = serde_json::from_str(&serde_json::to_string(&opts).unwrap()).unwrap();
+        assert_eq!(back.spawn_protection, Some(5));
+        // The spawn wave: the game's 15 writes nothing, other seconds (0 too) reach spawnWave.
+        opts.spawn_wave = Some(15);
+        assert!(opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL).get("spawnWave").is_none());
+        opts.spawn_wave = Some(0);
+        assert_eq!(opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL)["spawnWave"], json!(0));
+        // In range it stands; out of range is refused, never written.
+        assert_eq!(HostOptions { spawn_protection: Some(10), spawn_wave: Some(30), ..opts.clone() }.validate(), Ok(()));
+        for (protection, wave) in [(Some(11), None), (None, Some(31)), (Some(255), Some(255))] {
+            let odd = HostOptions { spawn_protection: protection, spawn_wave: wave, ..opts.clone() };
+            assert_eq!(odd.validate(), Err("Invalid host settings".to_string()), "{protection:?} {wave:?}");
+            let serialized = serde_json::to_string(&odd).unwrap();
+            assert!(!serialized.contains("spawnProtection"), "{serialized}");
+            assert!(!serialized.contains("spawnWave"), "{serialized}");
+        }
     }
 
     /// Verifies that `HostController::start` returns the exact error strings from the desktop host

@@ -202,6 +202,38 @@ fn welcome_shows_names(bytes: &[u8]) -> bool {
     serde_json::from_slice::<Welcome>(bytes).ok().and_then(|w| w.show_names) != Some(serde_json::Value::Bool(false))
 }
 
+/// The host's spawn protection seconds from a welcome: 0 to 10, 0 when it says none or nothing.
+fn welcome_spawn_protection(bytes: &[u8]) -> u8 {
+    #[derive(Deserialize)]
+    struct Welcome {
+        #[serde(rename = "spawnProtection")]
+        spawn_protection: Option<serde_json::Value>,
+    }
+    serde_json::from_slice::<Welcome>(bytes).ok().and_then(|w| w.spawn_protection).and_then(|v| v.as_f64()).filter(|s| *s > 0.).map_or(0, |s| s.min(10.) as u8)
+}
+
+/// An opening auto-spawn life announced in `welcome` (`autoSpawn: true` and not spectating):
+/// its `((playerId, generation), tick)` so the HUD counts down its spawn protection from the
+/// exact server spawn tick without mistaking a reconnect into an already-running life.
+fn welcome_opening_spawn(bytes: &[u8]) -> Option<((f64, f64), f64)> {
+    #[derive(Deserialize)]
+    struct Welcome {
+        #[serde(rename = "autoSpawn")]
+        auto_spawn: Option<bool>,
+        spectator: Option<bool>,
+        #[serde(rename = "playerId")]
+        player_id: Option<f64>,
+        generation: Option<f64>,
+        tick: Option<f64>,
+    }
+    let w = serde_json::from_slice::<Welcome>(bytes).ok()?;
+    if w.auto_spawn != Some(true) || w.spectator == Some(true) {
+        return None;
+    }
+    let (id, gen, tick) = (w.player_id?, w.generation?, w.tick?);
+    (id.is_finite() && gen.is_finite() && tick.is_finite()).then_some(((id, gen), tick))
+}
+
 fn welcome_ceiling(bytes: &[u8]) -> Option<f64> {
     #[derive(Deserialize)]
     struct Welcome {
@@ -279,6 +311,13 @@ pub struct Receiver {
     /// The session's Show Player Names (the host's, from the welcome): the names over other
     /// players are drawn only while it is on.
     pub show_names: bool,
+    /// The host's spawn protection in whole seconds, from the welcome (0: none, or a server
+    /// that does not say): the HUD counts it down after the player's soldier enters.
+    pub spawn_protection: u8,
+    /// When `welcome` placed the player directly onto the field (`autoSpawn: true`), the opening
+    /// life `((playerId, generation), welcomeTick)` so its spawn-protection countdown anchors to
+    /// the join spawn tick.
+    pub opening_spawn: Option<((f64, f64), f64)>,
     /// The server's words while the battle waits for its Min Players to Start (its waiting
     /// line, marked `"waiting"`), until world state arrives.
     pub waiting_for_players: Option<String>,
@@ -385,6 +424,8 @@ impl Receiver {
             swbf2_plan: None,
             flight_ceiling: None,
             show_names: true,
+            spawn_protection: 0,
+            opening_spawn: None,
             waiting_for_players: None,
             declined_offer: None,
             combat_parts: Box::default(),
@@ -1332,6 +1373,8 @@ impl Receiver {
                 }
                 self.welcomed = true;
                 self.show_names = welcome_shows_names(bytes);
+                self.spawn_protection = welcome_spawn_protection(bytes);
+                self.opening_spawn = welcome_opening_spawn(bytes);
                 self.team_select = m.team_select;
                 self.spectator = m.spectator;
                 self.own.id = m.player_id.unwrap_or(-1.);
@@ -1472,6 +1515,8 @@ impl Receiver {
                 }
                 self.welcomed = true;
                 self.show_names = welcome_shows_names(bytes);
+                self.spawn_protection = welcome_spawn_protection(bytes);
+                self.opening_spawn = welcome_opening_spawn(bytes);
                 self.team_select = m.team_select;
                 self.spectator = m.spectator;
                 self.own.id = m.player_id.unwrap_or(-1.);
@@ -1911,6 +1956,25 @@ mod tests {
         assert!(welcome_shows_names(br#"{"type":"welcome","showNames":true}"#));
         assert!(!welcome_shows_names(br#"{"type":"welcome","showNames":false}"#));
         assert!(welcome_shows_names(br#"{"type":"welcome","showNames":"no"}"#));
+    }
+
+    #[test]
+    fn a_welcome_carries_spawn_protection_and_opening_auto_spawn() {
+        assert_eq!(welcome_spawn_protection(br#"{"type":"welcome"}"#), 0);
+        assert_eq!(welcome_spawn_protection(br#"{"type":"welcome","spawnProtection":5}"#), 5);
+        assert_eq!(welcome_spawn_protection(br#"{"type":"welcome","spawnProtection":99}"#), 10);
+        assert_eq!(
+            welcome_opening_spawn(br#"{"type":"welcome","playerId":3,"generation":1,"tick":240}"#),
+            None,
+        );
+        assert_eq!(
+            welcome_opening_spawn(br#"{"type":"welcome","autoSpawn":true,"playerId":3,"generation":1,"tick":240}"#),
+            Some(((3., 1.), 240.)),
+        );
+        assert_eq!(
+            welcome_opening_spawn(br#"{"type":"welcome","autoSpawn":true,"spectator":true,"playerId":3,"generation":1,"tick":240}"#),
+            None,
+        );
     }
 
     #[test]
