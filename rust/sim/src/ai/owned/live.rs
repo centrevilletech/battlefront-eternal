@@ -76,10 +76,6 @@ pub(crate) fn try_crosses(
 pub fn wall_between(w: &mut crate::world::owner::World, a: crate::ai::nav::math::Vec3, b: crate::ai::nav::math::Vec3) -> bool {
     super::walk::wall_between(w, a, b)
 }
-/// Whether a soldier at `a` can walk straight to the floor under `b` at its own level (the walk probe).
-pub fn walk_reachable(w: &mut crate::world::owner::World, a: crate::ai::nav::math::Vec3, b: crate::ai::nav::math::Vec3) -> bool {
-    super::walk::walk_reachable(w, a, b)
-}
 /// Ground clearance for a caller that has already reserved the physical work.
 pub fn line_of_walk(w: &mut crate::world::owner::World, from: crate::ai::nav::math::Vec3, to: crate::ai::nav::math::Vec3) -> bool {
     crosses(w, from, to, 0)

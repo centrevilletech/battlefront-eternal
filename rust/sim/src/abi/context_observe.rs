@@ -580,9 +580,6 @@ impl Context {
             fn wall_between(&mut self, a: Vec3, b: Vec3) -> bool {
                 crate::ai::owned::live::wall_between(self.w, a, b)
             }
-            fn walk_reachable(&mut self, a: Vec3, b: Vec3) -> bool {
-                crate::ai::owned::live::walk_reachable(self.w, a, b)
-            }
         }
 
         self.world(|w| {

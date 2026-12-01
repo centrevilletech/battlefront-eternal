@@ -84,7 +84,7 @@ impl Swbf2Cursor {
         can_jet: bool,
         clearance: f64,
         revision: u64,
-        walled: &mut dyn FnMut(Vec3, bool) -> bool,
+        walled: &mut dyn FnMut(Vec3) -> bool,
     ) -> Option<Self> {
         let route = graph.best_hub_route_2d_unwalled(start, destination, mask, can_jet, walled)?;
         Self::from_route(graph, start, destination, mask, can_jet, clearance, revision, route)

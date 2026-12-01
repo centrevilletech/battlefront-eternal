@@ -876,21 +876,20 @@ impl Swbf2Graph {
     }
 
     /// [`Self::best_hub_route_2d`] for a soldier, with a rule of ours: when `from` lies outside every hub disc the
-    /// route's first point is its start hub, and a start hub with a wall between (`walled(point, false)`) is not
-    /// taken. The nearest hubs (by distance from their disc's edge) that reach the destination are tried in turn, up
-    /// to [`START_TRIES`] tests; the first that passes (`walled(point, true)`: no wall, and walkable) starts the route.
-    /// If none passes, the plain choice stands.
+    /// route's first point is its start hub, and a start hub with a wall between (`walled`) is not taken. The nearest
+    /// hubs (by distance from their disc's edge) that reach the destination are tried in turn, up to
+    /// [`START_TRIES`] tests; the first without a wall starts the route. If none passes, the plain choice stands.
     pub fn best_hub_route_2d_unwalled(
         &self,
         from: Vec3,
         to: Vec3,
         mask: u32,
         can_jet: bool,
-        walled: &mut dyn FnMut(Vec3, bool) -> bool,
+        walled: &mut dyn FnMut(Vec3) -> bool,
     ) -> Option<(usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach)> {
         let plain = self.best_hub_route_2d(from, to, mask, can_jet)?;
         let (s_hub, _, q, s_att, e_att) = plain;
-        if s_att.kind == 1 || q.hops == 0 || self.contains_hub_2d(s_hub, from) || !walled(self.hubs[s_hub].pos(), false) {
+        if s_att.kind == 1 || q.hops == 0 || self.contains_hub_2d(s_hub, from) || !walled(self.hubs[s_hub].pos()) {
             return Some(plain);
         }
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
@@ -915,7 +914,7 @@ impl Swbf2Graph {
             }
             let Some((_, e_hub, q)) = best else { continue };
             tests += 1;
-            if !walled(self.hubs[hub].pos(), true) {
+            if !walled(self.hubs[hub].pos()) {
                 return Some((hub, e_hub, q, Swbf2Attach::default(), e_att));
             }
         }

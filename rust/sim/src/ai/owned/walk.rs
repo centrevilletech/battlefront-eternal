@@ -89,15 +89,6 @@ pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3) -> bool {
     length > 0.05 && cast(world, start, delta.map(|x| x / length), length).is_some_and(|hit| hit.normal.y.abs() < 0.3)
 }
 
-/// Whether a soldier at `a` can walk straight to the floor under `b` at its own level: the walk probe, on a route
-/// plan's share of the tick's work (no answer counts as no). Asked only of a start hub of ours (see `wall_between`).
-pub(super) fn walk_reachable(world: &mut World, a: Vec3, b: Vec3) -> bool {
-    let Some(floor) = support(world, Vec3::new(b.x, a.y, b.z), 0.5, 8.) else {
-        return false;
-    };
-    try_crosses(world, a, floor, 0, ProbeKind::Plan).unwrap_or(false)
-}
-
 fn headroom(world: &mut World, p: Vec3) -> bool {
     cast(world, Vec3::new(p.x, p.y + 0.12, p.z), [0., 1., 0.], 1.6).is_none()
 }
