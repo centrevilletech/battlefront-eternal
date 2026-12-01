@@ -262,11 +262,27 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     let mut census = std::env::var_os("BFE_AI_TRACE").map(|_| bfe_sim::host::census::Census::default());
     // With BFE_BOT_STATES set, every bot's state each second, printed as one line at the end.
     let mut states = std::env::var_os("BFE_BOT_STATES").map(|_| bfe_sim::host::bot_states::BotStates::default());
-    // BFE_MISSION_GROUND=x,z: the terrain height under the spot in each collision world, searched down from 500 m.
+    // BFE_MISSION_GROUND=x,z: the terrain height under the spot in each collision world, searched down from 500 m;
+    // x0,z0,x1,z1,step: the first world's heights over that grid, a row of z a line.
     if let Some(spot) = std::env::var("BFE_MISSION_GROUND").ok()
-        .map(|v| v.split(',').filter_map(|n| n.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 2) {
-        for world in 0..4 {
-            println!("GROUND world {world} at [{},{}]: {:?}", spot[0], spot[1], context.collision_ground(world, spot[0], spot[1], 500.0));
+        .map(|v| v.split(',').filter_map(|n| n.parse::<f64>().ok()).collect::<Vec<_>>()) {
+        if spot.len() == 2 {
+            for world in 0..4 {
+                println!("GROUND world {world} at [{},{}]: {:?}", spot[0], spot[1], context.collision_ground(world, spot[0], spot[1], 500.0));
+            }
+        } else if spot.len() == 5 && spot[4] > 0.0 {
+            let mut z = spot[1];
+            while z <= spot[3] {
+                let mut row = format!("GROUND z {z:.0}:");
+                let mut x = spot[0];
+                while x <= spot[2] {
+                    let h = context.collision_ground(0, x, z, 500.0).ok().flatten().map_or("-".into(), |(h, _)| format!("{h:.1}"));
+                    let _ = write!(row, " {h}");
+                    x += spot[4];
+                }
+                println!("{row}");
+                z += spot[4];
+            }
         }
     }
     for tick in 1..=ticks {
