@@ -604,6 +604,33 @@ def clear_single_pack(map_name):
     shutil.rmtree(folder / 'textures', ignore_errors=True)
 
 
+# What a run read from each archive for vehicle packs: a map writes one pack per battle from the same
+# armies' archives, and each parsed every model and texture of them again (2004 bes1: three times, 26 s of
+# its 38 s step). path -> archive, and id(archive) -> (archive, classes, models, skeletons, textures).
+VEHICLE_ARCHIVES = {}
+VEHICLE_SOURCES = {}
+
+
+def vehicle_archive(path):
+    key = Path(path)
+    if key not in VEHICLE_ARCHIVES:
+        VEHICLE_ARCHIVES[key] = read_archive(path)
+    return VEHICLE_ARCHIVES[key]
+
+
+def vehicle_sources(archive):
+    """An archive's entity classes, models, skeletons and textures, each first one found by name."""
+    from extract import collect_models, collect_textures
+    key = id(archive)
+    if key not in VEHICLE_SOURCES:
+        models, skeletons, textures = {}, {}, {}
+        collect_models(archive, models, skeletons)
+        collect_textures(archive, textures)
+        # The archive is kept with what was read from it, so its id names it while the cache lives.
+        VEHICLE_SOURCES[key] = (archive, entity_classes(archive), models, skeletons, textures)
+    return VEHICLE_SOURCES[key][1:]
+
+
 def extract_vehicles(map_name, mission, shared=None, setup=None):
     """One battle's vehicle pack (pack_file): its pads' classes for the
     mission's teams, and those classes' rigs, weapons and effects. setup is
@@ -615,7 +642,7 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
                          rounds, weapon_texture_dependencies, effects, effect, effect_textures,
                          localization, localize, GAME)
     shared = shared if shared is not None else shared_archives()
-    data = read_archive(map_archive(map_name))
+    data = vehicle_archive(map_archive(map_name))
     setup = setup if setup is not None else map_missions(map_name).get(mission)
     if setup is None:
         raise ValueError(f'{map_name} has no mission {mission}')
@@ -629,13 +656,15 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
     out = PUBLIC / 'maps' / map_name / Path(pack_file(mission)).parent
     out.mkdir(parents=True, exist_ok=True)
     wanted = {name for s in spawns for name in s['classes'].values()}
-    archives = [read_archive(side_archive(f)) for f in sorted({n.split('_')[0] for n in wanted}) if side_archive(f).exists()]
+    archives = [vehicle_archive(side_archive(f)) for f in sorted({n.split('_')[0] for n in wanted}) if side_archive(f).exists()]
     archives += [data, *shared]
     classes, models, skeletons, textures = {}, {}, {}, {}
     for archive in archives:
-        classes.update({k.lower(): v for k, v in entity_classes(archive).items() if k.lower() not in classes})
-        collect_models(archive, models, skeletons)
-        collect_textures(archive, textures)
+        own_classes, own_models, own_skeletons, own_textures = vehicle_sources(archive)
+        classes.update({k.lower(): v for k, v in own_classes.items() if k.lower() not in classes})
+        for into, found in ((models, own_models), (skeletons, own_skeletons), (textures, own_textures)):
+            for name, value in found.items():
+                into.setdefault(name, value)
     from zero_addon import localization as game_localization
     locl = game_localization(GAME)
     meshes, shapes = collision_sources(archives)

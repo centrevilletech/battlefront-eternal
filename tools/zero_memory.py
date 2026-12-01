@@ -239,7 +239,7 @@ def width():
 
 
 def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None, poll=0.25, report=None, every=60.,
-               grow=None, regrow=5.):
+               grow=None, regrow=5., least=1):
     """Runs groups of items (a battle's sound) through pool as they come, in order: a group's items
     after those of the groups before it, so one group's last items run beside the next one's first.
     The next item starts only when the cost of those running plus its own fits limit and (when free()
@@ -272,7 +272,8 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
 
     grow(used), when given, is asked at most every `regrow` seconds for the limit now (used: the
     planned memory of the items running): a stage planned while other work held memory widens as
-    that work gives it back."""
+    that work gives it back. Up to `least` items run past the limit whenever the memory free now
+    keeps the reserve after each (a small plan on a computer that has the room: not one at a time)."""
     keep = reserve() if keep is None else keep
     grown = 0.
     pending = deque()
@@ -359,18 +360,26 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
                 grown = time.monotonic()
                 limit = grow(used)
             waiting = None
+            fresh = 0  # the planned memory of the items this pass started
             held = None  # (the group, "limit" or "free") of the first item waiting for memory
             at = 0
             while at < len(pending) and at < LOOKAHEAD and (not running or len(running) < most):
                 group, item = pending[at]
                 need = group.cost(item)
                 if running:
-                    fits = used + need <= limit and (waiting is None or beside + need <= limit - waiting)
-                    cause = "limit"
-                    if fits:
+                    if len(running) < least:
+                        # A tight plan never holds the stage to fewer than `least` items while the
+                        # memory free now (less what this pass started) keeps the reserve after this.
                         room = free_now()
-                        fits = room is None or room - need >= keep
+                        fits = used + need <= limit if room is None else room - fresh - need >= keep
                         cause = "free"
+                    else:
+                        fits = used + need <= limit and (waiting is None or beside + need <= limit - waiting)
+                        cause = "limit"
+                        if fits:
+                            room = free_now()
+                            fits = room is None or room - need >= keep
+                            cause = "free"
                     if not fits:
                         if waiting is None:
                             waiting = need
@@ -384,6 +393,7 @@ def run_groups(pool, arrivals, ended, limit, *, most, free=available, keep=None,
                 running[pool.submit(fn, argument)] = (group, item, need, around)
                 group.running += 1
                 used += need
+                fresh += need
                 beside += need if around else 0
             if not running:
                 if closed and not groups:

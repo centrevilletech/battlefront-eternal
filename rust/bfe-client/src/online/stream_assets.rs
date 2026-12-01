@@ -71,6 +71,25 @@ impl Variant {
         Self { file, gain_db, surround }
     }
 }
+/// The segment slots (STEREO, SURROUND6, SURROUND8) of a music segment the preparation made in
+/// stereo only: its stereo variant also serves 5.1 and 7.1, upmixed as it plays (a surround
+/// variant whose file decodes to two channels is upmixed live, as a stereo original is), so a
+/// surround output hears the same speaker layout without the preparation making those copies.
+pub fn add_upmixed_layouts(variants: &mut Vec<Variant>, row: &mut [f64], slots: [usize; 3], kind: Option<&str>) {
+    let [stereo, surround6, surround8] = slots;
+    if kind != Some("music") || row[stereo] < 0. {
+        return;
+    }
+    let source = row[stereo] as usize;
+    for (layout, slot) in [("5.1", surround6), ("7.1", surround8)] {
+        if row[slot] < 0. {
+            let Some(from) = variants.get(source) else { return };
+            let variant = Variant::new(from.file.clone(), from.gain_db, layout, kind);
+            row[slot] = variants.len() as f64;
+            variants.push(variant);
+        }
+    }
+}
 fn file_ids<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> Vec<usize> {
     let mut ids = HashMap::new();
     keys.enumerate().map(|(i, key)| *ids.entry(key).or_insert(i)).collect()
@@ -113,6 +132,11 @@ impl Assets {
                     if failed[file].get().is_some() { return None; }
                     let source = Source { request, failed: failed.clone(), file, reserve: reserve.clone() };
                     match read_variant(variant, &decode, Some((source, original))) {
+                        // A surround layout served by a stereo file: upmixed as it plays.
+                        Ok((pcm, watch)) if variant.surround != 0 && pcm.channels == 2 => {
+                            end = watch;
+                            surround_original(pcm, variant.surround, &decode).ok()
+                        }
                         Ok((pcm, watch)) => { end = watch; Some(pcm) }
                         Err(err) => {
                             if failed[file].set(request.generation).is_ok() {
@@ -828,6 +852,53 @@ mod tests {
 
         drop(assets);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_music_segment_made_in_stereo_only_serves_its_surround_layouts_from_the_stereo_file() {
+        let file = PathBuf::from("stereo.opus");
+        let mut variants = vec![Variant::new(file.clone(), 1.5, "stereo", Some("music"))];
+        let mut row = [-1.; 3];
+        row[0] = 0.;
+        add_upmixed_layouts(&mut variants, &mut row, [0, 1, 2], Some("music"));
+        assert_eq!(row, [0., 1., 2.]);
+        assert_eq!(variants.iter().map(|v| (v.file.clone(), v.gain_db, v.surround)).collect::<Vec<_>>(),
+                   [(file.clone(), 1.5, 0), (file.clone(), 1.5, 6), (file, 1.5, 8)]);
+        // Files the preparation made already are kept; voice and effects get no surround.
+        let mut row = [0., 1., -1.];
+        let mut made = vec![Variant::new("a.opus".into(), 0., "stereo", Some("music")),
+                            Variant::new("a.5.1.opus".into(), 0., "5.1", Some("music"))];
+        add_upmixed_layouts(&mut made, &mut row, [0, 1, 2], Some("music"));
+        assert_eq!((row, made.len(), made[2].file.clone()), ([0., 1., 2.], 3, PathBuf::from("a.opus")));
+        let mut row = [0., -1., -1.];
+        add_upmixed_layouts(&mut made, &mut row, [0, 1, 2], Some("voice"));
+        assert_eq!(row, [0., -1., -1.]);
+    }
+
+    #[test]
+    fn a_surround_variant_served_by_a_stereo_file_plays_upmixed_to_its_speakers() {
+        let stereo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/audio-codecs/opus-2ch.opus");
+        let segments = vec![Segment { file: PathBuf::from("absent.bin"), offset: 0, length: 0, rate: 48000.0,
+                                      channels: 2, substreams: 1, interleave: 0 }];
+        let variants = vec![Variant::new(stereo.clone(), 0., "stereo", Some("music")),
+                            Variant::new(stereo.clone(), 0., "5.1", Some("music")),
+                            Variant::new(stereo, 0., "7.1", Some("music"))];
+        let assets = Assets::new(segments, variants);
+        for (variant, generation, channels) in [(0, 1, 2), (1, 2, 6), (2, 3, 8)] {
+            let request = Request { voice: 0, generation, segment: 0, part: 0, sample: 10,
+                                    operation: 1, variant };
+            assert!(assets.request(request));
+            let start = std::time::Instant::now();
+            let response = loop {
+                if let Some(response) = assets.receive() {
+                    break response;
+                }
+                assert!(start.elapsed().as_secs() < 10, "stream response timeout");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let pcm = response.pcm.expect("the stereo file plays");
+            assert_eq!((pcm.channels, pcm.rate), (channels, 48000.0), "variant {variant}");
+        }
     }
 }
 

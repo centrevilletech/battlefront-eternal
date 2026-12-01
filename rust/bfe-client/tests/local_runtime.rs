@@ -1162,9 +1162,15 @@ fn threaded_world_steps_at_60hz_without_blocking_or_allocating_on_render_thread(
         post_name: "cp1".to_string(),
     });
 
-    // Wait briefly for the 60 Hz world thread to publish a few ticks.
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    let drained = world.poll_publications(&mut receiver, 100.0).unwrap();
+    // Wait for the 60 Hz world thread to publish its first ticks. A quiet computer needs about
+    // 60 ms; a busy two-core runner can take much longer to start the thread, so the wait ends
+    // when they are there (or after ten seconds), not after a fixed time.
+    let started = std::time::Instant::now();
+    let mut drained = world.poll_publications(&mut receiver, 100.0).unwrap();
+    while (drained == 0 || world.latest_tick() < 1.0 || world.tick_stats().count < 1) && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        drained += world.poll_publications(&mut receiver, 100.0).unwrap();
+    }
     assert!(drained > 0);
     assert!(world.latest_tick() >= 1.0);
     assert!(world.tick_stats().count >= 1);
@@ -1202,8 +1208,12 @@ fn threaded_world_steps_at_60hz_without_blocking_or_allocating_on_render_thread(
     assert_eq!(ALLOCATIONS.with(|count| count.get()), 0);
     assert_eq!(world.renderer_blocks(), 0);
 
-    // Allow the real world-thread handoff to consume the queued input.
-    std::thread::sleep(std::time::Duration::from_millis(80));
+    // Allow the real world-thread handoff to consume the queued input: until the world has taken
+    // the last command sent (or ten seconds), not a fixed 80 ms a busy runner can miss.
+    let started = std::time::Instant::now();
+    while observed.load(std::sync::atomic::Ordering::SeqCst) != 200 && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let shown = f64::from_bits(observed_view.load(std::sync::atomic::Ordering::SeqCst));
     println!("render view tick=42.5 authority fire view tick={shown}");
     assert_eq!(shown, 42.5, "fire rewind must use the renderer's displayed tick");

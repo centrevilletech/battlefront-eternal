@@ -234,7 +234,15 @@ def _np_dxt_colors(c0, c1, four):
     four = four[:, None]
     col2 = np.where(four, (2 * a + b) // 3, (a + b) // 2)
     col3 = np.where(four, (a + 2 * b) // 3, 0)
-    return np.stack([a, b, col2, col3], axis=1)
+    return np.stack([a, b, col2, col3], axis=1).astype(np.uint8)
+
+
+def _np_pick(table, codes):
+    """Each pixel's entry of its block's table: table (n, k, ...) of bytes, codes (n, 16) -> (n, 16, ...).
+    One gather from the flattened table (indexing with two arrays was most of a decode's time)."""
+    n, k = table.shape[:2]
+    index = codes + (np.arange(n, dtype=codes.dtype) * k)[:, None]
+    return table.reshape(n * k, *table.shape[2:])[index]
 
 
 def _np_blocks(body, width, height, size):
@@ -252,7 +260,7 @@ def _np_blocks(body, width, height, size):
 def _np_assemble(pixels, bw, bh, width, height, count):
     """(blocks, 16, 4) pixel values to the image's RGBA bytes, blocks laid
     4 by 4, cropped to the image, blocks past the body's end left zero."""
-    pixels = pixels.astype(np.uint8)
+    pixels = pixels.astype(np.uint8, copy=False)
     pixels[count:] = 0
     image = pixels.reshape(bh, bw, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(bh * 4, bw * 4, 4)
     return bytearray(np.ascontiguousarray(image[:height, :width]).tobytes())
@@ -281,8 +289,8 @@ def _np_dxt1(body, width, height, punch):
     four = np.full(len(blocks), True) if not punch else c0 > c1
     cols = _np_dxt_colors(c0, c1, four)
     codes = _np_codes(_np_u64(blocks, 4, 4), 2, 16)
-    rgb = cols[np.arange(len(blocks))[:, None], codes]
-    alpha = np.where(four[:, None] | (codes != 3), 255, 0)
+    rgb = _np_pick(cols, codes)
+    alpha = np.where(four[:, None] | (codes != 3), np.uint8(255), np.uint8(0))
     return _np_assemble(np.concatenate([rgb, alpha[:, :, None]], axis=2), bw, bh, width, height, count)
 
 
@@ -290,12 +298,12 @@ def _np_dxt_rgb(blocks, at):
     c0, c1 = _np_u16(blocks, at), _np_u16(blocks, at + 2)
     cols = _np_dxt_colors(c0, c1, np.full(len(blocks), True))
     codes = _np_codes(_np_u64(blocks, at + 4, 4), 2, 16)
-    return cols[np.arange(len(blocks))[:, None], codes]
+    return _np_pick(cols, codes)
 
 
 def _np_dxt3(body, width, height):
     blocks, bw, bh, count = _np_blocks(body, width, height, 16)
-    alpha = _np_codes(_np_u64(blocks, 0, 8), 4, 16) * 17
+    alpha = (_np_codes(_np_u64(blocks, 0, 8), 4, 16) * 17).astype(np.uint8)
     return _np_assemble(np.concatenate([_np_dxt_rgb(blocks, 8), alpha[:, :, None]], axis=2), bw, bh, width, height, count)
 
 
@@ -309,7 +317,7 @@ def _np_dxt5(body, width, height):
     table5 = np.concatenate([((5 - i) * a0[:, None] + i * a1[:, None]) // 5, np.zeros((len(blocks), 1), dtype=np.int64),
                              np.full((len(blocks), 1), 255, dtype=np.int64)], axis=1)
     table = np.concatenate([a0[:, None], a1[:, None], np.where(seven[:, None], table7, table5)], axis=1)
-    alpha = table[np.arange(len(blocks))[:, None], _np_codes(_np_u64(blocks, 2, 6), 3, 16)]
+    alpha = _np_pick(table.astype(np.uint8), _np_codes(_np_u64(blocks, 2, 6), 3, 16))
     return _np_assemble(np.concatenate([_np_dxt_rgb(blocks, 8), alpha[:, :, None]], axis=2), bw, bh, width, height, count)
 
 

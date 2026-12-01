@@ -57,6 +57,26 @@ class RasterHudTests(unittest.TestCase):
             with Image.open(common / "raster-hud" / entry["file"]) as result:
                 self.assertEqual(result.size, (16, 8))
 
+    def test_a_second_run_keeps_what_the_first_made_and_makes_a_changed_source_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            common = Path(folder)
+            for name, color in (("hud1", (1, 2, 3, 255)), ("hud2", (9, 8, 7, 200))):
+                Image.new("RGBA", (8, 4), color).save(common / f"{name}.png")
+            (common / "common.json").write_text(json.dumps(
+                {"textures": {"hud1": "hud1.png", "hud2": "hud2.png"}, "fonts": {}}))
+            first = convert(common, jobs=2)
+            written = (common / "raster-hud" / "manifest.json").read_bytes()
+            stamps = {p.name: p.stat().st_mtime_ns for p in (common / "raster-hud").glob("*.webp")}
+            self.assertEqual(convert(common, jobs=2), first)
+            self.assertEqual((common / "raster-hud" / "manifest.json").read_bytes(), written)
+            self.assertEqual({p.name: p.stat().st_mtime_ns for p in (common / "raster-hud").glob("*.webp")}, stamps)
+            Image.new("RGBA", (8, 4), (50, 60, 70, 255)).save(common / "hud2.png")
+            again = convert(common, jobs=2)
+            self.assertEqual(again["textures"]["hud1.png"], first["textures"]["hud1.png"])
+            self.assertNotEqual(again["textures"]["hud2.png"]["file"], first["textures"]["hud2.png"]["file"])
+            self.assertTrue((common / "raster-hud" / again["textures"]["hud2.png"]["file"]).is_file())
+            self.assertEqual(list((common / "raster-hud").glob(".*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

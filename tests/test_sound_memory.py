@@ -251,6 +251,24 @@ class RunGroupsTests(unittest.TestCase):
         self.assertEqual(sorted(spent), [("first", "music1"), ("first", "vo1")])
         self.assertEqual(second.results, ["vo1"])
 
+    def test_a_tight_plan_still_runs_a_few_items_while_the_memory_free_keeps_the_reserve(self):
+        # A tight plan: 256 MB planned, items of 160 MB and more: one at a time before.
+        tally = Tally(lambda item: item[0])
+        group = Group([(170, 0.1)] * 9, tally)
+        with ThreadPoolExecutor(4) as pool:
+            zero_memory.run_groups(pool, lambda block, given=[[group]]: given.pop() if given else None,
+                                   lambda group, error: None, 256 * MB, most=4, free=lambda: 3 * GB - tally.now * MB, keep=2 * GB,
+                                   poll=0.01, least=3)
+        self.assertEqual(tally.most, 3 * 170)
+        # Where the memory free does not keep the reserve after a second, one at a time still.
+        tally = Tally(lambda item: item[0])
+        group = Group([(170, 0.05)] * 3, tally)
+        with ThreadPoolExecutor(4) as pool:
+            zero_memory.run_groups(pool, lambda block, given=[[group]]: given.pop() if given else None,
+                                   lambda group, error: None, 256 * MB, most=4, free=lambda: (2348 - tally.now) * MB,
+                                   keep=2 * GB, poll=0.01, least=3)
+        self.assertEqual(tally.most, 170)
+
     def test_a_limit_planned_while_memory_was_short_widens_as_it_frees_up(self):
         tally = Tally(lambda item: item[0])
         group = Group([(500, 0.15)] * 4, tally)
@@ -355,8 +373,21 @@ class SoundPlanTests(unittest.TestCase):
 
     def test_a_4_gb_computer_still_runs_the_sound(self):
         workers, memory = self.prepare.sound_plan(4, free=int(2.2 * GB), total=4 * GB, width=1, held=0)
-        self.assertEqual(workers, 4)
+        self.assertEqual(workers, 3)  # a core left for the desktop
         self.assertLessEqual(memory, int(1.2 * GB))
+
+    def test_a_small_computer_keeps_a_core_for_the_desktop_and_a_large_one_uses_them_all(self):
+        plan = lambda jobs: self.prepare.sound_plan(jobs, free=11 * GB, total=16 * GB, width=1, held=0)[0]  # noqa: E731
+        self.assertEqual([plan(jobs) for jobs in (1, 2, 4, 6, 12)], [1, 1, 3, 6, 12])
+
+    def test_the_sound_service_runs_below_normal_priority_on_windows(self):
+        stage = self.prepare.SoundStage(4)
+        with mock.patch.object(self.prepare.subprocess, "Popen") as popen, mock.patch.object(self.prepare, "say"):
+            stage.start(3, GB)
+        expected = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if os.name == "nt" else 0
+        self.assertEqual(popen.call_args.kwargs["creationflags"], expected)
+        if os.name == "nt":
+            self.assertNotEqual(expected, 0)
 
     def test_what_is_held_beside_the_sound_comes_off_its_memory(self):
         # The preparation's own memory and the sound process's: the ceiling holds for all of it.
@@ -365,10 +396,11 @@ class SoundPlanTests(unittest.TestCase):
         self.assertGreater(self.prepare.zero_memory.own_private(fallback=0), 0)
 
     def test_a_plan_made_while_memory_was_short_may_widen_to_the_ceiling(self):
-        # The second stuck player: 12 cores, 2.6 GB free of 16 GB beside the textures: 256 MB now,
+        # A computer short of memory: 12 cores, 2.6 GB free of 16 GB beside the textures: 256 MB now,
         # the ceiling's 3 GB once memory frees up.
+        # Its own 240 MB are already gone from the 2.6 GB free: only the service's 160 MB come off it.
         self.assertEqual(self.prepare.sound_plan(12, free=int(2.6 * GB), total=16 * GB, width=1, held=400 * MB),
-                         (12, 256 * MB))
+                         (12, int(2.6 * GB) - 2 * GB - 160 * MB))
         self.assertEqual(self.prepare.sound_most(12, width=1, held=0), 3 * GB)
         self.assertEqual(self.prepare.sound_most(12, width=0.5, held=0), int(1.5 * GB))
         stage = self.prepare.SoundStage(12)
@@ -378,6 +410,13 @@ class SoundPlanTests(unittest.TestCase):
         command = popen.call_args[0][0]
         self.assertEqual(command[command.index("--memory-mb") + 1], "256")
         self.assertEqual(command[command.index("--memory-most-mb") + 1], "3072")
+        self.assertNotIn("--least", command)
+        # Narrowed after memory ran out: nothing past the plan.
+        stage.share = 2
+        with mock.patch.object(self.prepare.subprocess, "Popen") as popen, mock.patch.object(self.prepare, "say"):
+            stage.start(6, 256 * MB)
+        command = popen.call_args[0][0]
+        self.assertEqual(command[command.index("--least") + 1], "1")
 
     def test_many_cores_plan_within_their_ceiling(self):
         self.assertEqual(self.prepare.sound_plan(24, free=13 * GB, total=16 * GB, width=1, held=0), (24, 6 * GB))
@@ -607,9 +646,14 @@ class SameSoundTests(unittest.TestCase):
         index = {"channels": 2, "substreams": 1, "segments": {"long": [0, 1, 154 * 44100, 44100],
                                                                "short": [0, 1, 5 * 44100, 44100]}}
         with mock.patch.object(self.audio, "is_swbf2", return_value=True):
+            with mock.patch.object(self.audio, "SURROUND", ("5.1", "7.1")):
+                upmixed = self.audio.segment_bytes(index, "long", "music")
             long = self.audio.segment_bytes(index, "long", "music")
             short = self.audio.segment_bytes(index, "short", "voice")
-        self.assertGreater(long, 829 * MB)  # what a 154 s track was measured to need
+        self.assertGreater(upmixed, 829 * MB)  # what a 154 s track with its surround copies was measured to need
+        # Stereo only: a 129 s track measured 477 MB over a 100 MB idle worker, so 154 s about 670 MB.
+        self.assertGreater(long, 670 * MB)
+        self.assertGreater(long, 2 * short)
         self.assertLess(short, 300 * MB)
 
 
@@ -629,12 +673,14 @@ class ServiceWorkersTests(unittest.TestCase):
     @unittest.skipUnless(AUDIO, "requires Enhanced Sound dependencies")
     def test_the_service_starts_no_more_workers_than_its_memory_runs_items(self):
         import enhance_audio
-        # The two stuck players' plans: 12 cores within 256 MB runs one item at a time, so one worker;
-        # 20 within 4320 MB keeps all 20.
-        self.assertEqual(enhance_audio.service_workers(12, 256 * MB), 1)
+        # Two plans seen on players' computers: 12 cores within 256 MB keeps three (what a tight plan still runs
+        # while memory is free), one once narrowed after memory ran out; 20 within 4320 MB keeps all 20.
+        self.assertEqual(enhance_audio.service_workers(12, 256 * MB), 3)
+        self.assertEqual(enhance_audio.service_workers(12, 256 * MB, least=1), 1)
         self.assertEqual(enhance_audio.service_workers(20, 4320 * MB), 20)
         self.assertEqual(enhance_audio.service_workers(8, 1876 * MB), 8)
-        self.assertEqual(enhance_audio.service_workers(4, 0), 1)
+        self.assertEqual(enhance_audio.service_workers(4, 0), 3)
+        self.assertEqual(enhance_audio.service_workers(2, 0), 2)
 
 
 class SharedWorkTests(unittest.TestCase):

@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -647,6 +648,36 @@ pub fn create_snapshot() -> PrepareSnapshot {
 }
 
 /// Appends one line to the run's log file, when there is one.
+/// The first line of a preparation's log: the program's version, the system, the cores, the
+/// free space where the content goes and when the run started (Unix seconds, as the tools'
+/// events count time). Nothing about the player.
+pub fn run_header(content_dir: &Path) -> String {
+    let version = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .and_then(|dir| crate::launch::read_release_info(&dir).version)
+        .unwrap_or_else(|| "development build".into());
+    let cores = thread::available_parallelism().map_or(0, usize::from);
+    let mut at = content_dir;
+    while !at.exists() {
+        match at.parent() {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    let free = fs4::available_space(at)
+        .map(|bytes| format!("{:.1} GB free", bytes as f64 / 1_073_741_824.))
+        .unwrap_or_else(|_| "free space unknown".into());
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |d| d.as_secs_f64());
+    format!(
+        "Battlefront Eternal {version} on {} {}, {cores} logical cores, content drive {free}, started {started:.0}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
 fn log_line(log: &Option<Arc<Mutex<fs::File>>>, line: &str) {
     if let Some(file) = log {
         if let Ok(mut file) = file.lock() {
@@ -1393,6 +1424,10 @@ pub struct PrepareSession {
     /// Receiver that yields a cloned [`PrepareSnapshot`] after each event.
     pub events: Receiver<PrepareSnapshot>,
     child: Arc<Mutex<Option<Child>>>,
+    /// Set once the tools have exited and their output is read: the 2005 tree's lock is released.
+    exited: Arc<AtomicBool>,
+    /// The run's log (`logs/prepare.log`), where the client adds what it saw ([`PrepareSession::note`]).
+    log: Option<Arc<Mutex<fs::File>>>,
 }
 
 impl PrepareSession {
@@ -1542,6 +1577,10 @@ impl PrepareSession {
             fs::create_dir_all(path.parent()?).ok()?;
             fs::File::create(path).ok().map(|file| Arc::new(Mutex::new(file)))
         });
+        // What a stranger's log needs first: this program's version, the system, its cores and
+        // the room on the drive the content goes to (the tools' first line adds the system's
+        // version, memory and the drive's kind).
+        log_line(&log, &run_header(&opts.content_dir));
         log_line(
             &log,
             &format!(
@@ -1589,6 +1628,7 @@ impl PrepareSession {
 
         let stderr_snapshot = Arc::clone(&snapshot);
         let stderr_log = log.clone();
+        let session_log = log.clone();
         let stderr_reader = thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 log_line(&stderr_log, &line);
@@ -1599,6 +1639,8 @@ impl PrepareSession {
         });
         let snap_clone = Arc::clone(&snapshot);
         let child_wait = Arc::clone(&child_arc);
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&exited);
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
@@ -1651,6 +1693,7 @@ impl PrepareSession {
             drop(held_lock);
             // Preserve the final diagnostic lines before publishing failure.
             let _ = stderr_reader.join();
+            exited_flag.store(true, Ordering::Release);
             if let Ok(mut snap) = snap_clone.lock() {
                 if let Some(Ok(status)) = result {
                     if !status.success()
@@ -1681,7 +1724,21 @@ impl PrepareSession {
             snapshot,
             events: rx,
             child: child_arc,
+            exited,
+            log: session_log,
         })
+    }
+
+    /// Whether the tools have exited and their last output is read (the 2005 tree's lock with
+    /// them): another run may start in the same folder.
+    pub fn exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
+    }
+
+    /// Adds a line of the client's own to the run's log (what it saw: a run past its time, one
+    /// that stopped reporting, the player's PLAY NOW).
+    pub fn note(&self, line: &str) {
+        log_line(&self.log, &format!("client: {line}"));
     }
 
     /// Terminates the running `prepare.py` process if it is still active.
@@ -1697,6 +1754,7 @@ impl PrepareSession {
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGTERM);
                 }
+                end_tree_on_windows(child.id());
                 let _ = child.kill();
             }
         }
@@ -1705,6 +1763,35 @@ impl PrepareSession {
             snap.error = Some("Preparation cancelled.".to_string());
         }
     }
+}
+
+/// The command that ends process `pid` and every process it started (`taskkill /T /F`).
+/// Windows ends only the process it is asked to: the tools' own workers (the sound service, its
+/// encoders) would live on, writing and holding files in the folder.
+pub fn tree_stop_command(pid: u32) -> Command {
+    let mut command = Command::new("taskkill");
+    command
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+/// On Windows, ends process `pid` and its whole tree ([`tree_stop_command`]); elsewhere the
+/// process group signal does it.
+fn end_tree_on_windows(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = tree_stop_command(pid).status();
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
 }
 
 /// Inspects a content folder after preparation for `family` and verifies it: for 2004 with
@@ -2352,5 +2439,110 @@ open(os.path.join(content,'written-without-the-lock'),'w').close()
         let tree = bfe_content::layout::family_dir(&options.content_dir, GameFamily::Swbf2);
         assert!(!tree.join("written-without-the-lock").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tree_stop_tests {
+    use super::*;
+
+    /// prepare.log's first line names the system, its cores and the free space where the content
+    /// goes (a folder not made yet is measured at its nearest existing parent).
+    #[test]
+    fn the_log_header_names_the_system_cores_and_free_space() {
+        let header = run_header(&std::env::temp_dir().join("bfe-not-made-yet").join("game-data"));
+        eprintln!("{header}");
+        assert!(header.starts_with("Battlefront Eternal "), "{header}");
+        assert!(header.contains(&format!(" on {} {},", std::env::consts::OS, std::env::consts::ARCH)), "{header}");
+        let cores = thread::available_parallelism().map_or(0, usize::from);
+        assert!(header.contains(&format!(", {cores} logical cores,")), "{header}");
+        assert!(header.contains(" GB free, started "), "{header}");
+    }
+
+    #[test]
+    fn the_windows_stop_names_the_whole_tree_by_its_first_process() {
+        let command = tree_stop_command(4242);
+        assert_eq!(command.get_program(), "taskkill");
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["/T", "/F", "/PID", "4242"]);
+    }
+
+    /// Not a test by itself: with `BFE_TREE_SLEEPER` set it is the grandchild of
+    /// [`stopping_on_windows_ends_the_grandchildren_too`], writing the time to that file until it is
+    /// ended (at most a minute).
+    #[test]
+    fn tree_sleeper() {
+        let Some(path) = std::env::var_os("BFE_TREE_SLEEPER") else {
+            return;
+        };
+        for tick in 0..600 {
+            let _ = fs::write(&path, tick.to_string());
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// The client ends a preparation with its whole tree on Windows: `cmd` stands for the tools'
+    /// Python, the sleeper it starts for an encoder the tools started.
+    #[cfg(windows)]
+    #[test]
+    fn stopping_on_windows_ends_the_grandchildren_too() {
+        let marker = std::env::temp_dir().join(format!("bfe-tree-sleeper-{}", std::process::id()));
+        let _ = fs::remove_file(&marker);
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new("cmd")
+            .arg("/c")
+            .arg(&exe)
+            .args(["prepare::tree_stop_tests::tree_sleeper", "--exact", "--test-threads", "1"])
+            .env("BFE_TREE_SLEEPER", &marker)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let read = || fs::read_to_string(&marker).unwrap_or_default();
+        let started = std::time::Instant::now();
+        while read().is_empty() && started.elapsed().as_secs() < 60 {
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let first = read();
+        assert!(!first.is_empty(), "the grandchild never started");
+        end_tree_on_windows(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        thread::sleep(std::time::Duration::from_millis(1500));
+        let after_stop = read();
+        thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(read(), after_stop, "the grandchild kept running after the tree was stopped");
+        let _ = fs::remove_file(&marker);
+    }
+
+    /// The control: ending only the first process (what CANCEL did before) leaves the grandchild
+    /// running on Windows. The tree stop then ends it.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_ending_only_the_first_process_leaves_the_grandchild() {
+        let marker = std::env::temp_dir().join(format!("bfe-tree-control-{}", std::process::id()));
+        let _ = fs::remove_file(&marker);
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new("cmd")
+            .arg("/c")
+            .arg(&exe)
+            .args(["prepare::tree_stop_tests::tree_sleeper", "--exact", "--test-threads", "1"])
+            .env("BFE_TREE_SLEEPER", &marker)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let read = || fs::read_to_string(&marker).unwrap_or_default();
+        let started = std::time::Instant::now();
+        while read().is_empty() && started.elapsed().as_secs() < 60 {
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        thread::sleep(std::time::Duration::from_millis(1500));
+        let a = read();
+        thread::sleep(std::time::Duration::from_millis(1500));
+        // The orphaned sleeper ends by itself within a minute.
+        assert!(read() != a, "ending the first process alone already ended the grandchild here");
     }
 }
