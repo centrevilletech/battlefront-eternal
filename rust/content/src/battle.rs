@@ -1716,7 +1716,10 @@ fn coerce_odf_object_numbers_with_classes(
     // A 2005 recon droid: a soldier's remote weapon whose ordnance is a
     // droid that is not a guided missile. It stays where the combat registry
     // names it; the battle reads it as the weapon's droid.
-    let recon_droid = allow_guided_droid
+    // Only where the side's class tables are given (a battle's load): the
+    // content fingerprint materializes units without them and must not move.
+    let recon_droid = side_classes.is_some()
+        && allow_guided_droid
         && !promote_to_item
         && !promote_to_droid
         && weapon_base == "remote"
@@ -1726,7 +1729,8 @@ fn coerce_odf_object_numbers_with_classes(
     for (k, v) in obj.entries() {
         if promote_to_item && k == "ordnance" {
             let item = coerce_swbf2_item(v);
-            let turret = ord_base == "portableturret";
+            // The fingerprint's materialization (no class tables) keeps the item as before.
+            let turret = ord_base == "portableturret" && side_classes.is_some();
             out.set(Rc::from("item"), if turret { swbf2_turret_item(item, side_classes) } else { item });
             continue;
         }
@@ -3551,6 +3555,13 @@ mod swbf2_tests {
         assert_eq!(turret_gun.get("MaxRange").and_then(Value::as_f64), Some(40.0));
         let bolt = turret_gun.get("ordnance").expect("its ordnance");
         assert_eq!(bolt.get("Velocity").and_then(Value::as_f64), Some(100.0));
+
+        // The content fingerprint materializes units without class tables: what it hashes
+        // must stay what earlier builds hash, or every earlier client sits the battle out.
+        let plain = materialize_swbf2_unit(&raw);
+        let item = &plain.get("weapons").unwrap().as_array().unwrap()[0].get("item").cloned().expect("the item");
+        assert!(item.get("LifeSpan").is_none() && item.get(DEPLOYED_KEY).is_none());
+        assert_eq!(item.get("PitchLimits").and_then(Value::as_str), Some("-35 35"));
     }
 
     #[test]
@@ -3584,6 +3595,12 @@ mod swbf2_tests {
         assert_eq!(guns[1].get("base").and_then(Value::as_str), Some("destruct"));
         assert_eq!(guns[1].get("ammo").and_then(Value::as_f64), Some(1.0));
         assert!(guns[1].get("strike").is_some(), "a destruct weapon's ordnance is its strike");
+
+        // Without class tables (the content fingerprint's materialization) the droid is as before.
+        let plain = materialize_swbf2_unit(&raw);
+        let ord = plain.get("weapons").unwrap().as_array().unwrap()[0].get("ordnance").cloned().expect("ordnance");
+        assert!(ord.get(DEPLOYED_KEY).is_none());
+        assert_eq!(ord.get("TrackOffset").and_then(Value::as_str), Some("0.0 -0.25 1.8"));
 
         // The combat registry never enters a deployable's definitions; the
         // deployed registry names them after it.
