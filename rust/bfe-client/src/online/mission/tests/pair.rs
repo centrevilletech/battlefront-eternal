@@ -678,8 +678,8 @@ fn an_online_hero_observes_what_the_local_world_shows_in_mos_eisley() {
     eprintln!("FOUGHT {marked} ticks with a hit marker, {locked} with a power lock");
 }
 
-// Mustafar as a server hosts it, one client: he spawns and walks straight on until the world kills him (off his
-// platform into the lava's damage region, or wherever the walk leads), or 15 s pass. Both views of the server
+// Mustafar as a server hosts it, one client: he spawns and walks to the Imperial platform's edge and off it into
+// the lava's damage region, or 25 s pass. Both views of the server
 // world agree on every tick, his death and the launcher after it among them. `BFE_LAVA_QUERY` may name another
 // battle and side (default the Empire on Mustafar's Galactic Civil War Conquest).
 #[test]
@@ -696,13 +696,21 @@ fn an_online_soldier_dies_in_a_region_in_both_views() {
         judge.see(&pair);
     }
     pair.turn(&[], vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
-    let (mut alive_at, mut died) = (None, None);
-    for tick in 0..900u32 {
-        pair.turn(&[forward], vec![]);
-        judge.see(&pair);
+    // Steered as the headless walker goes: to the Imperial platform's edge (-65, -47), then off it (-65, -70).
+    let points = [[-65.0, -47.0], [-65.0, -70.0]];
+    let (mut alive_at, mut died, mut next, mut look) = (None, None, 0usize, [0.0f64; 2]);
+    for tick in 0..1500u32 {
         let own = &pair.receiver.own;
         if own.alive && alive_at.is_none() { alive_at = Some((tick, own.position)); }
         if alive_at.is_some() && !own.alive { died = Some((tick, own.position)); break; }
+        while next < points.len() && (points[next][0] - own.position[0]).hypot(points[next][1] - own.position[2]) < 1.5 { next += 1; }
+        let target = points[next.min(points.len() - 1)];
+        let mut turn = (target[0] - own.position[0]).atan2(target[1] - own.position[2]) - own.yaw;
+        while turn > std::f64::consts::PI { turn -= std::f64::consts::TAU; }
+        while turn < -std::f64::consts::PI { turn += std::f64::consts::TAU; }
+        look[0] += (-turn * 120.).clamp(-80., 80.);
+        pair.act(&Act { held: if turn.abs() < 0.3 { vec![forward] } else { vec![] }, look, ..Default::default() });
+        judge.see(&pair);
     }
     for _ in 0..240 {
         pair.turn(&[], vec![]);
