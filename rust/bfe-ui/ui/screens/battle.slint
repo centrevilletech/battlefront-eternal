@@ -1067,6 +1067,7 @@ export component BattleScreen inherits Rectangle {
         ring: BattleModel.deploy-due-ring;
         motion: BattleModel.deploy-due-motion;
         alone: BattleModel.spawn-waiting;
+        panel-opacity: BattleModel.spawn-waiting ? 1 - BattleModel.spawn-page-opacity : 0;
     }
 
     if BattleModel.scoreboard-visible
@@ -1085,7 +1086,12 @@ export component BattleScreen inherits Rectangle {
         height: 32px;
         variant: ButtonVariant.small;
         label: "Spectate [F6]";
-        activated => { BattleModel.spectate(); }
+        opacity: BattleModel.spawn-page-opacity;
+        activated => {
+            if (!BattleModel.spawn-waiting) {
+                BattleModel.spectate();
+            }
+        }
     }
 
     if BattleModel.spectator-mode != "" : Rectangle {

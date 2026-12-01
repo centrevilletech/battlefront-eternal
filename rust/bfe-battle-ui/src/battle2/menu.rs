@@ -55,11 +55,13 @@ impl Menu {
 
     pub fn act(&mut self, v: &BattleView<'_>, action: Action) -> Response {
         if let Action::Roster(held) = action {
-            self.board = held && matches!(v.phase, Phase::Playing);
+            self.board = held && matches!(v.phase, Phase::Playing | Phase::Spawn);
             self.board_offset = 0;
             return Response::None;
         }
-        if (v.phase == Phase::Playing && self.board) || matches!(v.phase, Phase::Ended(_)) {
+        if (matches!(v.phase, Phase::Playing | Phase::Spawn) && self.board)
+            || matches!(v.phase, Phase::Ended(_))
+        {
             match action {
                 Action::Next | Action::Hit(Hit::Later) => {
                     self.board_offset = self.board_offset.saturating_add(1).min(self.last_offset(v))

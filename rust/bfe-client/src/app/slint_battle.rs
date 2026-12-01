@@ -201,6 +201,7 @@ pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
         || bm.get_waiting_prompt_visible()
         || !bm.get_battle_notice().is_empty()
         || (bm.get_spawn_visible() && bm.get_page_spawn_look())
+        || bm.get_spawn_waiting()
         || (bm.get_scoreboard_visible() && bm.get_page_score_look())
 }
 
@@ -262,9 +263,10 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     bm.set_spectate_available(battle.can_spectate() && battle.spawn_page_shown());
     // Chosen and waiting for his team's spawn wave: the count (still in Classic, moving in Enhanced; the THEME
     // skins it), a plain line above it and the game's own line under it; alone over the battle while the page
-    // is put away, with the key that brings the page back.
-    let waiting = battle.spawn_waiting_hidden();
-    if battle.spawn_ctrl.is_open() && page_spawn && !pause_open {
+    // is put away, with the key that brings the page back. Hidden while a scoreboard is up over the wait.
+    let board_open = battle.any_board_open();
+    let waiting = battle.spawn_waiting_hidden() && !board_open;
+    if battle.spawn_ctrl.is_open() && page_spawn && !pause_open && !board_open {
         let port = &battle.spawn_port;
         let style = port.mission.count_style;
         let frame = port.mission.count.frame_now(port.mission.deploy_due, style);
@@ -961,6 +963,22 @@ pub(super) fn drain_battle_actions(
         return;
     }
     for act in drained {
+        if battle.spawn_waiting_hidden()
+            && matches!(
+                act,
+                BattleUiAction::SpawnSelectTeam(_)
+                    | BattleUiAction::SpawnToggleTeam
+                    | BattleUiAction::SpawnSelectClass(_)
+                    | BattleUiAction::SpawnSelectPin(_)
+                    | BattleUiAction::Spectate
+                    | BattleUiAction::SpawnClicked
+                    | BattleUiAction::SpawnFigureDown(..)
+                    | BattleUiAction::SpawnFigureMove(..)
+                    | BattleUiAction::SpawnFigureUp
+            )
+        {
+            continue;
+        }
         match act {
             BattleUiAction::SpawnSelectTeam(team) => {
                 if battle.spawn_ctrl.model.team != team

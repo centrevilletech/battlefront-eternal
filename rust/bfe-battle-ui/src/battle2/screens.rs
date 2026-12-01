@@ -144,6 +144,11 @@ impl Screens {
                 scoreboard(&mut p, view, &mut self.menu, &mut self.areas, Some(outcome));
                 self.board_drawn = true;
             }
+            // While waiting for a spawn wave with the spawn page put away, Tab still opens the scoreboard.
+            Phase::Spawn if self.menu.board => {
+                scoreboard(&mut p, view, &mut self.menu, &mut self.areas, None);
+                self.board_drawn = true;
+            }
             // The spawn launcher, shared by both games, is drawn while the player chooses.
             Phase::Spawn => {}
             Phase::Playing if self.menu.board => {

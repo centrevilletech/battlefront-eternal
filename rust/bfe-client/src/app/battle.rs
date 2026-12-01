@@ -394,8 +394,15 @@ pub struct MissionLauncher {
     pub hero_offer: Option<(String, f64)>,
 }
 
-/// How long the spawn page takes to put itself away for the wave (the quick fade of the battle's menus).
-pub const WAIT_FADE: f64 = 0.25;
+/// How long the spawn page takes to put itself away for the wave (the menus' own fade).
+pub const WAIT_FADE: f64 = bfe_shell::transition::PAGE_FADE;
+
+/// Whether a keyboard key brings the spawn page back while only the wave countdown shows:
+/// Escape (the 2004 and 2005 games' Back key on their ready screen; the pad's Back arrives as Escape)
+/// and Backspace (the menus' secondary Back key).
+pub fn spawn_wait_back_key(code: &str) -> bool {
+    matches!(code, "Escape" | "Backspace")
+}
 
 /// Whether only the count shows: the battle holds a chosen deployment that still waits for its wave, and the
 /// player has not brought the page back.
@@ -405,7 +412,7 @@ pub fn waiting_hidden(due: Option<f64>, page_back: bool) -> bool {
 
 /// The spawn page's wave state: the player has chosen in a server battle and waits for his team's spawn wave. The
 /// page fades away (`WAIT_FADE`) and only the count stays over the battle, until the player brings the page back
-/// (`page_back`, Escape or the pad's Back) to pick another unit or post; SPAWN puts it away again.
+/// (`page_back`, Escape, Backspace or the pad's Back) to pick another unit or post; SPAWN puts it away again.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpawnWait {
     /// The player brought the page back during the wait.
@@ -425,9 +432,13 @@ impl SpawnWait {
         hidden && self.fade >= WAIT_FADE
     }
 
-    /// The page's opacity: 1 shown, falling to 0 over the fade.
+    /// The page's opacity: 1 shown, falling smoothly to 0 over `WAIT_FADE`.
     pub fn opacity(&self, hidden: bool) -> f64 {
-        if hidden { 1. - (self.fade / WAIT_FADE).clamp(0., 1.) } else { 1. }
+        if !hidden {
+            return 1.;
+        }
+        let t = (self.fade / WAIT_FADE).clamp(0., 1.);
+        1. - t * t * (3. - 2. * t)
     }
 
     /// One frame: a page that closed or a choice the battle no longer holds ends the state; while hidden the fade
@@ -461,9 +472,19 @@ mod spawn_wait_tests {
         assert!(!waiting_hidden(Some(f64::NAN), false));
     }
 
+    // Escape (the original games' Back) and Backspace bring the page back; Space, Enter, Tab and chat do not.
+    #[test]
+    fn only_back_keys_bring_the_spawn_page_back() {
+        assert!(spawn_wait_back_key("Escape"));
+        assert!(spawn_wait_back_key("Backspace"));
+        for other in ["Enter", "Space", "Tab", "KeyT", "KeyY", "ArrowDown", "F6"] {
+            assert!(!spawn_wait_back_key(other), "{other} must not act as Back");
+        }
+    }
+
     // Pressing SPAWN in a server battle: the page fades away over WAIT_FADE and is gone; Escape brings it back at
-    // once while the wait goes on; SPAWN hides it again (a new fade); the wave ends the state; the pause menu shows
-    // no clock-only state; a closed page forgets the choice to show it.
+    // once while the wait goes on; SPAWN hides it again (a new fade); the wave ends the state whether hidden or
+    // open; the pause menu shows no clock-only state; a closed page forgets the choice to show it.
     #[test]
     fn the_page_fades_away_comes_back_and_goes_again() {
         let mut wait = SpawnWait::default();
@@ -493,10 +514,16 @@ mod spawn_wait_tests {
         assert!(!wait.step(true, false, due, frame) && !wait.gone(wait.hidden(true, false, due)));
         // The pause menu over it: no clock-only state.
         assert!(!wait.hidden(true, true, due));
-        // The wave: the page closes; the state is over and a later wait starts hidden again.
+        // The wave ends while the page is open: the state resets cleanly for the next life.
         wait.page_back = true;
         assert!(!wait.step(false, false, None, frame));
         assert_eq!(wait, SpawnWait::default());
+        // The wave ends while hidden (clock-only): the state resets cleanly too.
+        let mut direct = SpawnWait::default();
+        direct.step(true, false, due, WAIT_FADE);
+        assert!(direct.gone(direct.hidden(true, false, due)));
+        assert!(!direct.step(false, false, None, frame));
+        assert_eq!(direct, SpawnWait::default());
     }
 }
 
@@ -2330,9 +2357,19 @@ impl BattleController {
             || self.chat.is_open()
     }
 
+    /// Whether the 2005 mission scoreboard (Tab) is currently open.
+    pub fn mission_board_open(&self) -> bool {
+        self.mission_screen.as_ref().is_some_and(|screen| screen.screens.menu.board)
+    }
+
+    /// Whether either game's scoreboard is open.
+    pub fn any_board_open(&self) -> bool {
+        self.scoreboard_ctrl.model.is_open() || self.mission_board_open()
+    }
+
     /// Chosen in a server battle and waiting for the spawn wave, with the spawn page put away: only the count shows
-    /// over the battle, as the 2005 game's ready screen. Escape (the game's Back) or the pad's Back brings the page
-    /// back; SPAWN puts it away again.
+    /// over the battle, as the 2005 game's ready screen. Escape (the games' Back), Backspace or the pad's Back
+    /// brings the page back; SPAWN puts it away again.
     pub fn spawn_waiting_hidden(&self) -> bool {
         self.spawn_wait.hidden(self.spawn_ctrl.is_open(), self.pause_menu.is_open, self.spawn_port.mission.deploy_due)
     }
@@ -2354,14 +2391,24 @@ impl BattleController {
         if self.spawn_wait.step(open, paused, due, dt) {
             self.page_battle.put_away();
         }
+        if self.spawn_wait.hidden(open, paused, due) {
+            // Never let a stale held Space/Enter act on the hidden spawn page.
+            self.spawn_ctrl.input.held.clear();
+        } else if open {
+            // While the spawn page itself is visible (choosing or brought back), close any peeked 2005 board.
+            if let Some(screen) = &mut self.mission_screen {
+                screen.screens.menu.board = false;
+            }
+        }
     }
 
     /// SPAWN on the page (key, mouse or its button): the choice goes to the server, and while it waits for the
-    /// wave the page puts itself away again.
+    /// wave the page puts itself away again (only when the choice was eligible and accepted).
     pub(super) fn commit_spawn(&mut self) {
-        self.spawn_ctrl.spawn(&mut self.spawn_port);
-        self.flush_spawn_requests();
-        self.spawn_wait.page_back = false;
+        if self.spawn_ctrl.spawn(&mut self.spawn_port).is_some() {
+            self.flush_spawn_requests();
+            self.spawn_wait.page_back = false;
+        }
     }
 
     /// Returns true when the window should lock/grab the mouse cursor for 3D camera look.
@@ -3443,6 +3490,10 @@ impl BattleController {
         if settings.interface.get_bool("showStats") {
             self.update_stats_line();
         }
+        if self.spawn_ctrl.is_open() && self.mission_screen.is_some() {
+            self.sync_ports_cold(&settings.player.profile_name);
+        }
+        self.step_spawn_wait(dt);
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
@@ -3451,7 +3502,8 @@ impl BattleController {
             }
             screen.set_theme(&self.pause_page.theme);
             screen.apply_bindings(&settings.interface);
-            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
+            let waiting_board = self.spawn_waiting_hidden() && screen.screens.menu.board;
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && (!self.spawn_ctrl.is_open() || waiting_board) && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
@@ -3489,7 +3541,7 @@ impl BattleController {
         // PageTheme is a compositor over the finished battle, just as its
         // CSS overlay is over the canvas. Defer only the pause UI until its
         // backdrop has been filtered; the renderer still draws the world.
-        let page_spawn=self.page_battle.spawn&&self.spawn_page_shown()&&!self.pause_menu.is_open;
+        let page_spawn=self.page_battle.spawn&&self.spawn_page_shown()&&!self.pause_menu.is_open&&!self.mission_board_open();
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
@@ -3498,14 +3550,15 @@ impl BattleController {
         let mission_entry = self.mission_screen.is_some() && self.player_spawns == 0 && !own_alive
             && self.scene.spectator.is_none()
             && !self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some());
-        if page_spawn || mission_entry {self.page_battle.direct(&mut view);}
+        let spawn_full = page_spawn && self.spawn_page_opacity() >= 0.999;
+        if spawn_full || mission_entry {self.page_battle.direct(&mut view);}
         let motion=match &self.authority{BattleAuthority::InstantAction{replay,..}=>replay.fleet.vehicle_motion(),BattleAuthority::Online{client,..}=>client.replay.fleet.vehicle_motion()};
         self.scene.vehicle_motion(motion.0,motion.1,dt)?;
         let pause_blur = self.pause_page.blur_factor(self.pause_menu.is_open);
         let pause_visual = self.pause_menu.is_open || pause_blur > 0.005;
         super::bench::apply_view(&mut view);
         self.scene.set_direct(self.direct_allowed && !overlay_active && !pause_visual && !page_spawn && !page_score);
-        let behind=if page_spawn {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
+        let behind=if spawn_full {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
         // Instant Action's world stands still behind the pause menu: its
         // filtered frame is drawn once and shown again once the 0.25 s open
         // blur reaches full strength, until something changes it.
@@ -3525,8 +3578,11 @@ impl BattleController {
                 // A kept frame (a slow machine's in-between frame) already holds the stage.
                 if behind!=super::page_battle::Backdrop::Reuse {
                     let class = self.page_battle.class_id;
-                    self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port)?;
-                    self.page_battle.drawn_behind(&self.scene);
+                    let fade = self.spawn_page_opacity();
+                    self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port,fade)?;
+                    if fade >= 0.999 {
+                        self.page_battle.drawn_behind(&self.scene);
+                    }
                 }
             } else {
                 self.pause_page.blur.apply(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer,4.);
@@ -3636,7 +3692,6 @@ impl BattleController {
         self.scene.bridge.hud_model.input[H::FOV] = 60.0;
 
 
-        self.step_spawn_wait(dt);
         let spawn_open = self.spawn_ctrl.is_open();
         let menu_open = self.pause_menu.is_open;
 
@@ -4006,7 +4061,7 @@ impl BattleController {
         if let (Some(playback), BattleAuthority::InstantAction { world, .. }) = (&mut self.playback, &mut self.authority) {
             if playback.key(code, down && !repeat, world) { return; }
         }
-        if code == "F6" && self.can_spectate() {
+        if code == "F6" && self.can_spectate() && !self.spawn_waiting_hidden() {
             if down && !repeat { self.toggle_spectator(); }
             return;
         }
@@ -4032,7 +4087,8 @@ impl BattleController {
         if self.authority.family() != GameFamily::Swbf2 { return false; }
         self.sync_input_settings(settings);
         self.sync_swbf2_context();
-        if !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() {
+        let spawn_visible = self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden();
+        if !self.pause_menu.is_open && !self.chat.is_open() && !spawn_visible {
             if let (Some(screen),Some(replicas)) =
                 (&mut self.mission_screen,&self.scene.online) {
                 let receiver = self.authority.receiver();
@@ -4044,12 +4100,12 @@ impl BattleController {
         }
         let overlays = shortcuts::Overlays {
             chat: self.chat.is_open(), pause: self.pause_menu.is_open,
-            spawn: self.spawn_ctrl.is_open(), scoreboard: self.scoreboard_ctrl.model.is_open(),
+            spawn: spawn_visible, scoreboard: self.any_board_open(),
         };
         match overlays.route(&mut self.input, trigger, down, repeat, self.modifiers_chat) {
             shortcuts::Route::Physical => false,
             shortcuts::Route::Gameplay(key) => {
-                if !repeat { self.input.key_with_modifiers(key, down, self.modifiers_shift_or_ctrl); }
+                if !self.spawn_ctrl.is_open() && !repeat { self.input.key_with_modifiers(key, down, self.modifiers_shift_or_ctrl); }
                 true
             }
             shortcuts::Route::MenuKey(key) => {
@@ -4128,8 +4184,8 @@ impl BattleController {
                 repeat,
                 false,
                 &mut self.chat,
-                self.spawn_ctrl.is_open(),
-                self.scoreboard_ctrl.model.is_open(),
+                self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden(),
+                self.any_board_open(),
                 self.pause_menu.is_open,
                 self.elapsed_s * 1000.0,
             );
@@ -4161,9 +4217,10 @@ impl BattleController {
             return;
         }
 
-        // Waiting for the wave with only the count up: Escape (the game's Back; the pad's Back arrives as Escape)
-        // brings the spawn page back to pick another unit or post, and the wait goes on underneath.
-        if code == "Escape" && down && !repeat && !self.pause_menu.is_open && self.spawn_waiting_hidden() {
+        // Waiting for the wave with only the count up: Escape (the 2004 and 2005 games' Back; the pad's Back
+        // arrives as Escape) or Backspace brings the spawn page back to pick another unit or post, and the wait
+        // goes on underneath.
+        if spawn_wait_back_key(code) && down && !repeat && !self.pause_menu.is_open && self.spawn_waiting_hidden() {
             self.spawn_wait.page_back = true;
             self.input.clear();
             return;
@@ -4224,8 +4281,8 @@ impl BattleController {
             return;
         }
 
-        // 5. Scoreboard toggle on Tab or navigation when open.
-        if code == "Tab" && down && !repeat && !self.scoreboard_ctrl.model.is_open() {
+        // 5. Scoreboard toggle on Tab or navigation when open (2004 scoreboard; 2005 uses `mission_screen`).
+        if self.mission_screen.is_none() && code == "Tab" && down && !repeat && !self.scoreboard_ctrl.model.is_open() {
             self.sync_ports_cold(&settings.player.profile_name);
             if let Some(replicas) = &self.scene.online {
                 let surface = HudBatchSurface {
@@ -4282,6 +4339,12 @@ impl BattleController {
                         .act(act, &mut self.scoreboard_port, self.height);
                 }
             }
+            return;
+        }
+
+        // Put away for the wave: chat, the scoreboard and Back were handled above. Never let any other key
+        // act on the hidden spawn page (including recording Space as held) or leak into 3D gameplay input.
+        if self.spawn_ctrl.is_open() && self.spawn_waiting_hidden() {
             return;
         }
 
@@ -4472,7 +4535,8 @@ impl BattleController {
     /// the player's active weapon slot in `self.input` during 3D combat.
     pub fn handle_wheel(&mut self, delta_y: f64, settings: &mut AppSettingsStore) {
         if self.scene.spectator.is_some() && !self.is_overlay_open() { return; }
-        if !self.spawn_ctrl.is_open() && !self.scoreboard_ctrl.model.is_open() && delta_y != 0. {
+        let spawn_visible = self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden();
+        if !spawn_visible && !self.scoreboard_ctrl.model.is_open() && delta_y != 0. {
             let trigger = if delta_y < 0. { InputTrigger::WheelUp } else { InputTrigger::WheelDown };
             if self.handle_overlay_binding(trigger, true, false, settings) {
                 self.handle_overlay_binding(trigger, false, false, settings);

@@ -548,16 +548,18 @@ impl PageBattle {
         projection: MapProjection,
         model: &SpawnModel,
         port: &super::battle::LiveSpawnPort,
+        fade: f64,
     ) -> Result<(), String> {
         let Some(gpu) = self.gpu.as_mut() else { return Ok(()) };
         let look = BattleLook::new(theme);
         let aspect = self.layout.width / self.layout.height;
+        let strength = self.strength * fade.clamp(0., 1.);
         gpu.before(
             &mut scene.bridge,
             &self.rig,
             aspect,
             look.index,
-            self.strength,
+            strength,
             self.dip,
         );
         unsafe {
@@ -569,7 +571,7 @@ impl PageBattle {
             &mut scene.bridge,
             &self.rig,
             look.index,
-            self.strength,
+            strength,
             self.pulse,
             dt,
         );
@@ -589,32 +591,36 @@ impl PageBattle {
         if let Some(characters) = scene.characters.as_mut().filter(|_| fresh || !soldier_stage) {
             characters.restart_preview();
         }
-        if let Some(characters) = scene.characters.as_mut().filter(|_| !walker) {
-            // The 2005 soldier stage uses the same model and attachments as the battle.
-            characters.set_saber_enhanced(saber_enhanced);
-            let records = characters.preview(
-                &mut scene.bridge,
-                class,
-                &self.rig.parent(scale),
-                dt,
-                &self.rig.inverse,
-                &self.rig.projection,
-                look.index,
-                self.building,
-            );
-            scene.draw_deployment_figure(records, locked)?;
-        } else if let Some(online) = &mut scene.online {
-            let records = online.preview(
-                &mut scene.bridge,
-                class,
-                &self.rig.parent(scale),
-                dt,
-                &self.rig.inverse,
-                &self.rig.projection,
-                look.index,
-                self.building,
-            );
-            scene.draw_deployment_figure(records..records, locked)?;
+        // Opaque stage props (unit figure and emblems) leave as the fade away begins so they never sit opaque over
+        // the fading backdrop and count panel.
+        if fade >= 0.999 {
+            if let Some(characters) = scene.characters.as_mut().filter(|_| !walker) {
+                // The 2005 soldier stage uses the same model and attachments as the battle.
+                characters.set_saber_enhanced(saber_enhanced);
+                let records = characters.preview(
+                    &mut scene.bridge,
+                    class,
+                    &self.rig.parent(scale),
+                    dt,
+                    &self.rig.inverse,
+                    &self.rig.projection,
+                    look.index,
+                    self.building,
+                );
+                scene.draw_deployment_figure(records, locked)?;
+            } else if let Some(online) = &mut scene.online {
+                let records = online.preview(
+                    &mut scene.bridge,
+                    class,
+                    &self.rig.parent(scale),
+                    dt,
+                    &self.rig.inverse,
+                    &self.rig.projection,
+                    look.index,
+                    self.building,
+                );
+                scene.draw_deployment_figure(records..records, locked)?;
+            }
         }
         self.pins.clear();
         for (index, post) in port.posts.iter().enumerate() {
@@ -661,42 +667,44 @@ impl PageBattle {
             &mut scene.bridge,
             &self.rig,
             look.index,
-            self.strength,
+            strength,
             self.flare,
             &self.pins,
         );
-        let sides = &port.teams;
-        // The other team's emblem wakes (larger, opaque, spinning the other way) while the pointer is over
-        // its plate or emblem and the player may switch to it (hoverTeam / woken).
-        let woken = if model.can_switch_teams(port) {
-            let l = self.layout;
-            let boxed = (l.height * 0.074).clamp(46., 80.) + l.width * 0.007;
-            (0..2).find(|&i| {
-                let plate = l.teams[i];
-                let (left, right) = if i == 0 {
-                    (plate[0] - boxed, plate[2])
-                } else {
-                    (plate[0], plate[2] + boxed)
-                };
-                i as u8 + 1 != model.team
-                    && self.cursor[0] >= left
-                    && self.cursor[0] <= right
-                    && self.cursor[1] >= plate[1]
-                    && self.cursor[1] <= plate[3]
-            })
-        } else {
-            None
-        };
-        gpu.logos(
-            &mut scene.bridge,
-            &self.rig,
-            self.layout,
-            model.team,
-            self.logo_spin,
-            self.logo_swap / 0.4,
-            woken,
-            [sides[0].side.as_str(), sides[1].side.as_str()],
-        );
+        if fade >= 0.999 {
+            let sides = &port.teams;
+            // The other team's emblem wakes (larger, opaque, spinning the other way) while the pointer is over
+            // its plate or emblem and the player may switch to it (hoverTeam / woken).
+            let woken = if model.can_switch_teams(port) {
+                let l = self.layout;
+                let boxed = (l.height * 0.074).clamp(46., 80.) + l.width * 0.007;
+                (0..2).find(|&i| {
+                    let plate = l.teams[i];
+                    let (left, right) = if i == 0 {
+                        (plate[0] - boxed, plate[2])
+                    } else {
+                        (plate[0], plate[2] + boxed)
+                    };
+                    i as u8 + 1 != model.team
+                        && self.cursor[0] >= left
+                        && self.cursor[0] <= right
+                        && self.cursor[1] >= plate[1]
+                        && self.cursor[1] <= plate[3]
+                })
+            } else {
+                None
+            };
+            gpu.logos(
+                &mut scene.bridge,
+                &self.rig,
+                self.layout,
+                model.team,
+                self.logo_spin,
+                self.logo_swap / 0.4,
+                woken,
+                [sides[0].side.as_str(), sides[1].side.as_str()],
+            );
+        }
         scene.bridge.r.core.state.reset();
         Ok(())
     }

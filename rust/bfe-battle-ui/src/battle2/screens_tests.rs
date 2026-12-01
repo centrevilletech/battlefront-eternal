@@ -90,6 +90,14 @@ fn the_spawn_phase_leaves_the_screen_to_the_launcher_and_a_roster_release_return
     v.phase = Phase::Spawn;
     assert_eq!(draws(&mut screens, &v, 0.5).0.len(), 0);
     assert_eq!(screens.hit([448. + 55., 196.]), Hit::None);
+    // Holding the scoreboard key while waiting to spawn opens and draws the board, and releasing closes it.
+    screens.input(&v, Action::Roster(true));
+    assert!(screens.menu.board);
+    assert!(!draws(&mut screens, &v, 0.).0.is_empty());
+    assert!(screens.board_drawn);
+    screens.input(&v, Action::Roster(false));
+    assert!(!screens.menu.board);
+    assert_eq!(draws(&mut screens, &v, 0.).0.len(), 0);
     v.phase = Phase::Playing;
     let play = draws(&mut screens, &v, 0.);
     screens.input(&v, Action::Roster(true));

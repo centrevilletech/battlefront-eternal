@@ -56,6 +56,8 @@ export component SpawnWaveCount inherits Rectangle {
     // Alone over the battle (the page put away for the wave): the themes' panel behind it, and the key that
     // brings the page back before the game's line (Esc, or the pad's Back button).
     in property <bool> alone;
+    // Fades the backing panel and key badge in as the spawn page fades away.
+    in property <float> panel-opacity: 1;
     property <length> key-size: clamp(1.3 * Theme.vh, 10px, 14px);
 
     // When the number last changed and when the count ended, on the animation clock.
@@ -98,6 +100,7 @@ export component SpawnWaveCount inherits Rectangle {
         y: (parent.height - root.size) / 2 - 6.6 * Theme.vh;
         width: self.w;
         height: self.h;
+        opacity: root.panel-opacity;
     }
 
     // The fifteen lights (Enhanced): one a second of the wave, from the top clockwise.
@@ -188,6 +191,7 @@ export component SpawnWaveCount inherits Rectangle {
             height: root.key-size * 2.2;
             alignment: center;
             spacing: 1.2 * Theme.vh;
+            opacity: root.panel-opacity;
             Rectangle {
                 width: key-label.preferred-width + root.key-size * 1.4;
                 border-radius: Theme.bf2 ? self.height / 2 : 3px;
