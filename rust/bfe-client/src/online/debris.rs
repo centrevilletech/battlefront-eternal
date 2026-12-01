@@ -127,7 +127,8 @@ impl Debris {
         // A droid's chunks are its class's; a hull's are in its effects
         // (VehicleEffects.blowApart).
         let droids = defs.classes.iter().map(|c| (c.registry_id, c.record.get("chunks")));
-        let hulls = defs.vehicles.iter().map(|c| (c.registry_id, c.record.get("fx").and_then(|fx| fx.get("chunks"))));
+        // A 2005 hull keeps its chunks beside its effects.
+        let hulls = defs.vehicles.iter().map(|c| (c.registry_id, c.record.get("fx").and_then(|fx| fx.get("chunks")).or_else(|| c.record.get("chunks"))));
         let buildings = defs.props.iter().map(|p| (Some((buildings_at + p.index) as u16), p.record.get("fx").and_then(|fx| fx.get("chunks"))));
         for (id, chunks) in droids.chain(hulls).chain(buildings) {
             let Some(id) = id else {
