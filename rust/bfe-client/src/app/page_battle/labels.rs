@@ -37,14 +37,10 @@ pub(super) fn measure(text: &str) -> f64 {
         .sum()
 }
 
-/// The name a post's label shows.
+/// The name a post's label shows: never the post's system name (post_names
+/// gives every post a name).
 fn caption(post: &SpawnPostEntry) -> String {
-    let shown = post.display_name.trim();
-    if shown.is_empty() {
-        post.name.to_uppercase()
-    } else {
-        shown.to_uppercase()
-    }
+    post.display_name.trim().to_uppercase()
 }
 
 /// A post's place on the disc, `-1..1` across it.
