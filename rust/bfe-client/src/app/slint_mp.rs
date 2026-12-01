@@ -1121,7 +1121,9 @@ impl SlintHost {
         if !mp.get_host_password_focused() && mp.get_host_password().as_str() != config.password.reveal() {
             mp.set_host_password(config.password.reveal().into());
         }
-        if !mp.get_host_name_focused() && mp.get_host_name().as_str() != config.server_name {
+        // A name typed past what the directory lists is cut back in the field at once.
+        let typed_past = mp.get_host_name().as_str().encode_utf16().count() > bfe_shell::screens::SERVER_NAME_MAX_UNITS;
+        if (!mp.get_host_name_focused() || typed_past) && mp.get_host_name().as_str() != config.server_name {
             mp.set_host_name(config.server_name.clone().into());
         }
         let index_of = |field: usize| {
@@ -1394,7 +1396,7 @@ impl SlintHost {
             }
             MpAction::OpenSponsorUrl(_url) => {}
             MpAction::HostNameEdited(val) => {
-                sh.app.host_config.server_name = val;
+                sh.app.host_config.server_name = bfe_shell::screens::clip_server_name(&val);
                 sh.app.host_form.error = None;
             }
             MpAction::HostPasswordEdited(typed) => {

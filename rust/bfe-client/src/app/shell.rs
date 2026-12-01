@@ -136,7 +136,7 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
         } else {
             bfe_desktop::host::TeamAssignment::PlayerSelect
         }),
-        name: cfg.server_name.clone(),
+        name: bfe_shell::screens::clip_server_name(&cfg.server_name),
         mode: if cfg.lan_only {
             HostMode::Lan
         } else {
@@ -1783,7 +1783,13 @@ impl ShellHost {
         let at = self.loading_timeline.at(self.loading_time);
         let w = self.layout_size[0] as f64;
         let h = self.layout_size[1] as f64;
-        let status = format!("STARTING HOSTED SERVER: {server_name}");
+        // The status is one line across the loading picture: a long name ends in an ellipsis.
+        let shown: String = if server_name.chars().count() > 32 {
+            format!("{}\u{2026}", server_name.chars().take(31).collect::<String>().trim_end())
+        } else {
+            server_name.to_string()
+        };
+        let status = format!("STARTING HOSTED SERVER: {shown}");
         self.loading_overlay = Some((self.loading_planet.clone(), status.clone()));
         draw_loading(
             &mut self.batch,
