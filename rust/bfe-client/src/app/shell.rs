@@ -2099,6 +2099,8 @@ impl ShellHost {
         self.browser.privacy_accepted = !self.app.mp_needs_notice;
         let _ = settings.capture_from_shell_app(&self.app);
 
+        // Menu tracks that came to their end (or could not be played): the music cycle moves on.
+        let mut ended = Vec::new();
         if !sounds.is_empty() || !media.is_empty() {
             if let Ok(mut guard) = audio_router.shell.lock() {
                 if let Some(mixer) = guard.as_mut() {
@@ -2112,12 +2114,17 @@ impl ShellHost {
                         mixer.play(snd);
                     }
                     mixer.apply_media_events(&media, &self.app.data);
+                    ended = mixer.take_ended_music();
                 }
             }
         } else if let Ok(mut guard) = audio_router.shell.try_lock() {
             if let Some(mixer) = guard.as_mut() {
                 mixer.poll_preloads();
+                ended = mixer.take_ended_music();
             }
+        }
+        for handle in ended {
+            self.app.music_ended(handle);
         }
 
         if let Some(action) = self.app.take_action() {

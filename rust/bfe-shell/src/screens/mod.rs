@@ -486,6 +486,16 @@ impl ShellApp {
         std::mem::take(&mut self.sound_queue)
     }
 
+    /// A menu track came to its end (or could not be played): the music waits its gap of silence,
+    /// then plays the next track. Nothing reported the end before, so the menus fell silent after
+    /// their first track.
+    pub fn music_ended(&mut self, handle: crate::music::TrackHandle) {
+        let step = self.media.music.ended(Some(handle));
+        if step != crate::music::MusicStep::default() {
+            self.media_events.push(MediaEvent::Music(step));
+        }
+    }
+
     /// Starts the menus' music again: a battle took the front end's mixer away, so the cue the
     /// menus last set plays nowhere in the new one (back from a battle the menus were silent).
     pub fn restart_menu_music(&mut self) {
