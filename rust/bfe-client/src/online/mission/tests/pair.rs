@@ -1216,7 +1216,7 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
         out
     }).unwrap();
     let id_of = |table: &str, name: &str| crew.host.registry_descriptor[table].as_array().unwrap().iter()
-        .find(|e| e[1].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|e| e[0].as_u64().unwrap() as u16);
+        .find(|e| e[1].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|e| e[0].as_f64().unwrap() as u16);
     let soldier = crew.members[gunner].class.clone();
     let (class_id, post_id) = (id_of("classes", &soldier).unwrap(), id_of("posts", &post).unwrap());
     let deploy = Act { edges: vec![(3, [class_id.to_le_bytes(), post_id.to_le_bytes()].concat())], ..Default::default() };
