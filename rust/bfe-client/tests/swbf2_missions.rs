@@ -243,6 +243,7 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         let v: Vec<f64> = spot.split(',').filter_map(|t| t.trim().parse().ok()).collect();
         if let [x, z, r] = v[..] { states.spot = Some([x, z, r]); }
     }
+    if let Some(states) = states.as_mut() { states.post_log = std::env::var_os("BFE_BOT_POSTS").is_some(); }
     for tick in 1..=ticks {
         if let Err(error) = runtime.step_into_slot(&mut slot) {
             report.error = Some(format!("tick {tick}: {error}"));
