@@ -128,7 +128,7 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn settle_spawn(&mut self,at:[f64;3])->[f64;3] {
         let world=f3::collision_world_in(&self.w.units);
         settle_spawn(&mut |origin,direction,far| crate::units::native::ordnance_cast_in(self.w,world,origin,direction,far,None,true,false)
-            .map(|h|(h.distance,h.normal[1])),at)
+            .map(|h|(h.distance,h.terrain)),at)
     }
     fn cast_spawn(&mut self,from:Vector3,direction:Vector3,span:f64,body:Ref<Body>)->Option<Vector3> {
         crate::units::native::ordnance_cast_in(self.w, f3::collision_world_in(&self.w.units),array(from),array(direction),span,Some(body),true,false)
@@ -354,25 +354,25 @@ pub(super) fn object_state(w:&Root, s: &Store, object: &ObjectHandle) -> RuleRes
     }
 
 /// The 2005 game's spawn placement over a cast (origin, direction, reach) answering the nearest surface's distance
-/// and its normal's height: from the point 10 m up (to 0.1 m under the first surface met), then down 20 m onto the
-/// first surface; a point with nothing under that reach is left as it was. A cast skips a face it meets from behind
-/// (the terrain met from under the world), as the game's spawns under Dagobah's terrain come up onto it.
-pub(crate) fn settle_spawn(cast: &mut dyn FnMut([f64;3],[f64;3],f64)->Option<(f64,f64)>, at: [f64;3]) -> [f64;3] {
-    // The nearest surface met from its front within `reach` along up (+1) or down (-1).
-    let mut front = |from: [f64;3], sign: f64, reach: f64| -> Option<f64> {
+/// and whether it is the terrain: from the point 10 m up (to 0.1 m under the first surface met), then down 20 m onto
+/// the first surface; a point with nothing under that reach is left as it was. The terrain is a height field and
+/// never a roof: the cast up passes it (a spawn point under Dagobah's terrain comes up onto the ground, as the
+/// game's spawns there do).
+pub(crate) fn settle_spawn(cast: &mut dyn FnMut([f64;3],[f64;3],f64)->Option<(f64,bool)>, at: [f64;3]) -> [f64;3] {
+    let mut up = |from: [f64;3]| -> Option<f64> {
         let mut gone = 0.0;
         for _ in 0..8 {
-            let (d, ny) = cast([from[0], from[1] + sign * gone, from[2]], [0.0, sign, 0.0], reach - gone)?;
-            if ny * sign < 0.0 { return Some(gone + d); }
+            let (d, terrain) = cast([from[0], from[1] + gone, from[2]], [0.0, 1.0, 0.0], 10.0 - gone)?;
+            if !terrain { return Some(gone + d); }
             gone += d + 0.01;
-            if gone >= reach { return None; }
+            if gone >= 10.0 { return None; }
         }
         None
     };
-    let raise = front(at, 1.0, 10.0).map_or(9.9, |d| d - 0.1);
+    let raise = up(at).map_or(9.9, |d| d - 0.1);
     let top = [at[0], at[1] + raise, at[2]];
-    match front(top, -1.0, 20.0) {
-        Some(d) => [at[0], top[1] - d, at[2]],
+    match cast(top, [0.0, -1.0, 0.0], 20.0) {
+        Some((d, _)) => [at[0], top[1] - d, at[2]],
         None => at,
     }
 }
@@ -381,10 +381,10 @@ pub(crate) fn settle_spawn(cast: &mut dyn FnMut([f64;3],[f64;3],f64)->Option<(f6
 mod settle_tests {
     use super::settle_spawn;
 
-    /// A world of horizontal faces: (height, facing up).
-    fn cast_over(faces: &[(f64, bool)]) -> impl FnMut([f64;3],[f64;3],f64)->Option<(f64,f64)> + '_ {
+    /// A world of horizontal faces: (height, whether it is the terrain), met from either side.
+    fn cast_over(faces: &[(f64, bool)]) -> impl FnMut([f64;3],[f64;3],f64)->Option<(f64,bool)> + '_ {
         move |o, d, far| faces.iter()
-            .map(|&(h, up)| ((h - o[1]) * d[1], if up { 1.0 } else { -1.0 }))
+            .map(|&(h, terrain)| ((h - o[1]) * d[1], terrain))
             .filter(|&(t, _)| t >= 0.0 && t <= far)
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
@@ -399,8 +399,8 @@ mod settle_tests {
     #[test]
     fn a_spawn_point_on_the_ground_or_under_a_roof_stays_on_its_floor() {
         assert!((settle_spawn(&mut cast_over(&[(3.77, true)]), [0.0, 3.78, 0.0])[1] - 3.77).abs() < 1e-9);
-        // A room: floor 10, ceiling 13 (facing down), a roof above at 18.
-        let faces = [(10.0, true), (13.0, false), (18.0, true)];
+        // A room: floor 10, ceiling 13, a roof above at 18 (buildings).
+        let faces = [(10.0, false), (13.0, false), (18.0, false)];
         assert!((settle_spawn(&mut cast_over(&faces), [0.0, 10.02, 0.0])[1] - 10.0).abs() < 1e-9);
         // Over nothing within reach: left where it was.
         assert_eq!(settle_spawn(&mut cast_over(&[(-40.0, true)]), [1.0, 2.0, 3.0]), [1.0, 2.0, 3.0]);
