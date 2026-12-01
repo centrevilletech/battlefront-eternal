@@ -1308,7 +1308,7 @@ impl Navigation {
         mask: u32,
         can_jet: bool,
     ) -> RouteQuery {
-        if self.nav.swbf2.as_ref().is_some_and(|s| !s.has_query_credit() || w.ai.ground_probe.is_none()) { return RouteQuery::UNKNOWN; }
+        if self.nav.swbf2.is_some() && w.ai.ground_probe.is_none() { return RouteQuery::UNKNOWN; }
         let cached=super::live::observe_navigation(w,&mut self.nav);
         self.nav.try_distance_with_clearance(from,to,radius,mask,can_jet,cached,|a,b,m|if m==0 {env.try_line_of_walk(w,a,b,crate::ai::nav::swbf2::ProbeKind::Question)} else {super::live::try_crosses(w,a,b,m,crate::ai::nav::swbf2::ProbeKind::Question)})
     }

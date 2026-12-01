@@ -163,16 +163,21 @@ fn install_world(
     let tree = build(Positions::F32(&scene.positions), &scene.indices);
     let installed = ctx.collision_install(&scene, &tree, None).unwrap();
     let door_installed = door_mesh.map(|(mesh, bounds)| {
+        let tris = mesh.indices.len() / 3;
         let dtree = build(Positions::F32(&mesh.positions), &mesh.indices);
         let d = ctx.collision_install(&mesh, &dtree, None).unwrap();
-        (d.world, bounds)
+        (d.world, bounds, tris)
     });
     let mut door_place = None;
     ctx.world(|world| {
         crate::units::f3::f3_init_in(world, installed.world, -40., 0).unwrap();
         let mut doors = Vec::new();
-        if let Some((door_world, bounds)) = door_installed {
+        if let Some((door_world, bounds, tris)) = door_installed {
             let door_tree = world.collision.state.worlds[door_world as usize].tree as u32;
+            let polys = world.collision.tree_polygon_ids(door_tree, tris as u32);
+            for (i, p) in polys.iter_mut().enumerate() {
+                *p = i as u32;
+            }
             let body = world.collision.body_new(door_tree, 0) as u32;
             world.collision.io_mut()[20..26].copy_from_slice(&bounds);
             world.collision.body_set(body);
@@ -353,7 +358,7 @@ fn external_walk_routes_around_wall_with_zero_allocations() {
 }
 
 #[test]
-fn external_walk_waits_for_closed_door_round_the_corner() {
+fn external_walk_walks_into_closed_door_and_crosses_when_opened() {
     let (scene, nav_json) = wall_and_corner_mesh();
     let mut door = Mesh::new();
     door.solid_box(11.8, 0.0, 4.0, 12.2, 4.0, 12.0);
@@ -371,46 +376,44 @@ fn external_walk_waits_for_closed_door_round_the_corner() {
         let start = world.nav_walk_begin(unit, [20.0, 0.0, -4.0]);
         assert!(
             matches!(start, NavWalkStatus::Moving | NavWalkStatus::Waiting),
-            "surveyed proximity door corridor should plan while shutter is closed, got {start:?}"
+            "door corridor should plan directly along the graph while shutter is closed, got {start:?}"
         );
 
         let dt = 1.0 / 60.0;
-        let mut waited_ticks = 0usize;
+        let mut trigger_ticks = 0usize;
         let mut opened = false;
         let mut arrived = false;
         for tick in 2..=900 {
             world.ai.begin_nav_tick(tick);
-            // Simulate conflicting Core intent every tick, including while waiting.
+            // Simulate conflicting Core intent every tick.
             {
                 let row = world.sim.store.unit.get_mut(unit).unwrap();
                 row.intent.forward = -1.0;
                 row.intent.right = 1.0;
             }
             let status = world.nav_walk_step(unit, dt);
-            assert_ne!(status, NavWalkStatus::Failed, "door wait failed at tick {tick}");
-            if status == NavWalkStatus::Waiting && !opened {
-                let intent = &world.sim.store.unit.get(unit).unwrap().intent;
-                assert_eq!(intent.forward, 0.0, "waiting at closed door must zero Core intent");
-                assert_eq!(intent.right, 0.0);
-                waited_ticks += 1;
-                let p = world.sim.store.unit.get(unit).unwrap().position();
-                assert!(
-                    p.x < 11.8 && p.z > 4.0,
-                    "soldier should wait in front of the corner door, pos=({}, {}, {})",
-                    p.x, p.y, p.z
-                );
-                if waited_ticks == 20 {
-                    // Open the proximity door shutter after 20 ticks of waiting.
-                    world.movement.flags_mut()[door_place] = 0;
-                    opened = true;
-                }
-            } else if status == NavWalkStatus::Arrived {
+            assert_ne!(status, NavWalkStatus::Failed, "door crossing failed at tick {tick}");
+            if status == NavWalkStatus::Arrived {
                 arrived = true;
                 break;
             }
+            // Doors are proximity-triggered: the soldier walks straight into the
+            // trigger zone without stopping short in Waiting.
+            if !opened {
+                assert_eq!(status, NavWalkStatus::Moving, "soldier must walk into proximity door trigger");
+                let p = world.sim.store.unit.get(unit).unwrap().position();
+                if p.x >= 9.5 && p.x < 11.8 && p.z > 4.0 {
+                    trigger_ticks += 1;
+                    if trigger_ticks == 20 {
+                        // Open the proximity door shutter after 20 ticks inside its trigger zone.
+                        world.movement.flags_mut()[door_place] = 0;
+                        opened = true;
+                    }
+                }
+            }
             step_soldier_physics(world, unit, mover, dt);
         }
-        assert!(opened, "soldier should reach and wait at the closed corner door");
+        assert!(opened, "soldier should walk into the closed corner door's proximity trigger");
         assert!(arrived, "soldier should cross the opened corner door and arrive");
         let end = world.sim.store.unit.get(unit).unwrap().position();
         assert!(end.x > 18.5 && (end.z + 4.0).abs() < 1.5, "ended at {:?}", end);

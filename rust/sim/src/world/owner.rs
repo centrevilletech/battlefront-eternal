@@ -148,7 +148,7 @@ impl World {
             return RouteQuery::UNKNOWN;
         };
         let nav=&mut battle.state.navigation.nav;
-        if nav.swbf2.as_ref().is_some_and(|s| !s.has_query_credit() || !self.ai.has_ground_probe()) {
+        if nav.swbf2.is_some() && !self.ai.has_ground_probe() {
             self.ai.return_battle(battle);
             return RouteQuery::UNKNOWN;
         }

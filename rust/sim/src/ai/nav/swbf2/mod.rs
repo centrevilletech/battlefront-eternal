@@ -17,8 +17,8 @@ pub(crate) mod walk;
 pub use cursor::Swbf2Cursor;
 pub use goto::{Swbf2GotoWorld, Swbf2GroundGoto};
 pub use graph::{
-    PlanningGroup, RouteQuery, Swbf2Arc, Swbf2Graph, Swbf2Hub, ValidationReport, ARC_JET_JUMP,
-    ARC_JUMP, ARC_ONE_WAY,
+    PlanningGroup, RouteQuery, Swbf2Arc, Swbf2Attach, Swbf2Graph, Swbf2Hub, ValidationReport,
+    ARC_JET_JUMP, ARC_JUMP, ARC_ONE_WAY,
 };
 pub use load::{load_swbf2_nav, BarrierToggles, Swbf2NavData, SCHEMA_SWBF2};
 pub use walk::ProbeKind;
@@ -47,13 +47,15 @@ pub(crate) struct WalkLeg {
     pub radius: f64,
     pub mask: u32,
     pub arc: Option<usize>,
+    pub queued_arc: Option<usize>,
+    pub queued_end: super::math::Vec3,
+    pub queued_movement: u8,
+    pub queued_final: bool,
     pub movement: u8,
-    pub parapet_stall: u8,
     pub check_body: bool,
     pub local: bool,
     pub final_leg: bool,
-    /// Walks a graph arc the survey found no walk on: the game's walk, untested.
-    pub authored: bool,
+    pub barrier_blocked: bool,
 }
 
 /// 2005 navigation state attached to `Nav` only for `GameFamily::Swbf2` maps.
@@ -62,13 +64,14 @@ pub(crate) struct WalkLeg {
 pub struct Swbf2Nav {
     pub graph: Option<Swbf2Graph>,
     pub(crate) clearance: walk::Clearance,
+    #[cfg(test)]
     pub(crate) floors: walk::Floors,
     pub(crate) revision: u64,
     query_tick: Option<u32>,
-    queries_left: u8,
+    #[cfg(test)]
     trips_left: u8,
     external_starts_left: usize,
-    execution_checks_left: usize,
+    #[cfg(test)]
     row_entries_left: usize,
     pub(crate) legs: Vec<Option<WalkLeg>>,
     /// Counts the orders given to a control. A waiting order ends with the next.
@@ -85,8 +88,6 @@ pub struct Swbf2Nav {
     /// Ground routes that found no way, by why: an observation for tests and
     /// tools; nothing in the battle reads it.
     pub refusals: RouteRefusals,
-    /// Why the last route plan found none, for `refusals`.
-    pub(crate) last_refusal: Option<RouteRefusal>,
 }
 
 /// Why a 2005 ground route found no way.
@@ -126,13 +127,14 @@ impl Swbf2Nav {
         Self {
             graph,
             clearance: Default::default(),
+            #[cfg(test)]
             floors: Default::default(),
             revision: 0,
             query_tick: None,
-            queries_left: Self::QUERIES_PER_TICK,
+            #[cfg(test)]
             trips_left: Self::TRIPS_PER_TICK,
             external_starts_left: Self::EXTERNAL_STARTS_PER_TICK,
-            execution_checks_left: Self::EXECUTION_CHECKS_PER_TICK,
+            #[cfg(test)]
             row_entries_left: walk::SearchBudget::ROW_ENTRIES,
             legs: Vec::new(),
             order_stamps: Vec::new(),
@@ -141,34 +143,31 @@ impl Swbf2Nav {
             jump_pending: Vec::new(),
             held: Vec::new(),
             orders: Vec::new(),
-            barrier_search: super::search::BarrierSearch::new(Some(128.0), Some(128.0)),
+            barrier_search: {
+                let mut s = super::search::BarrierSearch::new(Some(128.0), Some(128.0));
+                s.reserve();
+                s
+            },
             refusals: RouteRefusals::default(),
-            last_refusal: None,
         }
     }
 
-    const QUERIES_PER_TICK: u8 = 4;
-    /// Searches from a point to a point (each finds the floors' attachments at
-    /// both ends) one tick may run. An order that needs more goes on with the
-    /// rest in a later tick.
+    #[cfg(test)]
     const TRIPS_PER_TICK: u8 = 6;
     /// Maximum new external ground walks started across all callers per tick.
     pub(crate) const EXTERNAL_STARTS_PER_TICK: usize = 2;
-    // Renewing live legs has its own count so hunters cannot spend it.
-    const EXECUTION_CHECKS_PER_TICK: usize = 512;
-    /// An order that waits a second for work falls back to a refused one.
-    const LONGEST_WAIT: u32 = 60;
 
     /// Begin the navigation work allowance for a simulation tick. Repeated
     /// calls with the same tick share the remaining credits.
     pub fn begin_tick(&mut self, tick: u32) {
         if self.query_tick != Some(tick) {
             self.query_tick = Some(tick);
-            self.queries_left = Self::QUERIES_PER_TICK;
-            self.trips_left = Self::TRIPS_PER_TICK;
+            #[cfg(test)]
+            {
+                self.trips_left = Self::TRIPS_PER_TICK;
+                self.row_entries_left = walk::SearchBudget::ROW_ENTRIES;
+            }
             self.external_starts_left = Self::EXTERNAL_STARTS_PER_TICK;
-            self.execution_checks_left = Self::EXECUTION_CHECKS_PER_TICK;
-            self.row_entries_left = walk::SearchBudget::ROW_ENTRIES;
         }
     }
 
@@ -190,13 +189,13 @@ impl Swbf2Nav {
         &self,
         from: super::math::Vec3,
         to: super::math::Vec3,
-        slack: f64,
+        _slack: f64,
         mask: u32,
     ) -> bool {
         let Some(graph) = self.graph.as_ref().filter(|g| !g.hubs.is_empty()) else {
             return true;
         };
-        self.floors.may_connect(graph, from, to, slack, mask)
+        graph.may_connect_2d(from, to, mask, false)
     }
 
     pub fn prepare_clearance(&mut self) {
@@ -209,10 +208,7 @@ impl Swbf2Nav {
         self.begin_tick(0);
     }
 
-    pub(crate) fn has_query_credit(&self) -> bool {
-        self.queries_left != 0
-    }
-
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn point_trip(
         &mut self,

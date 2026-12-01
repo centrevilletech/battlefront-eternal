@@ -939,10 +939,7 @@ impl GoalController {
                 }
                 let hub_idx = chosen?;
                 let hub = &graph.hubs[hub_idx];
-                let floor = swbf2
-                    .floors
-                    .hub_floor_point(hub_idx, Draws::b_uniform(world.random))
-                    .unwrap_or_else(|| hub.pos());
+                let floor = hub.pos();
                 Some((hub.pos(), hub.radius, floor))
             });
         if let Some((center, hub_radius, floor)) = selected {
@@ -1739,8 +1736,13 @@ mod route_cadence {
         let hubs = vec![
             Swbf2HubInput { name: Some("hub_a".into()), position: [0.0, 0.0, 0.0], radius: 4.0, slots: vec![0.0], weight_counts: [0; 5], weights: Vec::new() },
             Swbf2HubInput { name: Some("hub_b".into()), position: [0.0, 0.0, 120.0], radius: 4.0, slots: vec![0.0], weight_counts: [0; 5], weights: Vec::new() },
+            Swbf2HubInput { name: Some("hub_c".into()), position: [130.0, 0.0, 0.0], radius: 4.0, slots: vec![1.0], weight_counts: [0; 5], weights: Vec::new() },
+            Swbf2HubInput { name: Some("hub_d".into()), position: [136.0, 0.0, 0.0], radius: 4.0, slots: vec![1.0], weight_counts: [0; 5], weights: Vec::new() },
         ];
-        let arcs = vec![Swbf2ArcInput { name: None, start: 0.0, end: 1.0, filter_flags: 1, type_flags: 0 }];
+        let arcs = vec![
+            Swbf2ArcInput { name: None, start: 0.0, end: 1.0, filter_flags: 1, type_flags: 0 },
+            Swbf2ArcInput { name: None, start: 2.0, end: 3.0, filter_flags: 1, type_flags: 0 },
+        ];
         let graph = Swbf2Graph::new(1, &hubs, &arcs, None);
         let swbf2 = Swbf2Nav::new(Some(graph), BarrierToggles::default(), 0);
         arena.w.ai.battle_mut().unwrap().state.navigation.set_swbf2(Box::new(swbf2), 16, 0);
