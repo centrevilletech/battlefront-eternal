@@ -781,11 +781,14 @@ impl StandaloneWindowApp {
 
     fn text_field(&mut self) -> Option<(&'static str, &mut String, usize)> {
         match &mut self.state {
-            AppState::Battle(battle) if battle.chat.is_open() => Some((
-                "chat",
-                &mut battle.chat.draft,
-                bfe_battle_ui::chat::CHAT_LIMIT,
-            )),
+            AppState::Battle(battle) if battle.chat.is_open() => {
+                let limit = if battle.authority.family() == bfe_family::GameFamily::Swbf2 {
+                    bfe_battle_ui::chat::SWBF2_CHAT_LIMIT
+                } else {
+                    bfe_battle_ui::chat::CHAT_LIMIT
+                };
+                Some(("chat", &mut battle.chat.draft, limit))
+            }
             _ => None,
         }
     }

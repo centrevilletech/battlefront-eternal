@@ -1200,6 +1200,9 @@ pub struct BattleController {
     pub(super) page_battle: super::page_battle::PageBattle,
     /// `bfe-battle-ui` in-battle text chat controller (`All` / `Team`).
     pub chat: ChatController,
+    /// This frame's 2005 HUD lists the chat and shows its entry line itself, so the
+    /// shared chat box stays away.
+    pub(super) hud_lists_chat: bool,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
     frame_seconds: f64,
@@ -2011,6 +2014,7 @@ impl BattleController {
             pause_page,
             page_battle,
             chat,
+            hud_lists_chat: false,
             leaving: Default::default(),
             frame_seconds: 0.,
             overlay_batch: Batch::new(),
@@ -3271,10 +3275,11 @@ impl BattleController {
             }
             screen.set_theme(&self.pause_page.theme);
             screen.apply_bindings(&settings.interface);
-            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
-                alpha_interp as f32)
+                alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
+        self.hud_lists_chat = mission_drawn && self.mission_screen.as_ref().is_some_and(|screen| screen.messages_drawn());
         if mission_drawn {
             if !overlay_active && self.frames>2 {self.steady_frames+=1;}
         } else if let Some(observer) = self.scene.spectator.as_ref().filter(|_| !overlay_active) {

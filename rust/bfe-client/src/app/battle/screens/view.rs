@@ -7,7 +7,8 @@ use crate::{
         receiver::Receiver,
     },
 };
-use bfe_battle_ui::{battle2::*, spawn::view::MapProjection};
+use bfe_battle_ui::{battle2::*, spawn::view::MapProjection, ChatChannel, ChatMessage};
+use bfe_sim::wire::mission::NOTICE_TICKS;
 use smallvec::SmallVec;
 
 pub(super) struct Names {
@@ -186,6 +187,26 @@ pub(super) fn slot_icons<'a>(
     })
 }
 
+/// The most the message list is handed inline: a view's notices and the chat log's lines.
+const LISTED: usize = 32 + 8;
+
+/// Adds the chat lines to the message list with the kill messages and notices, in the order
+/// they joined it: the 2005 game keeps one list for all of them.
+fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'a [ChatMessage]) {
+    events.extend(chat.iter().zip(0u32..).filter_map(|(line, sequence)| {
+        Some(Event {
+            sequence,
+            until_tick: line.tick?.saturating_add(MESSAGE_TICKS),
+            audience: Audience::All,
+            message: Message::Chat {
+                sender: (line.channel != ChatChannel::Server).then_some(line.name.as_str()),
+                text: &line.text,
+            },
+        })
+    }));
+    events.sort_unstable_by_key(|e| (e.until_tick, matches!(e.message, Message::Chat { .. }), e.sequence));
+}
+
 /// All references expire after the draw or input callback. Normal mission rosters fit inline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observed<R>(
@@ -204,6 +225,7 @@ pub(super) fn observed<R>(
     flag_anchors: &[[f32; 3]],
     seated: super::ground::Seated,
     stats_due: bool,
+    chat: &[ChatMessage],
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
     let own = &hud.own_summary;
@@ -410,7 +432,7 @@ pub(super) fn observed<R>(
         let wire = rows.iter().find(|r| r.0 == actor.slot).map_or("", |r| r.2.as_ref());
         names.name(player, actor, wire)
     };
-    let events: SmallVec<[_; 32]> = observed
+    let mut events: SmallVec<[_; LISTED]> = observed
         .notices
         .iter()
         .filter_map(|n| {
@@ -441,12 +463,14 @@ pub(super) fn observed<R>(
             };
             Some(Event {
                 sequence: n.sequence,
-                until_tick: n.until,
+                // Listed for the message list's own time, from the tick the notice was made.
+                until_tick: n.until.saturating_add(MESSAGE_TICKS - NOTICE_TICKS),
                 audience,
                 message,
             })
         })
         .collect();
+    list_chat(&mut events, chat);
     // A seat of a ground hull: its instruments come from the HUD's decoded state (the hull
     // pipeline's records), unless the Space flight frame already holds the player's seat.
     let ground = (phase == Phase::Playing && !cockpit.is_some_and(|c| c.seated()))

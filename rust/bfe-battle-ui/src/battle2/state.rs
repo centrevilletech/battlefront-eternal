@@ -324,6 +324,28 @@ pub enum Message<'a> {
         #[serde(default)]
         weapon_name: Option<&'a str>,
     },
+    /// A chat line received online: the 2005 game lists it with the kill messages. A line
+    /// without a sender is the server's own.
+    Chat {
+        sender: Option<&'a str>,
+        text: &'a str,
+    },
+}
+
+/// How long a line stays in the message list (the definition's `DisplayTime`, 15 s), in
+/// battle ticks. A line's `until_tick` is the tick it joined the list plus this.
+pub const MESSAGE_TICKS: u32 = 15 * 60;
+/// How long past its `until_tick` a line can still be wanted by the list, which fades it out
+/// and then moves the other lines up.
+pub const MESSAGE_LEAVING_TICKS: u32 = 2 * 60;
+
+/// The line a player is typing, as the 2005 game shows it along the top of the screen.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatEntry<'a> {
+    pub team: bool,
+    pub draft: &'a str,
+    /// The blinking cursor is lit.
+    pub cursor: bool,
 }
 
 #[derive(serde::Deserialize, Clone, Copy, Debug)]

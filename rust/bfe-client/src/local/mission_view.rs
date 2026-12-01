@@ -1,8 +1,10 @@
 //! Owned observations crossing from the mission thread to the battle window.
 use arrayvec::ArrayString;
+use bfe_battle_ui::battle2::{MESSAGE_LEAVING_TICKS, MESSAGE_TICKS};
 use bfe_sim::{
     battle::script::{state::ScriptNotification, MissionScore},
     units::infantry::contact::LifeId,
+    wire::mission::NOTICE_TICKS,
     world::owner::World,
 };
 use std::sync::Arc;
@@ -280,6 +282,14 @@ impl VoicesHeard {
         }
     }
 }
+
+/// Whether the message list may still want the notice that stops being current at `until`:
+/// the list keeps a line longer than the notice is current and then fades it out.
+pub(crate) fn listed(until: u32, tick: u32) -> bool {
+    const KEPT: u32 = MESSAGE_TICKS + MESSAGE_LEAVING_TICKS - NOTICE_TICKS;
+    until.saturating_add(KEPT) > tick
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct NoticeAt {
     pub sequence: u32,
@@ -671,7 +681,7 @@ impl History {
         );
         out.systems.clear();
         world.visit_mission_systems(|system| out.systems.push(System { name: label(system.name), state: system.unnamed() }));
-        out.notices.retain(|n| n.until > tick);
+        out.notices.retain(|n| listed(n.until, tick));
         let mut notice = |value: Notice| {
             if out.notices.len() == 32 {
                 out.notices.remove(0);
@@ -679,7 +689,7 @@ impl History {
             self.sequence = self.sequence.saturating_add(1);
             out.notices.push(NoticeAt {
                 sequence: self.sequence,
-                until: tick.saturating_add(300),
+                until: tick.saturating_add(NOTICE_TICKS),
                 value,
             });
         };

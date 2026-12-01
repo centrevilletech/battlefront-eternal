@@ -295,7 +295,10 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         ChatChannel::Team => slint::Color::from_rgb_u8(80, 255, 112),
         ChatChannel::Server => slint::Color::from_rgb_u8(96, 184, 255),
     };
-    let open = battle.chat.is_open();
+    // The 2005 HUD lists chat with its kill messages and draws its own entry line; this
+    // box shows it only over that game's other screens.
+    let shown = !battle.hud_lists_chat;
+    let open = shown && battle.chat.is_open();
     if open && (!bm.get_chat_open() || bm.get_chat_draft().as_str() != battle.chat.draft) {
         bm.set_chat_caret_visible(true);
         let weak = root.as_weak();
@@ -314,7 +317,7 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
     bm.set_chat_prompt(channel.prompt().into());
     bm.set_chat_color(color(channel));
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
-        .filter(|message| open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0)
+        .filter(|message| shown && (open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0))
         .map(|message| BattleChatLine {
             text: message.formatted_line().into(),
             color: color(message.channel),
