@@ -137,12 +137,12 @@ hot1	enemyspawn	Shield Generator North
 hot1	enemyspawn2	Trenches North
 hot1	hangarcp	North Hangar
 hot1	shield	Shield Generator
-hot1	shieldgen	Shield Generator North
+hot1	shieldgen	Shield Generator North 2
 kam1	boba	High Platform West
 kam1	cp1	Facility Hall
-kam1	cp11	Facility Hall
+kam1	cp11	Facility Hall 2
 kam1	cp2	Cloning Labs
-kam1	cp22	Cloning Labs
+kam1	cp22	Cloning Labs 2
 kam1	cp3	Far Platform
 kam1	cp4	Bridge Tower
 kam1	cp5	High Platform
@@ -298,7 +298,7 @@ tat2	cp3	Cantina
 tat2	cp6	Shops
 tat2	cp7	Docking Bay
 tat2	cp8	Tent Market
-tat2	ctf_cp1	Jawa Camp
+tat2	ctf_cp1	Jawa Camp 2
 tat2	ctf_cp2	Shops South
 tat2	ctf_cp3	Evaporators Northwest
 tat2	ctf_cp4	Cantina Northwest
