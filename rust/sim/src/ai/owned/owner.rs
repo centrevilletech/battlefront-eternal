@@ -184,6 +184,7 @@ impl Owner {
         // sample and changes the filter's direction on the very first body.
         let combat=CombatAi {shared,enhanced:input.enhanced.then(||EnhancedCombat::new(input.tier)),..Default::default()};
         let mut state=State::new(nav,input.enhanced,c);
+        state.population.swbf2=swbf2;
         state.dangers.reserve(capacity.grenades as usize);
         let item_owners=super::publication::ItemOwners::new(state.identity_capacity());
         let voices=super::publication::Voices::new(strings);

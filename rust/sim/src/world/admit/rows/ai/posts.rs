@@ -189,3 +189,69 @@ pub fn attach_post_ai(
         ("yaw", Value::Number(yaw)),
     ]))
 }
+
+/// The placed properties of a 2005 post that steer the bots' Conquest choice: `Value_ATK_<Side>` and
+/// `Value_DEF_<Side>` by faction (alliance 1, empire 2, republic 3, cis 4, locals 5) and the vehicle size bans. The
+/// preparation keeps a name it does not know as its property hash, so each is matched by name or by hash.
+const SWBF2_ATTACK: [(&str, &str, usize); 5] = [("value_atk_alliance", "a340d6b5", 1), ("value_atk_empire", "4db44670", 2),
+    ("value_atk_republic", "9e78b410", 3), ("value_atk_cis", "00e73245", 4), ("value_atk_locals", "573c98a4", 5)];
+const SWBF2_DEFEND: [(&str, &str, usize); 5] = [("value_def_alliance", "44a2c4a6", 1), ("value_def_empire", "a8679457", 2),
+    ("value_def_republic", "8f5540cb", 3), ("value_def_cis", "5bf85ae8", 4), ("value_def_locals", "e689ef93", 5)];
+const SWBF2_BANS: [(&str, &str, i32); 6] = [("soldierban", "3994a056", 1), ("hoverban", "58fc17ee", 2), ("smallban", "6d1ca06d", 4),
+    ("mediumban", "c8f3c76b", 8), ("hugeban", "b08090e7", 16), ("flyerban", "1cd984f6", 32)];
+
+/// C `atoi`: leading space, an optional sign, then digits; 0 when there are none.
+fn atoi(text: &str) -> i32 {
+    let text = text.trim_start();
+    let (sign, digits) = match text.as_bytes().first() {
+        Some(b'-') => (-1, &text[1..]),
+        Some(b'+') => (1, &text[1..]),
+        _ => (1, text),
+    };
+    let mut value: i32 = 0;
+    for b in digits.bytes().take_while(u8::is_ascii_digit) {
+        value = value.saturating_mul(10).saturating_add(i32::from(b - b'0'));
+    }
+    sign * value
+}
+
+/// A 2005 post's AI record with the side weights and bans its placed properties name (the game reads them as whole
+/// numbers); a side the post does not name keeps the record's weight.
+pub fn swbf2_post_values(desc: &Value, ai: Value) -> Value {
+    let Some(props) = desc.get("properties").and_then(Value::as_array) else { return ai };
+    let Some(record) = ai.as_object() else { return ai };
+    let read = |key: &str| -> Vec<f64> {
+        record.get(key).and_then(Value::as_array).map(|a| a.iter().map(|v| to_number(Some(v))).collect()).unwrap_or_default()
+    };
+    let (mut atk, mut def) = (read("atk"), read("def"));
+    let mut bans = jsrt::to_int32(to_number(record.get("bans")));
+    let mut named = false;
+    for pair in props {
+        let (Some(key), Some(value)) = (pair.at(0).and_then(Value::as_str), pair.at(1)) else { continue };
+        let key = key.to_ascii_lowercase();
+        let value = atoi(&string(Some(value)));
+        let is = |(name, hash): (&str, &str)| key == name || key == hash;
+        for (table, values) in [(&SWBF2_ATTACK, &mut atk), (&SWBF2_DEFEND, &mut def)] {
+            for &(name, hash, slot) in table.iter() {
+                if is((name, hash)) && slot < values.len() {
+                    values[slot] = f64::from(value);
+                    named = true;
+                }
+            }
+        }
+        for &(name, hash, bit) in &SWBF2_BANS {
+            if is((name, hash)) && value > 0 {
+                bans |= bit;
+                named = true;
+            }
+        }
+    }
+    if !named {
+        return ai;
+    }
+    let mut record = record.clone();
+    record.set(Rc::from("atk"), array(atk));
+    record.set(Rc::from("def"), array(def));
+    record.set(Rc::from("bans"), Value::Number(f64::from(bans)));
+    Value::Object(Rc::new(record))
+}

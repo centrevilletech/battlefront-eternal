@@ -436,6 +436,58 @@ pub fn select_objective_rows<'a>(
     None
 }
 
+/// The 2005 game's Conquest post choice. Every active post no friend of the team holds is a candidate, weighted for
+/// the bot's side (`faction`) by the post's `Value_ATK` while an enemy holds it and by half of `Value_ATK` plus
+/// `Value_DEF` while it stands neutral; a driver leaves out a post that bans his vehicle's size, the previous post is
+/// left out when asked, and a weight of 0 or less never wins. One draw over the summed weights picks; there is no pull
+/// towards the nearest post. With no candidate, the same choice runs over every post, a friend's weighted by its
+/// `Value_DEF`.
+#[allow(clippy::too_many_arguments)]
+pub fn select_objective_swbf2<'a>(
+    count: usize, post: &dyn Fn(usize) -> ObjectivePost<'a>, scratch: &mut ObjectiveScratch,
+    team: f64, faction: f64, draws: &mut dyn super::world::Draws,
+    relation: &dyn Fn(f64,f64)->f64, driver: bool, vehicle_mask: f64,
+    exclude_previous: bool, previous: Option<usize>,
+) -> Option<usize> {
+    let side = |values: &[f64]| if faction >= 0. && faction == v8math::trunc(faction) {
+        values.get(faction as usize).copied().unwrap_or(0.)
+    } else { 0. };
+    let weight = |p: ObjectivePost<'_>| {
+        let toward = relation(team, p.owner());
+        if toward >= 1. { side(p.defend) }
+        else if toward < 0. { side(p.attack) }
+        else { v8math::fround((side(p.attack) + side(p.defend)) * 0.5) }
+    };
+    for any in [false, true] {
+        scratch.list.clear();
+        let mut total = 0.0;
+        for i in 0..count {
+            let p = post(i);
+            if !p.active
+                || (!any && relation(team, p.owner()) >= 1.)
+                || (driver && (v8math::to_int32(p.bans) & v8math::to_int32(vehicle_mask)) != 0)
+                || (exclude_previous && previous == Some(i))
+                || !(weight(p) > 0.) {
+                continue;
+            }
+            scratch.list.push(i);
+            total = v8math::fround(weight(p) + total);
+        }
+        if total > 0. {
+            let draw = super::difficulty::draw_range(&mut || draws.a_uniform(), 0.0, total);
+            let mut sum = 0.0;
+            for &i in &scratch.list {
+                sum = v8math::fround(weight(post(i)) + sum);
+                if draw <= sum {
+                    return Some(i);
+                }
+            }
+            return scratch.list.last().copied();
+        }
+    }
+    None
+}
+
 /// factionOf: a team name's faction; anything
 /// unrecognized is Locals (5), "neutral" is none.
 pub fn faction_of(name: &str) -> f64 {
@@ -496,5 +548,53 @@ impl Objectives {
     }
     pub fn enhanced() -> Self {
         Objectives { enhanced: true, threat_at: Vec::new(), recruit_at: Vec::new(), poll_at: 0.0 }
+    }
+}
+
+#[cfg(test)]
+mod swbf2_conquest_tests {
+    use super::{select_objective_swbf2, ObjectivePost, ObjectiveScratch};
+    use crate::ai::nav::math::Vec3;
+
+    /// One draw, always the same uniform number.
+    struct Fixed(f64);
+    impl super::super::world::Draws for Fixed {
+        fn a_uniform(&mut self) -> f64 { self.0 }
+        fn b_uniform(&mut self) -> f64 { self.0 }
+    }
+
+    fn post(team: f64, attack: &'static [f64], defend: &'static [f64]) -> ObjectivePost<'static> {
+        ObjectivePost { active: true, team, position: Vec3::default(), spawn: true, ally: false, class_spawn_points: 0.,
+            building_alive: Some(true), bans: 0., attack, defend }
+    }
+
+    #[test]
+    fn a_2005_conquest_bot_weighs_posts_by_its_sides_values_and_takes_a_friends_post_only_when_nothing_else_is_left() {
+        // The republic (faction 3), team 1; team 2 its enemy; team 0 nobody.
+        static ATK20: [f64; 6] = [0., 0., 0., 20., 0., 0.];
+        static DEF10: [f64; 6] = [0., 0., 0., 10., 0., 0.];
+        static ZERO: [f64; 6] = [0.; 6];
+        let relation = |a: f64, b: f64| if a == b && a != 0. { 1. } else if a == 0. || b == 0. { 0. } else { -1. };
+        let mut scratch = ObjectiveScratch::default();
+        // A friend's post (never while another is left), an enemy's (its attack value, 20) and a neutral one (half
+        // of attack plus defend, 15): the draw runs over 35, in the posts' order, with no pull to the nearest.
+        let posts = [post(1., &ATK20, &DEF10), post(2., &ATK20, &DEF10), post(0., &ATK20, &DEF10)];
+        let pick = |u: f64, previous: Option<usize>, scratch: &mut ObjectiveScratch| select_objective_swbf2(3, &|i| posts[i],
+            scratch, 1., 3., &mut Fixed(u), &relation, false, 0., previous.is_some(), previous);
+        assert_eq!(pick(0.0, None, &mut scratch), Some(1));
+        assert_eq!(pick(0.57, None, &mut scratch), Some(1));
+        assert_eq!(pick(0.58, None, &mut scratch), Some(2));
+        assert_eq!(pick(0.999, None, &mut scratch), Some(2));
+        // The previous post is left out.
+        assert_eq!(pick(0.0, Some(1), &mut scratch), Some(2));
+        // Nothing but a friend's post weighs anything: that one, by its defend value.
+        let only_friend = [post(1., &ATK20, &DEF10), post(2., &ZERO, &ZERO), post(0., &ZERO, &ZERO)];
+        assert_eq!(select_objective_swbf2(3, &|i| only_friend[i], &mut scratch, 1., 3., &mut Fixed(0.5), &relation,
+            false, 0., false, None), Some(0));
+        // A driver leaves out a post that bans his size.
+        let mut banned = posts;
+        banned[1].bans = 2.;
+        assert_eq!(select_objective_swbf2(3, &|i| banned[i], &mut scratch, 1., 3., &mut Fixed(0.0), &relation,
+            true, 2., false, None), Some(2));
     }
 }
