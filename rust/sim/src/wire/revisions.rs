@@ -24,8 +24,11 @@
 //! required kind is refused for that match alone, with the ordinary update
 //! text. An optional kind a client does not implement is skipped where it is
 //! read and never written. A record of a kind the match does not name is
-//! refused. A later change to a 2005 format is a new revision of its kind,
-//! never a new protocol number.
+//! skipped whole by the extent its carrier gives, like an optional kind's:
+//! one record this build cannot place costs that record, never the match.
+//! Only an own correction whose body is of a kind the match does not name is
+//! refused, since a player's own body cannot be skipped. A later change to a
+//! 2005 format is a new revision of its kind, never a new protocol number.
 use serde_json::{json, Map, Value};
 
 /// A record kind's number on the wire.
@@ -384,7 +387,10 @@ pub fn check(table: &Table, supports: &Supports) -> Result<(), Unreadable> {
 /// What one client does with a kind in a match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
-    /// The match does not name the kind: a record of it is refused.
+    /// The match does not name the kind: a record of it, at any revision, is
+    /// skipped where it is read once its carrier's kind, revision and extent
+    /// check out, and never written. An own correction's body of the kind is
+    /// refused.
     Unnamed,
     /// An optional kind this client does not implement, at the revision the
     /// match advertises for it: a record of that revision is skipped where it
@@ -409,13 +415,13 @@ impl Plan {
         self.kinds.iter().find(|(k, _)| *k == kind).map_or(Use::Unnamed, |&(_, used)| used)
     }
     /// Whether a present record of `kind` at `revision` is skipped (true) or
-    /// read (false): a kind the match does not name, or a revision other than
-    /// the one the match advertises for it, is refused.
+    /// read (false): a kind the match does not name is skipped; a revision
+    /// other than the one the match names for its kind is refused.
     pub fn skips(&self, kind: Kind, revision: u16) -> Result<bool, &'static str> {
         match self.of(kind) {
             Use::Skip(advertised) if advertised == revision => Ok(true),
             Use::Revision(used) if used == revision => Ok(false),
-            Use::Unnamed => Err("a Battlefront II record this match does not carry"),
+            Use::Unnamed => Ok(true),
             Use::Skip(_) | Use::Revision(_) => Err("a Battlefront II record of another revision than the match's"),
         }
     }
@@ -609,8 +615,8 @@ pub fn read_section(bytes: &[u8]) -> Result<(Vec<Section<'_>>, usize), &'static 
 
 /// What a reader does with one record of a section in a match: its body when
 /// the reader takes part in the kind at the record's revision, nothing for an
-/// optional kind it skips at the revision the match advertises; a kind the
-/// match does not name, or any other revision, is refused. The section's
+/// optional kind it skips at the revision the match advertises and for a kind
+/// the match does not name; any other revision is refused. The section's
 /// reader has already checked the record's kind, revision and extent.
 pub fn sectioned<'a>(plan: &Plan, record: &Section<'a>) -> Result<Option<&'a [u8]>, &'static str> {
     match plan.skips(record.kind, record.revision).map_err(|_| RECORD)? {
@@ -675,8 +681,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
     fn reads(&self, schema: u16) -> Result<bool, &'static str> {
         let Some(kind) = field_kind(schema) else { return Ok(true) };
         match self.plan.of(kind) {
-            Use::Unnamed => Err("a Battlefront II record this match does not carry"),
-            Use::Skip(_) => Ok(false),
+            Use::Unnamed | Use::Skip(_) => Ok(false),
             Use::Revision(_) => Ok(true),
         }
     }
@@ -883,7 +888,11 @@ mod tests {
         let plan = plan(&Table::of(&[WRITES[0], WRITES[1], written(SIT_OUT).unwrap(), Entry { kind: 91, revision: 2, required: false }]), &supports()).unwrap();
         assert_eq!(plan.of(91), Use::Skip(2));
         assert_eq!((plan.skips(91, 2), plan.skips(INPUT, 1)), (Ok(true), Ok(false)));
-        assert!(plan.skips(91, 3).is_err() && plan.skips(90, 2).is_err() && plan.skips(INPUT, 2).is_err());
+        assert!(plan.skips(91, 3).is_err() && plan.skips(INPUT, 2).is_err());
+        // A kind the match does not name is skipped at any revision; it is no
+        // revision both sides use.
+        assert_eq!((plan.skips(90, 2), plan.skips(90, 7)), (Ok(true), Ok(true)));
+        assert!(plan.revision(90).is_err());
         // A reliable record message.
         assert_eq!(recorded(&plan, &record_message(91, 2, json!({"x": 1}))), Ok(None));
         assert_eq!(recorded(&plan, &record_message(91, 3, json!({"x": 1}))), Err(RECORD));
@@ -1033,12 +1042,12 @@ mod tests {
         assert_eq!(sectioned(&plan, &records[0]), Ok(None));
         assert!(sectioned(&plan, &Section { kind: 99, revision: 3, body: &[1, 2, 3] }).is_err());
         assert_eq!(sectioned(&plan, &records[1]), Ok(Some(&[][..])));
-        assert!(sectioned(&plan, &Section { kind: 77, revision: 1, body: &[] }).is_err());
+        assert_eq!(sectioned(&plan, &Section { kind: 77, revision: 1, body: &[9] }), Ok(None));
         assert!(sectioned(&plan, &Section { kind: INPUT, revision: 2, body: &[] }).is_err());
         for cut in 0..used { assert!(read_section(&bytes[..cut]).is_err(), "{cut}"); }
         let message = record_message(99, 4, json!({"x": 1}));
         assert_eq!(recorded(&plan, &message), Ok(None));
-        assert!(recorded(&plan, &record_message(77, 1, json!(null))).is_err());
+        assert_eq!(recorded(&plan, &record_message(77, 1, json!(null))), Ok(None));
         for bad in [json!({"type": "record", "kind": 1, "revision": 0, "body": 1}), json!({"type": "record", "kind": 1, "revision": 1}),
             json!({"type": "record", "kind": 300, "revision": 1, "body": 1}), json!({"type": "combat", "kind": 1, "revision": 1, "body": 1})]
         {
