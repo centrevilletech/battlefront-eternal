@@ -9,6 +9,7 @@ use crate::combat::weapons::{
 use crate::gen::{Posture, Weapon, ClientValueKind, ClientWeapons, ClientArsenalTail, ClientBarrelResult};
 use crate::store::DefId;
 use jsrt::conv::{js_max, js_mod};
+use bfe_family::GameFamily;
 use std::rc::Rc;
 
 const INVALID: &str = "invalid prediction weapon command";
@@ -133,6 +134,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// A weapon class as the battle reads it, 2005 base kinds included (a
+    /// detpack's `detonator`); no 2004 weapon has a base that reads otherwise.
+    pub(crate) fn class(def: Rc<JsObj>) -> WeaponClass {
+        WeaponClass::new_for_family(GameFamily::Swbf2, def)
+    }
     // Reservations belong to native resource admission; repeated corrections
     // refill the same arsenal, barrel and ordered-shot storage.
     pub(crate) fn reserve_native(&mut self, weapons: usize) {
@@ -152,7 +158,7 @@ impl Session {
                     return Err(INVALID);
                 };
                 r.done()?;
-                self.defs.set(id, WeaponClass::new(def));
+                self.defs.set(id, Self::class(def));
                 return Ok(());
             }
             1 => {
@@ -306,8 +312,9 @@ impl Session {
                     zoomed: self.zoom > 0.0,
                     repair_target: false,
                 };
-                arsenal.update(
+                arsenal.update_for_family(
                     &self.defs,
+                    if self.soldier_abilities { GameFamily::Swbf2 } else { GameFamily::Swbf1 },
                     1.0 / 60.0,
                     &input,
                     &aim,
