@@ -79,7 +79,7 @@ pub const SPECIALISTS: Kind = 32;
 /// A human changes unit at the command post they stand in (the Enter/Use key and their deployment screen). The
 /// client writes it.
 pub const POST_CHANGE: Kind = 34;
-/// The clocks of a ground battle's world animation groups (`wire::world_anim`).
+/// The clocks of the world animation groups of a 2005 map with terrain (`wire::world_anim`).
 pub const WORLD_ANIM: Kind = 35;
 /// A human takes the hero currently offered to them. The client writes it. (Kind 33 is the player statistics',
 /// 35 the world animation clocks'.)

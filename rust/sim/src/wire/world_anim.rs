@@ -1,8 +1,8 @@
-//! A 2005 ground battle's world animation clocks (kind `WORLD_ANIM`, shared
-//! world field `0x0221`, id 0, revision 1, little-endian): which of the map's
-//! animation groups place objects, in the order they are applied (the one a
-//! mission script played, paused or rewound last comes last), each with its
-//! clock:
+//! A 2005 battle on a map with terrain: its world animation clocks (kind
+//! `WORLD_ANIM`, shared world field `0x0221`, id 0, revision 1,
+//! little-endian): which of the map's animation groups place objects (the
+//! paused ones first, then the playing ones, as they apply), each with its
+//! clock (a map without terrain sends its clocks in the Space record):
 //!
 //! - u16 revision (the field's), u8 count (at most [`MAX_GROUPS`]);
 //! - per group: u16 group (its place in the map's groups), u8 state (1

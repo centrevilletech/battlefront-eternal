@@ -1073,7 +1073,7 @@ impl Bank {
         if let Some(ground) = world.battle.ground_anims.as_deref() {
             let mut clocks = std::mem::take(&mut self.anim_clocks);
             ground.anims.applied_clocks(tick, &mut clocks);
-            // The most recently applied ones place the objects last.
+            // Past the field's room, the playing ones are kept (they apply last).
             let skip = clocks.len().saturating_sub(super::world_anim::MAX_GROUPS);
             let offer = self.add(super::world_anim::SCHEMA, 0, 60., |out| {
                 out.truncate(0);
