@@ -286,3 +286,30 @@ fn a_post_off_the_map_is_held_at_the_rim() {
     let [x, y] = on_disc([314., 0., 123.], projection);
     assert!((x.hypot(y) - 0.92).abs() < 1e-9 && x > 0. && y < 0.);
 }
+
+/// The class windows and the other team's longer objectives change the screen's
+/// layout without changing which side of its post a label stands on.
+#[test]
+fn switching_class_and_team_keeps_every_label_on_its_side() {
+    let all = posts(&MAP);
+    let mut stage = stage([1920., 1080.], 1., 2);
+    let mut labels = Labels::default();
+    update(&mut labels, &stage, &all, None);
+    let was = labels.placed.clone();
+    let facts = |goals, picked| SpawnFacts { look: 2, goals, switchable: true, classes: 6, picked, ..SpawnFacts::default() };
+    // Another class unfolded: the disc does not move, so nothing is placed again.
+    stage.layout = SpawnLayout::new(1920., 1080., facts(2, 4));
+    update(&mut labels, &stage, &all, None);
+    assert_eq!(labels.placed, was);
+    // One more objective line moves the disc down and shrinks it a little.
+    stage.layout = SpawnLayout::new(1920., 1080., facts(3, 4));
+    stage.rig.frame(stage.layout, false);
+    update(&mut labels, &stage, &all, None);
+    for (now, before) in labels.placed.labels.iter().zip(&was.labels) {
+        let (now, before) = (now.as_ref().unwrap(), before.as_ref().unwrap());
+        assert_eq!(now.lines, before.lines);
+        for axis in 0..2 {
+            assert!((now.offset[axis] - before.offset[axis]).abs() < 12., "{now:?} was {before:?}");
+        }
+    }
+}

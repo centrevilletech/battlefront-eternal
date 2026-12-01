@@ -520,7 +520,7 @@ fn attempt(view: &MapView, names: &[Option<MapLabel>], lead: usize, scratch: &mu
             .map(|p| p.kept.clone().map(|label| { let spot = Spot { offset: label.offset, liking: 0. }; (label, spot) }))
             .collect()
     };
-    let mut taken = kept();
+    let mut taken: Vec<Held>;
     // A post left without a place goes first on the next try.
     let mut tries = 0;
     loop {
@@ -586,10 +586,14 @@ fn released(view: &MapView) -> MapView {
     let mut free = view.clone();
     for (post, given) in free.posts.iter_mut().zip(&view.posts) {
         let Some(label) = &given.kept else { continue };
+        // Its line, if it needs one, runs from where it stands now.
+        let tied = MapLabel { leader: leader(given, label, label.offset), ..label.clone() };
         let middle = [given.anchor[0] + label.offset[0], given.anchor[1] + label.offset[1]];
         let rect = around(middle, [label.size[0] * 0.5 * EMPHASIS, label.size[1] * 0.5 * EMPHASIS]);
         if view.posts.iter().any(|new| new.kept.is_none() && meets_ellipse(rect, new.anchor, new.icon)) {
             post.kept = None;
+        } else {
+            post.kept = Some(tied);
         }
     }
     free

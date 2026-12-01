@@ -127,25 +127,54 @@ struct Seen {
     at: [f64; 2],
 }
 
+/// What of the screen the disc's place and the labels' sizes come from. The
+/// class windows and the rest of the layout move neither.
+#[derive(Clone, Copy, PartialEq)]
+struct Frame {
+    /// Window, look and font: a change of these sets the labels afresh.
+    window: [f64; 4],
+    /// The slots the camera fits the disc by.
+    slots: [f64; 9],
+}
+
+impl Frame {
+    fn of(layout: SpawnLayout, look: usize, metrics: SpawnMapMetrics) -> Self {
+        let ([a, b, c, d], [e, f, g, h]) = (layout.map, layout.figure);
+        Self {
+            window: [layout.width, layout.height, look as f64, metrics.label_font_logical],
+            slots: [a, b, c, d, e, f, g, h, layout.center],
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Labels {
     /// What the placement was worked out for.
-    layout: Option<(SpawnLayout, usize)>,
-    font: f64,
+    placed_for: Option<(Frame, SpawnLayout)>,
+    /// The disc's width on the screen at rest.
+    span: f64,
     posts: Vec<Seen>,
     placed: MapLabels,
     emphasis: Vec<f64>,
 }
 
+/// The disc's width on the screen as `pose` shows it.
+fn span(rig: &Rig, pose: Pose, layout: SpawnLayout) -> f64 {
+    let (a, b) = (rig.point(pose, -1., 0., layout), rig.point(pose, 1., 0., layout));
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
 impl Labels {
     /// Forgets the places: the screen's next view of the map sets them afresh.
     pub fn forget(&mut self) {
-        self.layout = None;
+        self.placed_for = None;
         self.emphasis.clear();
     }
-    /// Keeps the places while the view stays the same (the layout and the
-    /// look). A post that moves carries its label with it; one that appears or
-    /// changes its name takes a place among the others, which keep theirs.
+    /// Keeps the places while the disc keeps its place and size. A post that
+    /// moves carries its label with it; one that appears or changes its name
+    /// takes a place among the others, which keep theirs. When the disc itself
+    /// shifts in the same window (the other team's longer objectives), every
+    /// label keeps its side unless that would now cover something.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -158,10 +187,11 @@ impl Labels {
         picked: Option<&str>,
         dt: f64,
     ) {
-        let view_same = self.layout == Some((layout, look)) && self.font == metrics.label_font_logical;
+        let frame = Frame::of(layout, look, metrics);
+        let was = self.placed_for.map(|(frame, _)| frame);
         let names_same = self.posts.len() == posts.len()
             && self.posts.iter().zip(posts).all(|(seen, post)| seen.name == post.name && seen.caption == caption(post));
-        if view_same && names_same {
+        if was == Some(frame) && names_same {
             for (seen, post) in self.posts.iter_mut().zip(posts) {
                 seen.at = on_disc(post.position, projection);
             }
@@ -170,24 +200,37 @@ impl Labels {
                 .iter()
                 .map(|p| Seen { name: p.name.clone(), caption: caption(p), at: on_disc(p.position, projection) })
                 .collect();
+            let now = span(rig, rig.rest(), layout);
+            // The labels that may stay, their places grown or shrunk with the disc.
+            let grown = now / self.span.max(1e-6);
+            let same_window = was.is_some_and(|was| was.window == frame.window);
             let kept: Vec<Option<MapLabel>> = seen
                 .iter()
-                .map(|now| {
-                    let was = self.posts.iter().position(|was| was.name == now.name && was.caption == now.caption)?;
-                    self.placed.labels.get(was).filter(|_| view_same)?.clone()
+                .map(|post| {
+                    let at = self.posts.iter().position(|was| was.name == post.name && was.caption == post.caption)?;
+                    let mut label = self.placed.labels.get(at).filter(|_| same_window)?.clone()?;
+                    label.offset = [label.offset[0] * grown, label.offset[1] * grown];
+                    Some(label)
                 })
                 .collect();
+            let carried = kept.iter().any(Option::is_some);
             let begun = std::time::Instant::now();
-            self.placed = place_map_labels(&view(rig, layout, metrics, &seen, kept), &measure);
+            let mut placed = place_map_labels(&view(rig, layout, metrics, &seen, kept), &measure);
+            // A disc that shifted may have no room left for the old arrangement.
+            let faults = |p: &MapLabels| (p.overlaps, p.outside, p.ringed);
+            if carried && was != Some(frame) && faults(&placed) > faults(&self.placed) {
+                let none = vec![None; seen.len()];
+                placed = place_map_labels(&view(rig, layout, metrics, &seen, none), &measure);
+            }
+            self.placed = placed;
             self.posts = seen;
-            self.layout = Some((layout, look));
-            self.font = metrics.label_font_logical;
+            self.span = now;
             eprintln!(
                 "spawn map labels: {} posts at {}x{} font {:.1} in {:.1} ms: style {}, {} overlapping, {} past the disc, {} over a ring: {}",
                 self.posts.len(),
                 layout.width,
                 layout.height,
-                self.font,
+                metrics.label_font_logical,
                 begun.elapsed().as_secs_f64() * 1000.,
                 self.placed.style,
                 self.placed.overlaps,
@@ -196,6 +239,7 @@ impl Labels {
                 self.posts.iter().map(|p| format!("{}@{:.3},{:.3}", p.caption, p.at[0], p.at[1])).collect::<Vec<_>>().join(";"),
             );
         }
+        self.placed_for = Some((frame, layout));
         let fresh = self.emphasis.len() != posts.len();
         self.emphasis.resize(posts.len(), 0.);
         for (value, post) in self.emphasis.iter_mut().zip(posts) {
@@ -209,14 +253,10 @@ impl Labels {
     }
     /// The label of the post at `index` on the disc as `pose` shows it.
     pub fn live(&self, rig: &Rig, pose: Pose, index: usize) -> Option<LiveLabel> {
-        let (layout, _) = self.layout?;
+        let (_, layout) = self.placed_for?;
         let label = self.placed.labels.get(index)?.as_ref()?;
         let at = self.posts.get(index)?.at;
-        let span = |pose: Pose| {
-            let (a, b) = (rig.point(pose, -1., 0., layout), rig.point(pose, 1., 0., layout));
-            (b[0] - a[0]).hypot(b[1] - a[1])
-        };
-        let size = span(pose) / span(rig.rest()).max(1e-6);
+        let size = span(rig, pose, layout) / self.span.max(1e-6);
         let anchor = rig.point(pose, at[0], at[1], layout);
         let middle = [anchor[0] + label.offset[0] * size, anchor[1] + label.offset[1] * size];
         let emphasis = self.emphasis.get(index).copied().unwrap_or(0.);
