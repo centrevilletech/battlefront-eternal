@@ -238,8 +238,12 @@ impl MapNavigation {
                 self.common.controls[i].jet.pending = false;
             } else if queued_arc_blocked {
                 // Keep the currently executing segment alive and drop only the
-                // blocked lookahead segment past the current segment boundary.
+                // blocked lookahead segment past the current segment boundary,
+                // with everything it said about itself (it was the final leg).
                 leg.queued_arc = None;
+                leg.queued_final = false;
+                leg.queued_movement = 0;
+                leg.queued_end = super::math::Vec3::default();
                 if let Some(exec) = self.common.controls[i].executor.as_mut() {
                     let path = exec.path;
                     let start_idx = exec.index;
@@ -257,6 +261,10 @@ impl MapNavigation {
                             self.common.store.pools.nodes.used -= (len - keep) as f64;
                             if let Some(last) = self.common.store.paths[path].nodes.last() {
                                 exec.fin = super::math::Vec3::new(last.x, last.y, last.z);
+                            }
+                            // The waypoint may now be the last node: nothing lies beyond it.
+                            if exec.index + 1 >= keep {
+                                exec.next = exec.waypoint;
                             }
                             self.common.controls[i].segments = 1;
                         }

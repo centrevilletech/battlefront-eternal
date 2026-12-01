@@ -1014,6 +1014,48 @@ fn a_nearly_full_node_pool_never_cuts_a_streamed_path_short() {
 }
 
 #[test]
+fn a_blocked_lookahead_final_leg_is_forgotten_and_never_reads_as_arrival() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[30,0,0],"radius":2},{"position":[30,0,30],"radius":2}],
+        "arcs":[{"name":"first","start":0,"end":1,"filterFlags":1},{"name":"last","start":1,"end":2,"filterFlags":1}]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let ctrl = nav.new_control();
+    let mut h = Swbf2GroundGoto::new(ctrl);
+    let mut world = TestWorld::new(73);
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let goal = Vec3::new(30.0, 0.0, 30.0);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    let leg = nav.swbf2.as_ref().unwrap().legs[ctrl].expect("active leg");
+    assert!(leg.queued_arc.is_some() && leg.queued_final, "the final leg is streamed ahead");
+    assert!(nav.block_planning_arcs("last"));
+    let leg = nav.swbf2.as_ref().unwrap().legs[ctrl].expect("the leg being walked stays");
+    assert!(leg.queued_arc.is_none(), "the blocked lookahead leg is dropped");
+    assert!(!leg.queued_final, "and its promise to be the final leg with it");
+    let dt = 1.0 / 60.0;
+    for _ in 0..(30 * 60) {
+        world.time += dt;
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, dt);
+        if nav.swbf2_ground_arrived(&h) {
+            let off = v8math::hypot(unit.position.x - goal.x, unit.position.z - goal.z);
+            assert!(off < 2.0, "arrival reported {off} m from the goal at {:?}", unit.position);
+            break;
+        }
+        if h.failed {
+            break;
+        }
+        let _ = nav.swbf2_navigation_input(ctrl, &mut unit, dt, None, true, &mut world);
+        let target = nav.common.controls[ctrl].request.steering_target;
+        let (dx, dz) = (target.x - unit.position.x, target.z - unit.position.z);
+        let len = v8math::hypot(dx, dz);
+        if len > 1e-4 {
+            let step = v8math::min(6.5 * dt, len);
+            unit.position = Vec3::new(unit.position.x + dx / len * step, 0.0, unit.position.z + dz / len * step);
+        }
+    }
+}
+
+#[test]
 fn a_point_outside_its_disc_can_enter_a_nearer_directed_route() {
     let data = json::parse_bytes(br#"{"schema":2,"plan":{
         "hubs":[{"position":[0,0,0],"radius":1},{"position":[9,0,0],"radius":1},
