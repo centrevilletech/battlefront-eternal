@@ -624,8 +624,8 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
         );
     }
 
-    // 2004 boundary: default near_clearance=false keeps the original 5-ray fanned
-    // 0.08 m skin solver unchanged.
+    // 2004 boundary: with no body scale and near_clearance=false (a droideka's
+    // path) the released 5-ray fanned 0.08 m skin solver is unchanged.
     let mut wall_only = BoxWorld {
         boxes: vec![([-2.0, 0.0, -12.0], [0.0, 6.0, 12.0])],
     };
@@ -931,4 +931,91 @@ fn a_2005_soldiers_chase_camera_eases_its_place_at_thirty_a_second_and_never_tra
         assert!(at <= allowed + 2e-3, "frame {frame}: the place is {at} m from the pivot, the target {allowed}");
     }
     assert!(camera.reach < 0.9, "the wall pulled the camera in");
+}
+
+#[test]
+fn the_chase_camera_pulls_in_from_inside_a_body_of_the_class_size() {
+    use bfe_presentation::cameras::soldier::chase_pivots;
+    let close = |a: [[f64; 3]; 3], b: [[f64; 3]; 3]| a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9);
+    for swbf2 in [false, true] {
+        let human = chase_pivots(1.0, swbf2);
+        assert!(close(human, [[0., 1.48, 0.15], [0., 1.18, 0.15], [0., 0.3465, 0.6075]]), "{human:?}");
+        let tall = chase_pivots(1.15, swbf2);
+        assert!(close(tall, [[0., 1.765, 0.15], [0., 1.42, 0.15], [0., 0.3465, 0.7275]]), "{tall:?}");
+    }
+    // A very small soldier: the 2004 game scales on, the 2005 game keeps a floor.
+    assert!(close(chase_pivots(0.6, false), [[0., 0.72, 0.15], [0., 0.54, 0.15], [0., 0.3465, 0.2875]]));
+    assert!(close(chase_pivots(0.6, true), [[0., 0.627, 0.15], [0., 0.627, 0.15], [0., 0.3465, 0.2875]]));
+}
+
+// Both games' own soldier with his back to a wall, crouching, turning and looking up and down: the eye comes no nearer
+// the point inside his chest than the near distance (0.5 m), the rays start there, and the near plane's middle never
+// passes the wall. Pulled right in, his torso is nearer than the near plane (so the near rule does not draw him).
+#[test]
+fn a_soldier_backed_against_a_wall_is_never_seen_from_inside() {
+    use bfe_presentation::cameras::{math::{plus, rotate, DEG}, motion::Motion, soldier, Camera};
+    struct Counting<'a> {
+        world: &'a mut BoxWorld,
+        casts: usize,
+    }
+    impl Cast for Counting<'_> {
+        fn cast(&mut self, p: Vector3, d: Vector3, far: f64, s: bool) -> Option<f64> {
+            self.casts += 1;
+            self.world.cast(p, d, far, s)
+        }
+    }
+    let mut def = soldier::Def::default();
+    def.sections[0] = soldier::Section { eye: [0., 1.8, 0.], center: [0., 1.8, 0.], offset: [0., 0., 3.5], tilt: 5. * DEG };
+    def.sections[1] = soldier::Section { eye: [0., 1.3, 0.], center: [0., 1.3, 0.], offset: [0., 0.15, 3.5], tilt: 5. * DEG };
+    def.sections[2] = soldier::Section { eye: [0., 0.5, 0.], center: [0., 0.5, 0.], offset: [0., 0., 3.0], tilt: 5. * DEG };
+    for swbf2 in [false, true] {
+        // A wall at z <= -0.5: the soldier stands 0.5 m in front of it, facing away.
+        let mut walls = BoxWorld { boxes: vec![([-8., -1., -2.], [8., 6., -0.5])] };
+        let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 16. / 9., near: 0.3, far: 1000. };
+        let mut camera = soldier::Soldier::new();
+        camera.near_clearance = swbf2;
+        camera.chase = Some(1.0);
+        let pivots = soldier::chase_pivots(1.0, swbf2);
+        let dt = 1. / 60.;
+        let mut hidden = 0;
+        for frame in 0..900 {
+            let posture = [0, 1, 2][(frame / 300) % 3];
+            let phase = (frame % 300) as f64 / 300.;
+            let input = soldier::Input {
+                feet: Vector3::new(0., 0., 0.),
+                yaw: (phase * 4. * std::f64::consts::PI).sin() * 0.9,
+                pitch: (phase * 6. * std::f64::consts::PI).sin() * 0.7,
+                posture,
+                zoom: 1.,
+                first: false,
+                responsive: true,
+                eye: None,
+                crouch: 0.,
+                follow: 0.,
+                rise: if swbf2 { 0. } else { 8. },
+            };
+            let mut world = Counting { world: &mut walls, casts: 0 };
+            camera.frame::<V8, _>(dt, &input, &def, &Motion::default(), &mut cam, &mut world);
+            assert_eq!(world.casts, if swbf2 { 1 } else { 5 }, "rays a frame");
+            assert_eq!(cam.near, soldier::CHASE_NEAR);
+            // A stance change eases the camera over a few frames; judge a settled one.
+            if frame % 300 < 45 {
+                continue;
+            }
+            let inner = soldier::pivot::<V8>(input.feet, input.yaw, soldier::v(pivots[posture]));
+            let far = cam.p.distance_to(&inner);
+            assert!(far >= cam.near - 1e-6, "swbf2={swbf2} frame {frame}: the eye is {far} m from the chest point");
+            let forward = rotate(Vector3::new(0., 0., -1.), cam.q);
+            let near_middle = plus(cam.p, forward, cam.near);
+            // The round robin sees a turn up to four frames late.
+            let slack = if swbf2 { 0.12 } else { 1e-6 };
+            assert!(near_middle.z >= -0.5 - slack, "swbf2={swbf2} frame {frame}: the near plane passed the wall: {}", near_middle.z);
+            let torso = Vector3::new(0., [1.4, 0.6, 0.2][posture], 0.);
+            let depth = (torso.x - cam.p.x) * forward.x + (torso.y - cam.p.y) * forward.y + (torso.z - cam.p.z) * forward.z;
+            if depth < cam.near {
+                hidden += 1;
+            }
+        }
+        assert!(hidden > 0, "swbf2={swbf2}: pulled right in, the soldier is not drawn");
+    }
 }

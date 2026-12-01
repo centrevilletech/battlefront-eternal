@@ -5,9 +5,18 @@
 // The camera looks along the soldier's aim, pitched down by the section's
 // TiltValue, and sits at TrackCenter (the pivot, in the soldier's frame) plus
 // TrackOffset (in the camera's own frame: right, up, back). With no sideways
-// offset that puts the pivot dead center. Rotation eases toward its target
-// at 30/s and position at 15/s per camera axis. Five rays from the pivot pull
-// the camera in at walls; it snaps in and eases back out.
+// offset that puts the pivot dead center.
+//
+// With no room behind him both games pull the camera toward a point inside the
+// soldier's chest (`chase_pivots`), not toward TrackCenter above his head:
+// rays run from beside that point to beside the wanted eye, and the camera's
+// near distance is added back, so a wall stops the near plane. A camera pulled
+// right in sits half a metre behind that point, and the soldier near it fades
+// and is then not drawn (the client's near rule).
+//
+// A droideka's camera (and a soldier definition the host gave no body scale)
+// keeps the released engine's solver: five rays fanned from TrackCenter; it
+// snaps in and eases back out.
 //
 // ThirdPersonFOV is the horizontal field of view: the engine keeps
 // tan(fov / 2) on x and scales y by the window's height over width. Zoomed in,
@@ -76,24 +85,45 @@ pub struct Soldier {
     /// drawn camera trails it (`Input::follow`).
     pub rest: V,
     pub lag: V,
-    /// When true (2005 soldiers), obstruction pullback follows the 2005 game's
-    /// chase rule (`Soldier::clearance_swbf2`): each drawn frame casts one of
-    /// five rays parallel to the boom, in turn; the clear fraction is the
-    /// smallest of the five kept results, filtered over frames; and the eye
-    /// sits the near distance beyond the clear part of the boom, so a wall
-    /// stops the near plane, never the eye, which stays at least the near
-    /// distance from `TrackCenter`. False keeps the 2004 fanned five-ray
-    /// solver unchanged.
+    /// True for 2005 soldiers: the obstruction rays are cast one a drawn frame
+    /// in turn (the 2004 game casts all five every frame), and the followed
+    /// TrackCenter trails at the 2005 game's MoveTension.
     pub near_clearance: bool,
+    /// The class's CollisionRootScale, when the host gave one: the chase camera
+    /// then pulls in toward the point inside a soldier of that size
+    /// (`chase_pivots`) and stops its near plane at walls (`Soldier::pull`).
+    /// None keeps the pull-in toward `TrackCenter` (2005) or the released
+    /// engine's fanned solver (2004).
+    pub chase: Option<f64>,
     /// 2005 soldiers: the followed TrackCenter, trailing the soldier's at the game's MoveTension.
     pub tracked: V,
     /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
     pub lens: super::lens::Lens,
+    /// The posture's point inside the soldier, eased with the camera section.
+    inner: V,
     clear_slots: [f64; 5],
     clear_slot: u8,
     clear_smooth: f64,
     /// The feet of the last frame (`Input::rise`).
     feet: V,
+}
+/// The near distance of both games' scene camera on foot, in metres (their
+/// maps' NearSceneRange sets it).
+pub const CHASE_NEAR: f64 = 0.5;
+/// Where each posture's chase camera pulls in from (stand, crouch, prone), in
+/// the soldier's frame: a point inside the body of a soldier of the class's
+/// CollisionRootScale, the same for every class of that size in both games. The
+/// 2005 game keeps a very small soldier's point at a floor of 0.627 m.
+pub fn chase_pivots(scale: f64, swbf2: bool) -> [[f64; 3]; 3] {
+    let raised = |height: f64| {
+        let up = height * scale - 0.57;
+        if swbf2 && up <= 0.57 + 1e-6 {
+            0.627
+        } else {
+            up + 0.15
+        }
+    };
+    [[0.0, raised(1.9), 0.15], [0.0, raised(1.6), 0.15], [0.0, 0.3465, 0.8 * scale - 0.1925]]
 }
 pub struct Input {
     pub feet: V,
@@ -224,40 +254,69 @@ impl Soldier {
                 self.center = mix(self.center, v(section.center), k);
                 self.offset = mix(self.offset, v(section.offset), k);
             }
+            // The soldier's own chase camera: a droideka's tracker (a
+            // following camera) keeps its own solver.
+            let chase = self.chase.filter(|_| input.follow <= 0.0);
+            if let Some(scale) = chase {
+                cam.near = CHASE_NEAR;
+                let want = v(chase_pivots(scale, self.near_clearance)[input.posture.min(2)]);
+                let k = 1.0 - M::exp(-15.0 * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
+                self.inner = if fresh { want } else { mix(self.inner, want, k) };
+            }
             let pivot = pivot::<M>(input.feet, input.yaw, self.center);
             cam.q = euler::<M>(input.pitch - section.tilt, input.yaw + PI, 0.0, false);
             let boom = rotate(self.offset, cam.q);
-            if self.near_clearance {
+            if self.near_clearance || chase.is_some() {
                 if fresh {
                     self.clear_slots = [1.0; 5];
                     self.clear_slot = 0;
                     self.clear_smooth = 1.0;
                 }
-                // The game eases the camera's place toward its target at the section's MoveTension on each of the
-                // camera's signed axes: 30 a second on all six for every 2005 soldier class (none sets it), half
-                // when prone, and a target more than 250 m away is taken at once. With one rate on every axis that
-                // is a plain ease, and the part of the target that moves is the soldier: so the followed point
-                // (TrackCenter) trails him at that rate and the boom, its wall rays and the near distance hang
-                // from it, as before, while turning the view stays immediate.
-                let rate = SWBF2_MOVE_TENSION * if input.posture == 2 { 0.5 } else { 1.0 };
-                if fresh || self.tracked.distance_to(&pivot) > SWBF2_SNAP_DISTANCE {
-                    self.tracked = pivot;
+                let moved = sub(input.feet, self.feet);
+                self.feet = input.feet;
+                let trail = if self.near_clearance {
+                    // The game eases the camera's place toward its target at the section's MoveTension on each of
+                    // the camera's signed axes: 30 a second on all six for every 2005 soldier class (none sets
+                    // it), half when prone, and a target more than 250 m away is taken at once. With one rate on
+                    // every axis that is a plain ease, and the part of the target that moves is the soldier: so
+                    // the followed point (TrackCenter) trails him at that rate, while turning the view stays
+                    // immediate.
+                    let rate = SWBF2_MOVE_TENSION * if input.posture == 2 { 0.5 } else { 1.0 };
+                    if fresh || self.tracked.distance_to(&pivot) > SWBF2_SNAP_DISTANCE {
+                        self.tracked = pivot;
+                    } else {
+                        self.tracked = mix(self.tracked, pivot, 1.0 - M::exp(-rate * dt));
+                    }
+                    self.lag = V::new(0.0, 0.0, 0.0);
+                    sub(self.tracked, pivot)
                 } else {
-                    self.tracked = mix(self.tracked, pivot, 1.0 - M::exp(-rate * dt));
-                }
-                let followed = self.tracked;
-                self.reach = self.clearance_swbf2(world, followed, boom, cam, dt, false);
-                cam.p = plus(followed, boom, self.reach);
-                // Trailing the soldier must not bring the eye nearer his own TrackCenter than the near distance
-                // (or than the rule itself puts it, for a boom shorter than that).
-                let floor = (boom.length() * self.reach).min(cam.near);
-                let from_pivot = sub(cam.p, pivot);
-                let length = from_pivot.length();
-                if length < floor && length > 1e-9 {
-                    cam.p = plus(pivot, from_pivot, floor / length);
+                    self.lag = if fresh { V::new(0.0, 0.0, 0.0) } else { rise_lag::<M>(self.lag, moved, input, dt) };
+                    self.lag
+                };
+                let followed = add(pivot, trail);
+                // The rays and the pull-in start inside the body as it stands
+                // now, never at a trailed point behind a wall.
+                let from = match chase {
+                    Some(_) => self::pivot::<M>(input.feet, input.yaw, self.inner),
+                    None => followed,
+                };
+                let rail = match chase {
+                    Some(_) => sub(plus(followed, boom, 1.0), from),
+                    None => boom,
+                };
+                self.reach = self.pull(world, from, rail, cam, dt, !self.near_clearance);
+                cam.p = plus(from, rail, self.reach);
+                if chase.is_none() {
+                    // Trailing the soldier must not bring the eye nearer his own TrackCenter than the near distance
+                    // (or than the rule itself puts it, for a boom shorter than that).
+                    let floor = (boom.length() * self.reach).min(cam.near);
+                    let from_pivot = sub(cam.p, pivot);
+                    let length = from_pivot.length();
+                    if length < floor && length > 1e-9 {
+                        cam.p = plus(pivot, from_pivot, floor / length);
+                    }
                 }
                 self.rest = cam.p;
-                self.lag = V::new(0.0, 0.0, 0.0);
                 self.fresh = false;
                 return;
             }
@@ -279,21 +338,7 @@ impl Soldier {
             self.lag = if fresh || (input.follow <= 0.0 && input.rise <= 0.0) {
                 V::new(0.0, 0.0, 0.0)
             } else if input.follow <= 0.0 {
-                // The 2004 game's own soldier: the camera trails his own
-                // movement, so he runs a little away from it, slides out to
-                // the side in a dive and climbs up the screen in a jump, and
-                // it catches up when he stops. In height it never hangs above
-                // him (he lands on his place). Turning and a stance change
-                // keep their own timing, so only his feet count here.
-                let k = M::exp(-input.rise * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
-                let left = sub(self.lag, moved);
-                if left.length_sq() > 100.0 {
-                    V::new(0.0, 0.0, 0.0)
-                } else {
-                    // Never above him: only a lag below his feet is kept.
-                    let below = if left.y < 0.0 { left.y } else { 0.0 };
-                    V::new(left.x * k, below * k, left.z * k)
-                }
+                rise_lag::<M>(self.lag, moved, input, dt)
             } else {
                 let (sin, cos) = (M::sin(input.yaw), M::cos(input.yaw));
                 let left = add(self.lag, sub(self.rest, rest));
@@ -347,6 +392,25 @@ impl Soldier {
         }
     }
 }
+/// The 2004 game's own soldier: the camera trails his own movement
+/// (`Input::rise`), so he runs a little away from it, slides out to the side in
+/// a dive and climbs up the screen in a jump, and it catches up when he stops.
+/// In height it never hangs above him (he lands on his place). Turning and a
+/// stance change keep their own timing, so only his feet count here.
+fn rise_lag<M: Math>(lag: V, moved: V, input: &Input, dt: f64) -> V {
+    if input.rise <= 0.0 {
+        return V::new(0.0, 0.0, 0.0);
+    }
+    let k = M::exp(-input.rise * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
+    let left = sub(lag, moved);
+    if left.length_sq() > 100.0 {
+        V::new(0.0, 0.0, 0.0)
+    } else {
+        // Never above him: only a lag below his feet is kept.
+        let below = if left.y < 0.0 { left.y } else { 0.0 };
+        V::new(left.x * k, below * k, left.z * k)
+    }
+}
 pub fn pivot<M: Math>(feet: V, yaw: f64, center: V) -> V {
     let sin = M::sin(yaw);
     let cos = M::cos(yaw);
@@ -389,77 +453,71 @@ pub fn clearance<C: Cast>(
     reach
 }
 
-/// 2005 game chase-camera parallel-ray offset from the boom (m).
-const SWBF2_PARALLEL_RAY_OFFSET: f64 = 0.4;
+/// Offset of the four outer chase-camera rays beside the boom (m).
+const PARALLEL_RAY_OFFSET: f64 = 0.4;
 /// 2005 game chase-camera place easing rate per camera axis (1/s): the section's MoveTension default.
 const SWBF2_MOVE_TENSION: f64 = 30.0;
 /// 2005 game chase camera: a target farther than this from the camera's place is taken at once (m).
 const SWBF2_SNAP_DISTANCE: f64 = 250.0;
-/// 2005 game obstruction-fraction hold band while obstructed.
-const SWBF2_CLEAR_HOLD: f64 = 0.15;
-/// 2005 game obstruction-fraction linear ease-out rate (1/s).
-const SWBF2_CLEAR_EASE_RATE: f64 = 0.75;
-/// 2005 game round-robin parallel ray offsets in camera right/up coordinates.
-const SWBF2_RAY_OFFSETS: [(f64, f64); 5] = [
+/// Obstruction-fraction hold band while obstructed.
+const CLEAR_HOLD: f64 = 0.15;
+/// Obstruction-fraction linear ease-out rate (1/s).
+const CLEAR_EASE_RATE: f64 = 0.75;
+/// Parallel ray offsets in camera right/up coordinates.
+const RAY_OFFSETS: [(f64, f64); 5] = [
     (0.0, 0.0),
-    (SWBF2_PARALLEL_RAY_OFFSET, SWBF2_PARALLEL_RAY_OFFSET),
-    (-SWBF2_PARALLEL_RAY_OFFSET, SWBF2_PARALLEL_RAY_OFFSET),
-    (SWBF2_PARALLEL_RAY_OFFSET, -SWBF2_PARALLEL_RAY_OFFSET),
-    (-SWBF2_PARALLEL_RAY_OFFSET, -SWBF2_PARALLEL_RAY_OFFSET),
+    (PARALLEL_RAY_OFFSET, PARALLEL_RAY_OFFSET),
+    (-PARALLEL_RAY_OFFSET, PARALLEL_RAY_OFFSET),
+    (PARALLEL_RAY_OFFSET, -PARALLEL_RAY_OFFSET),
+    (-PARALLEL_RAY_OFFSET, -PARALLEL_RAY_OFFSET),
 ];
 
 impl Soldier {
-    /// The 2005 game's chase-camera obstruction pullback, as fraction of the
-    /// boom `L` from `TrackCenter` to the wanted eye.
+    /// The games' chase-camera obstruction pull-in, as the fraction of the boom
+    /// `L` from `from` (inside the soldier's body) to the wanted eye.
     ///
-    /// - The ray runs from `TrackCenter` toward the wanted eye less the near
-    ///   distance (length `L - near`), moved sideways by this frame's offset
-    ///   from [`SWBF2_RAY_OFFSETS`] in the camera's right and up axes. One ray
-    ///   is cast per call, the offsets taken in turn, so a full sweep takes
-    ///   five drawn frames (the 2005 game runs this once per drawn frame in a
-    ///   single-player battle).
+    /// - A ray runs from `from` toward the wanted eye less the near distance
+    ///   (length `L - near`), moved sideways by one of [`RAY_OFFSETS`] in the
+    ///   camera's right and up axes. With `every` (the 2004 game) all five are
+    ///   cast each call; otherwise one, the offsets taken in turn, so a full
+    ///   sweep takes five drawn frames (the 2005 game, in a single-player
+    ///   battle).
     /// - Each offset keeps the clear fraction of its last ray (1 when clear);
     ///   the smallest of the five is filtered over frames: a smaller value is
     ///   taken at once; a larger one is ignored while the view is still
-    ///   obstructed and within [`SWBF2_CLEAR_HOLD`] of the current one; any
-    ///   other is approached at [`SWBF2_CLEAR_EASE_RATE`] a second.
-    /// - The eye goes at `near + s * (L - near)` from `TrackCenter`: the near
-    ///   plane, not the eye, stops at the nearest hit, and the eye never comes
-    ///   closer to `TrackCenter` than the near distance.
+    ///   obstructed and within [`CLEAR_HOLD`] of the current one; any other is
+    ///   approached at [`CLEAR_EASE_RATE`] a second.
+    /// - The eye goes at `near + s * (L - near)` from `from`: the near plane,
+    ///   not the eye, stops at the nearest hit, and the eye never comes closer
+    ///   to `from` than the near distance.
     ///
     /// A boom shorter than 1 cm has no pullback. No heap allocation.
-    fn clearance_swbf2<C: Cast>(
-        &mut self,
-        world: &mut C,
-        pivot: V,
-        boom: V,
-        cam: &Camera,
-        dt: f64,
-        static_only: bool,
-    ) -> f64 {
+    fn pull<C: Cast>(&mut self, world: &mut C, from: V, boom: V, cam: &Camera, dt: f64, every: bool) -> f64 {
         let len = boom.length();
         if len * len <= 1e-4 {
             return 1.0;
         }
         let near = cam.near.max(0.0);
         let dir = scale(boom, 1.0 / len);
-        // Shorter than the near distance, the ray runs back past TrackCenter.
+        // Shorter than the near distance, the ray runs back past its start.
         let seg = len - near;
         let right = rotate(V::new(1.0, 0.0, 0.0), cam.q);
         let up = rotate(V::new(0.0, 1.0, 0.0), cam.q);
-        let slot = usize::from(self.clear_slot % 5);
-        let (ox, oy) = SWBF2_RAY_OFFSETS[slot];
-        let start = plus(plus(pivot, right, ox), up, oy);
         let reach = seg.abs();
-        let frac = if reach <= 0.0 {
-            1.0
-        } else {
-            world
-                .cast(start, scale(dir, seg.signum()), reach, static_only)
-                .map_or(1.0, |d| (d / reach).clamp(0.0, 1.0))
-        };
-        self.clear_slots[slot] = frac;
-        self.clear_slot = (self.clear_slot + 1) % 5;
+        for _ in 0..if every { 5 } else { 1 } {
+            let slot = usize::from(self.clear_slot % 5);
+            let (ox, oy) = RAY_OFFSETS[slot];
+            let start = plus(plus(from, right, ox), up, oy);
+            let frac = if reach <= 0.0 {
+                1.0
+            } else {
+                world
+                    .cast(start, scale(dir, seg.signum()), reach, false)
+                    .map_or(1.0, |d| (d / reach).clamp(0.0, 1.0))
+            };
+            self.clear_slots[slot] = frac;
+            self.clear_slot = (self.clear_slot + 1) % 5;
+        }
         let mut min_frac = 1.0_f64;
         for &s in &self.clear_slots {
             if s < min_frac {
@@ -468,10 +526,10 @@ impl Soldier {
         }
         if min_frac < self.clear_smooth {
             self.clear_smooth = min_frac;
-        } else if min_frac != 1.0 && min_frac <= self.clear_smooth + SWBF2_CLEAR_HOLD {
+        } else if min_frac != 1.0 && min_frac <= self.clear_smooth + CLEAR_HOLD {
             // Hold small increases while still obstructed.
         } else {
-            self.clear_smooth = (self.clear_smooth + SWBF2_CLEAR_EASE_RATE * dt.max(0.0)).min(min_frac);
+            self.clear_smooth = (self.clear_smooth + CLEAR_EASE_RATE * dt.max(0.0)).min(min_frac);
         }
         (near + self.clear_smooth * seg) / len
     }

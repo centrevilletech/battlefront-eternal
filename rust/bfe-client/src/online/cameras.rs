@@ -116,9 +116,15 @@ impl Cameras {
         let mut definitions = vec![usize::MAX; defs.registry.classes.len() + 1];
         let mut first_fovs = Vec::new();
         let mut eye_heights = Vec::new();
+        let mut body_scales = Vec::new();
         for class in &defs.classes {
             if let Some(id) = class.registry_id {
                 definitions[id as usize] = cameras.definitions.len();
+                // The chase camera pulls in toward a point inside a body of this size.
+                body_scales.push((
+                    cameras.definitions.len(),
+                    bfe_content::odf::num(class.record.get("CollisionRootScale"), 1.),
+                ));
                 let def = bfe_sim::units::class::camera_def(&class.record);
                 first_fovs.push(def.first);
                 // Droideka.eyeHeight: the standing camera section's EyePointOffset.
@@ -155,8 +161,12 @@ impl Cameras {
             .iter()
             .map(|weapon| bfe_content::odf::num(weapon.record.get("channel"), 0.).min(1.) as usize)
             .collect();
+        let mut owner = Phase::new(cameras);
+        for (definition, scale) in body_scales {
+            owner.set_chase_scale(definition, scale);
+        }
         Ok(Self {
-            owner: Phase::new(cameras),
+            owner,
             gunner: Default::default(),
             collision,
             world,
