@@ -754,7 +754,8 @@ impl StandaloneWindowApp {
         self.hover_frames -= 1;
         if screen.is_some() && self.cursor_seen {
             let [x, y] = self.interface_cursor();
-            if let Some(shell) = &mut self.shell {
+            let takes = self.pointer_takes_focus();
+            if let Some(shell) = self.shell.as_mut().filter(|_| takes) {
                 shell.handle_cursor_move(x, y);
             }
             // The screen hears where the pointer is (its hover drawn under a parked pointer);
@@ -763,6 +764,12 @@ impl StandaloneWindowApp {
                 ui.repeat_pointer();
             }
         }
+    }
+
+    /// Whether a pointer move may move a menu's selection now: the pointer has the highlight
+    /// (it really moved since the last key or pad press, pointer_gate.rs).
+    fn pointer_takes_focus(&self) -> bool {
+        self.slint_ui.as_ref().map_or(true, |ui| ui.pointer_has_highlight())
     }
 
     pub(super) fn ui_scale(&self) -> f64 {
@@ -2290,16 +2297,18 @@ impl ApplicationHandler for StandaloneWindowApp {
                 // The highlight goes to the pointer only after real movement (pointer_gate.rs,
                 // checked as the screen hears of the move).
                 let [x, y] = self.interface_cursor();
+                let takes = self.pointer_takes_focus();
                 // Forward cursor coordinates to `ShellHost` (including `bfe-interface` hit regions)
-                // or to the active `BattleController` overlays.
+                // or to the active `BattleController` overlays; they move a selection only while
+                // the pointer has the highlight.
                 match &mut self.state {
                     AppState::Shell => {
-                        if let Some(shell) = &mut self.shell {
+                        if let Some(shell) = self.shell.as_mut().filter(|_| takes) {
                             shell.handle_cursor_move(x, y);
                         }
                     }
                     AppState::Battle(battle) => {
-                        battle.handle_cursor_move(x, y);
+                        battle.handle_cursor_move(x, y, takes);
                     }
                     _ => {}
                 }
@@ -3851,8 +3860,9 @@ impl StandaloneWindowApp {
                         // The pointer may not move during admission; initialize the new
                         // overlay's hover and cursor icon from its actual window position.
                         let [x, y] = self.interface_cursor();
+                        let takes = self.pointer_takes_focus();
                         if let AppState::Battle(battle) = &mut self.state {
-                            battle.handle_cursor_move(x, y);
+                            battle.handle_cursor_move(x, y, takes);
                         }
                     }
                 }

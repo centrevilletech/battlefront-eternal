@@ -1137,6 +1137,11 @@ impl SlintHost {
         self.root.global::<Theme>().set_keyboard_nav(on);
     }
 
+    /// The pointer has the menus' highlight (no key or pad press since it last really moved).
+    pub(super) fn pointer_has_highlight(&self) -> bool {
+        self.gate.pointer_has_it()
+    }
+
     /// A pad is the input in use and hid the cursor: pointer motion only shows it again.
     pub(super) fn set_pad_hides_cursor(&mut self, hidden: bool) {
         self.pad_hides_cursor = hidden;
