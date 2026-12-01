@@ -935,7 +935,7 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
     let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
     assert_eq!(back.0, 2, "the open hub leading back is passed over for the far hub north");
-    // The first start hub is refused only for a wall the soldier is pressed on (within NEAR_WALL in front of him).
+    // The plain start hub is refused only for a wall the soldier is pressed on (within NEAR_WALL in front of him).
     let mut world = TestWorld::new(1).with_wall(0., -5., 0., 15.);
     let hub = Vec3::new(-1., 0., 5.);
     assert!(world.wall_between(Vec3::new(1., 0., 5.), hub, super::graph::NEAR_WALL), "a wall a metre in front");

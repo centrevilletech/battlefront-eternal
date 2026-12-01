@@ -881,7 +881,7 @@ impl Swbf2Graph {
     /// [`Self::best_hub_route_2d`] for a soldier, with a rule of ours: when `from` lies outside every hub disc the
     /// route's first point is its start hub, and a start hub with a wall between (`walled`) is not taken. The nearest
     /// hubs (by distance from their disc's edge) that reach the destination are tried in turn, up to
-    /// [`START_TRIES`] tests; the first without a wall starts the route. A hub whose best route goes straight on to
+    /// [`START_TRIES`] tests; the nearest one without a wall starts the route. A hub whose best route goes straight on to
     /// the walled hub (an arc joins them and the walled hub lies on its best route) is passed over: the soldier
     /// would only be led back to the same wall. If none passes, the plain choice stands.
     pub fn best_hub_route_2d_unwalled(
