@@ -118,23 +118,38 @@ all fine.
 
 As the original's mission loop runs it:
 
-1. **The win:** a team is out of reinforcements. The port's VICTORY or
-   DEFEAT banner shows (the port's stand-in for the original's end display,
-   which comes at the game over).
+1. **The win:** a team is out of reinforcements.
 2. **The game over,** 2 s later. The scores stop counting, Tab's table
-   closes, the spawn screen closes, and the music changes.
+   closes, the spawn screen closes, the music changes, and the end display
+   shows: the VICTORY (upper) or DEFEAT (lower) half of the game's
+   `ig_victory_defeat` picture, 256 by 64 at the middle of the view, green
+   (64, 192, 64) or red (192, 64, 64), over the battle. Content without the
+   picture shows the word instead (below).
 3. **The end table,** 7 s after the game over: the original's end-sequence
-   timer, offline. The banner gives way to it and the game's sound fades
+   timer, offline. The picture gives way to it and the game's sound fades
    out. The original can be quicker, 5 s after the game over, when its
    victory music has already finished. The port doesn't watch the music.
 4. **Leaving:** DONE, or 30 s with no input (a frame takes at most half
-   a second off that clock), leaves the table, from DETAILS and AWARDS too.
-   (The original's Esc did too; here Esc on the table opens the pause menu
-   over it, whose QUIT goes to the front end, and the idle clock waits
-   while it is up.) As in the original, that **goes on to the next map** of the
-   Instant Action playlist, which wraps round for ever (`BattleRequest::next`
-   in `rust/bfe-shell` (`launch`); [shell.md](shell.md#after-a-battle)). A battle opened
-   without a playlist starts again.
+   a second off that clock), leaves the table. DONE is a click on it,
+   Return, or a controller's back button; Return with the pointer moved
+   onto another control presses that one. (The original's Esc was DONE too;
+   here Esc on the table opens the pause menu over it, whose QUIT goes to
+   the front end, and the idle clock waits while it is up. The original's
+   Return pressed only the highlighted button.) As in the original, that
+   **goes on to the next map** of the Instant Action playlist, which wraps
+   round for ever (`BattleRequest::next` in `rust/bfe-shell` (`launch`);
+   [shell.md](shell.md#after-a-battle)). A battle opened without a playlist
+   starts again.
+
+**The picture** comes from the copy's shared archive
+(`Common/<language>/common.lvl`, `tools/zero_end_picture.py`) and is
+`common/end/ig_victory_defeat.png` in the prepared content. A new
+preparation writes it with what every side shares. Content prepared before
+gets it by itself: on the next visit to the menus the client runs
+`prepare.py --additions`, which takes seconds, runs no preparation step and
+leaves the record as it is (`logs/additions.log`). Without an installation
+to read (content from a pack, a moved copy), the result stays in words. It
+is not part of the content fingerprint.
 
 ## The table
 
@@ -208,9 +223,11 @@ the player white.
 | DETAILS | A second click on the same row within 0.4 s; a click on DETAILS |
 | Sort | A click on a column's icon |
 | Scroll a row | A click on an arrow |
-| Click at the pointer | Enter |
-| AWARDS, DONE | A click (end table only) |
-| Leave | DONE on the end table; BACK or Tab on Tab's table. Esc: the pause menu over the table |
+| Click at the pointer | Enter, with the pointer moved onto a control |
+| AWARDS | A click; a controller's confirm button (end table only) |
+| DONE | A click; Enter; a controller's back button (end table only) |
+| DETAILS with a controller | Its third face button (end table only) |
+| Leave | DONE on the end table; BACK or Tab on Tab's table. Esc or a controller's Start: the pause menu over the table |
 
 **The mouse:**
 
@@ -576,13 +593,14 @@ Through the `interface` sound event, by the sounds' own names:
   table dims whatever the player's view shows.
 - **The end of the end:** DONE and the timeout load the playlist's next
   map, as the original does.
-- **The end display:** the VICTORY / DEFEAT banner is the port's, shown at
-  the win rather than at the game over.
+- **Return and Esc on the end table:** Return with nothing pointed at is
+  DONE, and Esc opens the pause menu, where the original's was DONE.
 - **The front end's look** ([above](#the-front-ends-look)), the battle's
   board unless the original's menus are chosen: the teams' names in their
   colours in place of the logos, tabs between the pages, and DETAILS'
   KILLS, DEATHS and CP POINTS.
-- **No gamepad, and no ifs_mp_lobby.**
+- **A controller** answers the end table with its face buttons only
+  (and the pointer on its right stick); **no ifs_mp_lobby.**
 - **The selection keeps its index** when a sort or a refresh moves the
   rows, as the original's lists do.
 - **Edge-triggered Tab.** The board opens on Tab's press, not on any frame

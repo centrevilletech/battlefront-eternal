@@ -391,3 +391,28 @@ fn expanded_map_keeps_classic_size_on_4_3_and_fits_widescreen() {
         );
     }
 }
+#[test]
+fn the_end_of_battle_is_the_pictures_half_at_the_middle_and_words_without_it() {
+    let mut h = model();
+    for (relation, uv, colour) in [(1., [0., 0., 1., 0.5], END_VICTORY), (2., [0., 0.5, 1., 1.], END_DEFEAT)] {
+        h.event(C::BANNER, 0., 0., 0., 0.);
+        h.event(C::BANNER, 1., relation, 40., 0.);
+        h.build(1);
+        assert_eq!(h.batch.count, 1);
+        assert_eq!(&h.batch.uv[..8], &[uv[0], uv[1], uv[0], uv[3], uv[2], uv[1], uv[2], uv[3]].map(|v: f64| v as f32));
+        assert_eq!(&h.batch.tint[..4], &colour.map(|v| v as f32));
+        // 256 by 64 about the middle of the plane.
+        let xs: Vec<f32> = h.batch.position.chunks(3).take(4).map(|p| p[0]).collect();
+        let ys: Vec<f32> = h.batch.position.chunks(3).take(4).map(|p| p[1]).collect();
+        assert_eq!((xs[0], xs[2]), (-128., 128.));
+        assert_eq!((ys[0], ys[1]), (32., -32.));
+    }
+    // No picture in the content: the words, as before (one glyph here).
+    h.fonts[3].height = 14.;
+    h.fonts[3].glyphs.insert(b'V' as u16, Glyph { page: 1, advance: 8., bounds: [0., 0., 8., 14.], uv: [0., 0., 1., 1.] });
+    let id = h.add_text("V", false);
+    h.event(C::BANNER, f64::from(id), 1., 0., 0.);
+    h.build(1);
+    assert!(h.batch.count >= 1);
+    assert_ne!(&h.batch.uv[..8], &[0., 0., 0., 0.5, 1., 0., 1., 0.5]);
+}

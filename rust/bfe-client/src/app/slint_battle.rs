@@ -968,7 +968,7 @@ pub(super) fn drain_battle_actions(
                         ScoreboardAction::Back => current != BoardPage::Table,
                         ScoreboardAction::Details => current != BoardPage::Details,
                         ScoreboardAction::Awards => current != BoardPage::Awards,
-                        ScoreboardAction::Done => false,
+                        ScoreboardAction::Done | ScoreboardAction::Accept => false,
                     };
                     if valid {
                         battle.scoreboard_ctrl.act(
