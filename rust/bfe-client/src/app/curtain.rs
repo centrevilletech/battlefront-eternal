@@ -29,9 +29,12 @@ impl Curtain {
     pub(super) fn step(&mut self, close: bool, dt: f64) {
         let dt = if dt.is_finite() { dt.clamp(0., 0.1) } else { 0. };
         self.level = if close {
-            (self.level + dt / CLOSE).min(1.)
+            // Snapped: a fade made of frames ends exactly black.
+            let level = self.level + dt / CLOSE;
+            if level > 1. - 1e-6 { 1. } else { level }
         } else {
-            (self.level - dt / OPEN).max(0.)
+            let level = self.level - dt / OPEN;
+            if level < 1e-6 { 0. } else { level }
         };
     }
 
