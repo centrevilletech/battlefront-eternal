@@ -105,6 +105,13 @@ impl HeroAward {
         }
     }
 
+    /// Opens an offer to `character` on team `team` (tests).
+    #[cfg(test)]
+    pub(crate) fn offer_to(&mut self, team: usize, character: Ref<Character>) {
+        self.teams[team].unlocked = true;
+        self.teams[team].offer = Some((character, self.tick, None));
+    }
+
     fn points(&self, character: Ref<Character>) -> i32 {
         self.points.iter().find(|(c, _)| *c == character).map_or(0, |(_, p)| *p)
     }

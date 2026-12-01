@@ -356,6 +356,58 @@ fn leaving_to_spectate_counts_no_death_and_the_next_death_still_counts() {
     assert_eq!(telemetry.read().scores[2], 1);
 }
 
+// Taking the 2005 hero offer while playing: the soldier leaves the field with no death, no score for
+// anyone and no lost reinforcement, the respawn wait is over at once, and the hero stays the player's
+// (listed as taken, its class open to them) until they come back.
+#[test]
+fn taking_the_hero_offer_leaves_the_soldier_without_a_death() {
+    use crate::battle::rules::hero_award::{self, HeroAward, HeroSettings};
+    use crate::gen::SpawnClass;
+    let mut w = synthetic_world();
+    let (_, _) = spawn_soldier(&mut w, 1.0, true);
+    let (taker_u, taker_c) = spawn_soldier(&mut w, 2.0, true);
+    let chain = ScriptChain::new(
+        "01_arena_match",
+        vec![
+            ScriptChunk { name: "01_arena_match".to_string(), bytes: FIXTURE_ARENA_MATCH.into() },
+            ScriptChunk { name: "01_arena_roster".to_string(), bytes: FIXTURE_ARENA_ROSTER.into() },
+        ],
+    );
+    let mut cfg = ScriptRulesConfig::strict(99);
+    cfg.assault_num_bots = Some(12);
+    let (_, telemetry, _) = admit_test_script(&mut w, chain, cfg, "eli", Some(3), Vec::new());
+    let champion = w.sim.strings.intern_str("inf_champion");
+    if w.sim.store.spawning.teams.len() < 3 {
+        w.sim.store.spawning.teams = crate::battle::spawning::make_teams(8.0);
+    }
+    w.sim.store.spawning.teams[2].classes.push(SpawnClass { name: champion, target: 0.0, hero: true });
+    if !w.sim.store.spawning.characters.contains(&taker_c) {
+        w.sim.store.spawning.characters.push(taker_c);
+    }
+    let place = w.sim.store.spawning.characters.iter().position(|&c| c == taker_c).unwrap();
+    let mut award = HeroAward::new(HeroSettings::default(), 1);
+    award.offer_to(2, taker_c);
+    w.battle.hero_award = Some(award);
+    let reinforcements = w.sim.store.battle.reinforcements.at(2.0);
+    let scores = telemetry.read().scores;
+
+    assert!(w.accept_hero_offer(place));
+    assert!(!w.accept_hero_offer(place), "the offer is taken");
+    let body = w.sim.store.unit.get(taker_u).unwrap();
+    assert!(body.combat.dead && !body.alive, "the soldier is off the field");
+    assert!(body.dead_time >= crate::units::unit::DEATH_LINGER, "nothing lingers");
+    tick_world(&mut w, 1.0 / 60.0);
+    let c = w.sim.store.character.get(taker_c).unwrap();
+    assert_eq!((c.deaths, c.unit), (0.0, None), "no death is counted");
+    assert!(c.spawn.as_ref().is_none_or(|s| s.timer <= 0.0), "the respawn wait is over");
+    assert_eq!(telemetry.read().scores, scores, "nobody scores");
+    assert_eq!(w.sim.store.battle.reinforcements.at(2.0), reinforcements, "no reinforcement is spent");
+    let mut sights = Vec::new();
+    w.hero_offers(&mut sights);
+    assert_eq!(sights.iter().map(|s| (s.place, s.taken)).collect::<Vec<_>>(), [(place, true)]);
+    assert_eq!(hero_award::offered_class(&w, taker_c).map(|(_, class)| class), Some(champion));
+}
+
 #[test]
 fn finite_tickets_and_timer_ordering() {
     let mut w = synthetic_world();
