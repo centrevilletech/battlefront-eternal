@@ -165,6 +165,15 @@ impl ScoreboardController {
                     _ => ScoreboardAction::Back,
                 }
             }
+            ScoreboardAction::Turn
+                if self.model.family == GameFamily::Swbf2 && self.model.state == BoardState::End =>
+            {
+                if self.model.page == BoardPage::Table {
+                    ScoreboardAction::Details
+                } else {
+                    ScoreboardAction::Back
+                }
+            }
             action => action,
         };
         match action {
@@ -174,6 +183,7 @@ impl ScoreboardController {
                     self.quit(port);
                 }
             }
+            ScoreboardAction::Turn => {}
             ScoreboardAction::Players => {
                 self.model.show_page(BoardPage::Players);
                 self.drain_model_events(port, height);
@@ -424,6 +434,10 @@ mod tests {
         c.act(ScoreboardAction::Details, &mut port, 768.0);
         c.act(ScoreboardAction::Confirm, &mut port, 768.0);
         assert_eq!(c.model.page, BoardPage::Table);
+        for page in [BoardPage::Details, BoardPage::Table] {
+            c.act(ScoreboardAction::Turn, &mut port, 768.0);
+            assert_eq!(c.model.page, page);
+        }
         assert_eq!(port.restarted_count, 0);
         c.act(ScoreboardAction::Confirm, &mut port, 768.0);
         assert_eq!(port.restarted_count, 1);

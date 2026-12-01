@@ -120,6 +120,9 @@ pub enum ScoreboardAction {
     /// page's own next step (DONE on its end table); the 2004 board as DONE on its end table and
     /// nothing elsewhere.
     Confirm,
+    /// The player list key pressed on an open board: on a 2005 battle's end screens it turns
+    /// between the team stats and the selected player's own, for the keyboard and pad.
+    Turn,
 }
 
 /// `Tab` hold-or-tap state machine (`TabHold`, `ScriptCB_CheckPlayerListDone`).
@@ -295,6 +298,7 @@ impl ScoreboardInput {
                 }
             }
             "Enter" | "NumpadEnter" => {}
+            "Tab" if !repeat => self.actions.push(ScoreboardAction::Turn),
             _ => {}
         }
         matches!(
