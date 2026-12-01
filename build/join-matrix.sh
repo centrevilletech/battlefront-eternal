@@ -5,7 +5,7 @@
 # (else the refusal), any fault its receiver met, how long it lived, and whether
 # its prediction stayed with the server. Needs the game files, so it runs on a
 # release machine, never in public CI. With the files present, the bfe-client test
-# a_joined_player_on_each_side_plays_a_mission_of_every_2005_map plays one short
+# every_2005_map_is_joined_and_played_when_the_game_is_present plays one short
 # mission of every map (about a minute); without them it has nothing to host.
 #   BFE_SWBF2_CONTENT=<prepared swbf2/.content> build/join-matrix.sh [JOBS] [TICKS] [MISSION REGEX]
 # The 2004 game's thirty battles, the matrix's control:

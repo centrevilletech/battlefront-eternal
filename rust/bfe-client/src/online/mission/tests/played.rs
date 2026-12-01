@@ -2068,9 +2068,9 @@ fn a_joined_player_on_each_side_plays_one_hosted_2004_battle() {
 /// host and the test says so. The whole matrix (every mission, both games):
 /// `build/join-matrix.sh`.
 #[test]
-fn a_joined_player_on_each_side_plays_a_mission_of_every_2005_map() {
+fn every_2005_map_is_joined_and_played_when_the_game_is_present() {
     let Some(prepared) = std::env::var_os("BFE_SWBF2_PREPARED").map(std::path::PathBuf::from) else {
-        println!("no prepared 2005 game (BFE_SWBF2_PREPARED): no map to join");
+        println!("SKIPPED: no prepared 2005 game (BFE_SWBF2_PREPARED is not set), so no map was joined or played");
         return;
     };
     let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
