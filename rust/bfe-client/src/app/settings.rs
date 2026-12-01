@@ -1203,7 +1203,7 @@ mod tests {
         record.step(None, &mut career, |_| -> Result<(), &str> { saves += 1; Ok(()) });
         record.step(Some([0; 9]), &mut career, |_| -> Result<(), &str> { saves += 1; Ok(()) });
         assert_eq!((record, career, saves), (CareerRecord::Pending, None, 0));
-        // The medals arrive; the first write fails and is tried again later; the medals count once.
+        // The medals arrive; one write fails and is tried again later; the medals count once.
         let won = [1, 0, 0, 0, 0, 0, 0, 0, 2];
         let mut fail = true;
         for _ in 0..u32::from(CAREER_SAVE_RETRY_FRAMES) + 2 {

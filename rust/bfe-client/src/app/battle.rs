@@ -2819,7 +2819,7 @@ impl BattleController {
     }
 
     /// An Instant Action 2005 battle's end: the local player's medals join his profile's career,
-    /// once, on the first End frame that shows his row with a medal (medals stop counting when the
+    /// once, at the earliest End frame that shows his row with a medal (medals stop counting when the
     /// boards freeze, before End); a failed write is tried again. A network battle's medals never
     /// join (the game's network battles keep no career).
     fn record_career(&mut self, settings: &mut AppSettingsStore) {
