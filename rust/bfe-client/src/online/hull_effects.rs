@@ -86,7 +86,7 @@ impl ClassFx {
             dust,
             dying,
             class,
-            chunks: fx.get("chunks").or_else(|| record.get("chunks")).and_then(Value::as_array).is_some_and(|c| !c.is_empty()),
+            chunks: fx.get("chunks").and_then(Value::as_array).is_some_and(|c| !c.is_empty()),
             names: names.iter().map(|n| n.to_lowercase()).collect(),
             carrier: None,
         };

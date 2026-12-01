@@ -281,10 +281,6 @@ impl StartupContentState {
             // This computer's speed, measured here so the drawing thread never waits for it.
             super::pace::computer();
             let state = Self::resolve(cli.as_deref(), &mut snapshot);
-            // A prepared 2005 tree without the pieces its units break into: the menu builds them.
-            if let Self::Ready(dir) = &state {
-                super::optional_later::note_swbf2_pieces(&snapshot.paths.user_data, dir);
-            }
             let _ = tx.send((Box::new(state), snapshot.desktop));
         });
         Self::Searching(rx)

@@ -30,8 +30,6 @@ const SHORT_OUT: f64 = 0.42; // s a droid killed on its feet crackles before it 
 const CHARGE_TIME: f64 = 0.9; // s for a piece's leftover charge to fall by e
 const SITE_LIFE: f64 = 180.0; // s a wreck smoulders unrepaired
 const SITE_REACH: f64 = 160.0; // m: wrecks farther from the camera emit nothing
-const WRECK_LIFE: f64 = 70.0; // s a wrecked hull or building smoulders (Enhanced, 2005)
-const NO_STATION: usize = usize::MAX; // a wreck site that is no power-up droid
 const NO_FLOOR: f64 = -1e4; // the height of "no floor": nothing skips off it
 const UP: Vector3 = Vector3::new(0.0, 1.0, 0.0);
 const DOWN: Vector3 = Vector3::new(0.0, -1.0, 0.0);
@@ -71,7 +69,6 @@ struct Death {
 
 /// A smouldering wreck.
 struct Site {
-    // The power-up droid it is, or NO_STATION for a wrecked hull or building.
     station: usize,
     t: f64,
     lo: Vector3,
@@ -1040,41 +1037,6 @@ impl Destruction {
         self.event(ek::SITE_START, i as f64, 0.0, &Vector3::default(), [0.0; 6]);
     }
 
-    /// A wrecked hull or building (a 2005 battle's, Enhanced): a blast of
-    /// `scale` where it stood, then a smoulder over the box `half` around it,
-    /// on no power-up droid. The oldest such wreck makes room for a new one.
-    fn wreck_at(&mut self, at: &Vector3, half: &Vector3, scale: f64, electric: f64, cast: Cast) {
-        let scale = three::clamp(scale, 0.25, 4.0);
-        let half = Vector3::new(three::clamp(half.x, 0.2, 8.0), three::clamp(half.y, 0.2, 6.0), three::clamp(half.z, 0.2, 8.0));
-        self.blast(at, scale, None, three::clamp(electric, 0.0, 1.0), cast);
-        let (floor, _) = Self::floor(at, cast);
-        let base = if floor > NO_FLOOR { js_max(floor, at.y - half.y) } else { at.y - half.y };
-        let lo = Vector3::new(at.x - half.x, base, at.z - half.z);
-        let hi = Vector3::new(at.x + half.x, base + 2.0 * half.y, at.z + half.z);
-        let mut centre = Vector3::default();
-        centre.add_vectors(&lo, &hi).multiply_scalar(0.5);
-        let mut size = Vector3::default();
-        size.sub_vectors(&hi, &lo);
-        let top = Vector3::new(centre.x, hi.y - size.y * 0.15, centre.z);
-        let mut hot = [Vector3::default(); 3];
-        for h in hot.iter_mut() {
-            let x = self.random.rand(lo.x, hi.x) * 0.6 + centre.x * 0.4;
-            let y = lo.y + size.y * self.random.rand(0.2, 0.6);
-            let z = self.random.rand(lo.z, hi.z) * 0.6 + centre.z * 0.4;
-            h.set(x, y, z);
-        }
-        if self.sites.len() >= dst::SITES {
-            match self.sites.iter().position(|s| s.station == NO_STATION) {
-                Some(oldest) => {
-                    self.sites.remove(oldest);
-                }
-                None => return,
-            }
-        }
-        let crackle = self.random.rand(0.3, 0.8);
-        self.sites.push(Site { station: NO_STATION, t: 0.0, lo, hi, centre, top, hot, size, smoke: 0.0, flame: 0.0, ember: 0.0, crackle, heat: 0.85, soot: 1.0 });
-    }
-
     /// One wreck's smoulder for a frame. False once it is out (smoulder).
     // One wreck's smoulder for a frame. Everything fades with its age and with
     // how far a repair weapon has rebuilt it; a wreck far from the camera still
@@ -1083,22 +1045,14 @@ impl Destruction {
         let station = self.sites[k].station;
         self.sites[k].t += dt;
         let t = self.sites[k].t;
-        // A wrecked hull or building is never repaired and smoulders a shorter while.
-        let life = if station == NO_STATION { WRECK_LIFE } else { SITE_LIFE };
-        let gone = station != NO_STATION && !self.stations.get(station).is_some_and(|s| s.destroyed);
-        if gone || t > life {
-            if station != NO_STATION {
-                self.event(ek::SITE_END, station as f64, 0.0, &Vector3::default(), [0.0; 6]);
-            }
+        if !self.stations[station].destroyed || t > SITE_LIFE {
+            self.event(ek::SITE_END, station as f64, 0.0, &Vector3::default(), [0.0; 6]);
             return false;
         }
         // A repair weapon rebuilding it smothers it as it goes.
-        let repaired = match self.stations.get(station) {
-            Some(s) => three::clamp(s.health / js_max(s.max_health, 1e-6), 0.0, 1.0),
-            None => 0.0,
-        };
+        let repaired = three::clamp(self.stations[station].health / js_max(self.stations[station].max_health, 1e-6), 0.0, 1.0);
         let left = v8math::pow(1.0 - repaired, 0.7);
-        let fade = 1.0 - three::smoothstep(t, life * 0.55, life);
+        let fade = 1.0 - three::smoothstep(t, SITE_LIFE * 0.55, SITE_LIFE);
         // Burning at first, then a small flame flickering on for a minute or so.
         // Burning at first, then a small flame flickering on for a minute or so; the
         // smoke thins over the wreck's life; the crackle lasts a couple of minutes.
@@ -1230,9 +1184,6 @@ impl Destruction {
         } else if kind == kind::BLAST {
             let inherited = if c[cmd::INHERITED] != 0.0 { Some(velocity) } else { None };
             self.blast(&at, c[cmd::SCALE], inherited.as_ref(), c[cmd::ELECTRIC], cast);
-        } else if kind == kind::WRECK {
-            // The velocity slot carries the wreck's half size.
-            self.wreck_at(&at, &velocity, c[cmd::SCALE], c[cmd::ELECTRIC], cast);
         } else {
             self.clear();
         }
@@ -1247,9 +1198,7 @@ impl Destruction {
         self.deaths.clear();
         for k in 0..self.sites.len() {
             let station = self.sites[k].station;
-            if station != NO_STATION {
-                self.event(ek::SITE_END, station as f64, 0.0, &Vector3::default(), [0.0; 6]);
-            }
+            self.event(ek::SITE_END, station as f64, 0.0, &Vector3::default(), [0.0; 6]);
         }
         self.sites.clear();
         while !self.pieces.is_empty() {
@@ -1403,7 +1352,7 @@ impl Destruction {
         }
         for (k, site) in self.sites.iter().enumerate() {
             let r = &mut self.result[ra::SITES + k * SITE_RECORD..ra::SITES + (k + 1) * SITE_RECORD];
-            r[ds::STATION] = if site.station == NO_STATION { -1.0 } else { site.station as f64 };
+            r[ds::STATION] = site.station as f64;
             r[ds::HEAT] = site.heat;
             r[ds::SOOT] = site.soot;
         }

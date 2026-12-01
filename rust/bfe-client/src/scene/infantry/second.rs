@@ -280,7 +280,6 @@ impl Scene {
                 let hidden = piloting || resources.cameras.hides_infantry(receiver, camera, scale);
                 characters.network(receiver, replay, resources, hidden);
                 resources.present_swbf2_powers(receiver, characters, dt.min(8. / 60.));
-                resources.present_swbf2_deaths(characters, dt.min(8. / 60.));
                 resources.present_swbf2_flags(
                     receiver,
                     characters,

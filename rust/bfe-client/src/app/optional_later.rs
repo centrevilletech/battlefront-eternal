@@ -137,34 +137,6 @@ pub fn optional_share(snapshot: &PrepareSnapshot) -> f64 {
     done as f64 / counted.len() as f64
 }
 
-/// Whether a prepared 2005 tree in `content` has a side without the pieces its units break into
-/// (prepared before they existed, or their step stopped): the menu's background run builds just
-/// those, and the game plays meanwhile as it did before them.
-pub fn swbf2_pieces_missing(content: &Path) -> bool {
-    let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
-        return false;
-    };
-    let Ok(text) = std::fs::read_to_string(tree.dir.join(".prepare-swbf2.json")) else {
-        return false;
-    };
-    let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    let done = record.get("done").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    done.iter().filter_map(serde_json::Value::as_str).filter_map(|step| step.strip_prefix("side:")).any(|side| {
-        !tree.dir.join("pieces").join(side).join("chunks.json").is_file()
-    })
-}
-
-/// Leaves the pieces of a prepared 2005 tree in `content` that lacks some to the menu's
-/// background run ([`swbf2_pieces_missing`]).
-pub fn note_swbf2_pieces(user_data: &Path, content: &Path) {
-    if swbf2_pieces_missing(content) && !pending_for(user_data, content, GameFamily::Swbf2) {
-        eprintln!("game content: the 2005 pieces units break into are built in the background");
-        remember(user_data, content, GameFamily::Swbf2);
-    }
-}
-
 /// A background run owned by the menu: the optional work of a game, or a queued game's whole
 /// preparation (`whole`). Dropping it stops the tools.
 pub struct Later {
@@ -258,27 +230,6 @@ mod tests {
         std::fs::write(dir.join(FILE), format!("{{\"content\":{:?},\"families\":[\"swbf1\"]}}", content.to_string_lossy())).unwrap();
         assert_eq!(pending(&dir, &content), vec![GameFamily::Swbf1]);
         assert!(queued(&dir, &content).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_prepared_2005_side_without_its_pieces_is_left_to_the_background() {
-        let dir = std::env::temp_dir().join(format!("bfe-optional-pieces-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let content = dir.join("game-data");
-        let tree = content.join("swbf2").join(".content");
-        std::fs::create_dir_all(tree.join("sides/cis")).unwrap();
-        // No receipt: nothing prepared, nothing to build.
-        assert!(!swbf2_pieces_missing(&content));
-        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"done":["map:geo1","side:cis","side:rep"]}"#).unwrap();
-        assert!(swbf2_pieces_missing(&content));
-        note_swbf2_pieces(&dir, &content);
-        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
-        for side in ["cis", "rep"] {
-            std::fs::create_dir_all(tree.join("pieces").join(side)).unwrap();
-            std::fs::write(tree.join("pieces").join(side).join("chunks.json"), r#"{"models":{}}"#).unwrap();
-        }
-        assert!(!swbf2_pieces_missing(&content));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

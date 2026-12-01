@@ -543,7 +543,6 @@ pub mod dst_command_kind {
     pub const DEATH_BLAST: f64 = 2.0;
     pub const BLAST: f64 = 3.0;
     pub const CLEAR: f64 = 4.0;
-    pub const WRECK: f64 = 5.0;
 }
 pub mod dst_event_kind {
     pub const FLASH: f64 = 0.0;

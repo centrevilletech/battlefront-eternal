@@ -1971,13 +1971,6 @@ fn swbf2_unit_definition_with_classes(
         }
         out.set(Rc::from(k), v.clone());
     }
-    // A droid's pieces: with them (and its ChunkFrequency) the shared combat
-    // lets it blow apart at its death, as the game does.
-    if matches!(raw.get("base").and_then(Value::as_str), Some("soldier" | "walkerdroid")) && !out.has("chunks") {
-        if let Some(chunks) = crate::map::swbf2_chunks(&pairs) {
-            out.set(Rc::from("chunks"), chunks);
-        }
-    }
     if !out.has("cameras") {
         if let Some(cams) = parse_camera_sections(&pairs) {
             out.set(Rc::from("cameras"), cams);
@@ -3143,23 +3136,6 @@ mod swbf2_tests {
                 .and_then(Value::as_f64),
             Some(5.0)
         );
-    }
-
-    #[test]
-    fn a_2005_droid_keeps_its_chunks_and_chunk_frequency_and_a_hull_does_not_get_them_here() {
-        let droid = json::parse(
-            r#"{"class":"cis_inf_rifleman","base":"soldier","properties":[["ChunkFrequency","0.6"],
-                ["CHUNKSECTION","CHUNK1"],["ChunkGeometryName","bdroid_chunk1"],["ChunkNodeName","bone_neck"],["ChunkSpeed","8.0"],
-                ["CHUNKSECTION","CHUNK2"],["ChunkGeometryName","bdroid_chunk2"],["ChunkNodeName","bone_l_upperarm"]]}"#,
-        )
-        .unwrap();
-        let unit = materialize_swbf2_unit(&droid);
-        assert_eq!(unit.get("ChunkFrequency").and_then(Value::as_f64), Some(0.6));
-        let chunks = unit.get("chunks").and_then(Value::as_array).expect("chunks");
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[1].get("ChunkNodeName").and_then(Value::as_str), Some("bone_l_upperarm"));
-        let craft = json::parse(r#"{"class":"x","base":"hover","properties":[["CHUNKSECTION","CHUNK1"],["ChunkGeometryName","hull_chunk1"]]}"#).unwrap();
-        assert!(materialize_swbf2_unit(&craft).get("chunks").is_none());
     }
 
     #[test]

@@ -800,35 +800,6 @@ impl Loader {
             }
         }
         append_pack_swbf2(&mut models, &rigs, "", &resolve, &mut textures)?;
-        // The pieces droids, droidekas and hulls come apart in (presentation
-        // only, each side's in pieces/<side>/ with its own textures; none for a
-        // copy whose pieces are not built yet, when nothing is thrown).
-        let mut chunk_models = bfe_content::models::ModelMap::default();
-        let mut piece_textures = Vec::new();
-        for side in &content.battle.sides {
-            let dir = format!("pieces/{}", side.name);
-            let file = |name: &str| textures.read(&format!("{dir}/{name}"));
-            let Ok(json) = file("chunks.json") else { continue };
-            let source = format!("{dir}/chunks.json");
-            let records = bfe_content::json::parse_bytes(&json).map_err(|e| format!("{source}: {e}"))?;
-            if records.get("models").and_then(bfe_content::Value::as_object).is_none_or(|m| m.is_empty()) {
-                continue;
-            }
-            let (Ok(buf), Ok(index)) = (file("chunks.bin"), file("chunks_index.bin")) else { continue };
-            let floats = bfe_content::bin_arrays::f32s(&buf).map_err(|e| format!("{source}: {e}"))?;
-            let indices = bfe_content::bin_arrays::u32s(&index).map_err(|e| format!("{source}: {e}"))?;
-            let pack = bfe_content::models::model_pack_swbf2(records.get("models"), &floats, &indices, &source)?;
-            for (name, parts) in pack.iter() {
-                if !chunk_models.has(name) {
-                    chunk_models.set(name, parts.clone());
-                }
-            }
-            piece_textures.push(table(&dir, records.get("textures")));
-        }
-        let resolve_piece = |name: &str| {
-            piece_textures.iter().find_map(|t| t.get(&name.to_lowercase()).cloned()).or_else(|| resolve(name))
-        };
-        append_pack_swbf2(&mut models, &chunk_models, "", &resolve_piece, &mut textures)?;
 
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()

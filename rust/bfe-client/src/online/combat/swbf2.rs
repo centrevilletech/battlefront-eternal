@@ -258,9 +258,10 @@ impl MissionEffects {
                     }
                 }
                 combat.styles[style].impact = hit_groups(def, names);
-                // A unit's death explosion keeps its keys in its class properties.
                 let mut get = |key| {
-                    super::def_str(def, key).and_then(|n| resolve_group(names, n, &owner, key, &mut missing_logged))
+                    def.get(key)
+                        .and_then(Value::as_str)
+                        .and_then(|n| resolve_group(names, n, &owner, key, &mut missing_logged))
                 };
                 combat.styles[style].trail = get("TrailEffect").or_else(|| get("OrdnanceEffect"));
                 let dry = get("Effect");

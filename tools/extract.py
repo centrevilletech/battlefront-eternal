@@ -2429,9 +2429,9 @@ def main():
     parser.add_argument("--side", action="append", help="a side of the map's battles (repeatable; default rep): its units, and its archive "
                                                          "for placed classes the map's lacks. Every battle of the map is extracted either way")
     parser.add_argument("--unit", action="append", help="a unit to extract (repeatable; default: every unit the side's battles use)")
-    parser.add_argument("--only", choices=("side", "common", "map", "audio", "pieces"),
+    parser.add_argument("--only", choices=("side", "common", "map", "audio"),
                         help="one part alone: the sides' units (--side), what every side shares (from the sides extracted so far "
-                             "and the catalog's maps), the map with its audio and AI, the audio alone, or the pieces units break into (--side)")
+                             "and the catalog's maps), the map with its audio and AI, or the audio alone")
     parser.add_argument("--skip-shared", action="store_true", help="the map alone, its sides and common/ being extracted already (tools/prepare.py); --only map")
     parser.add_argument("--manifest", type=Path, action="append",
                         help="optional JSON manifest from bfe-script-tool (swbf2; repeatable: one per mission of the map)")

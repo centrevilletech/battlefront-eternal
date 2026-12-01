@@ -1811,53 +1811,6 @@ def extract_common_swbf2(shared):
     print(f"  swbf2 common: fonts={len(fonts)} anim_banks={len(anim_banks)} zaf={len(anim_skeletons)} cloth={sum(len(v) for v in cloth_by_model.values())}", flush=True)
 
 
-def piece_models(units):
-    """The models (ChunkGeometryName, lower case) a side's units come apart in and their death
-    explosions throw, from a prepared units.json's classes."""
-    names = set()
-    for d in (units or {}).values():
-        for k, v in [*(d.get("properties") or ()), *((d.get("explosion") or {}).get("properties") or ())]:
-            if k.lower() == "chunkgeometryname" and isinstance(v, str) and v.split():
-                names.add(v.split()[0].lower())
-    return names
-
-
-def extract_pieces_swbf2(side, shared):
-    """The pieces a side's droids, droidekas and hulls come apart in, and the ones their death
-    explosions throw, with the textures the side's folder lacks, into PUBLIC/pieces/<side>/ (chunks.json last, written
-    even when the side has none). Presentation only and outside the side's own folder: a copy
-    prepared before the pieces existed gets them without preparing its side again. Reads the
-    prepared side's units.json for its classes."""
-    from extract import side_archive, write_meshes, write_textures
-
-    units_file = json.loads((PUBLIC / "sides" / side / "units.json").read_text(encoding="utf-8"))
-    wanted = piece_models(units_file.get("units"))
-    out = PUBLIC / "pieces" / side
-    out.mkdir(parents=True, exist_ok=True)
-    records, tex_paths = {}, {}
-    if wanted:
-        data = read_archive(side_archive(side))
-        selected = [n for n in units_file.get("requested") or () if isinstance(n, str)]
-        sources = [(data, zero_swbf2.package_sections(data, selected))]
-        sources += [(sdata, list(iter_all_archives(sdata))) for sdata in shared]
-        models, skeletons, textures = {}, {}, {}
-        for sdata, sections in sources:
-            collect_models(sdata, models, skeletons, sections=sections, swbf2=True)
-            collect_textures(sdata, textures, sections=sections, decodable=SWBF2_DECODABLE)
-        _fix_material_textures((models,), textures)
-        folded = {k.lower(): v for k, v in models.items()}
-        names = sorted(n for n in wanted if n in folded)
-        if names:
-            records = write_meshes(folded, names, out, "chunks", swbf2=True)
-            # Only the textures the side's own folder lacks: the game finds the rest there.
-            side_has = {name.lower() for name in units_file.get("textures") or {}}
-            used = {part[k] for parts in records.values() for part in parts for k in ("texture", "bump")
-                    if part.get(k) and part[k].lower() not in side_has}
-            tex_paths = _write_textures_once(write_textures, textures, used, out / "textures")
-    write_text_lf(out / "chunks.json", json.dumps({"models": records, "textures": tex_paths}))
-    print(f"  swbf2 pieces {side}: models={len(records)} textures={len(tex_paths)}", flush=True)
-
-
 def run_extraction(args):
     from extract import shared_archives, side_archive
     from ktx2 import encode_optional
@@ -1897,11 +1850,6 @@ def run_extraction(args):
                     requested = list(dict.fromkeys([*json.loads(previous.read_text()).get("requested", []), *requested]))
                 extract_side_swbf2(side, requested, shared, manifest=manifest)
                 encode_optional([PUBLIC / "sides" / side])
-    if only == "pieces":
-        for side in sides:
-            extract_pieces_swbf2(side, shared)
-            encode_optional([PUBLIC / "pieces" / side])
-        return 0
     if only in (None, "map"):
         extract_map_swbf2(args.map, shared, sides, sky_sub=args.sky_sub, manifests=manifests)
         encode_optional([PUBLIC / "maps" / args.map])
