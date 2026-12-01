@@ -48,6 +48,13 @@ struct Burst {
     count: usize,
     speed: [f64; 2],
     trail: Option<StrId>,
+    /// ChunkOmega when the class gives all three; otherwise a random tumble.
+    omega: Option<Vector3>,
+    /// ChunkTerrainCollisions (2 when not given) and ChunkTerrainEffect.
+    bounces: f64,
+    ground: Option<StrId>,
+    /// ChunkStartDistance: how far from the blast each piece starts (0.3 m when not given).
+    start: f64,
 }
 // The shared flight's page: Debris's scene, collision and effects.
 struct Page<'a> {
@@ -209,7 +216,30 @@ impl Debris {
                 };
                 let least = speeds.first().copied().unwrap_or(8.);
                 let speed = [least, speeds.get(1).copied().unwrap_or(least).max(least)];
-                bursts[i + 1] = Some(Burst { model, count: (count as usize).min(16), speed, trail: effect(def, "ChunkTrailEffect") });
+                // ChunkOmega (spin about each axis), ChunkTerrainCollisions with its effect and
+                // ChunkStartDistance, as the explosion's class gives them.
+                let numbers = |key: &str| -> Vec<f64> {
+                    match def.get(key) {
+                        Some(Value::Number(n)) => vec![*n],
+                        Some(Value::String(s)) => s.split_whitespace().filter_map(|t| t.parse().ok()).collect(),
+                        Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).collect(),
+                        _ => Vec::new(),
+                    }
+                };
+                let omega = numbers("ChunkOmega");
+                let omega = (omega.len() == 3).then(|| Vector3::new(omega[0], omega[1], omega[2]));
+                let bounces = numbers("ChunkTerrainCollisions").first().copied().filter(|n| n.is_finite() && *n >= 0.).unwrap_or(2.);
+                let start = numbers("ChunkStartDistance").first().copied().filter(|n| n.is_finite() && *n >= 0.).unwrap_or(0.3);
+                bursts[i + 1] = Some(Burst {
+                    model,
+                    count: (count as usize).min(16),
+                    speed,
+                    trail: effect(def, "ChunkTrailEffect"),
+                    omega,
+                    bounces,
+                    ground: effect(def, "ChunkTerrainEffect"),
+                    start,
+                });
             }
         }
         Ok(Self {
@@ -269,7 +299,9 @@ impl Debris {
     /// A 2005 explosion's own pieces: NumChunks of its chunk model thrown out
     /// from where it went off, each in its own direction (lifted a little, as
     /// every piece's launch is) at a speed between ChunkSpeed's least and most,
-    /// tumbling, trailing ChunkTrailEffect, two bounces on the ground. `seed`
+    /// spinning at ChunkOmega (a random tumble when the class gives none),
+    /// trailing ChunkTrailEffect, bouncing ChunkTerrainCollisions times (two when
+    /// not given) with ChunkTerrainEffect, starting ChunkStartDistance out. `seed`
     /// (the explosion's id) spreads them.
     pub fn burst(&mut self, definition: usize, at: [f64; 3], seed: u32) {
         let Some(Some(burst)) = self.bursts.get(definition).copied() else {
@@ -292,16 +324,17 @@ impl Debris {
             let away = Vector3::new(flat * yaw.cos(), rise, flat * yaw.sin());
             let speed = burst.speed[0] + (burst.speed[1] - burst.speed[0]) * next();
             let mut spin = || (next() * 2. - 1.) * 6.;
-            let omega = Vector3::new(spin(), spin(), spin());
+            let omega = burst.omega.unwrap_or_else(|| Vector3::new(spin(), spin(), spin()));
             let mut matrix = Matrix4::default();
-            matrix.make_translation(at[0] + away.x * 0.3, at[1] + away.y * 0.3, at[2] + away.z * 0.3);
+            let start = burst.start;
+            matrix.make_translation(at[0] + away.x * start, at[1] + away.y * start, at[2] + away.z * start);
             self.serial = self.serial.wrapping_add(1);
             let nothing = Vector3::default();
             self.queued.push((
                 burst.model,
                 Launch {
                     id: self.serial,
-                    chunk: Chunk { speed, omega, still: false, terrain_collisions: 2., terrain_effect: None, trail: burst.trail, smoke: None },
+                    chunk: Chunk { speed, omega, still: false, terrain_collisions: burst.bounces, terrain_effect: burst.ground, trail: burst.trail, smoke: None },
                     matrix,
                     bounds: flight::Bounds { min: nothing, max: nothing },
                     origin: Vector3::new(at[0], at[1], at[2]),
