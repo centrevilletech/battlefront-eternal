@@ -25,6 +25,14 @@ mod automatically:
   Loose stock archives (such as `cis.lvl`, `tat2.lvl`, `cw.lvl`, `common.bnk`
   or `*.mvs`) normalize to their tree targets so conflicts and load order are
   tracked accurately.
+- **Lua mission scripts:** for Battlefront II (2005) add-on maps and
+  replacement `mission.lvl` mods, compiled Lua 5.0 mission scripts run at
+  runtime inside `rust/bfe-script`, the engine's pure-Rust, sandboxed,
+  deterministic Lua 5.0.3 virtual machine (`#![forbid(unsafe_code)]`; see
+  [docs/scripts.md](scripts.md)). Preparation also runs each add-on's
+  `addme.script` to discover its missions. For Battlefront (2004) add-on maps,
+  compiled Lua 4.0 scripts (`addme.script` and `mission.lvl`) are read during
+  preparation and played on the engine's Conquest rules.
 - **Classic is never touched:** mods prepare beside your prepared library,
   never inside it and never inside your Steam or GOG folder. Flipping
   **CLASSIC ONLY** at the top of Installed or in the Instant Action footer
