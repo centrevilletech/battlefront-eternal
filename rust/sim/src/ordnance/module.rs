@@ -23,10 +23,57 @@ pub(crate) struct OrdnanceOwnerState {
     round_ages: Vec<f64>,
     /// The live 2005 auto turrets' aim and salvo state, beside their items.
     pub(crate) turrets: Vec<crate::items::TurretState>,
+    /// Sequence counter and bounded ring of refused 2005 auto turret throws
+    /// `(sequence, unit_slot, unit_generation)` for HUD notices.
+    deploy_refused_seq: u32,
+    deploy_refused: Vec<(u32, u32, u32)>,
 }
 impl OrdnanceOwnerState {
     pub(crate) const fn new() -> Self {
-        Self { defs: None, water: [false; 2], round_ages: Vec::new(), turrets: Vec::new() }
+        Self {
+            defs: None,
+            water: [false; 2],
+            round_ages: Vec::new(),
+            turrets: Vec::new(),
+            deploy_refused_seq: 0,
+            deploy_refused: Vec::new(),
+        }
+    }
+}
+
+/// Whether `def` is a 2005 portable auto turret item definition.
+pub(crate) fn is_turret_item_in(owner: &OrdnanceOwnerState, def: DefId) -> bool {
+    owner.defs.as_ref().is_some_and(|d| d.turret(def).is_some())
+}
+
+/// Record a refused 2005 auto turret throw for `(unit_slot, unit_generation)`
+/// so both local and online HUDs can show a notice to the thrower.
+pub(crate) fn record_deploy_refused_in(owner: &mut OrdnanceOwnerState, unit_slot: u32, unit_generation: u32) {
+    owner.deploy_refused_seq = owner.deploy_refused_seq.wrapping_add(1);
+    if owner.deploy_refused_seq == 0 {
+        owner.deploy_refused_seq = 1;
+    }
+    if owner.deploy_refused.len() >= 64 {
+        owner.deploy_refused.remove(0);
+    }
+    owner.deploy_refused.push((owner.deploy_refused_seq, unit_slot, unit_generation));
+}
+
+/// Collect refused 2005 turret throws newer than `*cursor`, advancing `*cursor`.
+pub(crate) fn collect_deploy_refused_in(
+    owner: &OrdnanceOwnerState,
+    cursor: &mut u32,
+    out: &mut Vec<(u32, u32)>,
+) {
+    out.clear();
+    if owner.deploy_refused_seq < *cursor {
+        *cursor = 0;
+    }
+    for &(seq, slot, generation) in &owner.deploy_refused {
+        if seq > *cursor {
+            *cursor = seq;
+            out.push((slot, generation));
+        }
     }
 }
 
@@ -1047,6 +1094,33 @@ impl OrdnanceOwnerState {
             d.explosion.resize(i + 1, def.clone());
         }
         d.explosion[i] = def;
+    }
+}
+
+#[cfg(test)]
+mod deploy_refused_tests {
+    use super::{collect_deploy_refused_in, record_deploy_refused_in, OrdnanceOwnerState};
+
+    #[test]
+    fn refused_turret_throws_advance_independent_cursors_and_stay_bounded() {
+        let mut state = OrdnanceOwnerState::new();
+        record_deploy_refused_in(&mut state, 7, 2);
+        record_deploy_refused_in(&mut state, 9, 1);
+        let (mut host_cursor, mut local_cursor) = (0, 0);
+        let mut out = Vec::new();
+        collect_deploy_refused_in(&state, &mut host_cursor, &mut out);
+        assert_eq!(out, [(7, 2), (9, 1)]);
+        // A second reader (local HUD) sees the same entries independently.
+        collect_deploy_refused_in(&state, &mut local_cursor, &mut out);
+        assert_eq!(out, [(7, 2), (9, 1)]);
+        // Nothing new returns empty.
+        collect_deploy_refused_in(&state, &mut host_cursor, &mut out);
+        assert!(out.is_empty());
+        // Ring stays bounded to 64 entries.
+        for i in 0..80 {
+            record_deploy_refused_in(&mut state, i, 1);
+        }
+        assert_eq!(state.deploy_refused.len(), 64);
     }
 }
 

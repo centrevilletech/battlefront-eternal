@@ -138,6 +138,10 @@ pub struct Authority {
     swbf2_contact_seq: u32,
     /// Retained buffer for Battlefront II melee contacts published on schema 8.
     swbf2_contacts: Vec<after::PublishedContact>,
+    /// Read-only cursor into `ordnance.deploy_refused` for refused turret throws.
+    swbf2_deploy_refused_seq: u32,
+    /// Retained buffer for Battlefront II refused turret throws published on schema 8.
+    swbf2_deploy_refused: Vec<(u32, u32)>,
     edge_actions: gen::PlayerActions,
     args: Arguments,
 }
@@ -172,6 +176,8 @@ impl Default for Authority {
             swbf2_powers: Vec::with_capacity(256),
             swbf2_contact_seq: 0,
             swbf2_contacts: Vec::with_capacity(32),
+            swbf2_deploy_refused_seq: 0,
+            swbf2_deploy_refused: Vec::with_capacity(8),
             edge_actions: gen::PlayerActions {
                 entry: gen::IaEntry {
                     actions: Vec::with_capacity(1),
