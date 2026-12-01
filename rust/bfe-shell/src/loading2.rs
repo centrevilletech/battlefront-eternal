@@ -104,7 +104,7 @@ impl LedBar {
 pub struct LoadingColours {
     /// Multiplies the lamp picture.
     pub lamp: [f64; 3],
-    /// The loading word blinks between these two; the title takes the first, opaque.
+    /// The loading word blinks between these two; the title takes `word[0]`, opaque.
     pub word: [[f64; 4]; 2],
     pub tip: [f64; 4],
 }
