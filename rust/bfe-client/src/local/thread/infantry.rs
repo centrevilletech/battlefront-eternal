@@ -50,6 +50,7 @@ impl WorldThread {
                 view.publish(&receiver.own);
             }
             receiver.doors.publish(slot.tick, &slot.doors);
+            super::deliver_world_anim_clocks(slot, receiver);
             observe(receiver);
             self.delivered += 1;
             count += 1;
