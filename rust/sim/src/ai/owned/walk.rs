@@ -498,6 +498,7 @@ impl GroundProbe {
     }
 
     /// The survey drives a body without a limit on its work.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn drive(
         &mut self,
         world: &mut World,

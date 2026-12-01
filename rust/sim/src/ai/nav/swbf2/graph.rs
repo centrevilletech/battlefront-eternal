@@ -995,6 +995,8 @@ impl Swbf2Graph {
 
     /// A local approach stays on its side of a restricted connection. Scope
     /// the separating plane to the corridor so a route can go around its end.
+    // Only the floor survey kept for the route tests asks this now.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn attachment_permitted(&self, home:usize, candidate:usize, point:Vec3, mask:u32)->bool {
         let end=self.hubs[candidate].pos();
         for arc in &self.arcs {

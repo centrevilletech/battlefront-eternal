@@ -73,10 +73,6 @@ impl ProbeKind {
     pub(crate) fn waits(self) -> bool {
         matches!(self, Self::Plan | Self::Step | Self::Leg)
     }
-    /// A soldier waits for this to begin a walk, not to go on with one.
-    pub(crate) fn plans(self) -> bool {
-        matches!(self, Self::Plan | Self::Step)
-    }
     pub(crate) fn slot(self) -> usize {
         match self {
             Self::Plan => 0,
@@ -143,9 +139,6 @@ impl SearchBudget {
         result
     }
 
-    pub fn check(&mut self, test: impl FnOnce() -> Option<bool>) -> Option<bool> {
-        spend_check(&mut self.drives, &mut self.waiting, test)
-    }
 }
 
 /// An answered check costs one credit. One that has to wait costs nothing.

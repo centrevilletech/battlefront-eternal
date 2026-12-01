@@ -582,6 +582,8 @@ impl super::super::route::MapNavigation {
             let dx = wp.x - unit.position.x;
             let dz = wp.z - unit.position.z;
             let h = v8math::hypot(dx, dz);
+            // The launch rises at least as steeply as the 0.7071 (45 degree) lift of the jet-jump node.
+            #[allow(clippy::approx_constant)]
             let dy = v8math::max(wp.y - unit.position.y, 0.7071 * h);
             let mut dir = Vec3::new(dx, dy, dz);
             normalize(&mut dir);
@@ -1208,7 +1210,6 @@ impl super::super::route::MapNavigation {
         self.swbf2.as_mut().unwrap().legs[h.control] = Some(WalkLeg {
             start: origin,
             end,
-            destination: end,
             radius,
             mask,
             arc: None,
@@ -1438,7 +1439,6 @@ impl super::super::route::MapNavigation {
         self.swbf2.as_mut().unwrap().legs[h.control] = Some(WalkLeg {
             start,
             end,
-            destination: h.destination,
             radius,
             mask,
             arc,
@@ -1639,7 +1639,7 @@ impl super::super::route::MapNavigation {
         let anchor = exec.prev;
         let total = self.common.store.paths[path].nodes.len();
         let tail_len = total.saturating_sub(idx);
-        if tail_len < 2 || tail_len > 27 {
+        if !(2..=27).contains(&tail_len) {
             return;
         }
         let mut pts = [Vec3::default(); 32];

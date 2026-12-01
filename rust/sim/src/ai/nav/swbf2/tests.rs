@@ -1105,63 +1105,6 @@ fn spent_route_work_leaves_a_straight_recovery_move() {
     assert_eq!(helper.destination.x, destination.x);
 }
 
-fn check_recovery_after_refusal(moving: bool) {
-    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
-    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
-    let mut unit = make_soldier(1, Vec3::default(), false);
-    let mut h = Swbf2GroundGoto::new(nav.new_control());
-    let mut world = TestWorld::new(2);
-    world.flat = true;
-    let end = Vec3::new(24., 0., 0.);
-    let target = Vec3::new(0., 0., 15.);
-    let path = if moving {
-        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, end, GotoMode::Straight);
-        Some(nav.controls[h.control].executor.as_ref().unwrap().path)
-    } else {
-        None
-    };
-    // A plan that finds no work for a second is refused.
-    world.no_work.push(ProbeKind::Plan);
-    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, target, GotoMode::Route);
-    for tick in 1..=60 {
-        assert!(!h.failed && !nav.controls[h.control].stranded, "tick {tick}");
-        nav.swbf2.as_mut().unwrap().begin_tick(tick);
-        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1. / 60.);
-    }
-    assert!(h.failed && !nav.swbf2_ground_arrived(&h));
-    let leg = nav.swbf2.as_ref().unwrap().legs[h.control].unwrap();
-    if let Some(path) = path {
-        assert_eq!(nav.controls[h.control].executor.as_ref().unwrap().path, path);
-        assert_eq!(leg.end, end);
-    } else {
-        assert!(leg.local && leg.end.z > 0. && leg.end.z < target.z);
-    }
-
-    let dt = 1. / 60.;
-    let mut walking = 0;
-    while nav.control_following(h.control) {
-        assert!(walking < 600);
-        assert_eq!(nav.control_status(h.control, Some(&unit)), 0.);
-        assert_eq!(nav.controls[h.control].stranded_for, 0.);
-        unit.position.x = (unit.position.x + 0.06).min(leg.end.x);
-        unit.position.z = (unit.position.z + 0.06).min(leg.end.z);
-        nav.swbf2_control_update(h.control, dt, &mut unit, &mut world);
-        walking += 1;
-    }
-    assert!((unit.position.x - leg.end.x).hypot(unit.position.z - leg.end.z) <= 1.);
-    if moving {
-        assert!(walking > 300);
-    }
-    let mut stopped = 0;
-    while nav.control_status(h.control, Some(&unit)) == 0. && stopped < 301 {
-        nav.swbf2_control_update(h.control, dt, &mut unit, &mut world);
-        stopped += 1;
-    }
-    assert!((300..=301).contains(&stopped));
-    let status = nav.control_status(h.control, Some(&unit));
-    assert!(crate::ai::owned::tests::soldier_requests_recovery(status),
-            "recovery after {stopped} ticks without an executor (kept leg: {moving})");
-}
 
 #[test]
 fn live_barrier_lookahead_flags_blocked_leg_and_replans_on_next_tick() {
@@ -2692,18 +2635,6 @@ fn an_arc_the_survey_cannot_walk_is_walked_to_a_point_drawn_inside_the_next_hub_
     // Hubs A (0, 0, 0) and B (20, 0, 0, radius 4); the survey finds no walk between them, so the arc's
     // leg is untested. The game walks every arc to a point drawn inside the next hub's disc (drawn again
     // while it lies inside a barrier), not to one fixed point, so a soldier the line stops tries another.
-    struct NoWalk;
-    impl super::walk::Survey for NoWalk {
-        fn floors(&mut self, hub: &super::graph::Swbf2Hub, out: &mut Vec<Vec3>) {
-            out.push(Vec3::new(20. * hub.index as f64, 0., 0.));
-        }
-        fn floor(&mut self, near: Vec3) -> Option<Vec3> {
-            Some(Vec3::new(near.x, 0., near.z))
-        }
-        fn crosses(&mut self, _: Vec3, _: Vec3, _: u8) -> bool {
-            false
-        }
-    }
     let data = json::parse_bytes(
         br#"{"schema":2,"plan":{
             "hubs":[

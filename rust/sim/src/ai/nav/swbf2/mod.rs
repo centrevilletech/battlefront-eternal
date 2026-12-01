@@ -43,7 +43,6 @@ pub enum NavWalkStatus {
 pub(crate) struct WalkLeg {
     pub start: super::math::Vec3,
     pub end: super::math::Vec3,
-    pub destination: super::math::Vec3,
     pub radius: f64,
     pub mask: u32,
     pub arc: Option<usize>,

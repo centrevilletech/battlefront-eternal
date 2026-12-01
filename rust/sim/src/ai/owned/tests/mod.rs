@@ -2,7 +2,6 @@
 //! seats and navigation observations. Test callbacks retain explicit scopes.
 pub(crate) mod phase;
 mod native_phase;
-pub(crate) use native_phase::soldier_requests_recovery;
 
 impl std::ops::Deref for crate::world::owner::World {
     type Target=crate::gen::Store;
