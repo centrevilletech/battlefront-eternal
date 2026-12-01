@@ -80,6 +80,8 @@ pub struct SpaceWorldAnims {
     /// Pre-allocated scratch: the paused groups that place objects, in the
     /// order they apply.
     paused_order: Vec<usize>,
+    /// Pre-allocated scratch: the Space record's clocks in applied form.
+    record_scratch: Vec<(u16, u8, u32)>,
     /// Pre-allocated scratch per object: the group that placed it last this
     /// tick (`usize::MAX` for none).
     placed_by: Vec<usize>,
@@ -227,6 +229,7 @@ impl SpaceWorldAnims {
             hierarchy_disabled: vec![false; n],
             touched: vec![false; n],
             paused_order: Vec::with_capacity(anims.groups.len()),
+            record_scratch: Vec::with_capacity(anims.groups.len()),
             placed_by: vec![usize::MAX; n],
             followable: vec![true; anims.groups.len()],
         }
@@ -286,72 +289,43 @@ impl SpaceWorldAnims {
         }
     }
 
-    /// Evaluates all animated object transforms directly from wire `(state, origin)` group clocks
-    /// at `authority_tick`, populating both `prev_matrix` (at `authority_tick - 1`) and
-    /// `live_matrix` (at `authority_tick`) using the exact same deterministic clip & hierarchy math.
+    /// Places every object as the Space record's `(state, origin)` group
+    /// clocks (in the groups' order) put them at `authority_tick`, and at the
+    /// tick before in `prev_matrix`: the record's clocks in the order
+    /// [`Self::clocks_from_space_record`] gives, then [`Self::sync_from_applied`].
     pub fn sync_from_clocks(
         &mut self,
         clocks: &[(u8, u32)],
         authority_tick: u32,
-        mut collision: Option<&mut CollisionState>,
+        collision: Option<&mut CollisionState>,
+    ) {
+        let mut applied = std::mem::take(&mut self.record_scratch);
+        Self::clocks_from_space_record(clocks, &mut applied);
+        self.sync_from_applied(&applied, authority_tick, collision);
+        self.record_scratch = applied;
+    }
+
+    /// Places every object as `clocks` (from [`Self::applied_clocks`], in
+    /// the order they apply) put them at `authority_tick`, and at the tick
+    /// before in `prev_matrix` (drawing interpolates between them), with the
+    /// same clip and hierarchy math as the server's step; moves the objects'
+    /// moving bodies in `collision` with them.
+    pub fn sync_from_applied(
+        &mut self,
+        clocks: &[(u16, u8, u32)],
+        authority_tick: u32,
+        collision: Option<&mut CollisionState>,
     ) {
         self.sim_tick = authority_tick;
         if self.objects.is_empty() || self.groups.is_empty() {
             return;
         }
-        let apply_at = |this: &mut Self, eval_tick: u32| {
-            for (g, &(state, origin)) in this.groups.iter_mut().zip(clocks.iter()) {
-                match state {
-                    0 => {
-                        g.active = false;
-                        g.paused = false;
-                        g.elapsed_ticks = 0;
-                        g.time_s = 0.0;
-                    }
-                    1 => {
-                        g.active = true;
-                        g.paused = false;
-                        // The ticks since its origin, which wraps as the
-                        // server's own count does; a group heard on the tick
-                        // it started stood at its start the tick before (a
-                        // difference below zero), not a wrapped lifetime on.
-                        let since = eval_tick.wrapping_sub(origin);
-                        g.elapsed_ticks = if since > i32::MAX.unsigned_abs() { 0 } else { since };
-                        g.time_s = (g.elapsed_ticks as f64) * SPACE_FIXED_DT;
-                    }
-                    _ => {
-                        g.active = true;
-                        g.paused = true;
-                        g.elapsed_ticks = origin;
-                        g.time_s = (g.elapsed_ticks as f64) * SPACE_FIXED_DT;
-                    }
-                }
-                // The record's group places its objects at this time.
-                (g.applied_ticks, g.applied_at) = if state == 0 { (0, 0) } else { (g.elapsed_ticks, 1) };
-            }
-            this.hierarchy_disabled.fill(false);
-            this.touched.fill(false);
-            for obj in &mut this.objects {
-                obj.live_matrix = obj.base_matrix;
-                obj.live_inverse = obj.base_inverse;
-            }
-            for paused in [true, false] {
-                for index in 0..this.groups.len() {
-                    let group = &this.groups[index];
-                    if group.active && group.paused == paused {
-                        let t = group.time_s;
-                        this.apply_group(index, t);
-                    }
-                }
-            }
-            this.propagate_hierarchies();
-        };
-        apply_at(self, authority_tick.saturating_sub(1));
+        self.pose_from_clocks(clocks, f64::from(authority_tick.saturating_sub(1)));
         for obj in &mut self.objects {
             obj.prev_matrix = obj.live_matrix;
         }
-        apply_at(self, authority_tick);
-        if let Some(collision) = collision.as_deref_mut() {
+        self.pose_from_clocks(clocks, f64::from(authority_tick));
+        if let Some(collision) = collision {
             self.move_bodies(collision);
         }
     }
