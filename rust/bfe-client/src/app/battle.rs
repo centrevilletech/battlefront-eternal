@@ -3394,7 +3394,19 @@ impl BattleController {
                 );
             }
         }
-        let overlay_active = self.is_overlay_open() || (game_over && !self.scoreboard_ctrl.ended);
+        // A 2005 battle's end display keeps its own clock, whichever screen is drawn.
+        if let (Some(screen), Some(replicas)) = (&mut self.mission_screen, &self.scene.online) {
+            let receiver = match &self.authority {
+                BattleAuthority::InstantAction { receiver, .. } => &**receiver,
+                BattleAuthority::Online { client, .. } => &client.receiver,
+            };
+            screen.observe_end(receiver, &replicas.hud, alpha_interp as f32);
+        }
+        // Once its statistics are due the board takes the screen, for a spectator too, and
+        // opens in the overlays' step.
+        let board_due = !self.scoreboard_ctrl.ended
+            && self.mission_screen.as_ref().and_then(|s| s.end_shown()).is_some_and(|end| end.stats_due());
+        let overlay_active = self.is_overlay_open() || board_due || (game_over && !self.scoreboard_ctrl.ended);
         reset_hud_layer(&mut self.scene.bridge.hud_model.input);
         self.present_leaving();
         // Fades and message lifetimes keep elapsed time when a slow frame
@@ -3407,18 +3419,14 @@ impl BattleController {
         if settings.interface.get_bool("showStats") {
             self.update_stats_line();
         }
-        let board_open = self.scoreboard_ctrl.model.is_open();
+        let board = board_due || self.scoreboard_ctrl.model.is_open();
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
-            screen.observe_end(receiver, &replicas.hud, alpha_interp as f32);
-            let due = screen.end_shown().is_some_and(|end| end.stats_due());
-            if due {
+            if screen.end_shown().is_some_and(|end| end.stats_due()) {
                 view = *screen.end_camera.get_or_insert(view);
             }
             screen.apply_bindings(&settings.interface);
-            // Once the statistics are due the board takes the screen (and opens in the overlays' step).
-            let board = board_open || (due && !self.scoreboard_ctrl.ended);
             (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
