@@ -49,7 +49,7 @@
     "clippy::single_match": 2,
     "clippy::some_filter": 1,
     "clippy::suspicious_assignment_formatting": 1,
-    "clippy::too_many_arguments": 27,
+    "clippy::too_many_arguments": 26,
     "clippy::type_complexity": 26,
     "clippy::unnecessary_cast": 4,
     "clippy::unnecessary_lazy_evaluations": 4,

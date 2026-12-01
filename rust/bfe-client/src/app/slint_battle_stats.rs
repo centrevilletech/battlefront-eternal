@@ -56,9 +56,7 @@ impl BoardArt {
             .collect();
         let words = WORDS
             .iter()
-            .map(|&(key, english)| {
-                (key, catalog.localized(key).unwrap_or(english).to_owned())
-            })
+            .map(|&(key, english)| (key, catalog.localized(key).unwrap_or(english).to_owned()))
             .chain(
                 bfe_battle_ui::scoreboard::PERSONAL
                     .iter()
@@ -189,7 +187,11 @@ impl Plan {
         let inner_left = 1.1 * vw + 2.;
         let inner_right = team_w - inner_left;
         let number = (team_w * 0.11).clamp(34., 90.);
-        let ping_w = if ping { (team_w * 0.13).clamp(56., 96.) } else { 0. };
+        let ping_w = if ping {
+            (team_w * 0.13).clamp(56., 96.)
+        } else {
+            0.
+        };
         let flags = inner_right - number;
         let deaths = flags - number;
         let kills = deaths - number;
@@ -428,7 +430,10 @@ pub(super) fn sync(
             .and_then(|key| art.emblems.get(key));
         let team = Stats2Team {
             name: team_name(side as i32),
-            score: header.map_or(0, |t| t.reinforcements.max(0)).to_string().into(),
+            score: header
+                .map_or(0, |t| t.reinforcements.max(0))
+                .to_string()
+                .into(),
             tone: tone(side as i32),
             emblem: emblem.cloned().unwrap_or_default(),
             has_emblem: emblem.is_some(),
@@ -517,7 +522,11 @@ pub(super) fn sync(
                 let empty = text.is_empty();
                 BattleStatLineModel {
                     label: art.word(award.key, award.label),
-                    value: if empty { "-".into() } else { text.to_uppercase().into() },
+                    value: if empty {
+                        "-".into()
+                    } else {
+                        text.to_uppercase().into()
+                    },
                     empty,
                     tag: SharedString::default(),
                     tag_tone: award.team.filter(|_| !empty).map_or(0, tone),
@@ -529,7 +538,11 @@ pub(super) fn sync(
         sync_rows(&lists.awards_right, &lines[half..]);
     }
 
-    if let Some(subject) = model.subject.as_ref().filter(|_| model.page == BoardPage::Details) {
+    if let Some(subject) = model
+        .subject
+        .as_ref()
+        .filter(|_| model.page == BoardPage::Details)
+    {
         let row = model.lists[usize::from(subject.side == 2)]
             .iter()
             .find(|r| r.slot == subject.slot);
@@ -547,7 +560,11 @@ pub(super) fn sync(
                 let empty = text.is_empty();
                 BattleStatLineModel {
                     label: art.word(entry.key, entry.label),
-                    value: if empty { "-".into() } else { text.to_uppercase().into() },
+                    value: if empty {
+                        "-".into()
+                    } else {
+                        text.to_uppercase().into()
+                    },
                     empty,
                     tag: SharedString::default(),
                     tag_tone: 0,
@@ -612,7 +629,8 @@ pub(super) fn hotspots(battle: &mut BattleController) {
             target,
         ));
     };
-    let within = |panel: Area, part: Area| [panel[0] + part[0], panel[1] + part[1], part[2], part[3]];
+    let within =
+        |panel: Area, part: Area| [panel[0] + part[0], panel[1] + part[1], part[2], part[3]];
     let table = model.page == BoardPage::Table;
     if table {
         for side in [1usize, 2] {
@@ -638,15 +656,24 @@ pub(super) fn hotspots(battle: &mut BattleController) {
                 );
             }
             if model.can_scroll_up() {
-                add(within(panel, plan.up), ScoreboardHitTarget::Scroll { step: -1, side });
+                add(
+                    within(panel, plan.up),
+                    ScoreboardHitTarget::Scroll { step: -1, side },
+                );
             }
             if model.can_scroll_down() {
-                add(within(panel, plan.down), ScoreboardHitTarget::Scroll { step: 1, side });
+                add(
+                    within(panel, plan.down),
+                    ScoreboardHitTarget::Scroll { step: 1, side },
+                );
             }
         }
     }
     if model.page == BoardPage::Players {
-        let end = model.players.len().min(model.player_first + plan.player_shown);
+        let end = model
+            .players
+            .len()
+            .min(model.player_first + plan.player_shown);
         for index in model.player_first..end {
             let y = plan.p_row_y + (index - model.player_first) as f64 * plan.pitch;
             add(
@@ -660,7 +687,11 @@ pub(super) fn hotspots(battle: &mut BattleController) {
     if !done || can_done {
         add(
             plan.left_foot,
-            if done { ScoreboardHitTarget::Done } else { ScoreboardHitTarget::Back },
+            if done {
+                ScoreboardHitTarget::Done
+            } else {
+                ScoreboardHitTarget::Back
+            },
         );
     }
     if table {
@@ -677,26 +708,53 @@ mod tests {
 
     #[test]
     fn the_plan_keeps_every_part_in_the_window_and_its_rows_in_their_lists() {
-        for (w, h) in [(1280., 720.), (1920., 1080.), (2560., 1440.), (1024., 768.), (1600., 1200.)] {
+        for (w, h) in [
+            (1280., 720.),
+            (1920., 1080.),
+            (2560., 1440.),
+            (1024., 768.),
+            (1600., 1200.),
+        ] {
             for ping in [false, true] {
                 let plan = Plan::new(w, h, ping);
                 for area in [
-                    plan.tabs, plan.teams[0], plan.teams[1], plan.awards, plan.subject, plan.sheet,
-                    plan.medals, plan.players, plan.left_foot, plan.mid_foot, plan.right_foot,
+                    plan.tabs,
+                    plan.teams[0],
+                    plan.teams[1],
+                    plan.awards,
+                    plan.subject,
+                    plan.sheet,
+                    plan.medals,
+                    plan.players,
+                    plan.left_foot,
+                    plan.mid_foot,
+                    plan.right_foot,
                 ] {
                     let [x, y, width, height] = area;
-                    assert!(x >= 0. && y >= 0. && width > 0. && height > 0., "{w}x{h} {area:?}");
-                    assert!(x + width <= w + 0.01 && y + height <= h + 0.01, "{w}x{h} {area:?}");
+                    assert!(
+                        x >= 0. && y >= 0. && width > 0. && height > 0.,
+                        "{w}x{h} {area:?}"
+                    );
+                    assert!(
+                        x + width <= w + 0.01 && y + height <= h + 0.01,
+                        "{w}x{h} {area:?}"
+                    );
                 }
                 assert!(plan.teams[0][1] + plan.teams[0][3] <= plan.awards[1]);
                 assert!(plan.awards[1] + plan.awards[3] <= plan.left_foot[1]);
                 assert!(plan.shown >= 8, "{w}x{h}: {} rows", plan.shown);
                 assert!(plan.row_y + plan.shown as f64 * plan.pitch <= plan.down[1] + 0.01);
-                assert!(plan.p_row_y + plan.player_shown as f64 * plan.pitch <= plan.p_down[1] + 0.01);
+                assert!(
+                    plan.p_row_y + plan.player_shown as f64 * plan.pitch <= plan.p_down[1] + 0.01
+                );
                 // The name keeps room beside the numbers.
                 assert!(plan.columns[0][1] > 80., "{w}x{h}: {:?}", plan.columns);
                 for pair in plan.columns.windows(2) {
-                    assert!(pair[0][0] + pair[0][1] <= pair[1][0] + 0.01, "{:?}", plan.columns);
+                    assert!(
+                        pair[0][0] + pair[0][1] <= pair[1][0] + 0.01,
+                        "{:?}",
+                        plan.columns
+                    );
                 }
             }
         }
