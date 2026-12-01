@@ -328,6 +328,12 @@ impl StartupContentState {
             .is_file()
             .then_some(tools_dir.as_path());
 
+        // A re-preparation whose core was done when the app closed (or was ended, or the computer
+        // went off) is finished now, as PLAY NOW would have: the core recorded as complete, swapped
+        // in, the menu next, the optional work left for the menu.
+        if let Some(state) = Self::finish_staged_core(store) {
+            return state;
+        }
         // Clean up any leftover sibling staging folders from an interrupted re-preparation.
         bfe_desktop::reprepare::cleanup_stale_staging(&store.paths.managed_content_dir);
         if let Some(dir) = store
@@ -400,7 +406,11 @@ impl StartupContentState {
                     // A 2005 preparation stopped before it finished continues by itself, as a 2004
                     // one does: its copy is checked and prepared without a question, then the
                     // menu opens with both games.
-                    if swbf2.continues() {
+                    // (One the player left to the menu's background work, PLAY NOW with both games, is
+                    // continued there instead.)
+                    if swbf2.continues()
+                        && !super::optional_later::queued_for(&store.paths.user_data, &content.dir, bfe_family::GameFamily::Swbf2)
+                    {
                         let mut setup = super::first_run::Setup::confirm_games(Vec::new(), swbf2.installs, store);
                         setup.resume = true;
                         setup.only = Some(bfe_family::GameFamily::Swbf2);
@@ -462,6 +472,40 @@ impl StartupContentState {
         }
     }
 
+    /// The first staging folder beside the libraries this program knows whose core is done
+    /// ([`bfe_desktop::reprepare::CORE_DONE_FILE`]), started on its short finishing run.
+    fn finish_staged_core(store: &mut AppSettingsStore) -> Option<Self> {
+        let mut roots = vec![store.paths.managed_content_dir.clone()];
+        roots.extend(store.desktop.chosen_content_dir.as_deref().or(store.desktop.content_dir.as_deref()).map(PathBuf::from));
+        roots.dedup();
+        for root in roots {
+            for (stage, record) in bfe_desktop::reprepare::take_finished_cores(&root) {
+                let Some(family) = bfe_family::GameFamily::parse(&record.family) else { continue };
+                let target = PathBuf::from(&record.target);
+                let game = PathBuf::from(&record.game);
+                eprintln!(
+                    "game content: finishing {} in {} (its core was done when the app last closed; try {})",
+                    family.as_str(), stage.display(), record.tries,
+                );
+                let queue = super::first_run::PrepQueue {
+                    running: family,
+                    resumed: true,
+                    deferring: true,
+                    rebuild_beside: true,
+                    staging: Some(stage),
+                    back: Some(target.clone()),
+                    book: super::pace::load_book(&store.paths.user_data),
+                    ..Default::default()
+                };
+                match Self::start_games(queue, &game, &target, store) {
+                    Ok(state) => return Some(state),
+                    Err(error) => eprintln!("game content: could not finish the staged {}: {error}", family.as_str()),
+                }
+            }
+        }
+        None
+    }
+
     /// Starts a background [`PrepareSession`] from `game_dir` into `target_dir`.
     ///
     /// ## Background Preparation Pipeline
@@ -499,10 +543,21 @@ impl StartupContentState {
             let stage = bfe_desktop::reprepare::create_staging_dir(target_dir, family)?;
             queue.staging = Some(stage);
         }
+        // A preparation that starts by itself on content whose optional work PLAY NOW left for
+        // later (the app closed while the menu finished it) records the core again and opens the
+        // game; the menu carries on with the rest. One the player asks for runs in full.
+        if !queue.deferring && !queue.from_manage
+            && super::optional_later::pending_for(&store.paths.user_data, target_dir, family)
+        {
+            eprintln!("preparation: {} has optional work left for later; recording the core and opening the game", family.as_str());
+            queue.deferring = true;
+        }
         // After a sound stage the system ended, the stage runs narrower; at the floor the
         // Enhanced sound is left out for now and the game plays the Classic sound.
         let mut width = 1.;
-        if store.desktop.enhanced_sound != Some(false) {
+        // A run that only records the finished core (PLAY NOW) has no sound stage: the record a
+        // slow stage left is kept for the runs that do.
+        if store.desktop.enhanced_sound != Some(false) && !queue.deferring {
             match sound_stage::next(&store.paths.user_data) {
                 Next::Width(w) => width = w,
                 Next::LeaveOut => {
@@ -510,10 +565,19 @@ impl StartupContentState {
                     store.desktop.enhanced_sound = Some(false);
                     queue.sound_left_out = true;
                 }
+                Next::TooSlow => {
+                    eprintln!("Enhanced sound left out for now: the last sound stage was far too slow and was stopped");
+                    store.desktop.enhanced_sound = Some(false);
+                    queue.sound_left_out = true;
+                    queue.sound_too_slow = true;
+                }
             }
         }
         let write_dir = queue.staging.as_deref().unwrap_or(target_dir);
         let mut options = super::first_run::options_for(family, game_dir, write_dir, store, false);
+        if queue.deferring {
+            options.env.insert("BFE_DEFER_EXTRAS".into(), "1".into());
+        }
         if queue.from_manage && queue.resumed {
             options.env.insert("BFE_VERIFY_OUTPUTS".into(), "1".into());
         }
@@ -530,7 +594,7 @@ impl StartupContentState {
             Ok(session) => session,
             Err(err) => {
                 if let Some(stage) = queue.staging.take() {
-                    let _ = std::fs::remove_dir_all(stage);
+                    bfe_desktop::reprepare::discard_staging(&stage);
                 }
                 return Err(err);
             }
@@ -669,12 +733,133 @@ impl StartupContentState {
         }
         // The time left the screen shows moves steadily from frame to frame.
         let now = Instant::now();
+        if changed || queue.heard.is_none() {
+            queue.heard = Some(now);
+        }
+        // PLAY NOW: once the stopped tools have exited (and the 2005 tree's lock with them), a
+        // short run records the finished core as complete, the optional work left for later.
+        if queue.play_now {
+            if session.exited() {
+                let Some(game) = latest.game.as_ref().map(PathBuf::from) else {
+                    let mut setup = super::first_run::Setup::failure(plain_failure("Preparation ended without a completion event"), None, latest.logs.clone());
+                    setup.back = queue.back.clone();
+                    *self = Self::FirstRun(Box::new(setup));
+                    return None;
+                };
+                let target = target_dir.clone();
+                let mut queue = std::mem::take(queue);
+                let back = queue.back.clone();
+                // The games chosen after this one are prepared in the background in the menus
+                // (a re-preparation beside the library leaves them to YOUR GAME CONTENT).
+                let core_done = super::first_run::core_ready(latest);
+                let mut later: Vec<(bfe_family::GameFamily, PathBuf)> = queue.next.drain(..).map(|(f, g, _)| (f, g)).collect();
+                if !core_done {
+                    // PLAY NOW with an earlier game ready: this one goes to the background too.
+                    later.insert(0, (queue.running, game.clone()));
+                }
+                if queue.staging.is_none() {
+                    for (family, copy) in &later {
+                        super::optional_later::queue_game(&store.paths.user_data, &target, *family, copy);
+                        store.desktop.set_game_dir_for(*family, Some(copy.to_string_lossy().into_owned()));
+                    }
+                } else if !later.is_empty() {
+                    eprintln!("preparation: PLAY NOW leaves {} for YOUR GAME CONTENT",
+                        later.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", "));
+                }
+                if !later.is_empty() {
+                    eprintln!("preparation: {} continue in the background in the menus",
+                        later.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", "));
+                }
+                if !core_done {
+                    // Nothing of this game to record: the menu opens with the games already ready.
+                    if let Some(stage) = queue.staging.take() {
+                        bfe_desktop::reprepare::discard_staging(&stage);
+                    }
+                    store.desktop.preparing_content_dir = None;
+                    let _ = store.save_desktop();
+                    record_sound_update(&target, store);
+                    *self = Self::Ready(target.clone());
+                    return Some(target);
+                }
+                let _ = store.save_desktop();
+                queue.play_now = false;
+                queue.deferring = true;
+                queue.resumed = true;
+                queue.shown_left = None;
+                queue.heard = None;
+                queue.shown_moved = None;
+                queue.promised = None;
+                queue.slow = super::first_run::Slow::No;
+                eprintln!("preparation: PLAY NOW, recording the finished core of {} as complete", queue.running.as_str());
+                match Self::start_games(queue, &game, &target, store) {
+                    Ok(state) => *self = state,
+                    Err(error) => {
+                        let mut setup = super::first_run::Setup::failure(plain_failure(&error), Some(game), Vec::new());
+                        setup.back = back;
+                        *self = Self::FirstRun(Box::new(setup));
+                    }
+                }
+            }
+            return None;
+        }
         let work = super::first_run::work(latest, queue.running, Some(&queue.book));
         // The steady countdown starts once the tools have planned the work: before that there is
         // no estimate to hold to.
         let planned = work.measured && work.left > 0.;
+        let before = queue.shown_left.map(|shown| shown.left);
         queue.shown_left = super::first_run::keep_shown(queue.shown_left, planned.then_some(work.left), now);
         let shown = queue.shown_left.map_or(work.left, |shown| shown.left);
+        // Whether the run keeps its word: the time it first promised, whether the time left shown
+        // still counts down, and when the tools last reported anything.
+        match (before, queue.shown_left.map(|shown| shown.left)) {
+            (Some(before), Some(after)) if after < before - 1e-3 => queue.shown_moved = Some(now),
+            (None, Some(_)) => queue.shown_moved = Some(now),
+            _ => {}
+        }
+        if planned && queue.promised.is_none() {
+            queue.promised = Some(work.elapsed + shown);
+        }
+        if !queue.deferring && !latest.complete && latest.finished_at.is_none() {
+            let quiet = queue.heard.map_or(0., |at| now.duration_since(at).as_secs_f64());
+            let held = queue.shown_moved.map_or(0., |at| now.duration_since(at).as_secs_f64());
+            let slow = super::first_run::judge_slow(quiet, work.elapsed, queue.promised, held, planned);
+            if slow != queue.slow {
+                let running: Vec<_> = work.running.iter().map(|step| step.id.as_str()).collect();
+                let line = format!(
+                    "preparation: {} after {:.0} s ({:.1}% done; first promised {:.0} s; time left shown {:.0} s, held {:.0} s; last report {:.0} s ago; running: {}; core done: {})",
+                    match slow {
+                        super::first_run::Slow::No => "back on time",
+                        super::first_run::Slow::Overrun => "taking longer than expected",
+                        super::first_run::Slow::Stalled => "no progress reported",
+                    },
+                    work.elapsed, work.fraction * 100., queue.promised.unwrap_or(0.), shown, held, quiet,
+                    if running.is_empty() { "nothing".to_string() } else { running.join(", ") },
+                    super::first_run::core_ready(latest),
+                );
+                eprintln!("{line}");
+                session.note(&line);
+                queue.slow = slow;
+            }
+            if queue.slow != super::first_run::Slow::No {
+                sound.slow(&latest.steps);
+            }
+        }
+        // The core is done: from now on no close, kill or power cut may cost it. A re-preparation's
+        // staging folder says so in itself (no cleanup removes it, the next start finishes it); a
+        // preparation in place leaves the optional work for later, so the next start records the
+        // core and opens the menu as PLAY NOW does.
+        if !queue.core_marked && !queue.deferring && super::first_run::core_ready(latest) {
+            queue.core_marked = true;
+            match (&queue.staging, latest.game.as_deref()) {
+                (Some(stage), Some(game)) => {
+                    match bfe_desktop::reprepare::mark_core_done(stage, queue.running, Path::new(game), target_dir) {
+                        Ok(()) => session.note("core done: the staging folder is kept whatever happens next"),
+                        Err(error) => eprintln!("preparation: could not mark the finished core in {}: {error}", stage.display()),
+                    }
+                }
+                _ => super::optional_later::remember(&store.paths.user_data, target_dir, queue.running),
+            }
+        }
         if work.known {
             queue.shown_fraction = queue.shown_fraction.max(work.fraction.min(0.999));
         }
@@ -734,7 +919,7 @@ impl StartupContentState {
                 if let Err(err) = bfe_desktop::reprepare::commit_staged_family(
                     &stage_dir, &ready, family, tools_opt,
                 ) {
-                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    bfe_desktop::reprepare::discard_staging(&stage_dir);
                     let mut setup = super::first_run::Setup::failure(err, None, latest.logs.clone());
                     setup.back = queue.back.clone();
                     *self = Self::FirstRun(Box::new(setup));
@@ -742,6 +927,13 @@ impl StartupContentState {
                 }
             }
             queue.done.push(family);
+            super::optional_later::unqueue(&store.paths.user_data, &ready, family);
+            // What is left for later: the menu finishes it ([`super::optional_later`]).
+            if queue.deferring {
+                super::optional_later::remember(&store.paths.user_data, &ready, family);
+            } else {
+                super::optional_later::forget(&store.paths.user_data, &ready, family);
+            }
             if family == bfe_family::GameFamily::Swbf1 {
                 store.desktop.chosen_content_dir = Some(ready.to_string_lossy().into_owned());
             }
@@ -805,7 +997,7 @@ impl StartupContentState {
         // Surface preparation failures or cancellations on the loader screen.
         let msg = super::first_run::failure_message_for(write_dir, family, latest);
         if let Some(stage_dir) = queue.staging.take() {
-            let _ = std::fs::remove_dir_all(stage_dir);
+            bfe_desktop::reprepare::discard_staging(&stage_dir);
         }
         let back = queue.back.clone();
         let game = latest.game.as_ref().map(PathBuf::from);
@@ -846,6 +1038,34 @@ impl StartupContentState {
         None
     }
 
+    /// PLAY NOW: once every core step is done, the optional work stops and the game starts with
+    /// what is ready. The tools are stopped here; [`Self::poll`] starts the short run that records
+    /// the core as complete once they have exited, in the same folder (a re-preparation's staging
+    /// folder too, which is then swapped in as usual). True once the game is on its way (and
+    /// then any later call does nothing); false, doing nothing, while the core is not done.
+    pub fn play_now(&mut self) -> bool {
+        let Self::Preparing { session, latest, queue, sound, .. } = self else {
+            return false;
+        };
+        // Already on the way into the game: nothing more to do, and nothing to cancel either.
+        if queue.play_now || queue.deferring {
+            return true;
+        }
+        // The core of this game is done, or an earlier game of the queue is ready (a first run:
+        // this one then continues in the background).
+        if !super::first_run::core_ready(latest) && !super::first_run::earlier_game_ready(queue) {
+            return false;
+        }
+        session.note("PLAY NOW: stopping the optional work; the finished core is recorded as complete next");
+        eprintln!("preparation: PLAY NOW with the core of {} done", queue.running.as_str());
+        session.cancel();
+        // The player stopped it: no record, unless the stage was far too slow, which the next
+        // automatic run should not walk into again.
+        sound.stop();
+        queue.play_now = true;
+        true
+    }
+
     /// Cancels an active preparation cleanly, removing any beside-and-swap staging
     /// folder so the existing library stays untouched and playable.
     /// Returns `(back_content_root, from_manage, had_staging)`.
@@ -863,10 +1083,10 @@ impl StartupContentState {
             return None;
         };
         session.cancel();
-        sound.finish();
+        sound.stop();
         let had_staging = queue.staging.is_some();
         if let Some(stage_dir) = queue.staging.take() {
-            let _ = std::fs::remove_dir_all(stage_dir);
+            bfe_desktop::reprepare::discard_staging(&stage_dir);
         }
         if had_staging {
             store.desktop.preparing_content_dir = None;

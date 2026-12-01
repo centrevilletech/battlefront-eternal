@@ -1166,6 +1166,17 @@ pub fn battle_digest(root: &Path, family: GameFamily, query: &str) -> Result<Str
     digest
 }
 
+/// The play digest and parts of a 2004 battle (`fingerprint::play::hello_field`), which a
+/// client of this version sends beside its released digest: None for a 2005 battle, or when it
+/// cannot be computed (the released digest still admits as released).
+pub fn battle_play(root: &Path, family: GameFamily, query: &str) -> Option<serde_json::Value> {
+    if family != GameFamily::Swbf1 {
+        return None;
+    }
+    let files = DirFiles::from_resolved_root(root, family);
+    fingerprint::play::hello_field(&files, query).ok()
+}
+
 /// Where a 2005 battle's content is read and with which query: the 2005
 /// content folder, and the battle query naming the bare map. A standalone
 /// 2005-marked folder is already that folder and is not nested a second time.

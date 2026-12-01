@@ -901,6 +901,7 @@ impl LocalDedicatedServer {
 
         // Compute the 64-hex content fingerprint for the active map query (`fingerprint::hash`).
         let fp = crate::config::battle_digest(&checked.root, checked.family, &active_query)?;
+        let play = crate::config::battle_play(&checked.root, checked.family, &active_query);
         let content_id = config.content.clone().unwrap_or_else(|| fp.clone());
         let max_players = config.max_players.unwrap_or(64);
         let max_per_addr = config.max_players_per_address.unwrap_or(8);
@@ -923,6 +924,7 @@ impl LocalDedicatedServer {
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
                 udp.battle_mod = battle_mod.clone();
+                udp.play = play.clone();
                 udp
             })
         };
@@ -931,6 +933,7 @@ impl LocalDedicatedServer {
                 let mut u = port.udp.lock().map_err(|_| "previous game port unavailable")?;
                 u.content = content_id.clone();
                 u.fingerprint = fp.clone();
+                u.play = play.clone();
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
                 u.battle_mod = battle_mod.clone();
@@ -1167,6 +1170,7 @@ impl LocalDedicatedServer {
                 let mut u = port.udp.lock().map_err(|_| "previous game port unavailable")?;
                 u.content = content_id.clone();
                 u.fingerprint = fp.clone();
+                u.play = None;
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
                 u.battle_mod = battle_mod.clone();

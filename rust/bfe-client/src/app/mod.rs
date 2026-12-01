@@ -48,6 +48,7 @@ mod slint_pictures;
 mod slint_setup;
 mod slint_ui;
 mod sound_repair;
+mod optional_later;
 mod sound_stage;
 mod slint_options;
 mod slint_mp;
@@ -435,6 +436,9 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         host_controller,
         host_watch: host_watch::HostWatch::default(),
         sound_session: None,
+        later: None,
+        later_resting: false,
+        later_reload: None,
         sound_content: None,
         menu_after_add: false,
         updates,
@@ -540,6 +544,41 @@ fn open_page(url: &str) {
     }
 }
 
+/// The command that shows a folder in the system's file browser: Explorer on Windows, Finder on
+/// macOS, the desktop's own file manager elsewhere.
+fn folder_command(dir: &Path) -> std::process::Command {
+    #[cfg(target_os = "windows")]
+    let mut command = std::process::Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("/usr/bin/open");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(dir);
+    command
+}
+
+/// Opens a folder in the system's file browser.
+fn open_folder(dir: &Path) {
+    let _ = folder_command(dir).spawn();
+}
+
+thread_local! {
+    /// The clipboard COPY DETAILS writes to, kept for the program's life: on Linux a clipboard's
+    /// text is served by its owner and would vanish with it.
+    static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts `text` on the system clipboard; whether it took.
+fn copy_text(text: &str) -> bool {
+    CLIPBOARD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = arboard::Clipboard::new().ok();
+        }
+        slot.as_mut().is_some_and(|clipboard| clipboard.set_text(text.to_string()).is_ok())
+    })
+}
+
 /// Whether a content folder was prepared by this version of the importers.
 fn content_is_current(dir: &Path) -> bool {
     bfe_desktop::prepare::checkout_content_version().is_ok_and(|version| {
@@ -571,6 +610,13 @@ struct StandaloneWindowApp {
     /// The hosted server's status as the Host Server screen last read it.
     host_watch: host_watch::HostWatch,
     sound_session: Option<bfe_desktop::prepare::PrepareSession>,
+    /// The optional work PLAY NOW left for later, running while the player is in the menus.
+    later: Option<optional_later::Later>,
+    /// The optional work ended without finishing this session (or was far too slow before): the
+    /// menu does not start it again until the next start.
+    later_resting: bool,
+    /// A game prepared in the background is in: the menu reloads with it once, at the main menu.
+    later_reload: Option<PathBuf>,
     sound_content: Option<PathBuf>,
     /// ADD A GAME opened the first run from the main menu: when the menus are loaded again,
     /// they open on the main menu, not on the title screen.
@@ -990,6 +1036,8 @@ impl StandaloneWindowApp {
     /// offers CHECK MY CONTENT, REPAIR CONTENT, ADD ENHANCED SOUND, or a safe
     /// beside-and-swap rebuild of either or both games.
     pub(crate) fn open_game_content(&mut self, notice: Option<String>) {
+        // The optional work running in the menus stops first: this page reads the folders it writes.
+        self.later = None;
         let content = self
             .shell
             .as_ref()
@@ -1053,7 +1101,154 @@ impl StandaloneWindowApp {
     /// Cancels an active content preparation subprocess, deletes any staging
     /// folder so the existing library remains playable, and returns to YOUR
     /// GAME CONTENT or the Main Menu.
+    /// The optional work PLAY NOW left for later ([`optional_later`]): runs at a low priority while
+    /// the player is in the menus, stops when they leave them (a battle, a replay, the start-up
+    /// screens), and is told on the main menu's update line.
+    fn step_optional_later(&mut self) {
+        let content = self.shell.as_ref().and_then(|shell| shell.content_dir.clone());
+        let in_menus = matches!(self.state, AppState::Shell)
+            && self.sound_session.is_none()
+            && self.sound_content.is_none()
+            && !self.in_battle;
+        if !in_menus {
+            if let Some(later) = self.later.take() {
+                later.session.note("paused: the menus were left; the next visit to the menus continues it");
+                eprintln!("optional work: paused ({} left the menus)", later.family.as_str());
+            }
+            return;
+        }
+        if let Some(later) = &mut self.later {
+            let Some(finished) = later.poll() else {
+                // Silent as long as a stalled preparation: stopped, and not started by itself
+                // again (the sound stage's record says it was far too slow).
+                let quiet = later.heard.elapsed().as_secs_f64();
+                if quiet >= first_run::STALL_SECONDS {
+                    later.session.note(&format!("no progress reported for {quiet:.0} s: stopped; not started by itself again"));
+                    eprintln!("optional work: {} reported nothing for {quiet:.0} s; stopped", later.family.as_str());
+                    if later.latest.steps.iter().any(|s| s.id.starts_with("audio:") && s.status == "running") {
+                        sound_stage::record_slow(&self.settings.paths.user_data);
+                    }
+                    self.later = None;
+                    self.later_resting = true;
+                }
+                return;
+            };
+            let (family, folder, whole) = (later.family, later.content.clone(), later.whole);
+            self.later = None;
+            if finished && whole {
+                // The queued game's core is in: it joins the menu (reloaded once, at the main
+                // menu), and its optional work follows in the background like the first game's.
+                eprintln!("optional work: {} prepared in the background; the menu shows it next", family.as_str());
+                optional_later::unqueue(&self.settings.paths.user_data, &folder, family);
+                optional_later::remember(&self.settings.paths.user_data, &folder, family);
+                self.later_reload = Some(folder);
+            } else if finished {
+                eprintln!("optional work: {} finished in the background", family.as_str());
+                optional_later::forget(&self.settings.paths.user_data, &folder, family);
+                startup::record_sound_update(&folder, &self.settings);
+            } else {
+                eprintln!("optional work: {} ended without finishing; tried again next start", family.as_str());
+                self.later_resting = true;
+            }
+            return;
+        }
+        let Some(content) = content else {
+            return;
+        };
+        // A queued game that is in now joins the menu: once, at the main menu with nothing open.
+        if self.later_reload.is_some() {
+            let at_main = self.shell.as_ref().is_some_and(|shell| {
+                shell.app.popup.is_none() && matches!(shell.app.current_screen(), ScreenId::Main)
+            });
+            if at_main {
+                if let Some(folder) = self.later_reload.take() {
+                    eprintln!("optional work: reloading the menu with the game prepared in the background");
+                    self.menu_after_add = true;
+                    self.state = AppState::StartupLoader(StartupContentState::Ready(folder));
+                }
+            }
+            return;
+        }
+        if self.later_resting {
+            return;
+        }
+        let user_data = self.settings.paths.user_data.clone();
+        // A queued game first (the player chose it), its core only; then the optional work of a game:
+        // every optional step not done yet: the Enhanced sound, the 2004 textures.
+        let (family, game, whole) = if let Some((family, game)) = optional_later::queued(&user_data, &content).first().cloned() {
+            (family, game, true)
+        } else {
+            let Some(family) = optional_later::pending(&user_data, &content).first().copied() else {
+                return;
+            };
+            let Some(game) = self.settings.desktop.game_dir_for(family).map(PathBuf::from) else {
+                self.later_resting = true;
+                return;
+            };
+            (family, game, false)
+        };
+        let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
+        // A sound stage that was far too slow here is not tried again by itself; the rest of the
+        // optional work (the 2004 textures) still is.
+        if !whole && sound_stage::was_slow(&user_data) {
+            options.enhanced_sound = false;
+        }
+        options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
+        options.env.insert(if whole { "BFE_DEFER_EXTRAS" } else { "BFE_KEEP_COMPLETE" }.into(), "1".into());
+        let log = self.settings.paths.prepare_log_file.with_file_name(optional_later::LOG);
+        match bfe_desktop::prepare::PrepareSession::start_with_timings(options, None, Some(log)) {
+            Ok(session) => {
+                eprintln!("optional work: {} continues in the background{}", family.as_str(), if whole { " (whole game)" } else { "" });
+                let latest = bfe_desktop::prepare::create_snapshot();
+                self.later = Some(optional_later::Later { session, latest, family, content, heard: Instant::now(), whole });
+            }
+            Err(error) => {
+                eprintln!("optional work: {} could not start: {error}", family.as_str());
+                self.later_resting = true;
+            }
+        }
+    }
+
+    /// A button of the preparing screen, by its place in the row.
+    pub(crate) fn preparing_action(&mut self, index: usize) {
+        let action = match &self.state {
+            AppState::StartupLoader(StartupContentState::Preparing { latest, queue, .. }) => {
+                first_run::preparing_actions(latest, queue).get(index).map(|(_, action)| *action)
+            }
+            _ => None,
+        };
+        match action {
+            Some(first_run::PrepAction::PlayNow | first_run::PrepAction::Cancel) => self.cancel_preparing(),
+            Some(first_run::PrepAction::CopyDetails) => {
+                let log = self.settings.paths.prepare_log_file.clone();
+                if let AppState::StartupLoader(StartupContentState::Preparing { latest, queue, target_dir, .. }) = &mut self.state {
+                    let text = first_run::preparation_details(latest, queue, target_dir, &log);
+                    if copy_text(&text) {
+                        queue.copied = Some(Instant::now());
+                    } else {
+                        eprintln!("preparation: the clipboard could not be written; opening the log's folder instead");
+                        if let Some(dir) = log.parent() {
+                            open_folder(dir);
+                        }
+                    }
+                }
+            }
+            Some(first_run::PrepAction::OpenLogs) => {
+                if let Some(dir) = self.settings.paths.prepare_log_file.parent() {
+                    open_folder(dir);
+                }
+            }
+            None => {}
+        }
+    }
+
     pub(crate) fn cancel_preparing(&mut self) {
+        // With the core done, stopping keeps it: the optional work waits and the game starts.
+        if let AppState::StartupLoader(loader) = &mut self.state {
+            if loader.play_now() {
+                return;
+            }
+        }
         let result = match &mut self.state {
             AppState::StartupLoader(loader) => loader.cancel_preparing(&mut self.settings),
             _ => None,
@@ -1080,6 +1275,7 @@ impl StandaloneWindowApp {
     /// plays from, and the menu comes back with that content loaded again; BACK TO MENU leaves
     /// without a change. No restart.
     pub(crate) fn add_game(&mut self, family: bfe_family::GameFamily) {
+        self.later = None;
         let content = self
             .host_controller
             .lock()
@@ -2414,6 +2610,7 @@ impl StandaloneWindowApp {
             self.updates.set_in_battle(in_battle);
         }
         self.poll_pad(event_loop, now);
+        self.step_optional_later();
         if let Some(progress) = self.sound_session.as_ref().and_then(|s| s.events.try_iter().last()) {
             if matches!(progress.status.as_str(), "done" | "failed" | "cancelled") {
                 self.sound_session = None;
@@ -3116,8 +3313,19 @@ impl StandaloneWindowApp {
                     }
                     _ => {}
                 }
+                // `BFE_GATE_PLAY_NOW=1`: PLAY NOW as soon as the core is done, as a player would.
+                let play_now = std::env::var("BFE_GATE_PLAY_NOW").is_ok_and(|v| v == "1")
+                    && matches!(&self.state, AppState::StartupLoader(StartupContentState::Preparing { latest, queue, .. })
+                        if first_run::core_ready(latest) && !queue.play_now && !queue.deferring);
+                if play_now {
+                    gate.save_shell_shot(shell, "00-first-run-play-now.png")?;
+                    eprintln!("[gate] PLAY NOW at core done");
+                }
                 if let Some(index) = press {
                     self.first_run_action(index);
+                }
+                if play_now {
+                    self.cancel_preparing();
                 }
             }
             // A preparation stopped before it finished continues by itself once its copies are
@@ -3219,8 +3427,15 @@ impl StandaloneWindowApp {
                         // and what the version before this one asked for (app/updates.rs).
                         {
                             let line = self.updates.menu_line();
+                            // The optional work running in the background has the line while the
+                            // updater has nothing to say.
+                            let later = self.later.as_ref().map(optional_later::Later::note);
+                            let line = match later {
+                                Some(note) if line.is_empty() || line == "UP TO DATE" => note,
+                                _ => line.to_string(),
+                            };
                             if shell.update_line != line {
-                                shell.update_line = line.to_string();
+                                shell.update_line = line;
                             }
                             self.updates.refresh_popup(&mut shell.app.popup);
                             let free = shell.app.popup.is_none()
@@ -4084,5 +4299,37 @@ impl Drop for StandaloneWindowApp {
         if let Some(window) = &self.window {
             self.display_mode.restore(window);
         }
+    }
+}
+
+#[cfg(test)]
+mod preparing_help_tests {
+    use super::*;
+
+    /// OPEN LOG FOLDER starts the system's own file browser on the logs folder.
+    #[test]
+    fn open_log_folder_names_the_system_file_browser_and_the_folder() {
+        let dir = Path::new("logs-folder");
+        let command = folder_command(dir);
+        let expected = if cfg!(target_os = "windows") {
+            "explorer.exe"
+        } else if cfg!(target_os = "macos") {
+            "/usr/bin/open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(command.get_program(), expected);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [dir.as_os_str()]);
+    }
+
+    /// COPY DETAILS' text reaches the system clipboard and reads back the same (needs a desktop
+    /// session: run it with `--ignored` where one exists, under Wine with a display for Windows).
+    #[test]
+    #[ignore = "needs a desktop clipboard"]
+    fn copy_details_text_reaches_the_system_clipboard() {
+        let text = "Battlefront Eternal preparation details\nLog file: C:\\Users\\Player\\AppData\\Roaming\\Battlefront Eternal\\logs\\prepare.log\nline two";
+        assert!(copy_text(text), "the clipboard could not be written");
+        let read = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text());
+        assert_eq!(read.map(|t| t.replace("\r\n", "\n")).ok().as_deref(), Some(text));
     }
 }

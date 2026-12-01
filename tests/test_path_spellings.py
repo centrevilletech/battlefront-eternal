@@ -74,6 +74,12 @@ ALLOWED = {
         "shown() spells paths for log lines only",
     ("ktx2", "return str(path)"):
         "shown() spells paths for log lines only",
+    ("prepare", "os.fspath(texture_copies)"):
+        "the run's shared texture folder, handed to the tools it runs in "
+        "their environment and never written into a prepared file",
+    ("prepare", "os.fspath(compiled)"):
+        "the run's compiled-code folder, handed to the tools it runs in "
+        "their environment and never written into a prepared file",
     ("prepare", '"game": str(GAME)'):
         "the preparation state records this machine's absolute game "
         "folder, compared only when resuming on the same machine",

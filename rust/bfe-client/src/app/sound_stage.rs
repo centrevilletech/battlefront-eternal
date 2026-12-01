@@ -23,9 +23,17 @@ pub const FLOOR: f64 = 0.25;
 /// What the preparing screen says when the Enhanced sound was left out for this reason.
 pub const LEFT_OUT: &str = "This computer ran out of free memory while it made the Enhanced sound, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
 
+/// What the preparing screen says when the Enhanced sound was left out because the last sound
+/// stage ran far past its time or stopped reporting, and was closed or cancelled meanwhile.
+pub const LEFT_OUT_SLOW: &str = "The Enhanced sound took far too long on this computer last time, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
     width: f64,
+    /// The stage ran far past its time or stopped reporting, and the app was closed or the
+    /// preparation cancelled meanwhile: the next preparation leaves the Enhanced sound out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    slow: bool,
 }
 
 /// What the next preparation does with the Enhanced sound stage.
@@ -35,6 +43,25 @@ pub enum Next {
     Width(f64),
     /// Leave the Enhanced sound out for now.
     LeaveOut,
+    /// Leave the Enhanced sound out for now: the last stage was far too slow on this computer.
+    TooSlow,
+}
+
+/// Records that a sound stage outside a preparation's screen (the menu's background run) was
+/// far too slow: it is not started by itself again, and the next preparation leaves it out.
+pub fn record_slow(user_data: &Path) {
+    if let Ok(body) = serde_json::to_vec(&Record { width: 1., slow: true }) {
+        let _ = std::fs::write(user_data.join(FILE), body);
+    }
+}
+
+/// Whether the record a stage left says it was too slow (read only, nothing removed): the menu
+/// does not start the optional work by itself then.
+pub fn was_slow(user_data: &Path) -> bool {
+    std::fs::read_to_string(user_data.join(FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Record>(&text).ok())
+        .is_some_and(|record| record.slow)
 }
 
 /// Reads and removes the record a stage left: none (or one this client cannot read) is the full
@@ -46,6 +73,7 @@ pub fn next(user_data: &Path) -> Next {
     };
     let _ = std::fs::remove_file(&path);
     match serde_json::from_str::<Record>(&text) {
+        Ok(record) if record.slow => Next::TooSlow,
         Ok(record) if record.width.is_finite() && record.width > 0. => {
             let width = (record.width / 2.).min(1.);
             if width < FLOOR {
@@ -65,12 +93,21 @@ pub struct Mark {
     path: Option<PathBuf>,
     width: f64,
     written: bool,
+    /// The stage was judged far too slow ([`Mark::slow`]): its record outlives a cancel or the
+    /// app closing.
+    slow: bool,
 }
 
 impl Mark {
     /// The mark of a preparation whose sound stage runs at `width`; nothing is written yet.
     pub fn new(user_data: &Path, width: f64) -> Self {
-        Self { path: Some(user_data.join(FILE)), width, written: false }
+        Self { path: Some(user_data.join(FILE)), width, written: false, slow: false }
+    }
+
+    fn write(&mut self) -> bool {
+        let Some(path) = &self.path else { return false };
+        serde_json::to_vec(&Record { width: self.width, slow: self.slow })
+            .is_ok_and(|body| std::fs::write(path, body).is_ok())
     }
 
     /// Writes the record once a sound step has started (the stage is running).
@@ -78,15 +115,32 @@ impl Mark {
         if self.written || !steps.iter().any(is_running_sound) {
             return;
         }
-        if let Some(path) = &self.path {
-            if let Ok(body) = serde_json::to_vec(&Record { width: self.width }) {
-                self.written = std::fs::write(path, body).is_ok();
-            }
-        }
+        self.written = self.write();
     }
 
-    /// The preparation ended (done, failed or stopped) with this client watching: no record.
+    /// The running sound stage is far past its time or stopped reporting: if the player now
+    /// cancels or closes the app, the next preparation leaves the Enhanced sound out instead of
+    /// walking into the same wall. A stage that still ends by itself removes the record.
+    pub fn slow(&mut self, steps: &[bfe_desktop::prepare::PrepareStep]) {
+        if self.slow || !steps.iter().any(is_running_sound) {
+            return;
+        }
+        self.slow = true;
+        self.written = self.write();
+    }
+
+    /// The preparation ended by itself (done or failed) with this client watching: no record.
     pub fn finish(&mut self) {
+        self.slow = false;
+        self.stop();
+    }
+
+    /// The player stopped the preparation, or the app closes: no record, unless the stage was
+    /// far too slow ([`Mark::slow`]).
+    pub fn stop(&mut self) {
+        if self.slow {
+            return;
+        }
         if std::mem::take(&mut self.written) {
             if let Some(path) = &self.path {
                 let _ = std::fs::remove_file(path);
@@ -97,7 +151,7 @@ impl Mark {
 
 impl Drop for Mark {
     fn drop(&mut self) {
-        self.finish();
+        self.stop();
     }
 }
 
@@ -170,6 +224,33 @@ mod tests {
             let mut closing = Mark::new(dir.path(), 0.5);
             closing.started(&[step("audio:kam1cw", "running")]);
         }
+        assert_eq!(next(dir.path()), Next::Width(1.));
+    }
+
+    #[test]
+    fn a_stage_far_too_slow_that_is_stopped_leaves_the_sound_out_next_time() {
+        let dir = Scratch::new("slow");
+        let running = [step("map:kam1", "done"), step("audio:kam1cw", "running")];
+        // Slow, then cancelled (or the app closed): the record stays and says so.
+        let mut mark = Mark::new(dir.path(), 1.);
+        mark.started(&running);
+        mark.slow(&running);
+        mark.stop();
+        drop(mark);
+        assert!(was_slow(dir.path()));
+        assert_eq!(next(dir.path()), Next::TooSlow);
+        assert!(!dir.path().join(FILE).exists());
+        // Slow but the stage then ended by itself: no record.
+        let mut mark = Mark::new(dir.path(), 1.);
+        mark.started(&running);
+        mark.slow(&running);
+        mark.finish();
+        assert!(!was_slow(dir.path()));
+        assert_eq!(next(dir.path()), Next::Width(1.));
+        // Slow outside the sound stage (a map overran): nothing about the sound.
+        let mut mark = Mark::new(dir.path(), 1.);
+        mark.slow(&[step("map:kam1", "running")]);
+        drop(mark);
         assert_eq!(next(dir.path()), Next::Width(1.));
     }
 
