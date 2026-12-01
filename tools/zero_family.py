@@ -90,7 +90,9 @@ class FamilyProfile:
             "load": resolve(game, *Path(self.load_archive).parts),
             "sound": resolve(game, self.sound_dir, "shell.lvl"),
             "bank": resolve(game, self.sound_dir, "common.bnk"),
-            "movies": resolve(game, self.movies_dir, "shell.mvs"),
+            # shell.mvs, else the copy's own language's (shellfr.mvs in a French copy): zero_language.
+            "movies": (zero_language.movie_archive(resolve(game, self.movies_dir), core=lambda: resolve(game, "core.lvl").read_bytes())
+                       or resolve(game, self.movies_dir, "shell.mvs")),
             "mission": resolve(game, "mission.lvl"),
         }
         for key, rel in self.extra_archives:

@@ -1478,7 +1478,9 @@ def main():
         emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
         return 2
     # A cut archive would prepare what it holds and lose the rest without a word: stop first.
-    from prepare_check import cut_archives
+    from prepare_check import cut_archives, notes
+    for note in notes(GAME):
+        say(f"note: {note['message']}")
     cut = cut_archives(GAME)
     if cut:
         more = f" and {len(cut) - 1} more" if len(cut) > 1 else ""

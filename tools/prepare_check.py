@@ -112,10 +112,14 @@ def archive_problem(path, game, what=None):
 def cut_archives(game):
     """The game archives under `game` (its archive folder) that are shorter than their headers
     declare, as paths from GameData on: a run that read one would prepare what it holds and
-    leave the rest out without a word (the archive readers stop at the cut)."""
+    leave the rest out without a word (the archive readers stop at the cut). The 2005 game's movies
+    are never read while preparing, so a cut one doesn't count (the check notes it)."""
     found = []
+    skip_movies = zero_family.is_swbf2()
     for folder, _, names in os.walk(game):
         for name in sorted(names):
+            if skip_movies and name.lower().endswith(".mvs"):
+                continue
             path = Path(folder) / name
             try:
                 with open(path, "rb") as handle:
@@ -221,6 +225,32 @@ def language_problems(game, family=None):
     return found
 
 
+def movie_note(path, game, prof):
+    """None, or a note that the menus' movies can't be had: they are optional, so a note never stops a run
+    (the menus then show the engine's own background). The 2005 game's are never read while preparing, so
+    any trouble with them is a note; the 2004 game's catalog reads its archive, so only a missing one is."""
+    found = archive_problem(path, game)
+    if not found or (prof.id != zero_family.SWBF2 and found["code"] != "missing"):
+        return None
+    if found["code"] == "missing":
+        found["message"] = (f"{shown(Path(path).parent, game)} has no menu movies ({Path(path).name} or a language's own, "
+                            "such as shellfr.mvs). The game prepares and plays without them; the menus show a still background.")
+    else:
+        found["message"] += " The menus play without their movies."
+    return {**found, "code": "movies"}
+
+
+def notes(game=GAME, family=None):
+    """What a copy lacks that preparation does without (each said once in the run's log, never a failure)."""
+    from zero_shell import archives
+    prof = zero_family.profile(family)
+    try:
+        movies = archives(game, family=prof.id)["movies"]
+    except OSError:
+        return []
+    return [note for note in (movie_note(movies, game, prof),) if note]
+
+
 def program_problem(game, family=None):
     """None, or why the game executable is missing or (for swbf1) why the
     maps' painted foliage can't be placed from Battlefront.exe."""
@@ -266,6 +296,7 @@ def stock_problems(game=GAME, family=None, recorded_assets=None):
     languages = language_problems(game, family=prof.id)
     arch = archives(game, family=prof.id)
     found = {key: languages.get(key) or archive_problem(path, game) for key, path in arch.items()}
+    found["movies"] = None if movie_note(arch["movies"], game, prof) else found["movies"]
     shell = arch["shell"]
     if prof.lua_version == "4.0":
         try:
@@ -448,4 +479,4 @@ def check(game=GAME, family=None):
         counts["counts"] = {"maps": len(stock), "missions": len(assets), "sides": len({s for a in assets for s in a["sides"]}),
                             "sublevels": len({b for a in assets for b in a["sound"]})}
     return {**counts, "ok": not problems, "game": str(install_root(game)), "problems": problems, "maps": stock, "addOns": add_ons,
-            "language": zero_language.found(game, family=prof.id)}
+            "language": zero_language.found(game, family=prof.id), "notes": notes(game, family=prof.id) if game.is_dir() else []}
