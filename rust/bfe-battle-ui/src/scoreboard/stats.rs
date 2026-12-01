@@ -904,3 +904,52 @@ impl NetworkEntitySummary {
         Some(summary)
     }
 }
+
+#[cfg(test)]
+mod tests_2005 {
+    use super::*;
+
+    fn entry(slot: usize, team: i32, name: &str) -> CharacterStatsEntry {
+        CharacterStatsEntry { slot, team, name: name.into(), ..CharacterStatsEntry::default() }
+    }
+
+    #[test]
+    fn the_2005_personal_stats_are_the_games_rows_with_hero_points_apart() {
+        let mut aster = entry(0, 1, "Aster");
+        (aster.points, aster.kills, aster.team_kills, aster.deaths) = (30, 12, 1, 4);
+        aster.tally = BoardTally { flags: 2, hero_points: 18, medals: [0, 1, 0, 0, 0, 0, 2, 0, 0] };
+        aster.record.slots[0].headshots = 3;
+        aster.record.slots[0].victims.insert(1, 5);
+        SlotRecord::add_time(&mut aster.record.slots[0].weapons, 10, "rep_weap_inf_rifle", Some("DC-15A"), 90.0);
+        let mut wren = entry(1, 2, "Wren");
+        wren.record.slots[1].victims.insert(0, 2);
+        let all = [aster.clone(), wren];
+        let rows = personal_stats_2005(&aster, &all, |_, _| None);
+        let shown: Vec<(&str, &str)> = rows.iter().map(|r| (r.key, r.value.as_str())).collect();
+        assert_eq!(shown, [
+            ("ifs.stats.points", "12"),
+            ("ifs.stats.hero_points", "18"),
+            ("ifs.stats.kills", "10"),
+            ("ifs.stats.deaths", "4"),
+            ("ifs.stats.favclass", ""),
+            ("ifs.stats.favweapon", "DC-15A 1:30"),
+            ("ifs.stats.headshots", "3"),
+            ("ifs.stats.nemesis", "Wren (2)"),
+            ("ifs.stats.bait", "Wren (5)"),
+        ]);
+        assert_eq!(medal_rows(&aster), [("frenzy", 1), ("endurance", 2)]);
+        assert_eq!(aster.to_score_row(false).flags, 2);
+    }
+
+    #[test]
+    fn the_port_gives_a_2004_battle_its_own_rows_and_no_medals() {
+        let mut port = WorldScoreboardPort::new();
+        let mut one = entry(0, 1, "Aster");
+        one.tally.medals[0] = 1;
+        port.characters = vec![one];
+        assert_eq!(port.personal(0)[0].key, PERSONAL[0].0);
+        port.family = GameFamily::Swbf2;
+        assert_eq!(port.personal(0)[0].key, PERSONAL_2005[0].0);
+        assert_eq!(port.medals(0), [("gunslinger", 1)]);
+    }
+}
