@@ -420,6 +420,9 @@ pub struct Hud {
     // The weapons of the ground hull seat the player holds, by trigger, as
     // this frame predicts them (none on foot): the 2005 screens' seat slots.
     seat_weapons: [Option<SeatWeapon>; 2],
+    // The world heading of the manned turret's aim as this frame shows it (online/turrets.rs),
+    // for the 2005 seat's small map; none out of a turret.
+    pub(crate) gunner_yaw: Option<f64>,
     infantry_weapons: usize,
     no_enter: Vec<bool>,
     enterable_mount: Option<bfe_sim::units::infantry::screen::EnterableMount>,
@@ -1076,6 +1079,7 @@ impl Prepared {
             aimed: [None; 2],
             locks: [None; 2],
             seat_weapons: [None; 2],
+            gunner_yaw: None,
             infantry_weapons: self.infantry_weapons,
             no_enter: self.no_enter,
             enterable_mount: None,
@@ -1118,9 +1122,12 @@ impl Hud {
         Some((enemy, self.targets.point(enemy.key)?))
     }
     /// A 2005 weapon's loadout and the trigger it answers to, by definition.
-    /// The seat of a ground hull the player holds, as the 2005 screens draw it:
-    /// none on foot, in a turret, or while the hull's record has not come.
+    /// The seat of a ground hull or the turret the player holds, as the 2005 screens draw it:
+    /// none on foot or while the hull's or turret's record has not come.
     pub(crate) fn ground_seat(&self, receiver: &Receiver) -> Option<GroundSeat<'_>> {
+        if receiver.own.alive && receiver.own.mount_kind == k::TURRET {
+            return self.turret_seat(receiver);
+        }
         let lease = receiver.own.mount.filter(|_| receiver.own.alive && receiver.own.mount_kind == k::VEHICLE)?;
         let row = receiver.active().find(|row| {
             row[r::KIND] == k::VEHICLE as f64 && row[r::ID] == lease.0 as f64 && row[r::GENERATION] == lease.1 as f64
@@ -1167,6 +1174,32 @@ impl Hud {
             yaw: super::hulls::hull_heading(row),
             positions,
             holders,
+            weapons: self.seat_weapons,
+        })
+    }
+    /// A manned turret as the 2005 screens draw its seat: the turret's weapon (its reticle,
+    /// heat and refire), the turret's own health over its MaxHealth by its HealthTexture's
+    /// gauge, and the small map turned to the aim. A turret has one seat and no seating chart.
+    fn turret_seat(&self, receiver: &Receiver) -> Option<GroundSeat<'_>> {
+        let lease = receiver.own.mount?;
+        let row = receiver.active().find(|row| {
+            row[r::KIND] == k::TURRET as f64 && row[r::ID] == lease.0 as f64 && row[r::GENERATION] == lease.1 as f64
+        })?;
+        let building = row[r::BUILDING] as usize;
+        let max = self.mounts.iter().find(|m| m.kind == k::TURRET as f64 && m.source == building).map_or(1000., |m| m.health);
+        let position = self.targets.turrets().iter().find(|t| t.0 == building).map_or(receiver.own.position, |t| t.1);
+        Some(GroundSeat {
+            hull: (lease.0, lease.1),
+            seat: 0,
+            seats: 0,
+            health: (row[r::HEALTH] / if max > 0. { max } else { 1000. }).clamp(0., 1.),
+            boost: None,
+            flight_state: None,
+            flight_can_land: false,
+            position,
+            yaw: self.gunner_yaw.unwrap_or(receiver.own.yaw),
+            positions: &[],
+            holders: [None; MAX_SEATS],
             weapons: self.seat_weapons,
         })
     }
@@ -1667,7 +1700,8 @@ impl Hud {
         self.aimed = [None; 2];
         self.locks = [None; 2];
         self.seat_weapons = [None; 2];
-        let in_hull = receiver.own.mount.is_some() && receiver.own.mount_kind == k::VEHICLE;
+        // A turret's gunner holds its weapon as a hull's seat holds the seat's.
+        let in_hull = receiver.own.mount.is_some() && matches!(receiver.own.mount_kind, k::VEHICLE | k::TURRET);
         let mut any = false;
         self.scope = 0;
         self.scope_weapon = None;
@@ -2700,6 +2734,7 @@ mod heading_tests {
             aimed: [None, None],
             locks: [None, None],
             seat_weapons: [None, None],
+            gunner_yaw: None,
             infantry_weapons: 0,
             no_enter: Vec::new(),
             enterable_mount: None,
@@ -2763,10 +2798,45 @@ mod heading_tests {
         hud.mounts[0].has_energy = false;
         assert_eq!(hud.ground_seat(&receiver).and_then(|s| s.boost), None);
 
-        // Turret and on-foot return None.
+        // A turret whose record has not come, and on foot, return None.
         receiver.own.mount_kind = k::TURRET;
         assert!(hud.ground_seat(&receiver).is_none());
         receiver.own.mount = None;
+        assert!(hud.ground_seat(&receiver).is_none());
+    }
+
+    #[test]
+    fn a_manned_turret_is_a_seat_with_its_health_place_aim_and_weapon() {
+        use super::{k, r, Receiver, SeatWeapon};
+        let mut hud = empty_hud();
+        hud.targets = super::super::hud_target::Targets::new(Vec::new(), vec![(3, [10., 2., -40.], 4.)]);
+        hud.mounts.push(super::MountHud { kind: k::TURRET as f64, source: 3, health: 4000., icon: 0, target_icon: 0, seats: vec![], seat_keys: vec![],
+            has_energy: false, energy_bar: 0. });
+        hud.seat_weapons[0] = Some(SeatWeapon { definition: 9, clip: 1., reserve: f64::INFINITY, bottomless: true, heats: false, heat: 0.,
+            overheated: false, wait: 0., shot_delay: 1.5, reload_left: 0., reload_time: 0., charging: false, charge: 0. });
+        hud.gunner_yaw = Some(1.2);
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.alive = true;
+        receiver.own.id = 1.;
+        receiver.own.mount = Some((5, 1, 0));
+        receiver.own.mount_kind = k::TURRET;
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::TURRET as f64;
+        row[r::ID] = 5.;
+        row[r::GENERATION] = 1.;
+        row[r::BUILDING] = 3.;
+        row[r::HEALTH] = 3000.;
+        receiver.insert_fact(k::TURRET, row);
+        let seat = hud.ground_seat(&receiver).expect("a manned turret is a seat");
+        assert_eq!(seat.hull, (5, 1));
+        assert!((seat.health - 0.75).abs() < 1e-12);
+        assert_eq!(seat.position, [10., 2., -40.]);
+        assert_eq!(seat.yaw, 1.2);
+        // One seat, so no seating chart and no seat-change hint; no boost.
+        assert_eq!((seat.seats, seat.boost), (0, None));
+        assert_eq!(seat.weapons[0].map(|w| w.definition), Some(9));
+        // A dead gunner has no seat.
+        receiver.own.alive = false;
         assert!(hud.ground_seat(&receiver).is_none());
     }
 }

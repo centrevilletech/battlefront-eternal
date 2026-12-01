@@ -1010,6 +1010,7 @@ impl Replicas {
         if let Some(yaw) = self.hulls.seat_yaw.or(self.turrets.gunner_yaw) {
             bridge.hud_model.input[bfe_render::hud_model::layout::HudFrame::PLAYER_YAW] = yaw;
         }
+        self.hud.gunner_yaw = self.turrets.gunner_yaw;
         self.buildings.frame(receiver, dt, &mut self.combat.hull_fx);
         self.items.frame(receiver, tick);
         self.items.ride(receiver, &self.hulls, dt);
