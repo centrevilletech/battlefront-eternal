@@ -204,7 +204,7 @@ impl ReticleLook {
         let m = self.motion?;
         let c = &self.channels[ch];
         let left = m.left(c.old_age, (m.time * 1.2).min(LONGEST)).max(0.);
-        (c.old != 0 && left > 0.).then(|| (c.old, Pose { scale: 1. + 0.25 * (1. - left), turn: 0., alpha: left }))
+        (c.old != 0 && left > 0.).then_some((c.old, Pose { scale: 1. + 0.25 * (1. - left), turn: 0., alpha: left }))
     }
 
     /// Whether any motion is playing (pictures are then not snapped to whole pixels).
