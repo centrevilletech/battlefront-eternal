@@ -156,7 +156,7 @@ starts as usual.
   and `/mnt`, not `/opt` where the Ubuntu package installs the game, and
   runs programs against the snap's own libraries. The options say it cannot
   start the game.
-- **macOS:** not supported (no desktop updater or Steam entry yet).
+- **macOS:** Apple silicon builds ship with self-updates, and `bfe-desktop::steam` includes Steam shortcut and overlay lookup (`gameoverlayrenderer.dylib`) for macOS alongside Discord IPC; live Steam-client testing on macOS is ongoing.
 
 ## Discord
 

@@ -2,7 +2,7 @@
 # The game shows them once after it updates (What's new), and before that in the update notice
 # and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
 # shown. Write them for each preview in the change that merges it; no dashes between words.
-Battlefront II battles end with VICTORY or DEFEAT, and fades lead between battles, loading and menus
-Water in Jabba's Palace and on Kamino, a chain gun you can hear, and your own shots heard from your gun
-Utapau lighting, sharp Enhanced reticles, a chase camera kept out of walls, and feet back on the floor
-A menu that fits with the website's logo, themed loading screens, a spawn countdown and command post names
+Water in Jabba's Palace and on Kamino's sea, with wading sounds and splashes where your shots land
+A chain gun you can hear, your own shots heard from your gun, and Naboo's night sky full of stars
+A spawn countdown online, loading screens in your theme, and command post names instead of system names
+Soldiers' feet back on the floor, Mygeeto's snowy ground, and a full HUD when you man a turret
