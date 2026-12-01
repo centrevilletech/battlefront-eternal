@@ -502,9 +502,11 @@ fn skipping_plan() -> Plan {
     revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).unwrap()
 }
 // Whether a well-formed record is skipped: kind 91 at its advertised revision,
-// or any kind the match does not name, at any revision.
+// or a kind the match does not name and this build does not know, at any
+// revision.
 fn skippable(plan: &Plan, kind: u32, revision: u32) -> bool {
-    (kind, revision) == (91, 2) || u8::try_from(kind).is_ok_and(|kind| plan.of(kind) == revisions::Use::Unnamed)
+    (kind, revision) == (91, 2)
+        || u8::try_from(kind).is_ok_and(|kind| plan.of(kind) == revisions::Use::Unnamed && revisions::writer(kind).is_none())
 }
 // A reliable record's number field, which the reader has already checked.
 fn field(value: &Value) -> u32 { value.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap() }

@@ -114,11 +114,16 @@ The rule:
    carrier names, read and checked first: it skips a record of an optional
    kind it does not implement, whole, by that extent, only when the carrier
    names the revision the match advertises for that kind, and a writer never
-   writes one. A record of a kind the match does not name is skipped the
-   same way, whole and at any revision: one record a client cannot place
-   costs that record, never the client's match. Only an own correction whose
-   body is of a kind the match does not name is refused, since a player's own
-   body cannot be skipped. A record of another revision than the match's (a
+   writes one. A record of a kind the match does not name and the client
+   does not know (a newer build's addition) is skipped the same way, whole
+   and at any revision: one record a client cannot place costs that record,
+   never the client's match. A record of a kind the client knows that the
+   match does not name is refused: the server's table is wrong, and a world
+   without that record would be a wrong world. An own correction whose body
+   is of a kind the match does not name is refused, since a player's own body
+   cannot be skipped. This is how a client reads; a server reads a client's
+   records strictly, so a kind a client writes is written only when the
+   match names it. A record of another revision than the match's (a
    skipped kind's included) is refused. A multipart record (the parts
    datagram) is dispatched the same way, so a new multipart kind is skipped
    or refused like any other. Both ends take every send and receive decision
@@ -698,7 +703,7 @@ So the checkpoint travels in its own datagrams beside the own correction
 - Reassembly is bounded: one checkpoint at a time, in storage reserved once.
 - The checkpoint goes whole, not as a delta, so no part depends on an older
   one the client may not hold.
-- A match whose table does not name kind 4 skips a part; a client that
+- A match whose table does not name kind 4 refuses a part; a client that
   skips an optional kind 4 ignores its parts at the revision the match
   advertises and refuses a part of any other.
 

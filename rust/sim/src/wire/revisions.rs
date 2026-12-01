@@ -23,11 +23,15 @@
 //! writes, writes for a kind it writes). A client that cannot take part in a
 //! required kind is refused for that match alone, with the ordinary update
 //! text. An optional kind a client does not implement is skipped where it is
-//! read and never written. A record of a kind the match does not name is
-//! skipped whole by the extent its carrier gives, like an optional kind's:
-//! one record this build cannot place costs that record, never the match.
-//! Only an own correction whose body is of a kind the match does not name is
-//! refused, since a player's own body cannot be skipped. A later change to a
+//! read and never written. A record of a kind the match does not name and
+//! this build does not know (a newer build's addition) is skipped whole by
+//! the extent its carrier gives, like an optional kind's: one record this
+//! build cannot place costs that record, never the match. A record of a kind
+//! this build knows that the match does not name is refused: the server's
+//! table is wrong, and a world without that record would be a wrong world.
+//! An own correction
+//! whose body is of a kind the match does not name is refused, since a
+//! player's own body cannot be skipped. A later change to a
 //! 2005 format is a new revision of its kind, never a new protocol number.
 use serde_json::{json, Map, Value};
 
@@ -232,6 +236,9 @@ pub const SUPPORTS: &[Support] = &[
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
+/// A record of a kind this build knows that the match does not name: the
+/// server's table is not the one it writes by.
+const NOT_CARRIED: &str = "a Battlefront II record this match does not carry";
 
 // Standard padded base64: the tables travel as text in the signed hellos.
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -387,10 +394,11 @@ pub fn check(table: &Table, supports: &Supports) -> Result<(), Unreadable> {
 /// What one client does with a kind in a match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
-    /// The match does not name the kind: a record of it, at any revision, is
-    /// skipped where it is read once its carrier's kind, revision and extent
-    /// check out, and never written. An own correction's body of the kind is
-    /// refused.
+    /// The match does not name the kind. A record of a kind this build does
+    /// not know, at any revision, is skipped where it is read once its
+    /// carrier's kind, revision and extent check out, and never written; a
+    /// record of a kind this build knows is refused (the server's table is
+    /// wrong), as is an own correction's body of the kind.
     Unnamed,
     /// An optional kind this client does not implement, at the revision the
     /// match advertises for it: a record of that revision is skipped where it
@@ -415,12 +423,15 @@ impl Plan {
         self.kinds.iter().find(|(k, _)| *k == kind).map_or(Use::Unnamed, |&(_, used)| used)
     }
     /// Whether a present record of `kind` at `revision` is skipped (true) or
-    /// read (false): a kind the match does not name is skipped; a revision
-    /// other than the one the match names for its kind is refused.
+    /// read (false): a kind the match does not name is skipped when this build
+    /// does not know it, and refused when it does (the server's table is
+    /// wrong); a revision other than the one the match names for its kind is
+    /// refused.
     pub fn skips(&self, kind: Kind, revision: u16) -> Result<bool, &'static str> {
         match self.of(kind) {
             Use::Skip(advertised) if advertised == revision => Ok(true),
             Use::Revision(used) if used == revision => Ok(false),
+            Use::Unnamed if writer(kind).is_some() => Err(NOT_CARRIED),
             Use::Unnamed => Ok(true),
             Use::Skip(_) | Use::Revision(_) => Err("a Battlefront II record of another revision than the match's"),
         }
@@ -428,7 +439,7 @@ impl Plan {
     /// The revision both sides use of a kind, refusing a kind the match does
     /// not name and an optional one this client skips.
     pub fn revision(&self, kind: Kind) -> Result<u16, &'static str> {
-        match self.of(kind) { Use::Revision(r) => Ok(r), _ => Err("a Battlefront II record this match does not carry") }
+        match self.of(kind) { Use::Revision(r) => Ok(r), _ => Err(NOT_CARRIED) }
     }
 }
 
@@ -681,6 +692,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
     fn reads(&self, schema: u16) -> Result<bool, &'static str> {
         let Some(kind) = field_kind(schema) else { return Ok(true) };
         match self.plan.of(kind) {
+            Use::Unnamed if writer(kind).is_some() => Err(NOT_CARRIED),
             Use::Unnamed | Use::Skip(_) => Ok(false),
             Use::Revision(_) => Ok(true),
         }

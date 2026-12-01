@@ -1827,8 +1827,9 @@ impl Receiver {
     }
     // One part of a multipart 2005 record, dispatched on the kind and
     // revision its own header names, read and checked first: refused when the
-    // match carries that kind at another revision, ignored when this client
-    // skips an optional kind or the match does not name it, and taken only for a kind this
+    // match carries that kind at another revision or does not name a kind this
+    // build knows, ignored when this client skips an optional kind or the
+    // match does not name a kind this build does not know, and taken only for a kind this
     // build reassembles (the combat checkpoint).
     fn checkpoint_part(&mut self, bytes: &[u8]) {
         use bfe_sim::wire::{checkpoint, revisions::COMBAT};
