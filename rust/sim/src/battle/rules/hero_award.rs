@@ -405,7 +405,10 @@ pub(crate) fn live_body(w: &World, character: Ref<Character>) -> Option<Ref<Unit
     });
     let core = crate::battle::f4_core::local_unit(&w.battle)
         .filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.character == Some(character)));
-    [named, connection, local, core].into_iter().flatten().find(living)
+    [named, connection, local, core].into_iter().flatten().find(living).or_else(|| {
+        // A 2004 Instant Action player's soldier names him without either of those keeping it.
+        w.sim.store.unit.iter().find(|(r, u)| u.character == Some(character) && living(r)).map(|(r, _)| r)
+    })
 }
 
 /// The game's quiet way off the field for a soldier taken off for the hero: out of any seat, then gone at
