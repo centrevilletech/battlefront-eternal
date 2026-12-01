@@ -1417,7 +1417,7 @@ pub fn entry_has_content(data: &str, entry: &str, ai: &str) -> bool {
     }
 }
 
-/// Whether a 2004 map's prepared battles (`missions.<name>.sides` in its `map.json`) have
+/// Whether a 2004 map's prepared battles (`missions.<name>.mission.sides` in its `map.json`) have
 /// `side`; Err with the sides they have when they do not. A map file that cannot be read
 /// decides nothing (the battle's own load reports it).
 fn swbf1_side_plays(map_json: &Path, side: &str) -> Result<(), Vec<String>> {
@@ -1429,7 +1429,8 @@ fn swbf1_side_plays(map_json: &Path, side: &str) -> Result<(), Vec<String>> {
         return Ok(());
     };
     let mut sides: Vec<String> = Vec::new();
-    for mission in map.get("missions").and_then(Value::as_object).into_iter().flat_map(|m| m.values()) {
+    for battle in map.get("missions").and_then(Value::as_object).into_iter().flat_map(|m| m.values()) {
+        let mission = battle.get("mission").unwrap_or(battle);
         for name in mission.get("sides").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
             if !sides.iter().any(|s| s == name) {
                 sides.push(name.to_owned());
@@ -2052,7 +2053,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let map = dir.join("map.json");
         fs::write(&map, json!({"missions": {
-            "nab2a": {"sides": ["all", "imp"]}, "nab2c": {"sides": ["rep", "cis"]}, "nab2h": {"sides": ["gar", "cis"]}
+            "nab2a": {"mission": {"sides": ["all", "imp"]}}, "nab2c": {"mission": {"sides": ["rep", "cis"]}}, "nab2h": {"mission": {"sides": ["gar", "cis"]}}
         }}).to_string()).unwrap();
         for side in ["rep", "imp", "gar"] {
             assert_eq!(swbf1_side_plays(&map, side), Ok(()), "{side}");
