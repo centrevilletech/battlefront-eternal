@@ -1391,7 +1391,7 @@ fn chat_hud() -> (Screens, OwnedUiSurface) {
     (Screens::new(catalog, "eternal"), surface)
 }
 
-/// The top (down the screen), tint and bottom of the first glyph drawn from `page`, after the
+/// The top (down the screen), tint and bottom of the leading glyph drawn from `page`, after the
 /// shadow under it.
 fn lettered(surface: &OwnedUiSurface, page: u32) -> Option<(f32, f32, [f32; 4])> {
     let draw = surface.batch.draws.iter().rfind(|d| d.texture == page)?;
@@ -1451,7 +1451,7 @@ fn a_new_line_fades_in_and_a_spent_one_fades_before_the_rest_move_up() {
     let (first, second) = at(999);
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!((first.2[3], second.2[3]), (1., 1.));
-    // Its fifteen seconds over, the first line fades where it stands and the second waits.
+    // Its fifteen seconds over, the older line fades where it stands and the newer waits.
     let (fading, waiting) = at(1008);
     assert!((fading.unwrap().2[3] - 7. / 15.).abs() < 1e-3);
     assert_eq!(waiting.unwrap().0, second.0);
