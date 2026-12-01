@@ -9,7 +9,7 @@ use bfe_content::battle::Battle;
 use bfe_content::files::Files;
 use bfe_content::js::{js_max, to_number};
 use bfe_content::mission::select_ai_mission;
-use bfe_content::value::{Object, Value};
+use bfe_content::value::Value;
 use std::rc::Rc;
 
 /// The original JSON bytes, not JSON.stringify(parsed). Native navigation
