@@ -201,6 +201,15 @@ pub fn run(w: &mut World, input: &WorldTickInput) {
                     if !body(w, p).is_some_and(|current| alive(w, current)) {
                         p.changed = true;
                         connection(w, p, F4ConnectionOp::Spawn, choice.class_name, choice.post);
+                    } else if let (Some(current), Some(class)) = (body(w, p), choice.class_name) {
+                        // A spawn asked while he lives is a change of unit at the post he stands in (a client
+                        // never asks it otherwise; a server without the rule ignores it as before).
+                        let character = p.character.as_ref()
+                            .and_then(|h| crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, h));
+                        if let Some(post) = character.and_then(|c| crate::battle::rules::post_change::change_body(w, c, current, class, None).ok()) {
+                            p.changed = true;
+                            connection(w, p, F4ConnectionOp::Spawn, Some(class), Some(post));
+                        }
                     }
                 }
                 _ => {}
