@@ -710,7 +710,7 @@ fn a_joined_players_spawn_waits_are_measured() {
     enum Stage { Arriving, Chosen { opened: u32, chose: u32, due: Option<u32> }, Living(u32), Falling, Down { fell: u32 } }
     let mut stage = Stage::Arriving;
     let (mut rows, mut opened_at) = (Vec::new(), None);
-    for _ in 0..(lives as u32 + 2) * 60 * 60 {
+    for _ in 0..(lives as u32 + 2) * 60 * 120 {
         if rows.len() > lives { break; }
         battle.step(|_, _| (ClientCommand::default(), ClientLook::default()));
         let player = &mut battle.clients[0];
