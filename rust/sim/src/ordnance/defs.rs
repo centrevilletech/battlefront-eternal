@@ -334,6 +334,8 @@ impl Defs {
     /// `pools[base] ?? Infinity`.
     pub fn pool(&self, base: &Field) -> f64 {
         match base {
+            // 2005 auto turrets have the one fixed pool the capture is sized for.
+            Field::Str(name) if name == "portableturret" => crate::items::TURRET_POOL,
             Field::Str(name) => self.pools.iter().find(|(k, _)| k == name).map_or(f64::INFINITY, |(_, v)| v.or_nullish(f64::INFINITY)),
             _ => f64::INFINITY,
         }

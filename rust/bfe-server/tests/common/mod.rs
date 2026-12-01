@@ -197,6 +197,18 @@ pub fn invented_mission(dir: &Path, eras: &[&str]) {
     invented_yard(dir, 37, true, &missions, &[("rep", &["rep_winder"]), ("cis", &["cis_winder"])]);
 }
 
+/// [`invented_mission`] with each side's class carrying an invented 2005 auto
+/// turret dispenser (its secondary weapon, MaxItems 1) and the turret's gun
+/// and round in the side's class tables, as the 2005 preparation writes them.
+/// The gun reaches 1 m: the turrets stand and are counted, they fight nobody.
+#[allow(dead_code)]
+pub fn invented_turret_mission(dir: &Path, era: &str) {
+    // The vigil script: no score ends it, 32 a side, reinforcements without end.
+    let vigil = include_bytes!("../../../../tests/fixtures/mission-scripts/vigil.luac");
+    let missions = serde_json::to_string(&json!({format!("belfry_{era}"): mission_script(dir, era, "eli", vigil)})).unwrap();
+    invented_yard_armed(dir, 37, true, &missions, &[("rep", &["rep_winder"]), ("cis", &["cis_winder"])], true);
+}
+
 /// [`invented_mission`]'s mission of `era` with another compiled script.
 pub fn replace_mission_script(dir: &Path, era: &str, body: &[u8]) {
     let missions = serde_json::to_string(&json!({format!("belfry_{era}"): mission_script(dir, era, "eli", body)})).unwrap();
@@ -231,6 +243,10 @@ fn mission_script(dir: &Path, era: &str, mode: &str, body: &[u8]) -> serde_json:
 }
 
 fn invented_yard(dir: &Path, frames: usize, properties: bool, missions: &str, sides: &[(&str, &[&str])]) {
+    invented_yard_armed(dir, frames, properties, missions, sides, false);
+}
+
+fn invented_yard_armed(dir: &Path, frames: usize, properties: bool, missions: &str, sides: &[(&str, &[&str])], turrets: bool) {
     const IDENTITY: &str = "[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]";
     let floats = |values: &[f32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
     let words = |values: &[u32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
@@ -265,7 +281,23 @@ fn invented_yard(dir: &Path, frames: usize, properties: bool, missions: &str, si
         ["EnergyCostRoll","10"],["JumpHeight","1.6"],["JumpForwardSpeedFactor","1.2"],["JumpStrafeSpeedFactor","0.8"],
         ["RollSpeedFactor","1.8"]"#;
     let properties = if properties { movement } else { r#"["MaxHealth","300"],["EnergyRestore","plenty"]"# };
-    let unit = |class: &&str| format!(r#""{class}":{{"class":"{class}","base":"soldier","model":"post_rig","actor":"actors/post_rig.json","properties":[{properties}],"weapons":[]}}"#);
+    // A side's auto turret dispenser, as a 2005 unit names it inline: its
+    // turret (the item) names its gun by WeaponName, from the class tables.
+    let dispenser = |side: &str| if turrets {
+        format!(r#"{{"slot":4,"weapon":"{side}_turret_dispenser","ammo":1,"channel":1,"class":"{side}_turret_dispenser","base":"dispenser",
+            "properties":[["RoundsPerClip","1"],["ReloadTime","2.0"],["TriggerAll","1"],["OffhandWeapon","1"],["ShotDelay","1.5"],
+                ["MaxItems","1.0"],["InitialSalvoDelay","0.5"],["AutoAimSize","1.0"],["MaxPressedTime","0.0"],["MinStrength","0.3"],["MaxStrength","0.4"]],
+            "RoundsPerClip":"1","ReloadTime":"2.0","TriggerAll":"1","OffhandWeapon":"1","ShotDelay":"1.5","MaxItems":"1.0",
+            "InitialSalvoDelay":"0.5","AutoAimSize":"1.0","MaxPressedTime":"0.0","MinStrength":"0.3","MaxStrength":"0.4",
+            "ordnance":{{"class":"{side}_autoturret","base":"portableturret","properties":[],"MaxHealth":"50.0","LifeTime":"60.0",
+                "PitchLimits":"-35 35","MaxTurnSpeed":"3.8","WeaponName":"yard_turret_gun"}}}}"#)
+    } else {
+        String::new()
+    };
+    let unit = |class: &&str| {
+        let side = class.split('_').next().unwrap_or("");
+        format!(r#""{class}":{{"class":"{class}","base":"soldier","model":"post_rig","actor":"actors/post_rig.json","properties":[{properties}],"weapons":[{}]}}"#, dispenser(side))
+    };
     let mut rig = Vec::new();
     for x in [-1f32, 0., 1.] {
         let mut row = [0f32; 9];
@@ -290,6 +322,15 @@ fn invented_yard(dir: &Path, frames: usize, properties: bool, missions: &str, si
     put("maps/yard/index.bin", Vec::new());
     for (side, _) in sides {
         put(&format!("sides/{side}/weapons.json"), br#"{"models":{},"firePoints":{}}"#.to_vec());
+        if turrets {
+            put(&format!("sides/{side}/classes.json"), br#"{
+                "wpnc": {"yard_turret_gun": {"name": "yard_turret_gun", "base": "cannon",
+                    "properties": [["MaxRange", "1"], ["ShotDelay", "1.7"], ["SalvoCount", "4"], ["SalvoDelay", "0.15"], ["OrdnanceName", "yard_turret_bolt"]]}},
+                "ordc": {"yard_turret_bolt": {"name": "yard_turret_bolt", "base": "bolt",
+                    "properties": [["Velocity", "100.0"], ["LifeSpan", ".8"], ["MaxDamage", "100"]]}},
+                "expc": {}
+            }"#.to_vec());
+        }
         put(&format!("sides/{side}/weapons.bin"), Vec::new());
         put(&format!("sides/{side}/weapons_index.bin"), Vec::new());
     }

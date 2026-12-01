@@ -4,6 +4,17 @@
 use super::super::context::{Context, Error};
 use crate::store::DefId;
 
+/// What 2005 players have deployed, for a host's checks: each standing auto
+/// turret's side and the player its frozen thrower names; the recon droids
+/// still flying; and every player any frozen owner (a turret's, a droid's,
+/// a round's) still names, by character slot and generation.
+#[derive(Clone, Debug, Default)]
+pub struct DeployedFacts {
+    pub turrets: Vec<(f64, Option<(u32, u32)>)>,
+    pub droids: usize,
+    pub credited: Vec<(u32, u32)>,
+}
+
 /// One charge level of a weapon class as the client's `WeaponFacade.levels`
 /// saw it: whether it dispenses an item (`def.item`) and its class name.
 #[derive(Clone, Debug, Default)]
@@ -15,6 +26,8 @@ pub struct WeaponLevelFacts {
     /// Whether the definition names a channel at all (a seat's weapon
     /// without one takes its index in the seat, src/seats.js seatArsenal).
     pub named_channel: bool,
+    /// Whether its item is a 2005 auto turret (counted in the turret list).
+    pub turret: bool,
 }
 
 /// Who owns an explosion, by the name the content knows it by.
@@ -151,8 +164,26 @@ impl Context {
                         .map(|s| s.encode_utf16().collect()),
                     channel: level.obj.get("channel").or(0.0),
                     named_channel: !level.obj.get("channel").is_nullish(),
+                    turret: level.obj.get("item").get("base").is_str("portableturret"),
                 })
                 .collect()
+        })
+    }
+
+    /// What 2005 players have deployed ([`DeployedFacts`]).
+    pub fn deployed_facts(&self) -> Result<DeployedFacts, Error> {
+        self.world(|w| {
+            let store = &w.sim.store;
+            let character = |owner: &crate::gen::OrdnanceOwner| match owner {
+                crate::gen::OrdnanceOwner::OwnerSnapshot(o) => store.owner_snapshot.get(*o).and_then(|o| o.character).map(|c| (c.slot, c.gen)),
+                _ => None,
+            };
+            let turrets = w.ordnance.turrets.iter()
+                .filter_map(|t| store.item.get(t.item).filter(|i| i.gone != Some(true)).map(|i| (i.team, character(&t.owner))))
+                .collect();
+            let droids = store.recon_droid.iter().filter(|(_, d)| !d.dead).count();
+            let credited = store.owner_snapshot.iter().filter_map(|(_, o)| o.character.map(|c| (c.slot, c.gen))).collect();
+            DeployedFacts { turrets, droids, credited }
         })
     }
 

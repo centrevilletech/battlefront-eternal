@@ -334,9 +334,20 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 (None, Some(h)) => h.distance,
                 (None, None) => range,
             };
+            // A 2005 beam ends on a 2005 auto turret nearer than the rest.
+            let turret = if self.defs().swbf2_tuning(def).is_some() { self.turret_struck(position, direction, length) } else { None };
+            let length = turret.map_or(length, |(_, at)| at);
             let end = add_scaled(position, direction, length);
             self.beam(r).end = end;
-            if let Some(u) = unit_hit {
+            if let Some((item, _)) = turret {
+                let damage = share(self);
+                self.beam(r).damage = Some(damage);
+                let team = self.s().item.get(item).map_or(0.0, |t| t.team);
+                let amount = self.w.turret_damage(DefArg::Beam(r), owner, team);
+                if amount > 0.0 {
+                    self.hurt(item, amount);
+                }
+            } else if let Some(u) = unit_hit {
                 let damage = share(self);
                 self.beam(r).damage = Some(damage);
                 self.w.hit_unit(u.unit, DefArg::Beam(r), Point::BeamEnd(r, end), owner, u.part, direction);
@@ -345,7 +356,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 self.beam(r).damage = Some(damage);
                 self.w.hit(body, DefArg::Beam(r), owner, direction, end);
             }
-            hit.is_some() || unit_hit.is_some()
+            hit.is_some() || unit_hit.is_some() || turret.is_some()
         };
         let b = self.beam(r);
         b.effect_time -= dt;
@@ -705,6 +716,27 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                     }
                 }
             };
+            // A 2005 auto turret nearer than what else the step meets stops a
+            // 2005 rocket, shell or bullet as it stops a bolt: its direct hit,
+            // then its blast.
+            if has_swbf2 && kind != RoundKind::Fatray {
+                let reach = unit_hit.as_ref().map(|u| u.distance).or(hit.map(|h| h.distance)).unwrap_or(length);
+                if let Some((item, at)) = self.turret_struck(previous, ray, reach) {
+                    let speed = math::length(velocity);
+                    if speed > 1e-6 {
+                        self.w.set_swbf2_round_age(r, prev_age + at / speed);
+                    }
+                    let def_arg = self.scaled_def(def, self.w.swbf2_round_age(r));
+                    let team = self.s().item.get(item).map_or(0.0, |t| t.team);
+                    let amount = self.w.turret_damage(def_arg, owner, team);
+                    if amount > 0.0 {
+                        self.hurt(item, amount);
+                    }
+                    self.impact_at(r, add_scaled(previous, ray, at), scale(ray, -1.0), false, None, None, Nullable::Null);
+                    self.remove_round(r);
+                    return;
+                }
+            }
             if let Some(u) = unit_hit {
                 if has_swbf2 {
                     let speed = math::length(velocity);

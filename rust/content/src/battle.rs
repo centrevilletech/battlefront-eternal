@@ -1556,6 +1556,7 @@ fn coerce_swbf2_recon_droid(val: &Value, side_classes: Option<&Value>) -> Value 
             ("YawLimits", 2),
             ("AimerPitchLimits", 2),
             ("AimerYawLimits", 2),
+            ("CollisionThreshold", 2),
         ],
     );
     let pairs = read_property_pairs(val.get("properties"));

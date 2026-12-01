@@ -246,7 +246,9 @@ impl Authority {
                     let name = context
                         .intern(&class)
                         .map_err(|e| e.message().to_string())?;
-                    let text = crate::items::owned_key_text(&String::from_utf16_lossy(&class), character, slot, generation, life);
+                    let class_text = String::from_utf16_lossy(&class);
+                    let list = crate::items::owned_list_name(&class_text, facts.turret);
+                    let text = crate::items::owned_key_text(list, character, slot, generation, life);
                     let owned_key = intern(context, &text)?;
                     let binding = gen::F3DispenserBinding {
                         key: gen::F3UnitKey {

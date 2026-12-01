@@ -78,6 +78,15 @@ fn with_cx<T>(w: &mut crate::world::owner::World, f: impl FnOnce(&mut Cx<'_, JsW
     result
 }
 
+/// A player leaving the battle or changing sides takes his 2005 auto turrets
+/// with him (Cx::withdraw_turrets). A battle with no turret class does nothing.
+pub(crate) fn withdraw_turrets_in(w: &mut crate::world::owner::World, character: Ref<Character>) -> usize {
+    if defs_in(&mut w.ordnance).turrets.iter().all(Option::is_none) || w.ordnance.turrets.is_empty() {
+        return 0;
+    }
+    with_cx(w, |cx| cx.withdraw_turrets(character))
+}
+
 pub(crate) fn items_update_in(w: &mut crate::world::owner::World, dt: f64, targets: u32) -> u32 {
     if crate::units::f3::active_in(&w.units) { crate::units::f3_items::targets_in(w, targets); }
     with_cx(w, |cx| {

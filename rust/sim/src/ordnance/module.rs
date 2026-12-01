@@ -22,7 +22,7 @@ pub(crate) struct OrdnanceOwnerState {
     water: [bool; 2],
     round_ages: Vec<f64>,
     /// The live 2005 auto turrets' aim and salvo state, beside their items.
-    turrets: Vec<crate::items::TurretState>,
+    pub(crate) turrets: Vec<crate::items::TurretState>,
 }
 impl OrdnanceOwnerState {
     pub(crate) const fn new() -> Self {

@@ -742,6 +742,22 @@ pub(crate) fn kill_piloted_in(world_ctx: &mut crate::world::owner::World, owner:
     crate::recon::module::with_native(world_ctx, None, services.recon, services.queries, services.ai.as_mut().map(|ai|&mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks), |authority, store, world| authority.kill(store, world, droid));
 }
 
+/// A player leaving the battle or changing sides: his droids still flying
+/// end quietly and their orbital strikes are called off. The count ended.
+pub(crate) fn withdraw_in(world_ctx: &mut crate::world::owner::World, character: Ref<crate::gen::Character>) -> usize {
+    let boundary = f3::external_in(world_ctx);
+    let count = f3::with_services_in(world_ctx, |world_ctx, services| {
+        let mut services = services.expect("recon services");
+        let ai = services.ai.as_mut().map(|ai| &mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks);
+        let count = with_native(world_ctx, None, services.recon, services.queries, ai,
+            |authority, store, world| authority.end_droids_of(store, world, character, false));
+        publish_active_in(world_ctx, services.recon);
+        count
+    });
+    boundary.finish(world_ctx, true);
+    count
+}
+
 /// Player and connection class realization rebinds the native context before
 /// spawning. Surviving droids keep their immutable launch owner and RNG state.
 pub(crate) fn rebind_native_in(world_ctx: &mut crate::world::owner::World, owner:Ref<Unit>, key:u32, seed:u32, services:&mut f3::WorldServices<'_>) {

@@ -195,11 +195,11 @@ fn places(world: &World) -> usize {
     world.sim.store.spawning.teams.iter().map(|team| team.characters.len()).sum()
 }
 
-/// The items a battle's 2005 auto turrets can add at once: one for each place
-/// (a thrower keeps one, MaxItems 1) when an item is one; none otherwise.
-fn turret_items(values: &DefinitionValues, places: usize) -> usize {
+/// The items a battle's 2005 auto turrets can add at once: their pool (the
+/// one bound their throws are refused past) when an item is one; none otherwise.
+fn turret_items(values: &DefinitionValues) -> usize {
     let turret = values.items.iter().any(|item| item.get("base").and_then(ContentValue::as_str) == Some("portableturret"));
-    if turret { places } else { 0 }
+    if turret { crate::items::TURRET_POOL as usize } else { 0 }
 }
 
 /// Everything a 2005 battle's capture can publish at once: the bodies of its
@@ -211,7 +211,7 @@ fn census(world: &World, cx: &Cx, values: &DefinitionValues) -> crate::wire::bou
     let pool = |name: &str, fallback: f64| pools.and_then(|p| p.get(name)).filter(|v| !matches!(v, ContentValue::Null))
         .map(|v| bfe_content::js::to_number(Some(v))).unwrap_or(fallback);
     let places = places(world);
-    let items = pool("mine", 50.0) + pool("powerupitem", 25.0) + turret_items(values, places) as f64;
+    let items = pool("mine", 50.0) + pool("powerupitem", 25.0) + turret_items(values) as f64;
     let bodies = 2 * places;
     let hulls = store.vehicle.slots() as usize;
     let fields = producers(world, cx, bodies, hulls).iter().map(|producer| producer.count).try_fold(0, usize::checked_add).unwrap_or(usize::MAX);
@@ -512,7 +512,7 @@ pub fn create_host(world: &mut World, cx: &mut Cx, player: &LocalPlayer, input: 
     perform(world, cx, &mut calls, "input_mailbox_spawn", call, |world| {
         crate::input::module::input_mailbox_spawn_in(world, player.mailbox); Ok(())
     })?;
-    let turrets = turret_items(values, places(world));
+    let turrets = turret_items(values);
     let call = store_setup(cx, &registry, &definitions, player, turrets)?;
     let source = key(world, cx, &mut calls, "wire_store_source_create", call, crate::wire::store_source::wire_store_source_create_in)?;
     // Its capture stage swaps with the committed one, so both hold as many fields.

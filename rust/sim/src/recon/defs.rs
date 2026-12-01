@@ -89,6 +89,7 @@ impl DroidDef {
             explosion,
             loadout,
             guided,
+            single: def.get(bfe_content::battle::DEPLOYED_KEY).truthy(),
         }
     }
 }
