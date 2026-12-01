@@ -122,7 +122,7 @@ geo1	xl_cp3	Techno Union Ship
 geo1	xl_cp6	South Bunker
 geo1	xl_cp7	Southwest Bunker
 geo1	xl_cp8	Central Bunker
-hot1	com_bldg_invisible_controlzone	Forward Camp Southeast
+hot1	com_bldg_invisible_controlzone	Imperial Landing
 hot1	cp1	Trenches Northwest
 hot1	cp2	Echo Base
 hot1	cp3	Bunker
@@ -286,7 +286,7 @@ tan1	ctf1_cp1	Bridge Northeast
 tan1	ctf1_cp2	Barracks
 tan1	ctf2_cp1	Barracks East
 tan1	ctf2_cp2	Blast Doors Southeast
-tat2	1flag_cp1	Housing West
+tat2	1flag_cp1	Jawa Camp
 tat2	1flag_cp2	Shops
 tat2	1flag_cp3	Evaporators
 tat2	1flag_cp4	Docking Bay Southeast
@@ -298,7 +298,7 @@ tat2	cp3	Cantina
 tat2	cp6	Shops
 tat2	cp7	Docking Bay
 tat2	cp8	Tent Market
-tat2	ctf_cp1	Housing West
+tat2	ctf_cp1	Jawa Camp
 tat2	ctf_cp2	Shops South
 tat2	ctf_cp3	Evaporators Northwest
 tat2	ctf_cp4	Cantina Northwest
@@ -308,7 +308,7 @@ tat2	eli_cp3	Cantina
 tat2	eli_cp6	Shops
 tat2	eli_cp7	Docking Bay
 tat2	eli_cp8	Tent Market
-tat2	jawa_cp	Housing West
+tat2	jawa_cp	Jawa Camp
 tat3	1flag_cp1	Keeper's Chambers Southwest
 tat3	1flag_cp2	Keeper's Chambers
 tat3	cp1	Rancor Pit
@@ -320,10 +320,10 @@ tat3	ctf_cp1	Throne Room
 tat3	ctf_cp2	Prison West
 tat3	ctf_cp3	Keeper's Chambers
 tat3	ctf_cp4	Droid Repair Bay
-tat3	hunt_all_spawn	Droid Repair Bay Southwest
-tat3	hunt_gam_spawn	Droid Repair Bay Southwest
+tat3	hunt_all_spawn	Carbonite Hall
+tat3	hunt_gam_spawn	Carbonite Hall
 tat3	npccp1	Guard Quarters
-tat3	npccp2	Droid Repair Bay Southwest
+tat3	npccp2	Carbonite Hall
 uta1	1flg_cp1	Windmill Northeast
 uta1	1flg_cp1a	Lookout
 uta1	1flg_cp2	Hangar 10 North
