@@ -161,7 +161,7 @@ fn sample_channel(keys: &[WorldAnimKey], time: f64) -> [f64; 3] {
         return keys[keys.len() - 1].value;
     }
     // `keys` is non-decreasing by `time`, with `keys[0].time < time < keys[last].time`.
-    // The first index whose time is >= `time` is in `1..keys.len()`, matching
+    // The earliest index whose time is >= `time` is in `1..keys.len()`, matching
     // the earliest `(a, b)` window where `a.time <= time <= b.time`, duplicate
     // timestamps included.
     let hi = keys.partition_point(|k| k.time < time);
