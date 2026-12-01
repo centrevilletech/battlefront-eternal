@@ -67,11 +67,6 @@ pub struct SpaceWorldAnims {
     hierarchies: Vec<ResolvedHierarchy>,
     pub objects: Vec<AnimatedObject>,
     pub sim_tick: u32,
-    /// The order the groups are applied in: the group a mission script
-    /// played, paused or rewound last comes last, so where two groups move
-    /// one object (a bridge's opening and closing) the newer one places it.
-    /// The groups' own order until a script names one.
-    order: Vec<u16>,
     /// Pre-allocated scratch flag per object: true when a group with
     /// `disable_hierarchies` touched that parent this tick.
     hierarchy_disabled: Vec<bool>,
@@ -205,15 +200,13 @@ impl SpaceWorldAnims {
         }
 
         let n = objects.len();
-        // A map's groups are at most 4,096 (the content's own bound).
-        let order = (0..resolved_groups.len()).map(|g| g as u16).collect();
+
         Self {
             clips: anims.clips.clone(),
             groups: resolved_groups,
             hierarchies: resolved_hierarchies,
             objects,
             sim_tick: 0,
-            order,
             hierarchy_disabled: vec![false; n],
             touched: vec![false; n],
         }
@@ -284,54 +277,16 @@ impl SpaceWorldAnims {
                 obj.live_matrix = obj.base_matrix;
                 obj.live_inverse = obj.base_inverse;
             }
-            for group in &this.groups {
-                if !group.active {
-                    continue;
-                }
-                let t = group.time_s;
-                for binding in &group.bindings {
-                    let clip = &this.clips[binding.clip_index];
-                    let (pos, rot) = sample_clip_deterministic(clip, t);
-                    let q = euler_xyz_quaternion(rot);
-                    let mut local_delta = Matrix4::default();
-                    local_delta.compose(
-                        &Vector3::new(pos[0], pos[1], pos[2]),
-                        &q,
-                        &Vector3::new(1.0, 1.0, 1.0),
-                    );
-                    let obj = &mut this.objects[binding.object_index];
-                    let base = Matrix4 { elements: obj.base_matrix };
-                    let mut live = Matrix4::default();
-                    live.multiply_matrices(&base, &local_delta);
-                    let mut inv = live;
-                    inv.invert();
-                    obj.live_matrix = live.elements;
-                    obj.live_inverse = inv.elements;
-                    this.touched[binding.object_index] = true;
-                    if group.disable_hierarchies {
-                        this.hierarchy_disabled[binding.object_index] = true;
+            for paused in [true, false] {
+                for index in 0..this.groups.len() {
+                    let group = &this.groups[index];
+                    if group.active && group.paused == paused {
+                        let t = group.time_s;
+                        this.apply_group(index, t);
                     }
                 }
             }
-            for h in &this.hierarchies {
-                if this.hierarchy_disabled[h.parent_index] || !this.touched[h.parent_index] {
-                    continue;
-                }
-                let parent_live = Matrix4 { elements: this.objects[h.parent_index].live_matrix };
-                let parent_base_inv = Matrix4 { elements: this.objects[h.parent_index].base_inverse };
-                let mut parent_delta = Matrix4::default();
-                parent_delta.multiply_matrices(&parent_live, &parent_base_inv);
-                for &child_idx in &h.children {
-                    let child_base = Matrix4 { elements: this.objects[child_idx].base_matrix };
-                    let mut child_live = Matrix4::default();
-                    child_live.multiply_matrices(&parent_delta, &child_base);
-                    let mut child_inv = child_live;
-                    child_inv.invert();
-                    this.objects[child_idx].live_matrix = child_live.elements;
-                    this.objects[child_idx].live_inverse = child_inv.elements;
-                    this.touched[child_idx] = true;
-                }
-            }
+            this.propagate_hierarchies();
         };
         apply_at(self, authority_tick.saturating_sub(1));
         for obj in &mut self.objects {
@@ -427,18 +382,23 @@ impl SpaceWorldAnims {
         self.hierarchy_disabled.fill(false);
         self.touched.fill(false);
 
-        for at in 0..self.order.len() {
-            let index = usize::from(self.order[at]);
-            let group = &mut self.groups[index];
-            if !group.active {
-                continue;
+        // Paused groups first, then the playing ones: where two groups move one
+        // object (a bridge's opening and closing, a platform's rise and drop,
+        // each started by a mission after it paused the other), the one
+        // playing places it. With nothing paused, the groups' own order.
+        for paused in [true, false] {
+            for index in 0..self.groups.len() {
+                let group = &mut self.groups[index];
+                if !group.active || group.paused != paused {
+                    continue;
+                }
+                if !paused {
+                    group.elapsed_ticks = group.elapsed_ticks.saturating_add(1);
+                    group.time_s = (group.elapsed_ticks as f64) * SPACE_FIXED_DT;
+                }
+                let t = group.time_s;
+                self.apply_group(index, t);
             }
-            if !group.paused {
-                group.elapsed_ticks = group.elapsed_ticks.saturating_add(1);
-                group.time_s = (group.elapsed_ticks as f64) * SPACE_FIXED_DT;
-            }
-            let t = group.time_s;
-            self.apply_group(index, t);
         }
         self.propagate_hierarchies();
 
@@ -514,11 +474,9 @@ impl SpaceWorldAnims {
         }
     }
 
-    /// Moves group `index` to the end of the application order.
-    fn last_applied(&mut self, index: usize) {
-        if let Some(at) = self.order.iter().position(|&g| usize::from(g) == index) {
-            self.order[at..].rotate_left(1);
-        }
+    /// The groups' names, in their own order (the clocks' group numbers).
+    pub fn group_names(&self) -> impl Iterator<Item = &str> {
+        self.groups.iter().map(|g| g.name.as_str())
     }
 
     fn group_named(&self, name: &str) -> Option<usize> {
@@ -533,7 +491,6 @@ impl SpaceWorldAnims {
         let group = &mut self.groups[index];
         group.active = true;
         group.paused = false;
-        self.last_applied(index);
         true
     }
 
@@ -544,7 +501,6 @@ impl SpaceWorldAnims {
         let group = &mut self.groups[index];
         if group.active {
             group.paused = true;
-            self.last_applied(index);
         }
         true
     }
@@ -556,29 +512,29 @@ impl SpaceWorldAnims {
         let group = &mut self.groups[index];
         group.elapsed_ticks = 0;
         group.time_s = 0.0;
-        if group.active {
-            self.last_applied(index);
-        }
         true
     }
 
-    /// The clocks of the groups that place objects, in the order they are
-    /// applied: `(group, state, origin)` as [`Self::group_clock`] gives them
-    /// (a group that never played places nothing and is left out).
+    /// The clocks of the groups that place objects: `(group, state, origin)`
+    /// as [`Self::group_clock`] gives them, the paused ones first, as they
+    /// apply (a group that never played places nothing and is left out).
     pub fn applied_clocks(&self, authority_tick: u32, out: &mut Vec<(u16, u8, u32)>) {
         out.clear();
-        for &index in &self.order {
-            if let Some((state, origin)) = self.group_clock(usize::from(index), authority_tick).filter(|(state, _)| *state != 0) {
-                out.push((index, state, origin));
+        for wanted in [2, 1] {
+            for index in 0..self.groups.len() {
+                if let Some((state, origin)) = self.group_clock(index, authority_tick).filter(|(state, _)| *state == wanted) {
+                    out.push((index as u16, state, origin));
+                }
             }
         }
     }
 
     /// Places every object as `clocks` (from [`Self::applied_clocks`]) put
     /// them at `tick`, which may lie between ticks (drawing): each group at
-    /// its time, in the clocks' order, then the hierarchies. An object no
-    /// group moves stands where it was placed. Touches no collision; groups
-    /// past the runtime's own are ignored.
+    /// its time, the paused ones first and the playing ones over them (as
+    /// [`Self::step`] applies them), then the hierarchies. An object no group
+    /// moves stands where it was placed. Touches no collision; groups past
+    /// the runtime's own are ignored.
     pub fn pose_from_clocks(&mut self, clocks: &[(u16, u8, u32)], tick: f64) {
         self.hierarchy_disabled.fill(false);
         self.touched.fill(false);
@@ -586,19 +542,26 @@ impl SpaceWorldAnims {
             obj.live_matrix = obj.base_matrix;
             obj.live_inverse = obj.base_inverse;
         }
-        for &(index, state, origin) in clocks {
-            let index = usize::from(index);
-            if index >= self.groups.len() {
-                continue;
+        for wanted in [2, 1] {
+            for &(index, state, origin) in clocks {
+                let index = usize::from(index);
+                if index >= self.groups.len() || state != wanted {
+                    continue;
+                }
+                let ticks = if state == 1 { v8math::max(0.0, tick - f64::from(origin)) } else { f64::from(origin) };
+                self.apply_group(index, ticks * SPACE_FIXED_DT);
             }
-            let ticks = match state {
-                1 => v8math::max(0.0, tick - f64::from(origin)),
-                2 => f64::from(origin),
-                _ => continue,
-            };
-            self.apply_group(index, ticks * SPACE_FIXED_DT);
         }
         self.propagate_hierarchies();
+    }
+
+    /// The clocks of the Space record (`(state, origin)` per group, in the
+    /// groups' order) as [`Self::applied_clocks`] gives them.
+    pub fn clocks_from_space_record(record: &[(u8, u32)], out: &mut Vec<(u16, u8, u32)>) {
+        out.clear();
+        for wanted in [2, 1] {
+            out.extend(record.iter().enumerate().filter(|(_, (state, _))| *state == wanted).map(|(index, &(state, origin))| (index as u16, state, origin)));
+        }
     }
 
     /// The clocks of a battle whose server sends none: the groups on from the

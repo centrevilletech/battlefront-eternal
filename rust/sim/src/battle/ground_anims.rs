@@ -1,17 +1,22 @@
 //! The world animations of a 2005 battle on the ground: the props its world
-//! file animates (Utapau's fans, the Death Star's bridges and trash
-//! compactor walls, Kashyyyk's sea gate, Mustafar's lava platform, Tantive
-//! IV's engine turbines) and the groups that move them. The groups on from
-//! the start play from the battle's first tick; the others wait for the
-//! mission script's `PlayAnimation`, `PauseAnimation` and `RewindAnimation`.
+//! file animates (Utapau's fans, Naboo's hanging lamps, Kashyyyk's sea gate,
+//! and on the maps without terrain, which the Space battlefield's runtime
+//! steps, the Death Star's bridges and compactor walls, Mustafar's lava
+//! platform and paddles, Tantive IV's engine turbines) and the groups that
+//! move them. The groups on from the start play from the battle's first
+//! tick; the others wait for the mission script's `PlayAnimation`,
+//! `PauseAnimation` and `RewindAnimation`, served here for both runtimes.
 //! Each tick places the props by the groups' clocks and moves their
 //! collision bodies with them, so a soldier is blocked, pushed and carried
 //! by a prop where it is drawn. The groups' clocks are part of the battle:
-//! every client draws the props from them (`wire::world_anim`). A 2004
-//! battle and a Space battle (its own runtime) have none.
+//! every client draws the props from them (`wire::world_anim` for a map with
+//! terrain, the Space record's clocks for one without). A 2004 battle has
+//! none.
 use crate::space::world_anim::SpaceWorldAnims;
 use crate::world::owner::World;
 
+/// A map with terrain's world animations (a map without terrain keeps them in
+/// its Space battlefield).
 pub(crate) struct GroundAnims {
     pub(crate) anims: SpaceWorldAnims,
 }
@@ -35,13 +40,59 @@ impl GroundAnims {
         let (anims, _) = crate::space::build_space_world_anims(battle, prop_kernels, prop_local_bounds);
         (!anims.is_empty()).then(|| Box::new(Self { anims }))
     }
+}
 
-    /// A mission's call by group name; false for a name the map has no group of.
-    pub(crate) fn call(&mut self, name: &str, call: AnimationCall) -> bool {
-        match call {
-            AnimationCall::Play => self.anims.script_play(name),
-            AnimationCall::Pause => self.anims.script_pause(name),
-            AnimationCall::Rewind => self.anims.script_rewind(name),
+/// A mission's call by group name on `anims`; false for a name it has no group of.
+fn call(anims: &mut SpaceWorldAnims, name: &str, call: AnimationCall) -> bool {
+    match call {
+        AnimationCall::Play => anims.script_play(name),
+        AnimationCall::Pause => anims.script_pause(name),
+        AnimationCall::Rewind => anims.script_rewind(name),
+    }
+}
+
+impl World {
+    /// The battle's world animation runtime: a map without terrain's Space
+    /// battlefield's, else a map with terrain's own; None for a 2004 battle.
+    fn world_anims(&self) -> Option<&SpaceWorldAnims> {
+        match self.space.as_deref() {
+            Some(space) => Some(&space.world_anims),
+            None => self.battle.ground_anims.as_deref().map(|g| &g.anims),
+        }
+    }
+
+    /// A mission's call on an animation group of the battle (the script's
+    /// own, or one made from outside it by tools and tests); false without
+    /// the group.
+    pub fn world_animation_call(&mut self, name: &str, call_made: AnimationCall) -> bool {
+        match self.space.as_deref_mut() {
+            Some(space) => call(&mut space.world_anims, name, call_made),
+            None => self.battle.ground_anims.as_deref_mut().is_some_and(|g| call(&mut g.anims, name, call_made)),
+        }
+    }
+
+    /// The battle's group clocks now, as [`SpaceWorldAnims::applied_clocks`]
+    /// gives them; false (and `out` empty) for a battle without world animations.
+    pub fn world_animation_clocks(&self, out: &mut Vec<(u16, u8, u32)>) -> bool {
+        out.clear();
+        let Some(anims) = self.world_anims() else { return false };
+        anims.applied_clocks(anims.sim_tick, out);
+        true
+    }
+
+    /// The battle's group names, in the map's group order.
+    pub fn world_animation_groups(&self) -> Vec<String> {
+        self.world_anims().map_or_else(Vec::new, |a| a.group_names().map(str::to_string).collect())
+    }
+
+    /// Each animated prop of the battle: its name, prop instance, place now
+    /// and, when it has one, its first collision body's world box.
+    pub fn world_animation_props(&self, mut visit: impl FnMut(&str, usize, &[f64; 16], Option<[f64; 6]>)) {
+        let Some(anims) = self.world_anims() else { return };
+        for object in &anims.objects {
+            let body = object.bodies.iter().flatten().next()
+                .and_then(|&(kernel, _)| self.collision.state.bodies.get(kernel as usize)).map(|body| body.bounds);
+            visit(&object.name, object.prop_instance, &object.live_matrix, body);
         }
     }
 }
@@ -51,17 +102,19 @@ impl crate::abi::context::Context {
     /// [`SpaceWorldAnims::applied_clocks`] gives them; `out` None for a
     /// battle with none. Keeps `out`'s storage.
     pub fn world_anim_clocks_into(&self, out: &mut Option<Vec<(u16, u8, u32)>>) -> Result<(), crate::abi::context::Error> {
-        self.world(|w| match w.battle.ground_anims.as_deref() {
-            Some(ground) => {
+        self.world(|w| match w.world_anims() {
+            Some(anims) => {
                 let clocks = out.get_or_insert_with(|| Vec::with_capacity(64));
-                ground.anims.applied_clocks(ground.anims.sim_tick, clocks);
+                anims.applied_clocks(anims.sim_tick, clocks);
             }
             None => *out = None,
         })
     }
 }
 
-/// The tick's world animation step of a 2005 ground battle; nothing for any other.
+/// The tick's world animation step of a 2005 battle on a map with terrain;
+/// nothing for any other (a map without terrain steps its own in its Space
+/// battlefield).
 pub(crate) fn step_in(world: &mut World, dt: f64) {
     let Some(ground) = world.battle.ground_anims.as_mut() else { return };
     ground.anims.step(dt, &mut world.collision.state);
@@ -106,30 +159,30 @@ mod tests {
     fn height(anims: &SpaceWorldAnims) -> f64 { anims.live_matrix_of("lavatrap").unwrap()[13] }
 
     #[test]
-    fn the_mission_raises_and_drops_the_platform_and_the_newer_group_places_it() {
-        let mut ground = GroundAnims { anims: platform() };
+    fn the_mission_raises_and_drops_the_platform_and_the_playing_group_places_it() {
+        let mut anims = platform();
         let mut collision = crate::collision::CollisionOwner::new();
         // Nothing plays until the mission says so: the platform stands where it was placed.
-        for _ in 0..30 { ground.anims.step(1.0 / 60.0, &mut collision.state); }
-        assert_eq!(height(&ground.anims), 0.0);
+        for _ in 0..30 { anims.step(1.0 / 60.0, &mut collision.state); }
+        assert_eq!(height(&anims), 0.0);
         // Mustafar's PlayAnimRise, names spelt as the script spells them.
-        assert!(ground.call("LAVA_BRIDGE_DROP", AnimationCall::Pause));
-        assert!(ground.call("lava_bridge_raise", AnimationCall::Rewind));
-        assert!(ground.call("lava_bridge_raise", AnimationCall::Play));
-        assert!(!ground.call("no_such_group", AnimationCall::Play));
-        for _ in 0..120 { ground.anims.step(1.0 / 60.0, &mut collision.state); }
-        assert!((height(&ground.anims) - -3.5).abs() < 1e-9, "half way up after 2 s: {}", height(&ground.anims));
-        for _ in 0..300 { ground.anims.step(1.0 / 60.0, &mut collision.state); }
-        assert!(height(&ground.anims).abs() < 1e-9, "risen and held at the top");
-        // PlayAnimDrop: the drop group is newer, so it places the platform
+        assert!(call(&mut anims, "LAVA_BRIDGE_DROP", AnimationCall::Pause));
+        assert!(call(&mut anims, "lava_bridge_raise", AnimationCall::Rewind));
+        assert!(call(&mut anims, "lava_bridge_raise", AnimationCall::Play));
+        assert!(!call(&mut anims, "no_such_group", AnimationCall::Play));
+        for _ in 0..120 { anims.step(1.0 / 60.0, &mut collision.state); }
+        assert!((height(&anims) - -3.5).abs() < 1e-9, "half way up after 2 s: {}", height(&anims));
+        for _ in 0..300 { anims.step(1.0 / 60.0, &mut collision.state); }
+        assert!(height(&anims).abs() < 1e-9, "risen and held at the top");
+        // PlayAnimDrop: the drop group plays, so it places the platform
         // although the paused raise group still binds it.
-        ground.call("lava_bridge_raise", AnimationCall::Pause);
-        ground.call("lava_bridge_drop", AnimationCall::Rewind);
-        ground.call("lava_bridge_drop", AnimationCall::Play);
-        for _ in 0..90 { ground.anims.step(1.0 / 60.0, &mut collision.state); }
-        assert!((height(&ground.anims) - -3.5).abs() < 1e-9, "half way down after 1.5 s");
-        for _ in 0..200 { ground.anims.step(1.0 / 60.0, &mut collision.state); }
-        assert!((height(&ground.anims) - -7.0).abs() < 1e-9, "dropped and held at the bottom");
+        call(&mut anims, "lava_bridge_raise", AnimationCall::Pause);
+        call(&mut anims, "lava_bridge_drop", AnimationCall::Rewind);
+        call(&mut anims, "lava_bridge_drop", AnimationCall::Play);
+        for _ in 0..90 { anims.step(1.0 / 60.0, &mut collision.state); }
+        assert!((height(&anims) - -3.5).abs() < 1e-9, "half way down after 1.5 s");
+        for _ in 0..200 { anims.step(1.0 / 60.0, &mut collision.state); }
+        assert!((height(&anims) - -7.0).abs() < 1e-9, "dropped and held at the bottom");
     }
 
     #[test]
@@ -161,6 +214,11 @@ mod tests {
                 assert_eq!(client.live_matrix_of("lavatrap"), server.live_matrix_of("lavatrap"), "tick {tick}");
             }
         }
+        // The Space record's clocks (a map without terrain) say the same.
+        let record: Vec<(u8, u32)> = (0..2).map(|g| server.group_clock(g, 900).unwrap()).collect();
+        let mut converted = Vec::new();
+        SpaceWorldAnims::clocks_from_space_record(&record, &mut converted);
+        assert_eq!(converted, clocks);
         // Between ticks a client draws a place between the two.
         server.applied_clocks(900, &mut clocks);
         let mut client = platform();

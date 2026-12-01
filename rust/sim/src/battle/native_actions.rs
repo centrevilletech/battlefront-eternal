@@ -217,8 +217,8 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
         self.w.nav_block_planning_arcs(name, blocked)
     }
     fn animation(&mut self, name: &str, call: crate::battle::ground_anims::AnimationCall) -> bool {
-        // A ground battle's own groups; Space keeps its world animations to itself.
-        self.w.battle.ground_anims.as_mut().is_some_and(|ground| ground.call(name, call))
+        // A map without terrain's Space battlefield's groups, else the map's own.
+        self.w.world_animation_call(name, call)
     }
     fn text(&self, id: StrId) -> RuleResult<&[u16]> {
         self.w.sim.strings.list.get(id.0 as usize).map(Vec::as_slice).ok_or(RuleError::NotAvailable)
