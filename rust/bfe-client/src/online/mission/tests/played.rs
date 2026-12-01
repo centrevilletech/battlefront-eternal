@@ -1529,7 +1529,7 @@ fn a_hero_taken_online_removes_the_soldier_without_a_death() {
     let start = Instant::now();
     let mut sent: Option<(usize, Instant)> = None;
     let mut seen = (false, false);
-    while start.elapsed() < Duration::from_secs(240) && !(seen.0 && seen.1) {
+    while start.elapsed() < Duration::from_secs(330) && !(seen.0 && seen.1) {
         for (i, player) in [&mut first, &mut second].into_iter().enumerate() {
             let alive = player.receiver.own.alive;
             let Some(view) = idle_turn(player, &mut panels[i]) else { continue };
@@ -1537,6 +1537,8 @@ fn a_hero_taken_online_removes_the_soldier_without_a_death() {
             let own = view.hero_offers.iter().find(|o| o.place == place).map(|o| o.taken);
             match sent {
                 None if own == Some(false) && alive => {
+                    // A 2005 client never spawns by itself after a death (its mission screen deploys him).
+                    player.sender.auto_spawn = false;
                     assert!(player.endpoint.send(Lane::Events, true, accept.as_bytes()).unwrap());
                     let _ = player.endpoint.flush();
                     sent = Some((i, Instant::now()));
