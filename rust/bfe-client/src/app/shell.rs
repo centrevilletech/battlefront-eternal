@@ -2531,7 +2531,7 @@ impl ShellHost {
         if self.browser_page() && self.page_browser_key(key) {
             return self.flush_events(settings, audio_router);
         }
-        // Grouped release-notes popups (What's new and Update ready): Up/Down/PageUp/PageDown/Home/End
+        // Grouped release-notes popups (What's new and Update ready): Up, Down, PageUp, PageDown, Home and End
         // scroll the notes list, while Left/Right/Tab switch buttons and Enter/Escape act or close.
         if matches!(self.app.popup, Some(PopupState::Choice { notes: Some(_), .. })) {
             match key {

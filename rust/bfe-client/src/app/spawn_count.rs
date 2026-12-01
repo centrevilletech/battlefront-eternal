@@ -15,7 +15,7 @@ use std::time::Instant;
 /// network rule). The ring reads the seconds left against it.
 pub const WAVE_SECONDS: f64 = 15.;
 
-/// One way of moving the count (the names lane reticle2's Enhanced reticle uses).
+/// One way of moving the count (sharing the style names of the Enhanced reticle).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub name: &'static str,
