@@ -392,7 +392,7 @@ mod tests {
         let human = w.sim.store.character.insert(Character {
             team: 1.0,
             human: true,
-            spawn: Some(Spawn { timer: 0.0, ready: false, wave: Some(3.0), ordinal: Some(0.0), post: post_ref(Some(gate_post)), ..Default::default() }),
+            spawn: Some(Spawn { timer: 0.0, ready: false, wave: Some(3.0), ordinal: Some(0.0), post: post_ref(Some(gate_post)) }),
             ..Default::default()
         });
         w.sim.store.spawning.teams[1].characters.extend([bot_guard, human]);
