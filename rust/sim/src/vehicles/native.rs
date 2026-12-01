@@ -929,6 +929,22 @@ mod swbf2_region_tests {
             }
         }
     }
+
+    #[test]
+    fn negative_and_overflowing_region_rates_do_nothing() {
+        let huge = "9".repeat(310);
+        let json = format!(r#"{{"damageRegions":[
+            {{"name":"damageregion damagerate=-100 personscale=-2","type":"box","size":[10,10,10],"center":[0,0,0]}},
+            {{"name":"damageregion damagerate={huge}","type":"box","size":[10,10,10],"center":[50,0,0]}}]}}"#);
+        let r = rules(&json);
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 0.0, 0.0), 0.5, 0), 0.0, "negative * negative must not hurt");
+        let v = r.region_damage(&Vector3::new(50.0, 0.0, 0.0), 0.5, 0);
+        assert_eq!(v, 0.0, "overflowed rate * 0 scale must be 0, got {v}");
+        let mut overflow = r.damage[0].clone();
+        overflow.rate = 1e200;
+        overflow.scales[0] = 1e200;
+        assert_eq!(overflow.rate_for(0), 0.0, "finite * finite overflowing to infinity must return 0");
+    }
 }
 
 #[cfg(test)]

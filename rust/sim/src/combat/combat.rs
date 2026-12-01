@@ -1568,7 +1568,11 @@ pub fn damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: 
 #[allow(clippy::too_many_arguments)]
 fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let (amount, on_shield) = match world.impact_scale(attacker) {
-        Some(scale) => (amount * scale, on_shield * scale),
+        Some(scale) if scale.is_finite() && scale >= 0.0 => (
+            if amount.is_finite() { amount * scale } else { amount },
+            if on_shield.is_finite() { on_shield * scale } else { on_shield },
+        ),
+        Some(_) => (0.0, 0.0),
         None => (amount, on_shield),
     };
     released_damage_with(c, u, defs, amount, on_shield, source, attacker, info, world);
@@ -1585,7 +1589,7 @@ fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs
 fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let _ = defs;
     let mut amount = amount;
-    if c.dead || amount <= 0.0 {
+    if c.dead || !(amount > 0.0) {
         return;
     }
     if let UnitBody::Droideka(d) = &mut u.soldier {
@@ -1596,13 +1600,13 @@ fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
             world.impact_shield(taken, left, source, info.explosion);
         }
     }
-    if amount <= 0.0 {
+    if !(amount > 0.0) {
         return;
     }
     c.health -= amount;
     c.last_attacker = attacker;
     world.impact_damaged(amount, attacker, info, source, u, c);
-    if c.health <= 0.0 {
+    if !(c.health > 0.0) {
         let left = c.health;
         c.health = 0.0;
         c.dead = true;
@@ -1946,5 +1950,52 @@ mod tests {
         fire(&mut combat, &mut unit, &defs, &shot, &edges, &mut world, &mut scratch);
         let (orig, _) = world.launches[0];
         assert!((orig.y - 1.5).abs() < 1e-6 && orig.z.abs() < 1e-6, "close target must fall back to origin: {orig:?}");
+    }
+
+    #[test]
+    fn infinite_damage_with_zero_defense_or_shield_never_leaves_nan_health() {
+        use crate::combat::world::CastHit;
+        use crate::gen::{Droideka, Shield};
+        struct StubImpact { scale: Option<f64> }
+        impl ImpactWorld for StubImpact {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn impact_scale(&mut self, _: Attacker) -> Option<f64> { self.scale }
+            fn impact_family(&self) -> bfe_family::GameFamily { bfe_family::GameFamily::Swbf2 }
+        }
+        let defs = CombatDefs::default();
+        let info = DamageInfo::default();
+
+        // 2005 defense buff of 0.0 entering a death region (INFINITY) must still die, never NaN health.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut u = Unit::default();
+        let mut w = StubImpact { scale: Some(0.0) };
+        damage_with(&mut c, &mut u, &defs, f64::INFINITY, 0.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && !c.health.is_nan(), "health={} dead={}", c.health, c.dead);
+
+        // NaN, negative, or non-finite-scaled damage must do nothing and never poison health.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut w = StubImpact { scale: Some(1.0) };
+        damage_with(&mut c, &mut u, &defs, f64::NAN, 0.0, None, Attacker::Null, &info, &mut w);
+        damage_with(&mut c, &mut u, &defs, -50.0, 0.0, None, Attacker::Null, &info, &mut w);
+        let mut bad_scale = StubImpact { scale: Some(f64::NAN) };
+        damage_with(&mut c, &mut u, &defs, 50.0, 0.0, None, Attacker::Null, &info, &mut bad_scale);
+        assert!(!c.dead && c.health == 400.0);
+
+        // Shielded droideka hit by INFINITY with finite on_shield must die, never NaN health.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut d = Unit {
+            soldier: UnitBody::Droideka(Droideka {
+                shield: Some(Shield { on: true, value: 300.0, max: 300.0, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        damage_with(&mut c, &mut d, &defs, f64::INFINITY, 100.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && !c.health.is_nan(), "droideka health={} dead={}", c.health, c.dead);
     }
 }

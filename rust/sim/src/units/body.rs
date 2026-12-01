@@ -150,7 +150,7 @@ impl Droideka {
     /// JavaScript calls it (after the shield took its part, before it drops).
     pub fn absorb(&mut self, amount: f64, on_shield: f64, mut hit: impl FnMut(&Droideka, f64)) -> f64 {
         match &self.shield {
-            Some(shield) if shield.on && on_shield > 0.0 => {}
+            Some(shield) if shield.on && amount.is_finite() && on_shield.is_finite() && on_shield > 0.0 => {}
             _ => return amount,
         }
         let shield = self.shield.as_mut().unwrap();

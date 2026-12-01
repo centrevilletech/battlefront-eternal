@@ -137,13 +137,15 @@ pub struct DamageRegion {
 const DAMAGE_SCALES: [&str; 7] =
     ["personscale", "animalscale", "droidscale", "vehiclescale", "buildingscale", "buildingdeadscale", "buildingunbuiltscale"];
 
-/// A number as the game reads a setting: its leading decimal number, 0 when it has none.
+/// A number as the game reads a setting: its leading decimal number, 0 when it has none
+/// or is non-positive or non-finite.
 fn leading_number(text: &str) -> f64 {
     let end = text
         .char_indices()
         .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)))
         .map_or(text.len(), |(i, _)| i);
-    text[..end].parse().unwrap_or(0.0)
+    let value: f64 = text[..end].parse().unwrap_or(0.0);
+    if value.is_finite() && value > 0.0 { value } else { 0.0 }
 }
 
 impl DamageRegion {
@@ -170,7 +172,12 @@ impl DamageRegion {
     /// The damage a second this region does to a kind of health (0 person, 1 animal, 2 droid, 3 vehicle,
     /// 4 building).
     pub fn rate_for(&self, kind: usize) -> f64 {
-        self.rate * self.scales.get(kind).copied().unwrap_or(0.0)
+        let scale = self.scales.get(kind).copied().unwrap_or(0.0);
+        if !(self.rate.is_finite() && self.rate > 0.0 && scale.is_finite() && scale > 0.0) {
+            return 0.0;
+        }
+        let product = self.rate * scale;
+        if product.is_finite() && product > 0.0 { product } else { 0.0 }
     }
 }
 
