@@ -1335,7 +1335,7 @@ fn prepared_space_landing_heights() {
 
 // Measurement, not a check: with the mission's bots flying, how many craft
 // stand parked in each team's hangar (alive, landed, within 300 m of a pad
-// of that team) every five seconds during the opening two minutes, with their crews.
+// of that team) every five seconds for two minutes from the start, with their crews.
 #[test]
 #[ignore = "requires the prepared Space Assault missions; prints a table"]
 fn prepared_space_parked_census() {
