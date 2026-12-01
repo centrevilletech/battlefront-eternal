@@ -7,6 +7,7 @@
 use super::model::{or_zero, truthy, FlightInput};
 use super::{FlightState, FlightWorld};
 use crate::vehicles::Hull;
+use three::Vector3;
 
 impl Hull {
     /// captureTick's flyer part (captureTick): the frame at the
@@ -66,6 +67,18 @@ impl Hull {
             None => *input,
         };
         self.step_flight(w, dt, &step);
+        // A 2005 ground battle's deadly and damage regions take a craft in flight as they take everything else.
+        if self.alive {
+            if w.in_script_death_region(&self.position) {
+                self.damage(w, f64::INFINITY, crate::gen::OrdnanceOwner::Null);
+            } else {
+                let center = Vector3::new(self.position.x, self.position.y + self.center.y, self.position.z);
+                let rate = w.region_damage(self.index, &center, self.bound_radius);
+                if rate > 0.0 && dt > 0.0 {
+                    self.damage(w, rate * dt, crate::gen::OrdnanceOwner::Null);
+                }
+            }
+        }
         // A bot presses the lock whenever he holds none; a person by his key.
         // (Read after the step: a crash lets the crew go.)
         let request = if self.crewed(0) && network.is_none() { self.flight.lock_id < 0.0 } else { truthy(step.target_lock) };

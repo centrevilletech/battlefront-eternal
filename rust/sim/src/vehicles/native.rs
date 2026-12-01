@@ -635,6 +635,11 @@ impl MapRules {
             || self.scripted.iter().any(|&i| in_region(&self.named[i].1, p))
     }
 
+    /// Whether a point is in a region the mission script made deadly (AddDeathRegion), the 2005 rule alone.
+    pub fn in_script_death_region(&self, p: &Vector3) -> bool {
+        self.scripted.iter().any(|&i| in_region(&self.named[i].1, p))
+    }
+
     /// AddDeathRegion(name) (`add`) and RemoveRegion(name): a 2005 mission script makes the world's region of
     /// that name deadly, or no longer deadly. The game holds at most [`SCRIPTED_DEATH`] such regions and
     /// ignores a name the world does not have; a removal drops every entry of the name. Whether the world

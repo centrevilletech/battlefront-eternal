@@ -816,6 +816,11 @@ impl VehicleWorld for JsWorld<'_, '_> {
             world_ctx.fleet.map.as_mut().expect("the vehicle map rules").in_death_region(position)
     }
 
+    fn in_script_death_region(&mut self, position: &Vector3) -> bool { let world_ctx = &mut *self.world_ctx;
+            if world_ctx.space.is_some() { return false; }
+            world_ctx.fleet.map.as_ref().is_some_and(|m| m.in_script_death_region(position))
+    }
+
     fn region_damage(&mut self, hull: usize, center: &Vector3, radius: f64) -> f64 { let world_ctx = &mut *self.world_ctx;
             let Some(map) = world_ctx.fleet.map.as_ref() else { return 0.0 };
             if map.damage.is_empty() { return 0.0; }
