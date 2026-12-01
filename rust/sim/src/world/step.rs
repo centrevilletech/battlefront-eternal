@@ -68,6 +68,7 @@ impl World {
             crate::space::step_world_in(self, input.dt);
             crate::battle::ground_doors::step_in(self, input.dt);
             crate::battle::ground_anims::step_in(self, input.dt);
+            crate::battle::ground_anims::put_out_in(self);
             crate::battle::f4_live::f4_viewpoint_clock_in(self);
             if input.camera!=0 {crate::cameras::world_frame(self,input.camera,input.offline_camera);}
             let ai = !input.ai || crate::ai::owned::entry::ai_world_phase_in(self) != 0;

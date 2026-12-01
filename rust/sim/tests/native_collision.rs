@@ -73,6 +73,7 @@ fn body(cx: &Context, world: u32, y: f32) -> u32 {
         Body {
             tree: shape as usize,
             moving: false,
+            prop: false,
             offset: 0x1000000 as f64,
             bounds: [-4., y as f64, -4., 4., y as f64, 4.],
             matrix: IDENTITY,

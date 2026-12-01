@@ -70,6 +70,10 @@ impl SpringPolygons<'_> {
     pub fn moving(&self, index: usize) -> bool {
         match self { Self::Recorded(rows) => rows[index].moving, Self::Native(rows) => rows[index].moving }
     }
+    /// A world-animated prop's polygon (a recorded gather has none).
+    pub fn prop(&self, index: usize) -> bool {
+        match self { Self::Recorded(_) => false, Self::Native(rows) => rows[index].prop }
+    }
     pub fn triangles(&self, index: usize) -> usize {
         match self { Self::Recorded(rows) => rows[index].triangles.len(), Self::Native(rows) => rows[index].tris.len() }
     }

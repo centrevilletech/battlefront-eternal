@@ -10,7 +10,7 @@ fn scene(reverse: bool) -> (State, Collision) {
     state.trees.push(Tree { roots: Vec::new(), positions: 0, index: Vec::new(),
         indexed: true, indirect: Vec::new(), polygons: Vec::new(), masks: Vec::new() });
     for _ in 0..2 {
-        state.bodies.push(Body { tree: 0, moving: false, offset: 0.0,
+        state.bodies.push(Body { tree: 0, moving: false, prop: false, offset: 0.0,
             bounds: [-1.0,-1.0,-1.0,1.0,1.0,1.0], matrix: [0.0;16], inverse: [0.0;16] });
     }
     state.worlds.push(World { tree: 0, terrain: None, grid: None,

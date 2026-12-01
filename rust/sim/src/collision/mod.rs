@@ -117,6 +117,9 @@ pub struct Grid {
 pub struct Body {
     pub tree: usize,
     pub moving: bool,
+    /// A world-animated prop (a moving body that is not a vehicle's hull):
+    /// vehicles ride and are pushed out of it as out of any building.
+    pub prop: bool,
     /// What its polygon numbers are offset by (body.offset).
     pub offset: f64,
     /// Box3: min x, y, z, max x, y, z.
@@ -917,7 +920,7 @@ impl CollisionOwner {
     pub fn body_new(&mut self, tree: u32, moving: u32) -> i32 {
         let s = &mut self.state;
         if s.bodies.len() >= MAX_BODIES { return -1; }
-        s.bodies.push(Body { tree: tree as usize, moving: moving != 0, offset: 0.0, bounds: [0.0; 6], matrix: [0.0; 16], inverse: [0.0; 16] });
+        s.bodies.push(Body { tree: tree as usize, moving: moving != 0, prop: false, offset: 0.0, bounds: [0.0; 6], matrix: [0.0; 16], inverse: [0.0; 16] });
         (s.bodies.len() - 1) as i32
     }
     pub fn body_set(&mut self, slot: u32) {
@@ -975,6 +978,10 @@ impl CollisionOwner {
     /// A native receiver publishes geometry presence as one retained flag.
     /// This names an already-admitted query body, never a simulation lease.
     pub fn enable_body(&mut self,kernel:u32,enabled:bool){if let Some(flag)=self.gathers.places.get_mut(kernel as usize){*flag=enabled as u8;}}
+    /// Whether kernel body `kernel` is currently enabled for collision queries.
+    pub fn body_enabled(&self, kernel: u32) -> bool {
+        self.gathers.places.get(kernel as usize).copied().unwrap_or(0) != 0
+    }
     pub fn body_flags(&self,world:u32,out:&mut[f64]){if let Some(world)=self.state.worlds.get(world as usize){for(to,kernel)in out.iter_mut().zip(&world.order){*to=self.gathers.places.get(*kernel as usize).copied().unwrap_or(0)as f64;}}}
     pub fn body_flags_u8(&self,world:u32,out:&mut[u8]){if let Some(world)=self.state.worlds.get(world as usize){for(to,kernel)in out.iter_mut().zip(&world.order){*to=self.gathers.places.get(*kernel as usize).copied().unwrap_or(0);}}}
     /// Borrow a complete nearest hit for native item and sound phases. The

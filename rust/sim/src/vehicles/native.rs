@@ -382,6 +382,8 @@ impl Collision {
         let body = if code >= 0 {
             match self.ref_of.get(code as usize) {
                 Some(&r) if r >= 0 => Some(r as BodyId),
+                // A world-animated prop is world geometry, not a vehicle hull.
+                _ if s.bodies.get(code as usize).is_some_and(|b| b.prop) => None,
                 // A body JavaScript has not named: the import names it.
                 _ => return None,
             }
@@ -802,7 +804,7 @@ mod tests {
     fn body_queries_borrow_independent_flag_banks() {
         let mut state = crate::collision::State::default();
         for _ in 0..2 {
-            state.bodies.push(crate::collision::Body { tree: 0, moving: false,
+            state.bodies.push(crate::collision::Body { tree: 0, moving: false, prop: false,
                 offset: 0.0, bounds: [0.0; 6], matrix: [0.0; 16], inverse: [0.0; 16] });
         }
         state.worlds.push(crate::collision::World { tree: 0, terrain: None,

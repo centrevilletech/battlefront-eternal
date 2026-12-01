@@ -154,6 +154,7 @@ fn native_movement_validates_handles_flags_codes_and_retains_owned_results() {
             Body {
                 tree: shape as usize,
                 moving: true,
+                prop: false,
                 offset: 16777216.,
                 bounds: [-100., 2., -100., 100., 2., 100.],
                 matrix: IDENTITY,

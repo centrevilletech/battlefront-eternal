@@ -105,6 +105,66 @@ impl World {
             visit(&object.name, object.prop_instance, &object.live_matrix, body);
         }
     }
+
+    /// Each vehicle (the store's order): its index, class name, place, whether
+    /// it hovers, and whether it walks (tools and tests).
+    pub fn vehicle_places(&self, mut visit: impl FnMut(usize, &str, [f64; 3], bool, bool)) {
+        for (index, (_, vehicle)) in self.sim.store.vehicle.iter().enumerate() {
+            let name = String::from_utf16_lossy(self.sim.strings.units(vehicle.name));
+            let hovers = !vehicle.flying && (vehicle.repulsor || vehicle.hover > 0.0);
+            visit(index, &name, vehicle.position, hovers, !vehicle.flying && vehicle.walking);
+        }
+    }
+
+    /// Stands vehicle `index` ([`Self::vehicle_places`]' order) at `at`, still
+    /// and awake (tools and tests); false without it.
+    pub fn place_vehicle(&mut self, index: usize, at: [f64; 3]) -> bool {
+        let Some(r) = self.sim.store.vehicle.iter().nth(index).map(|(r, _)| r) else { return false };
+        let Some(vehicle) = self.sim.store.vehicle.get_mut(r) else { return false };
+        (vehicle.position, vehicle.previous, vehicle.velocity) = (at, at, [0.0; 3]);
+        vehicle.sleeping = Some(false);
+        crate::vehicles::module::f2::mark_in(&mut self.fleet, r);
+        true
+    }
+
+    /// Places a landed deployed item at `at` upright on `+Y` (tools and tests).
+    pub fn place_test_item(&mut self, at: [f64; 3]) -> Option<u32> {
+        let item = crate::gen::Item {
+            def: crate::store::DefId(0),
+            mine: true,
+            position: at,
+            previous: at,
+            velocity: [0.0; 3],
+            yaw: 0.0,
+            up: [0.0, 1.0, 0.0],
+            landed: true,
+            sinking: false,
+            radius: 0.2,
+            center: Some([0.0; 3]),
+            turn: Some([0.0, 0.0, 0.0, 1.0]),
+            owner: crate::gen::ItemOwner::Null,
+            team: 0.0,
+            age: 1.0,
+            life: f64::INFINITY,
+            health: f64::INFINITY,
+            gone: None,
+            carrier: None,
+            carrier_life: 0.0,
+            carried: [0.0; 3],
+            carried_up: [0.0, 1.0, 0.0],
+            carried_forward: [0.0, 0.0, 1.0],
+        };
+        let r = self.sim.store.item.insert(item);
+        Some(r.slot)
+    }
+
+    /// The world position of a live deployed item in `slot`, if still present (tools and tests).
+    pub fn item_position(&self, slot: u32) -> Option<[f64; 3]> {
+        self.sim.store.item.at(slot)
+            .map(|(_, item)| item)
+            .filter(|i| i.gone != Some(true))
+            .map(|i| i.position)
+    }
 }
 
 impl crate::abi::context::Context {
@@ -119,6 +179,155 @@ impl crate::abi::context::Context {
             }
             None => *out = None,
         })
+    }
+}
+
+/// Where a point inside or over `bounds` (a prop's own frame) leaves it by the
+/// nearest way: through a side, `reach` past it, or (when `top`) onto the top
+/// at `top_y`, which wins a tie.
+fn way_out(bounds: &crate::collision::spheres::Bounds, at: [f64; 3], reach: f64, top: bool, top_y: f64) -> [f64; 3] {
+    let [min_x, _, min_z, max_x, _, max_z] = *bounds;
+    let mut best = if top { (v8math::max(0.0, top_y - at[1]), [at[0], top_y, at[2]]) } else { (f64::INFINITY, at) };
+    for (cost, to) in [
+        (max_x + reach - at[0], [max_x + reach, at[1], at[2]]),
+        (at[0] - (min_x - reach), [min_x - reach, at[1], at[2]]),
+        (max_z + reach - at[2], [at[0], at[1], max_z + reach]),
+        (at[2] - (min_z - reach), [at[0], at[1], min_z - reach]),
+    ] {
+        if cost < best.0 {
+            best = (cost, to);
+        }
+    }
+    best.1
+}
+
+fn inside(bounds: &crate::collision::spheres::Bounds, p: [f64; 3]) -> bool {
+    (0..3).all(|k| p[k] > bounds[k] && p[k] < bounds[k + 3])
+}
+
+fn body_active(world: &mut World, kernel: u32) -> bool {
+    let w_idx = crate::units::f3::collision_world_in(&world.units);
+    if let Some(scene) = world.collision.state.worlds.get(w_idx) {
+        if let Some(order) = scene.order.iter().position(|&slot| slot == kernel) {
+            return world.movement.flags_mut()[order] != 0;
+        }
+    }
+    world.collision.body_enabled(kernel)
+}
+
+/// After the tick's world animation step: wakes sleeping ground vehicles near
+/// any moved animated prop so their suspension, legs and wall probes respond,
+/// and puts a ground vehicle out of a moved prop it cannot rest atop (such as
+/// a narrow rising sea gate) or penetrated during a single-tick jump. Nothing
+/// runs in a battle without world animations.
+pub(crate) fn put_out_in(world: &mut World) {
+    let moved_props: Vec<(u32, crate::collision::spheres::Bounds, [f64; 16], [f64; 16], [f64; 16])> = {
+        let anims = match (world.space.as_deref(), world.battle.ground_anims.as_deref()) {
+            (Some(space), _) => &space.world_anims,
+            (None, Some(ground)) => &ground.anims,
+            (None, None) => return,
+        };
+        let mut list = Vec::new();
+        for object in &anims.objects {
+            if object.prev_matrix == object.live_matrix {
+                continue;
+            }
+            for &(kernel, bounds) in object.bodies.iter().flatten() {
+                list.push((kernel, bounds, object.prev_matrix, object.live_matrix, object.live_inverse));
+            }
+        }
+        list
+    };
+    let mut moved_hulls = Vec::new();
+    for (kernel, bounds, prev_matrix, live_matrix, live_inverse) in moved_props {
+        if !body_active(world, kernel) {
+            continue;
+        }
+        let prev_mat = three::Matrix4 { elements: prev_matrix };
+        let live_mat = three::Matrix4 { elements: live_matrix };
+        if prev_mat.determinant() == 0.0 || live_mat.determinant() == 0.0 {
+            continue;
+        }
+        let mut prev_inverse = prev_mat;
+        prev_inverse.invert();
+        let (was, now, now_inverse) = (prev_inverse.elements, live_matrix, live_inverse);
+        let local = |m: &[f64; 16], p: [f64; 3]| crate::collision::apply_matrix4(m, p);
+        let [min_x, min_y, min_z, max_x, max_y, max_z] = bounds;
+        let wx = max_x - min_x;
+        let wz = max_z - min_z;
+        for slot in 0..world.sim.store.vehicle.slots() {
+            let Some((r, vehicle)) = world.sim.store.vehicle.at_mut(slot) else { continue };
+            // A craft in flight meets a moving ship by its own flight rules.
+            if vehicle.flying || !vehicle.alive {
+                continue;
+            }
+            let reach = 0.5 * v8math::max(1.0, v8math::max(vehicle.size[0], vehicle.size[2]));
+            let (v_min_y, v_max_y) = if vehicle.bounds_min[1].is_finite()
+                && vehicle.bounds_max[1].is_finite()
+                && vehicle.bounds_max[1] > vehicle.bounds_min[1]
+            {
+                (vehicle.bounds_min[1], vehicle.bounds_max[1])
+            } else {
+                (-0.5, v8math::max(1.0, vehicle.size[1]))
+            };
+            let hover_pad = v8math::max(0.0, vehicle.hover);
+            let was_local = local(&was, vehicle.position);
+            let now_local = local(&now_inverse, vehicle.position);
+            let near_pad_y = (v_max_y - v_min_y) + hover_pad + 1.5;
+            let near = |p: [f64; 3]| {
+                p[0] > min_x - reach - 1.5
+                    && p[0] < max_x + reach + 1.5
+                    && p[2] > min_z - reach - 1.5
+                    && p[2] < max_z + reach + 1.5
+                    && p[1] > min_y - near_pad_y
+                    && p[1] < max_y + near_pad_y
+            };
+            if near(now_local) || near(was_local) {
+                if vehicle.sleeping == Some(true) {
+                    vehicle.sleeping = Some(false);
+                    moved_hulls.push(r);
+                }
+            } else {
+                continue;
+            }
+            // A hull that was already inside the prop (a parked craft in a
+            // moving ship's hangar) is left alone.
+            if inside(&bounds, was_local) {
+                continue;
+            }
+            let horiz_over = now_local[0] > min_x - reach
+                && now_local[0] < max_x + reach
+                && now_local[2] > min_z - reach
+                && now_local[2] < max_z + reach;
+            let hull_bot = now_local[1] + v_min_y;
+            let hull_top = now_local[1] + v_max_y;
+            let wide_top = wx >= 2.0 * reach && wz >= 2.0 * reach;
+            if !wide_top {
+                // Narrow wall or gate: never balance a hull atop a thin blade
+                // nor let the gate rise through its belly.
+                if horiz_over && hull_bot < max_y + hover_pad + 0.25 && hull_top > min_y {
+                    let out = local(&now, way_out(&bounds, now_local, reach + 0.15, false, 0.0));
+                    vehicle.position = out;
+                    vehicle.previous = out;
+                    vehicle.velocity = [0.0; 3];
+                    vehicle.sleeping = Some(false);
+                    moved_hulls.push(r);
+                }
+            } else if horiz_over && hull_bot < max_y - 0.1 && hull_top > min_y + 0.1 {
+                // Wide platform or bridge that jumped into the hull: put onto
+                // the deck when nearest, else past the nearest side.
+                let deck_y = max_y - v_min_y + hover_pad + 0.05;
+                let out = local(&now, way_out(&bounds, now_local, reach + 0.15, true, deck_y));
+                vehicle.position = out;
+                vehicle.previous = out;
+                vehicle.velocity = [0.0; 3];
+                vehicle.sleeping = Some(false);
+                moved_hulls.push(r);
+            }
+        }
+    }
+    for r in moved_hulls {
+        crate::vehicles::module::f2::mark_in(&mut world.fleet, r);
     }
 }
 
