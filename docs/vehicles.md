@@ -683,6 +683,16 @@ step onto was found by its legs' rays from up to 5 m above its feet and it was
 lifted onto the top in one step, then slid or fell back (on Felucia it bobbed
 up and down by metres against the bigger roots and banks).
 
+A 2005 walker's leg rays meet a map triangle only from its front, as that
+game's ray test does: a ray that starts inside a slab passes its underside.
+
+A 2005 walker turns at most its class's `StoppedTurnSpeed` a second while
+nothing pushes it, its `ForwardTurnSpeed` while its stick does (more than a
+tenth of the way) and its `BoostTurnSpeed` while it boosts, on the turn keys
+and when it follows the mouse alike: the AT-RT 0.8, 0.6 and 0.4, the AT-ST
+0.5, 0.5 and 0.3, the AT-TE 0.13 and the AT-AT 0.05 and 0.03 radians a
+second. A 2004 walker turns at its `MaxTurnSpeed`.
+
 Against walls a ground hull is a chain of probe spheres in its collision box,
 pushed out of what they meet (`Vehicle.pushWalls`; the port's own, not the
 original's). A walker against another hull (a moving body) gives way only as
