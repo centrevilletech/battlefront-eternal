@@ -352,6 +352,15 @@ pub struct Bench {
     // `frames=PATH`: one line per drawn frame: wall ms, spawn screen open, picked class, picked post.
     frames: Option<BufWriter<File>>,
     waiting: &'static str,
+    // `then=MAP`: a second battle in the playlist, after `map` (the end screen's DONE goes there).
+    then: Option<String>,
+    // `join=HOST:PORT`: join that server by Direct Connect instead of starting Instant Action.
+    join: Option<String>,
+    // `quit=N,SECONDS`: QUIT to the main menu that long after the N-th battle (from 1) starts.
+    quit: Option<(u32, f64)>,
+    // Battles seen so far, and the last one's elapsed seconds (a smaller one is a new battle).
+    seen: u32,
+    seen_elapsed: f64,
     out: Option<BufWriter<File>>,
     tick: f64,
 }
@@ -390,6 +399,14 @@ impl Bench {
             at_menu: None,
             frames: value("frames").and_then(|path| File::create(path).ok().map(BufWriter::new)),
             waiting: "",
+            then: value("then"),
+            join: value("join"),
+            quit: value("quit").and_then(|s| {
+                let (n, seconds) = s.split_once(',')?;
+                Some((n.parse().ok()?, seconds.parse().ok()?))
+            }),
+            seen: 0,
+            seen_elapsed: f64::INFINITY,
             out,
             tick: f64::NAN,
         })
@@ -409,10 +426,27 @@ impl Bench {
         if std::mem::replace(&mut self.launched, true) {
             return None;
         }
+        if let Some(target) = &self.join {
+            use bfe_shell::screens::{direct_connect_entry, resolve_server_join, MultiplayerKind};
+            return match direct_connect_entry(target) {
+                Ok(server) => Some(ShellTransition::StartOnline(resolve_server_join(&server, MultiplayerKind::Lan, "BENCH"))),
+                Err(error) => {
+                    eprintln!("bench: {error}");
+                    None
+                }
+            };
+        }
         let era = self.era.clone().or_else(|| {
             self.side.as_deref().map(|side| if matches!(side, "all" | "imp") { "gcw" } else { "cw" }.to_string())
         });
-        let request = if bfe_family::swbf2::is_entry(&self.map) {
+        let request = if let Some(then) = &self.then {
+            super::script::script_request(&self.map).and_then(|first| {
+                let second = super::script::script_request(then)?;
+                let mut entries = first.playlist.map(|p| p.entries).unwrap_or_default();
+                entries.extend(second.playlist.map(|p| p.entries).unwrap_or_default());
+                BattleRequest::from_rotation(None, None, entries, 0, false)
+            })
+        } else if bfe_family::swbf2::is_entry(&self.map) {
             super::script::script_request(&self.map)
         } else {
             BattleRequest::single(self.map.as_str(), era)
@@ -428,6 +462,16 @@ impl Bench {
 
     /// `captured`: the window holds the mouse, so its motion turns the player.
     pub fn step_battle(&mut self, battle: &mut BattleController, captured: bool) {
+        if battle.elapsed_s < self.seen_elapsed {
+            self.seen += 1;
+            eprintln!("bench: battle {} started map={}", self.seen, battle.map_id());
+        }
+        self.seen_elapsed = battle.elapsed_s;
+        if let Some((n, seconds)) = self.quit.filter(|(n, s)| *n == self.seen && battle.elapsed_s >= *s) {
+            self.quit = None;
+            eprintln!("bench: quit to the menu in battle {n} after {seconds} s");
+            battle.pause_menu.leaving = Some(bfe_battle_ui::pause::menu::LeavingRecord { url: String::new(), why: "quit" });
+        }
         let alive = matches!(&battle.authority, BattleAuthority::InstantAction { receiver, .. } if receiver.own.alive);
         if self.again && self.spawned && battle.spawn_ctrl.is_open() && !alive {
             self.spawned = false;
