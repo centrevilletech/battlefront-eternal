@@ -105,6 +105,12 @@ impl World {
         let health = if u.combat.max_health > 0.0 { v8math::min(v8math::max(u.combat.health / u.combat.max_health, 0.0), 1.0) } else { 1.0 };
         let carry = Carry { character, at: [p.x, p.y, p.z], yaw: u.aim_yaw(), health, waited: 0 };
         super::hero_award::leave_quietly(self, unit);
+        // His choice is made: the wait ends now and his last choice is cleared, as the spawn manager does when a
+        // wait ends, so the class he picked is taken on this tick.
+        if let Some(spawn) = self.sim.store.character.get_mut(character).and_then(|c| c.spawn.as_mut()) {
+            spawn.timer = 0.0;
+            spawn.ready = false;
+        }
         if let Some(c) = self.sim.store.character.get_mut(character) {
             c.class_name = Some(class);
         }
