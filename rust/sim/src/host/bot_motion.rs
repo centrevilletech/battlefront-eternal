@@ -26,8 +26,11 @@ const STOPPED: f64 = 0.5;
 const STUTTER_TICKS: u32 = 60;
 /// The drawn gait: run from this fraction of MaxSpeed (the animation's rule).
 const RUN_FRACTION: f64 = 0.6;
-/// A drawn speed below this plays no stride.
+/// A drawn speed below this plays no stride (2004).
 const STRIDE: f64 = 0.05;
+/// The 2005 drawing takes up a stride from 0.3 m/s and stands again under 0.2 m/s (squared).
+const STRIDE_FROM_STAND_SQ: f64 = 0.09;
+const STRIDE_HELD_SQ: f64 = 0.04;
 /// Body and velocity disagreeing by this much (metres a second) is sliding.
 const SLIDE: f64 = 1.0;
 /// Farther than this outside every hub disc and arc corridor is off the graph.
@@ -325,6 +328,7 @@ impl BotMotion {
         use crate::ai::owned::entities::Entity;
         let store = &w.sim.store;
         let battle = w.ai.battle();
+        let swbf2 = w.movement.family() == bfe_family::GameFamily::Swbf2;
         // Route orders: each control's order serial.
         if let Some(battle) = battle {
             let controls = &battle.state.navigation.nav.common.controls;
@@ -496,7 +500,8 @@ impl BotMotion {
                 b.since = tick;
             }
             // The drawn gait (idle, walk, run) chosen and dropped again within half a second.
-            let gait = if speed >= RUN_FRACTION * s.max_speed { 2 } else if speed > STRIDE { 1 } else { 0 };
+            let strides = if swbf2 { speed * speed >= if b.gait != 0 { STRIDE_HELD_SQ } else { STRIDE_FROM_STAND_SQ } } else { speed > STRIDE };
+            let gait = if speed >= RUN_FRACTION * s.max_speed { 2 } else if strides { 1 } else { 0 };
             if gait != b.gait {
                 if let Some((before, at_tick)) = b.gait_before {
                     if before == gait && tick - at_tick <= REVERSE_TICKS {
