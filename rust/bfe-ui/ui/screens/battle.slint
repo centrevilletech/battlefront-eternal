@@ -98,6 +98,10 @@ export global BattleModel {
     // left to take it, while its row is on the list.
     in-out property <string> hero-offer-text: "";
     in-out property <string> hero-offer-seconds: "";
+    // A server's battle, once the player has chosen: the whole seconds to his team's spawn wave and the game's
+    // line under them ("" while nothing waits).
+    in-out property <string> deploy-due-text: "";
+    in-out property <string> deploy-due-note: "";
     in-out property <string> countdown-text: "";
     in-out property <bool> countdown-winning: false;
     in-out property <float> countdown-y: 0.0;
@@ -372,6 +376,31 @@ export component BattleSpawnScreen inherits Rectangle {
                 text: BattleModel.hero-offer-seconds;
                 color: Theme.bfe-team-foe;
                 horizontal-alignment: left;
+            }
+        }
+
+        // Chosen in a server's battle: the seconds to his team's spawn wave, centred on the screen in large type
+        // as the 2005 game's ready screen counts them (its yellow in the game's looks), its line under them.
+        if BattleModel.deploy-due-text != "" : VerticalLayout {
+            x: 0px;
+            width: parent.width;
+            height: self.preferred-height;
+            y: parent.height / 2 - self.preferred-height / 2;
+            spacing: 0.6 * Theme.vh;
+            Text {
+                text: BattleModel.deploy-due-text;
+                font-family: Theme.font-family;
+                font-size: 10 * Theme.vh;
+                font-weight: 800;
+                color: Theme.eternal ? Theme.bfe-accent : #dfdf20;
+                stroke: #000000b0;
+                stroke-width: 0.25 * Theme.vh;
+                horizontal-alignment: center;
+            }
+            PageText {
+                role: TextRole.prompt;
+                text: BattleModel.deploy-due-note;
+                horizontal-alignment: center;
             }
         }
 

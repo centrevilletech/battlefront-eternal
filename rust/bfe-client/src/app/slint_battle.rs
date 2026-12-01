@@ -335,6 +335,12 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         }).collect::<Vec<_>>());
 }
 
+/// The number the 2005 game's ready screen shows for the seconds left to the player's spawn wave: the whole
+/// seconds plus one, so it reads 1 through the last second. None while nothing is left to wait.
+fn deploy_due_count(seconds: Option<f64>) -> Option<u32> {
+    seconds.filter(|s| s.is_finite() && *s > 0.).map(|s| s.floor() as u32 + 1)
+}
+
 fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleController) {
     let status = spawn_battle_status(battle);
     let layout = battle.page_battle.layout;
@@ -443,6 +449,17 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     }
     if bm.get_hero_offer_seconds().as_str() != seconds {
         bm.set_hero_offer_seconds(seconds.into());
+    }
+    // Chosen and waiting for his team's spawn wave: the game's count and its line under it.
+    let (due, note) = match deploy_due_count(port.mission.deploy_due) {
+        Some(count) => (count.to_string(), port.mission.ready_note.as_str()),
+        None => (String::new(), ""),
+    };
+    if bm.get_deploy_due_text().as_str() != due {
+        bm.set_deploy_due_text(due.into());
+    }
+    if bm.get_deploy_due_note().as_str() != note {
+        bm.set_deploy_due_note(note.into());
     }
 
     bm.set_roster_x(layout.roster[0] as f32);
@@ -1469,5 +1486,17 @@ mod tests {
         assert_eq!(post_caption(&post("hill_cp4", " "), true), "");
         assert_eq!(post_caption(&post("hill_cp4", "Orchard"), true), "ORCHARD");
         assert_eq!(post_caption(&post("hill_cp4", ""), false), "HILL_CP4", "a 2004 post keeps its own name");
+    }
+
+    // The ready screen's count: whole seconds plus one, 1 in the last second, nothing once the wave is due.
+    #[test]
+    fn the_spawn_wave_count_reads_as_the_games_ready_screen() {
+        assert_eq!(deploy_due_count(Some(14.99)), Some(15));
+        assert_eq!(deploy_due_count(Some(7.0)), Some(8));
+        assert_eq!(deploy_due_count(Some(0.4)), Some(1));
+        assert_eq!(deploy_due_count(Some(1. / 60.)), Some(1));
+        assert_eq!(deploy_due_count(Some(0.)), None);
+        assert_eq!(deploy_due_count(None), None);
+        assert_eq!(deploy_due_count(Some(f64::NAN)), None);
     }
 }
