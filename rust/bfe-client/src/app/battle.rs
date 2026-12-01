@@ -2417,6 +2417,8 @@ impl BattleController {
             eprintln!("battle sabers: {}", if saber_enhanced { "enhanced" } else { "classic" });
         }
         self.scene.saber_enhanced = saber_enhanced;
+        // A soldier taken off for the hero or a change of unit fades away with the unit effects.
+        self.scene.arrivals_enhanced = settings.interface.get_string("destructionEffects") == "enhanced";
         // The effect looks the client reads the same two settings for.
         if let Some(online) = &mut self.scene.online {
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";

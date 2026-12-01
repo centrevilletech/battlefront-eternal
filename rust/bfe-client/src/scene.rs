@@ -482,6 +482,8 @@ pub struct Scene {
     pub(crate) characters: Option<crate::characters::Characters>,
     /// The saberEffects setting is Enhanced (2005 blades: tinted glow, longer trail).
     pub(crate) saber_enhanced: bool,
+    /// Enhanced: soldiers taken off the field alive fade out, the player's own next body fades in.
+    pub(crate) arrivals_enhanced: bool,
     pub spawn_objectives: [Vec<String>;2],
     pub spawn_vehicles: std::collections::HashMap<String,[Vec<String>;2]>,
     pub menu_grid: Option<u32>,
@@ -2012,6 +2014,7 @@ impl Scene {
                 infantry,
                 characters,
                 saber_enhanced: false,
+                arrivals_enhanced: false,
                 bridge,
                 resources,
                 far_source,
@@ -2581,6 +2584,7 @@ impl Scene {
                 characters.set_hidden_crew(&[]);
                 characters.set_chair_riders(&[]);
                 characters.set_saber_enhanced(self.saber_enhanced);
+                characters.set_arrivals(self.arrivals_enhanced);
             }
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 // Online: the predicted own craft or chair stands in for the
