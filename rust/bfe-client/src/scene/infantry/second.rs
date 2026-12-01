@@ -206,8 +206,9 @@ impl Scene {
             if receiver.space.is_none() {
                 self.static_content
                     .update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
-                self.static_content.update_energy(&mut self.bridge, receiver.clock.shown / 60.);
             }
+            // Energy materials pulse on every map, the ones without terrain too.
+            self.static_content.update_energy(&mut self.bridge, receiver.clock.shown / 60.);
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 let own_override = replay.space.as_ref().and_then(|s| s.override_pose.as_ref());
                 fleet.sample(

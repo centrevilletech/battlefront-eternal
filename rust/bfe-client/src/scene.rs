@@ -1886,6 +1886,10 @@ impl Scene {
             content.map["distance"]["farScene"][1].as_f64().unwrap_or(3000.)
         };
         projection.make_perspective(-right, right, top, -top, far_near, far_reach, CoordinateSystem::WebGL);
+        if is_swbf2 {
+            eprintln!("battle loading: energy materials {} known, {} world meshes and {} prop parts pulse",
+                content.energy.len(), static_content.energy_worlds.len(), static_content.energy_records.len());
+        }
         deferred += static_content.deferred;
         eprintln!(
             "native static admission: props={}, foliage={}, water={}, sky={}",
@@ -2631,8 +2635,10 @@ impl Scene {
             // its animated props from the battle's own frames below.
             if receiver.space.is_none() {
                 self.static_content.update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
-                self.static_content.update_energy(&mut self.bridge, receiver.clock.shown / 60.);
             }
+            // Energy materials pulse on every map: the Death Star's and
+            // Kamino's, maps without terrain, as much as Utapau's.
+            self.static_content.update_energy(&mut self.bridge, receiver.clock.shown / 60.);
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 // Online: the predicted own craft or chair stands in for the
                 // replicated one.
