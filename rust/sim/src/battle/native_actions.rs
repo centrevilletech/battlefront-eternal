@@ -185,6 +185,10 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn add_landing_region(&mut self, name: &str) -> RuleResult<()> {
         self.w.space_add_landing_region(name).map(|_| ()).ok_or(RuleError::NotAvailable)
     }
+    fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
+        let map = self.w.fleet.map.as_mut().ok_or(RuleError::NotAvailable)?;
+        if map.script_death_region(name, add) { Ok(()) } else { Err(RuleError::UnknownName) }
+    }
     fn passage_barrier(&mut self, name: &str, enabled: bool) -> bool {
         // A Space door's passage barrier follows its door; any other named
         // barrier is the navigation's own (a team's spawn block, a closed gate).

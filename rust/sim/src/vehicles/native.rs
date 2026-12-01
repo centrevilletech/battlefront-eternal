@@ -587,7 +587,14 @@ pub struct MapRules {
     pub level: f64,
     pub kill_y: f64,
     pub regions: Vec<BuiltRegion>,
+    /// Battlefront II (2005): the world's named regions a mission script may make deadly.
+    pub named: Vec<(String, BuiltRegion)>,
+    /// The named regions the mission script has made deadly (AddDeathRegion), at most [`SCRIPTED_DEATH`].
+    pub scripted: Vec<usize>,
 }
+
+/// The most regions a 2005 mission script can have deadly at once.
+pub const SCRIPTED_DEATH: usize = 32;
 
 fn number(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(f64::NAN)
@@ -609,12 +616,37 @@ impl MapRules {
             }
         });
         let regions = bfe_content::regions::death_regions(map).into_iter().map(|(_, built)| built).collect();
-        MapRules { water, level: f64::NAN, kill_y, regions }
+        let named = bfe_content::regions::script_regions(map);
+        let mut rules = MapRules { water, level: f64::NAN, kill_y, regions, named, scripted: Vec::new() };
+        for name in map.get("scriptedDeath").and_then(Value::as_array).unwrap_or(&[]) {
+            if let Some(name) = name.as_str() {
+                rules.script_death_region(name, true);
+            }
+        }
+        rules
     }
 
-    /// inDeathRegion(p).
+    /// inDeathRegion(p): below the kill height, or in a death region of the map's or the mission script's.
     pub fn in_death_region(&self, p: &Vector3) -> bool {
         p.y < self.kill_y || self.regions.iter().any(|r| in_region(r, p))
+            || self.scripted.iter().any(|&i| in_region(&self.named[i].1, p))
+    }
+
+    /// AddDeathRegion(name) (`add`) and RemoveRegion(name): a 2005 mission script makes the world's region of
+    /// that name deadly, or no longer deadly. The game holds at most [`SCRIPTED_DEATH`] such regions and
+    /// ignores a name the world does not have; a removal drops every entry of the name. Whether the world
+    /// has the region.
+    pub fn script_death_region(&mut self, name: &str, add: bool) -> bool {
+        let Some(found) = self.named.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)) else { return false };
+        if add {
+            if self.scripted.len() < SCRIPTED_DEATH {
+                self.scripted.push(found);
+            }
+        } else {
+            let named = &self.named;
+            self.scripted.retain(|&i| !named[i].0.eq_ignore_ascii_case(name));
+        }
+        true
     }
 }
 
@@ -763,6 +795,39 @@ mod tests {
         assert!(!r.in_death_region(&Vector3::new(2.1, 50.5, 0.0)));
         assert!(r.in_death_region(&Vector3::new(0.0, -110.5, 0.0)));
         assert!(!r.in_death_region(&Vector3::new(0.0, -110.0, 0.0)));
+    }
+}
+
+#[cfg(test)]
+mod swbf2_region_tests {
+    use super::*;
+
+    fn rules(json: &str) -> MapRules {
+        MapRules::from_json(&bfe_content::json::parse(json).unwrap(), -110.0)
+    }
+
+    #[test]
+    fn a_mission_script_makes_a_named_region_deadly_and_safe_again() {
+        let r = &mut rules(r#"{"scriptRegions":[
+            {"name":"Fall","type":"box","size":[10,5,10],"center":[0,0,0]},
+            {"name":"deathregion","type":"box","size":[10,5,10],"center":[100,0,0]}],
+            "scriptedDeath":["fall"]}"#);
+        // A region named deathregion is deadly only when the script names it.
+        assert!(r.in_death_region(&Vector3::new(1.0, 1.0, 1.0)), "named by the setup");
+        assert!(!r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)));
+        assert!(r.script_death_region("DeathRegion", true));
+        assert!(r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)));
+        assert!(!r.script_death_region("nowhere", true), "the world has no such region");
+        assert!(r.script_death_region("deathregion", true), "added twice");
+        assert!(r.script_death_region("deathregion", false));
+        assert!(!r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)), "a removal drops every entry of the name");
+        assert!(r.in_death_region(&Vector3::new(1.0, 1.0, 1.0)));
+        for _ in 0..40 {
+            r.script_death_region("fall", true);
+        }
+        assert_eq!(r.scripted.len(), SCRIPTED_DEATH);
+        assert!(!r.in_death_region(&Vector3::new(1.0, -6.0, 1.0)), "under the box and above the kill height");
+        assert!(r.in_death_region(&Vector3::new(1.0, -111.0, 1.0)));
     }
 }
 
