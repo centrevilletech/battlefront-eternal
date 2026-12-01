@@ -64,6 +64,12 @@ pub fn load(sponsor: Option<&serde_json::Value>, state_dir: &Path) -> Result<Opt
     let Some(sponsor) = sponsor else { return Ok(None) };
     if let Some(file) = sponsor.get("logoFile").and_then(|v| v.as_str()).map(str::trim).filter(|f| !f.is_empty()) {
         let path = state_dir.join(file);
+        // A regular file only: a named pipe or a device would hold the server's start, and a
+        // folder is no picture.
+        let meta = std::fs::metadata(&path).map_err(|e| format!("cannot read the logo file {}: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("the logo file {} is not a regular file", path.display()));
+        }
         let read = || -> std::io::Result<Vec<u8>> {
             let mut bytes = Vec::new();
             std::fs::File::open(&path)?.take(READ_LIMIT.into()).read_to_end(&mut bytes)?;
