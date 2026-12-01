@@ -122,6 +122,11 @@ impl Write for Line<'_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         let mut chars = s.chars();
         while let Some(ch) = chars.next() {
+            // Line ends and other control characters draw nothing in the game's text (some of
+            // its names end in a line end); the font has no glyph for them.
+            if ch.is_control() {
+                continue;
+            }
             if self.len == self.chars.len() {
                 self.discarded += 1 + chars.count();
                 break;
@@ -826,4 +831,23 @@ impl<'a> Painter<'a> {
 
 pub fn point(p: super::Point, f: f32) -> [f64; 2] {
     p.map(|s| f64::from(s.at(f)))
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use bfe_render::interface::Glyph;
+
+    #[test]
+    fn a_name_ending_in_a_line_end_draws_no_marks() {
+        let mut font = Font::default();
+        for ch in "Torpedo?".chars() {
+            let glyph = Glyph { page: 0, advance: 1., bounds: [0., 0., 1., 1.], uv: [0.; 4] };
+            font.glyphs.insert(u16::try_from(u32::from(ch)).unwrap(), glyph);
+        }
+        let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0 };
+        let _ = write!(line, "{}", "Torpedo\r\n");
+        let drawn: String = line.chars[..line.len].iter().map(|&c| char::from_u32(u32::from(c)).unwrap()).collect();
+        assert_eq!(drawn, "Torpedo");
+    }
 }
