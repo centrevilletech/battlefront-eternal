@@ -110,6 +110,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn as_goto_world_mut(&mut self) -> &mut dyn GotoWorld;
 
     fn line_of_walk(&mut self, from: Vec3, to: Vec3, unit: &NavUnit) -> bool;
+    /// Whether a wall stands between a soldier at `from` and a route point at `to` (a rule of ours, see
+    /// [`Swbf2Cursor::init_graph_unwalled`]). A world without collision sees none.
+    fn wall_between(&mut self, _from: Vec3, _to: Vec3) -> bool {
+        false
+    }
     fn crosses(&mut self, from: Vec3, to: Vec3, unit: &NavUnit, _movement: u8) -> bool {
         self.line_of_walk(from, to, unit)
     }
@@ -1341,11 +1346,15 @@ impl super::super::route::MapNavigation {
                 }
             }
             let clearance = if unit.kind == kind::DROIDEKA { 4.0 } else { 0.0 };
-            let cursor = self
-                .swbf2
-                .as_ref()
-                .and_then(|s| s.graph.as_ref())
-                .and_then(|g| Swbf2Cursor::init_graph(g, start, dest, mask, can_jet, clearance, rev));
+            let soldier = unit.kind == kind::SOLDIER;
+            let cursor = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| {
+                if soldier {
+                    // A rule of ours: no first point behind a wall (see init_graph_unwalled).
+                    Swbf2Cursor::init_graph_unwalled(g, start, dest, mask, can_jet, clearance, rev, &mut |p| world.wall_between(start, p))
+                } else {
+                    Swbf2Cursor::init_graph(g, start, dest, mask, can_jet, clearance, rev)
+                }
+            });
             let Some(cursor) = cursor else {
                 self.swbf2
                     .as_mut()

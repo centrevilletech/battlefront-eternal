@@ -147,6 +147,9 @@ impl Swbf2GotoWorld for TestWorld {
         self.drives += 1;
         self.segment_clear(from, to)
     }
+    fn wall_between(&mut self, from: Vec3, to: Vec3) -> bool {
+        !self.segment_clear(from, to)
+    }
     fn try_crosses(
         &mut self,
         from: Vec3,
@@ -895,6 +898,33 @@ fn a_one_way_arc_routes_only_its_way_and_its_corridor_takes_no_point() {
     // Between the discs, inside the one-way corridor, the game attaches no point: only a plain arc takes a point by
     // its corridor, and the nearest-arc fallback skips one-way arcs.
     assert!(!nav.route_distance(Vec3::new(4.,3.,0.5),Vec3::new(19.,3.,0.5),0.5,1,false,|_,_|true).reachable);
+}
+
+#[test]
+fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
+    // A rule of ours, not the game's: a soldier outside every hub disc starts its route at the nearest hub it can
+    // reach in a straight line. Here the nearest arc is a narrow passage behind a thin wall (as at Mos Eisley's
+    // Hub142-145): the route starts at the open hub east of the soldier. With no wall, or with every start walled,
+    // the plain choice stands.
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[-1,0,0],"radius":0.5},{"position":[-1,0,10],"radius":0.5},
+                {"position":[-1,0,40],"radius":0.5},{"position":[8,0,5],"radius":1}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1},
+                {"start":3,"end":0,"filterFlags":1},{"start":3,"end":1,"filterFlags":1}]
+    }}"#).unwrap();
+    let nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    let (bot, goal) = (Vec3::new(1., 0., 5.), Vec3::new(-1., 0., 40.));
+    let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
+    let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
+    assert!(plain.0 == 0 || plain.0 == 1, "the nearest arc is the passage: {:?}", plain.0);
+    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p| wall(p)).unwrap();
+    assert_eq!(ours.0, 3, "the route starts at the open hub east of the wall");
+    assert!(ours.2.reachable);
+    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_| false).unwrap();
+    assert_eq!(open.0, plain.0, "no wall: the plain choice stands");
+    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_| true).unwrap();
+    assert_eq!(shut.0, plain.0, "every start walled: the plain choice stands");
 }
 
 #[test]

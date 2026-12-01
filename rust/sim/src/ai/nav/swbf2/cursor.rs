@@ -69,8 +69,39 @@ impl Swbf2Cursor {
         clearance: f64,
         revision: u64,
     ) -> Option<Self> {
-        let (s_hub, e_hub, q, s_att, e_att) =
-            graph.best_hub_route_2d(start, destination, mask, can_jet)?;
+        let route = graph.best_hub_route_2d(start, destination, mask, can_jet)?;
+        Self::from_route(graph, start, destination, mask, can_jet, clearance, revision, route)
+    }
+
+    /// [`Self::init_graph`] for a soldier: a start hub with a wall between it and the soldier is not taken (see
+    /// [`Swbf2Graph::best_hub_route_2d_unwalled`]). A rule of ours, not the 2005 game's.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn init_graph_unwalled(
+        graph: &Swbf2Graph,
+        start: Vec3,
+        destination: Vec3,
+        mask: u32,
+        can_jet: bool,
+        clearance: f64,
+        revision: u64,
+        walled: &mut dyn FnMut(Vec3) -> bool,
+    ) -> Option<Self> {
+        let route = graph.best_hub_route_2d_unwalled(start, destination, mask, can_jet, walled)?;
+        Self::from_route(graph, start, destination, mask, can_jet, clearance, revision, route)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_route(
+        graph: &Swbf2Graph,
+        start: Vec3,
+        destination: Vec3,
+        mask: u32,
+        can_jet: bool,
+        clearance: f64,
+        revision: u64,
+        route: (usize, usize, super::graph::RouteQuery, super::graph::Swbf2Attach, super::graph::Swbf2Attach),
+    ) -> Option<Self> {
+        let (s_hub, e_hub, q, s_att, e_att) = route;
         // Same hub or same corridor: walk directly to the exact destination.
         if q.hops == 0 {
             return Some(Self::direct(destination, revision));

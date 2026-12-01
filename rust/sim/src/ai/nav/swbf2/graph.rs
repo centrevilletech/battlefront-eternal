@@ -25,6 +25,8 @@ pub(super) const MAX_DELTA_BYTES: usize = 32 * 1024 * 1024;
 
 /// Small additive penalty (metres) for jump and jet-jump arcs in fallback
 /// shortest-path routing so equivalent flat ground routes are preferred.
+/// How many other start hubs a soldier's route tries when a wall stands before its first one (a rule of ours).
+pub const START_TRIES: usize = 4;
 const JUMP_ARC_PENALTY: f64 = 2.5;
 const JET_JUMP_ARC_PENALTY: f64 = 4.0;
 
@@ -871,6 +873,52 @@ impl Swbf2Graph {
             }
         }
         best.map(|(_, sh, eh, q)| (sh, eh, q, s_att, e_att))
+    }
+
+    /// [`Self::best_hub_route_2d`] for a soldier, with a rule of ours: when `from` lies outside every hub disc the
+    /// route's first point is its start hub, and a start hub with a wall between (`walled`) is not taken. The nearest
+    /// hubs (by distance from their disc's edge) that reach the destination are tried in turn, up to
+    /// [`START_TRIES`] tests; the first without a wall starts the route. If none passes, the plain choice stands.
+    pub fn best_hub_route_2d_unwalled(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        mask: u32,
+        can_jet: bool,
+        walled: &mut dyn FnMut(Vec3) -> bool,
+    ) -> Option<(usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach)> {
+        let plain = self.best_hub_route_2d(from, to, mask, can_jet)?;
+        let (s_hub, _, q, s_att, e_att) = plain;
+        if s_att.kind == 1 || q.hops == 0 || self.contains_hub_2d(s_hub, from) || !walled(self.hubs[s_hub].pos()) {
+            return Some(plain);
+        }
+        let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
+        let mut order: Vec<(f64, usize)> = self
+            .hubs
+            .iter()
+            .filter(|h| h.valid && (h.mask & mask) != 0 && h.index != s_hub)
+            .map(|h| (v8math::max(0.0, v8math::sqrt(h2(from.x, from.z, h.x, h.z)) - h.radius), h.index))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut tests = 0;
+        for (_, hub) in order {
+            if tests >= START_TRIES {
+                break;
+            }
+            let mut best: Option<(f64, usize, RouteQuery)> = None;
+            for eh in e_cands.into_iter().flatten() {
+                let q = self.hub_route_distance(hub, eh, mask, can_jet);
+                if q.reachable && best.is_none_or(|(d, _, _)| q.distance < d) {
+                    best = Some((q.distance, eh, q));
+                }
+            }
+            let Some((_, e_hub, q)) = best else { continue };
+            tests += 1;
+            if !walled(self.hubs[hub].pos()) {
+                return Some((hub, e_hub, q, Swbf2Attach::default(), e_att));
+            }
+        }
+        Some(plain)
     }
 
     /// Shortest horizontal distance from `from` (already inside `s_hub`) to
