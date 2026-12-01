@@ -758,6 +758,13 @@ pub(crate) fn before_hook_in(world_ctx: &mut crate::world::owner::World) {
 // separate value that Unit.spawn advances on reuse. Adoption changes neither.
 // Reserve the mover and shape scratch now, not on the first active tick.
 
+/// Adopt a prepared unit from an explicit row (used by allocation tests).
+pub fn f3_adopt_row(world_ctx: &mut crate::world::owner::World, adoption: &F3Adoption) -> u32 {
+    let mut heap = Vec::new();
+    adoption.put(&mut world_ctx.units.state.as_mut().expect("prepared unit service").command, &mut heap);
+    f3_adopt_in(world_ctx)
+}
+
 pub fn f3_adopt_in(world_ctx: &mut crate::world::owner::World) -> u32 {
     // Reading this row by value releases scratch before loading retained
     // class services. Nothing points into JS-owned memory after the call.
@@ -812,7 +819,15 @@ s.phase_input_slots.reserve(size.saturating_sub(s.phase_input_slots.len())); }
     unit.combat.pending_muzzles.reserve(64);
     // Slot zero binds combat's chunks draw; subsequent slots bind arsenal
     // entries. Reset installs a new arsenal through this same construction seam.
+    // Reserve room for every award weapon the class can carry so mid-tick
+    // medal re-arming reuses the unit's arsenal, random bindings, and delta
+    // publication cache without reallocating or replacing them.
     let weapons = unit.combat.weapons.len();
+    let award_room = crate::combat::module::defs_ref(&world_ctx.combat).awards(unit.class_def).len();
+    let max_weapons = weapons + award_room;
+    unit.combat.weapons.reserve(award_room);
+    unit.combat.seen.reserve(award_room);
+    world_ctx.combat.power_effects.reserve(slot as usize + 1);
     if world_ctx.units.state.as_mut().expect("prepared unit service").publication.len()<=slot as usize {
         world_ctx.units.state.as_mut().expect("prepared unit service").publication.resize_with(slot as usize+1,||crate::vehicles::f2_delta::Cache::new(0));
     }
@@ -821,7 +836,7 @@ s.phase_input_slots.reserve(size.saturating_sub(s.phase_input_slots.len())); }
     // may change controller ownership, so reserve both publication shapes at
     // adoption rather than growing its first movement or corpse publication.
     let words=crate::store::block::HEADER+F3Publication::WORDS+
-        weapons*F3WeaponView::WORDS+F3ControlView::WORDS;
+        max_weapons*F3WeaponView::WORDS+F3ControlView::WORDS;
     world_ctx.units.state.as_mut().expect("prepared unit service").publication[slot as usize]=crate::vehicles::f2_delta::Cache::borrowed(words);
     {
         // Native publications carry values as well as masks. Reserve the
@@ -837,7 +852,9 @@ s.phase_input_slots.reserve(size.saturating_sub(s.phase_input_slots.len())); }
 
     let bindings = &mut world_ctx.units.state.as_mut().expect("prepared unit service").random_bindings;
     if bindings.len() <= slot as usize { bindings.resize_with(slot as usize + 1, Vec::new); }
-    bindings[slot as usize].resize(weapons + 1, NO_STREAM);
+    let row = &mut bindings[slot as usize];
+    row.reserve((max_weapons + 1).saturating_sub(row.len()));
+    row.resize(weapons + 1, NO_STREAM);
     // Each combat invocation keeps its capped query through recursive damage.
     // A first swing must not allocate the seen set from inside a phase.
     // Melee and arc acquisition finish before the next Unit starts combat.
@@ -1154,6 +1171,12 @@ pub(crate) fn arsenal_reset_in(units: &mut super::owner::Units, id: u32) {
     if active_in(units) { units.state.as_mut().expect("prepared unit service").arsenals[id as usize] = units.state.as_mut().expect("prepared unit service").arsenals[id as usize].wrapping_add(1); }
 }
 
+/// Address of a unit slot's delta publication word buffer, for verifying that
+/// re-arming during a tick never replaces the retained cache.
+pub fn publication_words_ptr(world_ctx: &crate::world::owner::World, slot: u32) -> Option<usize> {
+    world_ctx.units.state.as_ref()?.publication.get(slot as usize).map(|cache| cache.next.words.as_ptr() as usize)
+}
+
 /// Synchronizes a living unit's random bindings, per-weapon random flags, and
 /// delta publication cache after a medal re-arm changes its arsenal (for
 /// example when Demolition appends Remote Rockets without locking the ordinary
@@ -1182,10 +1205,16 @@ pub(crate) fn sync_rearmed_in(world_ctx: &mut crate::world::owner::World, refere
             + F3Publication::WORDS
             + weapons * F3WeaponView::WORDS
             + F3ControlView::WORDS;
-        if cache.next.words.capacity() < words {
-            *cache = crate::vehicles::f2_delta::Cache::borrowed(words);
-        } else {
+        if cache.next.words.capacity() >= words {
             cache.invalidate();
+        } else {
+            *cache = crate::vehicles::f2_delta::Cache::borrowed(words);
+            let heap: usize = state.publication.iter().map(|cache| {
+                let words = cache.next.words.capacity(); words + words.div_ceil(crate::vehicles::f2_delta::MASK_BITS)
+            }).sum();
+            state.block.heap.reserve(heap.saturating_sub(state.block.heap.len()));
+            let total = crate::store::block::HEADER + state.publication.len() * F2Delta::WORDS + heap;
+            state.block.words.reserve(total.saturating_sub(state.block.words.len()));
         }
     }
 }

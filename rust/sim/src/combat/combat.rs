@@ -174,27 +174,33 @@ impl CombatDefs {
             ((0.0..16.0).contains(&v) && v.fract() == 0.0).then_some(v as u16)
         };
         let held = |m: Option<u16>| m.is_some_and(|m| bonus & 1 << m != 0);
+        let awards = self.awards(id);
+        let is_unlocked = |d: DefId| -> Option<u16> {
+            let unlock = medal(d, "MedalsTypeToUnlock")?;
+            (held(Some(unlock)) && !held(medal(d, "MedalsTypeToLock"))).then_some(unlock)
+        };
         out.clear();
-        let mut unlocked: Vec<(Option<u16>, DefId, bool)> = self.awards(id).iter().copied()
-            .filter_map(|d| {
-                let unlock = medal(d, "MedalsTypeToUnlock");
-                (held(unlock) && !held(medal(d, "MedalsTypeToLock"))).then_some((unlock, d, false))
-            })
-            .collect();
+        let mut used_mask = 0u32;
         for &d in self.loadout(id) {
             let lock = medal(d, "MedalsTypeToLock");
             if held(lock) {
-                if let Some(entry) = unlocked.iter_mut().find(|(u, _, used)| !*used && *u == lock) {
-                    entry.2 = true;
-                    out.push(entry.1);
+                if let Some((idx, &awd)) = awards.iter().enumerate().find(|&(i, &awd)| {
+                    let already = if i < 32 { used_mask & (1u32 << i) != 0 } else { out.contains(&awd) };
+                    !already && is_unlocked(awd) == lock
+                }) {
+                    if idx < 32 {
+                        used_mask |= 1u32 << idx;
+                    }
+                    out.push(awd);
                 }
             } else {
                 out.push(d);
             }
         }
-        for &(_, d, used) in &unlocked {
-            if !used {
-                out.push(d);
+        for (idx, &awd) in awards.iter().enumerate() {
+            let already = if idx < 32 { used_mask & (1u32 << idx) != 0 } else { out.contains(&awd) };
+            if !already && is_unlocked(awd).is_some() {
+                out.push(awd);
             }
         }
     }
@@ -1745,6 +1751,18 @@ fn set_ammo_share(w: &mut crate::gen::Weapon, defs: &WeaponDefs, share: f64) {
 /// swap. A channel's selection follows its weapon, or its replacement. Returns whether anything
 /// changed.
 pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
+    let mut kept = Vec::new();
+    rearm_with_scratch(c, want, defs, &mut kept)
+}
+
+/// Zero-allocation re-arm using a caller-owned reusable scratch buffer while
+/// keeping `c.weapons`'s pre-reserved capacity intact.
+pub(crate) fn rearm_with_scratch(
+    c: &mut Combat,
+    want: &[DefId],
+    defs: &WeaponDefs,
+    kept: &mut Vec<Option<crate::gen::Weapon>>,
+) -> bool {
     if c.weapons.len() == want.len() && c.weapons.iter().zip(want).all(|(w, d)| w.def == *d) {
         return false;
     }
@@ -1752,16 +1770,18 @@ pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
     let selected = |weapons: &[crate::gen::Weapon], selected: [f64; 2], ch: usize| -> Option<DefId> {
         weapons.iter().filter(|w| channel(w.def) == ch).nth(js_max(selected[ch], 0.0) as usize).map(|w| w.def)
     };
-    let old = std::mem::take(&mut c.weapons);
-    let was = [selected(&old, c.selected, 0), selected(&old, c.selected, 1)];
+    let was = [selected(&c.weapons, c.selected, 0), selected(&c.weapons, c.selected, 1)];
     let mut gone = [f64::INFINITY; 2];
     let mut staying = [f64::INFINITY; 2];
-    for w in &old {
+    for w in &c.weapons {
         let share = ammo_share(w, defs);
         let slot = if want.contains(&w.def) { &mut staying } else { &mut gone };
         slot[channel(w.def)] = js_min(slot[channel(w.def)], share);
     }
-    let mut kept: Vec<Option<crate::gen::Weapon>> = old.into_iter().map(Some).collect();
+    kept.clear();
+    for w in c.weapons.drain(..) {
+        kept.push(Some(w));
+    }
     let mut fresh = [None; 2];
     for &d in want {
         let found = kept.iter().position(|w| w.as_ref().is_some_and(|w| w.def == d));
@@ -1779,11 +1799,25 @@ pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
         };
         c.weapons.push(weapon);
     }
+    kept.clear();
     for ch in 0..2 {
-        let in_channel: Vec<DefId> = c.weapons.iter().filter(|w| channel(w.def) == ch).map(|w| w.def).collect();
-        let target = was[ch].filter(|d| in_channel.contains(d)).or(fresh[ch]);
-        let index = target.and_then(|d| in_channel.iter().position(|x| *x == d)).unwrap_or(0);
-        c.selected[ch] = if in_channel.is_empty() { 0.0 } else { index as f64 };
+        let mut any = false;
+        let mut kept_pos = None;
+        let mut fresh_pos = None;
+        let mut idx = 0usize;
+        for w in &c.weapons {
+            if channel(w.def) == ch {
+                any = true;
+                if was[ch] == Some(w.def) && kept_pos.is_none() {
+                    kept_pos = Some(idx);
+                }
+                if fresh[ch] == Some(w.def) && fresh_pos.is_none() {
+                    fresh_pos = Some(idx);
+                }
+                idx += 1;
+            }
+        }
+        c.selected[ch] = if !any { 0.0 } else { kept_pos.or(fresh_pos).unwrap_or(0) as f64 };
     }
     c.seen.resize_with(c.weapons.len(), Seen::default);
     c.seen.fill(Seen::default());

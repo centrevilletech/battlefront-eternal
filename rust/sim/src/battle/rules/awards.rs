@@ -294,18 +294,19 @@ const MEDAL_BUFF_SECONDS: f64 = 340.0;
 /// defense buff, set anew as the game sets it every frame. The buff shares its slot with the
 /// powers': the game writes the slot every frame while the bonus is held, so a power's buff on
 /// that soldier gives way to it (a power's lasts seconds, the medal's 340 s). Never a bot's.
-pub(crate) fn medal_buffs(w: &mut World) {
+pub fn medal_buffs(w: &mut World) {
     use crate::combat::powers::{Buff, LifeKey};
     let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
-    let given: Vec<_> = rules.player_tallies().iter()
-        .map(|tally| (tally.character, tally.bonus & 1 << 8 != 0, tally.bonus & 1 << 7 != 0))
-        .filter(|(_, offense, defense)| *offense || *defense)
-        .collect();
-    for (character, offense, defense) in given {
-        let store = &w.sim.store;
-        let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
+    let store = &w.sim.store;
+    let effects = &mut w.combat.power_effects;
+    for tally in rules.player_tallies() {
+        let offense = tally.bonus & 1 << 8 != 0;
+        let defense = tally.bonus & 1 << 7 != 0;
+        if !(offense || defense) {
+            continue;
+        }
+        let Some(body) = store.character.get(tally.character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
         let Some(life) = store.unit.get(body).filter(|u| u.alive && !u.combat.dead).map(|u| LifeKey::of(body, u)) else { continue };
-        let effects = &mut w.combat.power_effects;
         effects.reserve(body.slot as usize + 1);
         effects.give(
             life,
@@ -319,14 +320,14 @@ pub(crate) fn medal_buffs(w: &mut World) {
 /// Each tick: a living person's soldier steps with Endurance's bonus (energy back 1.5 times as
 /// fast) exactly while he holds it; the client's prediction of his own soldier does the same from
 /// his published bonus. Never a bot's.
-pub(crate) fn medal_endurance(w: &mut World) {
+pub fn medal_endurance(w: &mut World) {
     use crate::combat::powers::LifeKey;
     let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
-    let people: Vec<_> = rules.player_tallies().iter().map(|tally| (tally.character, tally.bonus & 1 << 6 != 0)).collect();
     let Some(infantry) = w.units.infantry.as_mut() else { return };
-    for (character, held) in people {
-        let store = &w.sim.store;
-        let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
+    let store = &w.sim.store;
+    for tally in rules.player_tallies() {
+        let held = tally.bonus & 1 << 6 != 0;
+        let Some(body) = store.character.get(tally.character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
         let Some(life) = store.unit.get(body).filter(|u| u.alive && !u.combat.dead).map(|u| LifeKey::of(body, u)) else { continue };
         infantry.set_endurance(life.slot, life.generation, life.life, held);
     }
@@ -335,29 +336,45 @@ pub(crate) fn medal_endurance(w: &mut World) {
 /// Each tick: a living person carries the weapons his held bonuses allow (the award weapon in
 /// place of the ordinary one its medal locks), re-armed when they change; a person holding no
 /// bonus and carrying no award weapon is left as his class armed him.
-pub(crate) fn medal_arsenals(w: &mut World) {
-    let Some(rules) = crate::battle::f4_tail::event_rules_in(&w.battle) else { return };
-    let people: Vec<_> = rules.player_tallies().iter().map(|tally| (tally.character, tally.bonus)).collect();
-    let defs = crate::combat::module::defs_ref(&w.combat);
-    let mut want = Vec::new();
-    let mut rearmed = Vec::new();
-    for (character, bonus) in people {
+pub fn medal_arsenals(w: &mut World) {
+    let rearmed_count = {
+        let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) else { return };
+        let defs = crate::combat::module::defs_ref(&w.combat);
         let store = &mut w.sim.store;
-        let Some(body) = store.character.get(character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
-        let Some(unit) = store.unit.get_mut(body).filter(|u| u.alive && !u.combat.dead) else { continue };
-        let class = unit.class_def;
-        let awards = defs.awards(class);
-        if awards.is_empty() || (bonus == 0 && !unit.combat.weapons.iter().any(|w| awards.contains(&w.def))) {
-            continue;
+        if rules.medal_applied.len() < rules.tallies.len() {
+            rules.medal_applied.resize(rules.tallies.len(), None);
         }
-        defs.arsenal(class, bonus, &mut want);
-        if crate::combat::combat::rearm(&mut unit.combat, &want, &defs.weapons) {
-            rearmed.push(body);
+        rules.medal_rearmed.clear();
+        for (i, tally) in rules.tallies.iter().enumerate() {
+            let Some(body) = store.character.get(tally.character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
+            let Some(unit) = store.unit.get_mut(body).filter(|u| u.alive && !u.combat.dead) else { continue };
+            let class = unit.class_def;
+            let state = (body, unit.generation, class, tally.bonus);
+            if rules.medal_applied[i] == Some(state) {
+                continue;
+            }
+            let awards = defs.awards(class);
+            if awards.is_empty() || (tally.bonus == 0 && !unit.combat.weapons.iter().any(|w| awards.contains(&w.def))) {
+                rules.medal_applied[i] = Some(state);
+                continue;
+            }
+            defs.arsenal(class, tally.bonus, &mut rules.medal_want);
+            if crate::combat::combat::rearm_with_scratch(&mut unit.combat, &rules.medal_want, &defs.weapons, &mut rules.medal_kept) {
+                rules.medal_rearmed.push(body);
+            }
+            rules.medal_applied[i] = Some(state);
         }
-    }
-    for body in rearmed {
+        rules.medal_rearmed.len()
+    };
+    for idx in 0..rearmed_count {
+        let body = crate::battle::f4_tail::event_rules_in(&w.battle).unwrap().medal_rearmed[idx];
         crate::units::f3::sync_rearmed_in(w, body);
         crate::units::f3::changed_in(w, body);
+    }
+    if rearmed_count > 0 {
+        if let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) {
+            rules.medal_rearmed.clear();
+        }
     }
 }
 
@@ -476,6 +493,78 @@ impl World {
             .then_some(())
             .ok_or(RuleError::LimitReached)
     }
+    /// Read a living unit's armed weapon definitions (for deterministic tests).
+    pub fn armed_weapon_defs(&self, unit: Ref<Unit>) -> Vec<crate::store::DefId> {
+        self.sim.store.unit.get(unit)
+            .map(|u| u.combat.weapons.iter().map(|w| w.def).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Build a minimal prepared 2005 world with one living human soldier and event rules
+/// (for counting-allocator verification of `medal_buffs`, `medal_arsenals`, and `medal_endurance`).
+pub fn medal_alloc_world(
+    defs: crate::combat::combat::CombatDefs,
+    starting: &[crate::store::DefId],
+) -> (Box<World>, Ref<Character>, Ref<Unit>) {
+    use crate::battle::{f4_core, f4_tail, rules::ModeParameters};
+    use crate::gen::{F3Adoption, F3UnitKey, F4BattleSetup, F4RosterClasses, F4TailSetup, Member, UnitBody};
+    use crate::store::{DefId, StrId};
+    use crate::units::f3;
+    struct NoopRules;
+    impl super::events::EventRules for NoopRules {
+        fn tick(&mut self, _: f64, _: &super::events::EventQueue, _: &mut dyn super::events::RuleActions) {}
+    }
+    let mut w = World::new();
+    let positions = w.collision.positions_new(0, 0);
+    let tree = w.collision.tree_new(positions, 0, 0);
+    let collision = w.collision.world_new(tree, -1, -1);
+    f3::f3_init_in(&mut w, collision, f64::NAN, 0);
+
+    let mut combat = crate::gen::Combat { player: true, team: 1.0, health: 100.0, max_health: 100.0, ..Default::default() };
+    crate::combat::weapons::arm_into(starting, &defs.weapons, true, &mut combat.weapons);
+    combat.seen.resize_with(combat.weapons.len(), Default::default);
+    crate::combat::module::set_defs_in(&mut w, defs);
+
+    let character = w.sim.store.character.insert(Character {
+        index: 0.0, team: 1.0, human: true, ..Default::default()
+    });
+    let unit = w.sim.store.unit.insert(Unit {
+        alive: true, team: 1.0, human: true, class_def: DefId(0), generation: 1.0,
+        character: Some(character),
+        soldier: UnitBody::Soldier(crate::units::class::soldier_body(
+            &bfe_content::Value::Null, 100.0, 0.0, 0.0,
+        )),
+        combat,
+        ..Default::default()
+    });
+    w.sim.store.character.get_mut(character).unwrap().unit = Some(unit);
+    w.sim.store.units.list.push(Member::Unit(unit));
+    w.sim.store.battle.characters.push(character);
+    w.combat.power_effects.reserve(64);
+
+    let key = F3UnitKey::of(unit, w.sim.store.unit.get(unit).unwrap());
+    assert_eq!(f3::f3_adopt_row(&mut w, &F3Adoption { key, ..Default::default() }), 1);
+
+    w.sim.calls.result(crate::gen::F4LiveSetup::WORDS, |r, h| crate::gen::F4LiveSetup::default().put(r, h));
+    crate::battle::f4_live::f4_live_init_in(&mut w);
+    let battle_setup = F4BattleSetup { capacity: 64 };
+    w.sim.calls.result(F4BattleSetup::WORDS, |r, h| battle_setup.put(r, h));
+    f4_core::f4_battle_init_in(&mut w);
+
+    let class_name = StrId(0);
+    let tail_setup = F4TailSetup {
+        registry_capacity: 64, victim_capacity: 64, command_capacity: 16, point_capacity: 4,
+        rosters: vec![Default::default(), F4RosterClasses { classes: vec![class_name] }],
+        classes: vec![class_name],
+        ..Default::default()
+    };
+    w.sim.calls.result(F4TailSetup::WORDS, |r, h| tail_setup.put(r, h));
+    f4_tail::f4_tail_init_in(&mut w);
+    w.register_rule_factory(|_, _, _| Ok(Box::new(NoopRules)));
+    let params = ModeParameters { command_limit: 16, timer_limit: 8, ..Default::default() };
+    f4_tail::select_rules(&mut w, bfe_family::GameFamily::Swbf2, "alloc", params, Vec::new()).unwrap();
+    (w, character, unit)
 }
 
 #[cfg(test)]

@@ -45,6 +45,11 @@ fn content(owner: &mut CombatOwner) -> &mut Content {
     })
 }
 
+/// Install prebuilt combat definitions on a world (for deterministic tests).
+pub fn set_defs_in(w: &mut crate::world::owner::World, defs: CombatDefs) {
+    content(&mut w.combat).defs = Rc::new(defs);
+}
+
 /// The combat classes and weapons the battle has given the module (a
 /// command's or the units' phase's own handle on them).
 pub(crate) fn defs_in(owner: &mut CombatOwner) -> Rc<CombatDefs> { content(owner).definitions() }

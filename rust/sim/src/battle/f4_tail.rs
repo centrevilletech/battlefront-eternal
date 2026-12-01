@@ -216,6 +216,7 @@ pub struct LivingSoldier {
 
 impl Root {
     pub fn event_rules(&self) -> Option<&super::rules::events::EventDriven> { event_rules_in(&self.battle) }
+    pub fn event_rules_mut(&mut self) -> Option<&mut super::rules::events::EventDriven> { event_rules_mut_in(&mut self.battle) }
 
     /// Version-local checksum of the quiescent mission authority and its native inputs.
     /// Physics and combat publications have their own replay digest.

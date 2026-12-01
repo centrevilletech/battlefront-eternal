@@ -280,7 +280,13 @@ pub struct EventDriven {
     personal: Vec<PersonalScore>,
     /// What the boards count beside the points. Kept apart from the mission's digest: nothing
     /// in the battle reads it back.
-    tallies: Vec<PlayerTally>,
+    pub(crate) tallies: Vec<PlayerTally>,
+    /// Pre-sized scratch and last-applied arsenal state per tally row so the per-tick medal hooks
+    /// never allocate and only recompute arsenals when a tally's bonus or soldier life/class changes.
+    pub(crate) medal_want: Vec<crate::store::DefId>,
+    pub(crate) medal_rearmed: Vec<Ref<crate::gen::Unit>>,
+    pub(crate) medal_kept: Vec<Option<crate::gen::Weapon>>,
+    pub(crate) medal_applied: Vec<Option<(Ref<crate::gen::Unit>, f64, crate::store::DefId, u16)>>,
     /// How medals give their bonus in this battle, and the rules ticks run (medal times).
     career: MedalCareer,
     ticks: u32,
@@ -322,6 +328,10 @@ impl EventDriven {
             target_winner: None,
             personal: Vec::new(),
             tallies: Vec::new(),
+            medal_want: Vec::new(),
+            medal_rearmed: Vec::new(),
+            medal_kept: Vec::new(),
+            medal_applied: Vec::new(),
             career: MedalCareer::Network,
             ticks: 0,
             waves: None,
@@ -388,7 +398,7 @@ impl EventDriven {
     }
 
     /// Points a person scored outside the rules' own awards count toward his medals for points.
-    pub(crate) fn credit_life_points(&mut self, who: Ref<Character>, delta: i32) {
+    pub fn credit_life_points(&mut self, who: Ref<Character>, delta: i32) {
         let (ticks, career) = (self.ticks, self.career);
         tally_of(&mut self.tallies, who).score(delta, ticks, &career);
     }
@@ -396,7 +406,15 @@ impl EventDriven {
     /// How this battle's medals give their bonus (a network battle, or the Instant Action
     /// player's career).
     pub fn medal_career(&self) -> MedalCareer { self.career }
-    pub(crate) fn set_medal_career(&mut self, career: MedalCareer) { self.career = career; }
+    pub fn set_medal_career(&mut self, career: MedalCareer) { self.career = career; }
+
+    /// Recompute every tally row's held-bonus bitmask from its current progress and career.
+    pub fn refresh_medal_bonuses(&mut self) {
+        let career = self.career;
+        for tally in &mut self.tallies {
+            tally.bonus = tally.bonuses(&career);
+        }
+    }
 
     /// A person's kill counts toward `medal` (the killing weapon's): `soldier` a soldier's
     /// death (else a vehicle's), `critical` by a critical hit, `kind` the victim's kind (0 to 2
@@ -471,10 +489,16 @@ impl EventDriven {
             self.waves = Some(crate::battle::spawning::mission::Waves::hosted(host.setup.spawn_wave_delay.unwrap_or(10.0),
                 host.setup.spawn_slot_delay.unwrap_or(0.25), host.config.network, host.config.network_wave_seconds, &host.setup.teams));
         }
+        let roster = capacity.victims.max(capacity.registry).max(256);
         if mission {
             self.handler.reserve_delivery(limit, self.command_limit)?;
-            self.personal.try_reserve_exact(capacity.victims.max(capacity.registry).max(256)).ok()?;
+            self.personal.try_reserve_exact(roster).ok()?;
         }
+        self.tallies.try_reserve_exact(roster).ok()?;
+        self.medal_rearmed.try_reserve_exact(roster).ok()?;
+        self.medal_applied.try_reserve_exact(roster).ok()?;
+        self.medal_want.try_reserve_exact(16).ok()?;
+        self.medal_kept.try_reserve_exact(16).ok()?;
         let reserve = || {
             let mut queue = EventQueue::new(0);
             queue.events.try_reserve_exact(limit).ok()?;
