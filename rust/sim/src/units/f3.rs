@@ -1154,11 +1154,15 @@ pub(crate) fn arsenal_reset_in(units: &mut super::owner::Units, id: u32) {
     if active_in(units) { units.state.as_mut().expect("prepared unit service").arsenals[id as usize] = units.state.as_mut().expect("prepared unit service").arsenals[id as usize].wrapping_add(1); }
 }
 
-/// Synchronizes a living unit's random bindings and delta publication cache
-/// after a medal re-arm changes its arsenal (for example when Demolition
-/// appends Remote Rockets without locking the ordinary launcher).
-pub(crate) fn sync_rearmed_in(units: &mut super::owner::Units, reference: Ref<Unit>, weapons: usize) {
-    let Some(state) = units.state.as_mut() else { return };
+/// Synchronizes a living unit's random bindings, per-weapon random flags, and
+/// delta publication cache after a medal re-arm changes its arsenal (for
+/// example when Demolition appends Remote Rockets without locking the ordinary
+/// launcher). Every weapon's `random` flag and its binding come from the same
+/// weapon stream so a combat-only binding can never draw `NO_STREAM`.
+pub(crate) fn sync_rearmed_in(world_ctx: &mut crate::world::owner::World, reference: Ref<Unit>) {
+    let Some(unit) = world_ctx.sim.store.unit.get_mut(reference) else { return };
+    let weapons = unit.combat.weapons.len();
+    let Some(state) = world_ctx.units.state.as_mut() else { return };
     let slot = reference.slot as usize;
     if slot < state.arsenals.len() {
         state.arsenals[slot] = state.arsenals[slot].wrapping_add(1);
@@ -1167,6 +1171,10 @@ pub(crate) fn sync_rearmed_in(units: &mut super::owner::Units, reference: Ref<Un
         let stream = row.iter().skip(1).copied().find(|&id| id != NO_STREAM).unwrap_or(NO_STREAM);
         if row.len() < weapons + 1 {
             row.resize(weapons + 1, stream);
+        }
+        for (i, weapon) in unit.combat.weapons.iter_mut().enumerate() {
+            row[i + 1] = stream;
+            weapon.random = stream != NO_STREAM;
         }
     }
     if let Some(cache) = state.publication.get_mut(slot) {
@@ -1434,6 +1442,8 @@ fn apply_setting_in(world_ctx: &mut crate::world::owner::World, reference:Ref<Un
 // A missing service is a rejected boundary operation, not a panic. Keep
 // the current native frame valid until the outer phase reports its failure.
 pub(crate) fn fail_in(units: &mut super::owner::Units) {if active_in(units) {units.state.as_mut().expect("prepared unit service").failed=true;units.state.as_mut().expect("prepared unit service").layout.accepted=false;}}
+#[cfg(test)]
+pub(crate) fn failed_in(units: &super::owner::Units) -> bool {units.state.as_ref().is_some_and(|s| s.failed)}
 /// One soldier's movement state was refused for this tick: it keeps its place and the
 /// battle goes on without failing the world. The refusal is counted, and the earliest
 /// eight, then every 600th, are logged. Returns the count so far.
@@ -2364,7 +2374,8 @@ pub(crate) fn bind_native_life_in(world_ctx: &mut crate::world::owner::World, re
     let row=&mut world_ctx.units.state.as_mut().expect("prepared unit service").random_bindings[reference.slot as usize];
     assert!(row.len()>count,"prepared weapon stream slots");
     row[0]=combat;
-    for index in 0..count {row[index+1]=weapon;unit.combat.weapons[index].random=weapon!=NO_STREAM;}
+    for entry in row.iter_mut().skip(1) { *entry = weapon; }
+    for index in 0..count {unit.combat.weapons[index].random=weapon!=NO_STREAM;}
     F3LifeStreams {key:F3UnitKey::of(reference,unit),combat,weapon,
         metadata:F3Metadata {character:unit.character,controller:unit.controller,
             team:unit.team,life:unit.generation,human:unit.human,

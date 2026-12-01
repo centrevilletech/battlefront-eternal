@@ -352,11 +352,11 @@ pub(crate) fn medal_arsenals(w: &mut World) {
         }
         defs.arsenal(class, bonus, &mut want);
         if crate::combat::combat::rearm(&mut unit.combat, &want, &defs.weapons) {
-            rearmed.push((body, unit.combat.weapons.len()));
+            rearmed.push(body);
         }
     }
-    for (body, count) in rearmed {
-        crate::units::f3::sync_rearmed_in(&mut w.units, body, count);
+    for body in rearmed {
+        crate::units::f3::sync_rearmed_in(w, body);
         crate::units::f3::changed_in(w, body);
     }
 }

@@ -195,8 +195,59 @@ fn demolition_counts_critical_rocket_kills_of_enemy_vehicles_only() {
 fn an_appended_award_weapon_extends_random_bindings_and_draws_without_panicking() {
     let mut w = combat_arena();
     let (player, _) = member(&mut w, 1., true);
-    let start = w.sim.store.unit.get(player).unwrap().combat.weapons.len();
-    crate::units::f3::sync_rearmed_in(&mut w.units, player, start + 1);
+    let award = crate::combat::module::test_weapon(&mut w.combat, &[("MedalsTypeToUnlock", 2.)]);
+    let mut want: Vec<_> = w.sim.store.unit.get(player).unwrap().combat.weapons.iter().map(|w| w.def).collect();
+    let start = want.len();
+    want.push(award);
+    let defs = crate::combat::module::defs_ref(&w.combat);
+    assert!(crate::combat::combat::rearm(&mut w.sim.store.unit.get_mut(player).unwrap().combat, &want, &defs.weapons));
+    crate::units::f3::sync_rearmed_in(&mut w, player);
     let draw = crate::units::f3::random_draw_in(&mut w.units, player, Some(start as u32));
     assert!((0.0..1.0).contains(&draw));
+}
+
+#[test]
+fn an_award_weapon_takes_its_random_flag_from_the_weapon_stream_not_combat() {
+    use crate::units::f3;
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let award = crate::combat::module::test_weapon(&mut w.combat, &[("MedalsTypeToUnlock", 2.)]);
+    let metadata = {
+        let u = w.sim.store.unit.get(player).unwrap();
+        F3Metadata {
+            character: Some(pc), controller: u.controller, team: u.team, life: u.generation,
+            human: true, network_human: u.network_human, hero: u.hero,
+        }
+    };
+    let original: Vec<_> = w.sim.store.unit.get(player).unwrap().combat.weapons.iter().map(|w| w.def).collect();
+    let mut appended = original.clone();
+    appended.push(award);
+
+    // Case 1: combat stream bound (0), weapon stream unbound (NO_RANDOM_STREAM).
+    // A new award weapon must not inherit combat's random flag; drawing if random must never fail f3.
+    f3::bind_native_life_in(&mut w, player, &metadata, 0, NO_RANDOM_STREAM);
+    let defs = crate::combat::module::defs_ref(&w.combat);
+    assert!(crate::combat::combat::rearm(&mut w.sim.store.unit.get_mut(player).unwrap().combat, &appended, &defs.weapons));
+    f3::sync_rearmed_in(&mut w, player);
+    let new_idx = w.sim.store.unit.get(player).unwrap().combat.weapons.len() - 1;
+    let new_random = w.sim.store.unit.get(player).unwrap().combat.weapons[new_idx].random;
+    if new_random {
+        let _ = f3::random_draw_in(&mut w.units, player, Some(new_idx as u32));
+    }
+    assert!(!new_random, "award weapon must not set random=true when weapon stream is NO_RANDOM_STREAM");
+    assert!(!f3::failed_in(&w.units), "unit service failure flag must stay clear");
+
+    // Case 2: combat stream unbound (NO_RANDOM_STREAM), weapon stream bound (0).
+    // Reverting and re-arming with the award weapon must set random=true from the weapon stream.
+    let defs = crate::combat::module::defs_ref(&w.combat);
+    assert!(crate::combat::combat::rearm(&mut w.sim.store.unit.get_mut(player).unwrap().combat, &original, &defs.weapons));
+    f3::bind_native_life_in(&mut w, player, &metadata, NO_RANDOM_STREAM, 0);
+    let defs = crate::combat::module::defs_ref(&w.combat);
+    assert!(crate::combat::combat::rearm(&mut w.sim.store.unit.get_mut(player).unwrap().combat, &appended, &defs.weapons));
+    f3::sync_rearmed_in(&mut w, player);
+    let new_idx = w.sim.store.unit.get(player).unwrap().combat.weapons.len() - 1;
+    assert!(w.sim.store.unit.get(player).unwrap().combat.weapons[new_idx].random);
+    let draw = f3::random_draw_in(&mut w.units, player, Some(new_idx as u32));
+    assert!((0.0..1.0).contains(&draw));
+    assert!(!f3::failed_in(&w.units));
 }
