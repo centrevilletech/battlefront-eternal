@@ -37,6 +37,11 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `autoSpawn` | `false` | Spawns newly joined players immediately |
 | `padAimAssist` | `false` | Allows controller reticle slowdown on a visible enemy for players who enable it. Online shots always use ordinary server hit rules. |
 | `autoAssignTeams` | `false` | Disables manual team selection on join |
+| `friendlyFire` | `true` | Team damage: whether a hit from a soldier's own team (bullets, explosions, a thrown saber, his own grenades) hurts, as the original games' TEAM DAMAGE option. A bot never hurts a player of its own team either way. `false` adds `ff=0` to the battle query |
+| `spawnProtection` | `0` | Spawn protection: whole seconds (`0..=10`) a player's soldier takes no damage after it enters a battle, as the 2004 host's SPAWN INVINCIBILITY. Bots never have it. `0` is none, both games' start value; above it adds `sp=<seconds>` to the battle query and the soldier's HUD counts the seconds down |
+| `randomize` | `false` | Plays the rotation in a random order, as both original games' dedicated servers can: shuffled once each time the service starts; `config.json` keeps your order |
+| `spawnWave` | `15` | Seconds between the spawn waves of a Battlefront II (2005) battle, `0..=30`. The 2005 game spawns each team of a network battle in waves 15 s apart (a player waits 0 to 15 s after choosing, the hero taken from an offer and a battle's first spawn too); a lower value spawns sooner, `0` lets a player in as soon as he is ready (bots keep the mission's own wave). The spawn page's count follows it. A 2004 battle has no wave |
+| `recordPlayers` | `true` | Records who plays: a journal line for each join and leave (the player's name cleaned of control characters and cut to 32 characters, 8 leading characters of the key id, the battle, how long he stayed; never an address) and for each battle end (the human player count), and a row per player per battle in `operator.sqlite`'s `scores` table (`match`, `id`, `name`, `kills`, `deaths`, `points`, `updated`, plus `battle`, `game`, `map`, `joined`, `left` in seconds and `kind`: `player`, `spectator` or `sitout`; bots are never recorded). Written by a thread of its own that starts after the server has opened `operator.sqlite` (owner-only), so a slow disk never holds a battle; a file that cannot be written, is locked or is damaged costs a log line only, and the server runs on without local bans, scores or player rows. A config file with an error never records, whatever this says. Rows older than a year and beyond the newest 200000 are dropped. `bfeserver --players [--since YYYY-MM-DD]` lists the distinct players with first and last seen and their battles (read only). `false` records nothing |
 | `ai` | `"enhanced"` | Bots: `"enhanced"` (the Enhanced AI), `"classic"` (the original game's AI) or `"off"` (no bots). A new config gets `"enhanced"`; a `config.json` written by an older server has no `ai` key and keeps the Classic bots it had. The setup menu sets it (`a  Bots`) |
 | `gamePort` | `18451` | UDP game port and TCP `/info` port (`BFE_GAME_PORT` overrides) |
 | `bind` | `null` | Optional bind address for the UDP game sockets (`BFE_BIND` overrides) |
@@ -45,6 +50,13 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
 | `rotationDelayMs` | `8000` | Delay before advancing to the next rotation entry after victory |
 | `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
+
+The battle rules can also be given on the command line with `--serve`, over
+`config.json` for that run (the file keeps its own values): `--team-damage on|off`,
+`--spawn-protection SECONDS`, `--spawn-wave SECONDS` and `--randomize [on|off]`
+(`off` plays a `config.json` with `"randomize": true` in its own order). Each
+also takes `--flag=value`. A key in `config.json` that is not a setting (a
+misspelling) is named on stderr at start; the file keeps it.
 
 ## Identity and global bans
 

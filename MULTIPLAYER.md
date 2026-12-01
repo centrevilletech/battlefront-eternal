@@ -272,7 +272,8 @@ LAN and ONLINE share one session list:
   address.
 - QUICK JOIN: the best playable server by ping and free slots.
 - GAME INFO: the description and message, the rotation (with each map's
-  game), the rules (reinforcements, AI, teams, heroes, team damage), the
+  game), the rules (reinforcements, AI, teams, heroes, team damage, spawn
+  protection), the
   players (name, score, ping), the sponsor's logo and website, and MISSING: %s
   for spectator-only entry, or the version message when the player cannot join.
 
@@ -1066,7 +1067,7 @@ map change.
 | Team balance | The largest difference allowed when players pick | 1 |
 | Heroes | On, off | The mission's |
 | Team damage | On, off | On, as in 2004 |
-| Spawn invincibility | Seconds | The original's |
+| Spawn invincibility | Off, or 1 to 10 seconds (`spawnProtection`) | Off, as in 2004 (the 2005 game has none) |
 | Show player names | On, off | On |
 | Min players to start | A number | 0 |
 | Max players | Overrides the server's | The server's |
@@ -1409,7 +1410,7 @@ direction:
    notarized and self-updating); boot updates and background-server lifecycle
    tests on Windows, Ubuntu, Omarchy and macOS; gameplay-only server-data
    bundles; SteamCMD acquisition.
-3. Original host defaults: AI UNITS PER TEAM with humans, spawn invincibility,
+3. Original host defaults: AI UNITS PER TEAM with humans,
    player caps and hosting bandwidth behavior; check them against the original
    game before setting defaults.
 4. Measured player and spectator limits, bandwidth and tick/encoding cost;

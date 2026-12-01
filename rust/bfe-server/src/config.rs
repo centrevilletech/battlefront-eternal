@@ -181,19 +181,26 @@ impl ModeRules {
         ]
     }
 
-    fn read(value: &Value, bad: &mut Vec<String>) -> Self {
+    fn read(value: &Value, bad: &mut Vec<String>, extra: &mut Map<String, Value>) -> Self {
         let mut rules = Self::default();
         let Some(object) = value.as_object() else {
             bad.push("\"modeRules\" must be an object".to_string());
             return rules;
         };
+        let mut known = HashSet::new();
         for (key, field, low, high) in rules.fields() {
+            known.insert(key);
             match object.get(key) {
                 None => {}
                 Some(v) => match serde_json::from_value::<u32>(v.clone()).ok().filter(|n| (low..=high).contains(n)) {
                     Some(n) => *field = Some(n),
                     None => bad.push(format!("\"modeRules.{key}\" must be a whole number from {low} to {high}")),
                 },
+            }
+        }
+        for (k, v) in object {
+            if !known.contains(k.as_str()) {
+                extra.insert(k.clone(), v.clone());
             }
         }
         rules
@@ -260,6 +267,21 @@ pub struct ServerConfig {
     /// Whether a hit from the victim's own team hurts (`friendlyFire`, on by default as in the
     /// 2004 game). Off adds `ff=0` to the battle query, which the world's admission reads.
     pub friendly_fire: bool,
+    /// Seconds a player's soldier takes no damage after it enters a battle (`spawnProtection`,
+    /// the 2004 host's Spawn Invincibility, 0 to 10). 0, the default, is none, as in both games
+    /// until a host sets it. Above 0 it adds `sp=<seconds>` to the battle query.
+    pub spawn_protection: u8,
+    /// Play the rotation in a random order (`randomize`, both games' dedicated-server option): shuffled
+    /// once each time the service starts; config.json keeps the operator's order. Off by default.
+    pub randomize: bool,
+    /// Seconds between the spawn waves of a Battlefront II battle (`spawnWave`, 0 to 30). The 2005
+    /// game spawns every team of a network battle in waves 15 s apart, the default here; 0 lets a
+    /// player spawn as soon as he is ready (bots keep the mission's own wave). Other than 15 it adds
+    /// `wave=<seconds>` to a 2005 battle's query; a 2004 battle has no wave.
+    pub spawn_wave: u8,
+    /// Record who plays (`recordPlayers`, on by default): a journal line per join, leave and battle
+    /// end, and a row per player per battle in operator.sqlite's `scores` table (see `players`).
+    pub record_players: bool,
     /// How many players must be in a battle before it starts (`minPlayers`, the game's
     /// "Min Players to Start"): below it the battle's world waits, as the game's dedicated host
     /// does, and its players are told "Waiting for players ...". 0, the default, starts at once.
@@ -305,6 +327,8 @@ pub struct ServerConfig {
     pub allow_client_mods: bool,
     /// Unrecognized JSON properties preserved verbatim across `save_to_dir`.
     pub extra: Map<String, Value>,
+    /// Unrecognized keys inside `modeRules`, preserved across `save_to_dir` and named at start.
+    pub mode_rules_extra: Map<String, Value>,
     /// The games this server may host: [`bfe_family::Gate::BUILT`], which
     /// only code that starts a server can replace; never read from or written
     /// to `config.json`.
@@ -344,6 +368,10 @@ impl Default for ServerConfig {
             mode_rules: ModeRules::default(),
             ai: "enhanced".to_string(),
             friendly_fire: true,
+            spawn_protection: 0,
+            randomize: false,
+            spawn_wave: DEFAULT_SPAWN_WAVE,
+            record_players: true,
             min_players: 0,
             show_names: true,
             world_spectators: false,
@@ -364,6 +392,7 @@ impl Default for ServerConfig {
             mods_dir: None,
             allow_client_mods: true,
             extra: Map::new(),
+            mode_rules_extra: Map::new(),
             gate: bfe_family::Gate::BUILT,
         }
     }
@@ -479,6 +508,19 @@ impl ServerConfig {
         if let Some(b) = flag("friendlyFire", &mut bad) {
             cfg.friendly_fire = b;
         }
+        // 0 (none) to the 2004 options screen's 10 seconds.
+        if let Some(n) = number("spawnProtection", 0..=10, &mut bad) {
+            cfg.spawn_protection = n as u8;
+        }
+        if let Some(b) = flag("randomize", &mut bad) {
+            cfg.randomize = b;
+        }
+        if let Some(n) = number("spawnWave", 0..=30, &mut bad) {
+            cfg.spawn_wave = n as u8;
+        }
+        if let Some(b) = flag("recordPlayers", &mut bad) {
+            cfg.record_players = b;
+        }
         // 0 to the game's 64 player slots.
         if let Some(n) = number("minPlayers", 0..=64, &mut bad) {
             cfg.min_players = n as u32;
@@ -505,7 +547,7 @@ impl ServerConfig {
             cfg.ai_units_per_team = Some(n as u32);
         }
         if let Some(rules) = get("modeRules") {
-            cfg.mode_rules = ModeRules::read(rules, &mut bad);
+            cfg.mode_rules = ModeRules::read(rules, &mut bad, &mut cfg.mode_rules_extra);
         }
         cfg.password = match text("password", &mut bad) {
             Some(text) if text.is_empty() => None,
@@ -566,6 +608,10 @@ impl ServerConfig {
             "autoAssignTeams",
             "ai",
             "friendlyFire",
+            "spawnProtection",
+            "randomize",
+            "spawnWave",
+            "recordPlayers",
             "minPlayers",
             "worldSpectators",
             "recordReplays",
@@ -601,6 +647,26 @@ impl ServerConfig {
         } else {
             Err(bad.join("; "))
         }
+    }
+
+    /// The lines to say for `config.json` keys this server does not know (a misspelt setting is
+    /// kept in the file but does nothing, so the operator is told rather than left guessing).
+    pub fn unknown_settings(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .extra
+            .keys()
+            .map(|key| {
+                let cut: String = key.chars().filter(|c| !c.is_control()).take(48).collect();
+                format!("\"{cut}\" is not a setting this server knows; it is kept in the file but does nothing (a misspelling?)")
+            })
+            .collect();
+        for key in self.mode_rules_extra.keys() {
+            let cut: String = key.chars().filter(|c| !c.is_control()).take(48).collect();
+            lines.push(format!(
+                "\"modeRules.{cut}\" is not a setting this server knows; it is kept in the file but does nothing (a misspelling?)"
+            ));
+        }
+        lines
     }
 
     /// Serializes the configuration back to a JSON object for `config.json` (`save()`).
@@ -655,6 +721,18 @@ impl ServerConfig {
         if !self.friendly_fire {
             map.insert("friendlyFire".to_string(), Value::Bool(false));
         }
+        if self.spawn_protection != 0 {
+            map.insert("spawnProtection".to_string(), json!(self.spawn_protection));
+        }
+        if self.randomize {
+            map.insert("randomize".to_string(), Value::Bool(true));
+        }
+        if self.spawn_wave != DEFAULT_SPAWN_WAVE {
+            map.insert("spawnWave".to_string(), json!(self.spawn_wave));
+        }
+        if !self.record_players {
+            map.insert("recordPlayers".to_string(), Value::Bool(false));
+        }
         if self.min_players != 0 {
             map.insert("minPlayers".to_string(), json!(self.min_players));
         }
@@ -677,8 +755,15 @@ impl ServerConfig {
         if let Some(password) = self.password.as_ref().filter(|_| !self.password_from_env) {
             map.insert("password".to_string(), Value::String(password.as_str().to_string()));
         }
-        if let Some(rules) = self.mode_rules.to_json() {
-            map.insert("modeRules".to_string(), rules);
+        let mut mode_rules = match self.mode_rules.to_json() {
+            Some(Value::Object(rules)) => rules,
+            _ => Map::new(),
+        };
+        for (k, v) in &self.mode_rules_extra {
+            mode_rules.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if !mode_rules.is_empty() {
+            map.insert("modeRules".to_string(), Value::Object(mode_rules));
         }
         // Always written: a file without it reads as an older server's Classic.
         map.insert("ai".to_string(), Value::String(self.ai.clone()));
@@ -859,6 +944,9 @@ pub fn with_friendly_fire(query: &str, friendly_fire: bool) -> String {
 /// The battle query with the operator's bot settings: the difficulty (`tier`,
 /// left out when it is the default, medium) and a Battlefront II battle's AI
 /// units per team (`bots`). A server that sets neither sends its query unchanged.
+/// The 2005 game's network spawn wave in seconds.
+pub const DEFAULT_SPAWN_WAVE: u8 = 15;
+
 pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     let field = |key: &str| {
         query.trim_start_matches('?').split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
@@ -868,6 +956,10 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     let rules = config.mode_rules;
     let mut out = query.to_string();
     if config.pad_aim_assist { out.push_str("&padAimAssist=1"); }
+    // A Battlefront II battle's spawn wave seconds, when not the game's 15.
+    if mode.is_some() && config.spawn_wave != DEFAULT_SPAWN_WAVE { out.push_str(&format!("&wave={}", config.spawn_wave)); }
+    // Spawn protection in whole seconds, for a battle of either game; left out while off.
+    if config.spawn_protection > 0 { out.push_str(&format!("&sp={}", config.spawn_protection)); }
     if let Some(tier) = config.ai_difficulty.as_deref().filter(|tier| *tier != "medium") {
         out.push_str("&tier=");
         out.push_str(tier);
@@ -1476,6 +1568,27 @@ mod tests {
         }
     }
 
+    // A misspelt setting is told, not silent: it is kept in the file but named on start.
+    #[test]
+    fn a_misspelt_setting_is_told() {
+        let cfg = ServerConfig::from_json_value(&serde_json::json!({
+            "name": "S",
+            "spawnProection": 5,
+            "recordPlayer": false,
+            "friendlyFire": false,
+            "modeRules": {"heroPoint": 10, "heroPoints": 12}
+        })).unwrap();
+        assert!(!cfg.friendly_fire);
+        assert_eq!(cfg.mode_rules.hero_points, Some(12));
+        let told = cfg.unknown_settings();
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told.iter().any(|line| line.starts_with("\"spawnProection\" is not a setting")), "{told:?}");
+        assert!(told.iter().any(|line| line.starts_with("\"recordPlayer\" is not a setting")), "{told:?}");
+        assert!(told.iter().any(|line| line.starts_with("\"modeRules.heroPoint\" is not a setting")), "{told:?}");
+        assert_eq!(cfg.to_json_value()["modeRules"]["heroPoint"], serde_json::json!(10));
+        assert!(ServerConfig::from_json_value(&serde_json::json!({"name": "S"})).unwrap().unknown_settings().is_empty());
+    }
+
     #[test]
     fn min_players_and_show_names_are_read_kept_and_told() {
         let config = ServerConfig::from_json_value(&json!({"minPlayers": 4, "showNames": false})).unwrap();
@@ -1688,6 +1801,8 @@ mod tests {
             (json!({"stateBytesPerSecond": 20_000_000}), "stateBytesPerSecond"),
             (json!({"rotation": ["swbf1/nab2:rep:conquest", 3]}), "rotation"),
             (json!({"friendlyFire": "no"}), "friendlyFire"),
+            (json!({"spawnProtection": 11}), "spawnProtection"),
+            (json!({"spawnProtection": -1}), "spawnProtection"),
             (json!({"relayPolicy": "sometimes"}), "relayPolicy"),
         ] {
             let err = ServerConfig::from_json_value(&bad).unwrap_err();
@@ -1696,6 +1811,40 @@ mod tests {
         // Whole numbers written as floats and nulls are fine.
         let ok = ServerConfig::from_json_value(&json!({"maxPlayers": 64.0, "bind": null, "gamePort": 18451})).unwrap();
         assert_eq!((ok.max_players, ok.bind, ok.game_port), (Some(64), None, Some(18451)));
+    }
+
+    // Spawn protection: off by default and then written nowhere (config.json and the battle
+    // query as before); set, it is kept in config.json and the battle query carries its seconds.
+    #[test]
+    fn spawn_protection_is_kept_and_reaches_the_battle_query_only_when_set() {
+        let plain = ServerConfig::from_json_value(&json!({})).unwrap();
+        assert_eq!(plain.spawn_protection, 0);
+        assert!(plain.to_json_value().get("spawnProtection").is_none());
+        let query = "?map=nab2&side=rep&ai=classic&seed=1";
+        assert_eq!(with_ai_settings(query, &plain), query);
+        let set = ServerConfig::from_json_value(&json!({"spawnProtection": 5})).unwrap();
+        assert_eq!(set.spawn_protection, 5);
+        assert_eq!(set.to_json_value()["spawnProtection"], 5);
+        assert_eq!(with_ai_settings(query, &set), format!("{query}&sp=5"));
+    }
+
+    // The spawn wave: the game's 15 is written nowhere; other seconds are kept and reach a
+    // Battlefront II battle's query only (a 2004 battle has no wave); out of range is refused.
+    #[test]
+    fn the_spawn_wave_reaches_only_a_2005_battles_query() {
+        let plain = ServerConfig::from_json_value(&json!({})).unwrap();
+        assert_eq!(plain.spawn_wave, 15);
+        assert!(plain.to_json_value().get("spawnWave").is_none());
+        let two = "?map=swbf2/tat2&side=all&era=gcw&mode=con&ai=classic&seed=1";
+        let one = "?map=nab2&side=rep&ai=classic&seed=1";
+        assert!(!with_ai_settings(two, &plain).contains("wave="));
+        for seconds in [0, 5, 30] {
+            let set = ServerConfig::from_json_value(&json!({"spawnWave": seconds})).unwrap();
+            assert_eq!(set.to_json_value()["spawnWave"], seconds);
+            assert!(with_ai_settings(two, &set).contains(&format!("&wave={seconds}")));
+            assert!(!with_ai_settings(one, &set).contains("wave="));
+        }
+        assert!(ServerConfig::from_json_value(&json!({"spawnWave": 31})).unwrap_err().contains("spawnWave"));
     }
 
     #[test]

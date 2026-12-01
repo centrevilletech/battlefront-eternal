@@ -69,6 +69,10 @@ pub struct PlayerWelcome {
     pub team_select: bool,
     /// Server simulation tick at the moment `welcome` was generated (`m.tick`).
     pub tick: u32,
+    /// Whether the join placed the player straight onto the field (`config.autoSpawn && !spectator`,
+    /// when the battle spawns on join rather than waiting on a mission wave).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_spawn: bool,
 }
 
 /// Single per-tick movement/look command decoded from a `BNI1` input packet
@@ -1183,6 +1187,9 @@ pub fn build_welcome_message(info: &Value, server_id: &str, player: &PlayerWelco
     map.insert("spectator".to_string(), Value::Bool(player.spectator));
     map.insert("teamSelect".to_string(), Value::Bool(player.team_select));
     map.insert("tick".to_string(), json!(player.tick));
+    if player.auto_spawn {
+        map.insert("autoSpawn".to_string(), Value::Bool(true));
+    }
     map.insert(
         "snapshotMode".to_string(),
         Value::String("snapshot-delta-v1".to_string()),
@@ -1218,6 +1225,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
     let mut unit = None;
     let (mut mode, mut tier, mut size) = ("classic", "medium", "full");
     let mut friendly_fire = true;
+    let mut spawn_protection = 0u8;
     for pair in query.trim_start_matches('?').split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             match k {
@@ -1237,6 +1245,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
                 "heroes" => heroes = v == "1" || v == "true",
                 "unit" if !v.is_empty() => unit = Some(v.to_string()),
                 "ff" => friendly_fire = !(v == "0" || v == "false"),
+                "sp" => spawn_protection = v.parse::<u8>().map_or(0, |s| s.min(bfe_sim::units::spawn_protection::MAX_SECONDS)),
                 _ => {}
             }
         }
@@ -1252,7 +1261,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
         unit,
         practice_target: None,
         name: None,
-        bots: bfe_sim::world::admit::Bots { friendly_fire, ..bfe_sim::world::admit::Bots::read(mode, tier, size) },
+        bots: bfe_sim::world::admit::Bots { friendly_fire, spawn_protection, ..bfe_sim::world::admit::Bots::read(mode, tier, size) },
     }
 }
 
@@ -1588,6 +1597,8 @@ impl NativeWorldHost {
             time_limit_minutes: number("time").filter(|n| *n <= 600),
             score_limit: number("limit").filter(|n| (1..=100_000).contains(n)),
             reinforcement_percent: number("reinf").filter(|n| (1..=1000).contains(n)),
+            // The host's spawn wave seconds (0 to 30); without it the game's own 15 s.
+            spawn_wave_seconds: number("wave").filter(|n| *n <= 30),
             // The host's Hero page (`heroes=1` turns heroes on in the admission itself): the
             // award's unlock, choice and return; a key left out keeps the game's own value.
             heroes: options.heroes.then(|| {
@@ -2245,7 +2256,7 @@ impl NativeWorldHost {
         self.native_by_client.insert(peer_id.to_owned(), id);
         let welcome = PlayerWelcome {
             unit_id: 0, player_id: 0, generation: 0, team: 0, class_name: String::new(),
-            spectator: true, team_select: false, tick: self.tick,
+            spectator: true, team_select: false, tick: self.tick, auto_spawn: false,
         };
         self.player_welcomes.insert(peer_id.to_owned(), welcome.clone());
         Ok(welcome)
@@ -2411,6 +2422,7 @@ impl NativeWorldHost {
             spectator,
             team_select,
             tick: self.tick,
+            auto_spawn: auto_spawn && !spectator,
         };
         self.player_welcomes
             .insert(peer_id.to_string(), welcome.clone());
@@ -2627,6 +2639,7 @@ impl NativeWorldHost {
             spectator,
             team_select,
             tick: self.tick,
+            auto_spawn: auto_spawn && !spectator && self.mission.is_none(),
         };
         self.player_welcomes
             .insert(peer_id.to_string(), welcome.clone());
@@ -3314,6 +3327,30 @@ mod friendly_fire_tests {
         assert!(super::parse_admit_options("?map=nab2&side=rep&ai=classic&seed=1", "nab2").bots.friendly_fire);
         let off = crate::config::with_friendly_fire("?map=nab2&side=rep&ai=classic&seed=1", false);
         assert!(!super::parse_admit_options(&off, "nab2").bots.friendly_fire);
+    }
+
+    // The host's spawn protection reaches admission as whole seconds, at most 10; a query
+    // without it (every query before it, and a host that keeps it off) admits none.
+    #[test]
+    fn the_battle_query_carries_the_spawn_protection_seconds_into_admission() {
+        let plain = "?map=nab2&side=rep&ai=classic&seed=1";
+        assert_eq!(super::parse_admit_options(plain, "nab2").bots.spawn_protection, 0);
+        for (query, seconds) in [("&sp=5", 5), ("&sp=0", 0), ("&sp=99", 10), ("&sp=x", 0)] {
+            assert_eq!(super::parse_admit_options(&format!("{plain}{query}"), "nab2").bots.spawn_protection, seconds, "{query}");
+        }
+    }
+
+    #[test]
+    fn welcome_carries_auto_spawn_only_when_set() {
+        let info = serde_json::json!({"spawnProtection": 5});
+        let plain = super::PlayerWelcome {
+            unit_id: 2, player_id: 2, generation: 1, team: 1,
+            class_name: "rep_inf_trooper".into(), spectator: false, team_select: false, tick: 120,
+            auto_spawn: false,
+        };
+        assert_eq!(super::build_welcome_message(&info, "srv", &plain).get("autoSpawn"), None);
+        let auto = super::PlayerWelcome { auto_spawn: true, ..plain };
+        assert_eq!(super::build_welcome_message(&info, "srv", &auto).get("autoSpawn"), Some(&serde_json::json!(true)));
     }
 }
 
