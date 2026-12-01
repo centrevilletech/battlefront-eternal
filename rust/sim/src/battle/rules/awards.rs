@@ -196,8 +196,8 @@ impl PlayerTally {
     /// A person scored `points`: each medal for points counts them.
     pub fn score(&mut self, points: i32, tick: u32, career: &MedalCareer) {
         let points = u16::try_from(points.max(0)).unwrap_or(u16::MAX);
-        for medal in 0..MEDALS {
-            if MEDAL_RULES[medal].points {
+        for (medal, rule) in MEDAL_RULES.iter().enumerate() {
+            if rule.points {
                 self.count(medal, points, tick, career);
             }
         }
@@ -245,7 +245,7 @@ pub(crate) fn credit_soldier_medal(
     }
     let relation = usize::try_from(credit.team).ok().zip(usize::try_from(victim_team).ok())
         .and_then(|(a, b)| store.spawning.teams.get(a)?.relations.get(b).copied());
-    if relation.is_none_or(|r| r >= 0.into()) {
+    if relation.is_none_or(|r| r >= 0) {
         return;
     }
     let Some((Some(Weapon::RangedClass(def)), critical)) = hit else { return };
@@ -462,7 +462,7 @@ mod tests {
     fn instant_action_gives_a_bonus_from_the_fourth_medal_of_a_kind_and_legendary_keeps_it() {
         let fresh = MedalCareer::Career([0; MEDALS]);
         let mut tally = PlayerTally::new(Ref::new(2, 1));
-        let mut life = |tally: &mut PlayerTally, tick: u32| {
+        let life = |tally: &mut PlayerTally, tick: u32| {
             for _ in 0..6 {
                 tally.count(4, 1, tick, &fresh);
             }
