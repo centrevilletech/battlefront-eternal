@@ -35,17 +35,22 @@ fi
 
 # One gate for the compiles of one cargo run: they are all its children.
 gate="${TMPDIR:-/tmp}/bfe-rustc-gate.${PPID}"
-waited=0
+ownerless=0
 until mkdir "${gate}" 2>/dev/null; do
   owner="$(cat "${gate}/owner" 2>/dev/null || true)"
-  # The owner ended without opening the gate (killed): open it. A gate with no owner for ten
-  # seconds was left between its two steps.
-  if { [[ -n "${owner}" ]] && ! kill -0 "${owner}" 2>/dev/null; } || { [[ -z "${owner}" ]] && (( waited > 10 )); }; then
+  if [[ -n "${owner}" ]]; then
+    ownerless=0
+  else
+    ownerless=$((ownerless + 1))
+  fi
+  # The owner ended without opening the gate (killed): open it. A gate seen without an owner for
+  # ten seconds on end was left between its two steps.
+  if { [[ -n "${owner}" ]] && ! kill -0 "${owner}" 2>/dev/null; } || (( ownerless > 10 )); then
     rm -rf "${gate}"
+    ownerless=0
     continue
   fi
   sleep 1
-  waited=$((waited + 1))
 done
 echo "$$" >"${gate}/owner"
 trap 'rm -rf "${gate}"' EXIT

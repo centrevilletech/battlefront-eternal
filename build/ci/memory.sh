@@ -32,11 +32,14 @@ fit_the_build_in_memory() {
 memory_report() {
   if [[ -r /proc/meminfo ]]; then
     echo "memory: $(awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/{printf "%s %d MB  ", $1, $2/1024}' /proc/meminfo)"
-    ps -eo rss=,args= --sort=-rss | head -n 4
+    ps -eo rss=,args= --sort=-rss
   else
-    echo "memory: swap used and total $(sysctl -n vm.swapusage), $(memory_pressure -Q 2>/dev/null | tail -n 1)"
-    ps -axmo rss=,args= | head -n 4
+    echo "memory: $(sysctl -n vm.swapusage), $(memory_pressure -Q 2>/dev/null | tail -n 1)"
+    ps -axmo rss=,args=
   fi | awk '/^memory:/ { print; next }
+    # The four largest. The rest is read all the same: a reader that stops early fails the
+    # pipe under pipefail, which would end the watcher.
+    ++shown > 4 { next }
     { crate = ""
       for (i = 2; i <= NF; i++) if ($i == "--crate-name") crate = $(i + 1)
       for (i = 2; i <= NF; i++) if ($i == "--test" && crate != "") { crate = crate " (tests)"; break }
@@ -48,9 +51,10 @@ memory_watch_pid=""
 watch_memory() {
   [[ "${GITHUB_ACTIONS:-}" == true && -z "${memory_watch_pid}" ]] || return 0
   (
-    while sleep 60; do
-      memory_report
-    done
+    # The shell's note that its sleep was ended would read as a failure in the log.
+    while sleep "${BFE_CI_MEMORY_SECONDS:-60}"; do
+      memory_report || true
+    done 2>/dev/null
   ) &
   memory_watch_pid=$!
 }
