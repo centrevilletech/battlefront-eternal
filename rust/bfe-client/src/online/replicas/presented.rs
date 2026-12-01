@@ -354,6 +354,11 @@ impl Replicas {
                     continue;
                 }
             }
+            // No pieces drawn for this class (a copy whose pieces are not built yet): it keeps
+            // its body and plays its death clip rather than vanish.
+            if nodes.is_empty() {
+                continue;
+            }
             for (part, node) in nodes.iter().enumerate() {
                 let Some(bone) = names.iter().position(|n| n == node && !n.is_empty()) else { continue };
                 let mut matrix = three::Matrix4::default();

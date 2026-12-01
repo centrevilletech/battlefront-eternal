@@ -429,6 +429,7 @@ impl StartupContentState {
                         }
                     }
                     super::optional_later::note_swbf2_water(&store.paths.user_data, &content.dir);
+                    super::optional_later::note_swbf2_pieces(&store.paths.user_data, &content.dir);
                     return Self::Ready(content.dir);
                 }
                 // One game ready is enough for the menu: the other is added from there.
@@ -443,6 +444,7 @@ impl StartupContentState {
                         }
                     }
                     super::optional_later::note_swbf2_water(&store.paths.user_data, &root);
+                    super::optional_later::note_swbf2_pieces(&store.paths.user_data, &root);
                     return Self::Ready(root);
                 }
                 if let Some(install) = res.install {
