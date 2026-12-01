@@ -997,7 +997,7 @@ impl ShellHost {
     ) -> Result<(), String> {
         let mut retired = std::mem::take(&mut self.content_textures);
         retired.extend(self.stage_map.take().into_iter().flat_map(|(_, made)| made));
-        self.loading_art.forget_stock(&self.core.gl);
+        self.loading_art.forget_stock();
         let made = std::cell::RefCell::new(Vec::new());
         let mods_dir = settings.paths.user_data.join("mods");
         let swbf1_root = bfe_content::mods::shell_content_root(

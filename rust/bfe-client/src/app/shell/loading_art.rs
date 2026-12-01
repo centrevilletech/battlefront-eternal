@@ -14,7 +14,6 @@ struct Stock {
     lamp: u32,
     floor: f64,
     colours: LoadingColours,
-    textures: Vec<glow::Texture>,
 }
 
 #[derive(Default)]
@@ -40,11 +39,10 @@ impl LoadingArt {
         }
     }
 
-    /// Drops the 2005 art when other content replaces the one it was read from.
-    pub(super) fn forget_stock(&mut self, gl: &glow::Context) {
-        for texture in self.stock.take().flatten().into_iter().flat_map(|stock| stock.textures) {
-            unsafe { gl.delete_texture(texture) };
-        }
+    /// Forgets the 2005 art when other content replaces the one it was read from; its
+    /// textures go with the rest of that content's.
+    pub(super) fn forget_stock(&mut self) {
+        self.stock = None;
     }
 }
 
@@ -79,8 +77,7 @@ impl ShellHost {
         let manifest = std::fs::File::open(library.path("common/shell/load2.json")?)
             .map_err(|e| format!("2005 loading manifest: {e}"))?;
         let lamps = PreparedLamps::read(manifest)?;
-        let mut textures = Vec::new();
-        let core = &mut self.core;
+        let (core, made) = (&mut self.core, &mut self.content_textures);
         let mut upload = |path: &Path| -> Result<(u32, u32, u32), String> {
             let mut bytes = Vec::new();
             std::fs::File::open(path)
@@ -91,7 +88,7 @@ impl ShellHost {
             }
             let image = bfe_render::texture_image::decode_png(&bytes, 2048)?;
             let texture = Self::upload_rgba(&core.gl, image.width as i32, image.height as i32, &image.rgba)?;
-            textures.push(texture);
+            made.push(texture);
             Ok((core.add_texture(texture), image.width, image.height))
         };
         let fonts = crate::app::battle::screens::ScreenArt::bitmap_fonts(root, &mut upload);
@@ -101,14 +98,6 @@ impl ShellHost {
             .and_then(|led| library.path(&format!("common/shell/{led}")).ok())
             .and_then(|path| upload(&path).ok())
             .map_or(0, |(handle, _, _)| handle);
-        match fonts {
-            Ok(fonts) => Ok(Stock { fonts, lamp, floor: lamps.floor, colours: lamps.colours, textures }),
-            Err(err) => {
-                for texture in textures {
-                    unsafe { self.core.gl.delete_texture(texture) };
-                }
-                Err(err)
-            }
-        }
+        Ok(Stock { fonts: fonts?, lamp, floor: lamps.floor, colours: lamps.colours })
     }
 }

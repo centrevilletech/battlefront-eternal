@@ -91,6 +91,19 @@ impl Display {
     }
 }
 
+/// The loading manifest's bytes, refused when larger than it can be.
+fn manifest_bytes(input: impl Read) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err("oversized loading manifest".into());
+    }
+    Ok(bytes)
+}
+
 /// A prepared picture path inside the loading pictures' own folder.
 fn picture_path(path: &str) -> bool {
     path.starts_with("load/")
@@ -114,14 +127,7 @@ impl PreparedLamps {
         struct Only {
             display: Display,
         }
-        let mut bytes = Vec::new();
-        input
-            .take(MAX_MANIFEST_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err("oversized loading manifest".into());
-        }
+        let bytes = manifest_bytes(input)?;
         let display = serde_json::from_slice::<Only>(&bytes)
             .map_err(|e| format!("loading data: {e}"))?
             .display;
@@ -170,14 +176,7 @@ pub struct PreparedBackdrop {
 
 impl PreparedBackdrop {
     pub fn read(input: impl Read, world: &str, language: Option<&str>) -> Result<Self, String> {
-        let mut bytes = Vec::new();
-        input
-            .take(MAX_MANIFEST_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err("oversized loading manifest".into());
-        }
+        let bytes = manifest_bytes(input)?;
         let mut catalog: Catalog =
             serde_json::from_slice(&bytes).map_err(|e| format!("loading data: {e}"))?;
         let display = catalog.display;
