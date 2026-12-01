@@ -233,7 +233,7 @@ fn a_2004_soldier_camera_climbs_after_his_jump_and_never_hangs_above_him() {
     let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 1.5, near: 0.3, far: 1000. };
     let mut camera = soldier::Soldier::new();
     let input = |y: f64, z: f64| soldier::Input {
-        feet: Vector3::new(0., y, z), yaw: 0., pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., rise: 15.,
+        feet: Vector3::new(0., y, z), yaw: 0., pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
     };
     let dt = 1. / 60.;
     camera.frame::<V8, _>(dt, &input(0., 0.), &def, &motion, &mut cam, &mut world);
