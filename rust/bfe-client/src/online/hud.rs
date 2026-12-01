@@ -1538,12 +1538,14 @@ impl Hud {
         }
         x[H::BATTLE] = 1.;
         x[H::COUNTDOWN] = self.countdown;x[H::LOSING]=self.losing as u8 as f64;x[H::GAME_OVER]=self.game_over as u8 as f64;
-        // The banner starts at onOver and survives the seven-second end
-        // sequence. The board takes over only when finished is published.
+        // The 2004 game starts its end display (the VICTORY or DEFEAT picture), the end music and
+        // the seven-second end sequence together, at game over (two seconds after the battle is
+        // decided): the banner showed from the decision, two seconds ahead of its music. It stays
+        // until the board takes over (finished).
         let defeat = self.loser == receiver.own.team;
         bridge.hud_model_observe(
             C::BANNER,
-            if self.over && !self.finished {
+            if self.game_over && !self.finished {
                 self.end_labels[defeat as usize] as f64
             } else {
                 0.
