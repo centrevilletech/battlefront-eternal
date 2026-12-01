@@ -2623,6 +2623,13 @@ impl BattleController {
     /// The post the player may change unit at now, as his HUD reads the posts: none in a seat, by something
     /// to board (the key boards it first) or as a hero (whose class is on no roster).
     pub(crate) fn change_unit_post(&self) -> Option<String> {
+        // Online, only a server that takes the change (a 2005 match naming POST_CHANGE; a 2004 match has no record
+        // for it).
+        if let BattleAuthority::Online { client, .. } = &self.authority {
+            if !client.changes_unit_at_posts() {
+                return None;
+            }
+        }
         let receiver = self.authority.receiver();
         let own = &receiver.own;
         if !own.alive || own.mount.is_some() {
