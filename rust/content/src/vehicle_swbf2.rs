@@ -876,6 +876,11 @@ fn class_record(
     if let Some(blast) = final_explosion {
         entries.push(("finalExplosion", blast));
     }
+    // The pieces a wrecked hull throws (VehicleEffects.blowApart). Kept beside `fx`,
+    // which the hull's simulated keys carry: presentation only.
+    if let Some(chunks) = crate::map::swbf2_chunks(&pairs) {
+        entries.push(("chunks", chunks));
+    }
     Some(Built { record: obj(entries), model, animation })
 }
 

@@ -2108,8 +2108,31 @@ impl Replicas {
             }
         }
         let (slots, models, units, names) = (&self.slots, &self.models, &self.units, &self.held_names);
-        let mut lookup = |unit: (u32, u32)| slots.iter().position(|s| s.active && s.identity == Some(unit)).and_then(|i| body_of(slots, models, units, names, i));
+        // A 2005 droid shorting out is drawn by the characters: its bones as they posed it.
+        let bones = &self.presented.swbf2_bones;
+        let mut lookup = |unit: (u32, u32)| {
+            slots.iter().position(|s| s.active && s.identity == Some(unit)).and_then(|i| body_of(slots, models, units, names, i)).or_else(|| {
+                bones.iter().find(|b| b.unit == unit).map(|b| crate::online::destruction::Body {
+                    unit,
+                    class: b.class,
+                    walker: false,
+                    dead: true,
+                    visible: true,
+                    position: b.position,
+                    velocity: [0.; 3],
+                    names: &b.names,
+                    parents: &b.parents,
+                    nodes: &b.world,
+                    stride: 16,
+                    at: 0,
+                    weapon: None,
+                })
+            })
+        };
         self.combat.destruction.stations(self.buildings.station_frames());
+        for at in self.buildings.newly_wrecked() {
+            self.combat.building_wrecked(at);
+        }
         self.combat.destruction.frame(dt, eye, &mut lookup);
         let hidden = std::mem::take(&mut self.combat.destruction.hidden);
         for unit in &hidden {

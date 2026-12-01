@@ -35,8 +35,26 @@ pub struct Debris {
     queued: Vec<(usize, Launch)>,
     // The last piece id given out; ids only tell pieces apart.
     serial: u32,
+    // A 2005 explosion's own pieces (NumChunks), by combat definition.
+    bursts: Vec<Option<Burst>>,
     collision: Collision,
     world: u32,
+}
+/// The pieces a 2005 explosion throws: its NumChunks copies of
+/// ChunkGeometryName at ChunkSpeed (a least and a most), with ChunkTrailEffect.
+#[derive(Clone, Copy)]
+struct Burst {
+    model: usize,
+    count: usize,
+    speed: [f64; 2],
+    trail: Option<StrId>,
+    /// ChunkOmega when the class gives all three; otherwise a random tumble.
+    omega: Option<Vector3>,
+    /// ChunkTerrainCollisions (2 when not given) and ChunkTerrainEffect.
+    bounces: f64,
+    ground: Option<StrId>,
+    /// ChunkStartDistance: how far from the blast each piece starts (0.3 m when not given).
+    start: f64,
 }
 // The shared flight's page: Debris's scene, collision and effects.
 struct Page<'a> {
@@ -127,7 +145,8 @@ impl Debris {
         // A droid's chunks are its class's; a hull's are in its effects
         // (VehicleEffects.blowApart).
         let droids = defs.classes.iter().map(|c| (c.registry_id, c.record.get("chunks")));
-        let hulls = defs.vehicles.iter().map(|c| (c.registry_id, c.record.get("fx").and_then(|fx| fx.get("chunks"))));
+        // A 2005 hull keeps its chunks beside its effects.
+        let hulls = defs.vehicles.iter().map(|c| (c.registry_id, c.record.get("fx").and_then(|fx| fx.get("chunks")).or_else(|| c.record.get("chunks"))));
         let buildings = defs.props.iter().map(|p| (Some((buildings_at + p.index) as u16), p.record.get("fx").and_then(|fx| fx.get("chunks"))));
         for (id, chunks) in droids.chain(hulls).chain(buildings) {
             let Some(id) = id else {
@@ -170,6 +189,59 @@ impl Debris {
                 });
             }
         }
+        // A 2005 explosion's own pieces (the 2004 explosions name none).
+        let mut bursts = Vec::new();
+        if content.content.battle.family == bfe_content::GameFamily::Swbf2 {
+            bursts.resize(defs.registry.combat.len() + 1, None);
+            for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
+                let count = number(def, "NumChunks");
+                let name = def.get("ChunkGeometryName").and_then(Value::as_str).and_then(|n| n.split_whitespace().next()).unwrap_or("").to_ascii_lowercase();
+                if def.get("base").and_then(Value::as_str) != Some("explosion") || !count.is_finite() || count < 1. || name.is_empty() {
+                    continue;
+                }
+                let model = match names.iter().position(|known| *known == name) {
+                    Some(model) => model,
+                    None => {
+                        let Some(model) = Model::new(content, bridge, textures, &name, shadow_cascades)? else { continue };
+                        names.push(name.clone());
+                        models.push(model);
+                        models.len() - 1
+                    }
+                };
+                // ChunkSpeed: "least most", or one number for both.
+                let speeds: Vec<f64> = match def.get("ChunkSpeed") {
+                    Some(Value::Number(n)) => vec![*n],
+                    Some(Value::String(s)) => s.split_whitespace().filter_map(|t| t.parse().ok()).collect(),
+                    _ => Vec::new(),
+                };
+                let least = speeds.first().copied().unwrap_or(8.);
+                let speed = [least, speeds.get(1).copied().unwrap_or(least).max(least)];
+                // ChunkOmega (spin about each axis), ChunkTerrainCollisions with its effect and
+                // ChunkStartDistance, as the explosion's class gives them.
+                let numbers = |key: &str| -> Vec<f64> {
+                    match def.get(key) {
+                        Some(Value::Number(n)) => vec![*n],
+                        Some(Value::String(s)) => s.split_whitespace().filter_map(|t| t.parse().ok()).collect(),
+                        Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).collect(),
+                        _ => Vec::new(),
+                    }
+                };
+                let omega = numbers("ChunkOmega");
+                let omega = (omega.len() == 3).then(|| Vector3::new(omega[0], omega[1], omega[2]));
+                let bounces = numbers("ChunkTerrainCollisions").first().copied().filter(|n| n.is_finite() && *n >= 0.).unwrap_or(2.);
+                let start = numbers("ChunkStartDistance").first().copied().filter(|n| n.is_finite() && *n >= 0.).unwrap_or(0.3);
+                bursts[i + 1] = Some(Burst {
+                    model,
+                    count: (count as usize).min(16),
+                    speed,
+                    trail: effect(def, "ChunkTrailEffect"),
+                    omega,
+                    bounces,
+                    ground: effect(def, "ChunkTerrainEffect"),
+                    start,
+                });
+            }
+        }
         Ok(Self {
             models,
             classes,
@@ -179,6 +251,7 @@ impl Debris {
             serial: 0,
             collision,
             world,
+            bursts,
         })
     }
     pub fn parts(&self, class: usize) -> &[Part] {
@@ -218,6 +291,61 @@ impl Debris {
             },
         ));
         true
+    }
+    /// Whether a combat definition is a 2005 explosion that throws pieces.
+    pub fn bursts(&self, definition: usize) -> bool {
+        self.bursts.get(definition).is_some_and(Option::is_some)
+    }
+    /// A 2005 explosion's own pieces: NumChunks of its chunk model thrown out
+    /// from where it went off, each in its own direction (lifted a little, as
+    /// every piece's launch is) at a speed between ChunkSpeed's least and most,
+    /// spinning at ChunkOmega (a random tumble when the class gives none),
+    /// trailing ChunkTrailEffect, bouncing ChunkTerrainCollisions times (two when
+    /// not given) with ChunkTerrainEffect, starting ChunkStartDistance out. `seed`
+    /// (the explosion's id) spreads them.
+    pub fn burst(&mut self, definition: usize, at: [f64; 3], seed: u32) {
+        let Some(Some(burst)) = self.bursts.get(definition).copied() else {
+            return;
+        };
+        let mut state = seed.wrapping_mul(2654435761).wrapping_add(0x9e37_79b9) | 1;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            f64::from(state) / f64::from(u32::MAX)
+        };
+        for _ in 0..burst.count {
+            if self.flight.pieces.len() + self.queued.len() >= PIECES {
+                return;
+            }
+            let yaw = next() * std::f64::consts::TAU;
+            let rise = next() * 0.9 - 0.2;
+            let flat = (1. - rise * rise).max(0.).sqrt();
+            let away = Vector3::new(flat * yaw.cos(), rise, flat * yaw.sin());
+            let speed = burst.speed[0] + (burst.speed[1] - burst.speed[0]) * next();
+            let mut spin = || (next() * 2. - 1.) * 6.;
+            let omega = burst.omega.unwrap_or_else(|| Vector3::new(spin(), spin(), spin()));
+            let mut matrix = Matrix4::default();
+            let start = burst.start;
+            matrix.make_translation(at[0] + away.x * start, at[1] + away.y * start, at[2] + away.z * start);
+            self.serial = self.serial.wrapping_add(1);
+            let nothing = Vector3::default();
+            self.queued.push((
+                burst.model,
+                Launch {
+                    id: self.serial,
+                    chunk: Chunk { speed, omega, still: false, terrain_collisions: burst.bounces, terrain_effect: burst.ground, trail: burst.trail, smoke: None },
+                    matrix,
+                    bounds: flight::Bounds { min: nothing, max: nothing },
+                    origin: Vector3::new(at[0], at[1], at[2]),
+                    velocity: nothing,
+                    health: -50.,
+                    ignore: None,
+                    center: false,
+                    floor: f64::NEG_INFINITY,
+                },
+            ));
+        }
     }
     /// VehicleEffects.blowApart for one chunk of a wrecked hull: it flies at
     /// full speed (the hull's pace is not traced) and starts no lower than
