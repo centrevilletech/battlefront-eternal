@@ -295,6 +295,8 @@ const PRONE_STEP: f64 = 0.1375;
 const SLACK: f64 = 0.02;
 const STAND_CLEAR: [f64; 2] = [0.55, 1.35];
 const STEP_HEIGHT: f64 = 0.45;
+/// The least normal height of a face a 2005 soldier steps up onto (about 18 degrees).
+const SWBF2_STEP_TREAD: f64 = 0.95;
 const GROUND_SNAP: f64 = 0.25;
 
 fn parts_of(posture: Posture) -> &'static [Part] {
@@ -930,15 +932,30 @@ impl Mover {
             self.step_target.z + trig.cos1 * lower.z + dz / distance * lower.r,
         );
         let Some(hit) = scene.cast(origin, V3::new(0.0, -1.0, 0.0), STEP_HEIGHT + SLACK) else { return };
-        if hit.normal.y <= GROUND_NORMAL {
+        // 2005: a step is taken onto a tread, a face within about 18 degrees
+        // of level, at its height under the feet (its face carried back from
+        // the point found ahead). A ramp's faces are left to the body sphere,
+        // which slides up them by itself, so where two faces of a turning ramp
+        // meet (Jabba's Palace's staircases) the body is not lifted to the
+        // slope ahead of it for a tick and dropped back the next. The 2004
+        // maps' staircases show no such lift; they keep the walkable test and
+        // the point's own height.
+        let swbf2 = self.family == GameFamily::Swbf2;
+        if hit.normal.y <= if swbf2 { SWBF2_STEP_TREAD } else { GROUND_NORMAL } {
             return;
         }
-        let rise = hit.point.y - self.step_start.y;
+        let height = if swbf2 {
+            hit.point.y
+                + (hit.normal.x * (hit.point.x - self.step_target.x) + hit.normal.z * (hit.point.z - self.step_target.z))
+                    / hit.normal.y
+        } else {
+            hit.point.y
+        };
+        let rise = height - self.step_start.y;
         if rise <= SLACK || rise > STEP_HEIGHT {
             return;
         }
         self.step_resolved = self.position;
-        let height = hit.point.y;
         let samples = ((rise + distance) / 0.1).ceil();
         let mut i = 1.0;
         while i <= samples {
