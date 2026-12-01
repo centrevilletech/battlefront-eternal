@@ -729,6 +729,64 @@ fn an_online_soldier_dies_in_a_region_in_both_views() {
     assert!((-112.0..-10.0).contains(&at[0]) && (-57.0..41.0).contains(&at[2]) && at[1] < 62.0, "a death over the lava pit: {at:?}");
 }
 
+// Hoth Galactic Civil War Conquest as the Empire (team 1): before ScriptPostLoad runs, Empire owns
+// only the invisible control zone with no spawn path; ScriptPostLoad hands CP3 and CP6 to team 1.
+// Prove real online admission and spawn succeed in all three server timings:
+//   (1) admitted before step 1,
+//   (2) admitted in tick 1's tail after f3_step stamped tick 1 before ScriptPostLoad ran,
+//   (3) admitted on a host that stepped once before accepting an opening player.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn an_online_empire_player_starts_on_hoth_before_and_after_step_one() {
+    use bfe_sim::world::admit::Call as AdmitCall;
+    let query = "?map=swbf2/hot1&side=imp&mode=con&era=gcw&seed=1";
+    let near_empire_post = |at: [f64; 3]| {
+        (at[0] + 213.0).hypot(at[2] - 192.0) < 35.0 || (at[0] - 16.3).hypot(at[2] + 15.8) < 35.0
+    };
+    let verify = |label: &str, host: NativeWorldHost, now: f64| {
+        let mut pair = Pair::join(host, &prepared_root(), query, "hot1", now);
+        let classes = pair.host.registry_descriptor["classes"].as_array().unwrap().clone();
+        let class = classes.iter().find(|entry| entry[1].as_str() == Some(pair.class.as_str())).unwrap()[0].as_u64().unwrap() as u16;
+        let mut judge = Judge::default();
+        for _ in 0..30 {
+            pair.turn(&[], vec![]);
+            judge.see(&pair);
+        }
+        // Ask the server to spawn at an Empire post (post=0 lets the server choose).
+        pair.turn(&[], vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+        let mut spawned_at = None;
+        for _ in 0..120 {
+            pair.turn(&[], vec![]);
+            judge.see(&pair);
+            if pair.receiver.own.alive && spawned_at.is_none() {
+                spawned_at = Some(pair.receiver.own.position);
+            }
+        }
+        let at = spawned_at.unwrap_or_else(|| panic!("{label}: Empire player never spawned on Hoth"));
+        assert!(near_empire_post(at), "{label}: expected Empire start (cp3 or cp6), spawned at {at:?}");
+        eprintln!("HOTH ONLINE {label}: spawned at {at:?}");
+        judge.verdict(120);
+    };
+
+    // 1. Admitted immediately before step 1.
+    let host_pre = NativeWorldHost::load_battle(&prepared_root(), GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    verify("before_step_1", host_pre, 1000.);
+
+    // 2. Admitted in tick 1's tail (f3_step stamped tick 1, ScriptPostLoad has not yet run).
+    let host_tail = NativeWorldHost::load_battle(&prepared_root(), GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    host_tail.context.invoke_export("f3_step", &AdmitCall {
+        args: vec![0.0, 1.0 / 60.0, f64::NAN, 1.0],
+        ..Default::default()
+    }).unwrap();
+    verify("first_tick_tail_before_post_load", host_tail, 1000.);
+
+    // 3. Admitted on a host that stepped once (ScriptPostLoad already ran) before an opening player joins.
+    let mut host_post = NativeWorldHost::load_battle(&prepared_root(), GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    let pub1 = host_post.step(1000., 1_700_000_001_000).unwrap().unwrap();
+    assert!(pub1.faults.is_empty(), "step 1 faults: {:?}", pub1.faults);
+    verify("after_step_1", host_post, 1000. + 1000. / 60.);
+}
+
 // A hosted ground battle with hulls and its bots, one client in the launcher: what reaches the client of each hull
 // the server's world has (its row and its place), of the seats its bots hold (the soldiers' seat fields) and of a
 // hull's life. One `ONLINE` line says how many of each the server had and the client saw, tick by tick at the end.
