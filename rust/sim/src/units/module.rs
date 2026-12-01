@@ -220,10 +220,12 @@ fn after_tick(id: u32, unit: &mut Unit, info: &UnitsPhaseUnit, level: f64, dt: f
     }
     // A Battlefront II damage region (lava, acid, open space) hurts a soldier on foot in it each step,
     // by his kind of health.
-    if unit.alive && unit.seat.is_none() && !held(unit) {
-        let p = unit.position();
+    // The game tests the body's sphere against the region.
+    if unit.alive && unit.seat.is_none() && !held(unit) && vm::map_in(w.w).is_some_and(|m| !m.damage.is_empty()) {
         let kind = if super::f3::active_in(&w.w.units) { super::f3::health_scale_in(&w.w.units, id) as usize } else { 0 };
-        let rate = vm::map_in(w.w).map_or(0.0, |m| m.region_damage(&p, kind));
+        let sphere = unit.sphere(id, w);
+        let center = Vector3 { x: sphere.center[0], y: sphere.center[1], z: sphere.center[2] };
+        let rate = vm::map_in(w.w).map_or(0.0, |m| m.region_damage(&center, sphere.radius, kind));
         if rate > 0.0 && dt > 0.0 {
             w.damage(id, unit, rate * dt);
         }

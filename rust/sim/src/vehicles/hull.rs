@@ -373,8 +373,10 @@ impl Hull {
         if w.in_death_region(&self.position) || self.position.y < -300.0 {
             self.damage(w, f64::INFINITY, OrdnanceOwner::Null);
         }
-        // A Battlefront II damage region hurts a hull in it each step, by its kind of health.
-        let rate = w.region_damage(self.index, &self.position);
+        // A Battlefront II damage region hurts a hull whose bounding sphere reaches into it, each step, by its kind
+        // of health.
+        let center = Vector3::new(self.position.x, self.position.y + self.center.y, self.position.z);
+        let rate = w.region_damage(self.index, &center, self.bound_radius);
         if rate > 0.0 && dt > 0.0 {
             self.damage(w, rate * dt, OrdnanceOwner::Null);
         }
