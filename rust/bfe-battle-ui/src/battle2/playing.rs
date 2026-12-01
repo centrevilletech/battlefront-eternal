@@ -1237,7 +1237,7 @@ const SAY_TEAM: &str = "aebd5182";
 const ADMIN: &str = "10e2f4e1";
 /// Where the entry line's text starts, down from the top of the screen on the plane, and the
 /// opacity of the strip behind it (160 of 255).
-const CHAT_TOP: f64 = 12.;
+const CHAT_TOP: f64 = 3.;
 const STRIP_ALPHA: f64 = 160. / 255.;
 
 /// The message list at the top left, the one list for kill messages, notices and chat: the
@@ -1276,7 +1276,7 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
     let labels = p.glyph_limit;
     // Producers publish the oldest first: the newest messages that fit, each with its rows,
     // the room it still takes in rows and how opaque it is.
-    let mut picked = [(0usize, 0usize, 0f64, 0f64); 64];
+    let mut picked = [(0usize, 0usize, 0usize, 0f64, 0f64); 64];
     let mut count = 0;
     let mut used = 0;
     for (index, e) in v.events.iter().enumerate().rev() {
@@ -1293,8 +1293,10 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
         }
         let ([a, b, c, d, g], _) = message_text(catalog, v.mode, e, format.color);
         p.glyph_limit = message_glyphs(e);
-        let at = Rows { at: [0.; 2], width, step, count: rows - used };
-        let need = p.wrapped_rows(setting, at, format_args!("{a}{b}{c}{d}{g}"));
+        let at = Rows { at: [0.; 2], width, step, count: rows };
+        let whole = p.wrapped_rows(setting, at, format_args!("{a}{b}{c}{d}{g}"));
+        // A full list has dropped the oldest rows first, a long line's one at a time.
+        let need = whole.min(rows - used);
         if need == 0 {
             continue;
         }
@@ -1312,14 +1314,14 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
             }
         };
         if room > 0. {
-            picked[count] = (index, need, room, opacity);
+            picked[count] = (index, need, whole - need, room, opacity);
             count += 1;
             used += need;
         }
     }
     // Oldest at the top, newest at the bottom of the list.
     let mut row = 0.;
-    for &(index, need, room, opacity) in picked[..count].iter().rev() {
+    for &(index, need, skip, room, opacity) in picked[..count].iter().rev() {
         if opacity > 0. {
             let e = &v.events[index];
             let ([a, b, c, d, g], color) = message_text(catalog, v.mode, e, format.color);
@@ -1330,7 +1332,8 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
                 step,
                 count: need,
             };
-            p.set_wrapped(setting, at, faded(color, opacity as f32), format_args!("{a}{b}{c}{d}{g}"));
+            let color = faded(color, opacity as f32);
+            p.set_wrapped_after(setting, at, skip, color, format_args!("{a}{b}{c}{d}{g}"));
         }
         row += room;
     }
