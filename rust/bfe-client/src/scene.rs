@@ -1609,6 +1609,8 @@ impl Scene {
             }
             let record: bfe_render::static_world::Record =
                 serde_json::from_value(authored.clone()).map_err(|e| e.to_string())?;
+            // The mesh's own box (logged for an energy mesh) and the map's.
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
             for row in vertices
                 .chunks_exact(record.stride)
                 .filter(|_| !mesh.material.far)
@@ -1616,6 +1618,7 @@ impl Scene {
                 for k in 0..3 {
                     min[k] = min[k].min(row[k] as f64);
                     max[k] = max[k].max(row[k] as f64);
+                    (lo[k], hi[k]) = (lo[k].min(row[k]), hi[k].max(row[k]));
                 }
             }
             let source = if is_swbf2 {
@@ -1677,12 +1680,6 @@ impl Scene {
                 .filter(|_| !mesh.material.far)
             {
                 static_content.energy_worlds.push((bridge.static_world_count(), floor, speed));
-                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                for row in vertices.chunks_exact(record.stride) {
-                    for k in 0..3 {
-                        (lo[k], hi[k]) = (lo[k].min(row[k]), hi[k].max(row[k]));
-                    }
-                }
                 eprintln!("battle loading: energy world mesh {} (floor {floor}, speed {speed}) from {lo:?} to {hi:?}", mesh.name);
             }
             let world_id = bridge.static_world(
