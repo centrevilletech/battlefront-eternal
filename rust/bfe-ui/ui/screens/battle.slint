@@ -104,6 +104,8 @@ export global BattleModel {
     // line under them ("" while nothing waits).
     in-out property <string> deploy-due-text: "";
     in-out property <string> deploy-due-note: "";
+    // The line above the number: "Spawning in" for a held pick, "Next wave in" while he chooses again.
+    in-out property <string> deploy-due-caption: "Spawning in";
     // The share of the wave left (0 to 1) and the Enhanced motion (none in Classic).
     in-out property <float> deploy-due-ring: 0;
     in-out property <CountMotionModel> deploy-due-motion;
@@ -1092,7 +1094,7 @@ export component BattleScreen inherits Rectangle {
         width: parent.width;
         height: parent.height;
         count: BattleModel.deploy-due-text;
-        caption: "Spawning in";
+        caption: BattleModel.deploy-due-caption;
         note: BattleModel.deploy-due-note;
         ring: BattleModel.deploy-due-ring;
         motion: BattleModel.deploy-due-motion;

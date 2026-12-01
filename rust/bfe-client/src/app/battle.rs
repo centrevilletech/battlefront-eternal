@@ -367,6 +367,9 @@ pub struct MissionLauncher {
     /// body (a server's battle: his team spawns every 15 seconds). The 2005
     /// game shows them once he has chosen, centred on the screen.
     pub deploy_due: Option<f64>,
+    /// Seconds to the spawn wave the player can still make while he holds no pick (he took his back to
+    /// choose again): the server deploys him with it if he picks before it comes, at once after it.
+    pub deploy_next: Option<f64>,
     /// The game's line under that count ("Change Unit or Spawn Point").
     pub ready_note: String,
     /// How the count moves: none for the game's still number (Classic).
@@ -419,9 +422,48 @@ pub struct SpawnWait {
     pub page_back: bool,
     /// Seconds into the page's fade away, up to `WAIT_FADE`.
     pub fade: f64,
+    /// In a server's battle the player took his pick back to choose again (both games' Back): the client
+    /// asked the server to stop holding him ready, and keeps his earlier pick to send again if he leaves
+    /// the page without choosing.
+    pub browsing: bool,
+}
+
+/// What the wave count shows: the seconds and whether they are the wave he can still make while he chooses
+/// (no pick held: the count says he is choosing and never promises a spawn), else his chosen pick's wave.
+/// A server that ignores the take-back keeps him chosen: its count stays the chosen one.
+pub fn shown_count(browsing: bool, due: Option<f64>, next: Option<f64>) -> (Option<f64>, bool) {
+    match (browsing, due) {
+        (true, None) => (next, true),
+        _ => (due, false),
+    }
 }
 
 impl SpawnWait {
+    /// Back while only the count shows: the page comes back; in a server's battle the pick is taken back too
+    /// (true: send the cancel).
+    pub fn back(&mut self, online: bool) -> bool {
+        self.page_back = true;
+        self.browsing = online;
+        online
+    }
+
+    /// Back again on the brought-back page without choosing: true when an earlier pick is to be sent again
+    /// (he is ready with it as before); the page puts itself away for its wave.
+    pub fn keep(&mut self) -> bool {
+        let keep = self.browsing;
+        if keep {
+            self.browsing = false;
+            self.page_back = false;
+        }
+        keep
+    }
+
+    /// A pick confirmed on the page: he is chosen again with it.
+    pub fn picked(&mut self) {
+        self.browsing = false;
+        self.page_back = false;
+    }
+
     /// Only the count shows: the page is open and not under the pause menu, and the wait is hidden.
     pub fn hidden(&self, open: bool, paused: bool, due: Option<f64>) -> bool {
         open && !paused && waiting_hidden(due, self.page_back)
@@ -447,6 +489,9 @@ impl SpawnWait {
         if !open || due.is_none() {
             self.page_back = false;
         }
+        if !open {
+            self.browsing = false;
+        }
         if self.hidden(open, paused, due) {
             let before = self.fade;
             self.fade = (before + dt.max(0.)).min(WAIT_FADE);
@@ -470,6 +515,48 @@ mod spawn_wait_tests {
         assert!(!waiting_hidden(Some(5.), true), "brought back");
         assert!(!waiting_hidden(Some(0.), false), "the wave has come");
         assert!(!waiting_hidden(Some(f64::NAN), false));
+    }
+
+    // Back in a server's battle takes the pick back (a cancel is sent) and the count turns to the wave he can
+    // still make, labelled as choosing; confirming holds a pick again; Back again keeps the earlier pick (sent
+    // again); a server that ignores the take-back keeps him chosen and its count stays; Instant Action only
+    // brings the page back.
+    #[test]
+    fn back_takes_the_pick_back_and_the_count_follows_the_server() {
+        let frame = 1. / 60.;
+        // A server that knows the rule: chosen (due 9 s), Back, then it reports him not chosen.
+        let mut wait = SpawnWait::default();
+        wait.step(true, false, Some(9.), WAIT_FADE);
+        assert!(wait.back(true), "a cancel goes to the server");
+        assert!(wait.browsing && wait.page_back);
+        assert_eq!(shown_count(wait.browsing, Some(9.), Some(9.)), (Some(9.), false), "until the server answers");
+        wait.step(true, false, None, frame);
+        assert!(wait.browsing && !wait.hidden(true, false, None), "the page stays while he chooses");
+        assert_eq!(shown_count(wait.browsing, None, Some(8.)), (Some(8.), true), "the wave he can still make");
+        assert_eq!(shown_count(wait.browsing, None, None), (None, true), "his wave has gone: no count, he goes on his pick");
+        // Confirming: chosen again; the server's count is his pick's.
+        wait.picked();
+        assert!(!wait.browsing && !wait.page_back);
+        assert_eq!(shown_count(wait.browsing, Some(7.), None), (Some(7.), false));
+        assert!(!wait.keep(), "nothing taken back: Back again keeps nothing");
+        // Back, then Back again without choosing: the earlier pick goes again and the page puts itself away.
+        wait.back(true);
+        assert!(wait.keep() && !wait.browsing && !wait.page_back);
+        wait.step(true, false, Some(6.), frame);
+        assert!(wait.hidden(true, false, Some(6.)));
+        // An older server ignores the take-back: still chosen, its count stays the chosen one.
+        wait.back(true);
+        wait.step(true, false, Some(5.), frame);
+        assert!(!wait.hidden(true, false, Some(5.)), "the page is back as before");
+        assert_eq!(shown_count(wait.browsing, Some(5.), None), (Some(5.), false));
+        assert!(wait.keep());
+        // The page closing (his body came) forgets the take-back.
+        wait.back(true);
+        wait.step(false, false, None, frame);
+        assert_eq!(wait, SpawnWait::default());
+        // Instant Action: the page only comes back; nothing to take back or keep.
+        assert!(!wait.back(false));
+        assert!(!wait.browsing && wait.page_back && !wait.keep());
     }
 
     // Escape (the original games' Back) and Backspace bring the page back; Space, Enter, Tab and chat do not.
@@ -1321,6 +1408,9 @@ pub struct BattleController {
     hero_pick_pending: bool,
     /// The spawn page put away while its player waits for a server battle's spawn wave (only the count shows).
     spawn_wait: SpawnWait,
+    /// The last pick sent to a server (team, class and post registry ids): sent again when the player takes it
+    /// back to choose and leaves the page without choosing.
+    held_pick: Option<(u8, u16, u16)>,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -2155,6 +2245,7 @@ impl BattleController {
             input_tick: 0,
             hero_pick_pending: false,
             spawn_wait: SpawnWait::default(),
+            held_pick: None,
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2374,6 +2465,11 @@ impl BattleController {
         self.spawn_wait.hidden(self.spawn_ctrl.is_open(), self.pause_menu.is_open, self.spawn_port.mission.deploy_due)
     }
 
+    /// The player took his pick back to choose again in a server's battle (see [`SpawnWait::browsing`]).
+    pub fn spawn_browsing(&self) -> bool {
+        self.spawn_wait.browsing
+    }
+
     /// Whether the spawn page is drawn: open, and not yet faded away for the wave.
     pub fn spawn_page_shown(&self) -> bool {
         self.spawn_ctrl.is_open() && !self.spawn_wait.gone(self.spawn_waiting_hidden())
@@ -2407,8 +2503,36 @@ impl BattleController {
     pub(super) fn commit_spawn(&mut self) {
         if self.spawn_ctrl.spawn(&mut self.spawn_port).is_some() {
             self.flush_spawn_requests();
-            self.spawn_wait.page_back = false;
+            self.spawn_wait.picked();
         }
+    }
+
+    /// Back while only the wave count shows: the page comes back. In a server's battle the pick is taken
+    /// back as both games do (a cancel): no wave takes him while he chooses. A server that ignores it keeps
+    /// him chosen, and the page behaves as before.
+    fn spawn_page_back(&mut self) {
+        let online = matches!(self.authority, BattleAuthority::Online { .. }) && self.held_pick.is_some();
+        if self.spawn_wait.back(online) {
+            if let BattleAuthority::Online { client, .. } = &mut self.authority {
+                client.sender.request_cancel(&client.receiver);
+                eprintln!("spawn pick taken back to choose");
+            }
+        }
+    }
+
+    /// Back again on the brought-back page without choosing: his earlier pick is sent again and he is ready
+    /// with it, as before; the page puts itself away for its wave. False when there is no pick to keep.
+    fn keep_spawn_pick(&mut self) -> bool {
+        let Some((team, class_id, post_id)) = self.held_pick.filter(|_| self.spawn_wait.browsing) else {
+            return false;
+        };
+        self.spawn_wait.keep();
+        if let BattleAuthority::Online { client, .. } = &mut self.authority {
+            dispatch_online_spawn(&mut client.sender, &client.receiver, self.mission_screen.is_some(), team,
+                usize::from(class_id), usize::from(post_id));
+            eprintln!("spawn pick kept: team={team} class={class_id} post={post_id}");
+        }
+        true
     }
 
     /// Returns true when the window should lock/grab the mouse cursor for 3D camera look.
@@ -2508,7 +2632,8 @@ impl BattleController {
             self.first_life_spawned = true;
             // Confirming on a brought-back spawn page (via Enter, pad A, Space, click or button)
             // puts the page away again while the wave continues underneath.
-            self.spawn_wait.page_back = false;
+            self.spawn_wait.picked();
+            self.held_pick = Some((choice.team, choice.class_reg_id, choice.post_reg_id));
             match &mut self.authority {
                 BattleAuthority::InstantAction { world, .. } => {
                     world.send(WorldMessage::Spawn {
@@ -4229,7 +4354,14 @@ impl BattleController {
         // arrives as Escape) or Backspace brings the spawn page back to pick another unit or post, and the wait
         // goes on underneath.
         if spawn_wait_back_key(code) && down && !repeat && !self.pause_menu.is_open && self.spawn_waiting_hidden() {
-            self.spawn_wait.page_back = true;
+            self.spawn_page_back();
+            self.input.clear();
+            return;
+        }
+        // Back again on that page without choosing: he is ready with his earlier pick, as before.
+        if spawn_wait_back_key(code) && down && !repeat && !self.pause_menu.is_open && !self.chat.is_open()
+            && self.spawn_ctrl.is_open() && self.keep_spawn_pick()
+        {
             self.input.clear();
             return;
         }

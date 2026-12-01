@@ -1408,6 +1408,15 @@ impl Sender {
         edge[e::CLASS_ID] = if class_id != 0 { class_id } else { receiver.own.class.max(1) } as f64;
         edge[e::POST_ID] = post_id as f64;
     }
+    /// Takes back a pick that waits for the spawn wave (Back on the page that waits), as both games do: a
+    /// server that knows the rule stops holding the player ready until he picks again; an older one ignores it.
+    pub fn request_cancel(&mut self, receiver: &Receiver) {
+        if !receiver.complete || receiver.corrections == 0 || receiver.spectator || receiver.own.alive {
+            return;
+        }
+        let tick = self.last_tick.max(receiver.latest + 1.);
+        let _ = self.edge(5., tick);
+    }
     pub fn request_suicide(&mut self, receiver: &Receiver) {
         if !receiver.complete || receiver.corrections == 0 || receiver.spectator || !receiver.own.alive {
             return;
@@ -1924,6 +1933,30 @@ mod tests {
         sender.spawned = false;
         sender.spawn(&receiver);
         assert_eq!(sender.edge_count, 1, "no automatic spawn follows the pick");
+    }
+
+    // Back on the page that waits for the wave takes the pick back with a cancel edge; never while
+    // alive, as a spectator or before the server's first correction.
+    #[test]
+    fn a_waiting_pick_is_taken_back_with_a_cancel_edge() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.latest = 100.;
+        let mut sender = Sender::default();
+        sender.request_cancel(&receiver);
+        assert_eq!(sender.edge_count, 0, "nothing before any correction");
+        receiver.complete = true;
+        receiver.corrections = 1;
+        for (spectator, alive) in [(true, false), (false, true)] {
+            receiver.spectator = spectator;
+            receiver.own.alive = alive;
+            sender.request_cancel(&receiver);
+            assert_eq!(sender.edge_count, 0, "spectator {spectator} alive {alive}");
+        }
+        receiver.spectator = false;
+        receiver.own.alive = false;
+        sender.request_cancel(&receiver);
+        assert_eq!((sender.edge_count, sender.edges[0][e::KIND]), (1, 5.));
     }
 
     #[test]

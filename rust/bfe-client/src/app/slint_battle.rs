@@ -268,11 +268,15 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     let waiting = battle.spawn_waiting_hidden() && !board_open;
     if battle.spawn_ctrl.is_open() && page_spawn && !pause_open && !board_open {
         let port = &battle.spawn_port;
-        let style = port.mission.count_style;
-        let frame = port.mission.count.frame_now(port.mission.deploy_due, style);
-        sync_spawn_count(&bm, &frame, style, &port.mission.ready_note);
+        // Choosing again with no pick held: the wave he can still make, still and plainly labelled, never a
+        // count that ends in a spawn he will not get.
+        let (due, choosing) = super::battle::shown_count(battle.spawn_browsing(), port.mission.deploy_due, port.mission.deploy_next);
+        let style = if choosing { None } else { port.mission.count_style };
+        let frame = port.mission.count.frame_now(due, style);
+        let (caption, note) = if choosing { (CHOOSING_CAPTION, CHOOSING_NOTE) } else { (READY_CAPTION, port.mission.ready_note.as_str()) };
+        sync_spawn_count(&bm, &frame, style, caption, note);
     } else {
-        sync_spawn_count(&bm, &super::spawn_count::Frame { count: None, ring: 0. }, None, "");
+        sync_spawn_count(&bm, &super::spawn_count::Frame { count: None, ring: 0. }, None, READY_CAPTION, "");
     }
     if bm.get_spawn_waiting() != waiting {
         bm.set_spawn_waiting(waiting);
@@ -358,12 +362,21 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         }).collect::<Vec<_>>());
 }
 
+/// The line above the count while a pick waits for its wave (ours: the 2005 language table has none).
+const READY_CAPTION: &str = "Spawning in";
+/// The lines while the player has taken his pick back to choose again: the wave he can still make.
+const CHOOSING_CAPTION: &str = "Next wave in";
+const CHOOSING_NOTE: &str = "Choosing a unit or spawn point";
+
 /// The spawn wave count's properties (`SpawnWaveCount` in the spawn page): the number, the share of the wave
 /// left, the lines above and under it, and the Enhanced style's times (no motion in Classic).
-fn sync_spawn_count(bm: &BattleModel<'_>, frame: &super::spawn_count::Frame, style: Option<super::spawn_count::Style>, note: &str) {
+fn sync_spawn_count(bm: &BattleModel<'_>, frame: &super::spawn_count::Frame, style: Option<super::spawn_count::Style>, caption: &str, note: &str) {
     let text = frame.count.map(|n| n.to_string()).unwrap_or_default();
     if bm.get_deploy_due_text().as_str() != text {
         bm.set_deploy_due_text(text.into());
+    }
+    if bm.get_deploy_due_caption().as_str() != caption {
+        bm.set_deploy_due_caption(caption.into());
     }
     let note = if frame.count.is_some() { note } else { "" };
     if bm.get_deploy_due_note().as_str() != note {
