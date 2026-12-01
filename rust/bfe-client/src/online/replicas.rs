@@ -521,9 +521,16 @@ impl Replicas {
         }
         // buildBody: a class's OverrideTexture re-skins its body.
         // A class the world can field but no body draws would fight unseen.
+        // In a 2005 battle the soldiers are the 2005 character player's (this registry keeps only
+        // the walkers) and the vehicles are drawn as vehicles: neither is this registry's to draw.
+        let drawn_elsewhere = |class: &bfe_content::defs::ClassDef| {
+            family == bfe_family::GameFamily::Swbf2
+                && (class.body.is_none()
+                    || class.record.get("base").and_then(bfe_content::Value::as_str) == Some("soldier"))
+        };
         for class in &defs.classes {
             if let Some(id) = class.registry_id {
-                if classes[id as usize].is_none() {
+                if classes[id as usize].is_none() && !drawn_elsewhere(class) {
                     eprintln!("native unit admission: class {}/{} has no body model; its units would not be drawn", defs.names.text(class.side), defs.names.text(class.name));
                 }
             }
