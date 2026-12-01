@@ -54,7 +54,7 @@ fn call(anims: &mut SpaceWorldAnims, name: &str, call: AnimationCall) -> bool {
 impl World {
     /// The battle's world animation runtime: a map without terrain's Space
     /// battlefield's, else a map with terrain's own; None for a 2004 battle.
-    fn world_anims(&self) -> Option<&SpaceWorldAnims> {
+    pub(crate) fn world_anims(&self) -> Option<&SpaceWorldAnims> {
         match self.space.as_deref() {
             Some(space) => Some(&space.world_anims),
             None => self.battle.ground_anims.as_deref().map(|g| &g.anims),
@@ -354,8 +354,7 @@ mod call_tests {
         world.battle.ground_anims = Some(Box::new(GroundAnims { anims: platform() }));
         assert!(world.world_animation_call("LAVA_BRIDGE_RAISE", AnimationCall::Play));
         assert!(!world.world_animation_call("no_such_group", AnimationCall::Play));
-        // Played, not yet stepped: playing from the battle's tick 0.
-        assert!(world.world_animation_clocks(&mut clocks));
-        assert_eq!(clocks, [(0, 1, 0)]);
+        // Played, not yet stepped: nothing placed, nothing published yet.
+        assert!(world.world_animation_clocks(&mut clocks) && clocks.is_empty());
     }
 }

@@ -82,6 +82,13 @@ pub struct SpaceWorldAnims {
     paused_order: Vec<usize>,
     /// Pre-allocated scratch: the Space record's clocks in applied form.
     record_scratch: Vec<(u16, u8, u32)>,
+    /// What the last step placed, as a tick publishes it: per group that
+    /// placed objects, in the order it applied, (group, state, ticks), the
+    /// ticks being a playing group's age and a paused one's clip time.
+    placed: Vec<(u16, u8, u32)>,
+    /// Per group, the Space record's (state, ticks) of the last step (0 for
+    /// a group it leaves out).
+    placed_record: Vec<(u8, u32)>,
     /// Pre-allocated scratch per object: the group that placed it last this
     /// tick (`usize::MAX` for none).
     placed_by: Vec<usize>,
@@ -230,6 +237,8 @@ impl SpaceWorldAnims {
             touched: vec![false; n],
             paused_order: Vec::with_capacity(anims.groups.len()),
             record_scratch: Vec::with_capacity(anims.groups.len()),
+            placed: Vec::with_capacity(anims.groups.len()),
+            placed_record: Vec::with_capacity(anims.groups.len()),
             placed_by: vec![usize::MAX; n],
             followable: vec![true; anims.groups.len()],
         }
@@ -260,19 +269,25 @@ impl SpaceWorldAnims {
         }
     }
 
-    /// The clock the Space record sends for group `index`. A client released
-    /// before missions moved these groups applies the record's groups in
-    /// their own order, paused or playing alike; so a group goes out only
-    /// when, applied in that order, every object it binds ends where this
-    /// tick placed it (stock maps: always, their groups sharing an object
-    /// bind the same objects). Any other reads as stopped, and such a client
-    /// keeps what only it moves where it was placed, never where a group
-    /// the server no longer applies to it would put it. A client of this
-    /// build follows the same record exactly where the groups are followable
-    /// so, and on a map with terrain reads [`Self::applied_clocks`] instead.
+    /// The clock the Space record sends for group `index` at
+    /// `authority_tick`, as the last step placed it. A client released before
+    /// missions moved these groups applies the record's groups in their own
+    /// order, paused or playing alike; so a group goes out only when, applied
+    /// in that order, every object it binds ends where the step placed it
+    /// (stock maps: always, their groups sharing an object bind the same
+    /// objects). Any other reads as stopped, and such a client keeps what only
+    /// it moves where it was placed, never where a group the server no longer
+    /// applies to it would put it. A client of this build reads
+    /// [`Self::applied_clocks`] (the world animation record) instead.
     pub fn record_clock(&self, index: usize, authority_tick: u32) -> Option<(u8, u32)> {
-        let clock = self.group_clock(index, authority_tick)?;
-        Some(if self.followable.get(index).copied().unwrap_or(true) { clock } else { (0, 0) })
+        if index >= self.groups.len() {
+            return None;
+        }
+        Some(match self.placed_record.get(index).copied().unwrap_or((0, 0)) {
+            (1, elapsed) => (1, authority_tick.wrapping_sub(elapsed)),
+            (2, ticks) => (2, ticks),
+            _ => (0, 0),
+        })
     }
 
     /// Marks the groups whose clocks the Space record may send
@@ -454,6 +469,29 @@ impl SpaceWorldAnims {
             self.apply_group(index, t);
         }
         self.mark_followable();
+        // What this tick placed is what the tick publishes, whatever its
+        // tail (where a mission's calls run) does to the groups after: the
+        // calls show in the next step and its publication together.
+        self.placed.clear();
+        self.placed_record.clear();
+        self.placed_record.resize(self.groups.len(), (0, 0));
+        for at in 0..self.paused_order.len() {
+            let index = self.paused_order[at];
+            let ticks = self.groups[index].applied_ticks;
+            self.placed.push((u16::try_from(index).unwrap_or(u16::MAX), 2, ticks));
+            self.placed_record[index] = (2, ticks);
+        }
+        for (index, group) in self.groups.iter().enumerate() {
+            if group.active && !group.paused {
+                self.placed.push((u16::try_from(index).unwrap_or(u16::MAX), 1, group.elapsed_ticks));
+                self.placed_record[index] = (1, group.elapsed_ticks);
+            }
+        }
+        for (record, &followable) in self.placed_record.iter_mut().zip(&self.followable) {
+            if !followable {
+                *record = (0, 0);
+            }
+        }
         self.propagate_hierarchies();
         self.move_bodies(collision);
     }
@@ -554,25 +592,18 @@ impl SpaceWorldAnims {
         true
     }
 
-    /// The clocks of the groups that place objects: `(group, state, origin)`
-    /// as [`Self::group_clock`] gives them, in the order [`Self::step`]
-    /// applies them: the paused ones, the earliest to have placed their
-    /// objects first, then the playing ones in the groups' order (a group
-    /// that places nothing is left out).
+    /// The clocks of the groups the last step placed objects with, `(group,
+    /// state, origin)` at `authority_tick` (the tick that step made), in the
+    /// order it applied them: the paused ones, the earliest to have placed
+    /// their objects first, then the playing ones in the groups' order (a
+    /// group that placed nothing is left out; none before a step). A call
+    /// made after the step (the tick's tail) shows in the next one.
     pub fn applied_clocks(&self, authority_tick: u32, out: &mut Vec<(u16, u8, u32)>) {
         out.clear();
-        for wanted in [2, 1] {
-            let from = out.len();
-            for index in 0..self.groups.len() {
-                let Ok(group) = u16::try_from(index) else { break };
-                if let Some((state, origin)) = self.group_clock(index, authority_tick).filter(|(state, _)| *state == wanted) {
-                    out.push((group, state, origin));
-                }
-            }
-            if wanted == 2 {
-                out[from..].sort_unstable_by_key(|&(group, _, _)| (self.groups[usize::from(group)].applied_at, group));
-            }
-        }
+        out.extend(self.placed.iter().map(|&(group, state, ticks)| match state {
+            1 => (group, 1, authority_tick.wrapping_sub(ticks)),
+            _ => (group, state, ticks),
+        }));
     }
 
     /// Places every object as `clocks` (from [`Self::applied_clocks`]) put
@@ -824,7 +855,7 @@ mod tests {
     /// A bridge as the Death Star's: `open` and `close` move both halves;
     /// `lamp` sways a lamp and the left half (a map that shares an object
     /// between groups binding different sets).
-    fn bridge() -> SpaceWorldAnims {
+    fn bridge(bodies: [Option<u32>; 3]) -> SpaceWorldAnims {
         use bfe_content::world_anim::{WorldAnimBinding, WorldAnimGroup};
         let clip = |name: &str, from: [f64; 3], to: [f64; 3]| WorldAnimClip { name: name.into(), duration: 2.0, looping: false,
             local_translation: false, positions: vec![key3(0.0, from), key3(2.0, to)], rotations: vec![key3(0.0, [0.0; 3])] };
@@ -836,63 +867,68 @@ mod tests {
             groups: vec![group("open", "extend", &["left", "right"]), group("close", "retract", &["left", "right"]), group("lamp", "sway", &["lamp", "left"])],
             hierarchies: vec![],
         };
-        SpaceWorldAnims::build(&anims, vec![placed("left", 0, [None; 3]), placed("right", 1, [None; 3]), placed("lamp", 2, [None; 3])])
+        let at = |body: Option<u32>| [body.map(|b| (b, CUBE)), None, None];
+        SpaceWorldAnims::build(&anims, vec![placed("left", 0, at(bodies[0])), placed("right", 1, at(bodies[1])), placed("lamp", 2, at(bodies[2]))])
     }
 
-    // A client released before the mission's calls ran applies the Space
-    // record's groups in their own order, paused or playing alike. Every
-    // object it draws from the record stands where the server has it or
-    // where it was placed, never where a group the server no longer applies
-    // to it would put it (review finding 10).
+    // The engine's phases on a tick: the animation step, then the tick's tail
+    // (where a mission's PlayAnimation, PauseAnimation and RewindAnimation
+    // run), then what is published. On the review's partly overlapping groups
+    // (the lamp shares the left half with the bridge), every tick:
+    // - a client of this build, placing from the world animation record,
+    //   puts every object and its body where the server has them;
+    // - a client released before (index order, paused or playing alike, from
+    //   the Space record) shows each object where the server has it or where
+    //   it was placed, never where a group the server no longer applies to it
+    //   would put it.
+    // A call in the tail shows on the wire and in the simulation on the same
+    // (the next) tick (review 2, blockers 1 and 2).
     #[test]
-    fn an_old_client_following_the_space_record_never_shows_a_shadowed_pose() {
-        let old_client = |record: &[(u8, u32)], tick: u32| {
-            let mut client = bridge();
-            for (g, &(state, origin)) in record.iter().enumerate() {
-                match state {
-                    1 => client.apply_group(g, f64::from(tick.wrapping_sub(origin)) * SPACE_FIXED_DT),
-                    2 => client.apply_group(g, f64::from(origin) * SPACE_FIXED_DT),
-                    _ => {}
+    fn what_a_tick_publishes_places_every_client_as_the_server_whatever_the_tail_calls() {
+        let mut server_coll = CollisionOwner::new();
+        let server_bodies = [cube(&mut server_coll), cube(&mut server_coll), cube(&mut server_coll)];
+        let mut server = bridge(server_bodies.map(Some));
+        let mut client_coll = CollisionOwner::new();
+        let client_bodies = [cube(&mut client_coll), cube(&mut client_coll), cube(&mut client_coll)];
+        let mut client = bridge(client_bodies.map(Some));
+        let calls: &[(u32, &[(&str, char)])] = &[
+            (10, &[("close", 'p')]),
+            (70, &[("close", 'z'), ("open", 'r'), ("open", 'p')]),
+            (190, &[("lamp", 'p')]),
+            (250, &[("lamp", 'z'), ("open", 'r'), ("open", 'p')]),
+            (310, &[("open", 'z'), ("close", 'r'), ("close", 'p')]),
+            (311, &[("close", 'z'), ("lamp", 'r'), ("lamp", 'p')]),
+        ];
+        let (mut applied, mut shown_old) = (Vec::new(), 0u32);
+        for tick in 1..=420u32 {
+            server.step(1.0 / 60.0, &mut server_coll.state);
+            for (_, made) in calls.iter().filter(|(at, _)| *at == tick) {
+                for &(group, call) in made.iter() {
+                    match call {
+                        'p' => assert!(server.script_play(group)),
+                        'z' => assert!(server.script_pause(group)),
+                        _ => assert!(server.script_rewind(group)),
+                    }
                 }
             }
-            client
-        };
-        let mut server = bridge();
-        let mut coll = CollisionOwner::new();
-        let mut tick = 0u32;
-        let mut check = |server: &mut SpaceWorldAnims, ticks: u32, exact: bool| {
-            for _ in 0..ticks {
-                tick += 1;
-                server.step(1.0 / 60.0, &mut coll.state);
-                let record: Vec<(u8, u32)> = (0..3).map(|g| server.record_clock(g, tick).unwrap()).collect();
-                let client = old_client(&record, tick);
-                for name in ["left", "right", "lamp"] {
-                    let (shown, held) = (client.live_matrix_of(name).unwrap(), server.live_matrix_of(name).unwrap());
-                    assert!(shown == held || (!exact && shown == Matrix4::default().elements), "{name} at tick {tick}: {shown:?} for {held:?}");
-                }
+            // Published at this tick.
+            server.applied_clocks(tick, &mut applied);
+            let record: Vec<(u8, u32)> = (0..3).map(|g| server.record_clock(g, tick).unwrap()).collect();
+            client.sync_from_applied(&applied, tick, Some(&mut client_coll.state));
+            let mut old = bridge([None; 3]);
+            let in_order: Vec<(u16, u8, u32)> = record.iter().enumerate().filter(|(_, c)| c.0 != 0).map(|(g, &(s, o))| (g as u16, s, o)).collect();
+            old.pose_from_clocks(&in_order, f64::from(tick));
+            for (at, name) in ["left", "right", "lamp"].into_iter().enumerate() {
+                let held = server.live_matrix_of(name).unwrap();
+                assert_eq!(client.live_matrix_of(name).unwrap(), held, "{name} at tick {tick}");
+                assert_eq!(client_coll.state.bodies[client_bodies[at] as usize].matrix,
+                    server_coll.state.bodies[server_bodies[at] as usize].matrix, "{name}'s body at tick {tick}");
+                let shown = old.live_matrix_of(name).unwrap();
+                assert!(shown == held || shown == Matrix4::default().elements, "{name} at tick {tick}: an old client shows {shown:?} for {held:?}");
+                shown_old += u32::from(shown == held);
             }
-        };
-        // The bridge closes and pauses, then opens: the paused close binds
-        // the same halves as the open (the stock case), so the old client
-        // follows exactly.
-        server.script_play("close");
-        check(&mut server, 60, true);
-        server.script_pause("close");
-        server.script_rewind("open");
-        server.script_play("open");
-        check(&mut server, 180, true);
-        // The lamp (a later group) sways the left half over the open too:
-        // the old client applies it after the open, as the server does.
-        server.script_play("lamp");
-        check(&mut server, 60, true);
-        // The lamp pauses and the open plays again, over the lamp's left
-        // half: applied in the record's order the lamp would put the half
-        // back where it sways, so the record leaves the lamp out and the old
-        // client keeps the lamp where it was placed.
-        server.script_pause("lamp");
-        server.script_rewind("open");
-        server.script_play("open");
-        check(&mut server, 60, false);
+        }
+        assert!(shown_old > 3 * 420 * 9 / 10, "an old client follows nearly every tick: {shown_old}");
     }
 
     #[test]
