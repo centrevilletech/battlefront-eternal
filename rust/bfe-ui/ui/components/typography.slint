@@ -191,6 +191,11 @@ export component LoadingPlanetText inherits Rectangle {
     property <int> weight: Theme.bf1 ? 700 : 800;
     natural := Text {
         visible: false;
+        // Sized by itself: a measure must not size the element that holds it.
+        x: 0px;
+        y: 0px;
+        width: self.preferred-width;
+        height: self.preferred-height;
         text: root.label;
         font-family: Theme.font-family;
         font-size: root.full;
@@ -248,6 +253,11 @@ export component LoadingWordText inherits Rectangle {
     property <int> weight: Theme.bf1 ? 500 : 700;
     natural := Text {
         visible: false;
+        // Sized by itself: a measure must not size the element that holds it.
+        x: 0px;
+        y: 0px;
+        width: self.preferred-width;
+        height: self.preferred-height;
         text: root.label;
         font-family: Theme.font-family;
         font-size: root.full;
