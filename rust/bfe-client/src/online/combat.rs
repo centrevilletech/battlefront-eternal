@@ -317,6 +317,22 @@ const ENHANCED_DEATH: usize = usize::MAX / 2;
 const CHUNK_BURST: usize = usize::MAX / 4;
 /// A wreck's half size: a hull's, then a building's (m).
 const WRECK_HALF: [[f64; 3]; 2] = [[1.8, 0.9, 1.8], [1.1, 1.2, 1.1]];
+/// A definition's text value: its own key, or, for a 2005 unit's death
+/// explosion (registered as its class record), the last value its class
+/// properties give that key.
+fn def_str<'a>(def: &'a bfe_content::Value, key: &str) -> Option<&'a str> {
+    def.get(key).and_then(bfe_content::Value::as_str).or_else(|| {
+        def.get("properties")?.as_array()?.iter().rev().find_map(|pair| {
+            let pair = pair.as_array()?;
+            if pair.first()?.as_str()?.eq_ignore_ascii_case(key) {
+                pair.get(1)?.as_str()
+            } else {
+                None
+            }
+        })
+    })
+}
+
 /// The Enhanced destruction of a 2005 battle's explosions, by combat
 /// definition. An explosion is a blast scaled by its reach (a thermal
 /// detonator's about 1.3, a mine's or a charge's more); a hull's own is a
@@ -559,10 +575,8 @@ impl Combat {
             ]
             .map(|name| name.and_then(effect));
             let explosion = [
-                def.get("Effect").and_then(bfe_content::Value::as_str),
-                def.get("WaterEffect")
-                    .and_then(bfe_content::Value::as_str)
-                    .or_else(|| def.get("Effect").and_then(bfe_content::Value::as_str)),
+                def_str(def, "Effect"),
+                def_str(def, "WaterEffect").or_else(|| def_str(def, "Effect")),
             ]
             .map(|name| name.and_then(effect));
             let name = def.get("GeometryName").and_then(bfe_content::Value::as_str).unwrap_or("");
