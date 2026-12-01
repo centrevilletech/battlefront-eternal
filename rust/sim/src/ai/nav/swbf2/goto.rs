@@ -1240,10 +1240,10 @@ impl super::super::route::MapNavigation {
             .control_install(h.control, path, true, false, unit);
     }
 
-    /// Routed movement: uses 2D `Swbf2Graph` for long-range (>= 50 m), jump
-    /// arcs, or wall-detour routes, and local `BarrierSearch` + 2-pass
-    /// `smooth_path` for short-range routes (falling back to the planning graph
-    /// whenever local barrier search cannot clear the obstacle).
+    /// Routed movement: uses 2D `Swbf2Graph` for a goal 50 m or more away on the
+    /// flat, and local `BarrierSearch` + 2-pass `smooth_path` for a nearer one
+    /// (falling back to the planning graph whenever local barrier search cannot
+    /// clear the obstacle).
     fn start_route(
         &mut self,
         h: &mut Swbf2GroundGoto,
@@ -1286,12 +1286,12 @@ impl super::super::route::MapNavigation {
                     return;
                 }
             }
-            let route_info = self
+            let routed = self
                 .swbf2
                 .as_ref()
                 .and_then(|s| s.graph.as_ref())
-                .and_then(|g| g.best_hub_route_2d(start, dest, mask, can_jet));
-            let Some((s_hub, e_hub, q, _, _)) = route_info else {
+                .is_some_and(|g| g.best_hub_route_2d(start, dest, mask, can_jet).is_some());
+            if !routed {
                 self.swbf2
                     .as_mut()
                     .unwrap()
@@ -1299,22 +1299,11 @@ impl super::super::route::MapNavigation {
                     .count(RouteRefusal::NoRoute);
                 self.fail_walk(h, unit);
                 return;
-            };
+            }
+            // The game plans on the graph only for a goal 50 m or more away on the flat; a nearer one takes the
+            // local barrier search, and the graph only when that search finds no way round.
             let dist_sq = h2(start.x, start.z, dest.x, dest.z);
-            let straight = v8math::sqrt(dist_sq);
-            let jump_single = q.hops == 1
-                && self
-                    .swbf2
-                    .as_ref()
-                    .and_then(|s| s.graph.as_ref())
-                    .is_some_and(|g| g.has_jump_arc_between(s_hub, e_hub, mask, can_jet));
-            let height_diff = q.hops >= 1 && v8math::abs(dest.y - start.y) > 1.5;
-            let wall_detour = q.hops >= 2 && q.distance > straight * 1.35 + 4.0;
-            let prefer_graph = dist_sq >= GRAPH_RANGE_SQ
-                || (!craft(unit) && q.hops >= 1)
-                || wall_detour
-                || height_diff
-                || jump_single;
+            let prefer_graph = dist_sq >= GRAPH_RANGE_SQ;
 
             if !prefer_graph {
                 let mut pts = [Vec3::default(); 32];
