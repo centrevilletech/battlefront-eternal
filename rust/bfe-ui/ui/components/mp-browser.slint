@@ -23,6 +23,9 @@ export struct BrowserRowItem {
     games: string,
     // The server asks for a password: a padlock before its name.
     locked: bool,
+    // A sponsored server's logo (the directory's, checked and decoded): drawn before its name.
+    has-logo: bool,
+    logo: image,
 }
 
 // Key/value fact pair in the `GAME INFO` inspector grid (`PLAYERS`, `PING`, `LOCATION`,
@@ -198,6 +201,10 @@ export component BrowserServerRow inherits Interaction {
     in property <int> row-index: 0;
     in property <bool> selected-row: false;
     in property <bool> browser-focused: true;
+    // The full-name tip opens above the row (a row in the lower half of the list) rather than below.
+    in property <bool> tip-above: false;
+    // The name does not fit its column: the row ends it with an ellipsis, and hovering shows it whole.
+    out property <bool> name-cut: name-txt.preferred-width > name-txt.width + 0.5px;
     // Every click on the row (a use site that sets `activated` would replace the double-click logic below).
     callback picked();
     callback double-clicked();
@@ -220,10 +227,11 @@ export component BrowserServerRow inherits Interaction {
     property <length> pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.width - 2 * root.pad-x - 6 * root.col-gap);
-    // Column weights: 3.1fr 0.95fr 1.9fr 1fr 1.55fr 0.85fr 1.35fr (sum = 10.7)
-    property <length> w-name: root.avail-w * (3.1 / 10.7);
+    // Column weights: 3.35fr 0.95fr 1.65fr 1fr 1.55fr 0.85fr 1.35fr (sum = 10.7). The name takes
+    // what map names never need; the screen's header uses the same weights.
+    property <length> w-name: root.avail-w * (3.35 / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
-    property <length> w-map: root.avail-w * (1.9 / 10.7);
+    property <length> w-map: root.avail-w * (1.65 / 10.7);
     property <length> w-mode: root.avail-w * (1.0 / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
@@ -301,7 +309,18 @@ export component BrowserServerRow inherits Interaction {
                 }
             }
 
-            Text {
+            // A sponsored server's logo, as tall as a line of the row and at most three times as
+            // wide, whole (a wide banner is drawn smaller rather than cut).
+            if root.item.has-logo: Image {
+                property <length> h: min(20px, parent.height - 8px);
+                height: self.h;
+                width: min(3 * self.h, self.h * root.item.logo.width / max(1, root.item.logo.height));
+                y: (parent.height - self.height) / 2;
+                source: root.item.logo;
+                image-fit: contain;
+            }
+
+            name-txt := Text {
                 text: root.item.name;
                 font-family: Theme.font-family;
                 font-size: root.cell-font;
@@ -474,6 +493,39 @@ export component BrowserServerRow inherits Interaction {
             }
         }
     }
+
+    // The full name of a name cut short, after a short hover: a tip below the row (above it for a
+    // row in the lower half of the list), so it never covers the row itself or leaves the list.
+    property <bool> tip-ready: false;
+    Timer {
+        interval: 350ms;
+        running: root.hovered && root.name-cut && !root.tip-ready;
+        triggered => { root.tip-ready = true; }
+    }
+    changed hovered => { if !root.hovered { root.tip-ready = false; } }
+    if root.tip-ready && root.hovered && root.name-cut: Rectangle {
+        property <length> pad: 8px;
+        property <length> max-w: max(120px, root.width - 2 * root.pad-x);
+        x: root.pad-x;
+        width: min(self.max-w, tip-txt.preferred-width + 2 * self.pad + 2px);
+        height: tip-txt.preferred-height + 2 * self.pad;
+        y: root.tip-above ? -self.height - 2px : root.height + 2px;
+        background: Theme.bfe-dialog-bg;
+        border-width: 1px;
+        border-color: Theme.bfe-accent;
+        tip-txt := Text {
+            x: parent.pad;
+            y: parent.pad;
+            width: parent.width - 2 * parent.pad;
+            text: root.item.name;
+            font-family: Theme.font-family;
+            font-size: root.cell-font;
+            font-weight: 700;
+            letter-spacing: 0.02 * self.font-size;
+            color: Theme.bfe-text;
+            wrap: word-wrap;
+        }
+    }
 }
 
 // A label of the `GAME INFO` facts (`.bfe-facts dt`).
@@ -635,6 +687,9 @@ export component BrowserSponsorBox inherits Rectangle {
     in property <string> sponsor-title: "";
     in property <string> sponsor-display-link: "";
     in property <string> sponsor-url: "";
+    // The sponsor's logo, shown in place of its name.
+    in property <bool> has-logo: false;
+    in property <image> logo;
     in property <bool> disabled: false;
     callback open-url(string);
 
@@ -666,7 +721,13 @@ export component BrowserSponsorBox inherits Rectangle {
             wrap: word-wrap;
         }
 
-        if root.sponsor-title != "": Text {
+        if root.has-logo: Image {
+            height: min(72px, max(24px, 0.4 * root.height));
+            source: root.logo;
+            image-fit: contain;
+        }
+
+        if !root.has-logo && root.sponsor-title != "": Text {
             text: root.sponsor-title;
             font-family: Theme.font-family;
             font-size: min(17px, max(13px, 1.8 * Theme.vh));

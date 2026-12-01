@@ -1,0 +1,166 @@
+//! The sponsor logo a server announces to the online directory.
+//!
+//! The operator names a PNG in `config.json`: `sponsor.logoFile` (a file on this machine,
+//! relative to the server's state folder or absolute) or `sponsor.logo` (an `https:` address,
+//! fetched once by this server when it starts). The server announces the picture's SHA-256 with
+//! its listing and sends the bytes only when the directory asks for them, which it does only for
+//! a server it sponsors. Players' clients fetch the logo from the directory, never from here or
+//! from the operator's address.
+
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+
+/// Largest logo file the directory takes.
+pub const LOGO_MAX_BYTES: usize = 256 * 1024;
+/// Largest logo width in pixels (a wide banner fits).
+pub const LOGO_MAX_WIDTH: u32 = 1024;
+/// Largest logo height in pixels.
+pub const LOGO_MAX_HEIGHT: u32 = 512;
+const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+// What is read at most: one byte past the largest logo, so a larger file is told as too large.
+const READ_LIMIT: u32 = LOGO_MAX_BYTES as u32 + 1;
+
+/// A logo ready to announce: its lowercase hex SHA-256 and the PNG itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SponsorLogo {
+    pub sha256: String,
+    pub png: Vec<u8>,
+}
+
+/// Checks what the server can before announcing a logo: the size, the PNG signature and the
+/// picture's dimensions in its header. The directory checks the whole file again, and every
+/// client decodes it with its own limits.
+pub fn check(bytes: &[u8]) -> Result<(u32, u32), String> {
+    if bytes.len() > LOGO_MAX_BYTES {
+        return Err(format!("the logo is {} KB; the most is 256 KB", bytes.len().div_ceil(1024)));
+    }
+    if bytes.len() < 33 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return Err("the logo is not a PNG picture".to_string());
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if width == 0 || height == 0 {
+        return Err("the logo is not a PNG picture".to_string());
+    }
+    if width > LOGO_MAX_WIDTH || height > LOGO_MAX_HEIGHT {
+        return Err(format!("the logo is {width}x{height} pixels; the most is 1024x512"));
+    }
+    Ok((width, height))
+}
+
+/// A logo from PNG bytes, checked.
+pub fn from_bytes(png: Vec<u8>) -> Result<SponsorLogo, String> {
+    check(&png)?;
+    let sha256 = Sha256::digest(&png).iter().map(|b| format!("{b:02x}")).collect();
+    Ok(SponsorLogo { sha256, png })
+}
+
+/// The operator's logo from the `sponsor` block of `config.json`, if it names one: `logoFile`
+/// first, else the `https:` address in `logo`. `None` when it names none.
+pub fn load(sponsor: Option<&serde_json::Value>, state_dir: &Path) -> Result<Option<SponsorLogo>, String> {
+    let Some(sponsor) = sponsor else { return Ok(None) };
+    if let Some(file) = sponsor.get("logoFile").and_then(|v| v.as_str()).map(str::trim).filter(|f| !f.is_empty()) {
+        let path = state_dir.join(file);
+        let read = || -> std::io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)?.take(READ_LIMIT.into()).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        let bytes = read().map_err(|e| format!("cannot read the logo file {}: {e}", path.display()))?;
+        return from_bytes(bytes).map(Some);
+    }
+    if let Some(url) = sponsor.get("logo").and_then(|v| v.as_str()).map(str::trim).filter(|u| !u.is_empty()) {
+        let Some(url) = crate::browser_info::https_url(Some(url)) else {
+            return Err("the logo address must start with https://".to_string());
+        };
+        return fetch(&url).and_then(from_bytes).map(Some);
+    }
+    Ok(None)
+}
+
+// The logo at the operator's address, read by this server once (players never contact it).
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let config = ureq::config::Config::builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .build();
+    let agent = bfe_online::http::agent(config);
+    let mut response = agent.get(url).call().map_err(|e| format!("cannot fetch the logo from {url}: {e}"))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("cannot fetch the logo from {url}: the site answered {status}"));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(READ_LIMIT.into())
+        .read_to_vec()
+        .map_err(|e| {
+            if e.to_string().to_ascii_lowercase().contains("limit") {
+                "the logo is larger than 256 KB".to_string()
+            } else {
+                format!("cannot fetch the logo from {url}: {e}")
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&vec![200u8; (width * height * 4) as usize]).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    fn state(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bfe-logo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_logo_file_is_read_beside_the_state_and_announced_by_its_hash() {
+        let dir = state("file");
+        let bytes = png(1024, 227);
+        std::fs::write(dir.join("logo.png"), &bytes).unwrap();
+        let logo = load(Some(&json!({"name": "S", "logoFile": "logo.png"})), &dir).unwrap().unwrap();
+        assert_eq!(logo.png, bytes);
+        assert_eq!(logo.sha256, Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        assert_eq!(logo.sha256.len(), 64);
+        assert_eq!(load(Some(&json!({"name": "S"})), &dir).unwrap(), None, "no logo named");
+        assert_eq!(load(None, &dir).unwrap(), None);
+    }
+
+    #[test]
+    fn oversized_wrong_type_and_missing_logos_are_told_not_announced() {
+        let dir = state("bad");
+        let mut big = png(16, 16);
+        big.resize(LOGO_MAX_BYTES + 10, 0);
+        std::fs::write(dir.join("big.png"), &big).unwrap();
+        std::fs::write(dir.join("wide.png"), png(1025, 8)).unwrap();
+        std::fs::write(dir.join("tall.png"), png(8, 513)).unwrap();
+        std::fs::write(dir.join("logo.jpg"), [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F']).unwrap();
+        std::fs::write(dir.join("short.png"), &png(16, 16)[..20]).unwrap();
+        let err = |file: &str| load(Some(&json!({"name": "S", "logoFile": file})), &dir).unwrap_err();
+        assert!(err("big.png").contains("256 KB"));
+        assert!(err("wide.png").contains("1024x512"));
+        assert!(err("tall.png").contains("1024x512"));
+        assert!(err("logo.jpg").contains("not a PNG"));
+        assert!(err("short.png").contains("not a PNG"));
+        assert!(err("missing.png").contains("cannot read"));
+        let insecure = load(Some(&json!({"name": "S", "logo": "http://example.com/logo.png"})), &dir).unwrap_err();
+        assert!(insecure.contains("https://"));
+    }
+}

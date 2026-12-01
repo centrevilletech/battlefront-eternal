@@ -67,7 +67,7 @@ Steam versions of both originals are the reference for behavior. Multiplayer is 
 | A playlist editor with rules per map; optional location sharing | Location off by default for players and hosts; coarse location only when enabled |
 | Notice before entering the online server browser | Explain IP processing, conditional relay use and independent operators; separate optional location permission |
 | An opt-in profanity filter | Plus a client-side filter each player controls |
-| A sponsor logo and website in the server browser | Logos hidden until backend approval; optional display; re-hosted by the master |
+| A sponsor logo and website in the server browser | Logos shown only for servers the master sponsors, re-hosted by the master; planned: per-image approval states, a setting to hide sponsor art |
 | Battlefront (2004) and Battlefront II (2005) maps in one playlist; the HUD follows the map | Every id names its game (its family); rules and interface come per family |
 
 ## Goals
@@ -1084,10 +1084,15 @@ map change.
 
 ### Sponsor
 
-Today a sponsor is a name, an `https:` website and a logo address in the
-server's `config.json`; the desktop browser shows the name and site, and does
-not show logos yet ([docs/server-browser.md](docs/server-browser.md)). The rest
-of this section is the planned design.
+Today a sponsor is a name, an `https:` website and a logo in the server's
+`config.json` (`logoFile`, a PNG on the server, or `logo`, an `https:`
+address the server fetches itself). The directory decides which servers are
+sponsored: only theirs show a logo. The server sends the picture to the
+directory when asked; the directory checks it (a whole PNG, at most 256 KB and
+1024x512 pixels) and serves it from its own address, and clients fetch it only
+from there, check it again and show it in the server's row and in GAME INFO
+([docs/server-browser.md](docs/server-browser.md#sponsor-logos)). The rest of
+this section is the planned design beyond that.
 
 - The operator gives a logo (PNG, JPEG or WebP, up to 512 KB; not SVG, which
   can carry script) and an `https:` website.
