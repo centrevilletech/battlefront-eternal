@@ -2,7 +2,7 @@
 # The game shows them once after it updates (What's new), and before that in the update notice
 # and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
 # shown. Write them for each preview in the change that merges it; no dashes between words.
-Battlefront II infantry and droidekas can leave spawn areas and climb stairs on Utapau and ten other maps
-Your own hero lightsaber swings respond at once online, including Maul, Grievous and Aayla Secura
-Scoreboard fixes, controller rumble per event with a Vibration setting, and Switch Pro defaults
-Update fixes for Debian and Windows installs, replacement mods offered for preparation, untextured props fixed
+Battlefront II bots plan their routes across each map and pick command posts as the game does
+Take a Battlefront II hero without dying, and change unit at your own command post in both games
+Battlefront II droids blow apart, lava hurts, Hoth starts as the Empire, and rolls carry over ledges
+New Battlefront II scoreboards, a menu that fits, end of battle fades and music, Naboo's night stars
