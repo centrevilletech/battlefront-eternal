@@ -157,7 +157,7 @@ pub(crate) fn tick_world(w: &mut Root, dt: f64) {
 
 fn damage_kill_soldier(w: &mut Root, victim: Ref<Unit>, attacker: Attacker) {
     f3::with_services_in(w, |w, services| {
-        crate::combat::live::damage_in(w, victim, 1000.0, attacker, services.unwrap());
+        crate::combat::live::ordered_damage_in(w, victim, 1000.0, attacker, services.unwrap());
     });
 }
 
@@ -1513,6 +1513,7 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
             tier: 3,
             scale_percent: 100,
             friendly_fire: true,
+            spawn_protection: 0,
         },
     };
 
@@ -1622,7 +1623,7 @@ fn prepared_world_from(files: &dyn bfe_content::files::Files, mission: FlatMissi
     -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
     use crate::world::admit::{mission::*, Bots, Options};
     let options = Options { family: GameFamily::Swbf2, mode: mission.mode.into(), practice_target: None, map:mission.map.into(), side:if mission.era=="gcw" { "all" } else {"rep"}.into(),
-        enhanced:false,seed,heroes:false,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true} };
+        enhanced:false,seed,heroes:false,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
     let selection = MissionSelection {family:GameFamily::Swbf2,map:options.map.clone(),era:mission.era.into(),mode:mission.mode.into(),seed};
     let mut world = Root::new();
     let (admitted,journal,tel) = admit_developer_mission(&mut world,files,&options,&selection,MissionPreferences {bots_per_team:Some(bots),direct_spawn:true,..Default::default()}).unwrap();
@@ -2641,7 +2642,7 @@ fn prepared_hero_rosters_and_offline_and_network_waves() {
         w.sim.store.character.get_mut(human).unwrap().human=true;
         w.sim.store.character.get_mut(bot).unwrap().human=false;
         for unit in [h_unit,b_unit] {
-            f3::with_services_in(w, |w,services|crate::combat::live::damage_in(w,unit,f64::INFINITY,Attacker::Null,services.unwrap()));
+            f3::with_services_in(w, |w,services|crate::combat::live::ordered_damage_in(w,unit,f64::INFINITY,Attacker::Null,services.unwrap()));
             assert!(w.sim.store.unit.get(unit).unwrap().combat.dead);
         }
         for _ in 0..239 {tick_world(w,dt);}
@@ -2676,7 +2677,7 @@ fn prepared_hero_rosters_and_offline_and_network_waves() {
     let files=bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
     let ctx=crate::abi::context::Context::new();
     let opt=Options{family:GameFamily::Swbf2, mode:m.mode.into(), practice_target:None, map:m.map.into(),side:"all".into(),enhanced:false,seed:321,heroes:false,unit:None,name:None,
-        bots:Bots{fielded:true,tier:3,scale_percent:100,friendly_fire:true}};
+        bots:Bots{fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0}};
     let selection=MissionSelection{map:m.map.into(),era:m.era.into(),mode:m.mode.into(),family:GameFamily::Swbf2,seed:opt.seed};
     let receipt=ctx.world_network_admit_mission(&files,&opt,&selection,MissionPreferences{bots_per_team:Some(10),..Default::default()}).unwrap();
     ctx.world_step_init(receipt.setup).unwrap();
@@ -2804,7 +2805,7 @@ fn prepared_hero_roster_and_awarded_health() {
     combat.health=combat.max_health-320.0;
     for &victim in &opponents[..2] {
         let before=w.sim.store.unit.get(mace).unwrap().combat.health;
-        f3::with_services_in(&mut w,|w,services|crate::combat::live::damage_in(w,victim,f64::INFINITY,Attacker::Unit(mace),services.unwrap()));
+        f3::with_services_in(&mut w,|w,services|crate::combat::live::ordered_damage_in(w,victim,f64::INFINITY,Attacker::Unit(mace),services.unwrap()));
         let gain=w.sim.store.unit.get(mace).unwrap().combat.health-before;
         assert!((gain-150.0).abs()<=12.0,"credited kill recovery {gain}");
     }

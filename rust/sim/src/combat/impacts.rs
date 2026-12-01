@@ -131,6 +131,10 @@ pub trait ImpactWorld {
     fn impact_family(&self) -> bfe_family::GameFamily {
         bfe_family::GameFamily::Swbf1
     }
+    /// Whether the victim is under the host's spawn protection: then nothing hurts it.
+    fn impact_protected(&self, _unit: &Unit) -> bool {
+        false
+    }
 }
 
 // Existing replay worlds and the live combat world use the same arithmetic.
@@ -176,6 +180,9 @@ impl<W: CombatWorld + ?Sized> ImpactWorld for W {
     }
     fn impact_family(&self) -> bfe_family::GameFamily {
         self.battle_family()
+    }
+    fn impact_protected(&self, unit: &Unit) -> bool {
+        self.spawn_protected(unit)
     }
 }
 
@@ -238,7 +245,7 @@ pub fn hit<W: ImpactWorld + ?Sized>(
     if scale <= 0.0 {
         return;
     }
-    if head {
+    if head && !world.impact_protected(unit) {
         world.head_credit(combat.last_attacker);
     }
     let amount = packet.damage * scale;
@@ -254,6 +261,7 @@ pub fn hit<W: ImpactWorld + ?Sized>(
         generic: Some(packet.shield),
         known: Some(from.is_some()),
         point: Some(from),
+        kind: super::world::DamageKind::Hit,
         ..Default::default()
     };
     combat::damage_with(
@@ -273,7 +281,7 @@ pub fn hit<W: ImpactWorld + ?Sized>(
 /// `Damage` x `ShieldScale` (x the team factor `scale`) comes off the shield
 /// and nothing reaches health, even when it empties the shield.
 pub fn bubble_hit<W: ImpactWorld + ?Sized>(combat: &Combat, unit: &mut Unit, packet: &HitPacket, scale: f64, point: Vector3, world: &mut W) {
-    if combat.dead || scale <= 0.0 {
+    if combat.dead || scale <= 0.0 || world.impact_protected(unit) {
         return;
     }
     let UnitBody::Droideka(droideka) = &mut unit.soldier else { return };
@@ -347,5 +355,75 @@ mod tests {
         assert!(head_counts(GameFamily::Swbf2, true, true));
         assert!(head_counts(GameFamily::Swbf2, false, true));
         assert!(!head_counts(GameFamily::Swbf2, false, false));
+    }
+
+    #[test]
+    fn spawn_protection_keeps_droideka_bubble_and_headshot_credit_untouched() {
+        use super::{bubble_hit, hit, HealthScale, HitPacket, ImpactWorld};
+        use crate::combat::{combat::CombatDefs, world::{CastHit, DamageInfo}};
+        use crate::gen::{Attacker, Combat, Droideka, Shield, Unit, UnitBody};
+        use crate::store::DefId;
+        use three::Vector3;
+
+        struct Stub {
+            protected: bool,
+            head_credits: u32,
+            shield_hits: u32,
+        }
+        impl ImpactWorld for Stub {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) { self.shield_hits += 1; }
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn head_credit(&mut self, _: Attacker) { self.head_credits += 1; }
+            fn impact_protected(&self, _: &Unit) -> bool { self.protected }
+        }
+
+        let packet = HitPacket { damage: 100.0, scales: [1.0; 5], shield: 1.0 };
+        let defs = CombatDefs::default();
+        let point = Vector3::new(0.0, 1.0, 0.0);
+
+        let mut d = Unit {
+            class_def: DefId(0),
+            alive: true,
+            human: true,
+            soldier: UnitBody::Droideka(Droideka {
+                shield: Some(Shield { def: DefId(1), max: 400.0, value: 400.0, on: true, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut combat = Combat { health: 450.0, max_health: 450.0, ..Default::default() };
+        let mut world = Stub { protected: true, head_credits: 0, shield_hits: 0 };
+
+        bubble_hit(&combat, &mut d, &packet, 1.0, point, &mut world);
+        let shield_left = match &d.soldier {
+            UnitBody::Droideka(dk) => dk.shield.as_ref().unwrap().value,
+            _ => unreachable!(),
+        };
+        assert_eq!(shield_left, 400.0, "protected droideka shield must not drain");
+        assert_eq!(world.shield_hits, 0);
+
+        hit(&mut combat, &mut d, &defs, &packet, HealthScale::Droid, 1.0, true, point, None, Attacker::Null, &mut world);
+        assert_eq!(combat.health, 450.0, "protected player takes no headshot damage");
+        assert_eq!(world.head_credits, 0, "protected player yields no headshot credit");
+
+        // Once protection expires, both shield drain and headshot credit land.
+        world.protected = false;
+        bubble_hit(&combat, &mut d, &packet, 1.0, point, &mut world);
+        let shield_left = match &d.soldier {
+            UnitBody::Droideka(dk) => dk.shield.as_ref().unwrap().value,
+            _ => unreachable!(),
+        };
+        assert!(shield_left < 400.0, "unprotected droideka shield drains: {shield_left}");
+        assert_eq!(world.shield_hits, 1);
+
+        let mut soldier = Unit { class_def: DefId(0), alive: true, human: true, ..Default::default() };
+        let mut s_combat = Combat { health: 450.0, max_health: 450.0, ..Default::default() };
+        hit(&mut s_combat, &mut soldier, &defs, &packet, HealthScale::Person, 1.0, true, point, None, Attacker::Null, &mut world);
+        assert_eq!(world.head_credits, 1, "unprotected headshot records credit");
+        assert!(s_combat.health < 450.0, "unprotected headshot damages health");
     }
 }

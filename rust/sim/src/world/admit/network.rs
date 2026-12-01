@@ -915,6 +915,28 @@ mod tests {
         }
     }
 
+    // A hosted battle is admitted with the host's spawn protection (the network admission builds
+    // its world without the local sequence's own steps); without it, with none.
+    #[test]
+    fn network_admission_carries_the_hosts_spawn_protection() {
+        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {
+            return;
+        };
+        for seconds in [0u8, 5] {
+            let files = DirFiles::new(root.clone(), bfe_family::GameFamily::Swbf1);
+            let context = Context::new();
+            let options = Options {
+                family: bfe_family::GameFamily::Swbf1,
+                map: "nab2".into(),
+                side: "rep".into(),
+                bots: crate::world::admit::Bots { spawn_protection: seconds, ..Default::default() },
+                ..Default::default()
+            };
+            context.world_network_admit(&files, &options).unwrap();
+            assert_eq!(context.owned(|w| crate::units::f3::spawn_protection_seconds_in(&w.units)).unwrap(), seconds);
+        }
+    }
+
     #[test]
     fn network_admission_binds_names_and_distinct_source_characters() {
         let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {

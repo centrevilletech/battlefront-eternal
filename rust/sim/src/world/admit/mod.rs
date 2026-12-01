@@ -83,9 +83,15 @@ pub struct Bots {
     pub tier: u8,
     pub scale_percent: u8,
     pub friendly_fire: bool,
+    /// The host's spawn protection in whole seconds (the 2004 game's Spawn Invincibility,
+    /// 0 to 10): a player's soldier takes no damage for this long after it enters. 0, the
+    /// default, is none, and is left out of a written record so one stays as it was.
+    #[serde(default, skip_serializing_if = "no_spawn_protection")]
+    pub spawn_protection: u8,
 }
+fn no_spawn_protection(seconds: &u8) -> bool { *seconds == 0 }
 impl Default for Bots {
-    fn default() -> Self { Self { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true } }
+    fn default() -> Self { Self { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 } }
 }
 impl Bots {
     /// SetUnitCount's multiplier: none at all when no bots are fielded.
@@ -100,7 +106,7 @@ impl Bots {
     pub fn read(mode: &str, difficulty: &str, size: &str) -> Self {
         let tier = match difficulty.to_ascii_lowercase().as_str() { "easy" => 1, "hard" => 3, _ => 2 };
         let scale_percent = match size { "large" => 75, "small" => 50, _ => 100 };
-        Self { fielded: mode != "off", tier, scale_percent, friendly_fire: true }
+        Self { fielded: mode != "off", tier, scale_percent, friendly_fire: true, spawn_protection: 0 }
     }
 }
 impl Options {

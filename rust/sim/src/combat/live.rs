@@ -40,6 +40,7 @@ pub(crate) fn arc_hit_in(w: &mut crate::world::owner::World, victim: ArcVictim, 
             let mut world = super::module::JsWorld::with_services_in(w, reference,&unit,&combat,recon);
             let info = super::world::DamageInfo {
                 amount:Some(scaled),typed:Some(1.0),generic:Some(1.0),known:Some(true),point:Some(Some(point)),
+                kind:super::world::DamageKind::Hit,
                 ..Default::default()
             };
             super::combat::damage_with(&mut combat,&mut unit,&defs,scaled,scaled,Some(from),Attacker::Unit(owner),&info,&mut world);
@@ -58,18 +59,19 @@ pub(crate) fn arc_hit_in(w: &mut crate::world::owner::World, victim: ArcVictim, 
     }
 }
 
-/// SeatsWorld.kill supplies an untyped, non-directional infinite hit after
-/// vacating the lease. Reuse PlayerCombat.damage and its immediate death hooks.
-pub(crate) fn damage_in(w: &mut crate::world::owner::World, reference: Ref<Unit>, amount: f64, attacker: Attacker, services: f3::WorldServices<'_>) {
-    burn_damage_in(w, reference, amount, attacker, Some(services));
+/// Untyped, non-directional damage ordered by the battle itself (a crew dying with its vehicle,
+/// leaving the battlefield, a respawn or swap, an animated prop, the hero's timer). Always lands
+/// even under spawn protection.
+pub(crate) fn ordered_damage_in(w: &mut crate::world::owner::World, reference: Ref<Unit>, amount: f64, attacker: Attacker, services: f3::WorldServices<'_>) {
+    burn_damage_in(w, reference, amount, attacker, Some(services), super::world::DamageKind::Ordered);
 }
 
-pub(crate) fn burn_damage_in(w: &mut crate::world::owner::World, reference: Ref<Unit>, amount: f64, attacker: Attacker, services: Option<f3::WorldServices<'_>>) {
+pub(crate) fn burn_damage_in(w: &mut crate::world::owner::World, reference: Ref<Unit>, amount: f64, attacker: Attacker, services: Option<f3::WorldServices<'_>>, kind: super::world::DamageKind) {
     let defs = super::module::defs_in(&mut w.combat);
     let (mut unit, mut combat) = super::module::take_in(w, reference);
     let mut world = super::module::JsWorld::with_services_in(w, reference, &unit, &combat, services);
     super::combat::damage_with(&mut combat, &mut unit, &defs, amount, amount, None, attacker,
-        &super::world::DamageInfo::default(), &mut world);
+        &super::world::DamageInfo { kind, ..Default::default() }, &mut world);
     world.finish();
     super::module::put_in(w, reference, unit, combat);
     f3::changed_in(w, reference);

@@ -98,11 +98,16 @@ impl HeroAward {
         Self { settings, specialist_scores: false, mission_scores_kills: false, tick: 0, draw: seed, teams: Default::default(), points: Vec::new(), posts: Default::default() }
     }
 
-    fn add_points(&mut self, character: Ref<Character>, points: i32) {
+    pub(crate) fn add_points(&mut self, character: Ref<Character>, points: i32) {
         match self.points.iter_mut().find(|(c, _)| *c == character) {
             Some((_, total)) => *total = total.saturating_add(points),
             None => self.points.push((character, points)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holder_of(&self, team: usize) -> Option<Ref<Character>> {
+        self.teams.get(team)?.holder
     }
 
     fn points(&self, character: Ref<Character>) -> i32 {
@@ -378,7 +383,7 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
     let body = w.sim.store.character.get(chosen).and_then(|c| c.unit).filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.alive && !u.combat.dead));
     if let Some(r) = body {
         f3::with_services_in(w, |w, services| {
-            crate::combat::live::damage_in(w, r, f64::INFINITY, Attacker::Null, services.expect("admitted character services"))
+            crate::combat::live::ordered_damage_in(w, r, f64::INFINITY, Attacker::Null, services.expect("admitted character services"))
         });
     }
     set_class(w, chosen, hero as f64);

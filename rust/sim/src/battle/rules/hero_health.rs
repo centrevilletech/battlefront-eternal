@@ -36,7 +36,7 @@ pub(crate) fn advance(w: &mut World, dt: f64) {
             f3::changed_in(w, r);
         } else {
             f3::with_services_in(w, |w, services| {
-                crate::combat::live::damage_in(
+                crate::combat::live::ordered_damage_in(
                     w,
                     r,
                     f64::INFINITY,

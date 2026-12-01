@@ -218,7 +218,7 @@ impl animated::World for Animator<'_, '_, '_> {
     }
     fn damage(&mut self, p: &animated::Animated, b: &mut animated::Body, amount: f64) {
         self.stage(p); let r = b.reference.expect("swallowed Unit");
-        with_store_in(self.w, self.store, |w| crate::combat::live::damage_in(w, r, amount, Attacker::Null, self.services.reborrow()));
+        with_store_in(self.w, self.store, |w| crate::combat::live::ordered_damage_in(w, r, amount, Attacker::Null, self.services.reborrow()));
     }
     fn remove(&mut self, p: &animated::Animated, b: &mut animated::Body) {
         self.stage(p); let r = b.reference.expect("removed Unit");

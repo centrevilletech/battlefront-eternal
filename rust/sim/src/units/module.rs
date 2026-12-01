@@ -149,6 +149,27 @@ super::f3::invalidate_bounds_in(&mut world_ctx.units,id);
     cm::put_body_in(w.w,reference,unit);
 }
 
+#[cfg(test)]
+pub(crate) fn take_impacts_owned_in(world_ctx: &mut crate::world::owner::World, id: u32, recon: Option<crate::units::f3::WorldServices<'_>>) {
+    let reference = unit_ref_in(&world_ctx.sim.store, id);
+    let world = phase_in(&mut world_ctx.units).world;
+    let mut unit = cm::take_body_in(world_ctx, reference);
+    let mut w = ModuleWorld { w: world_ctx, world, edges: Edges::default(), droideka: None, scratch: cb::Scratch::default(), recon };
+    super::damage::take_impacts(id, &mut unit, &mut w);
+    cm::put_body_in(w.w, reference, unit);
+}
+
+#[cfg(test)]
+pub(crate) fn after_tick_owned_in(world_ctx: &mut crate::world::owner::World, id: u32, level: f64, dt: f64, recon: Option<crate::units::f3::WorldServices<'_>>) {
+    let reference = unit_ref_in(&world_ctx.sim.store, id);
+    let world = phase_in(&mut world_ctx.units).world;
+    let mut unit = cm::take_body_in(world_ctx, reference);
+    let info = UnitsPhaseUnit { unit: f64::from(id), ..Default::default() };
+    let mut w = ModuleWorld { w: world_ctx, world, edges: Edges::default(), droideka: None, scratch: cb::Scratch::default(), recon };
+    after_tick(id, &mut unit, &info, level, dt, &mut w);
+    cm::put_body_in(w.w, reference, unit);
+}
+
 fn held(u: &Unit) -> bool {
     matches!(u.held, Nullable::Value(_))
 }
@@ -445,9 +466,9 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
 
     fn damage(&mut self, id: u32, unit: &mut Unit, amount: f64) {
 
-            // combat.damage(amount): onShield the same, no source, nobody
-            // credited, no info.
-            let info = DamageInfo::default();
+            // combat.damage(amount): environmental or ordered hazard (death region, water
+            // drowning, fall damage, out-of-world); always lands even under spawn protection.
+            let info = DamageInfo { kind: crate::combat::world::DamageKind::Ordered, ..Default::default() };
             self.on_combat(id, unit, |c, u, defs, _, w| cb::damage_with(c, u, defs, amount, amount, None, Attacker::Null, &info, w));
 
     }
@@ -532,6 +553,18 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
         cb::reset(&mut combat, unit, &defs);
         unit.combat = combat;
         super::f3::arsenal_reset_in(&mut self.w.units, id);
+        // A new life: the host's spawn protection counts from this world tick (awarded hero takes
+        // get no fresh window: protection is for a spawn at a post).
+        let slot = unit_ref_in(&self.w.sim.store, id).slot;
+        let awarded_hero = match unit.character.and_then(|c| self.w.sim.store.character.get(c)) {
+            Some(c) => c.hero == Some(true),
+            None => unit.hero,
+        };
+        if awarded_hero {
+            super::f3::clear_spawn_in(&mut self.w.units, slot);
+        } else {
+            super::f3::note_spawn_in(&mut self.w.units, slot);
+        }
     }
 
     // Unit.tick enters the real buffered PlayerCombat.update solver here.

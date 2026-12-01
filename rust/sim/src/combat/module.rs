@@ -669,6 +669,10 @@ impl CombatWorld for JsWorld<'_, '_> {
         self.w.movement.family()
     }
 
+    fn spawn_protected(&self, unit: &Unit) -> bool {
+        crate::units::f3::spawn_protected_in(&self.w.units, self.r.slot, unit)
+    }
+
     fn arc_targets_into(&mut self, out: &mut Vec<ArcTarget>) {
         let targets = self.arc.get_or_insert_with(|| crate::units::f3::take_arc_in(&mut self.w.units, self.r));
         crate::units::f3_sensors::arc_targets_in(self.w,
@@ -709,17 +713,25 @@ impl CombatWorld for JsWorld<'_, '_> {
         let Some(super::live::ArcVictim::Unit(target)) = self.arc.as_ref().and_then(|a| a.get(index).copied()) else {
             return;
         };
-        let Some((victim_life, victim_team, victim_human)) = self
+        let Some((victim_life, victim_team, victim_human, protected)) = self
             .w
             .sim
             .store
             .unit
             .get(target)
             .filter(|u| u.alive && !u.dead && !u.removed)
-            .map(|u| (super::powers::LifeKey::of(target, u), u.team, u.human))
+            .map(|u| (
+                super::powers::LifeKey::of(target, u),
+                u.team,
+                u.human,
+                crate::units::f3::spawn_protected_in(&self.w.units, target.slot, u),
+            ))
         else {
             return;
         };
+        if protected {
+            return;
+        }
         let ff = crate::units::f3::friendly_fire_in(&self.w.units);
         if super::impacts::team_damage(self.team, self.human, victim_team, victim_human, ff) <= 0.0 {
             return;
@@ -1210,5 +1222,52 @@ fn swbf2_burn_arc_target_respects_friendly_fire_policy() {
     assert!(
         world.combat.power_effects.burning(ally_life).is_some(),
         "teammate should ignite when friendly fire is on"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn swbf2_burn_arc_target_respects_spawn_protection() {
+    use crate::battle::script::tests::combat_arena;
+
+    let mut world = combat_arena();
+    world.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+    let caster = world.sim.store.unit.iter()
+        .find(|(_, u)| u.team == 1.0 && u.alive && !u.dead && !u.removed)
+        .unwrap().0;
+    let victim = world.sim.store.unit.iter()
+        .find(|(_, u)| u.team == 2.0 && u.alive && !u.dead && !u.removed)
+        .unwrap().0;
+    world.sim.store.unit.get_mut(victim).unwrap().human = true;
+    let victim_life = super::powers::LifeKey::of(victim, world.sim.store.unit.get(victim).unwrap());
+
+    crate::units::f3::set_tick_in(&mut world.units, 0);
+    crate::units::f3::set_spawn_protection_in(&mut world.units, 3);
+    crate::units::f3::note_spawn_in(&mut world.units, victim.slot);
+    crate::units::f3::with_services_in(&mut world, |world, services| {
+        let (unit, combat) = take_in(world, caster);
+        let mut scene = JsWorld::with_services_in(world, caster, &unit, &combat, services);
+        scene.arc = Some(vec![super::live::ArcVictim::Unit(victim)]);
+        scene.apply_burn_arc_target(0, 25.0, 2.0, None);
+        scene.finish();
+        put_in(world, caster, unit, combat);
+    });
+    assert!(
+        world.combat.power_effects.burning(victim_life).is_none(),
+        "spawn-protected player must not be ignited"
+    );
+
+    crate::units::f3::set_tick_in(&mut world.units, 180);
+    crate::units::f3::with_services_in(&mut world, |world, services| {
+        let (unit, combat) = take_in(world, caster);
+        let mut scene = JsWorld::with_services_in(world, caster, &unit, &combat, services);
+        scene.arc = Some(vec![super::live::ArcVictim::Unit(victim)]);
+        scene.apply_burn_arc_target(0, 25.0, 2.0, None);
+        scene.finish();
+        put_in(world, caster, unit, combat);
+    });
+    assert!(
+        world.combat.power_effects.burning(victim_life).is_some(),
+        "player ignites once spawn protection ends"
     );
 }

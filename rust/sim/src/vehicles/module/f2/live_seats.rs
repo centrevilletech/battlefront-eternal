@@ -585,7 +585,7 @@ impl<'w, 'a> World<'w, 'a> {
             if let Some(services) = &mut self.services {
                 // SeatsWorld.kill follows lease removal and body placement. It
                 // must finish native death and its blast before the next occupant.
-                crate::combat::live::damage_in(world_ctx, reference, f64::INFINITY, attacker, services.reborrow());
+                crate::combat::live::ordered_damage_in(world_ctx, reference, f64::INFINITY, attacker, services.reborrow());
                 return;
             }
             touch_unit_in(&mut world_ctx.fleet, &mut world_ctx.units,&world_ctx.sim.store, reference); super::publish_in(world_ctx);

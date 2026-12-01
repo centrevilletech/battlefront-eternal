@@ -554,12 +554,14 @@ pub(super) fn damage_in(
     impulse: [f64; 3],
     strike: Strike,
 ) -> f64 {
+    // A blade's knock never moves a player under the host's spawn protection (nor does its hit hurt).
+    let protected = w.sim.store.unit.get(target).is_some_and(|u| crate::units::f3::spawn_protected_in(&w.units, target.slot, u));
     if let Some(unit) = w
         .sim
         .store
         .unit
         .get_mut(target)
-        .filter(|u| u.seat.is_none())
+        .filter(|u| u.seat.is_none() && !protected)
     {
         if let UnitBody::Soldier(body) = &mut unit.soldier {
             for (v, d) in body.velocity.iter_mut().zip(impulse) {
@@ -1399,6 +1401,58 @@ mod tests {
         assert!(w.mission_view().unwrap().host.deaths.is_empty());
     }
 
+    // The host's spawn protection on a hosted battle: a player's soldier just in takes
+    // nothing for the seconds, then hits count again; with it off (the default) an opening
+    // hit counts; a bot is never covered.
+    #[test]
+    fn spawn_protection_holds_off_hits_on_a_new_player_for_the_hosts_seconds() {
+        for seconds in [0u8, 5] {
+            let mut w = combat_arena();
+            let alive: Vec<_> = w.sim.store.unit.iter().filter(|(_, u)| u.alive && !u.dead && !u.removed).map(|(r, _)| r).collect();
+            let target = *alive.iter().find(|r| w.sim.store.unit.get(**r).unwrap().human).expect("a player in the arena");
+            let team = w.sim.store.unit.get(target).unwrap().team;
+            let bot = *alive.iter().find(|r| { let u = w.sim.store.unit.get(**r).unwrap(); !u.human && u.team != team })
+                .expect("an enemy bot in the arena");
+            w.sim.calls.result(F3ImpactRules::WORDS, |row, heap| F3ImpactRules { friendly_fire: true }.put(row, heap));
+            crate::units::f3::f3_impact_rules_in(&mut w);
+            crate::units::f3::set_spawn_protection_in(&mut w.units, seconds);
+            let start = 6000u32;
+            crate::units::f3::set_tick_in(&mut w.units, start);
+            for r in [target, bot] {
+                crate::units::f3::note_spawn_in(&mut w.units, r.slot);
+            }
+            let packet = combat::impacts::HitPacket { damage: 10., scales: [0.25; 5], shield: 0.7 };
+            let strike = |w: &World, attacker: Ref<Unit>, victim: Ref<Unit>| Strike {
+                target: unit_life(w, victim),
+                source: Some(unit_life(w, attacker)),
+                cause: Cause::Saber { weapon: 17, entered_tick: 1, state: 3, attack: 4, edge: 0 },
+                weapon: Some(Weapon::MeleeBinding(17)),
+                credit: None,
+                reflected: false,
+            };
+            let hit = |w: &mut World, attacker: Ref<Unit>, victim: Ref<Unit>, at: u32| {
+                crate::units::f3::set_tick_in(&mut w.units, at);
+                let before = w.sim.store.unit.get(victim).unwrap().combat.health;
+                let s = strike(w, attacker, victim);
+                before - damage_in(w, attacker, victim, packet, [0.; 3], [0., 0., 2.], [0.; 3], s)
+            };
+            let covered = seconds > 0;
+            assert_eq!(hit(&mut w, bot, target, start + 60) == 0., covered, "a hit one second in");
+            assert_eq!(hit(&mut w, bot, target, start + 299) == 0., covered, "a hit on the last tick of the time");
+            assert!(hit(&mut w, bot, target, start + 300) > 0., "a hit once the time is up");
+            assert!(hit(&mut w, target, bot, start + 60) > 0., "a bot is never covered");
+            if covered {
+                // Nor does a blade's knock move it while covered.
+                crate::units::f3::set_tick_in(&mut w.units, start + 60);
+                crate::units::f3::note_spawn_in(&mut w.units, target.slot);
+                let before = w.sim.store.unit.get(target).unwrap().velocity();
+                let s = strike(&w, bot, target);
+                damage_in(&mut w, bot, target, packet, [0.; 3], [0., 0., 2.], [3., 0., 1.], s);
+                assert_eq!(w.sim.store.unit.get(target).unwrap().velocity(), before, "no knock on a covered player");
+            }
+        }
+    }
+
     #[test]
     fn saber_policy_respects_the_native_friendly_fire_and_seat_rules() {
         let mut w = combat_arena();
@@ -1878,7 +1932,7 @@ mod tests {
         assert_eq!(w.units.infantry.as_ref().unwrap().strike, None);
 
         crate::units::f3::with_services_in(&mut w, |w, services| {
-            crate::combat::live::damage_in(
+            crate::combat::live::ordered_damage_in(
                 w,
                 victim,
                 500.0,

@@ -1462,6 +1462,11 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     if !(push > 0.0) && !hurts {
         return false;
     }
+    // The host's spawn protection: a player's soldier fresh in the battle is not touched by a
+    // blast at all (no damage, no push, no roll to blow apart at a later death).
+    if world.impact_protected(u) {
+        return false;
+    }
     // Terrain or a building between the blast and his sight point shields him.
     if world.impact_blocked(position, &sight_point) {
         return false;
@@ -1485,7 +1490,7 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let rider = c.mounted == Some(true) || u.seat.is_some();
     if !was_dead {
         let generic = explosion.hit.shield;
-        let info = DamageInfo { explosion: true, amount: Some(damage), typed: Some(typed), generic: Some(generic), known: Some(false), point: Some(None) };
+        let info = DamageInfo { explosion: true, amount: Some(damage), typed: Some(typed), generic: Some(generic), known: Some(false), point: Some(None), kind: super::world::DamageKind::Hit };
         damage_with(c, u, defs, damage * typed, damage * generic, Some(*position), owner, &info, world);
         // A soldier on foot this blast killed is sent off from it along the
         // line from the blast to his feet, whether or not the explosion pushes.
@@ -1586,6 +1591,12 @@ fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let _ = defs;
     let mut amount = amount;
     if c.dead || amount <= 0.0 {
+        return;
+    }
+    // The host's spawn protection: a hit on a player's soldier fresh in the battle counts for
+    // nothing, as the 2004 game returns before any of its damage is counted. A hurt the battle
+    // orders (a respawn, a region, a fall, a destroyed vehicle's crew) always lands.
+    if info.kind == super::world::DamageKind::Hit && world.impact_protected(u) {
         return;
     }
     if let UnitBody::Droideka(d) = &mut u.soldier {
