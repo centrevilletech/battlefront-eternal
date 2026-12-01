@@ -181,6 +181,7 @@ mod tests {
         assert_eq!(motion.frame(4., Some(14.), Some(LIVELY)), Frame { count: Some(15), ring: 14. / 15. });
     }
 
+    #[test]
     fn the_switch_names_the_styles() {
         assert_eq!(Style::named("subtle"), Some(SUBTLE));
         assert_eq!(Style::named("bouncy"), Some(BOUNCY));
