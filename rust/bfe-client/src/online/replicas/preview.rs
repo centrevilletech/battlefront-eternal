@@ -1,44 +1,25 @@
-//! ClassPreview's independent idle/fidget clock and droideka display cycle.
-//! These are menu poses; no random draw or command reaches a battle body.
+//! The 2004 stage's unit while its class is highlighted: a soldier stands idle
+//! and reloads its gun, a droideka unfolds from its ball once and stands. These
+//! are menu poses; no random draw or command reaches a battle body.
 use super::*;
 use bfe_presentation::unit_content::Input;
-use jsrt::rng::ClassicRandom;
-const CYCLE: [(usize, f64); 8] = [
-    (0, 2.5),
-    (1, 0.),
-    (0, 1.5),
-    (2, 0.),
-    (0, 2.5),
-    (11, 0.),
-    (12, 1.2),
-    (13, 0.),
-];
+use crate::characters::highlight::Highlight;
+/// The walker display mode that unfolds the ball into the standing body.
+const UNFOLD: usize = 13;
+/// The reload among a bank's weapon actions, and the standing posture.
+const RELOAD: usize = 0;
+const STAND: usize = 0;
 pub(super) struct Animation {
-    lengths: Option<[f64; 14]>,
-    emote: Option<(usize, f64)>,
-    wait: f64,
-    fidget: f64,
-    step: usize,
+    /// The shown body is a droideka.
+    walker: bool,
+    /// Seconds into its unfold.
     time: f64,
-    held: f64,
-    roll: f64,
 }
 impl Animation {
-    pub fn new(input: &Input, emote: Option<usize>) -> Self {
+    pub fn new(input: &Input) -> Self {
         Self {
-            lengths: input
-                .walker
-                .as_ref()
-                .map(|w| w.by_mode.map(|i| i.map_or(0., |i| input.clips[i].duration))),
-            emote: emote
-                .filter(|i| input.walker.is_none() && *i < input.clips.len())
-                .map(|i| (i, input.clips[i].duration)),
-            wait: 0.,
-            fidget: 0.,
-            step: 0,
+            walker: input.walker.is_some(),
             time: 0.,
-            held: 0.,
-            roll: 0.,
         }
     }
     fn command(units: &mut Units, operation: u32) -> &mut [f64] {
@@ -49,62 +30,38 @@ impl Animation {
         row[command::KIND] = operation as f64;
         row
     }
+    /// One frame of the shown unit: `reload` is its gun's standing reload clip,
+    /// played when the stage's `highlight` says it is due.
     pub fn update(
         &mut self,
         units: &mut Units,
         dt: f64,
         bank: usize,
+        reload: Option<usize>,
         reset: bool,
-        rng: &mut ClassicRandom,
+        highlight: &mut Highlight,
     ) {
         units.input[f::COMMANDS] = 0.;
+        // A reload still playing is left to finish.
+        let acting = !reset && units.actor_animation(0).is_some_and(|a| a.acting().is_some());
         if reset {
             Self::command(units, kind::RESET);
-            self.wait = 3. + rng.uniform() * 5.;
-            self.fidget = 0.;
-            self.step = 0;
+            highlight.restart();
             self.time = 0.;
-            self.held = 0.;
-            self.roll = 0.;
         }
         Self::command(units, kind::BANK)[command::BANK] = bank as f64;
-        if let Some(lengths) = self.lengths {
-            let (mode, hold) = CYCLE[self.step];
+        if self.walker {
+            // The unfold plays once: past its end the pose holds the last frame.
             self.time += dt;
-            self.held += dt;
-            if mode == 12 {
-                self.roll += dt * 6.;
-            }
-            let length = lengths[mode];
-            if if hold > 0. {
-                self.held >= hold
-            } else {
-                self.time >= length
-            } {
-                self.step = (self.step + 1) % CYCLE.len();
-                self.time = 0.;
-                self.held = 0.;
-            } else if length > 0. && self.time >= length && mode != 12 {
-                self.time -= length;
-            }
             let row = &mut units.input[f::STRIDE..f::STRIDE + i::STRIDE];
-            row[i::WALKER_MODE] = CYCLE[self.step].0 as f64;
+            row[i::WALKER_MODE] = UNFOLD as f64;
             row[i::WALKER_TIME] = self.time;
-            row[i::WALKER_ROLL] = self.roll;
-        } else {
-            self.wait -= dt;
-            if self.fidget > 0. {
-                self.fidget -= dt;
-                if self.fidget <= 0. {
-                    Self::command(units, kind::END_FIDGET);
-                }
-            }
-            if self.wait <= 0. && self.fidget <= 0. {
-                if let Some((clip, duration)) = self.emote {
-                    Self::command(units, kind::FIDGET)[command::CLIP] = clip as f64;
-                    self.fidget = duration;
-                    self.wait = 3. + rng.uniform() * 5.;
-                }
+            row[i::WALKER_ROLL] = 0.;
+        } else if highlight.due(dt) && !acting {
+            if let Some(clip) = reload {
+                let row = Self::command(units, kind::WEAPON);
+                row[command::ACTION] = RELOAD as f64;
+                row[command::CLIP] = clip as f64;
             }
         }
     }
@@ -116,7 +73,12 @@ impl Replicas {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn has_walker_model(&self, class: usize) -> bool {
         self.classes.get(class).copied().flatten()
-            .is_some_and(|model| self.models[model].preview_animation.lengths.is_some())
+            .is_some_and(|model| self.models[model].preview_animation.walker)
+    }
+
+    /// The next draw of the stage shows its body from the start.
+    pub(crate) fn restart_preview(&mut self) {
+        self.preview_class = usize::MAX;
     }
 
     pub fn preview(
@@ -133,6 +95,16 @@ impl Replicas {
         let Some(model) = self.classes.get(class).copied().flatten() else {
             return 0;
         };
+        // The standing reload of the bank of the class's first weapon.
+        let reload = self
+            .preview_weapons
+            .get(class)
+            .copied()
+            .flatten()
+            .and_then(|weapon| self.presented.definitions.get(weapon))
+            .map(|&(bank, ..)| self.models[model].weapon_clips[bank][STAND][RELOAD])
+            .filter(|&clip| clip >= 0.)
+            .map(|clip| clip as usize);
         let data = &mut self.models[model];
         let units = &mut data.preview;
         units.input[f::VERSION] = VERSION as f64;
@@ -159,8 +131,9 @@ impl Replicas {
             units,
             dt,
             self.preview_banks.get(class).copied().unwrap_or(0),
+            reload,
             self.preview_class != class,
-            &mut self.preview_rng,
+            &mut self.preview_highlight,
         );
         self.preview_class = class;
         units.frame();

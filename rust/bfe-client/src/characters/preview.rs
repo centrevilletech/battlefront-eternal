@@ -1,9 +1,10 @@
-//! The spawn launcher's class body in a 2005 battle: the class's model standing
-//! in its idle stance on the stage's projector, drawn through the stage's
-//! interface program with the same light as a 2004 body. The class's own
-//! animation player poses it at the fixed 60 Hz clock and drawing interpolates;
-//! the body is skinned here and streamed into its retained vertex buffers.
-use super::{assets, cloth, saber, Model};
+//! The spawn launcher's class body in a 2005 battle: the class's model on the
+//! stage's projector, standing in its idle stance and reloading its gun while
+//! it is shown, drawn through the stage's interface program with the same light
+//! as a 2004 body. The class's own animation player poses it at the fixed 60 Hz
+//! clock and drawing interpolates; the body is skinned here and streamed into
+//! its retained vertex buffers.
+use super::{assets, cloth, highlight::Highlight, saber, Model};
 use crate::{
     app::page_battle::{
         appearance::{self, Appearance},
@@ -14,18 +15,14 @@ use crate::{
 use bfe_content_native::{
     animation2::{
         player::{Arena, Player},
-        state::State,
+        state::{Action, State},
+        Class,
     },
     geometry::{Geometry, Scalar},
     loader::{Blend, Material},
 };
 use bfe_render::interface_resources::Style;
 use three::{Matrix4, Vector3};
-
-/// How long a newly selected class holds its weapon raised before its relaxed
-/// idle (60 Hz ticks): the 2005 roster raises Leia's and Chewbacca's weapons
-/// as soon as it is selected and lowers them about 2.2 s later.
-const RAISED_TICKS: u32 = 132;
 
 /// A skinned mesh of the stage: its rest pose and its draw parts. Positions and
 /// normals are skinned into `posed` and `turned` and streamed each frame.
@@ -52,14 +49,30 @@ struct Staged {
     blades: Vec<(usize, saber::Emitter, Appearance, Appearance, Appearance)>,
 }
 
+/// One 60 Hz tick of the shown unit's reload (its first tick and its length in
+/// seconds): it begins when due, unless one is still being played, and ends
+/// with its clip.
+fn step_reload(reload: &mut Option<(u32, f64)>, highlight: &mut Highlight, tick: u32, class: &Class) {
+    if reload.is_some_and(|(from, seconds)| f64::from(tick - from) / 60. >= seconds) {
+        *reload = None;
+    }
+    if highlight.due(1. / 60.) && reload.is_none() {
+        *reload = class.tables.selection_reload(&class.animation, 0).map(|seconds| (tick, seconds));
+    }
+}
+
 pub(crate) struct Preview {
     models: Vec<Staged>,
     cloth: cloth::Pool,
     arena: Arena,
     player: Player,
-    model: Option<u32>,
+    /// The class and the model on the stage.
+    shown: Option<(usize, usize)>,
     clock: f64,
     tick: u32,
+    highlight: Highlight,
+    /// The tick the reload being played began, and its length in seconds.
+    reload: Option<(u32, f64)>,
     scale: f64,
     /// Each joint's skinning matrix in the model's own space, this frame.
     bones: Vec<[f32; 16]>,
@@ -194,9 +207,11 @@ impl Preview {
             saber_enhanced: false,
             arena: Arena::new(1, joints.max(1))?,
             player: Player::default(),
-            model: None,
+            shown: None,
             clock: 0.,
             tick: 0,
+            highlight: Highlight::new(Highlight::seed()),
+            reload: None,
             scale: 1.,
             bones: vec![[0.; 16]; joints.max(1)],
         })
@@ -325,12 +340,20 @@ impl Preview {
         Ok(())
     }
 
-    /// Poses `class` (model `model`) idle at the stage's `parent` and submits
-    /// its records to the interface pass. The held blades come last.
+    /// Another class took the stage or the screen was opened again: the next
+    /// draw shows its body from the start.
+    pub fn restart(&mut self) {
+        self.shown = None;
+    }
+
+    /// Poses the class with registry id `id` (model `model`) at the stage's
+    /// `parent`, standing idle and reloading its gun as the shown unit does,
+    /// and submits its records to the interface pass. The held blades come last.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         bridge: &mut Bridge,
+        id: usize,
         model: usize,
         character: &Model,
         parent: &[f64; 16],
@@ -346,28 +369,32 @@ impl Preview {
         let class = &character.class;
         let joints = class.animation.rig.joints.len();
         let mut pose = self.arena.slot(0, joints);
-        let id = u32::try_from(model).ok();
-        let changed = self.model != id;
+        let changed = self.shown != Some((id, model));
         if changed {
-            self.model = id;
+            self.shown = Some((id, model));
             self.player.reset();
             self.clock = 0.;
             self.tick = 0;
+            self.highlight.restart();
+            self.reload = None;
         }
         // The stance is stepped at the fixed 60 Hz clock and drawn between ticks.
         self.clock += dt.max(0.);
         let due = ((self.clock * 60.).floor() as u32).saturating_add(1);
         while self.tick < due {
             self.tick += 1;
-            // The 2005 selection screen opens on a gun class with its weapon
-            // raised (its alert idle) and lowers it after about two seconds
-            // (its relaxed idle); a stance without alert rows (every saber
-            // hero's) keeps its idle throughout.
-            let state = State {
+            // The first drawn pose stands idle: the stage fits the body's size to it.
+            if !changed {
+                step_reload(&mut self.reload, &mut self.highlight, self.tick, class);
+            }
+            let mut state = State {
                 tick: self.tick,
-                alert: self.tick < RAISED_TICKS,
                 ..State::default()
             };
+            if let Some((from, _)) = self.reload {
+                state.action = Action::Reload;
+                state.elapsed = f64::from(self.tick - from) / 60.;
+            }
             self.player.publish(class, state, &mut pose);
         }
         let shown = (self.clock * 60.).max(1.);

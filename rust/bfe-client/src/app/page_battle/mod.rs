@@ -69,6 +69,8 @@ pub(super) struct PageBattle {
     behind: Backdrop,
     // Seconds since the stage was last drawn (a kept frame skips its draw).
     undrawn: f64,
+    // The screen was opened: the next draw shows the unit from the start.
+    fresh: bool,
     director: director::Director,
     post: Option<String>,
     pub shot: Option<bfe_battle_ui::spawn::CameraShot>,
@@ -148,6 +150,7 @@ impl PageBattle {
             kept: backdrop::Kept::default(),
             behind: Backdrop::Draw,
             undrawn: 0.,
+            fresh: false,
             director: director::Director::new(scene.spawn_shots.clone()),
             post: None,
             shot: if swbf2 { scene.spawn_shots.first().copied() } else { None },
@@ -300,6 +303,7 @@ impl PageBattle {
             self.pulse = 1.;
             self.director.open(!self.room && first_life);
             self.post = None;
+            self.fresh = true;
             self.was_open = true;
         }
         self.class_id = port.class_registry_ids[usize::from(model.team == 2)]
@@ -563,6 +567,17 @@ impl PageBattle {
             && !port.rosters[usize::from(model.team == 2)].get(model.class_index).is_some_and(|entry| entry.eligible);
         let walker = scene.online.as_ref().is_some_and(|units| units.has_walker_model(class));
         let saber_enhanced = scene.saber_enhanced;
+        // A unit shown again starts over: its reload plays at once. A 2005
+        // battle draws soldiers and droidekas by two stages; the one not
+        // drawn forgets what it last showed.
+        let fresh = std::mem::take(&mut self.fresh);
+        let soldier_stage = !walker && scene.characters.is_some();
+        if let Some(online) = scene.online.as_mut().filter(|_| fresh || soldier_stage) {
+            online.restart_preview();
+        }
+        if let Some(characters) = scene.characters.as_mut().filter(|_| fresh || !soldier_stage) {
+            characters.restart_preview();
+        }
         if let Some(characters) = scene.characters.as_mut().filter(|_| !walker) {
             // The 2005 soldier stage uses the same model and attachments as the battle.
             characters.set_saber_enhanced(saber_enhanced);

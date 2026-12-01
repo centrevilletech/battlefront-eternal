@@ -3,6 +3,7 @@ pub(crate) mod assets;
 mod body;
 pub(crate) mod cloth;
 mod drape;
+pub(crate) mod highlight;
 mod near;
 mod network;
 #[cfg(test)]
@@ -768,7 +769,11 @@ impl Characters {
         let Some(model) = self.classes.get(class).copied().flatten() else {
             return 0..0;
         };
-        self.preview.draw(bridge, model, &self.models[model], parent, dt, view, projection, theme, build)
+        self.preview.draw(bridge, class, model, &self.models[model], parent, dt, view, projection, theme, build)
+    }
+    /// The next draw of the stage shows its body from the start.
+    pub fn restart_preview(&mut self) {
+        self.preview.restart();
     }
     /// The saberEffects setting: Enhanced tints each blade's glow strip with
     /// its colour and lengthens the swing trail, on the stage and in battle.

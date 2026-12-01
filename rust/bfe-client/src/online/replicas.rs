@@ -235,7 +235,7 @@ pub struct Replicas {
     family: bfe_family::GameFamily,
     preview_banks: Vec<usize>,
     preview_class: usize,
-    preview_rng: jsrt::rng::ClassicRandom,
+    preview_highlight: crate::characters::highlight::Highlight,
     preview_skin: glow::Texture,
     preview_held: Vec<Vec<Appearance>>,
     slots: Vec<Slot>,
@@ -402,9 +402,7 @@ impl Replicas {
             row[draw::REC_LOOK] = 1.;
             row[draw::REC_LOOK + 3] = 1.;
             let inverses: Vec<[f64;16]> = actor.bones.iter().map(|b| b.inverse.elements).collect();
-            let emote=content.content.body_clips.iter().find(|(name,_)|name==body_key)
-                .and_then(|(_,clips)|clips.list.iter().position(|c|c.name=="human_rifle_stand_idle_emote"));
-            let preview_animation=preview::Animation::new(&input,emote);
+            let preview_animation=preview::Animation::new(&input);
             let id = units.load(input);
             let mut preview = Box::new(Units::preview());
             let preview_content = preview.share(units.content(id));
@@ -905,7 +903,7 @@ impl Replicas {
             preview_weapons,
             preview_banks,
             preview_class:usize::MAX,
-            preview_rng:jsrt::rng::ClassicRandom::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.,|t|t.as_nanos()as u32 as f64)),
+            preview_highlight:crate::characters::highlight::Highlight::new(crate::characters::highlight::Highlight::seed()),
             preview_skin,
             preview_held,
             slots,
