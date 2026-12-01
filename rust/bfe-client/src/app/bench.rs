@@ -636,6 +636,8 @@ impl Bench {
             o.hero_offers.iter().find(|s| s.place == place).map(|s| (s.class.clone(), s.taken))
         });
         write!(out, r#","postChange":{},"heroOffer":{}"#, serde_json::to_string(&battle.change_unit_post())?, serde_json::to_string(&offer)?)?;
+        let near = battle.scene.online.as_ref().and_then(|scene| scene.hud.nearest_own_post(own.team, own.position));
+        write!(out, r#","postNear":{}"#, serde_json::to_string(&near)?)?;
         if let Some((id, generation, _)) = own.mount {
             if let Some(angles) = battle.scene.online.as_ref().and_then(|scene| scene.hulls.seat_angles((id, generation))) {
                 write!(out, r#","mountPose":{}"#, angles)?;

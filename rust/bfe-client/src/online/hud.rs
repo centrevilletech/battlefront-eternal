@@ -1209,6 +1209,19 @@ impl Hud {
             bfe_sim::battle::rules::post_change::facing(&here, &look, &three::Vector3::new(x, y, z)).then_some(meta.name.as_str())
         })
     }
+    /// For the bench: the nearest post `team` holds (not a mobile one), its centre and whether its
+    /// capture region holds `at`.
+    pub(crate) fn nearest_own_post(&self, team: u8, at: [f64; 3]) -> Option<(&str, [f64; 3], bool)> {
+        self.posts
+            .iter()
+            .filter(|post| post.mobile.is_none() && post.row[P::TEAM] == f64::from(team) && post.row[P::ACTIVE] != 0.)
+            .filter_map(|post| self.post_meta.iter().find(|meta| meta.id == post.id).map(|meta| (post, meta)))
+            .min_by(|a, b| {
+                let d = |p: [f64; 3]| (p[0] - at[0]).powi(2) + (p[2] - at[2]).powi(2);
+                d(a.1.position).total_cmp(&d(b.1.position))
+            })
+            .map(|(post, meta)| (meta.name.as_str(), meta.position, post.holds(at)))
+    }
     /// Every post as its last summary gave it, for the bench's telemetry:
     /// name, owner, active, the team it turns toward, capture and neutralize
     /// progress, and [team, head count] for each team standing in it.
