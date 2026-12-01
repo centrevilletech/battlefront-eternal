@@ -871,7 +871,10 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
                 let d = [p[0] - at[0], p[1] - at[1], p[2] - at[2]];
                 errors.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
             }
-            if watched.last().is_none_or(|w| w.0 != row[r::TICK]) { watched.push((row[r::TICK], at, row[r::YAW])); }
+            // A hull row's heading is its quaternion's: where it turns the forward axis.
+            let [x, y, z, w] = [row[r::QUATERNION], row[r::QUATERNION + 1], row[r::QUATERNION + 2], row[r::QUATERNION + 3]];
+            let yaw = (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y));
+            if watched.last().is_none_or(|v| v.0 != row[r::TICK]) { watched.push((row[r::TICK], at, yaw)); }
             if let Some(own) = row_of(&driver.receiver).filter(|own| own[r::TICK] == row[r::TICK]) {
                 shown_apart.push((own[r::POSITION] - at[0]).hypot(own[r::POSITION + 2] - at[2]));
             }
@@ -900,6 +903,7 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
     assert_eq!(fleet.snaps, 0, "no snap of the driver's walker");
     assert!(median < 0.05, "median prediction error {median:.4} m");
     assert!(apart < 1e-6, "driver and watcher are shown the same hull rows: {apart}");
+    assert!((0.7..0.9).contains(&stopped) && (0.5..0.7).contains(&walking), "the AT-RT turns at 0.8 rad/s stopped, 0.6 walking: {stopped:.3} {walking:.3}");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
