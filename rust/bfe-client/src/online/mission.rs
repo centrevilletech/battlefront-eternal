@@ -104,6 +104,11 @@ pub struct Mission {
     personal: Box<[Option<i32>; SLOTS]>,
     /// Flags captured, hero points and medals by roster slot (a server that sends them).
     tallies: Box<[Option<wire::Tally>; SLOTS]>,
+    /// The local player's place and tally as last seen, and the medal messages made of them
+    /// (numbered apart from the authority's notices).
+    medal_seen: Option<(usize, wire::Tally)>,
+    medal_notices: VecDeque<NoticeAt>,
+    medal_sequence: u32,
     goals: Box<[Option<Goal>; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]>,
     systems: Box<[Option<System>; wire::SYSTEMS]>,
     /// Capture the Flag: each flag's place and its look, as their fields last said.
@@ -176,6 +181,9 @@ impl Mission {
             timer: None,
             personal: Box::new([None; SLOTS]),
             tallies: Box::new([None; SLOTS]),
+            medal_seen: None,
+            medal_notices: VecDeque::with_capacity(8),
+            medal_sequence: 0,
             goals: Box::new([None; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]),
             systems: Box::new([None; wire::SYSTEMS]),
             flags: Default::default(),
@@ -231,6 +239,8 @@ impl Mission {
         (self.state, self.timer, self.held) = (None, None, [None; 2]);
         self.personal.fill(None);
         self.tallies.fill(None);
+        self.medal_seen = None;
+        self.medal_notices.clear();
         self.goals.fill(None);
         self.systems.fill(None);
         self.flags = Default::default();
@@ -553,6 +563,17 @@ impl Mission {
         self.deploy_refused_notices(receiver, tick);
         out.notices.clear();
         out.notices.extend(self.notices.iter());
+        // A network battle's medals: the bonus each starts, on the message list (the game names
+        // the medal itself only in Instant Action).
+        let local = receiver.roster.local.and_then(|slot| Some((slot, (*self.tallies.get(slot)?)?)));
+        let (notices, sequence) = (&mut self.medal_notices, &mut self.medal_sequence);
+        notices.retain(|notice| crate::local::mission_view::listed(notice.until, tick));
+        crate::local::mission_view::medal_notices(&mut self.medal_seen, local, false, |value| {
+            if notices.len() == 8 { notices.pop_front(); }
+            *sequence = sequence.wrapping_add(1);
+            notices.push_back(NoticeAt { sequence: 0x8000_0000 | *sequence, until: tick.saturating_add(wire::NOTICE_TICKS), value });
+        });
+        out.notices.extend(self.medal_notices.iter());
 
         self.bodies(receiver, hud, replay, tick, out);
         self.name_points(receiver, hud, out);

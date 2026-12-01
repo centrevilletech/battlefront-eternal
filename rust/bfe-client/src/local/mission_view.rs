@@ -451,6 +451,40 @@ impl Observation {
 
 /// Notice shown on the 2005 HUD when a player's auto turret throw is refused at the turret pool cap.
 pub(crate) const TURRET_LIMIT_NOTICE: &str = "Turret limit reached";
+/// The 2005 game's medal names, in its order (`game.awards.medal.<name>`, `game.awards.bonus.<name>`).
+const MEDAL_NAMES: [&str; 9] = [
+    "gunslinger", "frenzy", "demolition", "technician", "marksman", "regulator", "endurance", "guardian", "warhero",
+];
+
+/// The 2005 game's messages for the local player's medals, as its message list shows them:
+/// in Instant Action (`career`) each medal earned by its name, and in any battle each bonus
+/// the player starts to hold by its text ("Award: Elite Rifle"). `seen` is the player's place
+/// and tally last time; a new place or a first look says nothing.
+pub(crate) fn medal_notices(
+    seen: &mut Option<(usize, bfe_sim::wire::mission::Tally)>,
+    now: Option<(usize, bfe_sim::wire::mission::Tally)>,
+    career: bool,
+    mut push: impl FnMut(Notice),
+) {
+    use std::fmt::Write;
+    if let (Some((was_at, was)), Some((at, tally))) = (*seen, now) {
+        if was_at == at {
+            for (medal, name) in MEDAL_NAMES.iter().enumerate() {
+                let mut key = Label::new();
+                if career && tally.medals[medal] > was.medals[medal] {
+                    let _ = write!(key, "game.awards.medal.{name}");
+                    push(Notice::Message { team: None, key });
+                    key = Label::new();
+                }
+                if tally.bonus & !was.bonus & 1 << medal != 0 {
+                    let _ = write!(key, "game.awards.bonus.{name}");
+                    push(Notice::Message { team: None, key });
+                }
+            }
+        }
+    }
+    *seen = now;
+}
 
 /// The last complete tick is retained even when the window skips publications.
 pub(crate) struct History {
@@ -465,6 +499,8 @@ pub(crate) struct History {
     delivered: u32,
     sequence: u32,
     sampled: bool,
+    /// The local player's place and tally as last seen, for the medal messages.
+    medal_seen: Option<(usize, bfe_sim::wire::mission::Tally)>,
 }
 
 impl History {
@@ -499,6 +535,7 @@ impl History {
             delivered: 0,
             sequence: 0,
             sampled: false,
+            medal_seen: None,
         })
     }
 
@@ -684,7 +721,7 @@ impl History {
         out.tallies.clear();
         for row in view.rules.player_tallies() {
             if let Some(id) = view.battle.characters.iter().position(|c| *c == row.character) {
-                let tally = bfe_sim::wire::mission::Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals };
+                let tally = bfe_sim::wire::mission::Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals, bonus: row.bonus };
                 out.tallies.push((id, tally));
             }
         }
@@ -732,6 +769,9 @@ impl History {
                 }
             }
         }
+        // Instant Action: the medal earned and the bonus that comes with it, on the message list.
+        let local = out.local_character.and_then(|(slot, _)| out.tallies.iter().find(|(at, _)| *at == slot).copied());
+        medal_notices(&mut self.medal_seen, local, true, &mut notice);
         let participant = |life| out.roster.get(world.screen_character(life)?).copied().flatten();
         // The host lists the deaths it delivered on this rules tick. A death that
         // waited behind a script refusal arrives a tick late and still shows once.
