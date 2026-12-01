@@ -1,0 +1,154 @@
+//! Changing unit at a command post after spawning.
+//!
+//! The 2005 game's rule: a soldier on foot (not a hero) who stands in the capture region of a post his own team
+//! holds, facing it (the cosine between where he looks and the post's centre above 0.15), and presses the
+//! Enter/Use key gets his deployment screen while he lives. The class picked there replaces his soldier where
+//! he stands, facing as he faced, with the same share of health and of each weapon channel's ammunition (a
+//! hero class comes full); the old soldier is gone without a death, a reinforcement or points. Closing the
+//! screen keeps the soldier as he was.
+//!
+//! The 2004 game has no such rule. Battlefront Eternal brings the same rule to 2004 battles as an Enhanced
+//! addition, on by default; a battle where nobody uses it runs exactly as before.
+use crate::gen::{Character, F3Action, F3Change, F3UnitKey, Unit, UnitBody};
+use crate::store::{Ref, StrId};
+use crate::units::f3;
+use crate::world::owner::World;
+use three::Vector3;
+
+/// The least cosine between the soldier's look and the way to the post's centre.
+pub const FACING: f64 = 0.15;
+/// How long a change waits for the new soldier, in ticks; after that it is dropped.
+const WAIT_TICKS: u32 = 600;
+
+/// What the new soldier takes over from the old one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Carry {
+    character: Ref<Character>,
+    old: Ref<Unit>,
+    at: [f64; 3],
+    yaw: f64,
+    /// The old soldier's share of health.
+    health: f64,
+    /// Ticks waited for the new soldier.
+    waited: u32,
+}
+
+/// Whether a soldier on `team` standing at `at` and looking along `look` may change unit at `post`: its capture
+/// region holds him, his team holds it, it is in the battle, and he faces its centre.
+pub fn may_change_at(post: &crate::gen::Post, team: f64, at: &Vector3, look: &Vector3) -> bool {
+    if !post.active || post.team != team || !super::super::posts::contains(post, at) {
+        return false;
+    }
+    let [x, y, z] = post.position;
+    facing(at, look, &Vector3::new(x, y, z))
+}
+
+/// The game's facing test: the way from `at` to `centre`, made unit length, against the unit-length `look`.
+pub fn facing(at: &Vector3, look: &Vector3, centre: &Vector3) -> bool {
+    let (dx, dy, dz) = (centre.x - at.x, centre.y - at.y, centre.z - at.z);
+    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+    length > 1e-4 && (look.x * dx + look.y * dy + look.z * dz) / length > FACING
+}
+
+/// The living soldier a human may change, and the post he may change at: none for a bot, a hero, a soldier in
+/// a seat or out of every post that allows it.
+pub fn post_for(w: &World, character: Ref<Character>) -> Option<(Ref<Unit>, StrId)> {
+    let s = &w.sim.store;
+    let c = s.character.get(character).filter(|c| c.human && c.hero != Some(true))?;
+    let unit = c.unit?;
+    let u = s.unit.get(unit).filter(|u| u.alive && !u.combat.dead && u.seat.is_none() && !u.hero)?;
+    if !matches!(u.soldier, UnitBody::Soldier(_)) && !matches!(u.soldier, UnitBody::Droideka(_)) {
+        return None;
+    }
+    let (at, look) = (u.position(), u.forward_on_foot());
+    s.command_posts
+        .posts
+        .iter()
+        .filter_map(|&r| s.post.get(r))
+        .find(|post| may_change_at(post, u.team, &at, &look))
+        .map(|post| (unit, post.name))
+}
+
+impl World {
+    /// The Instant Action player changes unit at the post they stand in (`change_unit_at_post`): the post's name.
+    pub fn change_local_unit_at_post(&mut self, class: &str) -> Option<String> {
+        let unit = crate::battle::f4_core::local_unit(&self.battle)?;
+        let character = self.sim.store.unit.get(unit)?.character?;
+        let post = self.change_unit_at_post(character, class)?;
+        Some(String::from_utf16_lossy(self.sim.strings.units(post)))
+    }
+
+    /// `character` changes unit at the post they stand in, to `class` of their team's roster: their soldier
+    /// leaves the field without a death and the post where the new class is to spawn is returned; that soldier
+    /// then takes the old one's place, facing and share of health. None, and nothing changes, when the rule
+    /// does not allow it now.
+    pub fn change_unit_at_post(&mut self, character: Ref<Character>, class: &str) -> Option<StrId> {
+        let (unit, post) = post_for(self, character)?;
+        let s = &self.sim.store;
+        let team = s.character.get(character)?.team;
+        let class = self.sim.strings.intern_str(class);
+        let roster = s.spawning.teams.iter().find(|t| t.index == team)?;
+        if !roster.classes.iter().any(|c| c.name == class && !c.hero) {
+            return None;
+        }
+        let u = s.unit.get(unit)?;
+        let p = u.position();
+        let health = if u.combat.max_health > 0.0 { (u.combat.health / u.combat.max_health).clamp(0.0, 1.0) } else { 1.0 };
+        let carry = Carry { character, old: unit, at: [p.x, p.y, p.z], yaw: u.aim_yaw(), health, waited: 0 };
+        super::hero_award::leave_quietly(self, unit);
+        if let Some(c) = self.sim.store.character.get_mut(character) {
+            c.class_name = Some(class);
+        }
+        self.battle.post_changes.retain(|c| c.character != character);
+        self.battle.post_changes.push(carry);
+        Some(post)
+    }
+}
+
+/// One tick: a changed soldier's new body takes the old one's place, facing and share of health.
+pub(crate) fn advance(w: &mut World) {
+    if w.battle.post_changes.is_empty() {
+        return;
+    }
+    let mut changes = std::mem::take(&mut w.battle.post_changes);
+    changes.retain_mut(|carry| {
+        let body = w.sim.store.character.get(carry.character).and_then(|c| c.unit);
+        let Some(unit) = body.filter(|&u| u != carry.old || w.sim.store.unit.get(u).is_some_and(|u| u.alive)) else {
+            carry.waited += 1;
+            return carry.waited < WAIT_TICKS;
+        };
+        let Some(u) = w.sim.store.unit.get(unit).filter(|u| u.alive && !u.combat.dead) else { return false };
+        let key = F3UnitKey::of(unit, u);
+        let health = if u.hero { u.combat.max_health } else { u.combat.max_health * carry.health };
+        command(w, F3Change { key, action: F3Action::BodySpawn, vector: carry.at, value: carry.yaw, ..Default::default() });
+        if let Some(u) = w.sim.store.unit.get(unit) {
+            let key = F3UnitKey::of(unit, u);
+            command(w, F3Change { key, action: F3Action::Health, value: health.max(1.0).min(u.combat.max_health), ..Default::default() });
+        }
+        false
+    });
+    w.battle.post_changes = changes;
+}
+
+fn command(w: &mut World, change: F3Change) {
+    change.put(f3::command_row_in(&mut w.units), &mut Vec::new());
+    f3::f3_command_in(w);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_soldier_must_face_the_post_centre_within_the_games_cosine() {
+        let at = Vector3::new(0.0, 0.0, 0.0);
+        let centre = Vector3::new(0.0, 0.0, 10.0);
+        assert!(facing(&at, &Vector3::new(0.0, 0.0, 1.0), &centre));
+        // 80 degrees off: cosine 0.17, still facing; 82 degrees: 0.139, not.
+        let look = |deg: f64| Vector3::new(deg.to_radians().sin(), 0.0, deg.to_radians().cos());
+        assert!(facing(&at, &look(80.0), &centre));
+        assert!(!facing(&at, &look(82.0), &centre));
+        assert!(!facing(&at, &Vector3::new(0.0, 0.0, -1.0), &centre));
+        assert!(!facing(&centre, &Vector3::new(0.0, 0.0, 1.0), &centre), "standing on the centre itself");
+    }
+}

@@ -2807,7 +2807,7 @@ impl NativeWorldHost {
         body: &Value,
         now_ms: f64,
     ) -> bool {
-        use bfe_sim::wire::revisions::{Use, HERO_ACCEPT, HERO_DECLINE};
+        use bfe_sim::wire::revisions::{Use, HERO_ACCEPT, HERO_DECLINE, POST_CHANGE};
         self.last_now_ms = self.last_now_ms.max(now_ms);
         if self.family != GameFamily::Swbf2 || !self.world_admitted {
             return false;
@@ -2836,6 +2836,15 @@ impl NativeWorldHost {
                     self.context.world_network_decline_hero_offer(player)
                 };
                 answer.unwrap_or(false)
+            }
+            (POST_CHANGE, 1) => {
+                let Some(class) = body.get("class").and_then(Value::as_str).filter(|c| !c.is_empty() && c.len() <= 64) else {
+                    return false;
+                };
+                let Some(&player) = self.native_by_client.get(peer_id).and_then(|id| self.player_by_native.get(id)) else {
+                    return false;
+                };
+                self.context.world_network_change_unit(player, class).unwrap_or(false)
             }
             _ => false,
         }

@@ -266,6 +266,20 @@ impl Context {
         self.world_network_hero_answer(player, true)
     }
 
+    /// `player` changes unit at the command post they stand in, to `class`: their soldier leaves
+    /// without a death; their next spawn (at that post) takes its place. Whether the rule allowed it.
+    pub fn world_network_change_unit(&self, player: u32, class: &str) -> Result<bool, Error> {
+        self.owned(|w| {
+            let Some(handle) = w.input.players.pool.get(player as usize).and_then(|p| p.character.clone()) else {
+                return false;
+            };
+            let Some(character) = crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, &handle) else {
+                return false;
+            };
+            w.change_unit_at_post(character, class).is_some()
+        })
+    }
+
     fn world_network_hero_answer(&self, player: u32, accept: bool) -> Result<bool, Error> {
         self.owned(|w| {
             let Some(handle) = w

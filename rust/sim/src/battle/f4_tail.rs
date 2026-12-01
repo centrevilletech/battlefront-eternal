@@ -738,6 +738,7 @@ pub fn f4_tail_in(w: &mut Root) {
         super::rules::hero_health::advance(w,input.dt);
         super::rules::hero_award::advance(w);
     }
+    super::rules::post_change::advance(w);
     let mut state = {
         w.battle.tail
             .take()
