@@ -1770,6 +1770,7 @@ pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
             None => {
                 let ch = channel(d);
                 let mut w = crate::gen::Weapon::create(d, defs, c.player);
+                w.random = c.random;
                 w.prepare_melee(defs.class(d));
                 let share = if gone[ch].is_finite() { gone[ch] } else if staying[ch].is_finite() { staying[ch] } else { 1.0 };
                 set_ammo_share(&mut w, defs, share);
