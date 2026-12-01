@@ -207,6 +207,12 @@ impl Yard {
         self.players[n].team = team;
         self.tick();
     }
+    /// He chooses the side he is already on (the team screen confirmed as it was).
+    fn reconfirm(&mut self, n: usize) {
+        let team = self.players[n].team;
+        self.players[n].pending.push((2, vec![team]));
+        self.tick();
+    }
     fn turrets(&self) -> Vec<(f64, Option<(u32, u32)>)> {
         self.host.context.deployed_facts().unwrap().turrets
     }
@@ -251,6 +257,23 @@ fn a_thrower_holds_one_turret_across_a_death_a_side_change_and_a_departure() {
     let facts = yard.host.context.deployed_facts().unwrap();
     assert!(facts.turrets.is_empty(), "he took it with him: {:?}", facts.turrets);
     assert!(!facts.credited.contains(&him), "no credit is left naming his place: {:?}", facts.credited);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A dead player who confirms the side he is already on changes nothing: his
+/// turret stands on.
+#[test]
+fn a_same_side_choice_keeps_the_turret() {
+    let (mut yard, root) = Yard::new("turret-same-side", 2);
+    yard.deploy(&[0, 1]);
+    yard.throw(&[0]);
+    assert_eq!(yard.turrets().len(), 1);
+    yard.die(0);
+    yard.reconfirm(0);
+    for _ in 0..5 {
+        yard.tick();
+    }
+    assert_eq!(yard.turrets().len(), 1, "a choice of his own side takes nothing");
     let _ = fs::remove_dir_all(&root);
 }
 

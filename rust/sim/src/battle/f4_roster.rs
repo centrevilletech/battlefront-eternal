@@ -342,12 +342,16 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
             }
             RoOperation::SwitchTeam => {
                 if let Some(r) = target {
+                    let before = shell.character.get(r).map(|c| c.team);
                     owner.result.flag = if owner.classic {
                         roster::switch_team_with(&mut shell, r, input.team, &mut world)
                     } else {
                         owner.players.switch_team(&mut shell, r, input.team)
                     };
-                    if owner.result.flag { departed = Some((r, false)); }
+                    // A switch to the side he is on changes nothing: he keeps
+                    // what he deployed.
+                    let moved = before != shell.character.get(r).map(|c| c.team);
+                    if owner.result.flag && moved { departed = Some((r, false)); }
                 }
             }
             RoOperation::Counts => {
