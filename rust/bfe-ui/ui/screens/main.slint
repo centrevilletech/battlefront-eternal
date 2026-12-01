@@ -108,7 +108,9 @@ export component MainMenuScreen inherits Rectangle {
         y: root.logo-top;
     }
     property <int> line-count: root.rows.length > 0 ? root.rows[root.rows.length - 1].line + 1 : 1;
-    property <length> logo-gap: min(64px, max(8px, 4.5 * Theme.vh));
+    // Clear air under the logo: a little more than a row's height (rows are 4.8vh at most),
+    // taken from the space above the logo and below the rows.
+    property <length> logo-gap: min(80px, max(10px, 6.5 * Theme.vh));
     property <length> row-gap: min(11px, max(3px, 0.9 * Theme.vh));
     // In a narrow window the logo reaches under the look selector in the top right corner.
     property <length> top-least: (root.width + logo.width) / 2 > root.width - Theme.bfe-edge - 251px ? 62px : 8px;
