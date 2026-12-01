@@ -5,7 +5,8 @@
 //!
 //! `BFE_SWBF2_PREPARED` names the prepared 2005 content (`<content>/swbf2/.content`); `BFE_WALK_CASE` is
 //! `map:era:mode|team|soldier class|x,z of the spot|x,z;x,z;... points|seconds`; `BFE_WALK_BOTS` (default 0)
-//! the bots per team, `BFE_MISSION_SEED` the seed and `BFE_WALK_SPRINT=1` sprints.
+//! the bots per team, `BFE_MISSION_SEED` the seed, `BFE_WALK_SPRINT=1` sprints and `BFE_WALK_PLACE=x,y,z`
+//! stands him at that place as soon as he has spawned.
 
 use bfe_client::generated_input::{ClientCommand, ClientFlightCommand, ClientHeld, ClientLook};
 use bfe_client::local::{launch::Prepared, runtime::Runtime, thread::PublicationSlot};
@@ -99,6 +100,26 @@ fn a_scripted_player_walks_through_points() {
     }
     let Some(first) = spawned else { panic!("the player never spawned at {post}") };
     println!("SPAWN post {post} tick {} at [{:.2},{:.2},{:.2}] health {:.0}", runtime.tick(), first.position[0], first.position[1], first.position[2], first.health);
+    // BFE_WALK_PLACE=x,y,z: stand him there at once (a room no route from a post reaches in time, such as the
+    // Death Star's trash compactor).
+    let first = match std::env::var("BFE_WALK_PLACE").ok().map(|v| v.split(',').map(|n| n.trim().parse::<f64>().expect("a number")).collect::<Vec<_>>()) {
+        Some(at) => {
+            let at = [at[0], at[1], at[2]];
+            let placed = context.owned(|w| {
+                let slot = w.soldier_spots().into_iter().find(|s| s.3 == first.position).map(|s| s.0);
+                slot.is_some_and(|slot| w.probe_place(slot, at, first.aim_yaw))
+            }).unwrap();
+            assert!(placed, "the player could not be placed");
+            tick!(0, [0.0, 0.0]);
+            let Some(h) = context.owned(|w| w.human_body()).unwrap().filter(|h| h.alive) else {
+                println!("WALK {{\"case\":\"{case}\",\"post\":\"{post}\",\"diedOnPlacing\":{},\"at\":[{:.2},{:.2},{:.2}]}}", runtime.tick(), at[0], at[1], at[2]);
+                return;
+            };
+            println!("PLACED tick {} at [{:.2},{:.2},{:.2}]", runtime.tick(), h.position[0], h.position[1], h.position[2]);
+            h
+        }
+        None => first,
+    };
     let (mut gain, mut last_yaw, mut last_x) = (0.0_f64, f64::NAN, 0.0_f64);
     let (mut lowest, mut least, mut next) = (first.position[1], first.health, 0usize);
     let mut died: Option<(f64, [f64; 3])> = None;
