@@ -248,6 +248,11 @@ fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::
     producers.extend(summaries(store.command_posts.posts.len(), players));
     producers.extend(mission_producers(world, players));
     producers.extend(space_producers(cx));
+    // A battle on the ground whose map animates props: its world animation
+    // clocks, at the most groups the field carries.
+    if world.battle.ground_anims.is_some() {
+        producers.push(Producer { schema: crate::wire::world_anim::SCHEMA, count: 1, largest: crate::wire::world_anim::LARGEST_BYTES });
+    }
     producers
 }
 
@@ -929,6 +934,38 @@ pub fn run(world: &mut World, cx: &mut Cx) -> Result<Session, AdmitError> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod census_tests {
+    use bfe_content::{battle::{Battle, FetchLog}, files::MemFiles, mission::{Policy, Query}};
+    use std::rc::Rc;
+
+    // A battle on the ground whose map animates props counts the field of its
+    // world animation clocks at its largest (review finding 4).
+    #[test]
+    fn a_battle_with_world_animations_counts_their_field() {
+        let empty = || bfe_content::json::parse("{}").unwrap();
+        let battle = Battle { family: bfe_content::GameFamily::Swbf2, map: "test".into(), query_text: String::new(), query: Query::parse(""),
+            map_data: empty(), anim_meta: empty(), common: empty(), effects: empty(), world: empty(),
+            policy: Policy { screen: false, side: "a".into(), class_name: "a_soldier".into(), team: 1.0, post: None },
+            side: "a".into(), unit: "a_soldier".into(), soldier_def: empty(), anim_buf: Rc::from([]), coll_buf: Rc::from([]),
+            coll_index_buf: Rc::from([]), coll_poly_buf: Rc::from([]), ground_buf: Rc::from([]), ground_index_buf: Rc::from([]),
+            side_fx: None, props: None, props_buf: None, props_index_buf: None, props_coll_buf: None, props_coll_index_buf: None,
+            props_coll_poly_buf: None, props_anim_buf: None, vehicle_dir: String::new(), vehicle_def: None, vehicle_bufs: None,
+            sides: Vec::new(), bodies: Vec::new(), walkers: Vec::new(), nav: None, ai_mission: None, class_data: Vec::new(), nav_bin: None,
+            fetched: FetchLog::default(), swbf2: None };
+        let content = bfe_content::content::Content::build(battle).unwrap();
+        let defs = bfe_content::defs::Defs::build(&content).unwrap();
+        let (files, options) = (MemFiles::default(), super::super::Options::default());
+        let cx = super::Cx::new(&content, &defs, &files, &options, crate::store::Strings::new());
+        let mut world = super::World::new();
+        let counted = |world: &super::World| super::producers(world, &cx, 0, 0).iter()
+            .filter(|p| p.schema == crate::wire::world_anim::SCHEMA).map(|p| (p.count, p.largest)).collect::<Vec<_>>();
+        assert!(counted(&world).is_empty());
+        world.battle.ground_anims = Some(Box::new(crate::battle::ground_anims::GroundAnims { anims: Default::default() }));
+        assert_eq!(counted(&world), [(1, crate::wire::world_anim::LARGEST_BYTES)]);
+    }
 }
 
 // These fixtures are also integration tests. The host oracle alone needs

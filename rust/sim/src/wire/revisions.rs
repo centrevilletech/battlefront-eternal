@@ -184,9 +184,10 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
 ];
 
-/// This build's entry for a kind its server writes.
+/// This build's entry for a kind its server writes, in a battle in Space
+/// or on the ground.
 pub fn written(kind: Kind) -> Option<Entry> {
-    WRITES_SPACE.iter().copied().find(|entry| entry.kind == kind)
+    WRITES_SPACE.iter().chain(WRITES).copied().find(|entry| entry.kind == kind)
 }
 
 /// What this build's client implements.
@@ -803,6 +804,16 @@ mod tests {
     use super::*;
 
     fn supports() -> Supports { Supports::of(SUPPORTS) }
+
+    // Every kind a server of this build writes has its entry, the ones a
+    // battle on the ground writes included (review finding 4).
+    #[test]
+    fn every_written_kind_has_its_entry() {
+        for entry in WRITES.iter().chain(WRITES_SPACE) {
+            assert_eq!(written(entry.kind).map(|e| (e.revision, e.required)), Some((entry.revision, entry.required)), "kind {}", entry.kind);
+        }
+        assert!(written(WORLD_ANIM).is_some_and(|e| !e.required));
+    }
 
     #[test]
     fn this_build_takes_part_in_everything_it_writes() {

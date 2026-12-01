@@ -21,6 +21,8 @@ pub const SCHEMA: u16 = field_schema(WORLD_ANIM);
 /// The most groups one field carries.
 pub const MAX_GROUPS: usize = 64;
 const ENTRY_BYTES: usize = 7;
+/// The field at its largest, its revision included.
+pub const LARGEST_BYTES: usize = 2 + 1 + MAX_GROUPS * ENTRY_BYTES;
 const INVALID: &str = "invalid Battlefront II world animation field";
 
 /// The body (after the revision) of `clocks`.
