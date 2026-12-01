@@ -1373,7 +1373,7 @@ impl BattleController {
                 direct_spawn: std::env::var("BFE_DEV_SWBF2_DIRECT_SPAWN").as_deref() == Ok("1"),
                 time_limit_minutes: rules.time_limit_minutes,
                 score_limit: rules.score_limit,
-                reinforcement_percent: rules.reinforcement_percent,
+                reinforcement_percent: super::bench::reinforcement_percent().or(rules.reinforcement_percent),
                 heroes: Some(hero_settings(&hero)),
                 ..Default::default()
             };
@@ -2285,17 +2285,13 @@ impl BattleController {
         }
     }
 
-    /// Programmatically transitions the scoreboard into end-of-match mode so
-    /// awards and playlist transitions can be exercised by `--script gate`.
-    pub fn force_victory_for_gate(&mut self) {
-        if let BattleAuthority::InstantAction { receiver, .. } = &mut self.authority {
-            if let Some(replicas) = &mut self.scene.online {
-                replicas.hud.over = true;
-                replicas.hud.game_over = true;
-                replicas.hud.finished = true;
-                self.scoreboard_port
-                    .sync_from_state("Player 1", &replicas.hud, receiver);
-            }
+    /// Marks a 2004 battle as over for this window only, so its end screens can be captured
+    /// without playing a whole battle (`BFE_BENCH` `end=SECONDS`).
+    pub(super) fn force_victory(&mut self) {
+        if let Some(replicas) = &mut self.scene.online {
+            replicas.hud.over = true;
+            replicas.hud.game_over = true;
+            replicas.hud.finished = true;
         }
     }
 
