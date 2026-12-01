@@ -324,6 +324,12 @@ impl Root {
         }).collect()
     }
 
+    /// The damage a second a 2005 damage region at `p` does to a kind of health (0 person, 1 animal, 2 droid,
+    /// 3 vehicle, 4 building); 0 elsewhere. An observation for tests and tools; nothing in a battle reads it.
+    pub fn region_damage_at(&self, p: [f64; 3], kind: usize) -> f64 {
+        self.fleet.map.as_ref().map_or(0.0, |m| m.region_damage(&three::Vector3::new(p[0], p[1], p[2]), kind))
+    }
+
     /// The 2005 navigation's refused ground routes so far, counted by
     /// [`crate::ai::nav::swbf2::RouteRefusal`] in its order; None without it.
     pub fn route_refusals(&self) -> Option<[u32; 6]> {

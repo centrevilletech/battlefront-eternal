@@ -121,6 +121,64 @@ pub fn death_regions(world: &Value) -> Vec<(Value, BuiltRegion)> {
     out
 }
 
+/// A Battlefront II (2005) damage region: a world region whose name is `damageregion` followed by
+/// `key=value` settings. Everything inside takes `rate` damage a second, scaled by its kind of health.
+#[derive(Clone, Debug)]
+pub struct DamageRegion {
+    pub built: BuiltRegion,
+    /// `damagerate`: damage a second before the scale.
+    pub rate: f64,
+    /// `personscale`, `animalscale`, `droidscale`, `vehiclescale`, `buildingscale`, `buildingdeadscale` and
+    /// `buildingunbuiltscale`, in that order; a scale the region does not name is 0 (that kind takes nothing).
+    pub scales: [f64; 7],
+}
+
+/// The settings a damage region's name may carry, after `damagerate`.
+const DAMAGE_SCALES: [&str; 7] =
+    ["personscale", "animalscale", "droidscale", "vehiclescale", "buildingscale", "buildingdeadscale", "buildingunbuiltscale"];
+
+/// A number as the game reads a setting: its leading decimal number, 0 when it has none.
+fn leading_number(text: &str) -> f64 {
+    let end = text
+        .char_indices()
+        .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)))
+        .map_or(text.len(), |(i, _)| i);
+    text[..end].parse().unwrap_or(0.0)
+}
+
+impl DamageRegion {
+    /// The region's settings from its name, or None when it is no damage region.
+    pub fn from_region(region: &Value) -> Option<DamageRegion> {
+        let name = region.get("name").and_then(Value::as_str)?;
+        let mut words = name.split_ascii_whitespace();
+        if !words.next()?.eq_ignore_ascii_case("damageregion") {
+            return None;
+        }
+        let mut rate = 0.0;
+        let mut scales = [0.0; 7];
+        for word in words {
+            let Some((key, value)) = word.split_once('=') else { continue };
+            if key.eq_ignore_ascii_case("damagerate") {
+                rate = leading_number(value);
+            } else if let Some(i) = DAMAGE_SCALES.iter().position(|k| key.eq_ignore_ascii_case(k)) {
+                scales[i] = leading_number(value);
+            }
+        }
+        Some(DamageRegion { built: build_region(region), rate, scales })
+    }
+
+    /// The damage a second this region does to a kind of health (0 person, 1 animal, 2 droid, 3 vehicle,
+    /// 4 building).
+    pub fn rate_for(&self, kind: usize) -> f64 {
+        self.rate * self.scales.get(kind).copied().unwrap_or(0.0)
+    }
+}
+
+/// The world's damage regions (`damageRegions`), in its order.
+pub fn damage_regions(world: &Value) -> Vec<DamageRegion> {
+    world.get("damageRegions").and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(DamageRegion::from_region).collect()
+}
+
 /// The world's named regions a mission script may make deadly (`scriptRegions`): each lower-cased name and
 /// its region, in the world's order.
 pub fn script_regions(world: &Value) -> Vec<(String, BuiltRegion)> {

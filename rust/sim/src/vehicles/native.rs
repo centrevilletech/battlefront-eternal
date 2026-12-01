@@ -587,6 +587,8 @@ pub struct MapRules {
     pub level: f64,
     pub kill_y: f64,
     pub regions: Vec<BuiltRegion>,
+    /// Battlefront II (2005): the world's damage regions, in its order.
+    pub damage: Vec<bfe_content::regions::DamageRegion>,
     /// Battlefront II (2005): the world's named regions a mission script may make deadly.
     pub named: Vec<(String, BuiltRegion)>,
     /// The named regions the mission script has made deadly (AddDeathRegion), at most [`SCRIPTED_DEATH`].
@@ -616,8 +618,9 @@ impl MapRules {
             }
         });
         let regions = bfe_content::regions::death_regions(map).into_iter().map(|(_, built)| built).collect();
+        let damage = bfe_content::regions::damage_regions(map);
         let named = bfe_content::regions::script_regions(map);
-        let mut rules = MapRules { water, level: f64::NAN, kill_y, regions, named, scripted: Vec::new() };
+        let mut rules = MapRules { water, level: f64::NAN, kill_y, regions, damage, named, scripted: Vec::new() };
         for name in map.get("scriptedDeath").and_then(Value::as_array).unwrap_or(&[]) {
             if let Some(name) = name.as_str() {
                 rules.script_death_region(name, true);
@@ -647,6 +650,13 @@ impl MapRules {
             self.scripted.retain(|&i| !named[i].0.eq_ignore_ascii_case(name));
         }
         true
+    }
+
+    /// The damage a second the first damage region holding `p` does to a kind of health (0 person,
+    /// 1 animal, 2 droid, 3 vehicle, 4 building); 0 outside them. The game hurts a body once a frame
+    /// however many of them overlap, by the first in the world's order.
+    pub fn region_damage(&self, p: &Vector3, kind: usize) -> f64 {
+        self.damage.iter().find(|d| in_region(&d.built, p)).map_or(0.0, |d| d.rate_for(kind))
     }
 }
 
@@ -804,6 +814,31 @@ mod swbf2_region_tests {
 
     fn rules(json: &str) -> MapRules {
         MapRules::from_json(&bfe_content::json::parse(json).unwrap(), -110.0)
+    }
+
+    #[test]
+    fn a_damage_region_hurts_each_kind_by_its_scale() {
+        // Mustafar's lava: 1000 a second, 200 times for soldiers and vehicles; Polis Massa's open space:
+        // 60 a second to soldiers only. A kind the name does not scale takes nothing.
+        let r = rules(r#"{"damageRegions":[
+            {"name":"damageregion damagerate=1000 personscale=200 animalscale=200 droidscale=200 vehiclescale=200","type":"box","size":[10,5,10],"center":[0,0,0]},
+            {"name":"DamageRegion DamageRate=60 PersonScale=1","type":"box","size":[100,5,100],"center":[0,0,0]},
+            {"name":"damageregion damagerate=20 personscale=1","type":"sphere","size":[0.1,0.1,6.3],"center":[0,50,0]},
+            {"name":"lavaregion damagerate=5 personscale=1","type":"box","size":[100,100,100],"center":[0,0,0]}]}"#);
+        assert_eq!(r.damage.len(), 3, "only regions named damageregion");
+        let lava = Vector3::new(1.0, 1.0, 1.0);
+        assert_eq!(r.region_damage(&lava, 0), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 2), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 3), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 4), 0.0, "no building scale");
+        // The first region holding the point is the one that hurts, however many overlap.
+        let open = Vector3::new(50.0, 1.0, 50.0);
+        assert_eq!(r.region_damage(&open, 0), 60.0);
+        assert_eq!(r.region_damage(&open, 3), 0.0, "a vehicle takes nothing there");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 55.0, 0.0), 0), 20.0, "a sphere's radius is its size's length");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 57.0, 0.0), 0), 0.0);
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 6.0, 0.0), 0), 0.0, "above the box");
+        assert!(!r.in_death_region(&lava), "a damage region does not kill outright");
     }
 
     #[test]
