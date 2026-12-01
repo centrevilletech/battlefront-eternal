@@ -613,7 +613,7 @@ pub const TALLY_SCHEMA: u16 = field_schema(super::revisions::PLAYER_STATS);
 /// The revision of the tally record: the revision every record here starts with.
 pub const TALLY_REVISION: u16 = REVISION;
 /// A tally field at its largest: revision, field, mask and every slot's flags, hero points and medals.
-pub const TALLY_BYTES: usize = 2 + 1 + 4 + PERSONAL_SLOTS * (2 + 4 + crate::battle::rules::awards::MEDALS);
+pub const TALLY_BYTES: usize = 2 + 1 + 4 + PERSONAL_SLOTS * (2 + 4 + crate::battle::rules::awards::MEDALS + 2);
 
 /// One roster slot's tallies on the wire: flags captured, points scored as a hero, and the
 /// count of each medal earned.
@@ -622,6 +622,8 @@ pub struct Tally {
     pub flags: u16,
     pub hero_points: i32,
     pub medals: [u8; crate::battle::rules::awards::MEDALS],
+    /// The medals whose bonus the player holds now, a bit each.
+    pub bonus: u16,
 }
 
 /// The tallies of the roster slots from `32 * field` (field id `field`); none for a slot with
@@ -641,6 +643,7 @@ pub fn write_tallies(tallies: &Tallies, out: &mut Vec<u8>) {
         out.extend(row.flags.to_le_bytes());
         out.extend(row.hero_points.to_le_bytes());
         out.extend(row.medals);
+        out.extend(row.bonus.to_le_bytes());
     }
 }
 
@@ -655,7 +658,9 @@ pub fn read_tallies(body: &[u8]) -> Result<Tallies, &'static str> {
         let (flags, hero_points) = (r.u16()?, r.i32()?);
         let mut medals = [0; crate::battle::rules::awards::MEDALS];
         for medal in &mut medals { *medal = r.u8()?; }
-        *row = Some(Tally { flags, hero_points, medals });
+        let bonus = r.u16()?;
+        if bonus >> crate::battle::rules::awards::MEDALS != 0 { return Err(INVALID); }
+        *row = Some(Tally { flags, hero_points, medals, bonus });
     }
     r.end()?;
     Ok(Tallies { field, rows })
@@ -1015,7 +1020,7 @@ impl Bank {
         for row in view.rules.player_tallies() {
             if let Some(slot) = view.battle.characters.iter().position(|c| *c == row.character) {
                 if let Some(at) = tallies.get_mut(slot / PERSONAL_SLOTS) {
-                    at[slot % PERSONAL_SLOTS] = Some(Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals });
+                    at[slot % PERSONAL_SLOTS] = Some(Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals, bonus: row.bonus });
                 }
             }
         }

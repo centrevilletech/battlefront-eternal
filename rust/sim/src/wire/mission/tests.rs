@@ -341,12 +341,12 @@ fn specialist_rows_keep_mission_limits_and_reject_incomplete_records() {
 #[test]
 fn a_tally_field_carries_each_present_slots_flags_hero_points_and_medals() {
     let mut rows = [None; PERSONAL_SLOTS];
-    rows[0] = Some(Tally { flags: 3, hero_points: -2, medals: [0, 0, 0, 0, 0, 0, 1, 0, 0] });
-    rows[31] = Some(Tally { flags: 0, hero_points: 40, medals: [9; 9] });
+    rows[0] = Some(Tally { flags: 3, hero_points: -2, medals: [0, 0, 0, 0, 0, 0, 1, 0, 0], bonus: 0b1_0000_0010 });
+    rows[31] = Some(Tally { flags: 0, hero_points: 40, medals: [9; 9], bonus: 0 });
     let tallies = Tallies { field: 2, rows };
     let mut body = Vec::new();
     write_tallies(&tallies, &mut body);
-    assert_eq!(body.len(), 1 + 4 + 2 * (2 + 4 + 9));
+    assert_eq!(body.len(), 1 + 4 + 2 * (2 + 4 + 9 + 2));
     assert_eq!(read_tallies(&body), Ok(tallies));
     // A byte missing or left over, a field past the battle's or no slot at all refuses it.
     assert!(read_tallies(&body[..body.len() - 1]).is_err());
