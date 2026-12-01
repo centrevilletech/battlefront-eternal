@@ -661,7 +661,12 @@ impl Weapon {
                 self.base_level();
                 draws.level_written(index, self.level);
             }
-            if trigger.held && self.wait <= EPSILON && !self.overheated {
+            // A 2005 detpack's throw starts with a press: the press that sets
+            // off the packs already out is spent on that, and holding the
+            // button after it throws nothing (the original's detonation
+            // click throws no second pack).
+            let detpack = class.base().kind == WeaponBase::Detonator && class.base().get(K::TriggerAll).truthy();
+            if (if detpack { trigger.pressed } else { trigger.held }) && self.wait <= EPSILON && !self.overheated {
                 self.charging = true;
                 self.limit = most;
                 self.held = js_min(dt, most);

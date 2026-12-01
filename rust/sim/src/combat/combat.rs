@@ -721,6 +721,9 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
                 let trig = if ch == 0 { &mut input.primary } else { &mut input.secondary };
                 if trig.pressed && deployed {
                     world.detonator_trigger(i as u32, u, c);
+                    // Every pack is gone: this tick's snapshot says so, and a
+                    // prediction restored from it throws on the next press.
+                    c.weapons[i].deployed = false;
                     *trig = Trigger::default();
                 }
             }
