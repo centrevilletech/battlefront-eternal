@@ -186,6 +186,14 @@ fn next_online_launch(launch: &MultiplayerLaunch, next: Option<&crate::online::r
     launch
 }
 
+/// The Instant Action player: his profile's name and its Battlefront II career (how many of
+/// each medal it holds; none for a fresh one).
+#[derive(Clone, Copy, Debug)]
+pub struct IaPlayer<'a> {
+    pub name: &'a str,
+    pub career: Option<[u16; 9]>,
+}
+
 /// Worker-owned admission results contain no GL objects or render-thread Rc values.
 pub struct InstantAdmission {
     pub(super) setup: Option<super::replays::LocalSetup>,
@@ -1319,8 +1327,7 @@ impl BattleController {
         request: BattleRequest,
         playlist_index: usize,
         bots: &BotSettings,
-        player_name: &str,
-        career: Option<[u16; 9]>,
+        player: IaPlayer<'_>,
         textures: crate::scene::TextureOptions,
         scene_ready: impl FnOnce(Result<crate::scene::Prepared, String>) + Send,
     ) -> Result<InstantAdmission, String> {
@@ -1375,7 +1382,7 @@ impl BattleController {
             launch.check()?;
             let population = bfe_sim::world::admit::Bots { friendly_fire: bots.friendly_fire,
                 ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size) };
-            let options = LocalOptions::world_from(launch, Some(player_name), population)?;
+            let options = LocalOptions::world_from(launch, Some(player.name), population)?;
             let assault_target = std::env::var("BFE_DEV_SWBF2_ASSAULT_TARGET").ok()
                 .map(|value| value.parse().map_err(|_| "invalid mission score limit"))
                 .transpose()?;
@@ -1402,7 +1409,7 @@ impl BattleController {
                 reinforcement_percent: super::bench::reinforcement_percent().or(rules.reinforcement_percent),
                 heroes: Some(hero_settings(&hero)),
                 // The profile's career decides when a medal gives its bonus (Instant Action only).
-                career,
+                career: player.career,
                 ..Default::default()
             };
             // The mission script composes the battle's description in a fraction
@@ -1470,7 +1477,7 @@ impl BattleController {
         let battle = BattleOptions {
             family, mode: mode.clone(), ..BattleOptions::from_args(&arguments)?
         };
-        let options = LocalOptions::world_from(battle, Some(player_name), population)?;
+        let options = LocalOptions::world_from(battle, Some(player.name), population)?;
         let bots_fielded = options.bots.fielded;
         let setup = super::replays::LocalSetup { options: options.clone(), mission: None,
             request: request.clone(), index: playlist_index as u32, era: era.clone() };
@@ -5116,7 +5123,7 @@ mod startup_policy_tests {
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
         let error = BattleController::prepare_instant_action(folder, request, 0, &BotSettings::default(),
-            "Player", None, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
+            IaPlayer { name: "Player", career: None }, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
         let common: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("common/common.json")).unwrap()).unwrap();
         let label = |key| common["strings"][bfe_content::zero_hash::fnv1a_hex(key)].as_str().unwrap();
         let expected = format!("{} ({}) could not start. The battle ended in a draw.",
@@ -5249,7 +5256,7 @@ mod family_tests {
     fn prepare(request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
         let root = std::path::Path::new("/nonexistent/content");
-        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), "Pilot", None, textures, |_| {})
+        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), super::IaPlayer { name: "Pilot", career: None }, textures, |_| {})
             .err()
             .unwrap_or_default()
     }

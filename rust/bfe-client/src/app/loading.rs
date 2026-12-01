@@ -270,8 +270,10 @@ impl Work {
                                 request,
                                 playlist_index,
                                 &super::battle::BotSettings::read(&snapshot.interface),
-                                &snapshot.player.profile_name,
-                                snapshot.player.swbf2_career.map(|career| career.medals),
+                                super::battle::IaPlayer {
+                                    name: &snapshot.player.profile_name,
+                                    career: snapshot.player.swbf2_career.map(|career| career.medals),
+                                },
                                 textures,
                                 move |prepared| {
                                     let _ = scene.send(Message::Scene(prepared));
