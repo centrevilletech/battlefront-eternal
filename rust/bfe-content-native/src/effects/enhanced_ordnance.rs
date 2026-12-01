@@ -56,10 +56,8 @@ fn is_smoke(e: &Value) -> bool {
         return true;
     }
     let lingers = e["transformer"]["lifetime"].as_f64().is_some_and(|t| t >= 0.5);
-    let grey = colour(e).is_some_and(|c| {
-        let (lo, hi) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
-        hi <= 128.0 && hi - lo <= 16.0
-    });
+    // Dark grey: no channel above 128 and no two channels more than 16 apart.
+    let grey = colour(e).is_some_and(|c| c.iter().all(|a| *a <= 128.0 && c.iter().all(|b| a - b <= 16.0)));
     is_particle(e, "additive") && !rides(e) && lingers && grey
 }
 
