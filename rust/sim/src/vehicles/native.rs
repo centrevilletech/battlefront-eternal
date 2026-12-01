@@ -1029,6 +1029,48 @@ mod swbf2_region_tests {
     }
 
     #[test]
+    fn cylinder_rotated_matrix_and_nan_position_damage_tests() {
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let json = format!(r#"{{"damageRegions":[
+            {{"name":"damageregion damagerate=30 personscale=1","type":"cylinder","size":[2,5,0],"center":[0,10,0]}},
+            {{"name":"damageregion damagerate=40 personscale=1","type":"box","size":[4,2,1],"matrix":[{c},0,{c},0, 0,1,0,0, -{c},0,{c},0, 30,0,0,1]}},
+            {{"name":"damageregion damagerate=50 personscale=1","type":"cylinder","size":[1.5,4,0],"matrix":[1,0,0,0, 0,{c},{c},0, 0,-{c},{c},0, 60,0,0,1]}}]}}"#);
+        let r = rules(&json);
+
+        // Unrotated cylinder: center (0, 10, 0), radius 2, half_y 5 (y in [5, 15]).
+        assert_eq!(r.region_damage(&Vector3::new(2.4, 10.0, 0.0), 0.5, 0), 30.0, "radial inside cylinder + r");
+        assert_eq!(r.region_damage(&Vector3::new(2.6, 10.0, 0.0), 0.5, 0), 0.0, "radial outside cylinder + r");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 15.4, 0.0), 0.5, 0), 30.0, "above top cap within r");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 15.6, 0.0), 0.5, 0), 0.0, "above top cap past r");
+        // Corner of cylinder (radial offset 0.4, vertical offset 0.4 -> hypot = 0.566 > 0.5 -> outside!).
+        assert_eq!(r.region_damage(&Vector3::new(2.4, 15.4, 0.0), 0.5, 0), 0.0, "cylinder cap corner distance > r");
+
+        // 45-degree rotated box at (30, 0, 0), local half (4, 2, 1):
+        // Along local X (+x, +z) at distance 3.5 -> local (3.5, 0, 0) inside half 4.
+        let along_x = Vector3::new(30.0 + 3.5 * c, 0.0, 3.5 * c);
+        assert_eq!(r.region_damage(&along_x, 0.5, 0), 40.0, "along rotated box long axis");
+        // Along local Z (-x, +z) at distance 2.0 -> local (0, 0, 2.0) outside half 1 + 0.5.
+        let along_z = Vector3::new(30.0 - 2.0 * c, 0.0, 2.0 * c);
+        assert_eq!(r.region_damage(&along_z, 0.5, 0), 0.0, "outside rotated box thin axis");
+
+        // Tilted cylinder at (60, 0, 0), axis tilted 45 deg in YZ plane, half_y 4:
+        let along_axis = Vector3::new(60.0, 3.0 * c, 3.0 * c);
+        assert_eq!(r.region_damage(&along_axis, 0.5, 0), 50.0, "along tilted cylinder axis");
+        let off_axis = Vector3::new(60.0, -3.0 * c, 3.0 * c);
+        assert_eq!(r.region_damage(&off_axis, 0.5, 0), 0.0, "perpendicular to tilted cylinder axis");
+
+        // NaN and infinite query coordinates do nothing.
+        for bad in [
+            Vector3::new(f64::NAN, 10.0, 0.0),
+            Vector3::new(0.0, f64::NAN, 0.0),
+            Vector3::new(0.0, 10.0, f64::INFINITY),
+            Vector3::new(f64::NEG_INFINITY, 10.0, 0.0),
+        ] {
+            assert_eq!(r.region_damage(&bad, 0.95, 0), 0.0, "non-finite position {bad:?}");
+        }
+    }
+
+    #[test]
     fn damage_bounds_match_rotated_boxes_cylinders_and_spheres() {
         let c = std::f64::consts::FRAC_1_SQRT_2;
         let json = format!(r#"{{"damageRegions":[

@@ -606,6 +606,26 @@ fn remove_region_removes_space_landing_region_and_mid_tick_toggles_report_limit(
     assert_eq!(map.scripted.len(), crate::vehicles::native::SCRIPTED_DEATH);
 }
 
+#[test]
+fn space_battles_leave_script_death_and_damage_regions_inert() {
+    use crate::vehicles::VehicleWorld;
+    let mut w = world();
+    let bounds = crate::space::bounds::SpaceBounds::from_world_json(&bfe_content::Value::Null);
+    w.space = Some(Box::new(crate::space::SpaceBattlefield::from_parts(
+        bounds, Default::default(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0, 0,
+    )));
+    let map_json = bfe_content::json::parse(r#"{
+        "damageRegions":[{"name":"damageregion damagerate=1000 vehiclescale=200","type":"box","size":[50,50,50],"center":[0,0,0]}],
+        "scriptRegions":[{"name":"deathregioncis","type":"box","size":[50,50,50],"center":[0,0,0]}],
+        "scriptedDeath":["deathregioncis"]
+    }"#).unwrap();
+    w.fleet.map = Some(crate::vehicles::native::MapRules::from_json(&map_json, -110.0));
+    let mut vw = crate::vehicles::module::JsWorld::new_in(&mut w, 0);
+    let origin = three::Vector3::new(0.0, 0.0, 0.0);
+    assert!(!vw.in_script_death_region(&origin), "Space battle craft must ignore script death regions");
+    assert_eq!(vw.region_damage(0, &origin, 2.0), 0.0, "Space battle craft must ignore damage regions");
+}
+
 mod destruction;
 mod host;
 mod properties;
