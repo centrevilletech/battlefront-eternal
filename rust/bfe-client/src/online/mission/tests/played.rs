@@ -2021,10 +2021,17 @@ struct Joined {
     /// Snaps of the prediction (a correction too large to smooth) once settled:
     /// three seconds after the player's turns began and half a second into a life.
     snaps: u32,
+    /// Snaps within a second of a command the server took late: a correction
+    /// no client can foresee (the prediction tests excuse them the same way).
+    late_snaps: u32,
     /// Metres corrected once settled.
     corrected: f64,
     late: u32,
+    /// The turns of snaps not yet sorted, and the last turn a late command was told.
+    pending: Vec<u32>,
+    late_turn: Option<u32>,
     /// The replay's counts last seen, the life they were seen in and its turns.
+    seen_late: u32,
     seen_snaps: u32,
     seen_metres: f64,
     life: f64,
@@ -2164,11 +2171,19 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
             if own.generation != seen.life { (seen.life, seen.life_turns) = (own.generation, 0); }
             seen.life_turns += 1;
             let settled = seen.turns > 180 && seen.life_turns > 30;
+            let turn = seen.turns;
+            if count(player.sender.late) > seen.seen_late { seen.late_turn = Some(turn); }
             if settled {
-                seen.snaps += count(player.replay.snaps) - seen.seen_snaps;
+                let new = count(player.replay.snaps) - seen.seen_snaps;
+                seen.pending.extend(std::iter::repeat_n(turn, new as usize));
                 seen.corrected += player.replay.correction_metres - seen.seen_metres;
             }
-            (seen.seen_snaps, seen.seen_metres) = (count(player.replay.snaps), player.replay.correction_metres);
+            // A snap is a desync unless a late command was told within a second of it.
+            let near_late = |at: u32| seen.late_turn.is_some_and(|late| late.abs_diff(at) <= 60);
+            let (late_snaps, rest): (Vec<u32>, Vec<u32>) = seen.pending.iter().partition(|&&at| near_late(at));
+            let (old, rest): (Vec<u32>, Vec<u32>) = rest.into_iter().partition(|&at| turn - at > 60);
+            (seen.late_snaps, seen.snaps, seen.pending) = (seen.late_snaps + count(late_snaps.len()), seen.snaps + count(old.len()), rest);
+            (seen.seen_snaps, seen.seen_metres, seen.seen_late) = (count(player.replay.snaps), player.replay.correction_metres, count(player.sender.late));
             if own.alive {
                 seen.alive += 1;
                 seen.team = own.team;
@@ -2182,12 +2197,15 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
     for (player, seen) in players.iter().zip(out.iter_mut()) {
         let Some(player) = player else { continue };
         (seen.fired, seen.late) = (count(player.sender.fire_edges), count(player.sender.late));
+        // Snaps still unsorted at the end: a desync unless a late command was near.
+        let near = seen.pending.iter().filter(|&&at| seen.late_turn.is_some_and(|late| late.abs_diff(at) <= 60)).count();
+        (seen.late_snaps, seen.snaps) = (seen.late_snaps + count(near), seen.snaps + count(seen.pending.len() - near));
     }
     let wall = begun.elapsed().as_secs_f64();
     let line: Vec<String> = out.iter().enumerate().map(|(i, o)| match &o.refusal {
         Some(why) => format!("p{} REFUSED: {why}", i + 1),
-        None => format!("p{} joined team {} | fault {} | {} turns, alive {} | moved {:.1} m | fire edges {} | snaps {} | corrected {:.2} m | late commands {}",
-            i + 1, o.team, o.fault.as_deref().unwrap_or("none"), o.turns, o.alive, o.moved, o.fired, o.snaps, o.corrected, o.late),
+        None => format!("p{} joined team {} | fault {} | {} turns, alive {} | moved {:.1} m | fire edges {} | snaps {} | corrected {:.2} m | late commands {} | snaps after a late command {}",
+            i + 1, o.team, o.fault.as_deref().unwrap_or("none"), o.turns, o.alive, o.moved, o.fired, o.snaps, o.corrected, o.late, o.late_snaps),
     }).collect();
     println!("JOINALL {entry} | loaded {loaded:.1} s, played {wall:.1} s | {}", line.join(" | "));
     drop(players);
