@@ -979,3 +979,8 @@ pub(crate) fn local_body(battle: &BattleOwner) -> Option<(crate::store::Ref<Unit
     let state = battle.tail.as_ref()?;
     Some((state.owner.local?, state.owner.prepared.local_character))
 }
+
+/// Whether `class` is in `team`'s roster as the battle tail keeps it (a 2004 battle's rosters).
+pub(crate) fn roster_has(battle: &BattleOwner, team: f64, class: StrId) -> bool {
+    battle.tail.as_ref().and_then(|state| state.human.human.prepared.rosters.get(team as usize)).is_some_and(|r| r.contains(&class))
+}

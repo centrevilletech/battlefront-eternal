@@ -129,8 +129,12 @@ pub(crate) fn change_body(w: &mut World, character: Ref<Character>, unit: Ref<Un
     let post = post_of(w, character, unit)?;
     let s = &w.sim.store;
     let team = s.character.get(character).ok_or("no character")?.team;
-    let roster = s.spawning.teams.iter().find(|t| t.index == team).ok_or("no roster")?;
-    if !roster.classes.iter().any(|c| c.name == class && !c.hero) {
+    let allowed = match s.spawning.teams.iter().find(|t| t.index == team && !t.classes.is_empty()) {
+        Some(roster) => roster.classes.iter().any(|c| c.name == class && !c.hero),
+        // A 2004 battle keeps its rosters in the battle tail (and has no heroes).
+        None => crate::battle::f4_tail::roster_has(&w.battle, team, class),
+    };
+    if !allowed {
         return Err("not a class of his team's roster");
     }
     let u = s.unit.get(unit).ok_or("no soldier")?;
