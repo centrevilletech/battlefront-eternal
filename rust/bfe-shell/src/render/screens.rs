@@ -334,8 +334,9 @@ pub fn draw_loading<'a>(
         let size = font_pixels / dp.unit.max(1e-6);
         let size = size.min(DISK_WORD_WIDTH / text.word.width(word, 1., 0.).max(1.));
         let text_m = scale(rotate_z(disk_m, disk::TEXT_DEG.to_radians()), size);
-        let lit = text.word_colour(blink(spin, 1.));
-        for (offset, colour) in [(1., SHADOW), (0., lit)] {
+        // The blink's dim end is meant for black: over the picture it keeps half its cover.
+        let [r, g, b, a] = text.word_colour(blink(spin, 1.));
+        for (offset, colour) in [(1., SHADOW), (0., [r, g, b, 0.5 + 0.5 * a])] {
             let y = offset - text.word.height * 0.5;
             text.word.draw(batch, text_m, offset, y, word, colour, 2, 1., 0., 0.);
         }
