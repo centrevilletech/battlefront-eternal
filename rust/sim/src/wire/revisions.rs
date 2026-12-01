@@ -106,6 +106,7 @@ pub const TURRET_AIM: Kind = 37;
 pub enum Writer { Server, Client }
 
 /// The writer of a known kind; `None` for a kind this build does not know.
+/// Every kind in `SUPPORTS`, `WRITES` or `WRITES_SPACE` must have an arm here.
 pub fn writer(kind: Kind) -> Option<Writer> {
     match kind {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
@@ -864,6 +865,7 @@ mod tests {
     #[test]
     fn this_build_takes_part_in_everything_it_writes() {
         assert_eq!(Supports::read(&supports().text()).unwrap(), supports());
+        assert!(SUPPORTS.iter().all(|s| writer(s.kind).is_some()));
         for writes in [WRITES, WRITES_SPACE] {
             let table = Table::of(writes);
             assert_eq!(Table::read(&table.text()).unwrap(), table);
