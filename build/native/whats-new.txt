@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Water in Jabba's Palace and on Kamino's sea, with wading sounds and splashes
+New: Water in Jabba's Palace and on Kamino's sea with wading sounds and splashes
+New: Enhanced Battlefront II blasts throw pieces and leave smouldering wrecks
+New: Real place names and capture notices for Battlefront II command posts
 New: A countdown to your next spawn wave in online Battlefront II battles
-New: Real place names for every Battlefront II command post
-New: Loading screens follow your BF1, BF2 or Eternal theme
-Fixed: The clone commander's chain gun can be heard, and your own shots sound from your gun
-Fixed: Soldiers' feet no longer sink into the floor while they stand still
+Fixed: The clone commander's chain gun can now be heard spinning up and firing
+Fixed: Soldiers' feet stay on the ground while standing still
 Fixed: Manned Battlefront II turrets show their weapon, reticle, health and minimap
-Fixed: Spawn map labels stay in place and are never cut off
+Fixed: Parked Battlefront II vehicles sit level on the ground
