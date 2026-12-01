@@ -1,5 +1,5 @@
 //! A 2005 battle on a map with terrain: its world animation clocks (kind
-//! `WORLD_ANIM`, shared world field `0x0221`, id 0, revision 1,
+//! `WORLD_ANIM` = 35, shared world field `0x0223`, id 0, revision 1,
 //! little-endian): which of the map's animation groups place objects (the
 //! paused ones first, then the playing ones, as they apply), each with its
 //! clock (a map without terrain sends its clocks in the Space record):
