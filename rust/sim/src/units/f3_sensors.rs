@@ -1166,4 +1166,50 @@ mod shield_bubble {
         // The owner's own round never meets it.
         assert!(history.bubble_raycast_with(10.5, &Vector3::new(1.5, 1.0, 20.0), &ALONG, 100.0, Some(7), true, &mut world, &mut |_, _| true).is_none());
     }
+
+    /// A world whose combat draws fail when the unit has no bound stream, as
+    /// the native world's do (it marks the unit service failed).
+    #[derive(Default)]
+    struct Unbound {
+        draws: usize,
+    }
+    impl ImpactWorld for Unbound {
+        fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> {
+            None
+        }
+        fn impact_draw(&mut self, generator: bool) -> f64 {
+            assert!(generator, "a combat draw without a bound stream fails the world");
+            self.draws += 1;
+            0.1
+        }
+        fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+        fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+        fn impact_died(&mut self, unit: &mut Unit, _: &mut Combat) {
+            unit.alive = false;
+            unit.dead = true;
+        }
+        fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+    }
+
+    #[test]
+    fn a_chunked_droid_with_no_bound_stream_dies_and_is_pushed_without_a_draw() {
+        let defs = defs();
+        // A lethal blast with a push on a chunked droid (ChunkFrequency 0.6) whose combat has no stream.
+        let blast = BlastPacket { hit: HitPacket { damage: 5000.0, scales: [1.0; 5], shield: 1.0 }, inner: 1.0, outer: 5.0, push: 10.0, push_inner: 1.0, push_outer: 5.0 };
+        let (mut unit, mut combat) = droideka(false, 0.0);
+        combat.chunks = 0.6;
+        combat.random = false;
+        let mut w = Unbound::default();
+        combat::explode_prepared(&mut combat, &mut unit, &defs, &blast, HealthScale::Droid, &Vector3::new(0.5, 0.5, 0.5), Attacker::Null, 1.0, &mut w);
+        assert!(combat.dead && !combat.blow_apart, "dead, not blown apart");
+        assert_eq!(w.draws, 0);
+        // With its stream bound the same blast rolls (0.1 <= 0.6: blown apart).
+        let (mut unit, mut combat) = droideka(false, 0.0);
+        combat.chunks = 0.6;
+        combat.random = true;
+        let mut w = Unbound::default();
+        combat::explode_prepared(&mut combat, &mut unit, &defs, &blast, HealthScale::Droid, &Vector3::new(0.5, 0.5, 0.5), Attacker::Null, 1.0, &mut w);
+        assert!(combat.dead && combat.blow_apart);
+        assert!(w.draws >= 1);
+    }
 }

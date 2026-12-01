@@ -1485,8 +1485,9 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
         away.divide_scalar(span);
     }
     // The push is rolled before the damage: a droid the blast would push
-    // may be marked to blow apart at its death instead, unpushed.
-    if push > 0.0 && truthy(c.chunks) && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
+    // may be marked to blow apart at its death instead, unpushed. Only a combat
+    // with its bound stream rolls: an unbound draw would fail the world.
+    if push > 0.0 && truthy(c.chunks) && c.random && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
         c.blow_apart = true;
         push = 0.0;
     }
@@ -1621,7 +1622,7 @@ fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
         c.death_time = 0.0;
         c.zoom_step = 0.0;
         let air_thrown = matches!(&u.soldier, UnitBody::Soldier(s) if s.air == Some(Air::Thrown));
-        let apart = truthy(c.chunks) && !air_thrown && (c.blow_apart || world.impact_draw(c.random) <= c.chunks);
+        let apart = truthy(c.chunks) && !air_thrown && (c.blow_apart || (c.random && world.impact_draw(c.random) <= c.chunks));
         c.blow_apart = apart;
         if apart {
             world.impact_blown_apart(left, u, c);
