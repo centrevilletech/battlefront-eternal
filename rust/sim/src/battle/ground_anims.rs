@@ -149,7 +149,7 @@ mod tests {
     /// Mustafar's lava platform as its world file has it: `lava_bridge_raise`
     /// lifts it 7 m over 4 s, `lava_bridge_drop` lowers it over 3 s, both
     /// binding the one platform; the mission plays one after pausing the other.
-    fn platform() -> SpaceWorldAnims {
+    pub(super) fn platform() -> SpaceWorldAnims {
         let anims = WorldAnimations {
             clips: vec![
                 WorldAnimClip { name: "bridge_raise".into(), duration: 4.0, looping: false, local_translation: false,
@@ -302,5 +302,58 @@ mod tests {
         let (before, now) = client.transform_pair_for_instance(0).unwrap();
         assert_eq!(now[13], -7.0, "the raise starts 7 m down");
         assert_eq!(before[13], -7.0, "the tick before stood at the clip's end");
+    }
+}
+
+#[cfg(test)]
+mod call_tests {
+    use super::tests::platform;
+    use super::*;
+
+    // A mission calling every tick (a timer, an event firing again): Play on
+    // a playing group plays on, Pause on a paused one keeps it, Rewind on a
+    // paused one moves nothing; the platform rises as from one call
+    // (review finding 12).
+    #[test]
+    fn a_mission_calling_every_tick_moves_the_props_as_one_call_does() {
+        let (mut once, mut spam) = (platform(), platform());
+        let mut collision = crate::collision::CollisionOwner::new();
+        call(&mut once, "lava_bridge_raise", AnimationCall::Play);
+        for tick in 0..300 {
+            call(&mut spam, "lava_bridge_raise", AnimationCall::Play);
+            if tick > 200 {
+                call(&mut spam, "lava_bridge_drop", AnimationCall::Pause);
+            }
+            once.step(1.0 / 60.0, &mut collision.state);
+            spam.step(1.0 / 60.0, &mut collision.state);
+            assert_eq!(once.live_matrix_of("lavatrap"), spam.live_matrix_of("lavatrap"), "tick {tick}");
+        }
+        call(&mut once, "lava_bridge_raise", AnimationCall::Pause);
+        call(&mut spam, "lava_bridge_raise", AnimationCall::Pause);
+        for _ in 0..60 {
+            call(&mut spam, "lava_bridge_raise", AnimationCall::Pause);
+            call(&mut spam, "lava_bridge_raise", AnimationCall::Rewind);
+            once.step(1.0 / 60.0, &mut collision.state);
+            spam.step(1.0 / 60.0, &mut collision.state);
+            assert_eq!(once.live_matrix_of("lavatrap"), spam.live_matrix_of("lavatrap"));
+        }
+    }
+
+    // A battle with no world animations (a 2004 battle, a world not yet
+    // admitted, as a ScriptInit call meets it) answers every call false and
+    // has no clocks (review finding 12).
+    #[test]
+    fn a_battle_without_world_animations_answers_every_call_false() {
+        let mut world = World::new();
+        for made in [AnimationCall::Play, AnimationCall::Pause, AnimationCall::Rewind] {
+            assert!(!world.world_animation_call("lava_bridge_raise", made));
+        }
+        let mut clocks = vec![(1, 1, 1)];
+        assert!(!world.world_animation_clocks(&mut clocks));
+        assert!(clocks.is_empty() && world.world_animation_groups().is_empty());
+        world.battle.ground_anims = Some(Box::new(GroundAnims { anims: platform() }));
+        assert!(world.world_animation_call("LAVA_BRIDGE_RAISE", AnimationCall::Play));
+        assert!(!world.world_animation_call("no_such_group", AnimationCall::Play));
+        assert!(world.world_animation_clocks(&mut clocks) && clocks.is_empty(), "nothing placed before a tick");
     }
 }
