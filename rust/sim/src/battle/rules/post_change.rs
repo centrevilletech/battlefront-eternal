@@ -83,6 +83,16 @@ impl World {
             .and_then(|(unit, plays)| plays.or_else(|| self.sim.store.unit.get(unit)?.character));
         let mission = crate::battle::f4_connections::local_mission(&self.battle);
         let character = mission.or(tail).or(core).ok_or("no local character")?;
+        if super::hero_award::live_body(self, character).is_none() {
+            // What the battle holds for him, for the log.
+            let s = &self.sim.store;
+            let show = |u: Option<Ref<Unit>>| u.and_then(|u| s.unit.get(u).map(|b| (u.slot, b.alive, b.combat.dead, b.character.map(|c| c.slot))));
+            eprintln!("post change: character {} unit {:?} connection {:?} tail {:?} core {:?}", character.slot,
+                show(s.character.get(character).and_then(|c| c.unit)),
+                show(crate::battle::f4_connections::body_of(&self.battle, character)),
+                show(crate::battle::f4_tail::local_body(&self.battle).map(|(u, _)| u)),
+                show(crate::battle::f4_core::local_unit(&self.battle)));
+        }
         let post = self.change_unit_at_post(character, class)?;
         Ok(String::from_utf16_lossy(self.sim.strings.units(post)))
     }
