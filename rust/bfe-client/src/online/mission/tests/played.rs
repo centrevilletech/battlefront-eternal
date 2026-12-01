@@ -1094,7 +1094,8 @@ fn space_pilot_prediction_matches_real_server_at_latency() {
     let identity = ServerIdentity::load(&dir).unwrap();
     let config = ServerConfig {
         data: root.to_string_lossy().into_owned(),
-        rotation: vec!["swbf2/spa6:cw:ass".into()],
+        // BFE_SPACE_PAIR_MISSION runs it on another Space mission (default Space Mygeeto).
+        rotation: vec![std::env::var("BFE_SPACE_PAIR_MISSION").unwrap_or_else(|_| "swbf2/spa6:cw:ass".into())],
         ai: "off".into(),
         game_port: Some(0),
         discovery: false,
