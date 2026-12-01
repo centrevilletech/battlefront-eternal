@@ -628,8 +628,10 @@ pub fn read_section(bytes: &[u8]) -> Result<(Vec<Section<'_>>, usize), &'static 
 /// What a reader does with one record of a section in a match: its body when
 /// the reader takes part in the kind at the record's revision, nothing for an
 /// optional kind it skips at the revision the match advertises and for a kind
-/// the match does not name; any other revision is refused. The section's
-/// reader has already checked the record's kind, revision and extent.
+/// the match does not name that this build does not know; a kind this build
+/// knows that the match does not name, revision 0, and any other revision are
+/// refused. The section's reader has already checked the record's kind,
+/// revision and extent.
 pub fn sectioned<'a>(plan: &Plan, record: &Section<'a>) -> Result<Option<&'a [u8]>, &'static str> {
     match plan.skips(record.kind, record.revision).map_err(|_| RECORD)? {
         true => Ok(None),

@@ -2040,8 +2040,8 @@ struct Joined {
 
 /// The join matrix's check of one 2005 mission: `BFE_JOIN_ENTRY` (a rotation
 /// entry such as `swbf2/myg1:cw:con`) hosted by a real server as a host's
-/// rotation runs it, two players joined over the transport (the first on team
-/// 1, the second on team 2), each walking, turning, jumping and firing for
+/// rotation runs it, two players joined over the transport (one on team
+/// 1, one on team 2), each walking, turning, jumping and firing for
 /// `BFE_JOIN_TICKS` sixtieths (default 1800). One `JOINALL` line says, per
 /// player, whether it joined (else the refusal), any fault its receiver met,
 /// how long it lived, and whether its prediction stayed with the server (no
@@ -2069,7 +2069,7 @@ fn a_joined_player_on_each_side_plays_one_hosted_2004_battle() {
 }
 
 /// Every 2005 map can be joined: with the prepared 2005 game present
-/// (`BFE_SWBF2_PREPARED`), the first offered mission of each map is hosted on a
+/// (`BFE_SWBF2_PREPARED`), one offered mission of each map is hosted on a
 /// real server and played by a joined player on each side for 300 ticks, four
 /// maps at a time. Without the game's files (public CI) there is nothing to
 /// host and the test says so. The whole matrix (every mission, both games):

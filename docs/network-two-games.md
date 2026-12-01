@@ -116,7 +116,7 @@ The rule:
    names the revision the match advertises for that kind, and a writer never
    writes one. A record of a kind the match does not name and the client
    does not know (a newer build's addition) is skipped the same way, whole
-   and at any revision: one record a client cannot place costs that record,
+   and at any revision but 0: one record a client cannot place costs that record,
    never the client's match. A record of a kind the client knows that the
    match does not name is refused: the server's table is wrong, and a world
    without that record would be a wrong world. An own correction whose body
@@ -129,9 +129,9 @@ The rule:
    or refused like any other. Both ends take every send and receive decision
    from the one plan they computed at admission, including what a client's
    input packet may carry.
-6. Revision 0 does not exist on the wire: a table, offer, records-section
-   record, part or reliable record naming it is refused, even one its reader
-   would skip. Drafts below are unnumbered until they are written.
+6. Revision 0 does not exist on the wire: a table, offer, world field,
+   records-section record, part or reliable record naming it is refused, even
+   one its reader would skip. Drafts below are unnumbered until they are written.
 
 Both lists travel as standard padded base64 of fixed-size rows (4 bytes per
 table row: kind, revision u16, flags with bit 0 required; 5 bytes per offer
