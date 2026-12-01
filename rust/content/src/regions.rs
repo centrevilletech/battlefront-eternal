@@ -6,6 +6,11 @@ use crate::js::{js_hypot, to_number};
 use crate::three::{Matrix4, Vector3};
 use crate::value::Value;
 
+/// Maximum number of regions accepted per world region list (largest shipped map: 170 on dea1).
+pub const MAX_REGIONS: usize = 512;
+/// Maximum region name length in bytes (largest shipped map: 92 bytes on mus1).
+pub const MAX_REGION_NAME_LEN: usize = 256;
+
 #[derive(Clone, Debug)]
 pub struct BuiltRegion {
     pub kind: Option<Value>,
@@ -15,6 +20,8 @@ pub struct BuiltRegion {
     pub center: Vector3,
     /// World to the region's unit axes.
     pub inverse: Matrix4,
+    /// Conservative world-space axis-aligned bounds (`min`, `max`), None for degenerate shapes.
+    pub bounds: Option<([f64; 3], [f64; 3])>,
 }
 
 fn element(v: Option<&Value>, i: usize) -> f64 {
@@ -74,7 +81,37 @@ pub fn build_region(region: &Value) -> BuiltRegion {
     center.set_from_matrix_position(&matrix);
     let mut unit = Matrix4::make_basis(&axes[0], &axes[1], &axes[2]);
     unit.set_position(&center);
-    BuiltRegion { kind, half, radius, center, inverse: unit.inverted() }
+    let bounds = region_bounds(kind_str, &axes, &center, &half, radius);
+    BuiltRegion { kind, half, radius, center, inverse: unit.inverted(), bounds }
+}
+
+fn region_bounds(kind: Option<&str>, axes: &[Vector3; 3], center: &Vector3, half: &[f64], radius: f64) -> Option<([f64; 3], [f64; 3])> {
+    if !(center.x.is_finite() && center.y.is_finite() && center.z.is_finite()) {
+        return None;
+    }
+    let positive = |v: f64| v > 0.0 && v.is_finite();
+    let (ex, ey, ez) = match kind {
+        Some("sphere") if positive(radius) => (radius, radius, radius),
+        Some("cylinder") if positive(radius) && half.get(1).copied().is_some_and(positive) => {
+            let hy = half[1];
+            let ext = |axis_fn: fn(&Vector3) -> f64| {
+                axis_fn(&axes[0]).abs() * radius + axis_fn(&axes[1]).abs() * hy + axis_fn(&axes[2]).abs() * radius
+            };
+            (ext(|v| v.x), ext(|v| v.y), ext(|v| v.z))
+        }
+        Some("box") if (0..3).all(|i| half.get(i).copied().is_some_and(positive)) => {
+            let ext = |axis_fn: fn(&Vector3) -> f64| {
+                axis_fn(&axes[0]).abs() * half[0] + axis_fn(&axes[1]).abs() * half[1] + axis_fn(&axes[2]).abs() * half[2]
+            };
+            (ext(|v| v.x), ext(|v| v.y), ext(|v| v.z))
+        }
+        _ => return None,
+    };
+    if ex.is_finite() && ey.is_finite() && ez.is_finite() {
+        Some(([center.x - ex, center.y - ey, center.z - ez], [center.x + ex, center.y + ey, center.z + ez]))
+    } else {
+        None
+    }
 }
 
 /// `/^deathregion/i.test(name)`: ASCII case folding is exact for this
@@ -152,6 +189,9 @@ impl DamageRegion {
     /// The region's settings from its name, or None when it is no damage region.
     pub fn from_region(region: &Value) -> Option<DamageRegion> {
         let name = region.get("name").and_then(Value::as_str)?;
+        if name.len() > MAX_REGION_NAME_LEN {
+            return None;
+        }
         let mut words = name.split_ascii_whitespace();
         if !words.next()?.eq_ignore_ascii_case("damageregion") {
             return None;
@@ -181,19 +221,33 @@ impl DamageRegion {
     }
 }
 
-/// The world's damage regions (`damageRegions`), in its order.
+/// The world's damage regions (`damageRegions`), in its order, capped at [`MAX_REGIONS`].
 pub fn damage_regions(world: &Value) -> Vec<DamageRegion> {
-    world.get("damageRegions").and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(DamageRegion::from_region).collect()
+    world
+        .get("damageRegions")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .take(MAX_REGIONS)
+        .filter_map(DamageRegion::from_region)
+        .collect()
 }
 
 /// The world's named regions a mission script may make deadly (`scriptRegions`): each lower-cased name and
-/// its region, in the world's order.
+/// its region, in the world's order, capped at [`MAX_REGIONS`] and [`MAX_REGION_NAME_LEN`].
 pub fn script_regions(world: &Value) -> Vec<(String, BuiltRegion)> {
     world
         .get("scriptRegions")
         .and_then(Value::as_array)
         .unwrap_or(&[])
         .iter()
-        .filter_map(|region| Some((region.get("name").and_then(Value::as_str)?.to_ascii_lowercase(), build_region(region))))
+        .take(MAX_REGIONS)
+        .filter_map(|region| {
+            let name = region.get("name").and_then(Value::as_str)?;
+            if name.len() > MAX_REGION_NAME_LEN {
+                return None;
+            }
+            Some((name.to_ascii_lowercase(), build_region(region)))
+        })
         .collect()
 }

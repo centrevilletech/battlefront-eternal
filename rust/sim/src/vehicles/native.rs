@@ -589,6 +589,8 @@ pub struct MapRules {
     pub regions: Vec<BuiltRegion>,
     /// Battlefront II (2005): the world's damage regions, in its order.
     pub damage: Vec<bfe_content::regions::DamageRegion>,
+    /// Union world-space axis-aligned bounds of all active damage regions, for fast rejection.
+    pub damage_bounds: Option<([f64; 3], [f64; 3])>,
     /// Battlefront II (2005): the world's named regions a mission script may make deadly.
     pub named: Vec<(String, BuiltRegion)>,
     /// The named regions the mission script has made deadly (AddDeathRegion), at most [`SCRIPTED_DEATH`].
@@ -619,8 +621,25 @@ impl MapRules {
         });
         let regions = bfe_content::regions::death_regions(map).into_iter().map(|(_, built)| built).collect();
         let damage = bfe_content::regions::damage_regions(map);
+        let mut damage_bounds: Option<([f64; 3], [f64; 3])> = None;
+        for d in &damage {
+            if !(d.rate > 0.0 && d.rate.is_finite() && d.scales.iter().any(|&s| s > 0.0 && s.is_finite())) {
+                continue;
+            }
+            let Some((lo, hi)) = d.built.bounds else { continue };
+            damage_bounds = Some(match damage_bounds {
+                None => (lo, hi),
+                Some((mut u_lo, mut u_hi)) => {
+                    for k in 0..3 {
+                        u_lo[k] = min(u_lo[k], lo[k]);
+                        u_hi[k] = max(u_hi[k], hi[k]);
+                    }
+                    (u_lo, u_hi)
+                }
+            });
+        }
         let named = bfe_content::regions::script_regions(map);
-        let mut rules = MapRules { water, level: f64::NAN, kill_y, regions, damage, named, scripted: Vec::new() };
+        let mut rules = MapRules { water, level: f64::NAN, kill_y, regions, damage, damage_bounds, named, scripted: Vec::new() };
         for name in map.get("scriptedDeath").and_then(Value::as_array).unwrap_or(&[]) {
             if let Some(name) = name.as_str() {
                 rules.script_death_region(name, true);
@@ -661,14 +680,30 @@ impl MapRules {
     /// does to its kind of health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 outside them.
     /// The game hurts a body once a frame however many of them overlap, by the earliest in the world's order.
     pub fn region_damage(&self, c: &Vector3, r: f64, kind: usize) -> f64 {
+        if !(r > 0.0 && r.is_finite()) {
+            return 0.0;
+        }
+        let Some(union) = self.damage_bounds else { return 0.0 };
+        if !sphere_hits_bounds(union, c, r) {
+            return 0.0;
+        }
         for d in &self.damage {
             let rate = d.rate_for(kind);
-            if rate > 0.0 && sphere_in_region(&d.built, c, r) {
+            if rate > 0.0
+                && d.built.bounds.is_some_and(|b| sphere_hits_bounds(b, c, r))
+                && sphere_in_region(&d.built, c, r)
+            {
                 return rate;
             }
         }
         0.0
     }
+}
+
+fn sphere_hits_bounds((lo, hi): ([f64; 3], [f64; 3]), c: &Vector3, r: f64) -> bool {
+    c.x + r >= lo[0] && c.x - r <= hi[0]
+        && c.y + r >= lo[1] && c.y - r <= hi[1]
+        && c.z + r >= lo[2] && c.z - r <= hi[2]
 }
 
 /// Whether a body's sphere reaches into a region, as the 2005 game tests what a damage region holds: the
@@ -963,6 +998,31 @@ mod swbf2_region_tests {
         assert_eq!(r.region_damage(&at, 0.5, 3), 200_000.0, "vehicle must not be masked by person-only region");
         assert_eq!(r.region_damage(&at, 0.5, 0), 60.0, "earliest damaging region still wins for persons");
         assert_eq!(r.region_damage(&Vector3::new(50.0, 0.0, 0.0), 0.5, 0), 40.0, "zero-rate region must not mask later region");
+    }
+
+    #[test]
+    fn damage_bounds_match_rotated_boxes_cylinders_and_spheres() {
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let json = format!(r#"{{"damageRegions":[
+            {{"name":"damageregion damagerate=10 personscale=1","type":"box","size":[4,2,1],"matrix":[{c},0,{c},0, 0,1,0,0, -{c},0,{c},0, 10,5,20,1]}},
+            {{"name":"damageregion damagerate=30 personscale=1","type":"cylinder","size":[2,5,0],"matrix":[1,0,0,0, 0,{c},{c},0, 0,-{c},{c},0, -20,10,-15,1]}},
+            {{"name":"damageregion damagerate=20 personscale=1","type":"sphere","size":[0,0,3],"center":[0,40,0]}}]}}"#);
+        let r = rules(&json);
+        assert!(r.damage_bounds.is_some());
+        // Grid-sweep around every region and verify bounded region_damage equals brute-force sphere_in_region.
+        for &(cx, cy, cz) in &[(10.0, 5.0, 20.0), (-20.0, 10.0, -15.0), (0.0, 40.0, 0.0), (200.0, 200.0, 200.0)] {
+            for ix in -6..=6 {
+                for iy in -4..=4 {
+                    for iz in -6..=6 {
+                        let p = Vector3::new(cx + ix as f64, cy + iy as f64, cz + iz as f64);
+                        let brute = r.damage.iter()
+                            .find_map(|d| (d.rate_for(0) > 0.0 && sphere_in_region(&d.built, &p, 0.95)).then(|| d.rate_for(0)))
+                            .unwrap_or(0.0);
+                        assert_eq!(r.region_damage(&p, 0.95, 0), brute, "mismatch at {p:?}");
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -3949,3 +3949,21 @@ fn each_mode_reports_its_own_score_target_to_the_view_and_wire() {
     let (con, m) = run(6, ScriptRulesConfig::strict(27));
     assert_eq!((con, m.points_shown, m.reinforcements), (None, [false, false], [Some(120), Some(120)]));
 }
+
+#[test]
+fn setup_add_death_region_is_capped_at_runtime_limit() {
+    let mut rules = ScriptRules::new(probe_chain("regions", FIXTURE_RNG_DET), ScriptRulesConfig::strict(11)).unwrap();
+    let add = rules.vm.get_global("AddDeathRegion").unwrap();
+    let mut results = Vec::new();
+    for i in 0..crate::vehicles::native::SCRIPTED_DEATH {
+        let name = ScriptValue::String(rules.vm.intern_str(&format!("d{i}")).unwrap());
+        rules.vm.call_into(&mut rules.host, add, &[name], &mut results).unwrap();
+        assert!(matches!(results.as_slice(), [ScriptValue::Bool(true)]));
+    }
+    let extra = ScriptValue::String(rules.vm.intern_str("overflow").unwrap());
+    rules.vm.call_into(&mut rules.host, add, &[extra], &mut results).unwrap();
+    assert!(matches!(results.as_slice(), [ScriptValue::Bool(false)]), "33rd setup AddDeathRegion must fail: {results:?}");
+    assert_eq!(rules.host.setup.death_regions.len(), crate::vehicles::native::SCRIPTED_DEATH);
+    let diag = rules.host.diagnostics.errors.last().expect("limit diagnostic");
+    assert_eq!(diag.kind, DiagnosticKind::RefusedWrite);
+}
