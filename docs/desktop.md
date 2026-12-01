@@ -1207,6 +1207,18 @@ and the Python tests of the preparation and packaging tools
 OpenGL `renderer-smoke-native` job.
 No job in this repository uses a self-hosted runner.
 
+A change of documentation only (`**/*.md`, `docs/**`, `LICENSE`) runs the
+repository policy and nothing else. The Linux `x64` script
+`build/ci/linux.sh` runs as two jobs side by side: `lint` (formatting, policy,
+Clippy and its budgets, the determinism budget, the server start, the Python
+tests) and `tests` (the workspace tests). On a pull request Linux `arm64` runs
+the determinism gate, the release build and the app smoke; its full test pass
+runs on `main`. When every job passes, the run leaves an artifact
+`ci-pass-<tree>`; the release workflow skips its own test suites for a tree a
+run of this repository's own branches passed. `build/ci/quick.sh` is a short
+check for a machine with many cores before pushing: the policy, the budgets
+and the tests of the crates a branch changes.
+
 The macOS `arm64` checks are `build/ci/macos.sh` (the same lint, tests and
 server start as Linux), then the app bundle, disk image and update payload
 built and checked by `build/ci/macos-package.sh`, and a start of the packaged
@@ -1220,8 +1232,9 @@ fetches only this repository's own branches.
 `.github/workflows/release.yml` builds the native Windows (`windows-latest`
 MSVC `x64`) and Linux (`ubuntu-24.04` `x64` and `ubuntu-24.04-arm` `arm64`)
 desktop installers, dedicated server archives and update payloads with the
-pinned Rust toolchain (`1.99.0`, `--locked`), runs the native Rust and
-distribution test suites, verifies each package on its runner with
+pinned Rust toolchain (`1.99.0`, `--locked`), runs the native Rust test
+suites (unless CI already passed on the same tree) and the distribution
+tests, verifies each package on its runner with
 `build/native/check-packages.py`, and publishes the release through
 `build/publish-distribution.py`. A Windows installer without a code-signing
 certificate shows a SmartScreen warning. The same workflow builds the Mac app

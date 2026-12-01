@@ -32,9 +32,46 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # Whether the change holds more than documentation (the paths the release workflow ignores too:
+  # **/*.md, docs/**, LICENSE). A change of only those builds and tests nothing; the repository
+  # policy (no game files, the unsafe and 64-bit budget) runs here on every change all the same,
+  # as it needs no build.
+  changes:
+    name: Changes and repository policy
+    if: ${{ inputs.package_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.paths.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: More than documentation?
+        id: paths
+        run: |
+          base="$(bash build/ci/policy-base.sh)"
+          code=true
+          if [[ "${GITHUB_EVENT_NAME}" != workflow_dispatch && "${base}" != "$(git rev-parse HEAD)" ]]; then
+            changed="$(git diff --name-only "${base}" HEAD)"
+            printf '%s\n' "${changed}"
+            if [[ -n "${changed}" ]] && ! printf '%s\n' "${changed}" | grep -qvE '(\.md$|^docs/|^LICENSE$)'; then
+              code=false
+            fi
+          fi
+          echo "code=${code}"
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+
+      - name: Repository policy (budgets, game files, released battle table)
+        run: bash build/ci/policy.sh
+
+  # The workspace tests. The lint and policy steps of the same script run beside it in linux-lint:
+  # together they were a 30 minute job.
   linux:
     name: Linux Native (x86_64)
-    if: ${{ inputs.package_run_id == '' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -45,11 +82,10 @@ jobs:
       - name: Install Linux audio headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libasound2-dev alsa-utils \
-            python3-numpy python3-fonttools python3-pil
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libasound2-dev alsa-utils
 
       - name: Install Rust toolchain
-        run: bash build/ci/install-rust.sh
+        run: bash build/ci/install-rust.sh --minimal
 
       - name: Restore compiled dependencies
         id: deps
@@ -57,11 +93,8 @@ jobs:
         with:
           name: linux-x64
 
-      - name: Check generated Rust files
-        run: bash build/ci/check-generated.sh
-
-      - name: Run Linux native lint, tests, and startup checks
-        run: bash build/ci/linux.sh
+      - name: Run Linux native tests
+        run: bash build/ci/linux.sh tests
 
       - name: Save compiled dependencies
         if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
@@ -69,9 +102,54 @@ jobs:
         with:
           key: ${{ steps.deps.outputs.key }}
 
+  linux-lint:
+    name: Linux lint, budgets and server start (x86_64)
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux audio headers and the Python tests' packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libasound2-dev \
+            python3-numpy python3-fonttools python3-pil
+
+      - name: Install Rust toolchain
+        run: bash build/ci/install-rust.sh
+
+      # A cache of its own: Clippy's checks and the release build of the script runtime are not
+      # what the tests build, and two jobs cannot save under one key.
+      - name: Restore compiled dependencies
+        id: deps
+        uses: ./.github/actions/restore-cargo-deps
+        with:
+          name: linux-x64-lint
+
+      - name: Check generated Rust files
+        run: bash build/ci/check-generated.sh
+
+      - name: Run Linux native lint, budgets, server start and Python tests
+        run: bash build/ci/linux.sh lint
+
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.deps.outputs.hit != 'true'
+        uses: ./.github/actions/save-cargo-deps
+        with:
+          key: ${{ steps.deps.outputs.key }}
+
+  # On a pull request: the published-bytes determinism gate, the release build and the app smoke,
+  # which are what caught the faults only this platform had (compile errors on its types, the app
+  # on llvmpipe). Its full test pass runs on main and on a manual run: in the 111 failed runs before
+  # this split it never failed where Linux x86_64 passed, other than by the runner being lost.
   linux-arm64:
     name: Linux Native (arm64)
-    if: ${{ inputs.package_run_id == '' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -97,8 +175,8 @@ jobs:
         with:
           name: linux-arm64
 
-      - name: Run arm64 native determinism gate and workspace tests
-        run: bash build/ci/linux-arm64.sh
+      - name: Run arm64 native determinism gate (and on main the workspace tests)
+        run: bash build/ci/linux-arm64.sh ${{ github.event_name == 'pull_request' && 'gate' || 'all' }}
 
       # Before the release build, whose own dependencies no pull request could use.
       - name: Save compiled dependencies
@@ -128,7 +206,8 @@ jobs:
 
   windows:
     name: Windows Native (x86_64 MSVC)
-    if: ${{ inputs.package_run_id == '' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -164,7 +243,8 @@ jobs:
   # tests' job passed its time limit with it.
   windows-app:
     name: Windows App (x86_64 MSVC)
-    if: ${{ inputs.package_run_id == '' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -216,7 +296,8 @@ jobs:
   # from a workflow; it fetches only this repository's own branches, never a fork's code.
   macos:
     name: macOS Native (arm64)
-    if: ${{ inputs.package_run_id == '' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
     # GitHub's standard Apple silicon runner: three cores, 7 GB of memory.
     runs-on: macos-15
     timeout-minutes: 90
@@ -263,7 +344,8 @@ jobs:
   # A job of its own, beside the tests: after them it ran into the tests' time limit.
   macos-package:
     name: macOS Package (arm64)
-    if: ${{ inputs.package_run_id == '' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -306,7 +388,8 @@ jobs:
   # generated files kept as generated, and the same tokens in every formatted file.
   format-rehearsal:
     name: Formatting rehearsal (not required)
-    if: ${{ inputs.package_run_id == '' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: true
@@ -323,7 +406,8 @@ jobs:
 
   renderer-smoke-native:
     name: Native Software-GL Renderer Smoke
-    if: ${{ inputs.package_run_id == '' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -391,7 +475,8 @@ jobs:
   # hosted runners differ too much in speed.
   windows-sound-smoke:
     name: Windows Enhanced sound service smoke
-    if: ${{ inputs.package_run_id == '' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -425,6 +510,36 @@ jobs:
           name: windows-sound-smoke
           path: ${{ runner.temp }}/sound-work/*.log
           if-no-files-found: warn
+
+  # A mark that every job above passed for this tree (the files, not the commit): an artifact named
+  # ci-pass-<tree>. The release workflow looks for it and skips its own run of the same tests when a
+  # run of this workflow from a branch of this repository left it (release.yml, job tested). It
+  # carries nothing but the tree and the run.
+  passed:
+    name: CI passed
+    needs: [changes, linux, linux-lint, linux-arm64, windows, windows-app, renderer-smoke-native, windows-sound-smoke]
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The tree this run tested
+        id: tree
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          printf 'tree %s\ncommit %s\nrun %s\n' "${tree}" "${GITHUB_SHA}" "${GITHUB_RUN_ID}" > ci-pass.txt
+          cat ci-pass.txt
+          echo "tree=${tree}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-pass-${{ steps.tree.outputs.tree }}
+          path: ci-pass.txt
+          retention-days: 7
+          if-no-files-found: error
 
   # Package smoke (workflow_dispatch with package_run_id only): installs a Release run's packages as a
   # player would on clean hosted machines, starts them, runs the platform smoke on the installed
