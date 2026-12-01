@@ -813,7 +813,7 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
     let mut watched: Vec<(f64, [f64; 3], f64)> = Vec::new();
     let mut shown_apart: Vec<f64> = Vec::new();
     let (mut walk, mut stood, mut detour, mut side, mut boarded_at) = (0u32, [0.; 3], 0u32, 1.0_f64, None::<u32>);
-    let (mut drive, mut ticks, mut hull) = (0u32, 0u32, None::<(f64, f64)>);
+    let (mut drive, mut ticks) = (0u32, 0u32);
     let mut heading = String::new();
     let trace = std::env::var_os("BFE_WALKER_TRACE").is_some();
     let start = Instant::now();
@@ -857,13 +857,12 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
         if driver.receiver.own.mount.is_none() { continue; }
         boarded_at.get_or_insert(ticks);
         drive += 1;
-        hull = Some((driver.receiver.own.vehicle, driver.receiver.own.vehicle_generation));
         let fleet = &driver.replay.fleet;
         if let Some(state) = fleet.state.as_ref() {
             predicted.insert(fleet.prediction_tick as u32, state.position);
             while predicted.len() > 512 { predicted.pop_first(); }
         }
-        let (id, generation) = hull.unwrap();
+        let (id, generation) = (driver.receiver.own.vehicle, driver.receiver.own.vehicle_generation);
         let row_of = |receiver: &Receiver| receiver.active().find(|row| row[r::KIND] == f64::from(k::VEHICLE) && row[r::ID] == id && row[r::GENERATION] == generation).copied();
         if let Some(row) = row_of(&watcher.receiver) {
             let at = [row[r::POSITION], row[r::POSITION + 1], row[r::POSITION + 2]];
