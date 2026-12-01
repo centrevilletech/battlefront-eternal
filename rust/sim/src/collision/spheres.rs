@@ -54,6 +54,9 @@ pub struct Polygon {
     pub moving: bool,
     /// The moving body is a world-animated prop, not a vehicle hull.
     pub prop: bool,
+    /// The moving body is a closed, outward-oriented animated prop: contacts
+    /// use the outward face normal rather than pushing penetrated spheres deeper.
+    pub closed_prop: bool,
     /// Free for the caller (touchPolygons marks the polygons it used); false
     /// as a gather makes it.
     pub done: bool,
@@ -201,6 +204,7 @@ impl Gathered {
         p.done = false;
         p.moving = moving;
         p.prop = false;
+        p.closed_prop = false;
         p
     }
 }
@@ -455,14 +459,15 @@ pub fn sphere_bounds(center: [f64; 3], radius: f64) -> Bounds {
 fn gather_tree(s: &State, tree: usize, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, bounds: &Bounds, category: u8, out: &mut Gathered) {
     let t = &s.trees[tree];
     let prop = body.is_some_and(|b| s.bodies[b].prop);
+    let closed_prop = body.is_some_and(|b| s.bodies[b].prop_closed);
     match &s.positions[t.positions] {
-        Corners::F32(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, prop, bounds, category, out),
-        Corners::F64(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, prop, bounds, category, out),
+        Corners::F32(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, prop, closed_prop, bounds, category, out),
+        Corners::F64(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, prop, closed_prop, bounds, category, out),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, prop: bool, bounds: &Bounds, category: u8, out: &mut Gathered) {
+fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, prop: bool, closed_prop: bool, bounds: &Bounds, category: u8, out: &mut Gathered) {
     shapecast(t, &mut |node| box_intersects(node, bounds), &mut |index| {
         if !tree_mask_matches(t, index, category) { return false; }
         let (a, b, c) = corners(t, p, index);
@@ -479,6 +484,7 @@ fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f6
         let key = body.map_or_else(|| id.to_bits(), |body| body_polygon_key(body,polygons[index]));
         let polygon = out.polygon_key(id, matrix.is_some(), key);
         polygon.prop = prop;
+        polygon.closed_prop = closed_prop;
         polygon.tris.push(tri);
         false
     });

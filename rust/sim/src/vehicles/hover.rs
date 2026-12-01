@@ -422,6 +422,7 @@ mod boost_tests {
             id: 1.0,
             moving: true,
             prop,
+            closed_prop: false,
             done: false,
             tris: vec![
                 Tri { a: [-10.0, y, -10.0], b: [-10.0, y, 10.0], c: [10.0, y, 10.0], set: u32::MAX, index: 0 },
@@ -494,6 +495,7 @@ mod boost_tests {
             tree: tree as usize,
             moving: true,
             prop: true,
+            prop_closed: false,
             offset: 16777216.0,
             bounds: [-5.0, 0.0, -5.0, 5.0, 4.0, 5.0],
             matrix: id_mat,

@@ -205,8 +205,225 @@ fn inside(bounds: &crate::collision::spheres::Bounds, p: [f64; 3]) -> bool {
     (0..3).all(|k| p[k] > bounds[k] && p[k] < bounds[k + 3])
 }
 
+/// Three mutually orthogonal unit directions skewed from all world axes so
+/// interior ray casts on closed meshes avoid grazing box edges.
+const SKEW_DIRS: [[f64; 3]; 3] = [
+    [6.0 / 7.0, 2.0 / 7.0, 3.0 / 7.0],
+    [-3.0 / 7.0, 6.0 / 7.0, 2.0 / 7.0],
+    [2.0 / 7.0, -3.0 / 7.0, 6.0 / 7.0],
+];
+
+/// True when `p` (in the body's local frame) lies inside the closed,
+/// outward-oriented collision mesh `tree`: majority vote of 3 skew rays whose
+/// nearest hit faces away from the ray origin (`dot(dir, n) > 0`).
+fn point_inside_closed(
+    s: &crate::collision::State,
+    tree: usize,
+    bounds: &crate::collision::spheres::Bounds,
+    p: [f64; 3],
+    diag: f64,
+    category: u8,
+) -> bool {
+    if !inside(bounds, p) {
+        return false;
+    }
+    let mut votes = 0u32;
+    for d in SKEW_DIRS {
+        let ray = crate::collision::Ray { ox: p[0], oy: p[1], oz: p[2], dx: d[0], dy: d[1], dz: d[2] };
+        if let Some(hit) = crate::collision::tree_raycast_masked(s, tree, &ray, 1e-6, diag, category) {
+            if hit.nx * d[0] + hit.ny * d[1] + hit.nz * d[2] > 0.0 {
+                votes += 1;
+            }
+        }
+    }
+    votes >= 2
+}
+
+/// Distance from an interior point `start` along unit direction `dir` to the
+/// exterior shell of a closed mesh (stepping through internal ribs if any).
+fn ray_exit_dist(
+    s: &crate::collision::State,
+    tree: usize,
+    bounds: &crate::collision::spheres::Bounds,
+    start: [f64; 3],
+    dir: [f64; 3],
+    diag: f64,
+    category: u8,
+) -> Option<f64> {
+    let mut cur = start;
+    let mut total = 0.0;
+    for _ in 0..8 {
+        let ray = crate::collision::Ray { ox: cur[0], oy: cur[1], oz: cur[2], dx: dir[0], dy: dir[1], dz: dir[2] };
+        let hit = crate::collision::tree_raycast_masked(s, tree, &ray, 1e-6, diag, category)?;
+        total += hit.distance;
+        let step = hit.distance + 1e-3;
+        cur = [cur[0] + dir[0] * step, cur[1] + dir[1] * step, cur[2] + dir[2] * step];
+        if hit.nx * dir[0] + hit.ny * dir[1] + hit.nz * dir[2] > 0.0
+            && !point_inside_closed(s, tree, bounds, cur, diag, category)
+        {
+            return Some(total);
+        }
+    }
+    None
+}
+
+/// Finds a local-space point inside a closed prop along the vertical column
+/// `[anchor.y + y_lo, anchor.y + y_hi]`: tests `probes` first, then casts a
+/// downward ray across the column so even a very thin closed slab straddled
+/// between probe heights is caught.
+#[allow(clippy::too_many_arguments)]
+fn find_closed_probe(
+    s: &crate::collision::State,
+    tree: usize,
+    bounds: &crate::collision::spheres::Bounds,
+    anchor: [f64; 3],
+    y_lo: f64,
+    y_hi: f64,
+    probes: &[f64],
+    diag: f64,
+    category: u8,
+) -> Option<[f64; 3]> {
+    for &h in probes {
+        let probe = [anchor[0], anchor[1] + h, anchor[2]];
+        if point_inside_closed(s, tree, bounds, probe, diag, category) {
+            return Some(probe);
+        }
+    }
+    let bot = anchor[1] + y_lo;
+    let top = anchor[1] + y_hi;
+    if top > bot && bot < bounds[4] && top > bounds[1]
+        && anchor[0] > bounds[0] && anchor[0] < bounds[3]
+        && anchor[2] > bounds[2] && anchor[2] < bounds[5]
+    {
+        let ray = crate::collision::Ray {
+            ox: anchor[0], oy: top, oz: anchor[2],
+            dx: 0.0, dy: -1.0, dz: 0.0,
+        };
+        if let Some(hit) = crate::collision::tree_raycast_masked(s, tree, &ray, 1e-6, top - bot, category) {
+            if hit.ny > 0.5 {
+                let probe = [anchor[0], hit.py - 0.02, anchor[2]];
+                if point_inside_closed(s, tree, bounds, probe, diag, category) {
+                    return Some(probe);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Nearest way out of a closed, outward-oriented prop from inside `probe`,
+/// returning `(new_anchor_local, lifted_to_deck)`. `+Y` (onto the deck) wins
+/// ties when `allow_top` is true.
+#[allow(clippy::too_many_arguments)]
+fn exit_closed(
+    s: &crate::collision::State,
+    tree: usize,
+    bounds: &crate::collision::spheres::Bounds,
+    anchor: [f64; 3],
+    probe: [f64; 3],
+    radius: f64,
+    allow_top: bool,
+    top_margin: f64,
+    diag: f64,
+    category: u8,
+) -> ([f64; 3], bool) {
+    let mut best_cost = f64::INFINITY;
+    let mut best_pos = anchor;
+    let mut best_top = false;
+    if allow_top {
+        if let Some(d) = ray_exit_dist(s, tree, bounds, probe, [0.0, 1.0, 0.0], diag, category) {
+            let top_y = probe[1] + d + top_margin;
+            let cost = v8math::max(0.0, top_y - anchor[1]);
+            best_cost = cost;
+            best_pos = [anchor[0], top_y, anchor[2]];
+            best_top = true;
+        }
+    }
+    for dir in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+        if let Some(d) = ray_exit_dist(s, tree, bounds, probe, dir, diag, category) {
+            let shift = d + radius + 0.05;
+            if shift < best_cost {
+                best_cost = shift;
+                best_pos = [anchor[0] + dir[0] * shift, anchor[1], anchor[2] + dir[2] * shift];
+                best_top = false;
+            }
+        }
+    }
+    if best_cost.is_finite() {
+        (best_pos, best_top)
+    } else {
+        let out = way_out(bounds, anchor, radius + 0.05, allow_top, bounds[4] + top_margin);
+        (out, allow_top && out[1] > anchor[1])
+    }
+}
+
+/// When a moving prop sweeps upward past an entity (either an open shell like
+/// Mustafar's catwalk or a thin closed bridge jumping more than its thickness
+/// in one tick), finds the crossed floor point in local space.
+fn swept_floor_rescue(
+    s: &crate::collision::State,
+    tree: usize,
+    was_local: [f64; 3],
+    now_local: [f64; 3],
+    category: u8,
+) -> Option<[f64; 3]> {
+    if !(now_local[1] < was_local[1] - 1e-4) {
+        return None;
+    }
+    let start = [was_local[0], was_local[1] + 0.35, was_local[2]];
+    let end = [now_local[0], now_local[1] - 0.05, now_local[2]];
+    let (dx, dy, dz) = (end[0] - start[0], end[1] - start[1], end[2] - start[2]);
+    let len = v8math::hypot3(dx, dy, dz);
+    if !(len > 1e-6) {
+        return None;
+    }
+    let ray = crate::collision::Ray {
+        ox: start[0], oy: start[1], oz: start[2],
+        dx: dx / len, dy: dy / len, dz: dz / len,
+    };
+    let hit = crate::collision::tree_raycast_masked(s, tree, &ray, 0.0, len, category)?;
+    if hit.ny.abs() > 0.65 && hit.py <= was_local[1] + 0.25 && hit.py >= now_local[1] - 0.05 {
+        Some([hit.px, hit.py, hit.pz])
+    } else {
+        None
+    }
+}
+
+/// Orientation quaternion for a deployed item upright on `up`, facing `yaw`.
+fn item_turn(up: [f64; 3], yaw: f64) -> [f64; 4] {
+    let mut fwd = [v8math::sin(yaw), 0.0, v8math::cos(yaw)];
+    let dot = fwd[0] * up[0] + fwd[1] * up[1] + fwd[2] * up[2];
+    fwd = [fwd[0] - dot * up[0], fwd[1] - dot * up[1], fwd[2] - dot * up[2]];
+    let mut flen = v8math::hypot3(fwd[0], fwd[1], fwd[2]);
+    if flen < 1e-4 {
+        fwd = [-up[2] * up[0], -up[2] * up[1], 1.0 - up[2] * up[2]];
+        flen = v8math::hypot3(fwd[0], fwd[1], fwd[2]);
+    }
+    if flen > 0.0 {
+        fwd = [fwd[0] / flen, fwd[1] / flen, fwd[2] / flen];
+    }
+    let mut right = [
+        up[1] * fwd[2] - up[2] * fwd[1],
+        up[2] * fwd[0] - up[0] * fwd[2],
+        up[0] * fwd[1] - up[1] * fwd[0],
+    ];
+    let rlen = v8math::hypot3(right[0], right[1], right[2]);
+    if rlen > 0.0 {
+        right = [right[0] / rlen, right[1] / rlen, right[2] / rlen];
+    }
+    let mut m = three::Matrix4::default();
+    m.make_basis(
+        &three::Vector3::new(right[0], right[1], right[2]),
+        &three::Vector3::new(up[0], up[1], up[2]),
+        &three::Vector3::new(fwd[0], fwd[1], fwd[2]),
+    );
+    let mut q = three::Quaternion::default();
+    q.set_from_rotation_matrix(&m);
+    [q.x, q.y, q.z, q.w]
+}
+
 fn body_active(world: &mut World, kernel: u32) -> bool {
-    let w_idx = crate::units::f3::collision_world_in(&world.units);
+    let w_idx = crate::units::f3::try_collision_world_in(&world.units).unwrap_or(0);
     if let Some(scene) = world.collision.state.worlds.get(w_idx) {
         if let Some(order) = scene.order.iter().position(|&slot| slot == kernel) {
             return world.movement.flags_mut()[order] != 0;
@@ -215,11 +432,15 @@ fn body_active(world: &mut World, kernel: u32) -> bool {
     world.collision.body_enabled(kernel)
 }
 
-/// After the tick's world animation step: wakes sleeping ground vehicles near
-/// any moved animated prop so their suspension, legs and wall probes respond,
-/// and puts a ground vehicle out of a moved prop it cannot rest atop (such as
-/// a narrow rising sea gate) or penetrated during a single-tick jump. Nothing
-/// runs in a battle without world animations.
+/// After the tick's world animation step:
+/// - wakes sleeping ground vehicles near moved props and puts ground vehicles
+///   out of narrow rising walls/gates or wide jumping platforms;
+/// - puts standing soldiers and droidekas out of closed props that jumped onto
+///   them (onto the deck when nearest, else out the nearest side) and rescues
+///   them onto floors that swept upward through their feet;
+/// - carries landed deployed items resting on a moved prop and puts any other
+///   item out of a jumping prop.
+/// Nothing runs in a battle without world animations.
 pub(crate) fn put_out_in(world: &mut World) {
     let moved_props: Vec<(u32, crate::collision::spheres::Bounds, [f64; 16], [f64; 16], [f64; 16])> = {
         let anims = match (world.space.as_deref(), world.battle.ground_anims.as_deref()) {
@@ -238,11 +459,34 @@ pub(crate) fn put_out_in(world: &mut World) {
         }
         list
     };
+    if moved_props.is_empty() {
+        return;
+    }
+    let space_seated: Vec<crate::store::Ref<crate::gen::Unit>> = match world.space.as_deref() {
+        Some(space) => space
+            .fighters
+            .iter()
+            .filter(|f| f.alive)
+            .flat_map(|f| std::iter::once(f.pilot).chain(f.gunners))
+            .flatten()
+            .filter_map(|crew| world.sim.store.owner_snapshot.get(crew.owner).map(|s| s.source_unit))
+            .collect(),
+        None => Vec::new(),
+    };
     let mut moved_hulls = Vec::new();
     for (kernel, bounds, prev_matrix, live_matrix, live_inverse) in moved_props {
         if !body_active(world, kernel) {
             continue;
         }
+        let Some((tree, prop_closed)) = world
+            .collision
+            .state
+            .bodies
+            .get(kernel as usize)
+            .map(|b| (b.tree, b.prop_closed))
+        else {
+            continue;
+        };
         let prev_mat = three::Matrix4 { elements: prev_matrix };
         let live_mat = three::Matrix4 { elements: live_matrix };
         if prev_mat.determinant() == 0.0 || live_mat.determinant() == 0.0 {
@@ -255,6 +499,9 @@ pub(crate) fn put_out_in(world: &mut World) {
         let [min_x, min_y, min_z, max_x, max_y, max_z] = bounds;
         let wx = max_x - min_x;
         let wz = max_z - min_z;
+        let diag = v8math::hypot3(wx, max_y - min_y, wz) + 4.0;
+
+        // 1. Ground vehicles.
         for slot in 0..world.sim.store.vehicle.slots() {
             let Some((r, vehicle)) = world.sim.store.vehicle.at_mut(slot) else { continue };
             // A craft in flight meets a moving ship by its own flight rules.
@@ -290,11 +537,6 @@ pub(crate) fn put_out_in(world: &mut World) {
             } else {
                 continue;
             }
-            // A hull that was already inside the prop (a parked craft in a
-            // moving ship's hangar) is left alone.
-            if inside(&bounds, was_local) {
-                continue;
-            }
             let horiz_over = now_local[0] > min_x - reach
                 && now_local[0] < max_x + reach
                 && now_local[2] > min_z - reach
@@ -304,8 +546,12 @@ pub(crate) fn put_out_in(world: &mut World) {
             let wide_top = wx >= 2.0 * reach && wz >= 2.0 * reach;
             if !wide_top {
                 // Narrow wall or gate: never balance a hull atop a thin blade
-                // nor let the gate rise through its belly.
-                if horiz_over && hull_bot < max_y + hover_pad + 0.25 && hull_top > min_y {
+                // nor let the gate rise or jump through its belly.
+                if (prop_closed || !inside(&bounds, was_local))
+                    && horiz_over
+                    && hull_bot < max_y + hover_pad + 0.25
+                    && hull_top > min_y
+                {
                     let out = local(&now, way_out(&bounds, now_local, reach + 0.15, false, 0.0));
                     vehicle.position = out;
                     vehicle.previous = out;
@@ -313,16 +559,257 @@ pub(crate) fn put_out_in(world: &mut World) {
                     vehicle.sleeping = Some(false);
                     moved_hulls.push(r);
                 }
-            } else if horiz_over && hull_bot < max_y - 0.1 && hull_top > min_y + 0.1 {
-                // Wide platform or bridge that jumped into the hull: put onto
-                // the deck when nearest, else past the nearest side.
-                let deck_y = max_y - v_min_y + hover_pad + 0.05;
-                let out = local(&now, way_out(&bounds, now_local, reach + 0.15, true, deck_y));
-                vehicle.position = out;
-                vehicle.previous = out;
-                vehicle.velocity = [0.0; 3];
-                vehicle.sleeping = Some(false);
-                moved_hulls.push(r);
+            } else {
+                let mut placed: Option<[f64; 3]> = None;
+                if prop_closed {
+                    let mid_y = 0.5 * (v_min_y + v_max_y);
+                    if let Some(probe) = find_closed_probe(
+                        &world.collision.state,
+                        tree,
+                        &bounds,
+                        now_local,
+                        v_min_y,
+                        v_max_y,
+                        &[0.0, v_min_y + 0.05, mid_y, v_max_y - 0.1],
+                        diag,
+                        bfe_content::collision::mask::VEHICLE,
+                    ) {
+                        let (out_local, _) = exit_closed(
+                            &world.collision.state,
+                            tree,
+                            &bounds,
+                            now_local,
+                            probe,
+                            reach + 0.15,
+                            true,
+                            -v_min_y + hover_pad + 0.05,
+                            diag,
+                            bfe_content::collision::mask::VEHICLE,
+                        );
+                        placed = Some(local(&now, out_local));
+                    }
+                }
+                if placed.is_none() {
+                    let was_bot = [was_local[0], was_local[1] + v_min_y, was_local[2]];
+                    let now_bot = [now_local[0], now_local[1] + v_min_y, now_local[2]];
+                    if let Some(hit) = swept_floor_rescue(
+                        &world.collision.state,
+                        tree,
+                        was_bot,
+                        now_bot,
+                        bfe_content::collision::mask::VEHICLE,
+                    ) {
+                        placed = Some(local(&now, [hit[0], hit[1] - v_min_y + hover_pad + 0.05, hit[2]]));
+                    }
+                }
+                if let Some(out) = placed {
+                    vehicle.position = out;
+                    vehicle.previous = out;
+                    vehicle.velocity = [0.0; 3];
+                    vehicle.sleeping = Some(false);
+                    moved_hulls.push(r);
+                }
+            }
+        }
+
+        // 2. Soldiers and droidekas on foot.
+        const SOLDIER_RADIUS: f64 = 0.57;
+        const SOLDIER_PROBES: [f64; 5] = [0.005, 0.18, 0.57, 1.15, 1.48];
+        for slot in 0..world.sim.store.unit.slots() {
+            let Some((r, unit)) = world.sim.store.unit.at_mut(slot) else { continue };
+            if unit.removed || !unit.alive || unit.combat.dead || unit.seat.is_some() {
+                continue;
+            }
+            if !space_seated.is_empty() && space_seated.contains(&r) {
+                continue;
+            }
+            let feet = match &unit.soldier {
+                crate::gen::UnitBody::Soldier(s) => s.position,
+                crate::gen::UnitBody::Droideka(d) => d.position,
+            };
+            let was_local = local(&was, feet);
+            let now_local = local(&now_inverse, feet);
+            let near = |p: [f64; 3]| {
+                p[0] > min_x - 1.5
+                    && p[0] < max_x + 1.5
+                    && p[2] > min_z - 1.5
+                    && p[2] < max_z + 1.5
+                    && p[1] > min_y - 2.5
+                    && p[1] < max_y + 2.5
+            };
+            if !near(now_local) && !near(was_local) {
+                continue;
+            }
+            let mut placed: Option<([f64; 3], bool)> = None;
+            if prop_closed {
+                if let Some(probe) = find_closed_probe(
+                    &world.collision.state,
+                    tree,
+                    &bounds,
+                    now_local,
+                    0.0,
+                    1.65,
+                    &SOLDIER_PROBES,
+                    diag,
+                    bfe_content::collision::mask::SOLDIER,
+                ) {
+                    let (out_local, to_deck) = exit_closed(
+                        &world.collision.state,
+                        tree,
+                        &bounds,
+                        now_local,
+                        probe,
+                        SOLDIER_RADIUS,
+                        true,
+                        0.02,
+                        diag,
+                        bfe_content::collision::mask::SOLDIER,
+                    );
+                    placed = Some((local(&now, out_local), to_deck));
+                }
+            }
+            if placed.is_none() {
+                if let Some(hit) = swept_floor_rescue(
+                    &world.collision.state,
+                    tree,
+                    was_local,
+                    now_local,
+                    bfe_content::collision::mask::SOLDIER,
+                ) {
+                    placed = Some((local(&now, [hit[0], hit[1] + 0.02, hit[2]]), true));
+                }
+            }
+            if let Some((out, to_deck)) = placed {
+                let jump_dist = v8math::hypot3(out[0] - feet[0], out[1] - feet[1], out[2] - feet[2]);
+                match &mut unit.soldier {
+                    crate::gen::UnitBody::Soldier(s) => {
+                        s.position = out;
+                        s.settled = out;
+                        if jump_dist >= 0.5 {
+                            s.previous = out;
+                            s.velocity = [0.0; 3];
+                        } else {
+                            s.velocity[1] = v8math::max(s.velocity[1], 0.0);
+                        }
+                        if to_deck {
+                            s.grounded = true;
+                            s.air = None;
+                        }
+                    }
+                    crate::gen::UnitBody::Droideka(d) => {
+                        d.position = out;
+                        d.settled = out;
+                        if jump_dist >= 0.5 {
+                            d.previous = out;
+                            d.velocity = [0.0; 3];
+                        } else {
+                            d.velocity[1] = v8math::max(d.velocity[1], 0.0);
+                        }
+                        if to_deck {
+                            d.grounded = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Deployed items (mines, bombs, dispensers): carry items resting on
+        //    this prop and put any other item out of a jumping prop.
+        for slot in 0..world.sim.store.item.slots() {
+            let Some((_, item)) = world.sim.store.item.at_mut(slot) else { continue };
+            if item.gone == Some(true) || item.carrier.is_some() {
+                continue;
+            }
+            let pad = item.radius + 1.0;
+            let was_local = local(&was, item.position);
+            let now_local = local(&now_inverse, item.position);
+            let near = |p: [f64; 3]| {
+                p[0] > min_x - pad
+                    && p[0] < max_x + pad
+                    && p[2] > min_z - pad
+                    && p[2] < max_z + pad
+                    && p[1] > min_y - pad
+                    && p[1] < max_y + pad
+            };
+            if !near(was_local) && !near(now_local) {
+                continue;
+            }
+            if item.landed && near(was_local) {
+                let up_local = crate::collision::transform_direction(&was, item.up);
+                let reach = v8math::max(0.35, item.radius + 0.25);
+                let ray = crate::collision::Ray {
+                    ox: was_local[0] + up_local[0] * 0.05,
+                    oy: was_local[1] + up_local[1] * 0.05,
+                    oz: was_local[2] + up_local[2] * 0.05,
+                    dx: -up_local[0],
+                    dy: -up_local[1],
+                    dz: -up_local[2],
+                };
+                if crate::collision::tree_raycast_masked(
+                    &world.collision.state,
+                    tree,
+                    &ray,
+                    0.0,
+                    reach,
+                    bfe_content::collision::mask::ORDNANCE,
+                )
+                .is_some()
+                {
+                    let new_pos = local(&now, was_local);
+                    let new_up = crate::collision::transform_direction(&now, up_local);
+                    let fwd_local = crate::collision::transform_direction(
+                        &was,
+                        [v8math::sin(item.yaw), 0.0, v8math::cos(item.yaw)],
+                    );
+                    let new_fwd = crate::collision::transform_direction(&now, fwd_local);
+                    item.previous = item.position;
+                    item.position = new_pos;
+                    item.up = new_up;
+                    item.yaw = v8math::atan2(new_fwd[0], new_fwd[2]);
+                    if item.turn.is_some() {
+                        item.turn = Some(item_turn(new_up, item.yaw));
+                    }
+                    continue;
+                }
+            }
+            let margin = item.radius * 0.3 + 0.02;
+            let mut placed: Option<[f64; 3]> = None;
+            if prop_closed
+                && point_inside_closed(
+                    &world.collision.state,
+                    tree,
+                    &bounds,
+                    now_local,
+                    diag,
+                    bfe_content::collision::mask::ORDNANCE,
+                )
+            {
+                let (out_local, _) = exit_closed(
+                    &world.collision.state,
+                    tree,
+                    &bounds,
+                    now_local,
+                    now_local,
+                    item.radius,
+                    true,
+                    margin,
+                    diag,
+                    bfe_content::collision::mask::ORDNANCE,
+                );
+                placed = Some(local(&now, out_local));
+            } else if let Some(hit) = swept_floor_rescue(
+                &world.collision.state,
+                tree,
+                was_local,
+                now_local,
+                bfe_content::collision::mask::ORDNANCE,
+            ) {
+                placed = Some(local(&now, [hit[0], hit[1] + margin, hit[2]]));
+            }
+            if let Some(out) = placed {
+                item.position = out;
+                item.previous = out;
+                item.velocity = [0.0; 3];
             }
         }
     }
@@ -565,5 +1052,187 @@ mod call_tests {
         assert!(!world.world_animation_call("no_such_group", AnimationCall::Play));
         // Played, not yet stepped: nothing placed, nothing published yet.
         assert!(world.world_animation_clocks(&mut clocks) && clocks.is_empty());
+    }
+
+    #[test]
+    fn jumping_prop_puts_soldiers_droidekas_vehicles_and_items_out_and_carries_items() {
+        use crate::collision::Body;
+        use crate::gen::{Droideka, Soldier, Unit, UnitBody, Vehicle};
+        use crate::space::world_anim::AnimatedObject;
+        use bfe_content::bvh::{build as build_bvh, Positions};
+        use bfe_content::install::CollisionKernel;
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimClip, WorldAnimGroup, WorldAnimKey, WorldAnimations};
+        use three::Matrix4;
+
+        let make_box_mesh = |lo: [f32; 3], hi: [f32; 3]| -> (Vec<f32>, Vec<u32>) {
+            let pos = vec![
+                lo[0], lo[1], lo[2], hi[0], lo[1], lo[2], hi[0], hi[1], lo[2], lo[0], hi[1], lo[2],
+                lo[0], lo[1], hi[2], hi[0], lo[1], hi[2], hi[0], hi[1], hi[2], lo[0], hi[1], hi[2],
+            ];
+            let idx = vec![
+                0, 2, 1, 0, 3, 2,
+                4, 5, 6, 4, 6, 7,
+                0, 1, 5, 0, 5, 4,
+                2, 7, 6, 2, 3, 7,
+                0, 4, 7, 0, 7, 3,
+                1, 2, 6, 1, 6, 5,
+            ];
+            (pos, idx)
+        };
+        let setup_world = |pos: &[f32], idx: &[u32], lo: [f64; 3], hi: [f64; 3], from: [f64; 3], to: [f64; 3]| -> Box<World> {
+            let mut world = World::new();
+            let empty_pos = world.collision.positions(&[]);
+            let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
+            let empty_tree = world.collision.tree(empty_pos, &[], &empty_bvh);
+            let wid = world.collision.world_new(empty_tree, -1, -1);
+            let p_id = world.collision.positions(pos);
+            let bvh = build_bvh(Positions::F32(pos), idx);
+            let tree = world.collision.tree(p_id, idx, &bvh);
+            let closed = crate::collision::mesh_is_closed_outward(pos, idx);
+            let id = Matrix4::default().elements;
+            let body = world.collision.state.bodies.len() as u32;
+            let local_bounds = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
+            world.collision.state.bodies.push(Body {
+                tree: tree as usize,
+                moving: true,
+                prop: true,
+                prop_closed: closed,
+                offset: 16777216.0,
+                bounds: local_bounds,
+                matrix: id,
+                inverse: id,
+            });
+            world.collision.state.worlds[wid as usize].order.push(body);
+            world.collision.state.worlds[wid as usize].version += 1;
+            world.collision.enable_body(body, true);
+            world.movement.flags_mut()[0] = 1;
+            let clip = WorldAnimClip {
+                name: "jump".into(),
+                duration: 1.0,
+                looping: false,
+                local_translation: false,
+                positions: vec![
+                    WorldAnimKey { time: 0.0, value: from, kind: 1, tangents: [0.0; 6] },
+                    WorldAnimKey { time: 1.0, value: to, kind: 1, tangents: [0.0; 6] },
+                ],
+                rotations: vec![WorldAnimKey { time: 0.0, value: [0.0; 3], kind: 1, tangents: [0.0; 6] }],
+            };
+            let anims = WorldAnimations {
+                clips: vec![clip],
+                groups: vec![WorldAnimGroup {
+                    name: "move".into(),
+                    default_on: false,
+                    stop_when_controlled: false,
+                    disable_hierarchies: false,
+                    bindings: vec![WorldAnimBinding { clip: "jump".into(), object: "prop".into() }],
+                }],
+                hierarchies: vec![],
+            };
+            let obj = AnimatedObject {
+                name: "prop".into(),
+                prop_instance: 0,
+                base_matrix: id,
+                base_inverse: id,
+                prev_matrix: id,
+                live_matrix: id,
+                live_inverse: id,
+                bodies: [Some((body, local_bounds)), None, None],
+            };
+            world.battle.ground_anims = Some(Box::new(GroundAnims { anims: SpaceWorldAnims::build(&anims, vec![obj]) }));
+            world
+        };
+        let add_soldier = |world: &mut World, pos: [f64; 3]| {
+            let mut s = Soldier::default();
+            (s.position, s.previous, s.settled) = (pos, pos, pos);
+            let mut u = Unit::default();
+            u.alive = true;
+            u.soldier = UnitBody::Soldier(s);
+            world.sim.store.unit.insert(u)
+        };
+        let add_droideka = |world: &mut World, pos: [f64; 3]| {
+            let mut d = Droideka::default();
+            (d.position, d.previous, d.settled) = (pos, pos, pos);
+            let mut u = Unit::default();
+            u.alive = true;
+            u.soldier = UnitBody::Droideka(d);
+            world.sim.store.unit.insert(u)
+        };
+        let jump_prop = |world: &mut World, to: [f64; 3]| {
+            let g = world.battle.ground_anims.as_mut().unwrap();
+            let obj = &mut g.anims.objects[0];
+            obj.prev_matrix = obj.live_matrix;
+            let mut m = Matrix4::default();
+            m.elements[12] = to[0];
+            m.elements[13] = to[1];
+            m.elements[14] = to[2];
+            let mut inv = m;
+            inv.invert();
+            obj.live_matrix = m.elements;
+            obj.live_inverse = inv.elements;
+            let b = &mut world.collision.state.bodies[0];
+            b.matrix = obj.live_matrix;
+            b.inverse = obj.live_inverse;
+            b.bounds = crate::collision::spheres::box_apply_matrix4(&obj.bodies[0].unwrap().1, &obj.live_matrix);
+            put_out_in(world);
+        };
+
+        // 1. Thin closed bridge (6 x 0.34 x 6 m) jumps horizontally onto a
+        //    soldier, droideka, vehicle and deployed item: deck is nearest, so
+        //    all four land cleanly on top (y >= 0.0).
+        let (bpos, bidx) = make_box_mesh([-3.0, -0.34, -3.0], [3.0, 0.0, 3.0]);
+        let mut w1 = setup_world(&bpos, &bidx, [-3.0, -0.34, -3.0], [3.0, 0.0, 3.0], [-10.0, 0.0, 0.0], [0.0; 3]);
+        jump_prop(&mut w1, [-10.0, 0.0, 0.0]);
+        let s_ref = add_soldier(&mut w1, [0.0, -0.20, 0.0]);
+        let d_ref = add_droideka(&mut w1, [1.0, -0.20, 0.0]);
+        let mut v = Vehicle::default();
+        v.alive = true;
+        v.position = [-1.0, -0.15, 0.0];
+        v.previous = v.position;
+        v.size = [2.0, 1.5, 2.0];
+        v.bounds_min = [-1.0, -0.5, -1.0];
+        v.bounds_max = [1.0, 1.0, 1.0];
+        v.hover = 0.5;
+        let v_ref = w1.sim.store.vehicle.insert(v);
+        let i_slot = w1.place_test_item([0.0, -0.15, 1.0]).unwrap();
+        jump_prop(&mut w1, [0.0, 0.0, 0.0]);
+        let UnitBody::Soldier(s_after) = &w1.sim.store.unit.get(s_ref).unwrap().soldier else { unreachable!() };
+        let UnitBody::Droideka(d_after) = &w1.sim.store.unit.get(d_ref).unwrap().soldier else { unreachable!() };
+        let v_after = w1.sim.store.vehicle.get(v_ref).unwrap();
+        let i_after = w1.item_position(i_slot).unwrap();
+        assert!(s_after.position[1] >= 0.0 && s_after.grounded, "soldier on bridge deck: {:?}", s_after.position);
+        assert!(d_after.position[1] >= 0.0 && d_after.grounded, "droideka on bridge deck: {:?}", d_after.position);
+        assert!(v_after.position[1] >= 0.5, "vehicle on bridge deck: {:?}", v_after.position);
+        assert!(i_after[1] >= 0.0, "deployed item on bridge deck: {i_after:?}");
+
+        // 2. Narrow tall closed gate (16 x 8 x 1 m) jumps onto a standing
+        //    soldier near its base: side exit is nearest, so soldier exits
+        //    cleanly past |z| >= 0.5 + 0.57.
+        let (gpos, gidx) = make_box_mesh([-8.0, 0.0, -0.5], [8.0, 8.0, 0.5]);
+        let mut w2 = setup_world(&gpos, &gidx, [-8.0, 0.0, -0.5], [8.0, 8.0, 0.5], [0.0, -9.0, 0.0], [0.0; 3]);
+        jump_prop(&mut w2, [0.0, -9.0, 0.0]);
+        let s2 = add_soldier(&mut w2, [0.0, 0.2, 0.1]);
+        jump_prop(&mut w2, [0.0, 0.0, 0.0]);
+        let UnitBody::Soldier(s2_after) = &w2.sim.store.unit.get(s2).unwrap().soldier else { unreachable!() };
+        assert!(s2_after.position[2].abs() >= 1.07, "soldier pushed cleanly outside gate side: {:?}", s2_after.position);
+
+        // 3. Open inverted-normal catwalk (n_y = -1.0, like Mustafar's
+        //    lavatrap): soldier and deployed mine stand on it; a single-tick
+        //    +4 m jump rescues the soldier onto the raised deck and carries
+        //    the mine with it, and a subsequent -2 m drop keeps the mine riding.
+        let fpos = vec![-5.0f32, -1.0, -5.0,  5.0, -1.0, -5.0,  5.0, -1.0, 5.0, -5.0, -1.0, 5.0];
+        let fidx = vec![0u32, 1, 2, 0, 2, 3];
+        let mut w3 = setup_world(&fpos, &fidx, [-5.0, -1.0, -5.0], [5.0, -1.0, 5.0], [0.0, -4.0, 0.0], [0.0; 3]);
+        jump_prop(&mut w3, [0.0, -4.0, 0.0]);
+        let s3 = add_soldier(&mut w3, [0.0, -5.0, 0.0]);
+        let m3 = w3.place_test_item([1.0, -4.95, 0.0]).unwrap();
+        jump_prop(&mut w3, [0.0, 0.0, 0.0]);
+        let UnitBody::Soldier(s3_after) = &w3.sim.store.unit.get(s3).unwrap().soldier else { unreachable!() };
+        let m3_up = w3.item_position(m3).unwrap();
+        assert!(s3_after.position[1] >= -1.0 && s3_after.position[1] <= -0.9 && s3_after.grounded,
+            "soldier rescued onto raised open catwalk: {:?}", s3_after.position);
+        assert!((m3_up[1] - -0.95).abs() < 1e-6, "mine carried up with catwalk: {m3_up:?}");
+        jump_prop(&mut w3, [0.0, -2.0, 0.0]);
+        let m3_down = w3.item_position(m3).unwrap();
+        assert!((m3_down[1] - -2.95).abs() < 1e-6, "mine carried down with catwalk: {m3_down:?}");
     }
 }

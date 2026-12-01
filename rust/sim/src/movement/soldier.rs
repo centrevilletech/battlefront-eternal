@@ -1120,11 +1120,23 @@ impl Mover {
                 let polygon = &mut scene.polygons_mut()[p];
                 polygon.done = true;
                 let moving = polygon.moving;
-                let mut surface = V3::from(scene.triangle_normal(p, t));
+                let closed_prop = polygon.closed_prop;
+                let outward = V3::from(scene.triangle_normal(p, t));
+                let mut surface = outward;
                 let mut contact_normal;
+                let mut depth = part.r - distance;
                 if distance >= 1e-4 {
                     contact_normal = V3::sub(c, point);
                     contact_normal.divide_scalar(distance);
+                    if closed_prop && contact_normal.dot(outward) < -0.5 {
+                        // Sphere centre sits on the inside of a closed moving
+                        // prop's face: push out through the outward side
+                        // instead of pulling deeper into the prop.
+                        contact_normal = outward;
+                        depth = part.r + distance;
+                    }
+                } else if closed_prop {
+                    contact_normal = outward;
                 } else {
                     contact_normal = surface;
                     // closest.subVectors(stepStart, position)
@@ -1140,7 +1152,7 @@ impl Mover {
                 if contact_normal.y.abs() < 0.3 {
                     self.avoidance.add(contact_normal);
                 }
-                self.contact(part, contact_normal, part.r - distance, surface, false, if moving { None } else { Some(Kind::Building) }, trig, point);
+                self.contact(part, contact_normal, depth, surface, false, if moving { None } else { Some(Kind::Building) }, trig, point);
                 c.add(V3::sub(self.position, before));
             }
         }
@@ -1336,5 +1348,101 @@ mod tests {
         assert_eq!(contact_damage(&t, &s, -12.0, 1.0, 0.0), 0.0);
         assert_eq!(contact_damage(&t, &s, -15.0, 1.0, 0.0), 4.0);
         assert_eq!(contact_damage(&t, &s, 2.0, 1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn closed_moving_prop_pushes_penetrated_sphere_outward_unlike_open_inverted_floor() {
+        use crate::collision::{Body, CollisionOwner};
+        use crate::movement::MovementOwner;
+        use bfe_content::bvh::{build as build_bvh, Positions};
+        use bfe_content::install::CollisionKernel;
+        use three::Matrix4;
+
+        let make_world = |pos: &[f32], idx: &[u32], prop_closed: bool, bounds: [f64; 6]| -> (CollisionOwner, MovementOwner, u32) {
+            let mut coll = CollisionOwner::new();
+            let empty_pos = coll.positions(&[]);
+            let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
+            let empty_tree = coll.tree(empty_pos, &[], &empty_bvh);
+            let world_id = coll.world_new(empty_tree, -1, -1);
+            let empty_set = coll.set_new(empty_tree, 0, 0.0);
+            coll.world_statics(world_id, empty_set);
+            let p_id = coll.positions(pos);
+            let bvh = build_bvh(Positions::F32(pos), idx);
+            let tree = coll.tree(p_id, idx, &bvh);
+            let poly_count = idx.len() / 3;
+            let polys: Vec<u32> = (0..poly_count as u32).map(|t| t / 2).collect();
+            coll.tree_polygon_ids(tree, poly_count as u32).copy_from_slice(&polys);
+            let id = Matrix4::default().elements;
+            let body_slot = coll.state.bodies.len() as u32;
+            coll.state.bodies.push(Body {
+                tree: tree as usize,
+                moving: true,
+                prop: true,
+                prop_closed,
+                offset: 16777216.0,
+                bounds,
+                matrix: id,
+                inverse: id,
+            });
+            coll.state.worlds[world_id as usize].order.push(body_slot);
+            coll.state.worlds[world_id as usize].version += 1;
+            let mut mov = MovementOwner::new();
+            mov.flags_mut()[0] = 1;
+            let mover_id = mov.mover_new(world_id);
+            (coll, mov, mover_id)
+        };
+
+        // 1. Closed outward-oriented 4x4x4 box covering [-2, 2]^3.
+        // Place the soldier so his lower sphere center (feet.y + 0.57) sits
+        // slightly inside the +Z face (z = 1.85, i.e. 0.15 m inside z = 2.0):
+        // outward contact pushes him OUT past z >= 2.57 - 0.15 instead of
+        // pulling him deeper toward z = 0.
+        let box_pos: [f32; 24] = [
+            -2.0, -2.0, -2.0,  2.0, -2.0, -2.0,  2.0,  2.0, -2.0, -2.0,  2.0, -2.0,
+            -2.0, -2.0,  2.0,  2.0, -2.0,  2.0,  2.0,  2.0,  2.0, -2.0,  2.0,  2.0,
+        ];
+        let box_idx: [u32; 36] = [
+            0, 2, 1, 0, 3, 2,
+            4, 5, 6, 4, 6, 7,
+            0, 1, 5, 0, 5, 4,
+            2, 7, 6, 2, 3, 7,
+            0, 4, 7, 0, 7, 3,
+            1, 2, 6, 1, 6, 5,
+        ];
+        assert!(crate::collision::mesh_is_closed_outward(&box_pos, &box_idx));
+        let (mut coll, mut mov, id) = make_world(&box_pos, &box_idx, true, [-2.0, -2.0, -2.0, 2.0, 2.0, 2.0]);
+        {
+            let m = mov.mover(id);
+            m.position = V3::new(0.0, 0.0, 1.70);
+            m.settled = m.position;
+        }
+        mov.advance(&mut coll.state, id, &Input::default(), 1.0 / 60.0).unwrap();
+        let after_closed = mov.mover(id).position;
+        assert!(after_closed.z > 2.35, "closed prop pushes penetrated sphere outward past +Z face: {after_closed:?}");
+
+        // 2. Open single-sheet floor at y = 0 whose geometric normal points
+        //    DOWNWARD (n_y = -1.0, like Mustafar's open-shell catwalk):
+        //    prop_closed = false, so contact stays double-sided and supports
+        //    the standing soldier upward on y = 0.
+        let floor_pos: [f32; 12] = [
+            -5.0, 0.0, -5.0,  5.0, 0.0, -5.0,  5.0, 0.0, 5.0, -5.0, 0.0, 5.0,
+        ];
+        // Clockwise from above -> geometric normal (0, -1, 0).
+        let floor_idx: [u32; 6] = [0, 1, 2, 0, 2, 3];
+        assert!(!crate::collision::mesh_is_closed_outward(&floor_pos, &floor_idx));
+        let (mut coll2, mut mov2, id2) = make_world(&floor_pos, &floor_idx, false, [-5.0, 0.0, -5.0, 5.0, 0.0, 5.0]);
+        {
+            let m = mov2.mover(id2);
+            m.position = V3::new(0.0, 0.02, 0.0);
+            m.settled = m.position;
+            m.grounded = true;
+        }
+        for _ in 0..10 {
+            mov2.advance(&mut coll2.state, id2, &Input::default(), 1.0 / 60.0).unwrap();
+        }
+        let after_floor = mov2.mover(id2);
+        assert!(after_floor.grounded && after_floor.position.y >= -0.05,
+            "open inverted-normal floor still supports soldier upward: pos={:?} grounded={}",
+            after_floor.position, after_floor.grounded);
     }
 }

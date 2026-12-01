@@ -804,7 +804,7 @@ mod tests {
     fn body_queries_borrow_independent_flag_banks() {
         let mut state = crate::collision::State::default();
         for _ in 0..2 {
-            state.bodies.push(crate::collision::Body { tree: 0, moving: false, prop: false,
+            state.bodies.push(crate::collision::Body { tree: 0, moving: false, prop: false, prop_closed: false,
                 offset: 0.0, bounds: [0.0; 6], matrix: [0.0; 16], inverse: [0.0; 16] });
         }
         state.worlds.push(crate::collision::World { tree: 0, terrain: None,

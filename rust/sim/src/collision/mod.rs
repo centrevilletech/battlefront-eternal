@@ -120,6 +120,10 @@ pub struct Body {
     /// A world-animated prop (a moving body that is not a vehicle's hull):
     /// vehicles ride and are pushed out of it as out of any building.
     pub prop: bool,
+    /// A world-animated prop whose mesh is a closed, outward-oriented shell
+    /// (zero boundary edges and positive signed volume after placement): its
+    /// faces push penetrated bodies outward and its interior is well-defined.
+    pub prop_closed: bool,
     /// What its polygon numbers are offset by (body.offset).
     pub offset: f64,
     /// Box3: min x, y, z, max x, y, z.
@@ -380,12 +384,84 @@ pub fn apply_matrix4(e: &[f64; 16], v: [f64; 3]) -> [f64; 3] {
 /// Vector3.transformDirection(m): the rotated direction, normalized
 /// (divideScalar(length() || 1), a multiplication by the reciprocal).
 #[inline(always)]
-fn transform_direction(e: &[f64; 16], v: [f64; 3]) -> [f64; 3] {
+pub fn transform_direction(e: &[f64; 16], v: [f64; 3]) -> [f64; 3] {
     let (x, y, z) = (v[0], v[1], v[2]);
     let t = [e[0] * x + e[4] * y + e[8] * z, e[1] * x + e[5] * y + e[9] * z, e[2] * x + e[6] * y + e[10] * z];
     let length = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
     let s = 1.0 / if length == 0.0 || length.is_nan() { 1.0 } else { length };
     [t[0] * s, t[1] * s, t[2] * s]
+}
+
+/// True when the indexed triangle mesh is a closed, outward-oriented shell
+/// (every quantized 1 mm directed edge is cancelled by its opposite and the
+/// signed volume is strictly positive). Pure integer/f64, deterministic.
+pub fn mesh_is_closed_outward(positions: &[f32], indices: &[u32]) -> bool {
+    let tris = indices.len() / 3;
+    if tris < 4 || positions.len() < 9 {
+        return false;
+    }
+    let vert_count = positions.len() / 3;
+    let quant = |vi: usize| -> Option<([f64; 3], [i32; 3])> {
+        if vi >= vert_count {
+            return None;
+        }
+        let p = [
+            f64::from(positions[vi * 3]),
+            f64::from(positions[vi * 3 + 1]),
+            f64::from(positions[vi * 3 + 2]),
+        ];
+        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+            return None;
+        }
+        let q = [
+            v8math::floor(p[0] * 1000.0 + 0.5) as i32,
+            v8math::floor(p[1] * 1000.0 + 0.5) as i32,
+            v8math::floor(p[2] * 1000.0 + 0.5) as i32,
+        ];
+        Some((p, q))
+    };
+    let mut edges: Vec<([i32; 3], [i32; 3], i8)> = Vec::with_capacity(tris * 3);
+    let mut vol6 = 0.0;
+    for t in 0..tris {
+        let (Some((pa, qa)), Some((pb, qb)), Some((pc, qc))) = (
+            quant(indices[t * 3] as usize),
+            quant(indices[t * 3 + 1] as usize),
+            quant(indices[t * 3 + 2] as usize),
+        ) else {
+            return false;
+        };
+        let cx = pb[1] * pc[2] - pb[2] * pc[1];
+        let cy = pb[2] * pc[0] - pb[0] * pc[2];
+        let cz = pb[0] * pc[1] - pb[1] * pc[0];
+        vol6 += pa[0] * cx + pa[1] * cy + pa[2] * cz;
+        if qa == qb || qb == qc || qc == qa {
+            continue;
+        }
+        for (u, v) in [(qa, qb), (qb, qc), (qc, qa)] {
+            if u < v {
+                edges.push((u, v, 1));
+            } else {
+                edges.push((v, u, -1));
+            }
+        }
+    }
+    if edges.is_empty() || !(vol6 > 1e-6) {
+        return false;
+    }
+    edges.sort_unstable();
+    let mut i = 0;
+    while i < edges.len() {
+        let key = (edges[i].0, edges[i].1);
+        let mut sum: i32 = 0;
+        while i < edges.len() && edges[i].0 == key.0 && edges[i].1 == key.1 {
+            sum += i32::from(edges[i].2);
+            i += 1;
+        }
+        if sum != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// three-mesh-bvh's intersectTri (via checkBufferGeometryIntersection), for
@@ -883,6 +959,32 @@ mod tests {
         assert!(!terrain_cuts_sight(&mut s, 0, [-5.5, 0.5, 0.0], [0.25, 0.5, 0.0]));
         assert!(terrain_cuts_sight(&mut s, 0, [-5.5, 0.5, 0.0], [6.0, 0.5, 0.0]));
     }
+
+    #[test]
+    fn mesh_is_closed_outward_tells_closed_outward_boxes_from_open_and_inverted_shells() {
+        let cube_pos: [f32; 24] = [
+            -1.0, -1.0, -1.0,  1.0, -1.0, -1.0,  1.0,  1.0, -1.0, -1.0,  1.0, -1.0,
+            -1.0, -1.0,  1.0,  1.0, -1.0,  1.0,  1.0,  1.0,  1.0, -1.0,  1.0,  1.0,
+        ];
+        // Outward-wound unit cube (CCW from outside).
+        let outward: [u32; 36] = [
+            0, 2, 1, 0, 3, 2,
+            4, 5, 6, 4, 6, 7,
+            0, 1, 5, 0, 5, 4,
+            2, 7, 6, 2, 3, 7,
+            0, 4, 7, 0, 7, 3,
+            1, 2, 6, 1, 6, 5,
+        ];
+        assert!(mesh_is_closed_outward(&cube_pos, &outward));
+        // Inverted cube (all triangles flipped inward): negative volume.
+        let mut inward = outward;
+        for tri in inward.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+        assert!(!mesh_is_closed_outward(&cube_pos, &inward));
+        // Open shell (missing one face): unbalanced boundary edges.
+        assert!(!mesh_is_closed_outward(&cube_pos, &outward[..30]));
+    }
 }
 
 impl CollisionOwner {
@@ -920,7 +1022,7 @@ impl CollisionOwner {
     pub fn body_new(&mut self, tree: u32, moving: u32) -> i32 {
         let s = &mut self.state;
         if s.bodies.len() >= MAX_BODIES { return -1; }
-        s.bodies.push(Body { tree: tree as usize, moving: moving != 0, prop: false, offset: 0.0, bounds: [0.0; 6], matrix: [0.0; 16], inverse: [0.0; 16] });
+        s.bodies.push(Body { tree: tree as usize, moving: moving != 0, prop: false, prop_closed: false, offset: 0.0, bounds: [0.0; 6], matrix: [0.0; 16], inverse: [0.0; 16] });
         (s.bodies.len() - 1) as i32
     }
     pub fn body_set(&mut self, slot: u32) {

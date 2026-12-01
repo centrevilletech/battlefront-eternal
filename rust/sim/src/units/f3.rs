@@ -263,6 +263,9 @@ impl ControlSpan {
 pub(crate) fn collision_world_in(units: &super::owner::Units) -> usize {
     units.state.as_ref().expect("prepared unit service").world
 }
+pub(crate) fn try_collision_world_in(units: &super::owner::Units) -> Option<usize> {
+    units.state.as_ref().map(|s| s.world)
+}
 pub(crate) fn tick_in(units: &super::owner::Units) -> f64 { units.state.as_ref().expect("prepared unit service").tick }
 #[cfg(test)]
 pub(crate) fn set_tick_in(units: &mut super::owner::Units, tick: f64) { units.state.as_mut().expect("prepared unit service").tick = tick; }

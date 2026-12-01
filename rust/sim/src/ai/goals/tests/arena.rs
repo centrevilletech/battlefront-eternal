@@ -681,6 +681,7 @@ impl Arena {
                         tree: tree as usize,
                         moving: false,
                         prop: false,
+                        prop_closed: false,
                         offset: 0.0,
                         bounds: [
                             bspec.pos[0] - 2.0, bspec.pos[1], bspec.pos[2] - 2.0,

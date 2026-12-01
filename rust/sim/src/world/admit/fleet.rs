@@ -301,7 +301,11 @@ fn construct_swbf2_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), Adm
             let moving = u32::from(prop.world_animated);
             let body = world.collision.body_new(tree, moving);
             if body < 0 { return Err(error("the collision world has no room for a prop")); }
+            let det = Matrix4 { elements: inst_matrix }.determinant();
             world.collision.state.bodies[body as usize].prop = prop.world_animated;
+            world.collision.state.bodies[body as usize].prop_closed = prop.world_animated
+                && det > 0.0
+                && crate::collision::mesh_is_closed_outward(&shape.positions, &shape.indices);
             serial += 1.0;
             world.collision.body_offset(body as u32, serial * 16777216.0);
             let (min, max) = local_bounds(&shape.positions, &shape.indices);
