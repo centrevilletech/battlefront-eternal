@@ -152,7 +152,15 @@ impl ScoreboardController {
     /// `model.back(port)` first while clearing the intermediate `Table` transition event
     /// (`passing = true`) so only the target page's enter sound plays.
     pub fn act(&mut self, action: ScoreboardAction, port: &mut dyn ScoreboardPort, height: f64) {
-        if !self.model.is_open() {
+        // The 2004 board knows the 2005 board's player list key not at all, and its own Return
+        // only as DONE on the end table: anything else is not even input to it.
+        let end_table = self.model.state == BoardState::End && self.model.page == BoardPage::Table;
+        let foreign = match action {
+            ScoreboardAction::Turn => true,
+            ScoreboardAction::Confirm => !end_table,
+            _ => false,
+        };
+        if !self.model.is_open() || (foreign && self.model.family != GameFamily::Swbf2) {
             return;
         }
         self.model.touch();
@@ -445,13 +453,18 @@ mod tests {
         let mut old = self::port(GameFamily::Swbf1, false);
         let mut c = ScoreboardController::new(768.0);
         c.model.open(BoardState::Peek, &old);
+        c.model.idle = 7.0;
         c.act(ScoreboardAction::Confirm, &mut old, 768.0);
-        assert_eq!((old.restarted_count, c.model.page, c.model.is_open()), (0, BoardPage::Table, true));
+        c.act(ScoreboardAction::Turn, &mut old, 768.0);
+        assert_eq!((old.restarted_count, c.model.page, c.model.idle), (0, BoardPage::Table, 7.0));
+        assert!(c.model.is_open());
         c.model.close();
         c.model.open(BoardState::End, &old);
         c.act(ScoreboardAction::Details, &mut old, 768.0);
+        c.model.idle = 7.0;
         c.act(ScoreboardAction::Confirm, &mut old, 768.0);
-        assert_eq!((old.restarted_count, c.model.page), (0, BoardPage::Details));
+        c.act(ScoreboardAction::Turn, &mut old, 768.0);
+        assert_eq!((old.restarted_count, c.model.page, c.model.idle), (0, BoardPage::Details, 7.0));
         c.act(ScoreboardAction::Back, &mut old, 768.0);
         c.act(ScoreboardAction::Confirm, &mut old, 768.0);
         assert_eq!(old.restarted_count, 1);
