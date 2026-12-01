@@ -354,6 +354,8 @@ pub struct Prepared {
     // The end of battle's picture's asset, 0 where the content has none.
     end_picture: u32,
     loadouts: Vec<super::mission::Loadout>,
+    /// Enhanced reticles: the HUD textures traced as outlines (2004 battles).
+    sharp: Option<Box<super::reticle_vectors::Reticles>>,
     infantry_weapons: usize,
     no_enter: Vec<bool>,
 }
@@ -366,6 +368,7 @@ pub struct Hud {
     // What a 2005 battle's screens call each weapon, by definition; empty in a
     // 2004 battle.
     loadouts: Vec<super::mission::Loadout>,
+    sharp: Option<Box<super::reticle_vectors::Reticles>>,
     weapons: Vec<Weapon>,
     mounts: Vec<MountHud>,
     remotes: Vec<RemoteHud>,
@@ -476,6 +479,7 @@ impl Prepared {
             repair_icon: 0,
             end_picture: 0,
             loadouts: vec![],
+            sharp: (content.content.battle.family == bfe_family::GameFamily::Swbf1).then(super::reticle_vectors::Reticles::new),
             infantry_weapons: defs.weapons.len(),
             no_enter: vec![false; defs.registry.classes.len() + 1],
             // Battle.names: each mission team's label, else
@@ -507,6 +511,11 @@ impl Prepared {
             let loaded = path.map(|s| Asset::load(&mut content.textures, &s, &raster)).transpose()?
                 .unwrap_or(Asset { image: None, width: 0., height: 0. });
             let id = result.assets.len() as u32;
+            if let (Some(image), Some(reticles)) = (loaded.image, result.sharp.as_mut()) {
+                if super::reticle_vectors::wanted(&lower) {
+                    reticles.pending.push((id, image));
+                }
+            }
             result.assets.push(loaded);
             result.names.insert(name.into(), id);
             result.names.insert(lower, id);
@@ -906,6 +915,9 @@ impl Prepared {
             result.assets.push(picture);
         }
         if let Some(map_def)=world.get("minimap").filter(|m|!m.is_null()){let image=if let Some(texture)=map_def["texture"].as_str(){let image=content.textures.load(&format!("maps/{map}/{texture}"))?;let source=&content.textures.images[image];let id=result.assets.len();result.assets.push(Asset{image:Some(image),width:source.width as f64,height:source.height as f64});id as f64}else{0.};result.map=Some([map_def["center"][0].as_f64().unwrap_or(0.),map_def["center"][1].as_f64().unwrap_or(0.),map_def["half"].as_f64().unwrap_or(1.),world["commandPost"]["mapScale"].as_f64().unwrap_or(bfe_battle_ui::spawn::DEFAULT_POST_MAP_SCALE),image]);}
+        if let Some(reticles) = result.sharp.as_mut() {
+            reticles.trace(&content.textures);
+        }
         Ok(result)
     }
     pub fn admit(self, bridge: &mut Bridge, textures: &[u32], solid: u32, size: [i32; 2]) -> Result<Hud, String> {
@@ -1014,6 +1026,7 @@ impl Prepared {
         ];
         let mut hud = Hud {
             loadouts: self.loadouts,
+            sharp: self.sharp,
             weapons,
             mounts,
             remotes: self.remotes,
@@ -1245,6 +1258,18 @@ impl Hud {
             };
             bridge.hud_model.input[H::PROMPT_TEXTS + index] =
                 bridge.hud_model_text(&text, false) as f64;
+        }
+    }
+    /// Draws the Enhanced reticle pictures for the current screen size (at load and after
+    /// a resize).
+    pub fn draw_reticles(&mut self, bridge: &mut Bridge, renderer: &mut crate::resources::Resources) -> Result<(), String> {
+        let size = self.size;
+        self.sharp.as_mut().map_or(Ok(()), |r| r.draw(bridge, renderer, size))
+    }
+    /// The reticleEffects setting: Enhanced unless it says "classic".
+    pub fn set_reticle_enhanced(&mut self, enhanced: bool) {
+        if let Some(r) = self.sharp.as_mut() {
+            r.enhanced = enhanced;
         }
     }
     pub fn set_size(&mut self, size: [i32; 2]) {
@@ -1917,6 +1942,9 @@ impl Hud {
                 point.is_some_and(|p| p.project_x), x[H::MARKER], x[H::MARKER_X], x[H::MARKER_Y],
                 self.locks[channel].map(|lock| (lock.key, (lock.progress * 100.).round() / 100.)),
             );
+        }
+        if let Some(reticles) = self.sharp.as_mut() {
+            reticles.frame(bridge, self.size);
         }
         if self.auto_build {
             bridge.hud_model_update();
@@ -2637,6 +2665,7 @@ mod heading_tests {
             flight_key: String::new(),
             scope: 0,
             scope_weapon: None,
+            sharp: None,
             zoom_first_person: false,
             scoped: false,
             reticle_at: [0., 0.],

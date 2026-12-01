@@ -2522,6 +2522,7 @@ impl Scene {
             .copy_from_slice(&[new_size[0] as f64, new_size[1] as f64]);
         if let Some(online) = &mut self.online {
             online.hud.set_size(new_size);
+            online.hud.draw_reticles(&mut self.bridge, &mut self.resources)?;
         }
         self.resize_scene_targets()?;
         Ok(())

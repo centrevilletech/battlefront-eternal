@@ -75,6 +75,8 @@ pub mod layout;
 mod map;
 mod panels;
 mod radar;
+pub mod reticle_look;
+pub use reticle_look::{Motion, Pose, ReticleLook, ReticleSwap, LIVELY};
 use crate::interface::*;
 use layout::{
     HudArt as A, HudCommand as C, HudState as S, HudTeam as T, HudFrame as H, HudMapDraw as M, HudPost as P, HudPostCount as PC, HudRing as R,
@@ -215,6 +217,8 @@ pub struct HudModel {
     /// The stats line (frame rate, frame time, size), bottom left, drawn with the HUD so plain play needs no
     /// interface pass over the battle. Empty: not shown.
     pub stats_line: Label,
+    /// The Enhanced reticle: sharp pictures and state motion. Empty in Classic.
+    pub reticle_look: ReticleLook,
     pub input: Vec<f64>,
     pub batch: Batch,
     pub assets: Vec<Asset>,
@@ -314,6 +318,7 @@ impl HudModel {
             radar: vec![RadarState::default(); MAX_UNITS + 1],
             radar_icons: Vec::with_capacity(450),
             stats_line: Label::default(),
+            reticle_look: ReticleLook::default(),
         }
     }
     // Loading-only methods. Text uses UTF-16 because bitmap lookup in Fonts.draw
@@ -584,6 +589,7 @@ impl HudModel {
         // update, while the current geometry uses the alpha already sampled here.
         self.weapon_fader.update(dt);
         self.health_fader.update(dt);
+        self.reticle_look.advance(dt);
         self.health_flash = (self.health_flash - dt / 0.5).max(0.);
         self.hull_flash = (self.hull_flash - dt / 0.5).max(0.);
         let prompt = self.prompt_line();

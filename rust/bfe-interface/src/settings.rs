@@ -503,8 +503,9 @@ impl SettingDefault {
 /// All 60 keys and defaults from `DEFAULTS`, in exact source order.
 /// Settings of the 2005 game a complete record writes only once the player changes them, so a
 /// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 7] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 8] = [
     "bloomSwbf2",
+    "reticleEffects",
     "saberEffects",
     "fieldOfView",
     "vehicleFieldOfView",
@@ -551,7 +552,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 69] = [
+pub const DEFAULTS: [SettingDefault; 70] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -623,6 +624,8 @@ pub const DEFAULTS: [SettingDefault; 69] = [
     SettingDefault::s("terrainDetail", "enhanced"),
     // 30. Post-death camera (`"classic"` framing vs. `"enhanced"` kill-shot replay).
     SettingDefault::s("deathCamera", "enhanced"),
+    // 30a. The 2004 aiming reticles: sharp traced outlines and state motion (`"classic"` vs. `"enhanced"`).
+    SettingDefault::s("reticleEffects", "enhanced"),
     // 30b. On-foot field of view: the degrees a 16:9 window shows across a soldier's chase view
     // (`65..120`; 81 is both games' 4:3 view keeping its height on a wider window).
     SettingDefault::n("fieldOfView", 81.0),

@@ -437,6 +437,7 @@ dependencies = [
  "bfe-test-gate",
  "bfe-transport",
  "bfe-ui",
+ "bfe-vectorize",
  "bfe-wide",
  "content",
  "cpal",

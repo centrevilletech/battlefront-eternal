@@ -148,6 +148,9 @@ pub struct Looks {
     /// rocketEffects: Enhanced 2005 rockets, missiles, torpedoes and bombs and their
     /// explosions only when it says "enhanced".
     pub rockets: bool,
+    /// reticleEffects: the 2004 reticles drawn sharp at any size, with state motion, unless
+    /// it says "classic".
+    pub reticle: bool,
 }
 pub struct Replicas {
     /// A Space battle's rounds, hits, explosions, thrust and damage
@@ -723,7 +726,8 @@ impl Replicas {
         units.rider_sources.bind(&hulls.owner.sources, &turrets.owner.sources);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let hud = Box::new(hud.admit(bridge, textures, solid, size)?);
+        let mut hud = Box::new(hud.admit(bridge, textures, solid, size)?);
+        hud.draw_reticles(bridge, renderer)?;
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         // The jetpacks' floats sit after the particles', before the arcs'.
@@ -2040,6 +2044,7 @@ impl Replicas {
         self.combat.enhanced_sniper = looks.sniper;
         self.combat.enhanced_rockets = looks.rockets;
         self.jets.enhanced = looks.jetpack;
+        self.hud.set_reticle_enhanced(looks.reticle);
         if let Some(rain) = &mut self.rain {
             rain.enhanced = looks.rain;
         }

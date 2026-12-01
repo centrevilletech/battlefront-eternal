@@ -2433,6 +2433,7 @@ impl BattleController {
                 destruction: settings.interface.get_string("destructionEffects") == "enhanced",
                 exhaust: settings.interface.get_string("exhaustEffects") == "enhanced",
                 rockets: settings.interface.get_string("rocketEffects") == "enhanced",
+                reticle: enhanced("reticleEffects"),
             });
         }
         let family = self.authority.family();
