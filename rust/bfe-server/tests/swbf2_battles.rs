@@ -676,6 +676,55 @@ fn a_scripted_battle_deploys_its_players_with_its_waves() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A player who has chosen and waits for his wave may choose again, and may
+/// take his choice back (Back on the page that waits): the wave passes
+/// without him, and his next choice waits for the wave after it.
+#[test]
+fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
+    use bfe_family::GameFamily;
+    use bfe_sim::wire::mission::Deployment;
+    let root = temp_dir("chooses-again");
+    let content = GameFamily::Swbf2.content_dir(&root);
+    common::invented_mission(&content, &["cw"]);
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
+    let welcome = host.add_player("one", "One", false, false, true).unwrap();
+    host.handle_start("one", 1000.);
+    let classes = host.registry_descriptor["classes"].as_array().unwrap().clone();
+    let id = classes.iter().find(|entry| entry[1].as_str() == Some(&welcome.class_name)).unwrap()[0].as_u64().unwrap() as u16;
+    let choice = || (3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat());
+    let back = || (5u8, Vec::new());
+    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0 };
+    player.idle(40);
+    let mut deployed = player.turn(vec![choice()]);
+    while deployed.1.is_none() && deployed.0 < 200 { deployed = player.turn(vec![]); }
+    assert!(deployed.1.is_some(), "his choice deploys him");
+    // He falls and waits out his own four seconds.
+    let mut fallen = player.turn(vec![(4, vec![])]);
+    while fallen.1.is_some() { fallen = player.turn(vec![]); }
+    let waits = player.idle(250).expect("he waits");
+    assert!(!waits.chosen && waits.due > fallen.0 + 240, "{waits:?} after {}", fallen.0);
+    // Chosen, chosen again: the same wave.
+    player.turn(vec![choice()]);
+    assert_eq!(player.idle(20), Some(Deployment { chosen: true, ..waits }));
+    player.turn(vec![choice()]);
+    assert_eq!(player.idle(20), Some(Deployment { chosen: true, ..waits }));
+    // Taken back: the wave comes and goes without him.
+    player.turn(vec![back()]);
+    assert_eq!(player.idle(20), Some(waits));
+    let now = player.host.tick;
+    let after = player.idle(waits.due + 60 - now).expect("he still waits");
+    assert!(!after.chosen && after.due > waits.due, "{after:?}");
+    // Chosen once more, he comes with the next wave.
+    player.turn(vec![choice()]);
+    let again = player.idle(20).expect("he waits again");
+    assert!(again.chosen && again.due >= waits.due + 900, "{again:?} after {waits:?}");
+    let mut back_in = player.turn(vec![]);
+    while back_in.1.is_none() && back_in.0 < again.due + 60 { back_in = player.turn(vec![]); }
+    assert_eq!(back_in.0, again.due);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A scripted battle takes every player its teams have room for: each one's
 /// body steps from the tick it spawns on, however many bodies the battle was
 /// admitted with, and a player past the last is refused alone.
