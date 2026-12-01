@@ -21,7 +21,12 @@ use bfe_presentation::{
 use bfe_render::instances as draw;
 use three::Matrix4;
 use crate::app::page_battle::appearance::{self,Appearance};
+use crate::characters::near;
 const POOL: usize = lim::ACTORS;
+/// Where the frame block holds the camera's place.
+static CAMERA_AT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS.iter().position(|(name, _)| *name == "cameraPosition").unwrap_or(0)]
+});
 // FLASH_SCALE: the flash model's size at a muzzle.
 pub(super) const FLASH_SCALE: f64 = 0.6;
 
@@ -174,6 +179,7 @@ pub struct Replicas {
     pub presented: presented::Presented,
     pub arcs: Box<super::lightning::Arcs>,
     jets: Box<super::jetpacks::Jetpacks>,
+    near_blends: near::Blends,
     pub rain: Option<Box<super::weather::Rain>>,
     pub snow: Option<Box<super::weather::Snow>>,
     pub steam: Option<Box<super::steam::Steam>>,
@@ -862,6 +868,7 @@ impl Replicas {
             steam,
             fountains,
             trails,
+            near_blends: Default::default(),
             rollers: Vec::with_capacity(16),
             hidden_crew: Vec::with_capacity(64),
             own: (0, 0),
@@ -2483,6 +2490,13 @@ impl Replicas {
         // Drawing clips at the renderer's existing record and bone budgets.
         // Filling either leaves gameplay, transport and the next frame alive.
         let camera = bridge.r.core.camera();
+        // The 2004 game's soldier near rule (`near`), in third-person views.
+        // 2005 soldiers are the characters', which apply it themselves.
+        let near_rule = (self.family == bfe_family::GameFamily::Swbf1 && !self.cameras.eye_view).then(|| {
+            let eye: [f64; 3] = std::array::from_fn(|i| bridge.r.core.input[*CAMERA_AT + i]);
+            let (forward, near) = near::view(&bridge.r.core.input[..16], &camera.view);
+            (eye, forward, near)
+        });
         for slot in &self.slots {
             if !slot.active {
                 continue;
@@ -2502,6 +2516,19 @@ impl Replicas {
             // its current displayed feet, then place only an actual draw.
             let center = [output[o::POSITION], output[o::POSITION + 1] + 0.9, output[o::POSITION + 2]];
             if !camera.frustum.sphere(&center, 2.2) { continue; }
+            // A soldier's torso nearer than the near distance is not drawn,
+            // gear and all; a little past it he is faded.
+            let fade = match near_rule {
+                Some((eye, forward, near)) if !slot.walker && !mounted => {
+                    let posture = if output[o::DIVE] != 0. { 1 } else if output[o::AIR] != 0. { 0 } else { output[o::POSTURE] as usize };
+                    let feet = [output[o::POSITION], output[o::POSITION + 1], output[o::POSITION + 2]];
+                    near::fade(near::torso(feet, posture), eye, forward, near)
+                }
+                _ => 0.,
+            };
+            if fade >= 1. {
+                continue;
+            }
             self.units.refresh_actor(slot.actor);
             let output = &self.units.output[slot.actor * o::STRIDE..];
             let count = output[o::SKIN_COUNT] as usize;
@@ -2532,6 +2559,7 @@ impl Replicas {
             bridge.r.core.bones[bones * 16..(bones + count) * 16].copy_from_slice(&self.units.skin[start..start + count * 16]);
             let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
             bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+            let body = records;
             records += 1;
             bones += count;
             // PlayerCombat.updateHeld hides personal weapons while dead or
@@ -2547,6 +2575,9 @@ impl Replicas {
                 let first=records;
                 (records, bones) = model.append(bridge, &matrix, records, bones);
                 for part in first..records{let row=&mut bridge.r.core.input[draw::IN_RECORDS+part*draw::REC_STRIDE..][..draw::REC_STRIDE];row[draw::REC_MOTION_ID]=8589934592.+id as f64;row[draw::REC_MOTION_GENERATION]=generation as f64;row[draw::REC_MOTION_PART]=(part-first+1)as f64;row[draw::REC_FLAGS]=(row[draw::REC_FLAGS]as u32|shadow_flags)as f64;}
+            }
+            if fade > 0. {
+                self.near_blends.apply(bridge, body, records, fade);
             }
         }
         let first = records;

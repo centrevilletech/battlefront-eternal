@@ -4,7 +4,7 @@ mod body;
 pub(crate) mod cloth;
 mod drape;
 pub(crate) mod highlight;
-mod near;
+pub(crate) mod near;
 mod network;
 #[cfg(test)]
 mod probe;
@@ -1814,7 +1814,7 @@ impl Characters {
             let m = &self.models[s.model];
             let body_visible = s.visible(shown, self.hidden_own, &self.hidden_crew, &camera);
             let fade = match &body_visible {
-                Some(state) if self.near_rule => near::fade(near::torso(s.feet(state), state.crouch), eye, forward, near),
+                Some(state) if self.near_rule => near::fade(near::torso(s.feet(state), usize::from(state.crouch)), eye, forward, near),
                 _ => 0.,
             };
             let body_visible = body_visible.filter(|_| fade < 1.);

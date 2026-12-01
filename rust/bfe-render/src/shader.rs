@@ -341,6 +341,20 @@ fn extras(source: &str) -> String {
     out
 }
 
+/// The 2004 actor programs' colour output, which a record near the camera fades
+/// (instances::REC_FADE, 0 leaving every pixel as it was). The extended actor
+/// programs declare `bfeFade` themselves.
+fn fading(source: &str) -> std::borrow::Cow<'_, str> {
+    const OUTPUT: &str = "gl_FragColor = color;";
+    match source.find("void main() {") {
+        Some(main) if source[main..].contains(OUTPUT) && !source.contains("bfeFade") => {
+            let body = source[main..].replacen(OUTPUT, "gl_FragColor = vec4(color.rgb, color.a * (1.0 - bfeFade));", 1);
+            format!("{}uniform float bfeFade;\n{body}", &source[..main]).into()
+        }
+        _ => source.into(),
+    }
+}
+
 pub fn rewrite(source: &str, stage: Stage, kind: Kind) -> Result<String, String> {
     rewrite_lamps(source, stage, kind, false)
 }
@@ -355,6 +369,13 @@ pub fn rewrite_lamps(source: &str, stage: Stage, kind: Kind, lamps: bool) -> Res
         return Ok(source.to_string());
     }
     let instanced = kind == Kind::Skinned || kind == Kind::Rigid;
+    let faded;
+    let source = if instanced && stage == Stage::Fragment {
+        faded = fading(source);
+        faded.as_ref()
+    } else {
+        source
+    };
     // Shadow receivers read the BfeShadow block (World and instanced kinds;
     // a Classic source has no USE_SHADOWMAP and stays as it was).
     let shadows = (kind == Kind::World || instanced) && receives_shadows(source);
@@ -740,6 +761,25 @@ mod tests {
         let out = rewrite(vs, Stage::Vertex, Kind::Skinned).unwrap();
         assert!(out.contains("mat4 boneMatX = getBoneMatrix( skinIndex.x );"));
         assert!(out.contains("mat4 boneMatY = mat4( 0.0 ); if ( skinWeight.y != 0.0 ) boneMatY = getBoneMatrix( skinIndex.y );"));
+    }
+    #[test]
+    fn every_2004_actor_colour_program_fades_by_its_row() {
+        let mut faded = 0;
+        for spec in crate::programs::specs() {
+            if !matches!(spec.kind, Kind::Skinned | Kind::Rigid) {
+                continue;
+            }
+            let source = format!("{}{}", spec.fragment_prefix, spec.fragment.concat());
+            if !source.contains("gl_FragColor = color;") {
+                continue;
+            }
+            let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();
+            assert!(out.contains("float bfeFade;\n") && !out.contains("uniform float bfeFade;"), "{}", spec.key);
+            assert!(out.contains(&format!("bfeFade = bfeTexel({}).w;", ROW_EXTRA + 3)), "{}: read from the row", spec.key);
+            assert!(out.contains("color.a * (1.0 - bfeFade)"), "{}", spec.key);
+            faded += 1;
+        }
+        assert!(faded > 100, "the 2004 actor programs: {faded}");
     }
     #[test]
     fn an_extended_actor_takes_its_soldier_fade_from_its_row() {
