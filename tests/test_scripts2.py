@@ -211,6 +211,11 @@ class ScriptChainTests(unittest.TestCase):
                     return write_effect_pack(out)
                 map_file = out / "maps/loom/map.json"
                 stage = args[args.index("--only") + 1]
+                if stage == "water":
+                    # The optional water step after the map: this world has no water kept apart.
+                    (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "water" / args[0] / "water.json").write_text('{"water":null}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -251,6 +256,12 @@ class ScriptChainTests(unittest.TestCase):
                 data = json.loads(receipt.read_bytes())
                 self.assertEqual([data[k] for k in ("family", "swbf2Version", "complete", "failed", "skipped", "addOns")],
                                  ["swbf2", PREPARED_VERSION, True, [], [], []])
+                # The optional water step: its record listed with the shared files, its key done but
+                # outside the recorded plan, so a build that does not know it plays the tree.
+                self.assertTrue((root / "water/loom/water.json").is_file())
+                self.assertIn("water/loom/water.json", [row[0] for row in data["outputs"]["*"]])
+                self.assertIn("water:loom", data["done"])
+                self.assertNotIn("water:loom", data["plan"])
                 old = root / ".prepare.json"
                 self.assertFalse(old.exists())
                 # The early tools used the released name and omitted skipped.
@@ -339,6 +350,11 @@ class ScriptChainTests(unittest.TestCase):
                     return write_effect_pack(out)
                 map_file = out / "maps/loom/map.json"
                 stage = args[args.index("--only") + 1]
+                if stage == "water":
+                    # The optional water step after the map: this world has no water kept apart.
+                    (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "water" / args[0] / "water.json").write_text('{"water":null}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -385,7 +401,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual((data["swbf2Version"], data["complete"]), (PREPARED_VERSION, True))
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
-                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "*"})
+                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [2])
@@ -405,7 +421,7 @@ class ScriptChainTests(unittest.TestCase):
                     self.assertEqual(rel, f"scripts/{digest}.luac")
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
                                  ["audio/fabric/bank.bin", "audio/fabric/sound.json", "audio/index.json",
-                                  "audio/streams/weft.bin", "audio/streams/weft.json"])
+                                  "audio/streams/weft.bin", "audio/streams/weft.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 
@@ -565,6 +581,9 @@ class StopAndResumeTests(unittest.TestCase):
             if stage == "common":
                 ran.append("common")
                 put_file(out, "common/common.json", b"{}")
+                return True
+            if stage == "water":
+                put_file(out, f"water/{args[0]}/water.json", b'{"water":null}')
                 return True
             map_id = args[0]
             ran.append(map_id)
