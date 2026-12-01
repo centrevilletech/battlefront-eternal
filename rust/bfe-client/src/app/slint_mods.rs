@@ -38,6 +38,7 @@ pub(super) enum ModsAction {
     Footer(usize),
     Sheet(usize),
     Pointed(i32, i32),
+    RowPointed(i32, i32),
 }
 
 pub(super) struct ModsUi {
@@ -100,6 +101,10 @@ pub(super) fn register(root: &GameUi) -> ModsUi {
         let q = ui.actions.clone();
         model.on_pointed(move |zone, item| q.borrow_mut().push(ModsAction::Pointed(zone, item)));
     }
+    {
+        let q = ui.actions.clone();
+        model.on_row_pointed(move |row, control| q.borrow_mut().push(ModsAction::RowPointed(row, control)));
+    }
     on!(on_card_selected, |i| ModsAction::CardSelected(index(i)));
     on!(on_card_activated, |i| ModsAction::CardActivated(index(i)));
     on!(on_card_primary, |i| ModsAction::CardActivated(index(i)));
@@ -116,13 +121,25 @@ pub(super) fn register(root: &GameUi) -> ModsUi {
     ui
 }
 
+/// What the pointer reported without a click: it moves the highlight, never acts.
+fn pointer_only(action: &ModsAction) -> bool {
+    matches!(action, ModsAction::Pointed(..) | ModsAction::RowPointed(..) | ModsAction::CardSelected(_))
+}
+
+/// The reports to apply: with a key or pad press since the last drain, the keys win and the
+/// pointer's highlight moves waiting with them are dropped (a key press acts on the highlight
+/// it was pressed on, never on one a pointer move queued just before it).
+fn applicable(pending: Vec<ModsAction>, keys_pressed: bool) -> Vec<ModsAction> {
+    pending.into_iter().filter(|a| !(keys_pressed && pointer_only(a))).collect()
+}
+
 /// Applies what the screen reported. `Leave` when the player chose BACK.
-pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager) -> Outcome {
+pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager, keys_pressed: bool) -> Outcome {
     let pending: Vec<ModsAction> = ui.actions.borrow_mut().drain(..).collect();
     let mut outcome = Outcome::Stay;
-    for action in pending {
+    for action in applicable(pending, keys_pressed) {
         // A sheet takes every click until it is answered.
-        if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_) | ModsAction::Pointed(6, _)) {
+        if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_)) {
             continue;
         }
         match action {
@@ -181,6 +198,7 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager) -> Outcome {
             }
             ModsAction::Sheet(i) => mgr.sheet_choose(i),
             ModsAction::Pointed(zone, item) => mgr.point(zone, item),
+            ModsAction::RowPointed(row, control) => mgr.point_row(row, control),
         }
     }
     outcome
@@ -945,5 +963,29 @@ pub(super) fn hide(root: &GameUi) {
         model.set_active(false);
         model.set_sheet("".into());
         model.set_join_open(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{applicable, ModsAction};
+
+    #[test]
+    fn a_key_press_drops_the_pointer_moves_queued_before_it_but_never_a_click() {
+        let queued = || {
+            vec![
+                ModsAction::Pointed(4, 2),
+                ModsAction::RowPointed(1, 3),
+                ModsAction::CardSelected(2),
+                ModsAction::Sheet(1),
+                ModsAction::RowToggled(0),
+            ]
+        };
+        let kept = applicable(queued(), true);
+        assert_eq!(kept.len(), 2);
+        assert!(matches!(kept[0], ModsAction::Sheet(1)));
+        assert!(matches!(kept[1], ModsAction::RowToggled(0)));
+        // With no key pressed since the last drain the pointer's moves apply.
+        assert_eq!(applicable(queued(), false).len(), 5);
     }
 }

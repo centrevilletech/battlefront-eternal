@@ -160,10 +160,14 @@ export global ModsModel {
     callback empty-acted();
     callback footer-activated(int);
     callback sheet-chosen(int);
-    // The pointer is on a control: its zone (as `focus-zone`, 6 the sheet's buttons) and its
-    // item there (-1: the zone only). The keys' highlight moves to it, so mouse, keys and pad
-    // share one highlight that follows whichever moved last.
+    // The pointer is on a control: its zone (as `focus-zone`) and its item there (-1: the zone
+    // only). The keys' highlight moves to it, so mouse, keys and pad share one highlight that
+    // follows whichever moved last. Never sent by the sheet's buttons (a question keeps its
+    // safe answer lit; only a click acts there).
     callback pointed(int, int);
+    // The pointer is on an installed row (and on its control: 0 switch, 1 earlier, 2 later,
+    // 3 remove, -1 the row itself): that row is the one Enter and Space act on.
+    callback row-pointed(int, int);
 }
 
 // A picture, or with none (not fetched yet, offline, none published) a quiet placeholder:
@@ -322,11 +326,13 @@ component ModRow inherits Interaction {
     callback toggled();
     callback moved(int);
     callback removed();
+    // The pointer took this row (`control`: the row's control it is on, -1 the row itself).
+    callback pointed-at(int);
     focus-on-hover: false;
     // The keys' control of the selected row is lit only while the keys (or a pad) moved last;
-    // under the pointer the control it is on lights instead.
+    // under the pointer the control it is on lights instead (the same row: hover selects it).
     property <bool> keys-lit: root.current && root.keys-here && Theme.keyboard-nav;
-    selected => { ModsModel.pointed(2, -1); }
+    selected => { root.pointed-at(-1); }
     property <length> pad: max(8px, 0.8 * Theme.vw);
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -401,7 +407,7 @@ component ModRow inherits Interaction {
         lit: root.keys-lit && root.action == 0;
         focus-on-hover: false;
         disabled: root.classic;
-        selected => { ModsModel.pointed(2, -1); }
+        selected => { root.pointed-at(0); }
         activated => { root.toggled(); }
     }
     up := ModRowButton {
@@ -411,7 +417,7 @@ component ModRow inherits Interaction {
         disabled: !root.item.can-move-up || root.classic;
         lit: root.keys-lit && root.action == 1;
         focus-on-hover: false;
-        selected => { ModsModel.pointed(2, -1); }
+        selected => { root.pointed-at(1); }
         activated => { root.moved(-1); }
     }
     down := ModRowButton {
@@ -421,7 +427,7 @@ component ModRow inherits Interaction {
         disabled: !root.item.can-move-down || root.classic;
         lit: root.keys-lit && root.action == 2;
         focus-on-hover: false;
-        selected => { ModsModel.pointed(2, -1); }
+        selected => { root.pointed-at(2); }
         activated => { root.moved(1); }
     }
     ModRowButton {
@@ -431,7 +437,7 @@ component ModRow inherits Interaction {
         danger: true;
         lit: root.keys-lit && root.action == 3;
         focus-on-hover: false;
-        selected => { ModsModel.pointed(2, -1); }
+        selected => { root.pointed-at(3); }
         activated => { root.removed(); }
     }
 }
@@ -730,7 +736,9 @@ component InstalledBody inherits Rectangle {
     property <int> sel: ModsModel.selected-row;
     property <length> view-h: rows-view.height;
     property <int> row-count: ModsModel.rows.length;
-    changed sel => { root.keep-in-view(); }
+    // Only when the keys or a pad moved the selection: a row the pointer selects is in view
+    // already, and the wheel keeps its place under the pointer.
+    changed sel => { if (Theme.keyboard-nav) { root.keep-in-view(); } }
     changed view-h => { root.keep-in-view(); }
     changed row-count => { root.keep-in-view(); }
     function keep-in-view() {
@@ -815,6 +823,7 @@ component InstalledBody inherits Rectangle {
                 toggled => { ModsModel.row-toggled(index); }
                 moved(delta) => { ModsModel.row-moved(index, delta); }
                 removed => { ModsModel.row-removed(index); }
+                pointed-at(control) => { ModsModel.row-pointed(index, control); }
             }
         }
         if rows-view.content-height > rows-view.height: Rectangle {
@@ -1418,7 +1427,8 @@ export component ModsSheetOverlay inherits Rectangle {
                     highlighted: ModsModel.sheet-button == 1;
                     focus-on-hover: false;
                     accept-sound: MenuSound.back;
-                    selected => { ModsModel.pointed(6, 1); }
+                    // A question: hover never moves the safe answer's highlight; a click acts.
+                    hover-selects: false;
                     activated => { ModsModel.sheet-chosen(1); }
                 }
                 if ModsModel.sheet-accept != "": PageButton {
@@ -1426,7 +1436,7 @@ export component ModsSheetOverlay inherits Rectangle {
                     variant: ButtonVariant.small;
                     highlighted: ModsModel.sheet-button == 0;
                     focus-on-hover: false;
-                    selected => { ModsModel.pointed(6, 0); }
+                    hover-selects: false;
                     activated => { ModsModel.sheet-chosen(0); }
                 }
             }

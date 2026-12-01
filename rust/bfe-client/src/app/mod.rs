@@ -40,6 +40,7 @@ pub mod games;
 mod pace;
 pub(crate) mod instant;
 mod platform_smoke;
+mod pointer_gate;
 mod slint_battle;
 mod slint_ia;
 mod slint_models;
@@ -756,8 +757,9 @@ impl StandaloneWindowApp {
             if let Some(shell) = &mut self.shell {
                 shell.handle_cursor_move(x, y);
             }
+            // The screen hears where the pointer is (its hover drawn under a parked pointer);
+            // the highlight stays with whichever input had it: a screen opening is not movement.
             if let Some(ui) = &mut self.slint_ui {
-                ui.set_keyboard_nav(false);
                 ui.repeat_pointer();
             }
         }
@@ -2102,6 +2104,17 @@ impl ApplicationHandler for StandaloneWindowApp {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        // Who has the menus' highlight, settled before the screen hears of this event: a pad that
+        // hid the cursor keeps it from a mouse motion (the motion only shows the cursor again), and
+        // a key press takes it before the screen applies anything the pointer queued.
+        if let Some(ui) = &mut self.slint_ui {
+            ui.set_pad_hides_cursor(self.pad.active && !self.pad.pointer && !self.pad.synthetic);
+            if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = &event {
+                if key.state == ElementState::Pressed && self.score_replay.is_none() {
+                    ui.set_keyboard_nav(true);
+                }
+            }
+        }
         if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { is_synthetic: false, .. }) {
             self.pad_keyboard_mouse();
@@ -2274,9 +2287,8 @@ impl ApplicationHandler for StandaloneWindowApp {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_physical = [position.x, position.y];
                 self.cursor_seen = true;
-                if let Some(ui) = &mut self.slint_ui {
-                    ui.set_keyboard_nav(false);
-                }
+                // The highlight goes to the pointer only after real movement (pointer_gate.rs,
+                // checked as the screen hears of the move).
                 let [x, y] = self.interface_cursor();
                 // Forward cursor coordinates to `ShellHost` (including `bfe-interface` hit regions)
                 // or to the active `BattleController` overlays.
@@ -2380,11 +2392,6 @@ impl ApplicationHandler for StandaloneWindowApp {
                         }
                     }
                     return;
-                }
-                if down && matches!(self.state, AppState::Shell) {
-                    if let Some(ui) = &mut self.slint_ui {
-                        ui.set_keyboard_nav(true);
-                    }
                 }
                 let key_capture_active = matches!(self.state, AppState::Shell)
                     && self
