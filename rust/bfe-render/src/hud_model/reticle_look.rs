@@ -48,6 +48,9 @@ pub struct Motion {
     pub fade: f64,
 }
 
+/// No motion lasts longer than this, seconds.
+const LONGEST: f64 = 0.2;
+
 pub const SUBTLE: Motion = Motion { name: "subtle", time: 0.12, pulse: 0.06, turn: 0., spring: 0., fade: 0.1 };
 pub const LIVELY: Motion = Motion { name: "lively", time: 0.16, pulse: 0.12, turn: 10., spring: 0.8, fade: 0.14 };
 pub const BOUNCY: Motion = Motion { name: "bouncy", time: 0.2, pulse: 0.18, turn: 16., spring: 2.2, fade: 0.16 };
@@ -150,7 +153,7 @@ impl ReticleLook {
                 // On a friend: a gentler pop.
                 (_, 1) => kick(m.pulse * 0.6, -m.turn * 0.5, m.time, 0.),
                 // Target lost: a slow, soft settle.
-                _ => kick(-m.pulse * 0.4, 0., m.time * 1.3, 0.),
+                _ => kick(-m.pulse * 0.4, 0., (m.time * 1.3).min(LONGEST), 0.),
             };
             c.relation = relation;
         }
@@ -162,12 +165,12 @@ impl ReticleLook {
         if ch == 0 && hits > self.hits + 1e-9 && !first {
             // A hit confirmed: a quick spread snap, unless a bigger change is playing.
             if c.kick.age >= c.kick.time * 0.5 {
-                c.kick = kick(m.pulse * 0.7, 0., m.time * 0.6, 0.);
+                c.kick = kick(m.pulse * 0.7, 0., (m.time * 0.6).max(0.08), 0.);
             }
         }
         if ch == 0 && scoped != self.scoped && !first {
             // Zooming in or out: the reticle arrives from larger, fading in.
-            c.kick = kick(m.pulse * 1.5, 0., m.time * 1.2, 0.5);
+            c.kick = kick(m.pulse * 1.5, 0., (m.time * 1.2).min(LONGEST), 0.5);
         }
         if ch == 0 {
             self.hits = hits;
@@ -188,7 +191,7 @@ impl ReticleLook {
         let left = m.left(k.age, k.time);
         let mut pose = Pose { scale: 1. + k.scale * left, turn: (k.turn * left).to_radians(), alpha: 1. - k.fade * left.max(0.) };
         // A new weapon's reticle grows in from smaller and fades in over the old one.
-        let switch = m.left(c.old_age, m.time * 1.2);
+        let switch = m.left(c.old_age, (m.time * 1.2).min(LONGEST));
         if c.old != 0 && switch != 0. {
             pose.scale *= 1. - 0.2 * switch;
             pose.alpha *= 1. - 0.65 * switch.max(0.);
@@ -200,7 +203,7 @@ impl ReticleLook {
     pub fn leaving(&self, ch: usize) -> Option<(u32, Pose)> {
         let m = self.motion?;
         let c = &self.channels[ch];
-        let left = m.left(c.old_age, m.time * 1.2).max(0.);
+        let left = m.left(c.old_age, (m.time * 1.2).min(LONGEST)).max(0.);
         (c.old != 0 && left > 0.).then(|| (c.old, Pose { scale: 1. + 0.25 * (1. - left), turn: 0., alpha: left }))
     }
 
