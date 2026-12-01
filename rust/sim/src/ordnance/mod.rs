@@ -887,10 +887,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         self.w.impact(Shot::Round(r), &ImpactInfo::Plain { point, normal, surface });
         let axis = normalize(velocity);
         let def_arg = self.scaled_def(def, self.w.swbf2_round_age(r));
+        self.w.observe_round(Some(r));
         if let Some(b) = body {
-            self.w.observe_round(Some(r));
             self.w.hit(b, def_arg, owner, axis, point);
-            self.w.observe_round(None);
         }
         if let Some(u) = unit {
             self.w.hit_unit(u, def_arg, Point::UnitHit(point), owner, part, axis);
@@ -899,6 +898,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         if blast.truthy() {
             self.w.explosion(&blast, add_scaled(point, normal, 0.2), owner);
         }
+        self.w.observe_round(None);
     }
 
     /// remove (a round's).

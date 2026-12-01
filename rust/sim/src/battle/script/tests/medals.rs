@@ -251,3 +251,206 @@ fn an_award_weapon_takes_its_random_flag_from_the_weapon_stream_not_combat() {
     assert!((0.0..1.0).contains(&draw));
     assert!(!f3::failed_in(&w.units));
 }
+
+/// Real-round Demolition test: fires real rocket rounds through `ordnance::Cx`
+/// into enemy vehicle hulls with weak spots and wreck explosions.
+/// - Direct weak-spot kill credits Demolition once; its wreck blast killing a nearby hull does not.
+/// - Weak-spot hit finished by the rocket's own impact blast credits Demolition once; its wreck blast does not.
+/// - Non-weak-spot hit (even if killed by direct + blast) never credits Demolition.
+#[test]
+fn real_rocket_rounds_credit_demolition_on_direct_and_blast_finish_never_wreck_blast() {
+    use crate::ordnance::{self, defs::{Field, OrdnanceDef}, module as ord};
+    use crate::vehicles::module::{self as fleet, f2};
+
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let collision_world = crate::units::f3::collision_world_in(&w.units);
+
+    // Equip the player with a rocket launcher (ScoreForMedalsType = 2) on channel 0.
+    let launcher = crate::combat::module::test_weapon(&mut w.combat, &[("channel", 0.), ("ScoreForMedalsType", 2.)]);
+    {
+        let defs = crate::combat::module::defs_ref(&w.combat);
+        assert!(crate::combat::combat::rearm(&mut w.sim.store.unit.get_mut(player).unwrap().combat, &[launcher], &defs.weapons));
+        w.sim.store.unit.get_mut(player).unwrap().combat.selected = [0., 0.];
+    }
+    crate::units::f3::sync_rearmed_in(&mut w, player);
+
+    // Enable friendly fire so Hull A's team-2 wreck blast can destroy nearby team-2 Hull B.
+    f3::set_friendly_fire_for_test_in(&mut w.units, true);
+
+    // Register two explosions (ids 20 and 21):
+    // - Explosion 20: vehicle wreck blast (500 dmg, inner 10 m, outer 12 m)
+    // - Explosion 21: rocket impact blast (80 dmg, inner 2 m, outer 2.5 m)
+    let register_explosion = |w: &mut Root, id: u32, damage: f64, inner: f64, outer: f64| {
+        let fields = ["Damage", "DamageRadiusInner", "DamageRadiusOuter"].map(|n| w.sim.strings.intern_str(n));
+        w.sim.calls.result(11, |r, _| {
+            r.copy_from_slice(&[7., 3., fields[0].0 as f64, 4., damage, fields[1].0 as f64, 4., inner, fields[2].0 as f64, 4., outer]);
+        });
+        crate::combat::module::cmb_explosion_in(w, id);
+        w.sim.calls.result(F3BlastBinding::WORDS, |r, h| F3BlastBinding { explosion: id, combat: id }.put(r, h));
+        f3::f3_blast_binding_in(w);
+    };
+    register_explosion(&mut w, 20, 500.0, 10.0, 12.0);
+    register_explosion(&mut w, 21, 80.0, 2.0, 2.5);
+
+    // Register two missile ordnance defs (ids 10 and 11, avoiding arena's base defs):
+    // - Ord 10: direct-kill rocket (damage 100, no impact blast)
+    // - Ord 11: blast-finish rocket (direct damage 40 + impact blast Explosion 21 of 80 dmg)
+    let register_rocket = |w: &mut Root, id: u32, damage: f64, impact_blast: Option<u32>| {
+        let mut words = vec![0.0; OrdnanceDef::FIELDS.len() * 2];
+        let set_field = |words: &mut [f64], strings: &mut crate::store::Strings, name: &str, f: Field| {
+            let idx = OrdnanceDef::FIELDS.iter().position(|x| *x == name).unwrap();
+            let (tag, val) = ord::field_words(&f, strings);
+            words[2 * idx] = tag as f64;
+            words[2 * idx + 1] = val;
+        };
+        set_field(&mut words, &mut w.sim.strings, "base", Field::Str("missile".into()));
+        set_field(&mut words, &mut w.sim.strings, "Velocity", Field::Num(120.0));
+        set_field(&mut words, &mut w.sim.strings, "LifeSpan", Field::Num(2.0));
+        set_field(&mut words, &mut w.sim.strings, "Damage", Field::Num(damage));
+        if let Some(exp) = impact_blast {
+            set_field(&mut words, &mut w.sim.strings, "ExplosionImpact", Field::Explosion(DefId(exp)));
+        }
+        w.sim.calls.result(words.len(), |r, _| r.copy_from_slice(&words));
+        ord::ord_def_in(w, id);
+        w.sim.calls.result(F3HitPolicy::WORDS, |r, h| F3HitPolicy {
+            ordnance: DefId(id), damage, person: 1., animal: 1., droid: 1., vehicle: 1., building: 1., shield: 1.,
+        }.put(r, h));
+        f3::f3_hit_policy_in(w);
+    };
+    register_rocket(&mut w, 10, 100.0, None);
+    register_rocket(&mut w, 11, 40.0, Some(21));
+
+    // Register a vehicle class "target_tank" with a weak spot on its front face at local [0, 1, -1.5] (scale 2.0).
+    let class_name = w.sim.strings.intern_str("target_tank");
+    let class_json = w.sim.strings.intern_str(
+        r#"{"explosion":"wreck","hitLocations":[{"kind":0,"size":[1.0,0.8,0.6],"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,-1.5,1],"scale":2.0}]}"#,
+    );
+    fleet::veh_class_in(&mut w, class_name.0, class_json.0, 0.0);
+    let pack = br#"{"models":{"frame":{"parts":[],"bones":[]}},"collision":{"frame":{}},"classes":{"target_tank":{"model":"frame","seats":[{}]}}}"#;
+    let bytes = fleet::veh_bytes_in(&mut w, (pack.len().next_multiple_of(4)) as u32).unwrap();
+    bytes[..pack.len()].copy_from_slice(pack);
+    assert_eq!(fleet::veh_pack_in(&mut w, pack.len() as u32, 0, 0, 0), 1);
+
+    // Initialize vehicle fleet pads and a 2x4x2 collision box mesh for enemy hulls.
+    let pads = w.sim.strings.intern_str("[{},{},{},{},{}]");
+    for _ in 0..5 {
+        w.sim.store.vehicles.slots.push(SpawnSlot::default());
+    }
+    f2::f2_init_in(&mut w, pads.0, 0.0, 0.0);
+
+    // Build a 12-triangle box tree [-1.5..1.5, 0..4, -1.5..1.5] for hull collision.
+    let box_pos: Vec<f32> = vec![
+        -1.5, 0.0, -1.5,  1.5, 0.0, -1.5,  1.5, 4.0, -1.5, -1.5, 4.0, -1.5,
+        -1.5, 0.0,  1.5,  1.5, 0.0,  1.5,  1.5, 4.0,  1.5, -1.5, 4.0,  1.5,
+    ];
+    let box_idx: Vec<u32> = vec![
+        0, 1, 2, 0, 2, 3,  4, 6, 5, 4, 7, 6,
+        0, 4, 5, 0, 5, 1,  2, 6, 7, 2, 7, 3,
+        0, 3, 7, 0, 7, 4,  1, 5, 6, 1, 6, 2,
+    ];
+    let box_polys = vec![0u32; box_idx.len() / 3];
+    let box_tree = w.collision.native_shape(crate::collision::Corners::F32(box_pos), box_idx, box_polys).unwrap();
+
+    let spawn_hull = |w: &mut Root, pad_index: u32, pos: [f64; 3], health: f64, wreck_explosion: Option<u32>| -> Ref<Vehicle> {
+        let mut matrix = [0.0; 16];
+        matrix[0] = 1.0; matrix[5] = 1.0; matrix[10] = 1.0; matrix[15] = 1.0;
+        matrix[12..15].copy_from_slice(&pos);
+        let mut inverse = [0.0; 16];
+        inverse[0] = 1.0; inverse[5] = 1.0; inverse[10] = 1.0; inverse[15] = 1.0;
+        inverse[12] = -pos[0]; inverse[13] = -pos[1]; inverse[14] = -pos[2];
+        let body_slot = w.collision.native_body(collision_world as u32, crate::collision::Body {
+            tree: box_tree as usize,
+            moving: true,
+            offset: 0.0,
+            bounds: [pos[0] - 1.5, pos[1], pos[2] - 1.5, pos[0] + 1.5, pos[1] + 4.0, pos[2] + 1.5],
+            matrix,
+            inverse,
+        }).unwrap();
+        w.collision.enable_body(body_slot, true);
+        let body = Ref::new(body_slot, 0);
+        w.fleet.collision.as_mut().unwrap().bind_body(body, body_slot);
+        if let Some(order) = w.collision.state.worlds[collision_world].order.iter().position(|&s| s == body_slot) {
+            w.movement.flags_mut()[order] = 1;
+        }
+        let vehicle = w.sim.store.vehicle.insert(Vehicle {
+            name: class_name,
+            alive: true,
+            team: Some(2.0),
+            health,
+            max_health: health,
+            slot_index: pad_index as f64,
+            target_generation: 1.0,
+            body,
+            position: pos,
+            center: [0.0, 2.0, 0.0],
+            size: [3.0, 4.0, 3.0],
+            matrix,
+            seats: vec![VehicleSeat::default()],
+            seat_views: vec![SeatView::default()],
+            seat_leases: vec![SeatLeaseView::default()],
+            ..Default::default()
+        });
+        let (pose, _) = fleet::new_pose_in(w, "target_tank").unwrap();
+        let words = crate::vehicles::posing::pull_len(&pose) as u32;
+        fleet::veh_input_in(w, words);
+        assert_eq!(fleet::veh_pull_in(w, vehicle.slot, 1.0, words, 0), 1);
+        f2::f2_register_in(w, vehicle.slot, vehicle.gen, 0);
+        let id = w.sim.store.units.list.len() as u32;
+        let member = Member::VehicleTarget(Ref::new(id, 0));
+        w.sim.store.units.list.push(member);
+        w.sim.calls.result(F3HullSetup::WORDS, |r, h| F3HullSetup {
+            hull: vehicle,
+            member: Some(member),
+            health: 3,
+            blast_center: [0.0, 2.0, 0.0],
+            blast_radius: 2.0,
+            explosion: wreck_explosion,
+            final_explosion: wreck_explosion,
+            ..Default::default()
+        }.put(r, h));
+        crate::units::f3_hulls::f3_hull_in(w);
+        vehicle
+    };
+
+    let fire_and_step = |w: &mut Root, ord_id: u32, origin: [f64; 3], dir: [f64; 3]| {
+        f3::with_services_in(w, |w, services| {
+            let mut world = ord::JsWorld::with_services(w, services);
+            let mut cx = ordnance::Cx::new(&mut world);
+            let owner = OrdnanceOwner::Unit(player);
+            let shot = cx.fire_round(DefId(ord_id), origin, dir, owner, None, None, ordnance::as_source(owner), 0.0, None, None);
+            assert!(shot.is_some(), "rocket round must spawn");
+            for _ in 0..30 {
+                cx.update(1.0 / 60.0);
+            }
+            world.finish();
+        });
+    };
+
+    let demolition = |w: &Root| tally(w, pc).map_or(0, |t| t.progress[2]);
+
+    // Scenario A: Direct weak-spot rocket kills Hull A (150 HP < 100*2), and Hull A's wreck
+    // explosion kills nearby Hull B (100 HP). Only Hull A may credit Demolition.
+    let hull_a = spawn_hull(&mut w, 0, [0.0, 0.0, 20.0], 150.0, Some(20));
+    let hull_b = spawn_hull(&mut w, 1, [4.0, 0.0, 20.0], 100.0, None);
+    fire_and_step(&mut w, 10, [0.0, 1.0, 14.0], [0.0, 0.0, 1.0]);
+    assert!(!w.sim.store.vehicle.get(hull_a).unwrap().alive, "Hull A must die to direct weak-spot hit");
+    assert!(!w.sim.store.vehicle.get(hull_b).unwrap().alive, "Hull B must die to Hull A's wreck explosion");
+    assert_eq!(demolition(&w), 1, "direct weak-spot kill counts once; wreck blast must not credit Hull B");
+
+    // Scenario B: Weak-spot rocket deals 40*2 = 80 direct (leaving Hull C alive at 40 HP),
+    // then the rocket's own impact blast (80 dmg) finishes Hull C, whose wreck blast kills Hull D.
+    // Hull C must count (progress 1 -> 2), and Hull D must NOT count.
+    let hull_c = spawn_hull(&mut w, 2, [0.0, 0.0, 40.0], 120.0, Some(20));
+    let hull_d = spawn_hull(&mut w, 3, [5.0, 0.0, 40.0], 80.0, None);
+    fire_and_step(&mut w, 11, [0.0, 1.0, 34.0], [0.0, 0.0, 1.0]);
+    assert!(!w.sim.store.vehicle.get(hull_c).unwrap().alive, "Hull C must die to rocket's own impact blast");
+    assert!(!w.sim.store.vehicle.get(hull_d).unwrap().alive, "Hull D must die to Hull C's wreck explosion");
+    assert_eq!(demolition(&w), 2, "hull finished by rocket's own blast after weak-spot hit must credit Demolition once");
+
+    // Scenario C: Non-weak-spot rocket hits Hull E at y=3.5 (outside weak spot at y=1.0) and kills it.
+    let hull_e = spawn_hull(&mut w, 4, [0.0, 0.0, 60.0], 100.0, None);
+    fire_and_step(&mut w, 11, [0.0, 3.5, 54.0], [0.0, 0.0, 1.0]);
+    assert!(!w.sim.store.vehicle.get(hull_e).unwrap().alive, "Hull E must die to non-critical rocket");
+    assert_eq!(demolition(&w), 2, "non-weak-spot rocket kill must not credit Demolition");
+}

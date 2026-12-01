@@ -552,8 +552,18 @@ impl World for JsWorld<'_, '_> {
     fn redirect_projectile(&mut self, shot: GuardProjectile, hit: UnitHit) -> bool {
         crate::units::infantry::contact::redirect(self, shot, hit)
     }
-    fn observe_projectile(&mut self, shot: Option<GuardProjectile>) { self.observed_projectile = shot; }
-    fn observe_round(&mut self, round: Option<Ref<Round>>) { self.observed_round = round; }
+    fn observe_projectile(&mut self, shot: Option<GuardProjectile>) {
+        self.observed_projectile = shot;
+        if shot.is_none() {
+            let _ = crate::units::f3_hulls::take_critical_hit(self.w);
+        }
+    }
+    fn observe_round(&mut self, round: Option<Ref<Round>>) {
+        self.observed_round = round;
+        if round.is_none() {
+            let _ = crate::units::f3_hulls::take_critical_hit(self.w);
+        }
+    }
     fn swbf2_round_age(&self, r: Ref<Round>) -> f64 {
         self.w.ordnance.round_ages.get(r.slot as usize).copied().unwrap_or(0.0)
     }
@@ -808,7 +818,15 @@ impl World for JsWorld<'_, '_> {
                         "damage":packet.hit.damage,"inner":packet.inner,"outer":packet.outer}));
                 }
             }
+            let shot = self.observed_round.map(GuardProjectile::Bullet).or(self.observed_projectile);
+            let firing = shot.and_then(|shot| crate::units::infantry::contact::firing(self.w, shot));
+            let critical_hull = crate::units::f3_hulls::take_critical_hit(self.w);
+            crate::units::f3_hulls::set_firing(
+                self.w,
+                firing.map(|(weapon, credit)| crate::units::f3_hulls::HullFiring { weapon, credit, critical_hull }),
+            );
             crate::combat::live::blast_in(self.w, *def,position,owner,self.recon.as_mut().map(crate::units::f3::WorldServices::reborrow));
+            crate::units::f3_hulls::set_firing(self.w, None);
             return;
         }
         // SAFETY: the module's note.
@@ -822,7 +840,10 @@ impl World for JsWorld<'_, '_> {
             // A 2005 hull this round destroys credits the weapon that launched it.
             let shot = self.observed_round.map(GuardProjectile::Bullet).or(self.observed_projectile);
             let firing = shot.and_then(|shot| crate::units::infantry::contact::firing(self.w, shot));
-            crate::units::f3_hulls::set_firing(self.w, firing);
+            crate::units::f3_hulls::set_firing(
+                self.w,
+                firing.map(|(weapon, credit)| crate::units::f3_hulls::HullFiring { weapon, credit, critical_hull: None }),
+            );
             crate::combat::live::hit_body_packet_in(self.w, body, packet, owner,
                 Some(three::Vector3::new(direction[0], direction[1], direction[2])), Some(three::Vector3::new(point[0], point[1], point[2])),
                 self.recon.as_mut().expect("native world services").reborrow());
