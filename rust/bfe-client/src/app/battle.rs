@@ -369,6 +369,10 @@ pub struct MissionLauncher {
     pub deploy_due: Option<f64>,
     /// The game's line under that count ("Change Unit or Spawn Point").
     pub ready_note: String,
+    /// How the count moves: none for the game's still number (Classic).
+    pub count_style: Option<super::spawn_count::Style>,
+    /// The count's motion between frames.
+    pub count: super::spawn_count::CountMotion,
     /// The mission places a player who names no post.
     pub places: bool,
     /// A post without a display name shows none (the 2005 game names none of
@@ -2417,6 +2421,10 @@ impl BattleController {
             eprintln!("battle sabers: {}", if saber_enhanced { "enhanced" } else { "classic" });
         }
         self.scene.saber_enhanced = saber_enhanced;
+        // The spawn wave count: still (Classic, as the game shows it) or moving (Enhanced, in the switch's style).
+        self.spawn_port.mission.count_style = (settings.interface.get_string("spawnCountEffects") != "classic")
+            .then(super::spawn_count::Style::from_env)
+            .flatten();
         // The effect looks the client reads the same two settings for.
         if let Some(online) = &mut self.scene.online {
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
@@ -2722,6 +2730,10 @@ impl BattleController {
                     bfe_battle_ui::spawn::SpawnSound::SpawnPointAccept => "SpawnDisplaySpawnPointAccept",
                 };
                 replicas.sound.interface(name);
+            }
+            // The Enhanced spawn wave count's last three seconds: the spawn display's own tick.
+            if self.spawn_port.mission.count.take_tick() {
+                replicas.sound.interface("SpawnDisplaySpawnPointChange");
             }
             replicas.sound.set_paused(self.pause_menu.is_open);
             replicas.sound.set_board_open(self.scoreboard_ctrl.model.is_open());

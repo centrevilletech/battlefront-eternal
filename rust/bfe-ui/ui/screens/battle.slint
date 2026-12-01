@@ -13,6 +13,7 @@ import { PagePattern, PageScrim, PageDim } from "../components/scrim.slint";
 import { PageBrand, PageTitle, PageText, TextRole } from "../components/typography.slint";
 import { PopupBox } from "../components/dialog.slint";
 import { Surface } from "../components/surface.slint";
+import { CountMotionModel, SpawnWaveCount } from "../components/spawn-count.slint";
 import { ThemePicker } from "main.slint";
 import { OptionsModel, OptionsScreenHost, OptionsModalOverlay } from "options.slint";
 import {
@@ -43,6 +44,7 @@ export {
     BattleScorePlayerModel,
     BattleStatLineModel,
     BattlePauseActionModel,
+    CountMotionModel,
 }
 
 export struct BattleChatLine { text: string, color: color }
@@ -102,6 +104,9 @@ export global BattleModel {
     // line under them ("" while nothing waits).
     in-out property <string> deploy-due-text: "";
     in-out property <string> deploy-due-note: "";
+    // The share of the wave left (0 to 1) and the Enhanced motion (none in Classic).
+    in-out property <float> deploy-due-ring: 0;
+    in-out property <CountMotionModel> deploy-due-motion;
     in-out property <string> countdown-text: "";
     in-out property <bool> countdown-winning: false;
     in-out property <float> countdown-y: 0.0;
@@ -379,31 +384,6 @@ export component BattleSpawnScreen inherits Rectangle {
             }
         }
 
-        // Chosen in a server's battle: the seconds to his team's spawn wave, centred on the screen in large type
-        // as the 2005 game's ready screen counts them (its yellow in the game's looks), its line under them.
-        if BattleModel.deploy-due-text != "" : VerticalLayout {
-            x: 0px;
-            width: parent.width;
-            height: self.preferred-height;
-            y: parent.height / 2 - self.preferred-height / 2;
-            spacing: 0.6 * Theme.vh;
-            Text {
-                text: BattleModel.deploy-due-text;
-                font-family: Theme.font-family;
-                font-size: 10 * Theme.vh;
-                font-weight: 800;
-                color: Theme.eternal ? Theme.bfe-accent : #dfdf20;
-                stroke: #000000b0;
-                stroke-width: 0.25 * Theme.vh;
-                horizontal-alignment: center;
-            }
-            PageText {
-                role: TextRole.prompt;
-                text: BattleModel.deploy-due-note;
-                horizontal-alignment: center;
-            }
-        }
-
         // .bfe-spawn-tactical's windows slide in from 4vw right (.6s after .3s).
         BattleObjectivesCard {
             property <float> k: SpawnCss.appear(BattleModel.entry, 0.3, 0.6);
@@ -520,6 +500,16 @@ export component BattleSpawnScreen inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { BattleModel.select-pin(pin.id); }
         }
+    }
+
+    // Chosen in a server's battle: the seconds to his team's spawn wave, centred as the 2005 game's ready screen
+    // counts them, skinned by the THEME, moving in Enhanced. Last, above the stage, outside the cached chrome.
+    SpawnWaveCount {
+        count: BattleModel.deploy-due-text;
+        caption: "Spawning in";
+        note: BattleModel.deploy-due-note;
+        ring: BattleModel.deploy-due-ring;
+        motion: BattleModel.deploy-due-motion;
     }
 }
 

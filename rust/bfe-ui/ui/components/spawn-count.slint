@@ -1,0 +1,167 @@
+// The count to a server battle's spawn wave on the spawn page (2005 battles). The 2005
+// game's ready screen shows the whole seconds to the player's wave, plus one, at the
+// screen's centre once he has chosen, with "Change Unit or Spawn Point" under it.
+// One layout, three skins: the THEME picks the font, colours and lights (BF1 the 2004
+// game's square grey lights, BF2 the 2005 game's red lamps, Eternal the menus' orange
+// cut-corner segments). Classic shows the number still; Enhanced (`motion.on`) adds the
+// motion: each second's number pops in and settles, fifteen lights (one a second of the
+// wave) go out as it drains, the last three seconds glow, and a short ring burst marks
+// the wave. Drawing only: it takes no input and never covers the unit or post lists.
+
+import { Theme } from "../theme.slint";
+import { PageText, TextRole } from "typography.slint";
+
+export struct CountMotionModel {
+    on: bool,
+    pulse-ms: float,
+    pop: float,
+    overshoot: float,
+    burst-ms: float,
+}
+
+component CountLight inherits Rectangle {
+    in property <float> lit;
+    in property <float> flash;
+    property <color> on-color: Theme.bf1 ? Theme.bfe-text : Theme.bfe-accent;
+    property <color> off-color: Theme.bf1 ? Theme.bfe-text-faint.with-alpha(0.22) : Theme.bfe-accent.with-alpha(0.2);
+    property <color> shade: root.lit >= 1 || root.flash > 0 ? root.on-color
+        : root.lit <= 0 ? root.off-color : root.on-color.with-alpha(0.2 + 0.8 * root.lit);
+    // BF1: a square light; BF2: a round lamp in a metal rim.
+    if !Theme.eternal : Rectangle {
+        border-radius: Theme.bf2 ? self.width / 2 : 0px;
+        background: root.shade;
+        border-width: Theme.bf2 ? max(1px, self.width * 0.14) : 0px;
+        border-color: rgba(190, 200, 215, 0.55);
+    }
+    // Eternal: a segment with a cut corner, as the menus' buttons.
+    if Theme.eternal : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 0 0 L 10 0 L 10 6.5 L 6.5 10 L 0 10 Z";
+        fill: root.shade;
+    }
+}
+
+export component SpawnWaveCount inherits Rectangle {
+    in property <string> count;
+    in property <string> caption;
+    in property <string> note;
+    // The share of the wave left, 0 to 1.
+    in property <float> ring;
+    in property <CountMotionModel> motion;
+    in property <length> size: 17 * Theme.vh;
+
+    // When the number last changed and when the count ended, on the animation clock.
+    property <duration> changed-at: 0ms;
+    property <duration> ended-at: -100s;
+    changed count => {
+        if (root.count == "") {
+            root.ended-at = animation-tick();
+        } else {
+            root.changed-at = animation-tick();
+        }
+    }
+
+    property <bool> shown: root.count != "";
+    property <bool> bursting: root.motion.on && !root.shown && root.burst < 1;
+    property <float> burst: root.motion.on && !root.shown
+        ? max(0, (animation-tick() - root.ended-at) / (max(1, root.motion.burst-ms) * 1ms)) : 1;
+    // The pulse: 0 when a number arrives, 1 once it has settled.
+    property <float> k: root.motion.on && root.shown
+        ? min(1, max(0, (animation-tick() - root.changed-at) / (max(1, root.motion.pulse-ms) * 1ms))) : 1;
+    property <float> fall: (1 - root.k) * (1 - root.k);
+    property <float> settle: root.motion.overshoot > 0 ? root.fall * cos(root.k * (1 + root.motion.overshoot) * 180deg) : root.fall;
+    property <float> scale: 1 + root.motion.pop * root.settle;
+    property <float> fade-in: min(1, root.k / 0.6);
+    property <float> alpha: 0.4 + 0.6 * (1 - (1 - root.fade-in) * (1 - root.fade-in) * (1 - root.fade-in));
+    property <float> glow: root.motion.on && root.shown && root.count.to-float() <= 3 ? 1 - root.k : 0;
+    property <color> ink: Theme.bf2 ? #ffffff : Theme.bf1 ? Theme.bfe-value-focus : Theme.bfe-accent;
+
+    width: 100%;
+    height: 100%;
+
+    // The fifteen lights (Enhanced): one a second of the wave, from the top clockwise.
+    if root.motion.on && (root.shown || root.bursting) : Rectangle {
+        property <length> r: root.size / 2;
+        property <length> light: root.size * (Theme.eternal ? 0.085 : 0.075);
+        property <float> lit: root.shown ? root.ring * 15 : 0;
+        x: (parent.width - root.size) / 2;
+        y: (parent.height - root.size) / 2;
+        width: root.size;
+        height: root.size;
+        for i in 15 : CountLight {
+            property <angle> a: i * 24deg;
+            property <length> reach: parent.r * (root.bursting ? 1 + 0.45 * root.burst : 1);
+            x: parent.r + sin(self.a) * self.reach - parent.light / 2;
+            y: parent.r - cos(self.a) * self.reach - parent.light / 2;
+            width: parent.light;
+            height: parent.light;
+            lit: parent.lit - i;
+            flash: root.bursting ? 1 : 0;
+            opacity: root.bursting ? 1 - root.burst : 1;
+        }
+    }
+
+    // The ring burst at the wave (Enhanced).
+    if root.bursting : Rectangle {
+        property <length> d: root.size * (0.6 + 0.9 * root.burst);
+        x: (parent.width - self.d) / 2;
+        y: (parent.height - self.d) / 2;
+        width: self.d;
+        height: self.d;
+        border-radius: Theme.eternal ? 0px : self.d / 2;
+        border-width: max(2px, 0.35 * Theme.vh);
+        border-color: root.ink.with-alpha(0.9 * (1 - root.burst));
+    }
+
+    if root.shown : Rectangle {
+        // The glow of the last three seconds, behind the number.
+        if root.glow > 0 : Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.count;
+            font-family: Theme.font-family;
+            font-size: root.size * 0.62 * root.scale;
+            font-weight: 800;
+            color: root.ink.with-alpha(0.45 * root.glow);
+            stroke: root.ink.with-alpha(0.35 * root.glow);
+            stroke-width: root.size * 0.08 * root.glow;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.count;
+            font-family: Theme.font-family;
+            font-size: root.size * 0.62 * root.scale;
+            font-weight: 800;
+            color: root.ink.mix(#ffffff, 1 - 0.55 * root.glow);
+            opacity: root.alpha;
+            stroke: Theme.bf2 ? #111111 : #000000b0;
+            stroke-width: root.size * (Theme.bf2 ? 0.012 : 0.015);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        // What is happening, above the lights; the game's own line under them.
+        PageText {
+            role: TextRole.label;
+            x: 0px;
+            y: (parent.height - root.size) / 2 - self.preferred-height - 1.2 * Theme.vh;
+            width: parent.width;
+            text: Theme.format-label(root.caption, !Theme.bf2);
+            color: Theme.bfe-text;
+            horizontal-alignment: center;
+        }
+        PageText {
+            role: TextRole.prompt;
+            x: 0px;
+            y: (parent.height + root.size) / 2 + 1.2 * Theme.vh;
+            width: parent.width;
+            text: root.note;
+            horizontal-alignment: center;
+        }
+    }
+}
