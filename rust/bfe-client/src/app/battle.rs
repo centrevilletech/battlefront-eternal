@@ -127,7 +127,7 @@ use bfe_battle_ui::{
     scoreboard::{
         AwardRow, BoardPage, BoardState, CharacterRecord, CharacterStatsEntry, MatchStateFlags,
         PersonalStatRow, PlayerListRow, ScoreRow, ScoreboardAction, ScoreboardController,
-        ScoreboardPort, TeamHeader, WorldScoreboardPort,
+        ScoreboardPad, ScoreboardPort, TeamHeader, WorldScoreboardPort,
     },
     shapes::{
         interface_height, root_anchor, to_interface, BattleUiAssets, GameFamily, HudBatchSurface,
@@ -4300,6 +4300,15 @@ impl BattleController {
             self.sync_swbf2_context();
             self.input.wheel(-delta_y);
         }
+    }
+
+    /// A controller's face button over the 2004 end table ([`ScoreboardController::pad`]); false
+    /// when that table is not what the player is looking at.
+    pub fn end_board_pad(&mut self, button: ScoreboardPad) -> bool {
+        if self.pause_menu.is_open || self.chat.is_open() || !self.scoreboard_ctrl.model.is_open() {
+            return false;
+        }
+        self.scoreboard_ctrl.pad(button, &mut self.scoreboard_port, self.height)
     }
 
     /// Opens the pause menu on `Escape` or focus loss, or switches scoreboard pages for the gate.

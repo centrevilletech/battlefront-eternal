@@ -16,6 +16,14 @@ use super::stats::ScoreboardPort;
 use super::view::ClassicScoreboardView;
 use crate::shapes::{BattleUiSurface, GameFamily, GameFamilyError};
 
+/// A controller's face buttons as the end table reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreboardPad {
+    Confirm,
+    Back,
+    Details,
+}
+
 /// Complete scoreboard controller combining `ScoreboardModel`, `ScoreboardInput`, and `ClassicScoreboardView`
 /// (`createScoreboard`).
 pub struct ScoreboardController {
@@ -169,7 +177,32 @@ impl ScoreboardController {
                 self.model.show_awards();
                 self.drain_model_events(port, height);
             }
+            ScoreboardAction::Accept => {
+                if self.model.state == BoardState::End && self.model.page == BoardPage::Table {
+                    self.quit(port);
+                }
+            }
         }
+    }
+
+    /// A controller's face button on the end table, as the 2004 game's table answers a
+    /// controller: confirm opens AWARDS, back is DONE and the third button opens DETAILS. On
+    /// DETAILS and AWARDS back returns to the table. Returns false when the end table is not up
+    /// (the table during play keeps its keys).
+    pub fn pad(&mut self, button: ScoreboardPad, port: &mut dyn ScoreboardPort, height: f64) -> bool {
+        if self.model.state != BoardState::End {
+            return false;
+        }
+        self.model.touch();
+        let action = match (self.model.page, button) {
+            (BoardPage::Table, ScoreboardPad::Confirm) => ScoreboardAction::Awards,
+            (BoardPage::Table, ScoreboardPad::Back) => ScoreboardAction::Done,
+            (BoardPage::Table, ScoreboardPad::Details) => ScoreboardAction::Details,
+            (_, ScoreboardPad::Back) => ScoreboardAction::Back,
+            _ => return true,
+        };
+        self.act(action, port, height);
+        true
     }
 
     /// Translates queued `ScoreboardEvent` items emitted by `self.model` into view transitions,

@@ -6,6 +6,7 @@ pub(crate) mod rumble;
 mod settings;
 use super::{AppState, StandaloneWindowApp};
 pub(super) use browser::Purpose;
+use bfe_battle_ui::scoreboard::ScoreboardPad;
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
 use std::{path::Path, time::Instant};
 use winit::{
@@ -693,6 +694,19 @@ impl StandaloneWindowApp {
             self.pad.pointer = false;
             self.cursor_seen = false;
             if !gameplay && self.pad_text() && self.pad_type(menu_key, el) {
+                return;
+            }
+        }
+        // The end of battle's table answers the face buttons as the 2004 game does: back is DONE.
+        let face = match menu_key {
+            Key::South => Some(ScoreboardPad::Confirm),
+            Key::East => Some(ScoreboardPad::Back),
+            Key::North => Some(ScoreboardPad::Details),
+            _ => None,
+        };
+        if let (Some(face), AppState::Battle(battle)) = (face.filter(|_| down), &mut self.state) {
+            if !battle.options_open && battle.end_board_pad(face) {
+                self.sync_pointer_lock();
                 return;
             }
         }
