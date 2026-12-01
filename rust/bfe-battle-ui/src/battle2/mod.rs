@@ -1,4 +1,6 @@
 //! Map admission selects one presentation for the lifetime of the battle.
+mod end;
+pub use end::EndShow;
 mod playing;
 mod screens;
 mod space;

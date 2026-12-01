@@ -524,6 +524,17 @@ impl ShellApp {
         std::mem::take(&mut self.sound_queue)
     }
 
+    /// Starts the menus' music again: a battle took the front end's mixer away, so the cue the
+    /// menus last set plays nowhere in the new one (back from a battle the menus were silent).
+    pub fn restart_menu_music(&mut self) {
+        let halt = self.media.music.halt();
+        self.media_events.push(MediaEvent::Music(halt));
+        let step = self.media.music.set(Some(crate::music::SOUNDTRACK));
+        if step != crate::music::MusicStep::default() {
+            self.media_events.push(MediaEvent::Music(step));
+        }
+    }
+
     /// Drains queued [`MediaEvent`]s from recent transitions or music ticks.
     pub fn drain_media_events(&mut self) -> Vec<MediaEvent> {
         std::mem::take(&mut self.media_events)

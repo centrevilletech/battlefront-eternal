@@ -108,6 +108,8 @@ export component GameUi inherits Window {
     changed width => { Theme.viewport-width = root.width; }
     changed height => { Theme.viewport-height = root.height; }
 
+    // The window's fade through black between menus, loading screen and battle (0 clear, 1 black).
+    in property <float> curtain: 0;
     in property <bool> replays-open;
     in property <[ReplayEntryItem]> replay-entries;
     in property <int> replay-selected;
@@ -546,5 +548,9 @@ export component GameUi inherits Window {
         border-radius: 6px; border-width: 2px; border-color: #fff;
         background: #15202caa;
     }
-
+    // Last, so it covers every screen and dialog; not in the pass under a modal's blur.
+    if root.curtain > 0.001 && root.render-pass != 1: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        background: rgba(0, 0, 0, min(1, root.curtain));
+    }
 }
