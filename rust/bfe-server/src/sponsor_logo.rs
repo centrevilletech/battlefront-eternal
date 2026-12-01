@@ -286,8 +286,9 @@ pub(crate) mod review_tests {
         std::fs::create_dir_all(dir.join("folder.png")).unwrap();
         let err = load(Some(&json!({"name": "S", "logoFile": "folder.png"})), &dir).unwrap_err();
         assert!(err.contains("regular file"), "{err}");
-        // A named pipe would hold the server's start forever.
-        if std::process::Command::new("mkfifo").arg(dir.join("pipe.png")).status().is_ok_and(|s| s.success()) {
+        // A named pipe would hold the server's start forever. Unix only: the mkfifo a Windows
+        // shell brings makes an ordinary file.
+        if cfg!(unix) && std::process::Command::new("mkfifo").arg(dir.join("pipe.png")).status().is_ok_and(|s| s.success()) {
             let (tx, rx) = std::sync::mpsc::channel();
             let pipe_dir = dir.clone();
             std::thread::spawn(move || {
