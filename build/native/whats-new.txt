@@ -12,4 +12,3 @@ Fixed: Battlefront II copies in French and other languages now import; menu movi
 Fixed: The clone commander's chain gun can now be heard spinning up and firing
 Fixed: Soldiers' feet stay on the ground while standing still
 Fixed: Manned Battlefront II turrets show their weapon, reticle, health and minimap
-Fixed: Parked Battlefront II vehicles sit level on the ground
