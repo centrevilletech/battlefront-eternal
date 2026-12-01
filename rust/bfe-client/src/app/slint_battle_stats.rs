@@ -638,10 +638,14 @@ pub(super) fn sync(
             .into_iter()
             .map(|entry| {
                 let text = entry.value.trim();
-                let empty = text.is_empty();
+                // The game's blank row: no label and no dash.
+                let blank = entry.key.is_empty();
+                let empty = text.is_empty() && !blank;
                 BattleStatLineModel {
-                    label: art.word(entry.key, entry.label),
-                    value: if empty {
+                    label: if blank { SharedString::default() } else { art.word(entry.key, entry.label) },
+                    value: if blank {
+                        SharedString::default()
+                    } else if empty {
                         "-".into()
                     } else {
                         text.to_uppercase().into()

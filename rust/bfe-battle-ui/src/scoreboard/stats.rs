@@ -408,12 +408,13 @@ pub fn personal_stats(
 }
 
 /// The 2005 game's Personal Stats rows, in its order (its `ifs_personalstats` list, the
-/// blank row after Deaths left out).
-pub const PERSONAL_2005: [(&str, &str); 9] = [
+/// blank row after Deaths with no key and no text).
+pub const PERSONAL_2005: [(&str, &str); 10] = [
     ("ifs.stats.points", "PLAYER POINTS"),
     ("ifs.stats.hero_points", "HERO POINTS"),
     ("ifs.stats.kills", "KILLS"),
     ("ifs.stats.deaths", "DEATHS"),
+    ("", ""),
     ("ifs.stats.favclass", "FAVORITE CLASS"),
     ("ifs.stats.favweapon", "FAVORITE WEAPON"),
     ("ifs.stats.headshots", "HEAD SHOTS"),
@@ -439,6 +440,7 @@ pub fn personal_stats_2005(
         hero.to_string(),
         character.shown_kills().to_string(),
         character.deaths.to_string(),
+        String::new(),
         value("ifs.stats.favclass"),
         value("ifs.stats.favweapon"),
         value("ifs.stats.headshots"),
@@ -931,6 +933,7 @@ mod tests_2005 {
             ("ifs.stats.hero_points", "18"),
             ("ifs.stats.kills", "10"),
             ("ifs.stats.deaths", "4"),
+            ("", ""),
             ("ifs.stats.favclass", ""),
             ("ifs.stats.favweapon", "DC-15A 1:30"),
             ("ifs.stats.headshots", "3"),
