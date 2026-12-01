@@ -2,7 +2,7 @@
 //! and mirrors; this owner retains weapons, selections and barrel counters.
 //! No gameplay or presentation callback runs inside a command.
 
-use crate::combat::defs::{Js, JsObj, WeaponClass, WeaponDefs, K};
+use crate::combat::defs::{Js, JsObj, WeaponBase, WeaponClass, WeaponDefs, K};
 use crate::combat::weapons::{
     Admission, Aim, Arsenal, ArsenalInput, Shot, ShotKind, Trigger, WeaponDraws,
 };
@@ -412,6 +412,9 @@ impl Session {
                 let weapon = &arsenal.weapons[index];
                 let def = weapon.level(defs.class(weapon.def));
                 if (weapon.deployed && def.get(K::Droid).truthy())
+                    || (weapon.deployed
+                        && def.kind == WeaponBase::Detonator
+                        && def.get(K::TriggerAll).truthy())
                     || def.get(K::Base).is_str("shield")
                     || crate::units::infantry::special_action(defs.class(weapon.def))
                 {
@@ -470,6 +473,64 @@ impl Session {
             }
             self.output.extend(out);
         }
+    }
+}
+
+#[cfg(test)]
+mod detonator_filter_tests {
+    use super::*;
+
+    fn detonator_arsenal(deployed: bool) -> (WeaponDefs, Vec<Weapon>, [f64; 2]) {
+        let fields = [
+            ("base", Js::Str("detonator".into())),
+            ("channel", Js::Num(1.0)),
+            ("TriggerAll", Js::Num(1.0)),
+            ("MaxPressedTime", Js::Num(0.5)),
+            ("InitialSalvoDelay", Js::Num(0.25)),
+            ("RoundsPerClip", Js::Num(1.0)),
+            ("ammo", Js::Num(3.0)),
+            ("ReloadTime", Js::Num(3.0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (Rc::from(k), v))
+        .collect();
+        let mut defs = WeaponDefs::default();
+        defs.set(
+            DefId(0),
+            WeaponClass::new_for_family(
+                bfe_family::GameFamily::Swbf2,
+                Rc::new(JsObj { fields, def: None }),
+            ),
+        );
+        let mut weapon = Weapon::create(DefId(0), &defs, true);
+        weapon.deployed = deployed;
+        (defs, vec![weapon], [0.0, 0.0])
+    }
+
+    #[test]
+    fn a_deployed_detpack_press_is_not_predicted_as_a_throw() {
+        // With a pack out, the battle detonates it on the press; the
+        // prediction must not throw another pack the battle never throws.
+        let (defs, mut weapons, mut selected) = detonator_arsenal(true);
+        let arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+        let mut input = ArsenalInput {
+            primary: Trigger::default(),
+            secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
+            reload: false,
+        };
+        Session::swbf2_filter_triggers(&defs, &arsenal, &mut input);
+        assert_eq!(input.secondary, Trigger::default());
+
+        // With no pack out, the same press is a throw and passes through.
+        let (defs, mut weapons, mut selected) = detonator_arsenal(false);
+        let arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+        let mut input = ArsenalInput {
+            primary: Trigger::default(),
+            secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
+            reload: false,
+        };
+        Session::swbf2_filter_triggers(&defs, &arsenal, &mut input);
+        assert!(input.secondary.pressed && input.secondary.held);
     }
 }
 
