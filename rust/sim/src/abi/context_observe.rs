@@ -11,6 +11,8 @@ use crate::store::DefId;
 #[derive(Clone, Debug, Default)]
 pub struct DeployedFacts {
     pub turrets: Vec<(f64, Option<(u32, u32)>)>,
+    /// The rounds the standing turrets have fired between them.
+    pub rounds: u32,
     pub droids: usize,
     pub credited: Vec<(u32, u32)>,
 }
@@ -181,9 +183,10 @@ impl Context {
             let turrets = w.ordnance.turrets.iter()
                 .filter_map(|t| store.item.get(t.item).filter(|i| i.gone != Some(true)).map(|i| (i.team, character(&t.owner))))
                 .collect();
+            let rounds = w.ordnance.turrets.iter().fold(0u32, |sum, t| sum.wrapping_add(t.shots));
             let droids = store.recon_droid.iter().filter(|(_, d)| !d.dead).count();
             let credited = store.owner_snapshot.iter().filter_map(|(_, o)| o.character.map(|c| (c.slot, c.gen))).collect();
-            DeployedFacts { turrets, droids, credited }
+            DeployedFacts { turrets, rounds, droids, credited }
         })
     }
 
