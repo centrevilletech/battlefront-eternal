@@ -170,6 +170,10 @@ pub struct OnlineServer {
     /// registration, the signalling connection and the relay allocations carry on across a battle
     /// change, and only these details change (see [`Self::next_battle`]).
     battle: RwLock<Option<NextBattle>>,
+    /// The operator's sponsor logo, announced by its hash and sent when the directory asks.
+    logo: Option<crate::sponsor_logo::SponsorLogo>,
+    /// When the directory last refused the logo: it is not sent again for ten minutes.
+    logo_refused: Mutex<Option<Instant>>,
 }
 
 /// One battle's details in the listing and in the answer to a match probe.
@@ -210,6 +214,14 @@ impl OnlineServer {
             .content
             .clone()
             .unwrap_or_else(|| "bfe-content-1".to_string());
+        // A logo that cannot be read or is not a valid one is told, and the server is listed without it.
+        let logo = match crate::sponsor_logo::load(config.sponsor.as_ref(), directory) {
+            Ok(logo) => logo,
+            Err(error) => {
+                eprintln!("Sponsor logo not announced: {error}");
+                None
+            }
+        };
         Ok(Self {
             id,
             identity,
@@ -233,6 +245,8 @@ impl OnlineServer {
             stop: Arc::new(AtomicBool::new(false)),
             worker: Mutex::new(None),
             battle: RwLock::new(None),
+            logo,
+            logo_refused: Mutex::new(None),
         })
     }
 
@@ -281,6 +295,10 @@ impl OnlineServer {
         if let (Some(map), Some(games)) = (obj.as_object_mut(), games) {
             map.insert("games".to_string(), serde_json::json!(games));
         }
+        // The logo's SHA-256: the directory lists it only for a server it sponsors.
+        if let (Some(map), Some(logo)) = (obj.as_object_mut(), self.logo.as_ref()) {
+            map.insert("logo".to_string(), Value::String(logo.sha256.clone()));
+        }
         if let (Some(map), Ok(Value::Object(browser_map))) =
             (obj.as_object_mut(), serde_json::to_value(browser))
         {
@@ -315,7 +333,10 @@ impl OnlineServer {
         let route = format!("/v1/servers/{}", self.id);
         let listing = self.listing();
         match self.master.request(&route, "PUT", Some(&listing), forced) {
-            Ok(_) => Ok(()),
+            Ok(reply) => {
+                self.send_logo_if_wanted(&reply);
+                Ok(())
+            }
             Err(err) => {
                 // Only fall back and mark `forced` down on transport-level failures (`status == None`),
                 // never on HTTP 4xx/5xx responses from the master (`if (!family || error.status) throw error`).
@@ -327,8 +348,33 @@ impl OnlineServer {
                 }
                 self.master
                     .request(&route, "PUT", Some(&listing), 0)
-                    .map(|_| ())
+                    .map(|reply| self.send_logo_if_wanted(&reply))
                     .map_err(|e| e.message)
+            }
+        }
+    }
+
+    /// Sends the logo's bytes when the directory's reply asks for them (`logoWanted`: a sponsored
+    /// server whose logo it does not hold yet). A refusal is told and not retried for ten minutes.
+    fn send_logo_if_wanted(&self, reply: &Value) {
+        if reply.get("logoWanted") != Some(&Value::Bool(true)) {
+            return;
+        }
+        let Some(logo) = self.logo.as_ref() else { return };
+        let Ok(mut refused) = self.logo_refused.lock() else { return };
+        if refused.is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
+            return;
+        }
+        use base64::Engine as _;
+        let body = serde_json::json!({ "png": base64::engine::general_purpose::STANDARD.encode(&logo.png) });
+        match self.master.request(&format!("/v1/servers/{}/logo", self.id), "PUT", Some(&body), 0) {
+            Ok(_) => {
+                *refused = None;
+                eprintln!("Sponsor logo sent to the directory ({} bytes).", logo.png.len());
+            }
+            Err(error) => {
+                *refused = Some(Instant::now());
+                eprintln!("Sponsor logo not taken by the directory: {}", error.message);
             }
         }
     }
@@ -915,9 +961,11 @@ impl OnlineServer {
             self.refresh_bans()?;
         }
         let listing = self.listing();
-        self.master
+        let reply = self
+            .master
             .request("/v1/servers", "POST", Some(&listing), 0)
             .map_err(|e| e.message)?;
+        self.send_logo_if_wanted(&reply);
         self.listed.store(true, Ordering::Relaxed);
         self.learn_master_stun();
         let (events_tx, events_rx): (SyncSender<MasterEvent>, Receiver<MasterEvent>) = mpsc::sync_channel(64);

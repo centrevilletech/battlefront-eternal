@@ -35,6 +35,7 @@ pub mod notices;
 pub mod online_server;
 pub mod operator;
 mod sockets;
+pub mod sponsor_logo;
 pub mod udp_peer;
 pub mod udp_server;
 pub mod world_worker;
