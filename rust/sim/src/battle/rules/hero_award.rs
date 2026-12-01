@@ -407,8 +407,8 @@ pub(crate) fn leave_quietly(w: &mut World, unit: Ref<Unit>) {
         w.battle.quiet_exit = None;
     });
     if let Some(u) = w.sim.store.unit.get_mut(unit) {
-        u.dead_time = u.dead_time.max(crate::units::unit::DEATH_LINGER);
-        u.combat.death_time = u.combat.death_time.max(spawning::RESPAWN_DELAY);
+        u.dead_time = v8math::max(u.dead_time, crate::units::unit::DEATH_LINGER);
+        u.combat.death_time = v8math::max(u.combat.death_time, spawning::RESPAWN_DELAY);
     }
     f3::changed_in(w, unit);
     if let Some(spawn) = character.and_then(|r| w.sim.store.character.get_mut(r)).and_then(|c| c.spawn.as_mut()) {

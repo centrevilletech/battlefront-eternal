@@ -46,7 +46,7 @@ pub fn may_change_at(post: &crate::gen::Post, team: f64, at: &Vector3, look: &Ve
 /// The game's facing test: the way from `at` to `centre`, made unit length, against the unit-length `look`.
 pub fn facing(at: &Vector3, look: &Vector3, centre: &Vector3) -> bool {
     let (dx, dy, dz) = (centre.x - at.x, centre.y - at.y, centre.z - at.z);
-    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+    let length = v8math::hypot3(dx, dy, dz);
     length > 1e-4 && (look.x * dx + look.y * dy + look.z * dz) / length > FACING
 }
 
@@ -93,7 +93,7 @@ impl World {
         }
         let u = s.unit.get(unit)?;
         let p = u.position();
-        let health = if u.combat.max_health > 0.0 { (u.combat.health / u.combat.max_health).clamp(0.0, 1.0) } else { 1.0 };
+        let health = if u.combat.max_health > 0.0 { v8math::min(v8math::max(u.combat.health / u.combat.max_health, 0.0), 1.0) } else { 1.0 };
         let carry = Carry { character, old: unit, at: [p.x, p.y, p.z], yaw: u.aim_yaw(), health, waited: 0 };
         super::hero_award::leave_quietly(self, unit);
         if let Some(c) = self.sim.store.character.get_mut(character) {
@@ -128,7 +128,7 @@ pub(crate) fn advance(w: &mut World) {
         command(w, F3Change { key, action: F3Action::BodySpawn, vector: carry.at, value: carry.yaw, ..Default::default() });
         if let Some(u) = w.sim.store.unit.get(unit) {
             let key = F3UnitKey::of(unit, u);
-            command(w, F3Change { key, action: F3Action::Health, value: health.max(1.0).min(u.combat.max_health), ..Default::default() });
+            command(w, F3Change { key, action: F3Action::Health, value: v8math::min(v8math::max(health, 1.0), u.combat.max_health), ..Default::default() });
         }
         false
     });
@@ -150,7 +150,7 @@ mod tests {
         let centre = Vector3::new(0.0, 0.0, 10.0);
         assert!(facing(&at, &Vector3::new(0.0, 0.0, 1.0), &centre));
         // 80 degrees off: cosine 0.17, still facing; 82 degrees: 0.139, not.
-        let look = |deg: f64| Vector3::new(deg.to_radians().sin(), 0.0, deg.to_radians().cos());
+        let look = |deg: f64| Vector3::new(v8math::sin(deg * std::f64::consts::PI / 180.0), 0.0, v8math::cos(deg * std::f64::consts::PI / 180.0));
         assert!(facing(&at, &look(80.0), &centre));
         assert!(!facing(&at, &look(82.0), &centre));
         assert!(!facing(&at, &Vector3::new(0.0, 0.0, -1.0), &centre));
