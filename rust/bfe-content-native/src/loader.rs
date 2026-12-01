@@ -1732,7 +1732,7 @@ pub const MAX_ENERGY_MATERIALS: usize = 4096;
 /// The 2005 energy pulse: the colour's scale at `seconds` for a material's `floor` and `speed`
 /// bytes, between floor / 255 and 1: w + (floor / 255)(1 - w), w = 0.5 + 0.5 sin(speed x 2 pi x 10 / 255 x seconds).
 pub fn energy_pulse(floor: f64, speed: f64, seconds: f64) -> f64 {
-    let w = 0.5 + 0.5 * (speed * std::f64::consts::TAU * 10. / 255. * seconds).sin();
+    let w = 0.5 + 0.5 * v8math::sin(speed * std::f64::consts::TAU * 10. / 255. * seconds);
     w + floor / 255. * (1. - w)
 }
 

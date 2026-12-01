@@ -488,6 +488,7 @@ dependencies = [
  "sha2",
  "sim",
  "three",
+ "v8math",
 ]
 
 [[package]]
