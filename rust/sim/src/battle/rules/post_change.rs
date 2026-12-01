@@ -264,3 +264,20 @@ mod tests {
         assert!(!facing(&centre, &Vector3::new(0.0, 0.0, 1.0), &centre), "standing on the centre itself");
     }
 }
+
+#[cfg(test)]
+mod second_pass_tests {
+    use super::*;
+
+    #[test]
+    fn a_post_object_of_his_team_within_its_switch_radius_and_faced_allows_the_change() {
+        let post = crate::gen::Post { active: true, team: 1.0, position: [0.0, 0.0, 4.0], switch_class_radius: 5.0, ..Default::default() };
+        let (at, ahead) = (Vector3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+        assert!(near_enough(&post, 1.0, &at, &ahead));
+        assert!(!near_enough(&post, 2.0, &at, &ahead), "the other team's post");
+        assert!(!near_enough(&post, 1.0, &at, &Vector3::new(0.0, 0.0, -1.0)), "facing away");
+        assert!(!near_enough(&post, 1.0, &Vector3::new(0.0, 0.0, -1.5), &ahead), "5.5 m away");
+        assert!(!near_enough(&crate::gen::Post { switch_class_radius: 0.0, ..post.clone() }, 1.0, &at, &ahead), "no radius (2004)");
+        assert!(!near_enough(&crate::gen::Post { active: false, ..post }, 1.0, &at, &ahead), "out of the battle");
+    }
+}
