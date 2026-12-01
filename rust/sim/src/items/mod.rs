@@ -203,8 +203,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     pub fn withdraw_turrets(&mut self, character: Ref<Character>) -> usize {
         let mut count = 0;
         let mut at = 0;
-        loop {
-            let Some(state) = self.w.turrets().and_then(|states| states.get(at).copied()) else { break };
+        while let Some(state) = self.w.turrets().and_then(|states| states.get(at).copied()) {
             let his = match state.owner {
                 OrdnanceOwner::OwnerSnapshot(o) => self.w.store().owner_snapshot.get(o).and_then(|o| o.character) == Some(character),
                 _ => false,

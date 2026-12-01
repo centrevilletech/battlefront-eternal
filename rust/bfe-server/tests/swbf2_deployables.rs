@@ -151,7 +151,7 @@ impl Yard {
                 return;
             }
             for &n in who {
-                if !self.alive(n) && self.host.tick % 30 == 0 {
+                if !self.alive(n) && self.host.tick.is_multiple_of(30) {
                     let choice = self.class_of(self.players[n].team);
                     self.players[n].pending.push((3, choice));
                 }
