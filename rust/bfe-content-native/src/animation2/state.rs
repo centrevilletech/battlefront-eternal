@@ -1022,6 +1022,7 @@ impl Tables {
     pub fn sample(&self, c: &Character, s: &State, gait_phase: f64) -> Sample {
         self.sample_after(c, s, gait_phase, false, strides(s.velocity, false), None, None)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sample_after(
         &self,
         c: &Character,
