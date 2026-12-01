@@ -150,10 +150,18 @@ pub fn fetch_logo(directory: &str, hash: &str) -> Result<Vec<u8>, String> {
         return Err("not a logo name".into());
     }
     let base = directory.trim_end_matches('/');
-    if !(base.starts_with("https://") || base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost")) {
+    let loopback = crate::http::loopback_http(base);
+    if !(base.starts_with("https://") || loopback) {
         return Err("the directory is not on https".into());
     }
-    let config = Config::builder().http_status_as_error(false).timeout_global(Some(FETCH_TIMEOUT)).build();
+    // The answer is the directory's own or none: a redirect is an answer that is no logo, never
+    // followed (to another host, or down to plain http).
+    let config = Config::builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .https_only(!loopback)
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .build();
     let agent = crate::http::agent(config);
     let mut response = agent
         .get(format!("{base}/v1/logos/{hash}"))

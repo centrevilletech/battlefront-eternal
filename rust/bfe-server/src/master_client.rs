@@ -109,15 +109,17 @@ impl MasterClient {
         if scheme != "https" && host != loopback_v4 && host != "localhost" && host != "[::1]" {
             return Err("master requires HTTPS".to_string());
         }
+        // Plain http only to a loopback directory (tests and local rigs); every other one is https only.
+        let https = scheme == "https";
         if !notice_accepted {
             return Err("online notice must be accepted before connecting".to_string());
         }
         Ok(Self {
             base_url,
             identity,
-            agent_any: build_agent(IpFamily::Any),
-            agent_v4: build_agent(IpFamily::Ipv4Only),
-            agent_v6: build_agent(IpFamily::Ipv6Only),
+            agent_any: build_agent(IpFamily::Any, https),
+            agent_v4: build_agent(IpFamily::Ipv4Only, https),
+            agent_v6: build_agent(IpFamily::Ipv6Only, https),
             signal_drops: Default::default(),
             ws_tx: Mutex::new(None),
             ws_stop: Arc::new(AtomicBool::new(false)),
@@ -413,9 +415,13 @@ impl BanRequester for MasterClient {
 }
 
 /// Builds an HTTP agent configured for `family` (`Any`, `Ipv4Only`, or `Ipv6Only`) and a 10 s timeout.
-fn build_agent(family: IpFamily) -> Agent {
+/// The directory answers itself: a redirect is never followed (a signed request would otherwise be
+/// replayed to wherever it points, and could go down to plain http).
+fn build_agent(family: IpFamily, https_only: bool) -> Agent {
     let config = Config::builder()
         .http_status_as_error(false)
+        .max_redirects(0)
+        .https_only(https_only)
         .timeout_global(Some(REQUEST_TIMEOUT))
         .ip_family(family)
         .build();

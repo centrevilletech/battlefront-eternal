@@ -73,21 +73,71 @@ pub fn load(sponsor: Option<&serde_json::Value>, state_dir: &Path) -> Result<Opt
         return from_bytes(bytes).map(Some);
     }
     if let Some(url) = sponsor.get("logo").and_then(|v| v.as_str()).map(str::trim).filter(|u| !u.is_empty()) {
-        let Some(url) = crate::browser_info::https_url(Some(url)) else {
-            return Err("the logo address must start with https://".to_string());
+        // A picture on the operator's own network (a private or loopback address) only when the
+        // operator says so; plain http then only to this machine itself.
+        let allow_private = sponsor.get("logoAllowPrivate") == Some(&serde_json::Value::Bool(true));
+        let url = if allow_private && bfe_online::http::loopback_http(url) {
+            url.to_string()
+        } else {
+            crate::browser_info::https_url(Some(url)).ok_or("the logo address must start with https://")?
         };
-        return fetch(&url).and_then(from_bytes).map(Some);
+        return fetch(&url, allow_private).and_then(from_bytes).map(Some);
     }
     Ok(None)
 }
 
-// The logo at the operator's address, read by this server once (players never contact it).
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+// Whether `addr` is a public address (not private, loopback, link-local and the like).
+fn public_socket(addr: &std::net::SocketAddr) -> bool {
+    crate::online_server::public_address(&addr.ip().to_string())
+}
+
+// The host and port of an `http(s)://` address.
+fn host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let default = if scheme == "https" { 443 } else { 80 };
+    let port = match port {
+        Some(p) => p.parse().ok()?,
+        None => default,
+    };
+    Some((host.to_string(), port))
+}
+
+// The logo at the operator's address, read by this server once (players never contact it). Never
+// redirected (to another host or down to plain http), and never to a private address unless the
+// operator allowed it: every address the name resolves to is checked before and at connecting.
+fn fetch(url: &str, allow_private: bool) -> Result<Vec<u8>, String> {
+    if !allow_private {
+        let (host, port) = host_port(url).ok_or_else(|| format!("the logo address {url} is not valid"))?;
+        let addresses = bfe_transport::resolve::host(&host, port, std::time::Instant::now() + Duration::from_secs(5))
+            .map_err(|e| format!("cannot fetch the logo from {url}: {e}"))?;
+        if addresses.into_iter().any(|addr| !public_socket(&addr)) {
+            return Err(format!(
+                "the logo address {url} is private or on this machine; set \"logoAllowPrivate\": true in sponsor to fetch it"
+            ));
+        }
+    }
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
+        .max_redirects(0)
+        .https_only(!bfe_online::http::loopback_http(url))
         .timeout_global(Some(FETCH_TIMEOUT))
         .build();
-    let agent = bfe_online::http::agent(config);
+    let agent = if allow_private {
+        bfe_online::http::agent(config)
+    } else {
+        bfe_online::http::agent_accepting(config, public_socket)
+    };
     let mut response = agent.get(url).call().map_err(|e| format!("cannot fetch the logo from {url}: {e}"))?;
     let status = response.status().as_u16();
     if status != 200 {
