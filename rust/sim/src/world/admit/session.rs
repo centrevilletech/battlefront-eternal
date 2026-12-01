@@ -938,22 +938,32 @@ pub fn run(world: &mut World, cx: &mut Cx) -> Result<Session, AdmitError> {
 
 #[cfg(test)]
 mod census_tests {
-    use bfe_content::{battle::{Battle, FetchLog}, files::MemFiles, mission::{Policy, Query}};
+    use bfe_content::{battle::{Battle, FetchLog, SideFiles}, files::MemFiles, mission::{Policy, Query}};
     use std::rc::Rc;
+
+    fn value(text: &str) -> bfe_content::Value { bfe_content::json::parse(text).unwrap() }
+    fn side(name: &str, units: &str) -> SideFiles {
+        let empty = || value("{}");
+        SideFiles { name: name.into(), dir: format!("/sides/{name}"), units_file: empty(), units: value(units), items: empty(),
+            weapons: empty(), fire_points: empty(), weapon_buf: Rc::from([]), weapon_index_buf: Rc::from([]), fx: None }
+    }
 
     // A battle on the ground whose map animates props counts the field of its
     // world animation clocks at its largest (review finding 4).
     #[test]
     fn a_battle_with_world_animations_counts_their_field() {
-        let empty = || bfe_content::json::parse("{}").unwrap();
-        let battle = Battle { family: bfe_content::GameFamily::Swbf2, map: "test".into(), query_text: String::new(), query: Query::parse(""),
-            map_data: empty(), anim_meta: empty(), common: empty(), effects: empty(), world: empty(),
+        let empty = || value("{}");
+        // The admission fixtures' battle (a battle on the ground of either game counts the same).
+        let battle = Battle { family: bfe_content::GameFamily::Swbf1, map: "test".into(), query_text: String::new(), query: Query::parse(""),
+            map_data: empty(), anim_meta: empty(), common: empty(), effects: empty(),
+            world: value(r##"{"mission":{"sides":["a","b"]},"commandPosts":[{"name":"home"},{}]}"##),
             policy: Policy { screen: false, side: "a".into(), class_name: "a_soldier".into(), team: 1.0, post: None },
             side: "a".into(), unit: "a_soldier".into(), soldier_def: empty(), anim_buf: Rc::from([]), coll_buf: Rc::from([]),
             coll_index_buf: Rc::from([]), coll_poly_buf: Rc::from([]), ground_buf: Rc::from([]), ground_index_buf: Rc::from([]),
             side_fx: None, props: None, props_buf: None, props_index_buf: None, props_coll_buf: None, props_coll_index_buf: None,
             props_coll_poly_buf: None, props_anim_buf: None, vehicle_dir: String::new(), vehicle_def: None, vehicle_bufs: None,
-            sides: Vec::new(), bodies: Vec::new(), walkers: Vec::new(), nav: None, ai_mission: None, class_data: Vec::new(), nav_bin: None,
+            sides: vec![side("a", r#"{"a_soldier":{"weapons":[{"class":"rifle"}]}}"#), side("b", r#"{"b_soldier":{"weapons":[{"class":"pistol"}]}}"#)],
+            bodies: Vec::new(), walkers: Vec::new(), nav: None, ai_mission: None, class_data: Vec::new(), nav_bin: None,
             fetched: FetchLog::default(), swbf2: None };
         let content = bfe_content::content::Content::build(battle).unwrap();
         let defs = bfe_content::defs::Defs::build(&content).unwrap();
