@@ -1006,9 +1006,13 @@ mod tests {
     use super::*;
 
     fn test_paths() -> DesktopPaths {
+        // A folder of its own for every call. A name from the clock alone is not: macOS counts
+        // microseconds, and tests that start together read the same one.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "bfe-player-migration-{}-{}",
+            "bfe-player-migration-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
