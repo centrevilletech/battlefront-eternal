@@ -241,6 +241,7 @@ mod tests {
     fn a_system_name_is_never_shown() {
         let names = post_names(
             GameFamily::Swbf1,
+            "nab2",
             &[post("ts5", "TS1", None, false), post("npccp1", "NPCCP1", None, false), post("", "", None, false), post("cp_cantina", "", None, false), post("warroom_cp", "CP2", None, false)],
             "COMMAND POST",
         );
@@ -254,6 +255,7 @@ mod tests {
         // mod's label that is only its key.
         let names = post_names(
             GameFamily::Swbf1,
+            "nab2",
             &[post("cp6", "CAMP", None, false), post("temple", "TEMPLE", None, false), post("cp3", "ENTRÉE", None, false), post("cp1con", "CP1CON", None, false)],
             "POSTE DE COMMANDEMENT",
         );
