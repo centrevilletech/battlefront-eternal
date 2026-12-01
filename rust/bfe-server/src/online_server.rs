@@ -266,7 +266,7 @@ impl OnlineServer {
         let rotation: Vec<String> = rotation.iter().map(|entry| crate::config::played_entry(&self.config.data, entry)).collect();
         let games = crate::config::published_games(&rotation);
         let mut obj = serde_json::json!({
-            "name": self.config.name,
+            "name": listed_name(&self.config.name),
             "protocol": self.wire.protocol,
             "profile": self.wire.profile,
             "simulation": self.wire.simulation,
@@ -1114,12 +1114,34 @@ pub fn reachability_json(policy: &str, listed: bool, reflexive: &ReflexiveMap, h
     })
 }
 
+
+/// The server's name as the directory lists it: at most 80 UTF-16 units (the directory's count;
+/// most emoji are two), cut at a whole character. A longer name was refused there and the server
+/// went unlisted.
+pub fn listed_name(name: &str) -> String {
+    let mut units = 0;
+    name.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 80
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod reachability_tests {
     use super::*;
 
     fn entry(address: &str, port: u16) -> Option<CandidateEntry> {
         Some(CandidateEntry { address: address.into(), port, kind: Some("srflx".into()) })
+    }
+
+    #[test]
+    fn a_long_name_is_listed_cut_to_what_the_directory_takes() {
+        assert_eq!(listed_name("Short"), "Short");
+        assert_eq!(listed_name(&"n".repeat(81)), "n".repeat(80));
+        assert_eq!(listed_name(&"\u{6226}".repeat(81)).chars().count(), 80);
+        assert_eq!(listed_name(&"\u{1F680}".repeat(41)).chars().count(), 40, "two units each");
     }
 
     #[test]
