@@ -29,7 +29,8 @@ class DomeModels(unittest.TestCase):
         self.assertEqual(dome_models([]), [])
 
     def test_names_resolve(self):
-        for name in ('Offset', 'MovementScale', 'DomeModel', 'Geometry'):
+        # Stars: the night sky's star field block (Naboo, Coruscant and the Space sky have one).
+        for name in ('Offset', 'MovementScale', 'DomeModel', 'Geometry', 'Stars'):
             self.assertEqual(NAMES[fnv1a(name)], name)
 
 
