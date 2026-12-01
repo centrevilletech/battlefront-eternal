@@ -2623,6 +2623,11 @@ impl BattleController {
     /// The post the player may change unit at now, as his HUD reads the posts: none in a seat, by something
     /// to board (the key boards it first) or as a hero (whose class is on no roster).
     pub(crate) fn change_unit_post(&self) -> Option<String> {
+        // Not yet in a 2004 battle: its Instant Action soldier lives in the battle tail's own store, which the change
+        // does not reach yet (it must run as a tail command, as the Respawn does).
+        if self.authority.family() != GameFamily::Swbf2 {
+            return None;
+        }
         // Online, only a server that takes the change (a 2005 match naming POST_CHANGE; a 2004 match has no record
         // for it).
         if let BattleAuthority::Online { client, .. } = &self.authority {
