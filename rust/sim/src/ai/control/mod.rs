@@ -93,6 +93,12 @@ fn walk_again(o: &mut ObjectiveAgent, now: f64) -> WalkAgain {
     WalkAgain::Again
 }
 
+/// How far (metres, from where it began) a stuck bot's random walk takes it before it goes back
+/// to its order: 6 in the 2005 game's random agent, 10 in the 2004 port; 2 for a droideka in both.
+fn random_walk_done(droideka: bool, swbf2: bool) -> f64 {
+    if droideka { 2.0 } else if swbf2 { 6.0 } else { 10.0 }
+}
+
 /// The Classic AI (ClassicAI). Characters are the
 /// roster (index order); controllers are kept in attach order, the
 /// live ones also in spawn order. The caller keeps each character's
@@ -1850,7 +1856,7 @@ impl Core {
                 }
                 None => (f64::NAN, 0.0),
             };
-            let threshold = if kind == 3.0 { 2.0 } else { 10.0 };
+            let threshold = random_walk_done(kind == 3.0, self.options.swbf2);
             if moved > threshold * threshold && self.clear_of_barriers(w, ci) {
                 self.request_state(Owner::Agent(ci), fsm::DONE);
             } else {
@@ -4995,6 +5001,19 @@ mod move_aim_tests {
         let last = Vec3::new(-5.0, 1.0, -4.0);
         assert_eq!(move_aim(at, Some(Vec3::new(60.0, 2.0, -4.0)), Some(last)), MoveAim::Point(Vec3::new(-5.0, 2.6, -4.0)));
         assert_eq!(move_aim(at, None, Some(Vec3::new(-30.0, 1.0, -4.0))), MoveAim::Path);
+    }
+}
+
+#[cfg(test)]
+mod random_walk_tests {
+    use super::random_walk_done;
+
+    #[test]
+    fn a_2005_soldiers_random_walk_ends_six_metres_out_a_2004_soldiers_ten_and_a_droidekas_two() {
+        assert_eq!(random_walk_done(false, true), 6.0);
+        assert_eq!(random_walk_done(false, false), 10.0);
+        assert_eq!(random_walk_done(true, true), 2.0);
+        assert_eq!(random_walk_done(true, false), 2.0);
     }
 }
 
