@@ -1,8 +1,14 @@
-# The headlines of the next release, one per line, at most four, in words a player understands.
-# The game shows them once after it updates (What's new), and before that in the update notice
-# and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
-# shown. Write them for each preview in the change that merges it; no dashes between words.
-Water in Jabba's Palace and on Kamino's sea, with wading sounds and splashes where your shots land
-A chain gun you can hear, your own shots heard from your gun, and Naboo's night sky full of stars
-A spawn countdown online, loading screens in your theme, and command post names instead of system names
-Soldiers' feet back on the floor, Mygeeto's snowy ground, and a full HUD when you man a turret
+# The headlines of the next release, one per line, in words a player understands.
+# Prefix each line with "New:" for new features or "Fixed:" for bug fixes (up to four of each,
+# 200 characters per line). Lines with neither prefix are treated as New so older files still work.
+# The game shows them once after it updates (What's new), in the update notice, and in Options,
+# UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
+# not shown. Write them for each preview in the change that merges it; no dashes between words.
+New: Water in Jabba's Palace and on Kamino's sea, with wading sounds and splashes
+New: A countdown to your next spawn wave in online Battlefront II battles
+New: Real place names for every Battlefront II command post
+New: Loading screens follow your BF1, BF2 or Eternal theme
+Fixed: The clone commander's chain gun can be heard, and your own shots sound from your gun
+Fixed: Soldiers' feet no longer sink into the floor while they stand still
+Fixed: Manned Battlefront II turrets show their weapon, reticle, health and minimap
+Fixed: Spawn map labels stay in place and are never cut off

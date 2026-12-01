@@ -71,10 +71,13 @@ kept until then.
   environment variable, never on the command line, which released builds
   check strictly).
 - After an update, a What's new panel shows the release's headlines once
-  (recorded in `whats-new.json` in the user data folder). The headlines are
-  `build/native/whats-new.txt`, shipped in every build as
-  `resources/whats-new.txt`; a release not installed yet has that file read
-  through its verified manifest.
+  (recorded in `whats-new.json` in the user data folder), split into `NEW` and
+  `BUG FIXES` groups (up to four of each; an empty group is hidden). The same
+  groups appear in the update notice and in Options, UPDATES. The headlines
+  live in `build/native/whats-new.txt` (`New:` and `Fixed:` prefixes, with
+  unprefixed lines treated as `New:` for compatibility with older releases),
+  shipped in every build as `resources/whats-new.txt`; a release not installed
+  yet has that file read through its verified manifest.
 
 ## Where updates live
 
