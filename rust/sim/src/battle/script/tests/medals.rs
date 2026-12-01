@@ -104,7 +104,7 @@ fn a_network_battle_ignores_the_career_a_player_sends() {
     let context = Context::new();
     let preferences = crate::world::admit::mission::MissionPreferences { career, ..Default::default() };
     context.world_network_mission_content(&files, &options, &selection, preferences).unwrap();
-    context.owned(|w| assert_eq!(w.event_rules().unwrap().medal_career(), MedalCareer::Network));
+    context.owned(|w| assert_eq!(w.event_rules().unwrap().medal_career(), MedalCareer::Network)).unwrap();
     // Instant Action takes it.
     let (files, options, selection) = flat_files(FlatMission::invented(), 23, false);
     let mut world = Root::new();

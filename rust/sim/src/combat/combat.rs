@@ -171,7 +171,7 @@ impl CombatDefs {
     pub fn arsenal(&self, id: DefId, bonus: u16, out: &mut Vec<DefId>) {
         let medal = |def: DefId, key: &str| -> Option<u16> {
             let v = self.weapons.class(def).base().field(key).num();
-            (v >= 0.0 && v < 16.0 && v.fract() == 0.0).then_some(v as u16)
+            ((0.0..16.0).contains(&v) && v.fract() == 0.0).then_some(v as u16)
         };
         let held = |m: Option<u16>| m.is_some_and(|m| bonus & 1 << m != 0);
         out.clear();
@@ -1715,8 +1715,8 @@ fn set_ammo_share(w: &mut crate::gen::Weapon, defs: &WeaponDefs, share: f64) {
     if w.bottomless || !w.reserve.is_finite() || !(ammo > 0.0) || share >= ammo_share(w, defs) {
         return;
     }
-    let total = (share.clamp(0.0, 1.0) * ammo).max(0.0);
-    w.clip = total.min(1.0);
+    let total = js_max(share.clamp(0.0, 1.0) * ammo, 0.0);
+    w.clip = js_min(total, 1.0);
     w.reserve = total - w.clip;
 }
 
@@ -1731,7 +1731,7 @@ pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
     }
     let channel = |d: DefId| -> usize { usize::from(matches!(defs.class(d).base().get(K::Channel), Js::Num(x) if *x == 1.0)) };
     let selected = |weapons: &[crate::gen::Weapon], selected: [f64; 2], ch: usize| -> Option<DefId> {
-        weapons.iter().filter(|w| channel(w.def) == ch).nth(selected[ch].max(0.0) as usize).map(|w| w.def)
+        weapons.iter().filter(|w| channel(w.def) == ch).nth(js_max(selected[ch], 0.0) as usize).map(|w| w.def)
     };
     let old = std::mem::take(&mut c.weapons);
     let was = [selected(&old, c.selected, 0), selected(&old, c.selected, 1)];
@@ -1740,7 +1740,7 @@ pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
     for w in &old {
         let share = ammo_share(w, defs);
         let slot = if want.contains(&w.def) { &mut staying } else { &mut gone };
-        slot[channel(w.def)] = slot[channel(w.def)].min(share);
+        slot[channel(w.def)] = js_min(slot[channel(w.def)], share);
     }
     let mut kept: Vec<Option<crate::gen::Weapon>> = old.into_iter().map(Some).collect();
     let mut fresh = [None; 2];
