@@ -1459,10 +1459,13 @@ struct HostAdmission {
 
 fn authority_content(context: &Context, source: u32, registry: &bfe_content::Value, defs: &Defs, mission: Option<&MissionLaunch>)
     -> Result<(Vec<u32>, bfe_sim::host::Content), String> {
+    // The deployed definitions (a 2005 auto turret, whose explosion is found
+    // through it) follow the combat registry's ids; a 2004 battle has none.
+    let definitions: Vec<(String, bfe_content::Value)> = defs.registry.definitions().cloned().collect();
     if let Some(m) = mission {
-        bfe_sim::host::mission_content_tables(context, source, registry, &defs.registry.combat, &m.building_sources)
+        bfe_sim::host::mission_content_tables(context, source, registry, &definitions, &m.building_sources)
     } else {
-        bfe_sim::host::content_tables_from_registry(context, source, registry, &defs.registry.combat)
+        bfe_sim::host::content_tables_from_registry(context, source, registry, &definitions)
     }
 }
 
@@ -2323,9 +2326,10 @@ impl NativeWorldHost {
             // bindPlayer's lazy network weapon stream uses the match seed.
             self.context.world_host_random(self.match_seed, (!spectator).then_some(player.unit_id))
                 .map_err(|e| e.to_string())?;
+            let definitions: Vec<(String, bfe_content::Value)> = self.defs.registry.definitions().cloned().collect();
             let (explosions, content) = bfe_sim::host::content_tables_from_registry(
                 &self.context, self.admitted_handles.store_source,
-                &self.registry_content, &self.defs.registry.combat,
+                &self.registry_content, &definitions,
             )?;
             self.context.world_host_content(explosions, content).map_err(|e| e.to_string())?;
             let edges_id = match self

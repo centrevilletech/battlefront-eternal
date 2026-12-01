@@ -121,7 +121,10 @@ pub fn content_tables_files_for_family(
     let battle = Battle::load_for_family(&loader, family, &options.map, &q)?;
     let content = Content::build(battle)?;
     let tree = registry_content(&content);
-    let registry = combat_registry(&tree)?;
+    // A 2005 auto turret's explosion is found through its item, a deployed
+    // definition: the ids continue after the combat registry's.
+    let mut registry = combat_registry(&tree)?;
+    registry.extend(bfe_content::registry::deployed_registry(&tree)?);
     content_tables_from_registry(context, store_source, &tree, &registry)
 }
 
