@@ -163,7 +163,7 @@ impl CombatRows {
         let cameras = Value::Array(crate::units::class::camera_def(def).sections.iter()
             .flat_map(|s| s.eye.into_iter().chain(s.center).chain(s.offset).chain([s.tilt]))
             .map(Value::Number).collect::<Vec<_>>().into());
-        let mut row = vec![7.0, 5.0];
+        let mut row = vec![7.0, if awards.is_some() { 6.0 } else { 5.0 }];
         for (key, value) in [("AddHealth", def.get("AddHealth")), ("base", def.get("base")), ("weapons", Some(weapons)),
             ("cameras", Some(&cameras)), ("bounds", def.get("bounds"))] {
             row.push(strings.intern_str(key).0 as f64);
@@ -244,6 +244,36 @@ mod tests {
     use super::*;
     use crate::combat::module::{cmb_class_in, cmb_new_in, cmb_weapon_in, cmb_weapon_set_in};
     use crate::world::owner::World;
+
+    #[test]
+    fn marshaled_award_weapons_reach_combat_defs_and_swap_in_place() {
+        let class = bfe_content::json::parse(r#"{"base":"soldier","MaxHealth":125,"weapons":[{"base":"cannon","class":"rifle","channel":0,"RoundsPerClip":50,"ammo":4,"MedalsTypeToLock":1},{"base":"cannon","class":"pistol","channel":0,"RoundsPerClip":0,"ammo":0,"MedalsTypeToLock":0}],"awardWeapons":[{"base":"cannon","class":"award_rifle","channel":0,"RoundsPerClip":36,"ammo":4,"MedalsTypeToUnlock":1},{"base":"cannon","class":"award_pistol","channel":0,"RoundsPerClip":16,"ammo":6,"MedalsTypeToUnlock":0}]}"#).unwrap();
+        let mut rows = CombatRows::default();
+        let mut strings = Strings::new();
+        let class_id = rows.class(&class, &mut strings).unwrap();
+        let mut world = World::new();
+        world.sim.strings = strings;
+        for call in rows.calls {
+            world.sim.calls.result(call.call.row.len(), |row, _| row.copy_from_slice(&call.call.row));
+            match call.name {
+                "cmb_weapon" => cmb_weapon_in(&mut world, call.call.args[0] as u32),
+                "cmb_class" => cmb_class_in(&mut world, call.call.args[0] as u32),
+                _ => panic!("unexpected construction call"),
+            }
+        }
+        let defs = crate::combat::module::defs_ref(&world.combat);
+        assert_eq!(defs.loadout(class_id), &[DefId(0), DefId(1)]);
+        assert_eq!(defs.awards(class_id), &[DefId(2), DefId(3)]);
+        let mut want = Vec::new();
+        defs.arsenal(class_id, 0, &mut want);
+        assert_eq!(want, [DefId(0), DefId(1)]);
+        defs.arsenal(class_id, 1 << 1, &mut want);
+        assert_eq!(want, [DefId(2), DefId(1)]);
+        defs.arsenal(class_id, (1 << 0) | (1 << 1), &mut want);
+        assert_eq!(want, [DefId(2), DefId(3)]);
+        defs.arsenal(class_id, 0, &mut want);
+        assert_eq!(want, [DefId(0), DefId(1)]);
+    }
 
     #[test]
     fn marshaled_loadout_constructs_native_combat_and_accepts_cold_settings() {

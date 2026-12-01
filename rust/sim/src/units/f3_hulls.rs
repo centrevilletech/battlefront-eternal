@@ -288,23 +288,18 @@ pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Bo
     let (team, human, _) = crate::combat::live::owner_facts_in(&world_ctx.sim, &mut world_ctx.units, owner);
     let scale = crate::combat::impacts::team_damage(team, human, v.team.unwrap_or(0.0), false, f3::friendly_fire_in(&world_ctx.units));
     let spot = point.map_or(1.0, |point| weak_spot(world_ctx, v, &point));
-<<<<<<< HEAD
-    let before = v.health;
+    let (before, hull_team) = (v.health, v.team);
+    let firing = world_ctx.units.hulls.as_ref().and_then(|hulls| hulls.firing);
     let amount = packet.damage * typed * scale * spot;
     if !amount.is_finite() {
         world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite vehicle strike damage");
         return;
     }
     mutate_in(world_ctx, r, amount, Some(owner), services);
-=======
-    let (before, hull_team) = (v.health, v.team);
-    mutate_in(world_ctx, r, packet.damage * typed * scale * spot, Some(owner), services);
->>>>>>> d72cc0d04 ([simulation] Demolition: a 2005 round keeps its launching weapon (rockets too, not only bullets) and the hull it destroys credits that weapon's medal, critical when the round struck a weak spot (the game's rule: 4 critical kills of enemy vehicles with a rocket launcher); one kill credit for soldiers and vehicles; test)
     if world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
         strike_in(world_ctx, r, owner, before, spot > 1.0);
         // The round that destroyed the hull: its weapon's medal counts the kill (Demolition).
         let destroyed = before > 0.0 && world_ctx.sim.store.vehicle.get(r).is_none_or(|v| !v.alive || !(v.health > 0.0));
-        let firing = world_ctx.units.hulls.as_ref().and_then(|hulls| hulls.firing);
         if let (true, Some((weapon, credit)), Some(team)) = (destroyed, firing, hull_team) {
             crate::battle::rules::awards::credit_vehicle_medal(world_ctx, credit, team as i32, weapon, spot > 1.0);
         }

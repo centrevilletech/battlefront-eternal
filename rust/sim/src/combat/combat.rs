@@ -165,9 +165,9 @@ impl CombatDefs {
     pub fn awards(&self, id: DefId) -> &[DefId] { self.facts.get(id.0 as usize).map_or(&[], |f| &f.awards) }
 
     /// The weapons a soldier of class `id` carries while he holds the medal bonuses `bonus`
-    /// (a bit per medal), in the game's order: each ordinary weapon unless a held bonus locks
-    /// it (`MedalsTypeToLock`), then each award weapon whose bonus is held
-    /// (`MedalsTypeToUnlock`) and that no held bonus locks.
+    /// (a bit per medal): each ordinary weapon stays in its slot unless a held bonus locks it
+    /// (`MedalsTypeToLock`), in which case the award weapon that bonus unlocks
+    /// (`MedalsTypeToUnlock`) takes its slot; any other unlocked award weapon joins after.
     pub fn arsenal(&self, id: DefId, bonus: u16, out: &mut Vec<DefId>) {
         let medal = |def: DefId, key: &str| -> Option<u16> {
             let v = self.weapons.class(def).base().field(key).num();
@@ -175,9 +175,28 @@ impl CombatDefs {
         };
         let held = |m: Option<u16>| m.is_some_and(|m| bonus & 1 << m != 0);
         out.clear();
-        out.extend(self.loadout(id).iter().copied().filter(|&d| !held(medal(d, "MedalsTypeToLock"))));
-        out.extend(self.awards(id).iter().copied()
-            .filter(|&d| held(medal(d, "MedalsTypeToUnlock")) && !held(medal(d, "MedalsTypeToLock"))));
+        let mut unlocked: Vec<(Option<u16>, DefId, bool)> = self.awards(id).iter().copied()
+            .filter_map(|d| {
+                let unlock = medal(d, "MedalsTypeToUnlock");
+                (held(unlock) && !held(medal(d, "MedalsTypeToLock"))).then_some((unlock, d, false))
+            })
+            .collect();
+        for &d in self.loadout(id) {
+            let lock = medal(d, "MedalsTypeToLock");
+            if held(lock) {
+                if let Some(entry) = unlocked.iter_mut().find(|(u, _, used)| !*used && *u == lock) {
+                    entry.2 = true;
+                    out.push(entry.1);
+                }
+            } else {
+                out.push(d);
+            }
+        }
+        for &(_, d, used) in &unlocked {
+            if !used {
+                out.push(d);
+            }
+        }
     }
 
     /// A droideka class's sphere about its model box, read once as the class

@@ -872,10 +872,12 @@ pub fn prepare_unit_services(cx:&mut super::Cx<'_>,class:&ClassDef,_key:F3UnitKe
         let class_id=bindings.combat.class(&class.record,strings)?;
         let mut services=Services {content,bindings,groups:&mut groups,strings,calls:Vec::new()};
         services.calls.append(&mut services.bindings.combat.calls);
-        if let Some(guns)=class.record.get("weapons").and_then(Value::as_array) {
-            for gun in guns {
-                let muzzle=super::recon::droid_of(gun).map(|def|super::recon::muzzle(&content.battle,def));
-                weapons.prepare(gun,&mut services,muzzle)?;
+        for key in ["weapons", "awardWeapons"] {
+            if let Some(guns)=class.record.get(key).and_then(Value::as_array) {
+                for gun in guns {
+                    let muzzle=super::recon::droid_of(gun).map(|def|super::recon::muzzle(&content.battle,def));
+                    weapons.prepare(gun,&mut services,muzzle)?;
+                }
             }
         }
         // F3Items.units is a class WeakSet, independent of weapon services.
@@ -918,15 +920,17 @@ pub fn prepare_unit_services(cx:&mut super::Cx<'_>,class:&ClassDef,_key:F3UnitKe
 pub fn dispenser_calls(cx:&mut super::Cx<'_>,class:&ClassDef,key:F3UnitKey,character:Option<Ref<crate::gen::Character>>)->Result<super::Calls,AdmitError> {
     let (_,calls)=super::combat::with_bindings(cx,Stage::Player,|bindings,strings| {
         let mut calls=Vec::new();
-        if let Some(guns)=class.record.get("weapons").and_then(Value::as_array) {
-            for gun in guns {
-                // Dispenser flushing must not create a new weapon handle.
-                // The preparation call above is its explicit prerequisite.
-                let weapon=bindings.combat.weapons.get(gun).ok_or_else(||error("dispenser weapon was not prepared"))?;
-                for (level,def) in weapon_levels(gun)?.iter().enumerate() {
-                    if def.get("item").is_some_and(Value::truthy) {
-                        let row=dispenser_binding(key.clone(),character,weapon,level as u32,def,|name|strings.intern_str(name));
-                        calls.push(export(Entry::Dispenser(row),strings)?);
+        for field in ["weapons", "awardWeapons"] {
+            if let Some(guns)=class.record.get(field).and_then(Value::as_array) {
+                for gun in guns {
+                    // Dispenser flushing must not create a new weapon handle.
+                    // The preparation call above is its explicit prerequisite.
+                    let weapon=bindings.combat.weapons.get(gun).ok_or_else(||error("dispenser weapon was not prepared"))?;
+                    for (level,def) in weapon_levels(gun)?.iter().enumerate() {
+                        if def.get("item").is_some_and(Value::truthy) {
+                            let row=dispenser_binding(key.clone(),character,weapon,level as u32,def,|name|strings.intern_str(name));
+                            calls.push(export(Entry::Dispenser(row),strings)?);
+                        }
                     }
                 }
             }
