@@ -141,6 +141,9 @@ pub enum WorldMessage {
     /// The player declines the hero offered to them (the Decline key): the battle's character list place the
     /// offer names. The battle passes the hero on at once.
     DeclineHero(usize),
+    /// The player takes the hero offered to them (the Accept key): their soldier leaves the field without a
+    /// death and their deployment screen opens with the hero.
+    AcceptHero(usize),
     /// Terminates the 60 Hz world thread cleanly.
     Shutdown,
 }
@@ -744,6 +747,7 @@ impl WorldThread {
                 | WorldMessage::Spawn { .. }
                 | WorldMessage::Respawn
                 | WorldMessage::Spectate
+                | WorldMessage::AcceptHero(_)
                 | WorldMessage::Shutdown
         );
         match self.shared.commands.lock() {
@@ -971,6 +975,7 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
                 WorldMessage::Spectate => runtime.spectate_human(),
                 WorldMessage::FriendlyFire(on) => runtime.set_friendly_fire(on),
                 WorldMessage::DeclineHero(place) => runtime.decline_hero_offer(place),
+                WorldMessage::AcceptHero(place) => runtime.accept_hero_offer(place),
                 WorldMessage::Shutdown => {
                     shared.shutdown.store(true, Ordering::Release);
                     break 'battle;

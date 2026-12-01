@@ -92,6 +92,10 @@ pub trait Engine {
     fn decline_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
         Ok(false)
     }
+    /// The player takes the hero offered to the battle's character at `place`; whether an offer was open.
+    fn accept_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
+        Ok(false)
+    }
     fn door_frame(&self, _out: &mut Vec<bfe_sim::space::SpaceDoorSnapshot>) -> Result<(), String> { Ok(()) }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
     fn acknowledge(
@@ -378,6 +382,11 @@ impl<E: Engine> Runtime<E> {
     /// The Decline key: the hero offered to the player passes on at once (an offer already ended is no fault).
     pub fn decline_hero_offer(&mut self, place: usize) -> Result<(), String> {
         self.engine.decline_hero_offer(place).map(|_| ())
+    }
+
+    /// The Accept key: the hero offered to the player is theirs and their soldier leaves without a death.
+    pub fn accept_hero_offer(&mut self, place: usize) -> Result<(), String> {
+        self.engine.accept_hero_offer(place).map(|_| ())
     }
 
     // Native admission publishes tick zero to establish the controlled

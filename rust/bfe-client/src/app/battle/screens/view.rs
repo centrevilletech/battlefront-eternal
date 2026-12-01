@@ -316,7 +316,7 @@ pub(super) fn observed<R>(
     // The hero offered to the player, while it is open.
     // Not one he declined (his Decline key).
     let hero_offer = local
-        .and_then(|(place, _)| observed.hero_offers.iter().find(|o| o.place == place))
+        .and_then(|(place, _)| observed.hero_offers.iter().find(|o| o.place == place && !o.taken))
         .filter(|o| receiver.declined_offer.as_ref().is_none_or(|(place, class)| *place != o.place || *class != o.class))
         .map(|o| HeroOffer { hero: o.hero.as_str(), seconds: o.seconds as f32 });
     let objectives: SmallVec<[_; 16]> = observed

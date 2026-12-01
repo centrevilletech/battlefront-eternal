@@ -1175,7 +1175,7 @@ pub struct BattleController {
     /// Monotonic 60 Hz client input tick counter.
     pub input_tick: u32,
     /// The hero offer was accepted while playing: the deployment screen picks the hero's row when it opens.
-    hero_pick_pending: bool,
+    hero_pick_pending: Option<String>,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -1997,7 +1997,7 @@ impl BattleController {
             scene: Box::new(scene),
             input: BattleInput::default(),
             input_tick: 0,
-            hero_pick_pending: false,
+            hero_pick_pending: None,
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2502,28 +2502,32 @@ impl BattleController {
     }
 
     /// The hero offer's keys, the 2005 game's (Accept: Page Up or F1, Decline: Page Down or F2, as bound):
-    /// Accept leaves the player's soldier, as the pause menu's Respawn does, so the deployment screen opens with
-    /// the hero's row picked (on that screen it picks the row again); Decline closes the offer for the player.
+    /// Accept takes the hero: the soldier leaves the field without a death and the deployment screen opens
+    /// with the hero's row picked (on that screen it picks the row again); Decline closes the offer for the
+    /// player.
     fn hero_offer_keys(&mut self, accept: bool, decline: bool) {
         let receiver = match &mut self.authority {
             BattleAuthority::InstantAction { receiver, .. } => receiver,
             BattleAuthority::Online { client, .. } => &mut client.receiver,
         };
-        let offer = receiver.mission_view.as_deref().and_then(|o| {
-            let (place, _) = o.local_character?;
-            o.hero_offers.iter().find(|s| s.place == place).map(|s| (s.place, s.class.clone()))
-        });
+        let own = |taken: bool| {
+            receiver.mission_view.as_deref().and_then(|o| {
+                let (place, _) = o.local_character?;
+                o.hero_offers.iter().find(|s| s.place == place && s.taken == taken).map(|s| (s.place, s.class.clone()))
+            })
+        };
+        let (offer, taken) = (own(false), own(true));
         // A declined offer is forgotten when it ends, so a later one shows.
         if receiver.declined_offer.is_some() && receiver.declined_offer != offer {
             receiver.declined_offer = None;
         }
         let open = offer.clone().filter(|o| receiver.declined_offer.as_ref() != Some(o));
         let alive = receiver.own.alive;
-        // Accepted while playing: the deployment screen, once open, has the hero's row picked (the game's).
-        if open.is_none() {
-            self.hero_pick_pending = false;
+        // Taken while playing: the deployment screen, once open, has the hero's row picked (the game's).
+        if open.is_none() && taken.is_none() {
+            self.hero_pick_pending = None;
         }
-        let pick = if self.hero_pick_pending && self.spawn_ctrl.is_open() {
+        let pick = if self.hero_pick_pending.is_some() && self.spawn_ctrl.is_open() {
             HeroKey::PickRow
         } else {
             hero_offer_key(open.is_some(), alive, self.spawn_ctrl.is_open(), accept, decline)
@@ -2546,17 +2550,31 @@ impl BattleController {
                 }
             }
             HeroKey::LeaveSoldier => {
-                eprintln!("hero offer: accepted; the soldier is left for the deployment screen");
-                self.pause_menu.respawn_triggered += 1;
-                self.hero_pick_pending = true;
+                // The game's accept: the hero is the player's and the soldier leaves without a death; a server
+                // without that answer is left the old way, through the respawn.
+                eprintln!("hero offer: accepted; the soldier leaves for the deployment screen");
+                let place = open.as_ref().map(|(place, _)| *place);
+                match &mut self.authority {
+                    BattleAuthority::InstantAction { world, .. } => {
+                        if let Some(place) = place {
+                            world.send(WorldMessage::AcceptHero(place));
+                        }
+                    }
+                    BattleAuthority::Online { client, .. } => {
+                        if !client.accept_hero_offer().unwrap_or(false) {
+                            self.pause_menu.respawn_triggered += 1;
+                        }
+                    }
+                }
+                self.hero_pick_pending = open.as_ref().map(|(_, class)| class.clone());
             }
             HeroKey::PickRow => {
-                let class = open.map(|(_, class)| class).unwrap_or_default();
+                let class = self.hero_pick_pending.clone().or(open.map(|(_, class)| class)).unwrap_or_default();
                 let team = self.spawn_ctrl.model.team;
                 if let Some(index) = self.spawn_port.roster(team).iter().position(|c| c.class_name == class) {
                     // Picked once the screen takes a choice (it may still be opening).
                     if self.spawn_ctrl.model.class_index == index || self.spawn_ctrl.model.select_class(&self.spawn_port, index) {
-                        self.hero_pick_pending = false;
+                        self.hero_pick_pending = None;
                     }
                 }
             }

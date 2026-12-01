@@ -15,6 +15,7 @@ const RESPAWN: u8 = 3;
 const FRIENDLY: u8 = 4;
 const DECLINE: u8 = 5;
 const SPECTATE: u8 = 8;
+const ACCEPT: u8 = 9;
 const WORDS: usize = ClientCommand::WORDS + ClientLook::WORDS + ClientFlightCommand::WORDS;
 
 fn bad() -> io::Error {
@@ -170,6 +171,10 @@ pub fn encode(message: &WorldMessage, out: &mut impl Write) -> io::Result<Option
             out.write_all(&u32::try_from(*place).map_err(|_| bad())?.to_le_bytes())?;
             DECLINE
         }
+        WorldMessage::AcceptHero(place) => {
+            out.write_all(&u32::try_from(*place).map_err(|_| bad())?.to_le_bytes())?;
+            ACCEPT
+        }
         WorldMessage::Pause(_) | WorldMessage::Suspend(_) | WorldMessage::Shutdown => {
             return Ok(None)
         }
@@ -276,6 +281,7 @@ pub fn decode(kind: u8, mut input: &[u8]) -> io::Result<WorldMessage> {
         SPECTATE => WorldMessage::Spectate,
         FRIENDLY => WorldMessage::FriendlyFire(read::<1>(source)?[0] != 0),
         DECLINE => WorldMessage::DeclineHero(u32::from_le_bytes(read(source)?) as usize),
+        ACCEPT => WorldMessage::AcceptHero(u32::from_le_bytes(read(source)?) as usize),
         _ => return Err(bad()),
     };
     if !input.is_empty() {
