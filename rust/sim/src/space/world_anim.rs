@@ -299,18 +299,22 @@ impl SpaceWorldAnims {
         }
         apply_at(self, authority_tick);
         if let Some(collision) = collision.as_deref_mut() {
-            for (idx, obj) in self.objects.iter().enumerate() {
-                if !self.touched[idx] {
-                    continue;
-                }
-                for slot in obj.bodies.iter().flatten() {
-                    let (kernel, local_bounds) = *slot;
-                    if let Some(body) = collision.bodies.get_mut(kernel as usize) {
-                        if body.moving {
-                            body.bounds = box_apply_matrix4(&local_bounds, &obj.live_matrix);
-                            body.matrix = obj.live_matrix;
-                            body.inverse = obj.live_inverse;
-                        }
+            self.move_bodies(collision);
+        }
+    }
+
+    /// Moves every object's moving collision bodies to where it now stands,
+    /// the ones no group placed this tick (back where they were placed)
+    /// included. A body already there is left alone, so a prop that never
+    /// moves costs a comparison. Never bumps `fixed_version`.
+    fn move_bodies(&self, collision: &mut CollisionState) {
+        for obj in &self.objects {
+            for &(kernel, local_bounds) in obj.bodies.iter().flatten() {
+                if let Some(body) = collision.bodies.get_mut(kernel as usize) {
+                    if body.moving && body.matrix != obj.live_matrix {
+                        body.bounds = box_apply_matrix4(&local_bounds, &obj.live_matrix);
+                        body.matrix = obj.live_matrix;
+                        body.inverse = obj.live_inverse;
                     }
                 }
             }
@@ -381,8 +385,15 @@ impl SpaceWorldAnims {
         if self.objects.is_empty() || self.groups.is_empty() {
             return;
         }
+        // Each tick places every object afresh from where it was placed, as a
+        // client joining at this tick does from the clocks alone
+        // (`pose_from_clocks`): an object no group places this tick (a
+        // hierarchy child whose parent a group moves with the hierarchy off)
+        // stands where it was placed, on the server as on the client.
         for obj in &mut self.objects {
             obj.prev_matrix = obj.live_matrix;
+            obj.live_matrix = obj.base_matrix;
+            obj.live_inverse = obj.base_inverse;
         }
         self.hierarchy_disabled.fill(false);
         self.touched.fill(false);
@@ -406,24 +417,7 @@ impl SpaceWorldAnims {
             }
         }
         self.propagate_hierarchies();
-
-        // Write updated transforms to moving collision bodies without bumping
-        // fixed_version.
-        for (idx, obj) in self.objects.iter().enumerate() {
-            if !self.touched[idx] {
-                continue;
-            }
-            for slot in obj.bodies.iter().flatten() {
-                let (kernel, local_bounds) = *slot;
-                if let Some(body) = collision.bodies.get_mut(kernel as usize) {
-                    if body.moving {
-                        body.bounds = box_apply_matrix4(&local_bounds, &obj.live_matrix);
-                        body.matrix = obj.live_matrix;
-                        body.inverse = obj.live_inverse;
-                    }
-                }
-            }
-        }
+        self.move_bodies(collision);
     }
 
     /// Places every object group `index` binds at time `t` of its clip.
@@ -696,6 +690,90 @@ mod tests {
         let (code_new, hit) = crate::collision::world_cast_ray_in(&mut coll.state, world_id, &ray_new, 20.0, 0.0, &candidates, &enabled);
         assert_eq!(code_new, body as i32);
         assert!((hit.py - 1.0).abs() < 1e-6);
+    }
+
+    fn key3(time: f64, value: [f64; 3]) -> WorldAnimKey {
+        WorldAnimKey { time, value, kind: 1, tangents: [0.0; 6] }
+    }
+
+    fn placed(name: &str, prop_instance: usize, bodies: [Option<(u32, Bounds)>; 3]) -> AnimatedObject {
+        let id = Matrix4::default().elements;
+        AnimatedObject { name: name.into(), prop_instance, base_matrix: id, base_inverse: id, prev_matrix: id,
+            live_matrix: id, live_inverse: id, bodies }
+    }
+
+    /// A 2 m moving cube body in a fresh collision world.
+    fn cube(coll: &mut CollisionOwner) -> u32 {
+        let positions: Vec<f32> = vec![
+            -1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0,
+            -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0,
+        ];
+        let indices: Vec<u32> = vec![0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 2, 6, 7, 2, 7, 3, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2];
+        let pos_id = coll.positions(&positions);
+        let bvh = build_bvh(Positions::F32(&positions), &indices);
+        let tree = coll.tree(pos_id, &indices, &bvh);
+        coll.body_new(tree, 1) as u32
+    }
+
+    const CUBE: Bounds = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+
+    /// A crane as a map's world may have one: `carry` slides its arm 10 m
+    /// along x over a second and the arm's hook goes with it (a hierarchy);
+    /// `swing` lifts the arm 5 m and turns the hierarchy off while it does.
+    fn crane(arm: Option<u32>, hook: Option<u32>) -> SpaceWorldAnims {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimGroup, WorldAnimHierarchy};
+        let clip = |name: &str, to: [f64; 3]| WorldAnimClip { name: name.into(), duration: 1.0, looping: false, local_translation: false,
+            positions: vec![key3(0.0, [0.0; 3]), key3(1.0, to)], rotations: vec![key3(0.0, [0.0; 3])] };
+        let group = |name: &str, clip: &str, disable_hierarchies: bool| WorldAnimGroup { name: name.into(), default_on: false,
+            stop_when_controlled: false, disable_hierarchies, bindings: vec![WorldAnimBinding { clip: clip.into(), object: "arm".into() }] };
+        let anims = WorldAnimations {
+            clips: vec![clip("slide", [10.0, 0.0, 0.0]), clip("lift", [0.0, 5.0, 0.0])],
+            groups: vec![group("carry", "slide", false), group("swing", "lift", true)],
+            hierarchies: vec![WorldAnimHierarchy { parent: "arm".into(), children: vec!["hook".into()] }],
+        };
+        let bodies = |body: Option<u32>| [body.map(|b| (b, CUBE)), None, None];
+        SpaceWorldAnims::build(&anims, vec![placed("arm", 0, bodies(arm)), placed("hook", 1, bodies(hook))])
+    }
+
+    // A group that turns the hierarchy off leaves the hook where a client
+    // joining then places it, and its body with it (review finding 7).
+    #[test]
+    fn a_server_and_a_joining_client_agree_when_a_group_turns_a_hierarchy_off() {
+        let mut coll = CollisionOwner::new();
+        let (arm, hook) = (cube(&mut coll), cube(&mut coll));
+        let mut server = crane(Some(arm), Some(hook));
+        server.script_play("carry");
+        for _ in 0..90 {
+            server.step(1.0 / 60.0, &mut coll.state);
+        }
+        assert_eq!(server.live_matrix_of("hook").unwrap()[12], 10.0, "the hook went with the arm");
+        server.script_pause("carry");
+        server.script_play("swing");
+        let mut clocks = Vec::new();
+        for tick in 91..=150u32 {
+            server.step(1.0 / 60.0, &mut coll.state);
+            server.applied_clocks(tick, &mut clocks);
+            let mut client = crane(None, None);
+            client.pose_from_clocks(&clocks, f64::from(tick));
+            for name in ["arm", "hook"] {
+                assert_eq!(client.live_matrix_of(name), server.live_matrix_of(name), "{name} at tick {tick}");
+            }
+            assert_eq!(coll.state.bodies[hook as usize].matrix, server.live_matrix_of("hook").unwrap(), "the hook's body at tick {tick}");
+        }
+    }
+
+    // A client told a group stopped puts its objects' bodies back where they
+    // were placed (review finding 7).
+    #[test]
+    fn a_client_puts_a_body_back_when_its_group_stops() {
+        let mut coll = CollisionOwner::new();
+        let arm = cube(&mut coll);
+        let mut client = crane(Some(arm), None);
+        client.sync_from_clocks(&[(1, 0), (0, 0)], 60, Some(&mut coll.state));
+        assert_eq!(coll.state.bodies[arm as usize].matrix[12], 10.0);
+        client.sync_from_clocks(&[(0, 0), (0, 0)], 61, Some(&mut coll.state));
+        assert_eq!(client.live_matrix_of("arm"), Some(Matrix4::default().elements));
+        assert_eq!(coll.state.bodies[arm as usize].matrix, Matrix4::default().elements, "the body stayed where the group left it");
     }
 
     #[test]
