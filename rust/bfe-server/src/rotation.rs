@@ -17,7 +17,7 @@ pub struct PendingMatch {
 
 /// The default wait after a 2005 battle: its result shown and faded (7.6 s and 1 s), then its
 /// statistics for the 30 s the 2005 game's statistics screens stay up without input.
-pub const SWBF2_END_MS: u64 = 7_600 + 1_000 + 30_000;
+pub const SWBF2_END_MS: u32 = 7_600 + 1_000 + 30_000;
 
 #[derive(Default)]
 pub struct Rotation {
@@ -126,7 +126,8 @@ impl Rotation {
                 SWBF2_END_MS
             } else {
                 10_000
-            };
+            }
+            .into();
             config
                 .rotation_delay_ms
                 .unwrap_or(default)
