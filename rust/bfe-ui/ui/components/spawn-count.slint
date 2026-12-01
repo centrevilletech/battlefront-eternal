@@ -166,7 +166,7 @@ export component SpawnWaveCount inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        // What is happening, above the lights; the game's own line under them.
+        // What is happening, above the lights; the game's own line under them when alone over the battle.
         PageText {
             role: TextRole.label;
             x: 0px;
@@ -174,14 +174,6 @@ export component SpawnWaveCount inherits Rectangle {
             width: parent.width;
             text: Theme.format-label(root.caption, !Theme.bf2);
             color: Theme.bfe-text;
-            horizontal-alignment: center;
-        }
-        if !root.alone : PageText {
-            role: TextRole.prompt;
-            x: 0px;
-            y: (parent.height + root.size) / 2 + 2 * Theme.vh;
-            width: parent.width;
-            text: root.note;
             horizontal-alignment: center;
         }
         if root.alone : HorizontalLayout {

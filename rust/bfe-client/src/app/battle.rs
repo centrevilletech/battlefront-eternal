@@ -2506,6 +2506,9 @@ impl BattleController {
         if let Some(choice) = self.spawn_port.pending_spawn.take() {
             eprintln!("spawn requested: team={} class={} post={}", choice.team, choice.class_name, choice.post_name);
             self.first_life_spawned = true;
+            // Confirming on a brought-back spawn page (via Enter, pad A, Space, click or button)
+            // puts the page away again while the wave continues underneath.
+            self.spawn_wait.page_back = false;
             match &mut self.authority {
                 BattleAuthority::InstantAction { world, .. } => {
                     world.send(WorldMessage::Spawn {
