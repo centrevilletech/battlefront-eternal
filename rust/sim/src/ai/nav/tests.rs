@@ -154,9 +154,16 @@ fn a_droideka_walking_its_route_looks_level_at_its_steering_point_only_with_the_
             assert!(level.pitch > 0.0, "{pitch} {level:?}");
         }
     }
-    // A target in sight does not change where a droideka on its route looks: the route's point wins, as before.
-    let target = Some(Vec3::new(0.0, 10.0, 20.0));
-    let with_target = analogs_with_turn(&unit, Some(&request), target, dt, false, None, 1.0, true);
+    // A target in sight: the turn and the walk still follow the route, the pitch goes up or down to the target.
+    unit.soldier = Some(SoldierView { aim_yaw: Some(0.0), aim_pitch: Some(0.0), max_turn: Some(1.25), ..Default::default() });
     let without = analogs_with_turn(&unit, Some(&request), None, dt, false, None, 1.0, true);
-    assert_eq!(with_target, without);
+    let above = analogs_with_turn(&unit, Some(&request), Some(Vec3::new(-8.0, 12.0, 20.0)), dt, false, None, 1.0, true);
+    let below = analogs_with_turn(&unit, Some(&request), Some(Vec3::new(9.0, -2.0, 15.0)), dt, false, None, 1.0, true);
+    for with_target in [above, below] {
+        assert_eq!((with_target.turn.to_bits(), with_target.forward.to_bits()), (without.turn.to_bits(), without.forward.to_bits()));
+    }
+    assert!(above.pitch > 0.0 && below.pitch < 0.0, "{above:?} {below:?}");
+    // Without the level look a target changes nothing: the route's point wins.
+    let floor_target = analogs_with_turn(&unit, Some(&request), Some(Vec3::new(-8.0, 12.0, 20.0)), dt, false, None, 1.0, false);
+    assert_eq!(floor_target, analogs_with_turn(&unit, Some(&request), None, dt, false, None, 1.0, false));
 }
