@@ -980,6 +980,25 @@ mod tests {
         }
     }
 
+    // Revision 0 does not exist on the wire: a record naming it is refused on
+    // every carrier, also one whose kind would be skipped (unannounced and
+    // unknown, or optional and not implemented).
+    #[test]
+    fn revision_0_is_refused_where_a_record_would_be_skipped() {
+        use bfe_presentation::network::RecordChecks;
+        let optional = plan(&Table::of(&[WRITES[0], WRITES[1], written(SIT_OUT).unwrap(), Entry { kind: 91, revision: 2, required: false }]),
+            &supports()).unwrap();
+        let checks = Checks::new(optional.clone(), Vec::new());
+        for kind in [90, 91] {
+            assert!(optional.skips(kind, 0).is_err(), "{kind}");
+            assert_eq!(checks.skipped(field_schema(kind), &[0, 0, 9]), Err(RECORD), "{kind}");
+            assert!(recorded(&optional, &json!({"type": "record", "kind": kind, "revision": 0, "body": 1})).is_err(), "{kind}");
+            let section = [&[1, kind][..], &0u16.to_le_bytes(), &1u16.to_le_bytes(), &[7]].concat();
+            assert!(read_section(&section).is_err(), "{kind}");
+        }
+        assert_eq!((optional.skips(90, 1), checks.skipped(field_schema(90), &[1, 0, 9])), (Ok(true), Ok(())));
+    }
+
     #[test]
     fn a_match_is_named_whole_and_strictly() {
         let token = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
