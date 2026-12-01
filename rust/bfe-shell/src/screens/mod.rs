@@ -359,6 +359,9 @@ pub struct ShellApp {
     pub pulse_elapsed: f64,
     /// Queued interface sound names (`"shell_select_change"`, `"shell_menu_accept"`, etc.).
     pub sound_queue: Vec<&'static str>,
+    /// The window is still coming up out of black after a change (back from a battle): a row
+    /// the pointer happens to rest on as the menus appear is highlighted without its tick.
+    pub quiet_selection: bool,
     /// Queued media events from the latest screen transition.
     pub media_events: Vec<MediaEvent>,
     /// Latest [`ShellAction`] triggered by the user (`LaunchBattle`, `LaunchMultiplayer`, `ExitToWindows`).
@@ -416,6 +419,7 @@ impl ShellApp {
             gate_elapsed: 0.0,
             pulse_elapsed: 0.0,
             sound_queue: Vec::new(),
+            quiet_selection: false,
             media_events,
             pending_action: None,
         };
@@ -521,7 +525,21 @@ impl ShellApp {
 
     /// Drains queued interface sound cues (`"shell_select_change"`, etc.).
     pub fn drain_sounds(&mut self) -> Vec<&'static str> {
-        std::mem::take(&mut self.sound_queue)
+        let mut sounds = std::mem::take(&mut self.sound_queue);
+        if self.quiet_selection {
+            sounds.retain(|name| *name != "shell_select_change");
+        }
+        sounds
+    }
+
+    /// A menu track came to its end (or could not be played): the music waits its gap of silence,
+    /// then plays the next track. Nothing reported the end before, so the menus fell silent after
+    /// their first track.
+    pub fn music_ended(&mut self, handle: crate::music::TrackHandle) {
+        let step = self.media.music.ended(Some(handle));
+        if step != crate::music::MusicStep::default() {
+            self.media_events.push(MediaEvent::Music(step));
+        }
     }
 
     /// Starts the menus' music again: a battle took the front end's mixer away, so the cue the

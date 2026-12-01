@@ -1205,6 +1205,9 @@ pub struct BattleController {
     pub(super) hud_lists_chat: bool,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
+    /// The next online battle has been said in the log (the fade holds it for a moment and asks again
+    /// every frame meanwhile).
+    rotation_told: bool,
     frame_seconds: f64,
     /// Scratch quad batch used when compositing overlays onto `scene.bridge.hud_model.batch`.
     pub overlay_batch: Batch,
@@ -2016,6 +2019,7 @@ impl BattleController {
             chat,
             hud_lists_chat: false,
             leaving: Default::default(),
+            rotation_told: false,
             frame_seconds: 0.,
             overlay_batch: Batch::new(),
             size,
@@ -2769,7 +2773,10 @@ impl BattleController {
         if let BattleAuthority::Online { client, launch, .. } = &self.authority {
             if client.rotation_ready {
                 let launch = next_online_launch(launch, client.receiver.next_match.as_ref());
-                eprintln!("online match ready: map={} side={}", launch.map, launch.side);
+                if !self.rotation_told {
+                    eprintln!("online match ready: map={} side={}", launch.map, launch.side);
+                }
+                self.rotation_told = true;
                 return Ok(Some(BattleTransition::NextOnlineBattle { launch }));
             }
         }
