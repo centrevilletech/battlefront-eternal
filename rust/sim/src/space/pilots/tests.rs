@@ -2637,3 +2637,16 @@ fn the_seat_keys_pass_a_persons_seat_and_trade_places_with_a_bot() {
     let mine = w.space_switch_seat(mine, -1).expect("back the other way, past the person");
     assert_eq!((mine.seat, seat_of(&w, bot)), (2, Some(1)));
 }
+
+#[test]
+fn a_person_beside_a_large_craft_boards_it_not_a_small_one_whose_middle_is_nearer() {
+    let large = SpaceFlightProfile { contact_bounds_min: [-12.0, -2.0, -6.0], contact_bounds_max: [12.0, 2.0, 6.0], ..fighter_profile() };
+    let (mut w, keys) = scene(vec![fighter_profile(), large], &[(0, 1, [0.0; 3]), (1, 1, [18.0, 0.0, 0.0])], &[(1, [8.0, 0.0, 0.0])], &[], |_, _| Vec::new());
+    let person = &keys[0];
+    w.sim.store.unit.get_mut(person.reference()).unwrap().human = true;
+    // His middle is 8 m from the small craft's and 10 m from the large one's, but he stands at the large one's side.
+    assert_eq!(w.space_nearest_boardable([8.0, 0.0, 0.0], 1), Some(1));
+    assert_eq!(w.space_board_person(person, 1).map(|s| s.fighter), Some(1));
+    // Clear of both hulls, the nearer hull wins.
+    assert_eq!(w.space_nearest_boardable([-6.0, 0.0, 0.0], 1), Some(0));
+}

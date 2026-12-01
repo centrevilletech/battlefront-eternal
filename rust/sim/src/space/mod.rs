@@ -3414,15 +3414,25 @@ impl World {
         (0..count).find(|&s| f.occupant(s).is_none_or(|p| !p.is_human))
     }
 
-    /// The nearest live landed craft of `team` a person could board.
+    /// The live landed craft of `team` a person could board whose hull is
+    /// nearest him: measured to the craft's box, so a soldier beside a large
+    /// craft takes it, not a small one whose middle is nearer.
     pub fn space_nearest_boardable(&self, point: [f64; 3], team: i32) -> Option<usize> {
         let space = self.space()?;
-        let mut best: Option<(usize, f64)> = None;
+        let mut best: Option<(usize, (f64, f64))> = None;
         for f in &space.fighters {
             if !f.alive || f.state != SpaceFlightState::Landed || f.team != team || self.space_person_seat(f.id).is_none() {
                 continue;
             }
-            let d = dist_sq(point, f.position);
+            let model = &space.profiles[f.profile_index];
+            let mut local = three::Vector3::new(point[0], point[1], point[2]);
+            local.apply_matrix4(&three::Matrix4 { elements: f.inverse });
+            let outside = |axis: usize, value: f64| {
+                v8math::max(0.0, v8math::max(model.contact_bounds_min[axis] - value, value - model.contact_bounds_max[axis]))
+            };
+            let d = [outside(0, local.x), outside(1, local.y), outside(2, local.z)].iter().map(|v| v * v).sum::<f64>();
+            // Beside two hulls at once, the nearer middle.
+            let d = (d, dist_sq(point, f.position));
             if best.is_none_or(|(_, b)| d < b) {
                 best = Some((f.id, d));
             }
