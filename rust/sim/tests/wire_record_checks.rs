@@ -1,7 +1,8 @@
 //! A 2005 match's receiver checks every 2005 record before anything of its
 //! part is stored or acknowledged, finds the kind, revision and extent of a
 //! record it does not know from the carrier alone, and skips what the match
-//! marks optional; a 2004 battle's receiver reads every field as released.
+//! marks optional or leaves unnamed when this build does not know the kind;
+//! a 2004 battle's receiver reads every field as released.
 use bfe_presentation::{network::{RecordChecks, Session}, network_layout::net_header as h};
 use bfe_sim::gen::{WireField, WireSnapshot};
 use bfe_sim::movement::soldier::swbf2::{body, ControlSpeed, Tuning};
@@ -83,9 +84,17 @@ fn record(revision: u16, body: &[u8]) -> Vec<u8> { [&revision.to_le_bytes()[..],
 #[test]
 fn a_2005_match_refuses_invalid_and_unnamed_records_a_2004_battle_reads_them_as_released() {
     let display = revisions::field_schema(revisions::SOLDIER_DISPLAY);
-    for (schema, payload) in [(display, record(1, &[0xff])), (display, record(2, &[0, 128, 8])), (display, vec![1]),
-        (revisions::field_schema(revisions::COMBAT_DISPLAY), record(1, &[1, 2])), (0x0277, record(1, &[]))]
-    {
+    for (schema, payload) in [
+        (display, record(1, &[0xff])),
+        (display, record(2, &[0, 128, 8])),
+        (display, vec![1]),
+        (revisions::field_schema(revisions::COMBAT_DISPLAY), record(1, &[1, 2])),
+        // A kind this build knows, missing from the ground table, is refused.
+        (revisions::field_schema(revisions::FIGHTER), record(1, &[])),
+        // An unknown unannounced kind at revision 0 or truncated is refused.
+        (0x0277, record(0, &[])),
+        (0x0277, vec![1]),
+    ] {
         // As released: any field is published and the snapshot acknowledged.
         let (result, complete, _) = deliver(vec![field(2., schema, payload.clone())], None, None);
         assert!(result.is_ok() && complete, "2004 {schema:#x}");
@@ -93,6 +102,12 @@ fn a_2005_match_refuses_invalid_and_unnamed_records_a_2004_battle_reads_them_as_
         let (result, complete, _) = deliver(vec![field(2., schema, payload)], Some(checks(plan_of(WRITES))), None);
         assert!(result.is_err() && !complete, "2005 {schema:#x}: {result:?}");
     }
+    // An unannounced kind this build does not know at a nonzero revision is
+    // skipped (acknowledged, never published); a 2004 battle publishes it.
+    let (result, complete, records) = deliver(vec![field(2., 0x0277, record(1, &[]))], None, None);
+    assert!(result.is_ok() && complete && records == 1.);
+    let (result, complete, records) = deliver(vec![field(2., 0x0277, record(1, &[]))], Some(checks(plan_of(WRITES))), None);
+    assert!(result.is_ok() && complete && records == 0., "{result:?} {records}");
     // A valid display field is read and acknowledged.
     let (result, complete, records) = deliver(vec![field(100_002., display, record(1, &[0, 128, 8]))], Some(checks(plan_of(WRITES))), None);
     assert!(result.is_ok() && complete && records >= 1.);
