@@ -346,6 +346,19 @@ impl Root {
         }
     }
 
+    /// Every mounted turret of the battle, in the order a turret record counts them: where it stands,
+    /// whether it stands built, whether someone mans it, and its aim (yaw from its heading, pitch, up
+    /// positive) and its gun's two angles. An observation for tests and tools.
+    pub fn turret_aims(&self, mut visit: impl FnMut(usize, [f64; 3], bool, bool, [f64; 4])) {
+        use crate::vehicles::module::f2::live_seats;
+        if live_seats::wire_turret_count_in(&self.fleet) == 0 { return; }
+        let seats = live_seats::seats_ref(&self.fleet);
+        for (index, t) in seats.crews.turrets.iter().enumerate() {
+            let p = t.desc.position;
+            visit(index, [p.x, p.y, p.z], t.alive, t.lease.is_some(), [t.yaw, t.pitch, t.gun_yaw, t.gun_pitch]);
+        }
+    }
+
     /// A 2005 ground hull's boost energy, whether it boosts and whether its bar is spent, by its place in
     /// the store; None for a hull without a boost. An observation for tests and tools.
     pub fn vehicle_boost(&self, hull: u32) -> Option<(f64, bool, bool)> {
