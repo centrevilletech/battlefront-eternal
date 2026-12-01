@@ -237,7 +237,7 @@ pub fn swbf2_chunks(pairs: &[(String, String)]) -> Option<Value> {
                 continue;
             }
             "ChunkOmega" => {
-                let n: Vec<Value> = raw.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).map(Value::Number).collect();
+                let n: Vec<Value> = raw.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).filter(|v| v.is_finite()).map(Value::Number).collect();
                 if n.len() < 3 {
                     continue;
                 }
@@ -2106,6 +2106,28 @@ mod tests {
             .iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         assert!(placed_chunks(GameFamily::Swbf2, &pairs).is_some());
         assert!(placed_chunks(GameFamily::Swbf1, &pairs).is_none(), "a 2004 placed object gains no pieces");
+    }
+
+    #[test]
+    fn non_finite_chunk_numbers_are_refused() {
+        let pairs: Vec<(String, String)> = [
+            ("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "piece"), ("ChunkOmega", "nan 1 1"), ("ChunkSpeed", "inf"),
+            ("ChunkSection", "CHUNK2"), ("ChunkGeometryName", "piece2"), ("ChunkOmega", "1 inf 1 2"), ("ChunkSpeed", "4"),
+        ].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let chunks = swbf2_chunks(&pairs).unwrap();
+        for chunk in chunks.as_array().unwrap().iter() {
+            if let Some(omega) = chunk.get("ChunkOmega").and_then(Value::as_array) {
+                assert!(omega.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{omega:?}");
+            }
+            if let Some(speed) = chunk.get("ChunkSpeed").and_then(Value::as_f64) {
+                assert!(speed.is_finite());
+            }
+        }
+        let first = &chunks.as_array().unwrap()[0];
+        assert!(first.get("ChunkOmega").is_none(), "two finite numbers are not a spin");
+        let second = &chunks.as_array().unwrap()[1];
+        let omega: Vec<f64> = second.get("ChunkOmega").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(omega, [1.0, 1.0, 2.0]);
     }
 
     #[test]

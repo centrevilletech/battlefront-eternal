@@ -134,7 +134,7 @@ impl Debris {
             let name = chunk.get(key).and_then(Value::as_str).filter(|name| !name.is_empty())?;
             effects.iter().find(|(n, _)| n == name).map(|(_, id)| StrId(*id as u32))
         };
-        let number = |chunk: &Value, key: &str| chunk.get(key).and_then(Value::as_f64).unwrap_or(0.);
+        let number = |chunk: &Value, key: &str| chunk.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.);
         let mut names: Vec<String> = Vec::new();
         let mut budget = crate::loading_work::Budget::new();
         let mut models = Vec::new();
@@ -209,23 +209,12 @@ impl Debris {
                     }
                 };
                 // ChunkSpeed: "least most", or one number for both.
-                let speeds: Vec<f64> = match def.get("ChunkSpeed") {
-                    Some(Value::Number(n)) => vec![*n],
-                    Some(Value::String(s)) => s.split_whitespace().filter_map(|t| t.parse().ok()).collect(),
-                    _ => Vec::new(),
-                };
+                let speeds = finite_numbers(def.get("ChunkSpeed"));
                 let least = speeds.first().copied().unwrap_or(8.);
                 let speed = [least, speeds.get(1).copied().unwrap_or(least).max(least)];
                 // ChunkOmega (spin about each axis), ChunkTerrainCollisions with its effect and
                 // ChunkStartDistance, as the explosion's class gives them.
-                let numbers = |key: &str| -> Vec<f64> {
-                    match def.get(key) {
-                        Some(Value::Number(n)) => vec![*n],
-                        Some(Value::String(s)) => s.split_whitespace().filter_map(|t| t.parse().ok()).collect(),
-                        Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).collect(),
-                        _ => Vec::new(),
-                    }
-                };
+                let numbers = |key: &str| finite_numbers(def.get(key));
                 let omega = numbers("ChunkOmega");
                 let omega = (omega.len() == 3).then(|| Vector3::new(omega[0], omega[1], omega[2]));
                 let bounces = numbers("ChunkTerrainCollisions").first().copied().filter(|n| n.is_finite() && *n >= 0.).unwrap_or(2.);
@@ -391,6 +380,18 @@ impl Debris {
         (records, bones)
     }
 }
+/// A class value's numbers (one number, a "1 2 3" text or a list), the
+/// finite ones only: a NaN or infinite speed or spin never reaches a piece.
+fn finite_numbers(value: Option<&Value>) -> Vec<f64> {
+    let numbers: Vec<f64> = match value {
+        Some(Value::Number(n)) => vec![*n],
+        Some(Value::String(s)) => s.split_whitespace().filter_map(|t| t.parse().ok()).collect(),
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).collect(),
+        _ => Vec::new(),
+    };
+    numbers.into_iter().filter(|v| v.is_finite()).collect()
+}
+
 fn piece_matrix(position: &Vector3, turn: &Quaternion, center: &Vector3) -> Matrix4 {
     let mut matrix = Matrix4::default();
     matrix.compose(position, turn, &Vector3::new(1., 1., 1.));
@@ -398,4 +399,18 @@ fn piece_matrix(position: &Vector3, turn: &Quaternion, center: &Vector3) -> Matr
     shift.make_translation(-center.x, -center.y, -center.z);
     matrix.multiply(&shift);
     matrix
+}
+
+#[cfg(test)]
+mod finite_tests {
+    use super::*;
+
+    #[test]
+    fn chunk_numbers_keep_only_finite_values() {
+        assert_eq!(finite_numbers(Some(&Value::str("8 inf 14"))), [8.0, 14.0]);
+        assert_eq!(finite_numbers(Some(&Value::str("nan"))), Vec::<f64>::new());
+        assert_eq!(finite_numbers(Some(&Value::Number(f64::INFINITY))), Vec::<f64>::new());
+        assert_eq!(finite_numbers(Some(&Value::Number(4.0))), [4.0]);
+        assert!(finite_numbers(None).is_empty());
+    }
 }
