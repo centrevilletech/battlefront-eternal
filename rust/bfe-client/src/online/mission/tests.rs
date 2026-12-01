@@ -528,3 +528,39 @@ fn a_hero_offer_shows_its_seconds_left_until_its_field_goes() {
     mission.hero_offer_sights(1_200, &mut sights);
     assert!(sights.is_empty(), "a new epoch starts without offers");
 }
+
+// A refused turret throw at the turret cap shows a HUD notice to the thrower
+// alone, and not to another player or a dead unit.
+#[test]
+fn a_refused_turret_throw_shows_a_hud_notice_for_the_thrower_only() {
+    let mut mission = mission();
+    let mut receiver = Receiver::new(serde_json::Value::Null);
+    receiver.latest = 100.;
+    (receiver.own.id, receiver.own.generation, receiver.own.alive, receiver.own.team) = (7., 2., true, 1);
+    let mut next_id = 0.;
+    let mut push = |receiver: &mut Receiver, json: &str| {
+        next_id += 1.;
+        let mut row = [0.; r::STRIDE];
+        (row[r::KIND], row[r::SCHEMA], row[r::ID], row[r::TICK]) = (f64::from(k::COMBAT), 8., next_id, 100.);
+        receiver.publications.push(&row, json.as_bytes());
+    };
+    // Another player's refused throw does not show on this player's HUD.
+    push(&mut receiver, r#"{"kind":"deployRefused","ownerId":9,"ownerGeneration":1,"label":"turret"}"#);
+    mission.deploy_refused_notices(&receiver, 100);
+    receiver.publications.clear();
+    assert!(mission.notices.is_empty(), "another player's refusal is silent here");
+    // Dead player sees nothing.
+    receiver.own.alive = false;
+    push(&mut receiver, r#"{"kind":"deployRefused","ownerId":7,"ownerGeneration":2,"label":"turret"}"#);
+    mission.deploy_refused_notices(&receiver, 100);
+    receiver.publications.clear();
+    assert!(mission.notices.is_empty(), "a dead player sees no refusal notice");
+    // This player's refused throw while alive shows the notice.
+    receiver.own.alive = true;
+    push(&mut receiver, r#"{"kind":"deployRefused","ownerId":7,"ownerGeneration":2,"label":"turret"}"#);
+    mission.deploy_refused_notices(&receiver, 100);
+    receiver.publications.clear();
+    assert_eq!(mission.notices.len(), 1, "the thrower sees one HUD notice");
+    let Notice::Message { team: None, key } = mission.notices[0].value else { panic!("expected message notice") };
+    assert!(key.as_str().to_ascii_lowercase().contains("turret"), "notice names the turret cap: {}", key.as_str());
+}
