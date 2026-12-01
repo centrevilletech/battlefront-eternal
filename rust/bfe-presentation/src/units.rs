@@ -496,6 +496,7 @@ impl Units {
                     cmd[c::ACTION] as u32,
                     index(cmd[c::CLIP]),
                     cmd[c::SHOOTING] != 0.0,
+                    cmd[c::WHOLE_BODY] != 0.0,
                 ),
                 k::END_WEAPON => a.animator.end_weapon_action(if cmd[c::ACTION] < 0.0 {
                     None

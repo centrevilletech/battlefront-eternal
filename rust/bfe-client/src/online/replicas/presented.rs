@@ -487,11 +487,17 @@ impl Replicas {
                 if let Some(row) = self.command(actor, kind::BANK) {
                     row[command::BANK] = animator_bank as f64;
                 }
-                let clip = self.models[model].weapon_clips[bank][posture][action];
+                let clips = &self.models[model].weapon_clips[bank];
+                let clip = clips[posture][action];
+                // A crouched toss plays the bank's standing clip (it has no
+                // crouched one), and the original plays it on the whole body:
+                // the thrower rises for the throw and crouches again after it.
+                let whole = toss && POSTURES[posture] == "crouch" && clip >= 0. && clip == clips[0][action];
                 if let Some(row) = self.command(actor, kind::WEAPON) {
                     row[command::ACTION] = action as f64;
                     row[command::CLIP] = clip;
                     row[command::SHOOTING] = ACTIONS[action].starts_with("shoot") as u8 as f64;
+                    row[command::WHOLE_BODY] = whole as u8 as f64;
                 }
                 self.presented.shown[0] += 1;
             }
