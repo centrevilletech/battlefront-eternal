@@ -19,7 +19,7 @@ fi
 
 echo "==> Installing Rust toolchain ${channel} (${components[*]:-no extra components})"
 cmd=(rustup toolchain install "${channel}" --profile minimal)
-for comp in "${components[@]}"; do
+for comp in ${components[@]+"${components[@]}"}; do
   cmd+=(--component "${comp}")
 done
 "${cmd[@]}"

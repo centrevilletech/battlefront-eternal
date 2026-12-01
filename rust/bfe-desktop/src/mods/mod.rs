@@ -1525,7 +1525,6 @@ echo '@@{"event":"finished"}'
     #[cfg(unix)]
     #[test]
     fn an_addon_is_prepared_beside_the_library_kept_on_failure_and_stopped_on_cancel() {
-        let _starting = crate::test_programs::STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let root = temp("prepare");
         let res = root.join("res");
         fs::create_dir_all(res.join("toolchain/python/bin")).unwrap();
@@ -1606,7 +1605,6 @@ echo '@@{"event":"finished"}'
     #[cfg(unix)]
     #[test]
     fn a_2004_addon_is_prepared_into_a_root_of_its_own() {
-        let _starting = crate::test_programs::STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let root = temp("prepare1");
         let res = root.join("res");
         fs::create_dir_all(res.join("toolchain/python/bin")).unwrap();
@@ -1888,7 +1886,6 @@ echo '@@{"event":"finished"}'
     #[cfg(unix)]
     #[test]
     fn replacement_mods_prepare_beside_library_overlay_in_order_and_respect_classic_only() {
-        let _starting = crate::test_programs::STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let root = temp("prepare-replace");
         let res = root.join("res");
         fs::create_dir_all(res.join("toolchain/python/bin")).unwrap();

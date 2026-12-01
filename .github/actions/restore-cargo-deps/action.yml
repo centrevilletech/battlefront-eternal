@@ -1,0 +1,33 @@
+name: Restore compiled dependencies
+description: Cargo's downloads and the compiled dependencies that a run on main saved (save-cargo-deps).
+
+inputs:
+  name:
+    description: The cache of one job, such as linux-x64
+    required: true
+
+outputs:
+  key:
+    description: The key to save under
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  hit:
+    description: "'true' when the cache of exactly this toolchain and Cargo.lock was there"
+    value: ${{ steps.restore.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        # The same list as save-cargo-deps: a cache is found only under the paths it was saved with.
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          rust/target/
+        # The toolchain is a part of its own, so that after a change of Cargo.lock the dependencies
+        # that did not change are still found.
+        key: deps-${{ inputs.name }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
+        restore-keys: |
+          deps-${{ inputs.name }}-${{ hashFiles('rust/rust-toolchain.toml') }}-

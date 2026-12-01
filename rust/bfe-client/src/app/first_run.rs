@@ -2586,9 +2586,7 @@ mod tests {
             })?;
             Ok(PathBuf::from("/nowhere"))
         });
-        while work.poll().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        finish(&mut work);
         let view = work.view();
         assert_eq!(view.detail, "Importing and verifying: Battlefront II (2005)");
         assert_eq!(view.code.as_deref(), Some("maps/zm1/map.json"));
@@ -2619,11 +2617,18 @@ mod tests {
             })?;
             Ok(PathBuf::from("/nowhere"))
         });
+        finish(&mut work);
+        let values: Vec<String> = work.view().facts.iter().map(|f| f.value.clone()).collect();
+        assert_eq!(values, ["Checked", "Checking now \u{00b7} 10%"]);
+    }
+
+    /// Polls `work` to its end, then once more: a poll reads the reports and then the result, and a
+    /// transfer that ends between the two leaves its last report for the next poll.
+    fn finish(work: &mut TransferWork) {
         while work.poll().is_none() {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let values: Vec<String> = work.view().facts.iter().map(|f| f.value.clone()).collect();
-        assert_eq!(values, ["Checked", "Checking now \u{00b7} 10%"]);
+        let _ = work.poll();
     }
 
     #[test]
