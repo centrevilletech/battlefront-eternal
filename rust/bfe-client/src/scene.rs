@@ -1609,8 +1609,6 @@ impl Scene {
             }
             let record: bfe_render::static_world::Record =
                 serde_json::from_value(authored.clone()).map_err(|e| e.to_string())?;
-            // The mesh's own box (logged for an energy mesh) and the map's.
-            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
             for row in vertices
                 .chunks_exact(record.stride)
                 .filter(|_| !mesh.material.far)
@@ -1618,7 +1616,6 @@ impl Scene {
                 for k in 0..3 {
                     min[k] = min[k].min(row[k] as f64);
                     max[k] = max[k].max(row[k] as f64);
-                    (lo[k], hi[k]) = (lo[k].min(row[k]), hi[k].max(row[k]));
                 }
             }
             let source = if is_swbf2 {
@@ -1680,7 +1677,6 @@ impl Scene {
                 .filter(|_| !mesh.material.far)
             {
                 static_content.energy_worlds.push((bridge.static_world_count(), floor, speed));
-                eprintln!("battle loading: energy world mesh {} (floor {floor}, speed {speed}) from {lo:?} to {hi:?}", mesh.name);
             }
             let world_id = bridge.static_world(
                 source,
@@ -1890,10 +1886,6 @@ impl Scene {
             content.map["distance"]["farScene"][1].as_f64().unwrap_or(3000.)
         };
         projection.make_perspective(-right, right, top, -top, far_near, far_reach, CoordinateSystem::WebGL);
-        if is_swbf2 {
-            eprintln!("battle loading: energy materials {} known, {} world meshes and {} prop parts pulse",
-                content.energy.len(), static_content.energy_worlds.len(), static_content.energy_records.len());
-        }
         deferred += static_content.deferred;
         eprintln!(
             "native static admission: props={}, foliage={}, water={}, sky={}",
@@ -2904,8 +2896,11 @@ impl Scene {
         // In the static scenery viewer, step world animations from the view's explicit time.
         // Live battles keep world animations out of the presentation clock and drive them
         // explicitly from the fixed 60 Hz simulation tick via `update_animations_sim`.
-        if self.online.is_none() && !self.static_content.animations.is_empty() {
-            self.static_content.update_animations(view.values[35]);
+        if self.online.is_none() {
+            if !self.static_content.animations.is_empty() {
+                self.static_content.update_animations(view.values[35]);
+            }
+            self.static_content.update_energy(&mut self.bridge, view.values[35]);
         }
         if self.static_content.portals.is_active() {
             let mut wide_proj = view.values[..16].try_into().unwrap_or([0.; 16]);

@@ -38,8 +38,7 @@ pub struct Admission {
     /// (static world index, floor, speed) of world meshes, from the optional energy values.
     pub energy_records: Vec<(usize, f64, f64)>,
     pub energy_worlds: Vec<(usize, f64, f64)>,
-    /// Whether the first pulse said how many world meshes took it.
-    pub energy_told: bool,
+    energy_logged: u32,
     pub bones: Vec<f32>,
     pub skies: Vec<Sky>,
     pub props: usize,
@@ -298,7 +297,7 @@ pub fn props(
         ground_anims: None,
         energy_records: vec![],
         energy_worlds: vec![],
-        energy_told: false,
+        energy_logged: 0,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -496,7 +495,7 @@ pub fn props_swbf2(
         ground_anims: None,
         energy_records: vec![],
         energy_worlds: vec![],
-        energy_told: false,
+        energy_logged: 0,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -970,13 +969,23 @@ impl Admission {
         for &(record, floor, speed) in &self.energy_records {
             self.records[record][I::REC_LOOK + 3] = bfe_content_native::loader::energy_pulse(floor, speed, seconds);
         }
-        let mut taken = 0;
         for &(world, floor, speed) in &self.energy_worlds {
-            taken += usize::from(bridge.static_world_value(world, "brightness", &[bfe_content_native::loader::energy_pulse(floor, speed, seconds) as f32]));
+            let value = bfe_content_native::loader::energy_pulse(floor, speed, seconds) as f32;
+            bridge.static_world_value(world, "brightness", &[value]);
         }
-        if !self.energy_told && !self.energy_worlds.is_empty() {
-            self.energy_told = true;
-            eprintln!("battle: energy pulse taken by {taken} of {} world meshes", self.energy_worlds.len());
+        // Optional bench-only capture of the drawn world items' stored `brightness` uniform.
+        if !self.energy_worlds.is_empty() && self.energy_logged < 8 {
+            static LOG_ENERGY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let want = *LOG_ENERGY.get_or_init(|| {
+                std::env::var("BFE_BENCH").is_ok_and(|q| q.split('&').any(|p| p == "energyLog=1"))
+            });
+            if want && (seconds * 4.0) as u32 >= self.energy_logged {
+                self.energy_logged += 1;
+                let vals: Vec<_> = self.energy_worlds.iter()
+                    .map(|&(w, _, _)| (w, bridge.static_world_value_get(w, "brightness").map(|v| v[0])))
+                    .collect();
+                eprintln!("bench: energy t={seconds:.3}s stored_brightness={vals:?}");
+            }
         }
     }
 
