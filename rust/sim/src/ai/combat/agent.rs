@@ -1022,6 +1022,14 @@ impl CombatAgent {
         }
     }
 
+    /// A move of the pause-and-move, band-flank and lateral patterns. The 2005 game slides the soldier straight
+    /// at the point, stopped by the flat planning barriers, without planning over the map's graph; the 2004
+    /// port's patterns plan a route.
+    fn pattern_goto<W: World + ?Sized>(&self, w: &mut W, point: &Vector3) {
+        let mode = w.uses_swbf2().then_some(GotoMode::Direct);
+        self.helper_goto(w, point, mode);
+    }
+
     // -- The cover helper's machine.
 
     /// `init(hint)`.
@@ -1566,7 +1574,7 @@ impl CombatAgent {
         }
         let tp = self.tracker.point;
         let at = Vector3 { x: f(tp.x + f(pn.x * r)), y: f(tp.y + f(pn.y * r)), z: f(tp.z + f(pn.z * r)) };
-        self.helper_goto(w, &at, None);
+        self.pattern_goto(w, &at);
     }
 
     /// `bandFlank()`: pattern 4.
@@ -1652,7 +1660,7 @@ impl CombatAgent {
             z: f(f(pc.z * across) + f(pn.z * along)),
         };
         let pa = Vector3 { x: f(p.x + pa.x), y: f(p.y + pa.y), z: f(p.z + pa.z) };
-        self.helper_goto(w, &pa, None);
+        self.pattern_goto(w, &pa);
         if draw_int(w, Gen::A, 1.0, 5.0) == 2.0 {
             w.ctl_mut(c).dodge = Some(if self.patterns.side == 0.0 { -1.0 } else { 1.0 });
         }
@@ -1671,13 +1679,13 @@ impl CombatAgent {
         let lo = lower_band(w, &cx.shared.weapons, unit, c);
         if d2 < f(lo * lo) {
             let at = Vector3 { x: f(p.x + f(pn.x * 15.0)), y: f(p.y + f(pn.y * 15.0)), z: f(p.z + f(pn.z * 15.0)) };
-            self.helper_goto(w, &at, None);
+            self.pattern_goto(w, &at);
             return false;
         }
         let hi = self.upper_band(w, cx);
         if f(hi * hi) < d2 {
             let at = Vector3 { x: f(p.x - f(pn.x * 15.0)), y: f(p.y - f(pn.y * 15.0)), z: f(p.z - f(pn.z * 15.0)) };
-            self.helper_goto(w, &at, None);
+            self.pattern_goto(w, &at);
             return false;
         }
         self.helper_stop(w);
@@ -1715,7 +1723,7 @@ impl CombatAgent {
                 };
                 let k = f(optimal * (if turn > 0.0 { -1.0 } else { 1.0 }));
                 let at = Vector3 { x: f(tp.x + f(side.x * k)), y: f(tp.y + f(side.y * k)), z: f(tp.z + f(side.z * k)) };
-                self.helper_goto(w, &at, None);
+                self.pattern_goto(w, &at);
             }
             self.patterns.lateral_at = f(t + 4.0);
         }
