@@ -700,8 +700,12 @@ fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
     while deployed.1.is_none() && deployed.0 < 200 { deployed = player.turn(vec![]); }
     assert!(deployed.1.is_some(), "his choice deploys him");
     // He falls and waits out his own four seconds.
+    assert_eq!((0..40).filter_map(|_| player.turn(vec![]).2).next(), None, "nobody waits");
     let mut fallen = player.turn(vec![(4, vec![])]);
-    while fallen.1.is_some() { fallen = player.turn(vec![]); }
+    for _ in 0..4 {
+        if fallen.1.is_some() { fallen = player.turn(vec![]); }
+    }
+    assert_eq!(fallen.1, None, "he fell");
     let waits = player.idle(250).expect("he waits");
     assert!(!waits.chosen && waits.due > fallen.0 + 240, "{waits:?} after {}", fallen.0);
     // Chosen, chosen again: the same wave.
