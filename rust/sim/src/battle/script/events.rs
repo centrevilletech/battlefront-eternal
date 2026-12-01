@@ -922,7 +922,6 @@ impl EventRules for ScriptRules {
     fn reserve_delivery(&mut self, batch: usize, commands: usize) -> Option<()> { self.host.reserve_delivery(batch, commands) }
     fn ai_goals(&self) -> Option<&dyn crate::ai::goals::GoalTable> { Some(&self.host) }
     fn script(&self) -> Option<&ScriptRules> { Some(self) }
-    #[cfg(test)]
     fn script_mut(&mut self) -> Option<&mut ScriptRules> { Some(self) }
 
     fn tick(&mut self, dt: f64, events: &EventQueue, actions: &mut dyn RuleActions) {
@@ -1020,6 +1019,22 @@ impl EventRules for ScriptRules {
                         self.host.diagnostics.record_error(self.host.tick, ScriptPhase::Tick, None, kind, error.to_string());
                     }
                     self.abort_battle_faulted(actions, "mission state is unusable");
+                }
+            }
+        }
+
+        // Mission functions asked for by name (tools and tests standing in for
+        // the event that calls them), each under the tick's instruction budget.
+        if !self.host.requested_calls.is_empty() {
+            let calls = std::mem::take(&mut self.host.requested_calls);
+            for name in &calls {
+                self.vm.set_instruction_budget(self.host.config.tick_instruction_budget);
+                let res = enter_actions_scope(actions, || {
+                    self.vm.call_global_if_defined(&mut self.host, name, &[], &mut self.call_results)
+                });
+                if let Err(error) = res {
+                    let kind = classify_error(&error);
+                    self.host.diagnostics.record_error(self.host.tick, ScriptPhase::Tick, None, kind, error.to_string());
                 }
             }
         }

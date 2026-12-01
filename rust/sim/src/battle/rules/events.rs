@@ -231,7 +231,6 @@ pub const FLAG_CAPTURE_POINTS: i32 = 10;
 /// A mode receives one batch per active tick, even when it is empty.
 pub trait EventRules {
     fn script(&self) -> Option<&crate::battle::script::ScriptRules> { None }
-    #[cfg(test)]
     fn script_mut(&mut self) -> Option<&mut crate::battle::script::ScriptRules> { None }
     fn reserve_delivery(&mut self, _batch: usize, _commands: usize) -> Option<()> { Some(()) }
     fn tick(&mut self, dt: f64, events: &EventQueue, actions: &mut dyn RuleActions);
@@ -413,7 +412,6 @@ impl EventDriven {
         Some((self.handler.script()?, &self.personal))
     }
 
-    #[cfg(test)]
     pub(crate) fn mission_mut(&mut self) -> Option<&mut crate::battle::script::ScriptRules> {
         self.handler.script_mut()
     }

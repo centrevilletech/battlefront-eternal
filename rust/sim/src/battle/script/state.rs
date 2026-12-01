@@ -1009,6 +1009,10 @@ pub struct HostState {
     pub command_posts_hidden: bool,
     pub minimap_disabled: bool,
     pub(crate) labels: VecDeque<(ScriptValueRef, Rc<str>)>,
+    /// Mission functions asked to run by name from outside the script (tools
+    /// and tests standing in for the event that calls them), run on the next
+    /// rules tick after its deliveries.
+    pub(crate) requested_calls: Vec<String>,
     pub notifications: VecDeque<SequencedNotification>,
     pub next_notification_seq: u32,
     pub dropped_notifications: u32,
@@ -1129,6 +1133,7 @@ impl HostState {
             objectives: Vec::with_capacity(16),
             team_points_visible: [false; TEAM_COUNT], command_posts_hidden: false, minimap_disabled: false,
             labels: VecDeque::with_capacity(MAX_NOTIFICATIONS),
+            requested_calls: Vec::new(),
             notifications: VecDeque::with_capacity(MAX_NOTIFICATIONS),
             next_notification_seq: 1,
             dropped_notifications: 0,

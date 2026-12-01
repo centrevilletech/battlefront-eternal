@@ -71,6 +71,16 @@ impl World {
         }
     }
 
+    /// Asks the mission to run its function `name` (taking no arguments) on
+    /// the next rules tick, as the event that calls it would (Kashyyyk's
+    /// `PlayAnimDown` when its gate panel dies): tools and tests. False for a
+    /// battle without a mission script.
+    pub fn mission_call(&mut self, name: &str) -> bool {
+        let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut self.battle).and_then(|r| r.mission_mut()) else { return false };
+        rules.host_mut().requested_calls.push(name.to_string());
+        true
+    }
+
     /// The battle's group clocks now, as [`SpaceWorldAnims::applied_clocks`]
     /// gives them; false (and `out` empty) for a battle without world animations.
     pub fn world_animation_clocks(&self, out: &mut Vec<(u16, u8, u32)>) -> bool {
