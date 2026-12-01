@@ -1164,8 +1164,12 @@ fn dispense(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, world:
     velocity.multiply_scalar(level.get(K::Velocity).nn(10.0) * strength).add(&body(u).velocity);
     let most = level.get(K::MaxItems).or(0.0);
     let heat = level.get(K::HeatPerShot).or(0.0);
+    let turret = level.turret_dispenser;
     let (origin, yaw, team) = (v(c.origin), body(u).aim_yaw, c.team);
-    let made = world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
+    // A deployable turret is no item this battle can make or publish: the
+    // throw places nothing and gives the charge back, rather than leaving
+    // an item no client can be told about (which stopped the battle).
+    let made = !turret && world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
     if !made {
         let w = &mut c.weapons[i];
         if !w.bottomless {
