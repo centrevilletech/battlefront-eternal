@@ -24,7 +24,6 @@ const WAIT_TICKS: u32 = 600;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Carry {
     character: Ref<Character>,
-    old: Ref<Unit>,
     at: [f64; 3],
     yaw: f64,
     /// The old soldier's share of health.
@@ -58,7 +57,7 @@ pub fn post_for(w: &World, character: Ref<Character>) -> Result<(Ref<Unit>, StrI
     if !c.human || c.hero == Some(true) {
         return Err("not a human trooper");
     }
-    let unit = c.unit.ok_or("no soldier")?;
+    let unit = super::hero_award::live_body(w, character).ok_or("no living soldier")?;
     let u = s.unit.get(unit).ok_or("no soldier")?;
     if !u.alive || u.combat.dead || u.seat.is_some() || u.hero {
         return Err("not a living trooper on foot");
@@ -101,7 +100,7 @@ impl World {
         let u = s.unit.get(unit).ok_or("no soldier")?;
         let p = u.position();
         let health = if u.combat.max_health > 0.0 { v8math::min(v8math::max(u.combat.health / u.combat.max_health, 0.0), 1.0) } else { 1.0 };
-        let carry = Carry { character, old: unit, at: [p.x, p.y, p.z], yaw: u.aim_yaw(), health, waited: 0 };
+        let carry = Carry { character, at: [p.x, p.y, p.z], yaw: u.aim_yaw(), health, waited: 0 };
         super::hero_award::leave_quietly(self, unit);
         if let Some(c) = self.sim.store.character.get_mut(character) {
             c.class_name = Some(class);
@@ -116,16 +115,16 @@ impl World {
 pub(crate) fn advance(w: &mut World) {
     // A player held for his own choice is free again once he stands.
     if !w.battle.held_choice.is_empty() {
-        let s = &w.sim.store;
-        w.battle.held_choice.retain(|&c| !s.character.get(c).and_then(|c| c.unit).and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive));
+        let held = std::mem::take(&mut w.battle.held_choice);
+        w.battle.held_choice = held.into_iter().filter(|&c| super::hero_award::live_body(w, c).is_none()).collect();
     }
     if w.battle.post_changes.is_empty() {
         return;
     }
     let mut changes = std::mem::take(&mut w.battle.post_changes);
     changes.retain_mut(|carry| {
-        let body = w.sim.store.character.get(carry.character).and_then(|c| c.unit);
-        let Some(unit) = body.filter(|&u| u != carry.old || w.sim.store.unit.get(u).is_some_and(|u| u.alive)) else {
+        let body = super::hero_award::live_body(w, carry.character);
+        let Some(unit) = body else {
             carry.waited += 1;
             return carry.waited < WAIT_TICKS;
         };

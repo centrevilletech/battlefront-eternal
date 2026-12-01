@@ -392,8 +392,15 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
     set_class(w, chosen, hero as f64);
 }
 
-fn live_body(w: &World, character: Ref<Character>) -> Option<Ref<Unit>> {
-    w.sim.store.character.get(character).and_then(|c| c.unit).filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.alive && !u.combat.dead))
+/// A character's living soldier: the one the character names, or (the Instant Action player, whose soldier the
+/// battle keeps as its local body) the local body that names the character.
+pub(crate) fn live_body(w: &World, character: Ref<Character>) -> Option<Ref<Unit>> {
+    let living = |u: Ref<Unit>| w.sim.store.unit.get(u).is_some_and(|u| u.alive && !u.combat.dead);
+    let named = w.sim.store.character.get(character).and_then(|c| c.unit).filter(|&u| living(u));
+    named.or_else(|| {
+        crate::battle::f4_core::local_unit(&w.battle)
+            .filter(|&u| living(u) && w.sim.store.unit.get(u).is_some_and(|u| u.character == Some(character)))
+    })
 }
 
 /// The game's quiet way off the field for a soldier taken off for the hero: out of any seat, then gone at
