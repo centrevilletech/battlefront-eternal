@@ -76,6 +76,8 @@ pub const HERO_OFFER: Kind = 30;
 pub const HERO_DECLINE: Kind = 31;
 /// Match point requirements, living units and mission maxima for the deployment screen.
 pub const SPECIALISTS: Kind = 32;
+/// A human takes the hero currently offered to them. The client writes it.
+pub const HERO_ACCEPT: Kind = 33;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +86,7 @@ pub enum Writer { Server, Client }
 /// The writer of a known kind; `None` for a kind this build does not know.
 pub fn writer(kind: Kind) -> Option<Writer> {
     match kind {
-        INPUT | PILOT | HERO_DECLINE => Some(Writer::Client),
+        INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
         | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS => Some(Writer::Server),
         _ => None,
@@ -136,6 +138,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: FLAG, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
+    Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
 ];
 
@@ -160,6 +163,7 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: FLAG, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
+    Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
 ];
 
@@ -189,6 +193,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: FLAG, min: super::mission::REVISION, max: super::mission::REVISION },
     Support { kind: HERO_OFFER, min: super::mission::REVISION, max: super::mission::REVISION },
     Support { kind: HERO_DECLINE, min: 1, max: 1 },
+    Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: SPECIALISTS, min: 1, max: 1 },
 ];
 
