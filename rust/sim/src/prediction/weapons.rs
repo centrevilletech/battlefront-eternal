@@ -510,6 +510,15 @@ fn detonator_trigger_all(def: &Level) -> bool {
         && def.get(K::TriggerAll).truthy()
 }
 
+// ClientPrediction shares the existing cold tagged-definition reader with
+// recon preparation; mutable frames never parse authored property trees.
+pub(crate) fn read_definition(words: &[f64]) -> Result<Js, &'static str> {
+    let mut reader = Reader::new(words);
+    let value = reader.value(0)?;
+    reader.done()?;
+    Ok(value)
+}
+
 #[cfg(test)]
 mod detonator_filter_tests {
     use super::*;
@@ -560,7 +569,6 @@ mod detonator_filter_tests {
         };
         Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
         assert!(input.secondary.pressed && input.secondary.held);
-        drop(arsenal);
 
         // With no pack out, the same press is a throw and passes through.
         let (defs, mut weapons, mut selected) = detonator_arsenal(false);
@@ -573,13 +581,4 @@ mod detonator_filter_tests {
         Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
         assert!(input.secondary.pressed && input.secondary.held);
     }
-}
-
-// ClientPrediction shares the existing cold tagged-definition reader with
-// recon preparation; mutable frames never parse authored property trees.
-pub(crate) fn read_definition(words: &[f64]) -> Result<Js, &'static str> {
-    let mut reader = Reader::new(words);
-    let value = reader.value(0)?;
-    reader.done()?;
-    Ok(value)
 }

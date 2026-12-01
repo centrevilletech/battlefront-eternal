@@ -687,7 +687,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let mut best: Option<(f64, Vec3)> = None;
         for index in 0..targets {
             let target = self.w.watch(index, team);
-            if !(target.relation < 0.0) {
+            // An enemy only (a NaN relation is no enemy).
+            if target.relation.is_nan() || target.relation >= 0.0 {
                 continue;
             }
             let hull = self.w.watched_hull(index);
@@ -728,7 +729,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
         }
         while state.salvo > 0.0 && state.salvo_wait <= 1e-9 {
-            let stray = t.spread_max.max(t.spread_min) * std::f64::consts::PI / 180.0;
+            let stray = v8math::max(t.spread_max, t.spread_min) * std::f64::consts::PI / 180.0;
             let aim_yaw = heading + stray * turret_stray(r, state.shots, 0);
             let aim_pitch = state.pitch + stray * turret_stray(r, state.shots, 1);
             let direction = [sin(aim_yaw) * cos(aim_pitch), sin(aim_pitch), cos(aim_yaw) * cos(aim_pitch)];
@@ -1370,7 +1371,7 @@ mod tests {
         w.store.items.items.push(r);
         let cx = Cx::new(&mut w);
         let hit = cx.turret_struck([0.0, 0.5, 0.0], [0.0, 0.0, 1.0], 20.0);
-        assert_eq!(hit.map(|(item, at)| (item, (at * 100.0).round())), Some((r, 950.0)));
+        assert!(hit.is_some_and(|(item, at)| item == r && (at - 9.5).abs() < 1e-9), "{hit:?}");
         assert!(cx.turret_struck([0.0, 0.5, 0.0], [0.0, 0.0, 1.0], 9.0).is_none(), "beyond the round's step");
         assert!(cx.turret_struck([0.0, 0.5, 10.0], [0.0, 0.0, 1.0], 20.0).is_none(), "its own round leaves from inside");
         assert!(cx.turret_struck([0.0, 0.5, 0.0], [1.0, 0.0, 0.0], 20.0).is_none());

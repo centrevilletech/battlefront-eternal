@@ -89,8 +89,8 @@ fn turret_parts(def: &Value) -> Option<(Value, Vec<f64>)> {
         number(gun.get("MinRange"), 0.0),
         number(gun.get("MaxRange"), 40.0),
         number(gun.get("ShotDelay"), 1.0),
-        number(gun.get("SalvoCount"), 1.0).max(1.0),
-        number(gun.get("SalvoDelay"), 0.0).max(0.0),
+        v8math::max(number(gun.get("SalvoCount"), 1.0), 1.0),
+        v8math::max(number(gun.get("SalvoDelay"), 0.0), 0.0),
         // A self-piloted turret has no PC player: its own rates.
         number(def.get("MaxTurnSpeed"), 2.0),
         number(def.get("MaxPitchSpeed"), 2.0),
