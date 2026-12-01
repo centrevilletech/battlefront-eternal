@@ -171,7 +171,10 @@ fn ammo_shares(w: &mut World, unit: Ref<Unit>) -> [Option<f64>; 2] {
             continue;
         }
         let at = channel as usize;
-        sums[at].0 += v8math::min(v8math::max(weapon.reserve / most, 0.0), 1.0);
+        // His rounds with the loaded one (a fresh weapon's reserve is its ammunition less the loaded round), so a
+        // full weapon is a whole share.
+        let loaded = if weapon.clip >= weapon.per_shot - 1e-6 { 1.0 } else { 0.0 };
+        sums[at].0 += v8math::min(v8math::max((weapon.reserve + loaded) / most, 0.0), 1.0);
         sums[at].1 += 1;
     }
     sums.map(|(sum, n)| (n > 0).then(|| sum / f64::from(n)))
