@@ -32,6 +32,9 @@ pub trait Services: Mounts + Targets {
     fn request_objective(&mut self, s: &mut Store, character: Ref<Character>);
     fn republish(&mut self, s: &mut Store, character: Ref<Character>);
     fn cast_spawn(&mut self, from: three::Vector3, direction: three::Vector3, span: f64, body: Ref<crate::gen::Body>) -> Option<three::Vector3>;
+    /// The 2005 game's spawn placement: a spawn point is raised up to 10 m (to just under what is above it), then
+    /// set on the first surface within 20 m below; left as it is when there is none.
+    fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
     fn effect(&mut self, s: &mut Store, name: &str, at: [f64;3]);
     fn post_event(&mut self, s: &mut Store, event: &PostEvent);
     fn mobile_event(&mut self, s: &mut Store, event: &MobileEvent);
@@ -173,6 +176,7 @@ impl<S: Services> SpawningWorld for World<'_, S> {
     fn hero_name(&mut self, class: StrId) -> Option<StrId> { self.prepared.hero_names.get(class.0 as usize).copied().flatten() }
     fn spawn_unit(&mut self, s: &mut Store, r: Ref<Character>, class: Option<StrId>, post: SpawnPost, at: [f64;3], yaw: Option<f64>) -> Option<Ref<Unit>> {
         super::fleet_posts::refresh_posts(s,&mut self.prepared.pads);
+        let at = if self.services.rule_events().is_some() { self.services.settle_spawn(at) } else { at };
         self.services.spawn(s,r,class,post,at,yaw)
     }
 }
