@@ -147,6 +147,11 @@ impl Swbf2GotoWorld for TestWorld {
         self.drives += 1;
         self.segment_clear(from, to)
     }
+    fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        let d = v8math::hypot(to.x - from.x, to.z - from.z);
+        let s = if d > within { within / d } else { 1. };
+        !self.segment_clear(from, Vec3::new(from.x + (to.x - from.x) * s, to.y, from.z + (to.z - from.z) * s))
+    }
     fn try_crosses(
         &mut self,
         from: Vec3,
@@ -895,6 +900,47 @@ fn a_one_way_arc_routes_only_its_way_and_its_corridor_takes_no_point() {
     // Between the discs, inside the one-way corridor, the game attaches no point: only a plain arc takes a point by
     // its corridor, and the nearest-arc fallback skips one-way arcs.
     assert!(!nav.route_distance(Vec3::new(4.,3.,0.5),Vec3::new(19.,3.,0.5),0.5,1,false,|_,_|true).reachable);
+}
+
+#[test]
+fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
+    // A rule of ours, not the game's: a soldier outside every hub disc starts its route at the nearest hub it can
+    // reach in a straight line. Here the nearest arc is a narrow passage behind a thin wall (as at Mos Eisley's
+    // Hub142-145): the route starts at the open hub east of the soldier, which reaches the passage by its south end.
+    // With no wall, or with every start walled, the plain choice stands.
+    let plan = |arcs: &str| {
+        let text = format!(r#"{{"schema":2,"plan":{{
+            "hubs":[{{"position":[-1,0,0],"radius":0.5}},{{"position":[-1,0,10],"radius":0.5}},
+                    {{"position":[-1,0,40],"radius":0.5}},{{"position":[8,0,5],"radius":1}}],
+            "arcs":[{arcs}]}}}}"#);
+        MapNavigation::new_swbf2(&json::parse_bytes(text.as_bytes()).unwrap(), None, None, Default::default()).unwrap()
+    };
+    let passage = r#"{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}"#;
+    let nav = plan(&format!(r#"{passage},{{"start":3,"end":0,"filterFlags":1}}"#));
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    let (bot, goal) = (Vec3::new(1., 0., 5.), Vec3::new(-1., 0., 40.));
+    let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
+    let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
+    assert_eq!(plain.0, 1, "the nearest arc is the passage");
+    let ours = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
+    assert_eq!(ours.0, 3, "the route starts at the open hub east of the wall");
+    assert!(ours.2.reachable);
+    let open = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| false).unwrap();
+    assert_eq!(open.0, plain.0, "no wall: the plain choice stands");
+    let shut = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |_, _| true).unwrap();
+    assert_eq!(shut.0, plain.0, "every start walled: the plain choice stands");
+    // When the open hub's arc runs straight back to the walled hub (through the wall, as on Kamino's lower deck,
+    // whose graph is drawn for the deck above), it would only lead the soldier back: the next hub is taken.
+    let nav = plan(&format!(r#"{passage},{{"start":3,"end":1,"filterFlags":1}}"#));
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
+    assert_eq!(back.0, 2, "the open hub leading back is passed over for the far hub north");
+    // The first start hub is refused only for a wall the soldier is pressed on (within NEAR_WALL in front of him).
+    let mut world = TestWorld::new(1).with_wall(0., -5., 0., 15.);
+    let hub = Vec3::new(-1., 0., 5.);
+    assert!(world.wall_between(Vec3::new(1., 0., 5.), hub, super::graph::NEAR_WALL), "a wall a metre in front");
+    assert!(!world.wall_between(Vec3::new(4., 0., 5.), hub, super::graph::NEAR_WALL), "a wall four metres on");
+    assert!(world.wall_between(Vec3::new(4., 0., 5.), hub, f64::INFINITY), "anywhere on the way");
 }
 
 #[test]
@@ -3105,10 +3151,10 @@ fn a_hull_goes_round_the_corner_of_a_barrier_across_its_way() {
 }
 
 #[test]
-fn a_soldier_touching_a_wall_steps_along_it_on_one_side_until_a_tick_without_touch() {
-    // The game's follower reads the soldier's touch (the summed normals of the walls its mover pushed it out of) once
-    // a tick and clears it. While the touch lasts it steers 5 m along the wall, on the side picked when the touch
-    // began, even when the wall's normal tilts the other way; the first tick without touch it steers at its node.
+fn a_soldier_touching_a_wall_ahead_keeps_steering_at_his_node_and_does_not_swing() {
+    // The game's path follower steers straight at the node it heads for. A soldier walking to (10, 0, 0) touches a
+    // wall almost straight ahead on every other tick, its contact tilting a hair to one side or the other: the 2004
+    // follower stepped 5 m aside along the wall, picking the side anew each time, and swung him to and fro.
     let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
     let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
     let mut world = TestWorld::new(41);
@@ -3116,20 +3162,15 @@ fn a_soldier_touching_a_wall_steps_along_it_on_one_side_until_a_tick_without_tou
     let mut h = Swbf2GroundGoto::new(nav.new_control());
     nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Straight);
     assert!(!h.failed && nav.control_following(h.control));
-    for (tick, touch) in [Some(0.02), Some(-0.02), None, Some(-0.02)].into_iter().enumerate() {
-        if let Some(tilt) = touch {
-            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, tilt));
+    for tick in 0..12 {
+        let side = if tick % 4 < 2 { 0.02 } else { -0.02 };
+        if tick % 2 == 0 {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, side));
         }
         world.time += 1. / 60.;
         let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
         let target = nav.controls[h.control].request.steering_target;
-        let read = unit.soldier.as_ref().unwrap().avoidance.unwrap();
-        assert_eq!((read.x, read.z), (0.0, 0.0), "tick {tick}: the follower clears the touch it read");
-        match tick {
-            0 | 1 => assert!((target.z - 5.0).abs() < 0.2, "tick {tick}: 5 m along the wall, the side picked first: {target:?}"),
-            2 => assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "no touch: back at the node: {target:?}"),
-            _ => assert!((target.z + 5.0).abs() < 0.2, "a new touch picks its side anew: {target:?}"),
-        }
+        assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "tick {tick}: steering at the node, not aside: {target:?}");
     }
 }
 

@@ -59,6 +59,8 @@ impl Swbf2Cursor {
 
     /// Initialize a 2005 planning-graph route from `start` to `destination`.
     /// Returns `None` if no connected hub/arc route exists for `(mask, can_jet)`.
+    /// `walled` is the soldier's wall test of a rule of ours (see
+    /// [`Swbf2Graph::best_hub_route_2d_unwalled`]); a test that sees no wall gives the plain route.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn init_graph(
         graph: &Swbf2Graph,
@@ -68,9 +70,10 @@ impl Swbf2Cursor {
         can_jet: bool,
         clearance: f64,
         revision: u64,
+        walled: &mut dyn FnMut(Vec3, bool) -> bool,
     ) -> Option<Self> {
         let (s_hub, e_hub, q, s_att, e_att) =
-            graph.best_hub_route_2d(start, destination, mask, can_jet)?;
+            graph.best_hub_route_2d_unwalled(start, destination, mask, can_jet, walled)?;
         // Same hub or same corridor: walk directly to the exact destination.
         if q.hops == 0 {
             return Some(Self::direct(destination, revision));

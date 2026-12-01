@@ -110,6 +110,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn as_goto_world_mut(&mut self) -> &mut dyn GotoWorld;
 
     fn line_of_walk(&mut self, from: Vec3, to: Vec3, unit: &NavUnit) -> bool;
+    /// Whether a wall stands between a soldier at `from` and a route point at `to` (a rule of ours, see
+    /// [`Swbf2Cursor::init_graph`]). A world without collision sees none.
+    fn wall_between(&mut self, _from: Vec3, _to: Vec3, _within: f64) -> bool {
+        false
+    }
     fn crosses(&mut self, from: Vec3, to: Vec3, unit: &NavUnit, _movement: u8) -> bool {
         self.line_of_walk(from, to, unit)
     }
@@ -754,8 +759,10 @@ impl super::super::route::MapNavigation {
         world: &mut dyn Swbf2GotoWorld,
     ) -> Intent {
         self.control_attach(control, Some(unit));
-        // The follower reads the mover's touch (the summed normals of the walls it pushed the soldier out of since
-        // the last read), steps along the wall while it lasts and clears it, as the game's follower does.
+        // The path follower steers straight at its active node without wall-contact swings.
+        if let Some(s) = unit.soldier.as_mut().filter(|s| s.avoidance.is_some()) {
+            s.avoidance = Some(Vec3::default());
+        }
         self.swbf2_control_update(control, dt, unit, world);
         let (request, hold) = {
             let c = &self.controls[control];
@@ -1339,11 +1346,16 @@ impl super::super::route::MapNavigation {
                 }
             }
             let clearance = if unit.kind == kind::DROIDEKA { 4.0 } else { 0.0 };
+            let soldier = unit.kind == kind::SOLDIER;
+            // A rule of ours for soldiers: no first point behind a wall (see best_hub_route_2d_unwalled).
+            let mut walled = |p: Vec3, first: bool| {
+                soldier && world.wall_between(start, p, if first { super::graph::NEAR_WALL } else { f64::INFINITY })
+            };
             let cursor = self
                 .swbf2
                 .as_ref()
                 .and_then(|s| s.graph.as_ref())
-                .and_then(|g| Swbf2Cursor::init_graph(g, start, dest, mask, can_jet, clearance, rev));
+                .and_then(|g| Swbf2Cursor::init_graph(g, start, dest, mask, can_jet, clearance, rev, &mut walled));
             let Some(cursor) = cursor else {
                 self.swbf2
                     .as_mut()
@@ -1896,6 +1908,7 @@ impl super::super::route::MapNavigation {
                         can_jet,
                         clearance,
                         state_rev,
+                        &mut |_, _| false,
                     )
                 });
             h.cursor = Some(next_cursor.unwrap_or_else(|| Swbf2Cursor::direct(h.destination, state_rev)));
