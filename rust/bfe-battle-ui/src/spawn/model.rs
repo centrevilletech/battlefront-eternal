@@ -457,7 +457,7 @@ impl SpawnModel {
     /// At the start of a battle (`!opened_once`), class index starts at `0`;
     /// after a death, it starts on the class last played (`human.class_index`).
     /// A class no longer listed (a hero's row, gone with the hero) starts the
-    /// screen on the first class, as the 2005 deployment screen does; and the
+    /// screen on class one, as the 2005 deployment screen does; and the
     /// screen never opens on a class the player cannot take while one is open.
     pub fn open(&mut self, port: &dyn SpawnPort, reason: OpenReason) {
         let human = port.human_state();
