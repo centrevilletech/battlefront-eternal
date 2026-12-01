@@ -162,6 +162,10 @@ pub struct Combat {
     effects: super::effects::Spawner,
     gpu_indices: Vec<Option<usize>>,
     definitions: Vec<Option<usize>>,
+    /// The combat registry's size: ids after it are deployed ones, used only
+    /// when the server names the same deployed paths (`deployed`).
+    combat_count: usize,
+    deployed: Vec<String>,
     styles: Vec<Style>,
     quads: Vec<usize>,
     bolts: Vec<Bolt>,
@@ -384,7 +388,9 @@ impl Combat {
         if swbf2 {
             ordnance.set_swbf2_bolts(true);
         }
-        let mut definitions = vec![None; defs.registry.combat.len() + 1];
+        // The deployed registry's rounds (a 2005 auto turret's, a recon
+        // droid's) follow the combat ids, used when the server names them.
+        let mut definitions = vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
         let mut styles = Vec::new();
         let mut quads = Vec::new();
         // Ordnance's bounded quad handles map to renderer batches. Effects may
@@ -407,7 +413,7 @@ impl Combat {
         // visual resources. Keep an explicit map so omitted unsupported or
         // model-less definitions cannot shift every later style association.
         let mut budget = crate::loading_work::Budget::new();
-        for (id, (_, def)) in defs.registry.combat.iter().enumerate() {
+        for (id, (_, def)) in defs.registry.definitions().enumerate() {
             if budget.tick().await {
                 bridge.r.core.state.reset();
             }
@@ -650,7 +656,9 @@ impl Combat {
             cosmetics: Vec::with_capacity(COSMETICS),
             barrels,
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
-            names: std::iter::once(String::new()).chain(defs.registry.combat.iter().map(|(name, _)| name.clone())).collect(),
+            names: std::iter::once(String::new()).chain(defs.registry.definitions().map(|(name, _)| name.clone())).collect(),
+            combat_count: defs.registry.combat.len(),
+            deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
             visible: 0,
             refused: 0,
             effect_names,
@@ -1011,6 +1019,9 @@ impl Combat {
                     continue;
                 }
                 let source = &self.scratch;
+                if source.definition as usize > self.combat_count && receiver.deployed != self.deployed {
+                    continue;
+                }
                 // Reject unavailable styles before claiming a retained slot.
                 let Some(style) = self.definitions.get(source.definition as usize).copied().flatten() else {
                     continue;

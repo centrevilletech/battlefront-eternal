@@ -1130,7 +1130,7 @@ impl Prepared {
         let weapon_classes = defs.registry.weapons.iter().map(|name| classes.get(name).copied().unwrap_or(usize::MAX)).collect();
         // Combat definitions use their own one-based registry, independent
         // of weapon ids. Terminals carry this id after the projectile retires.
-        let combat_classes = std::iter::once(usize::MAX).chain(defs.registry.combat.iter().map(|(name,def)|classes.get(text(def.get("class"))).or_else(||classes.get(name)).copied().unwrap_or(usize::MAX))).collect();
+        let combat_classes = std::iter::once(usize::MAX).chain(defs.registry.definitions().map(|(name,def)|classes.get(text(def.get("class"))).or_else(||classes.get(name)).copied().unwrap_or(usize::MAX))).collect();
         // SoundControl.post reads mission-authored VO by listener/owner side.
         // Resolve those names at admission; live summaries supply only facts.
         let mut sides = ["", "", ""];

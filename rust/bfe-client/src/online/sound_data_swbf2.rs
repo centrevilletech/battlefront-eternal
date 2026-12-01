@@ -1508,8 +1508,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
     let registry_weapons = defs.registry.weapons.clone();
     let registry_combat = defs
         .registry
-        .combat
-        .iter()
+        .definitions()
         .map(|(name, def)| (name.clone(), text(def.get("class")).to_string()))
         .collect();
     let registry_posts = defs.registry.posts.clone();
