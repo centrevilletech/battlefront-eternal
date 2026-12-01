@@ -2,7 +2,7 @@
 # The game shows them once after it updates (What's new), and before that in the update notice
 # and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
 # shown. Write them for each preview in the change that merges it; no dashes between words.
-Battlefront II bots plan their routes across each map and pick command posts as the game does
-Polis Massa Conquest plays in both eras: all 89 Battlefront II missions, and walkers turn at their own speeds
-Battlefront II droids blow apart, lava hurts, Hoth starts as the Empire, and rolls carry over ledges
-New Battlefront II scoreboards, a menu that fits, end of battle fades and music, Naboo's night stars
+Battlefront II bots find their way across each map and pick command posts as the game does
+Battlefront II droids blow apart, and Enhanced deaths throw pieces and leave smouldering wrecks
+Hoth starts as the Empire, lava burns and chasms kill, and walkers turn at their own speeds
+New Battlefront II scoreboards, Polis Massa Conquest in both eras, rolls over ledges, Naboo's night stars
