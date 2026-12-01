@@ -225,7 +225,7 @@ impl Views {
             life.1 = false;
         }
         let mut count = 0;
-        let deployed = receiver.deployed == self.deployed;
+        let deployed = receiver.deployed_local || receiver.deployed == self.deployed;
         for row in receiver.active().filter(|r| r[net::KIND] == kind::ITEM as f64) {
             if count == limit::BATCH {
                 self.owner.apply_records(count);

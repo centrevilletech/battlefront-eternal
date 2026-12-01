@@ -1019,7 +1019,7 @@ impl Combat {
                     continue;
                 }
                 let source = &self.scratch;
-                if source.definition as usize > self.combat_count && receiver.deployed != self.deployed {
+                if source.definition as usize > self.combat_count && !receiver.deployed_local && receiver.deployed != self.deployed {
                     continue;
                 }
                 // Reject unavailable styles before claiming a retained slot.

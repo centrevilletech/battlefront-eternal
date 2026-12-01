@@ -328,6 +328,9 @@ pub struct Receiver {
     /// The deployed definitions the server names beside its registry (2005
     /// deployables, numbered after the combat ids); empty when it names none.
     pub deployed: Vec<String>,
+    /// A local battle: its world runs this client's own content, so the deployed
+    /// ids are its own without a server naming them.
+    pub deployed_local: bool,
     expected: serde_json::Value,
     bounds: PositionBounds,
     pub estimator: EstimatorState,
@@ -424,6 +427,7 @@ impl Receiver {
             complete: false,
             registry: false,
             deployed: Vec::new(),
+            deployed_local: false,
             expected,
             bounds,
             estimator: EstimatorState { hz: 60., window: 64., at: 0., count: 0., offset: None, dropped: None, offsets: vec![0.; 64] },
