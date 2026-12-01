@@ -482,6 +482,9 @@ impl Engine for Native {
         if self.space_door_count > 0 { self.context.value.space_doors_into(out).map_err(|e|e.to_string())?; }
         Ok(())
     }
+    fn world_anim_frame(&self, out: &mut Option<Vec<(u16, u8, u32)>>) -> Result<(), String> {
+        self.context.value.world_anim_clocks_into(out).map_err(|e| e.to_string())
+    }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String> {
         if let Err(error) = self.context.value.world_publish_into(
             self.handles.publication,

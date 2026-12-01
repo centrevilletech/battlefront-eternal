@@ -299,6 +299,9 @@ pub struct Receiver {
     pub(crate) doors: crate::local::door_frames::DoorFrames,
     /// An online 2005 battle on the ground: its doors, stepped from the soldiers held here.
     pub(crate) ground_doors: Option<Box<super::ground_doors::GroundDoors>>,
+    /// A 2005 ground battle's world animation clocks as its server last sent
+    /// them (`wire::world_anim`); None before any, or from a server that sends none.
+    pub world_anim_clocks: Option<Vec<(u16, u8, u32)>>,
     pub chat: bfe_battle_ui::ChatLog,
     flight: bfe_sim::prediction::corrections::FlightState,
     pub next_match: Option<super::rotation::NextMatch>,
@@ -446,6 +449,7 @@ impl Receiver {
             epoch: 1.,
             doors: Default::default(),
             ground_doors: None,
+            world_anim_clocks: None,
             space_online: None,
             latest: 0.,
             complete: false,
@@ -564,6 +568,7 @@ impl Receiver {
             self.clock.reset();
             self.doors.clear();
             if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
+            self.world_anim_clocks = None;
             self.publications.reset();
             self.roster.reset();
         }
@@ -999,6 +1004,21 @@ impl Receiver {
                         if let Err(error) = installed {
                             self.fault = Some(error);
                             return;
+                        }
+                    }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(bfe_sim::wire::world_anim::SCHEMA) {
+                        // A ground battle's world animation clocks; an empty field is their removal.
+                        if bytes.is_empty() {
+                            self.world_anim_clocks = None;
+                        } else {
+                            let clocks = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS));
+                            let read = bfe_sim::wire::revisions::split_revision(bytes)
+                                .and_then(|(revision, body)| if revision == bfe_sim::wire::world_anim::REVISION { Ok(body) } else { Err("invalid Battlefront II world animation field") })
+                                .and_then(|body| bfe_sim::wire::world_anim::read_into(id, body, clocks));
+                            if let Err(error) = read {
+                                self.fault = Some(error);
+                                return;
+                            }
                         }
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == 7. {

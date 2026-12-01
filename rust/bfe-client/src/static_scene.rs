@@ -30,6 +30,10 @@ pub(crate) enum SkyMode {
 pub struct Admission {
     pub records: Vec<[f64; I::REC_STRIDE]>,
     pub record_names: Vec<Option<String>>,
+    /// Each record's prop instance (a 2005 map's placed props).
+    pub record_instances: Vec<Option<usize>>,
+    /// A 2005 ground battle's animated props.
+    pub ground_anims: Option<crate::world_anim::GroundAnimView>,
     pub bones: Vec<f32>,
     pub skies: Vec<Sky>,
     pub props: usize,
@@ -284,6 +288,8 @@ pub fn props(
     let mut a = Admission {
         records: vec![],
         record_names: vec![],
+        record_instances: vec![],
+        ground_anims: None,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -465,6 +471,8 @@ pub fn props_swbf2(
     let mut a = Admission {
         records: vec![],
         record_names: vec![],
+        record_instances: vec![],
+        ground_anims: None,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -638,6 +646,7 @@ pub fn props_swbf2(
             .map(str::to_owned);
         a.records.push(row);
         a.record_names.push(instance_name);
+        a.record_instances.push(Some(part.instance));
         a.props += 1;
     }
     Ok(a)
@@ -923,6 +932,17 @@ pub fn place_skies(a: &Admission, bridge: &mut Bridge, view: &[f64], follow: boo
 impl Admission {
     pub fn update_animations(&mut self, time: f64) {
         self.animations.apply(time, &mut self.records);
+    }
+
+    /// A battle's animated props at its shown `tick`: a 2005 ground battle's
+    /// from the group clocks its server sends (`clocks`, None before any or
+    /// from a server that sends none); any other's own groups from the start.
+    pub fn update_battle_animations(&mut self, clocks: Option<&[(u16, u8, u32)]>, tick: f64) {
+        if let Some(view) = self.ground_anims.as_mut() {
+            view.apply(clocks, tick, &mut self.records);
+        } else {
+            self.animations.apply(tick / 60., &mut self.records);
+        }
     }
 
     pub fn update_animations_sim(&mut self, tick: u32, alpha: f64) {

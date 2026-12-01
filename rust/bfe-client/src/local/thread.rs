@@ -222,6 +222,7 @@ pub struct PublicationSlot {
     pub mission_view: Option<Box<super::mission_view::Observation>>,
     pub infantry: Option<bfe_sim::units::infantry::Sample>,
     pub doors: Vec<bfe_sim::space::SpaceDoorSnapshot>,
+    pub world_anim_clocks: Option<Vec<(u16, u8, u32)>>,
     pub mission_score: Option<bfe_sim::battle::script::MissionScore>,
     pub contacts: Option<Box<bfe_sim::units::infantry::contact::Contacts>>,
     pub powers: Option<Box<bfe_sim::combat::powers::PowerFrame>>,
@@ -250,6 +251,7 @@ impl PublicationSlot {
             space: Default::default(),
             infantry: None,
             doors: Vec::new(),
+            world_anim_clocks: None,
             mission_score: None, contacts: None, powers: None, hero_audio: None,
             tick: 0.0,
             client: 1,
@@ -287,7 +289,7 @@ impl PublicationQueue {
 
     fn acquire_slot(&mut self) -> PublicationSlot {
         // Slots beyond the preallocated ones take only the memory their publication uses.
-        self.free.pop().unwrap_or_else(|| PublicationSlot { doors: Vec::new(), space: Default::default(), tick: 0.0, client: 1, mission_score: None, mission_view: None, infantry: None, contacts: None, powers: None, hero_audio: None, block: Block { words: Vec::new(), heap: Vec::new() }, bytes: Vec::new() })
+        self.free.pop().unwrap_or_else(|| PublicationSlot { doors: Vec::new(), world_anim_clocks: None, space: Default::default(), tick: 0.0, client: 1, mission_score: None, mission_view: None, infantry: None, contacts: None, powers: None, hero_audio: None, block: Block { words: Vec::new(), heap: Vec::new() }, bytes: Vec::new() })
     }
 
     fn full(&self) -> bool {
@@ -834,6 +836,11 @@ impl WorldThread {
             } else { receiver.hero_audio = None; }
             if let Some(view) = &mut receiver.infantry_view { view.publish(&receiver.own); }
             receiver.doors.publish(slot.tick, &slot.doors);
+            match (slot.world_anim_clocks.as_deref(), receiver.world_anim_clocks.as_mut()) {
+                (Some(clocks), Some(held)) => { held.clear(); held.extend_from_slice(clocks); }
+                (Some(clocks), None) => receiver.world_anim_clocks = Some(clocks.to_vec()),
+                (None, _) => receiver.world_anim_clocks = None,
+            }
             self.delivered += 1;
             count += 1;
         }

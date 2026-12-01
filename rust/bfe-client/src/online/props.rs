@@ -60,6 +60,9 @@ pub struct Props {
     /// A 2005 battle on the ground: its proximity doors' bodies follow the
     /// door states the receiver holds.
     ground_doors: bool,
+    /// A 2005 ground battle's world animations: its animated props' bodies
+    /// follow the group clocks the server sends.
+    ground_anims: Option<Box<bfe_sim::space::world_anim::SpaceWorldAnims>>,
 }
 /// A world-animated building's bodies: its prop instance and, per look, the
 /// body and its local box.
@@ -149,7 +152,9 @@ impl Props {
             });
         }
         let ground_doors = content.battle.family == bfe_content::GameFamily::Swbf2 && content.collision.has_terrain;
-        Ok(Self { rows, space_rows: Vec::new(), ground_doors })
+        let ground_anims = (ground_doors && rows.iter().any(|b| b.world_animated))
+            .then(|| Box::new(bfe_sim::space::build_space_world_anims(&content.battle, &[], &[]).0));
+        Ok(Self { rows, space_rows: Vec::new(), ground_doors, ground_anims })
     }
     /// Binds a Space battle's buildings (their prop instances, in the battle's
     /// building order) to the rows here, so their looks follow the server's.
@@ -170,7 +175,7 @@ impl Props {
     }
     /// A turret building's record says which look stands (0 unbuilt, 1
     /// built, 2 destroyed); its body follows.
-    pub fn frame(&self, receiver: &Receiver, collision: &mut CollisionOwner) {
+    pub fn frame(&mut self, receiver: &Receiver, collision: &mut CollisionOwner) {
         for row in receiver.active().filter(|row| row[r::KIND] == k::TURRET as f64) {
             let Some(building) = self.rows.iter().find(|b| b.live == Some(row[r::BUILDING] as usize)) else {
                 continue;
@@ -220,6 +225,23 @@ impl Props {
             if let Some(states) = receiver.doors.latest() {
                 self.follow_doors(states, collision);
             }
+            // The animated props stand where the newest clocks heard put them;
+            // a server that sends none keeps them where they were placed, as
+            // its own simulation does.
+            if let (Some(anims), Some(clocks)) = (self.ground_anims.as_deref_mut(), receiver.world_anim_clocks.as_deref()) {
+                anims.pose_from_clocks(clocks, receiver.clock.heard());
+                for building in self.rows.iter().filter(|b| b.world_animated) {
+                    let Some(object) = anims.objects.iter().find(|o| o.prop_instance == building.instance) else { continue };
+                    for (look, kernel) in building.looks.iter().enumerate() {
+                        let (Some(kernel), Some((lo, hi))) = (*kernel, building.local_bounds[look]) else { continue };
+                        if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
+                            body.bounds = transform_aabb(lo, hi, &object.live_matrix);
+                            body.matrix = object.live_matrix;
+                            body.inverse = object.live_inverse;
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -240,6 +262,7 @@ mod tests {
             ],
             space_rows: Vec::new(),
             ground_doors: false,
+            ground_anims: None,
         };
         assert_eq!(props.building_for_body(2), Some(4));
         for body in [0, 1, 3, 5] {

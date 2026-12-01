@@ -1529,6 +1529,13 @@ impl Scene {
                 &static_content.record_names,
                 &static_content.records,
             );
+            if !is_space {
+                static_content.ground_anims = crate::world_anim::GroundAnimView::new(
+                    &content.content.battle,
+                    &static_content.record_instances,
+                    &static_content.records,
+                );
+            }
             static_content.portals = crate::portals::PortalCuller::new(
                 &content.map["portals"],
                 &static_content.record_names,
@@ -2611,12 +2618,13 @@ impl Scene {
                 characters.set_saber_enhanced(self.saber_enhanced);
                 characters.set_arrivals(self.arrivals_enhanced);
             }
-            // A ground battlefield's own animation groups (fans, spinners,
-            // swaying lamps) run from the battle's start on its shown tick,
-            // so every client draws them where the others do. Space moves
+            // A ground battlefield's animated props (fans, spinners, swaying
+            // lamps, the bridges and gates its mission moves) stand where the
+            // battle's group clocks put them at its shown tick, so every client
+            // draws them where the server has them. Space moves
             // its animated props from the battle's own frames below.
             if receiver.space.is_none() {
-                self.static_content.update_animations(receiver.clock.shown / 60.);
+                self.static_content.update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
             }
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 // Online: the predicted own craft or chair stands in for the

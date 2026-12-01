@@ -201,11 +201,11 @@ impl Scene {
                 characters.set_hidden_crew(&[]);
                 characters.set_chair_riders(&[]);
             }
-            // A ground battlefield's own animation groups run from the
-            // battle's start on its shown tick (Scene::present does the same).
+            // A ground battlefield's animated props stand where the battle's
+            // group clocks put them at its shown tick (Scene::present does the same).
             if receiver.space.is_none() {
                 self.static_content
-                    .update_animations(receiver.clock.shown / 60.);
+                    .update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
             }
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 let own_override = replay.space.as_ref().and_then(|s| s.override_pose.as_ref());

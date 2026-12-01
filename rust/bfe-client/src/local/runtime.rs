@@ -113,6 +113,8 @@ pub trait Engine {
         Ok(ChangeOutcome::UseCommand)
     }
     fn door_frame(&self, _out: &mut Vec<bfe_sim::space::SpaceDoorSnapshot>) -> Result<(), String> { Ok(()) }
+    /// A ground battle's world animation clocks (None for none).
+    fn world_anim_frame(&self, _out: &mut Option<Vec<(u16, u8, u32)>>) -> Result<(), String> { Ok(()) }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
     fn acknowledge(
         &mut self,
@@ -309,6 +311,7 @@ impl<E: Engine> Runtime<E> {
         published.copy_into(&mut slot.block, &mut slot.bytes);
         self.engine.space_sample(&mut slot.space)?;
         self.engine.door_frame(&mut slot.doors)?;
+        self.engine.world_anim_frame(&mut slot.world_anim_clocks)?;
         slot.mission_score = self.engine.mission_score();
         self.engine.mission_view(0, &mut slot.mission_view);
         slot.tick = 0.0;
@@ -472,6 +475,7 @@ impl<E: Engine> Runtime<E> {
         self.facts[WireWorldFacts::AT] = now_ms;
         self.facts[WireWorldFacts::UNIX_MS] = self.unix_ms + now_ms.floor();
         self.engine.door_frame(&mut slot.doors)?;
+        self.engine.world_anim_frame(&mut slot.world_anim_clocks)?;
         let published = self.engine.publish(&self.facts)?;
         published.copy_into(&mut slot.block, &mut slot.bytes);
         slot.tick = current_tick;
