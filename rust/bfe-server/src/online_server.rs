@@ -172,8 +172,8 @@ pub struct OnlineServer {
     battle: RwLock<Option<NextBattle>>,
     /// The operator's sponsor logo, announced by its hash and sent when the directory asks.
     logo: Option<crate::sponsor_logo::SponsorLogo>,
-    /// When the directory last refused the logo: it is not sent again for ten minutes.
-    logo_refused: Mutex<Option<Instant>>,
+    /// When the logo was last sent and whether the directory refused it (see `logo_upload_due`).
+    logo_sent: Mutex<Option<(Instant, bool)>>,
 }
 
 /// One battle's details in the listing and in the answer to a match probe.
@@ -246,7 +246,7 @@ impl OnlineServer {
             worker: Mutex::new(None),
             battle: RwLock::new(None),
             logo,
-            logo_refused: Mutex::new(None),
+            logo_sent: Mutex::new(None),
         })
     }
 
@@ -355,26 +355,27 @@ impl OnlineServer {
     }
 
     /// Sends the logo's bytes when the directory's reply asks for them (`logoWanted`: a sponsored
-    /// server whose logo it does not hold yet). A refusal is told and not retried for ten minutes.
+    /// server whose logo it does not hold yet), at most once a minute whatever the answer, ten
+    /// minutes after a refusal. What the directory says is logged without control characters and
+    /// cut short.
     fn send_logo_if_wanted(&self, reply: &Value) {
         if reply.get("logoWanted") != Some(&Value::Bool(true)) {
             return;
         }
         let Some(logo) = self.logo.as_ref() else { return };
-        let Ok(mut refused) = self.logo_refused.lock() else { return };
-        if refused.is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
+        let Ok(mut sent) = self.logo_sent.lock() else { return };
+        let now = Instant::now();
+        if !logo_upload_due(*sent, now) {
             return;
         }
+        *sent = Some((now, false));
         use base64::Engine as _;
         let body = serde_json::json!({ "png": base64::engine::general_purpose::STANDARD.encode(&logo.png) });
         match self.master.request(&format!("/v1/servers/{}/logo", self.id), "PUT", Some(&body), 0) {
-            Ok(_) => {
-                *refused = None;
-                eprintln!("Sponsor logo sent to the directory ({} bytes).", logo.png.len());
-            }
+            Ok(_) => eprintln!("Sponsor logo sent to the directory ({} bytes).", logo.png.len()),
             Err(error) => {
-                *refused = Some(Instant::now());
-                eprintln!("Sponsor logo not taken by the directory: {}", error.message);
+                *sent = Some((now, true));
+                eprintln!("Sponsor logo not taken by the directory: {}", logged_text(&error.message));
             }
         }
     }
@@ -1162,6 +1163,19 @@ pub fn reachability_json(policy: &str, listed: bool, reflexive: &ReflexiveMap, h
     })
 }
 
+/// Whether a logo upload may start at `now`, given the last one (when, and whether refused): at
+/// least a minute after any upload, ten minutes after a refusal, so a directory that keeps asking
+/// (or answers slowly) never has the server sending in a loop.
+pub fn logo_upload_due(last: Option<(Instant, bool)>, now: Instant) -> bool {
+    last.is_none_or(|(at, refused)| now.saturating_duration_since(at) >= Duration::from_secs(if refused { 600 } else { 60 }))
+}
+
+/// Text from the directory as the log shows it: no control or direction characters (no terminal
+/// escapes, no false lines) and at most 200 characters.
+pub fn logged_text(text: &str) -> String {
+    bfe_online::text::display_text(text, 200)
+}
+
 
 /// The server's name as the directory lists it: at most 80 UTF-16 units (the directory's count;
 /// most emoji are two), cut at a whole character. A longer name was refused there and the server
@@ -1182,6 +1196,27 @@ mod reachability_tests {
 
     fn entry(address: &str, port: u16) -> Option<CandidateEntry> {
         Some(CandidateEntry { address: address.into(), port, kind: Some("srflx".into()) })
+    }
+
+    #[test]
+    fn logo_uploads_never_loop_whatever_the_directory_answers() {
+        let start = Instant::now();
+        assert!(logo_upload_due(None, start));
+        // Taken, then asked again at once (a directory that keeps saying logoWanted): wait a minute.
+        assert!(!logo_upload_due(Some((start, false)), start + Duration::from_secs(20)));
+        assert!(logo_upload_due(Some((start, false)), start + Duration::from_secs(60)));
+        // Refused: ten minutes.
+        assert!(!logo_upload_due(Some((start, true)), start + Duration::from_secs(300)));
+        assert!(logo_upload_due(Some((start, true)), start + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn the_directory_s_words_are_logged_without_escapes_and_cut_short() {
+        let hostile = format!("\u{1b}]0;owned\u{7}\u{1b}[2J\nFAKE: server stopped\r{}", "x".repeat(5000));
+        let logged = logged_text(&hostile);
+        assert!(!logged.chars().any(|c| c.is_control()), "{logged:?}");
+        assert!(logged.chars().count() <= 200);
+        assert!(!logged_text("evil\u{202e}txt").contains('\u{202e}'));
     }
 
     #[test]

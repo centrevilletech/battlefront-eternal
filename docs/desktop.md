@@ -1,7 +1,7 @@
 # Desktop client
 
-The desktop client ships as an installable native application for Windows (`x64`)
-and Linux (`x64` and `arm64`), bundling the game runtime (`bfe-client`), the
+The desktop client ships as an installable native application for Windows (`x64`),
+Linux (`x64` and `arm64`) and macOS (Apple silicon, `arm64`), bundling the game runtime (`bfe-client`), the
 dedicated server (`bfeserver`), the content preparation tools and their
 standalone Python, FFmpeg and KTX-Software toolchain. [MULTIPLAYER.md](../MULTIPLAYER.md)
 covers the release plan; this note covers what ships, where it installs and how
@@ -43,6 +43,7 @@ Native packages built by `.github/workflows/release.yml` and staged by
 | Windows NSIS (`Battlefront-Eternal-<version>-win-x64.exe`) | `%LOCALAPPDATA%\Programs\Battlefront Eternal` (per-user, directory selectable in the installer) | Start Menu and Desktop shortcuts to `bfe-client.exe`; per-user uninstall entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Battlefront Eternal` |
 | Linux Debian (`Battlefront-Eternal-<version>-linux-<amd64\|arm64>.deb`) | `/opt/Battlefront Eternal` | `/usr/bin/battlefront-eternal`, `/usr/bin/bfe-client` and `/usr/bin/bfeserver` symlinks; `/usr/share/applications/battlefront-eternal.desktop`; `/usr/share/icons/hicolor/` icons |
 | Linux AppImage (`Battlefront-Eternal-<version>-linux-<x86_64\|arm64>.AppImage`) | Runs in place from any folder | Registers `~/.local/share/applications/battlefront-eternal.desktop`, hicolor icons and `~/.local/bin/battlefront` on launch |
+| macOS disk image (`Battlefront-Eternal-<version>-macos-arm64.dmg`) | `/Applications/Battlefront Eternal.app` (Apple silicon, macOS 12.3+, signed and notarized) | `Battlefront Eternal.app` bundle in Applications; self-updates in place |
 | Linux dedicated server (`battlefront-eternal-server_<version>_linux-<amd64\|arm64>.tar.xz`) | Extracted by the operator (`versions/<version>/` under the server root) | `bfeserver` at the archive root beside `tools/`, `toolchain/`, `legal/` and `bfe-tree.json` |
 
 On Windows, running `Uninstall Battlefront Eternal.exe` removes the installed

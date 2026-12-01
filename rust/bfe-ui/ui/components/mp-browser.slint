@@ -508,7 +508,8 @@ export component BrowserServerRow inherits Interaction {
         property <length> max-w: max(120px, root.width - 2 * root.pad-x);
         x: root.pad-x;
         width: min(self.max-w, tip-txt.preferred-width + 2 * self.pad + 2px);
-        height: tip-txt.preferred-height + 2 * self.pad;
+        // At most three lines of the name (it holds at most 80 characters); anything more is cut.
+        height: min(tip-txt.preferred-height, 3.6 * root.cell-font) + 2 * self.pad;
         y: root.tip-above ? -self.height - 2px : root.height + 2px;
         background: Theme.bfe-dialog-bg;
         border-width: 1px;
@@ -517,6 +518,7 @@ export component BrowserServerRow inherits Interaction {
             x: parent.pad;
             y: parent.pad;
             width: parent.width - 2 * parent.pad;
+            height: parent.height - 2 * parent.pad;
             text: root.item.name;
             font-family: Theme.font-family;
             font-size: root.cell-font;
@@ -524,6 +526,7 @@ export component BrowserServerRow inherits Interaction {
             letter-spacing: 0.02 * self.font-size;
             color: Theme.bfe-text;
             wrap: word-wrap;
+            overflow: elide;
         }
     }
 }
