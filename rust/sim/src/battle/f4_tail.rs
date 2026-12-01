@@ -346,6 +346,19 @@ impl Root {
         }
     }
 
+    /// Every mounted turret of the battle, in the order a turret record counts them: where it stands,
+    /// whether it stands built, whether someone mans it, and its aim (yaw from its heading, pitch, up
+    /// positive) and its gun's two angles. An observation for tests and tools.
+    pub fn turret_aims(&self, mut visit: impl FnMut(usize, [f64; 3], bool, bool, [f64; 4])) {
+        use crate::vehicles::module::f2::live_seats;
+        if live_seats::wire_turret_count_in(&self.fleet) == 0 { return; }
+        let seats = live_seats::seats_ref(&self.fleet);
+        for (index, t) in seats.crews.turrets.iter().enumerate() {
+            let p = t.desc.position;
+            visit(index, [p.x, p.y, p.z], t.alive, t.lease.is_some(), [t.yaw, t.pitch, t.gun_yaw, t.gun_pitch]);
+        }
+    }
+
     /// A 2005 ground hull's boost energy, whether it boosts and whether its bar is spent, by its place in
     /// the store; None for a hull without a boost. An observation for tests and tools.
     pub fn vehicle_boost(&self, hull: u32) -> Option<(f64, bool, bool)> {
@@ -411,6 +424,18 @@ impl Root {
             let (damage, velocity) = def.and_then(|d| crate::ordnance::module::ordnance_damage_velocity_in(&self.ordnance, d)).unwrap_or((0.0, 0.0));
             visit(seat, weapon, fired, damage, velocity);
         });
+    }
+
+    /// Every vehicle's attitude: its place in the store, its class name, whether it lives, whether any seat is held,
+    /// where it is, its tilt and roll (radians) and how far its up points up (1 upright, 0 on its side, -1 upside
+    /// down). An observation for tests and tools; nothing in a battle reads it.
+    pub fn vehicle_attitudes(&self, mut visit: impl FnMut(u32, &[u16], bool, bool, [f64; 3], f64, f64, f64)) {
+        for (r, v) in self.sim.store.vehicle.iter() {
+            let q = v.quaternion;
+            let up = 1.0 - 2.0 * (q[0] * q[0] + q[2] * q[2]);
+            let crewed = v.seats.iter().any(|seat| seat.lease.is_some());
+            visit(r.slot, self.sim.strings.units(v.name), v.alive, crewed, v.position, v.tilt, v.roll, up);
+        }
     }
 
     /// A vehicle's heading (radians), its speed, whether it flies and its height above the floor under it. An

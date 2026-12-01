@@ -4,6 +4,7 @@ import { Theme, ControlState, MenuSound } from "../theme.slint";
 import { Interaction } from "../components/interaction.slint";
 import { Surface, ChamferStyle } from "../components/surface.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
+import { ReleaseNotesList } from "../components/dialog.slint";
 import { Wordmark } from "../components/typography.slint";
 import { BackdropMovies } from "../components/media.slint";
 import { EllipseBrush } from "../components/ellipse.slint";
@@ -82,6 +83,11 @@ export global SetupModel {
     in-out property <string> left-out-title: "";
     in-out property <[string]> left-out-items: [];
     in-out property <string> left-out-help: "";
+
+    // Release headlines on the start-up update screen (NEW and BUG FIXES).
+    in-out property <string> release-notes-title: "";
+    in-out property <[string]> release-notes-new: [];
+    in-out property <[string]> release-notes-fixes: [];
 
     // Actions & log viewer (.actions, .link, #log)
     in-out property <[SetupActionItem]> action-row-1: [];
@@ -909,6 +915,31 @@ export component SetupScreen inherits Rectangle {
                         color: Theme.bfe-text-dim;
                         horizontal-alignment: left;
                         wrap: word-wrap;
+                    }
+                }
+
+                // Release headlines on the start-up update screen
+                if SetupModel.release-notes-new.length > 0 || SetupModel.release-notes-fixes.length > 0: VerticalLayout {
+                    padding-top: SetupModel.progress-visible ? 16px : root.confirm-margin;
+                    spacing: 8px;
+                    if SetupModel.release-notes-title != "": Text {
+                        width: root.inner-width;
+                        text: SetupModel.release-notes-title;
+                        font-family: Theme.font-family;
+                        font-size: 12px;
+                        font-weight: 700;
+                        letter-spacing: 0.2 * 12px;
+                        color: Theme.bfe-text-faint;
+                        horizontal-alignment: left;
+                    }
+                    ReleaseNotesList {
+                        width: root.inner-width;
+                        new-items: SetupModel.release-notes-new;
+                        fix-items: SetupModel.release-notes-fixes;
+                        item-font-size: 13px;
+                        heading-font-size: 11px;
+                        item-gap: 5px;
+                        group-gap: 10px;
                     }
                 }
 

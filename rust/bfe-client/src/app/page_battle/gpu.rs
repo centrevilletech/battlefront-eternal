@@ -665,7 +665,7 @@ impl Gpu {
         self.beam.simple(bridge, &mut count, &beam, v, p, &l);
         // The disc unfolds as it lights: 0.6..1 of its radius.
         let mut disc = rig.map;
-        let unfold = 0.6 + 0.4 * s;
+        let unfold = super::rig::unfold(s);
         disc.scale(&V::new(unfold, unfold, unfold));
         let mut l = self.back.look;
         l[L::COLOR..L::COLOR + 3].copy_from_slice(&if look == 2 {

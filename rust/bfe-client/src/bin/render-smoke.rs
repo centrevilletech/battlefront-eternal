@@ -1098,7 +1098,7 @@ fn draw_effects_family(
     // `R::TRANSPARENT` with `FX_WORDS = 42` so both `WaterPass` and `EffectsPass` execute.
     // The textured water pass (effects/water-textured-s2) is what the low water quality draws; the higher
     // qualities read a scene copy only the whole frame plan makes.
-    scene.set_water_settings(&bfe_client::scene::WaterSettings { quality: "low".into(), ocean: "classic".into() })?;
+    scene.set_water_settings(&bfe_client::scene::WaterSettings { quality: "low".into(), ocean: "classic".into(), environment: "classic".into() })?;
     scene.draw_component(view, "water")?;
     // The water step starts the effect list (no battle builds one) with its own surface rows; the two quads
     // are appended after them.

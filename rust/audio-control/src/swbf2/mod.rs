@@ -203,6 +203,11 @@ impl Default for Swbf2Class {
     }
 }
 
+/// Enhanced: the share of the room a player's own weapon sends (his voices are the protected
+/// ones). Half the room (-6 dB of tail) keeps his own shots close in a reverberant hall; Classic
+/// plays dry, as the game does without EAX.
+pub const OWN_WEAPON_SEND: f64 = 0.5;
+
 /// Complete 2005 audio extension state carried on `Phase` (boxed, absent for 2004).
 pub struct Swbf2State {
     pub active: bool,
@@ -595,6 +600,17 @@ impl Phase {
         }
     }
 
+    /// A 2005 weapon class whose barrels spin (`WarmUpSound`) or loop while firing (`BarrelSound`),
+    /// such as an infantry chaingun: the class hash `update_chaingun` takes. `None` for any other class.
+    pub fn swbf2_spinning_class(&self, class: usize) -> Option<u32> {
+        let swbf2 = self.swbf2()?;
+        let cls = swbf2.classes.get(class)?;
+        if cls.warm_up == NONE && cls.barrel == NONE {
+            return None;
+        }
+        swbf2.class_hashes.iter().find(|entry| entry.1 == class).map(|entry| entry.0)
+    }
+
     /// Sets the local player's mounted vehicle class (`zero_hash` of vehicle ODF class name)
     /// and first-person state for cockpit audio and vehicle priority music.
     pub fn set_own_mount_swbf2(&mut self, vehicle_class_hash: Option<u32>, first_person: bool) {
@@ -805,6 +821,9 @@ impl Phase {
             } else {
                 Shape { send: self.space_send, ..Shape::default() }
             };
+            if self.engine.enhanced && v.protected {
+                shape.send *= OWN_WEAPON_SEND;
+            }
             if v.mode3d {
                 if let Some(pos) = v.position {
                     let space_gain = self

@@ -49,6 +49,10 @@ pub(super) fn hull_heading(row: &[f64]) -> f64 {
     angles.set_from_quaternion(&three::Quaternion::new(q[0], q[1], q[2], q[3]), Some(three::EulerOrder::YXZ));
     angles.y
 }
+/// A hull record's tilt or roll in radians, from the wire's signed angle code (32767 is a half turn).
+fn lean_angle(code: f64) -> f64 {
+    code * std::f64::consts::PI / 32767.
+}
 fn array<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
 }
@@ -74,6 +78,16 @@ mod heading_tests {
         row[r::QUATERNION + 3] = (yaw * 0.5).cos();
         assert!((hull_heading(&row) - yaw).abs() < 1e-12);
         assert_eq!(row[r::YAW], 0.);
+    }
+
+    #[test]
+    fn a_hull_without_a_mount_sample_leans_by_its_decoded_codes() {
+        // A parked Kashyyyk tank's record: tilt code -1617 is about 9 degrees nose down, not -1617 radians
+        // (about 93 degrees once wrapped, which stood it on its tail).
+        assert!((lean_angle(-1617.) - (-0.15503)).abs() < 1e-5);
+        assert!((lean_angle(204.) - 0.019559).abs() < 1e-5);
+        assert_eq!(lean_angle(32767.), std::f64::consts::PI);
+        assert_eq!(lean_angle(0.), 0.);
     }
 
     #[test]
@@ -747,8 +761,11 @@ impl Hulls {
             x[e::POSITION..e::POSITION + 3].copy_from_slice(&row[r::POSITION..r::POSITION + 3]);
             x[e::QUATERNION..e::QUATERNION + 4].copy_from_slice(&row[r::QUATERNION..r::QUATERNION + 4]);
             x[e::YAW] = hull_heading(row);
-            x[e::TILT] = row[r::TILT];
-            x[e::ROLL] = row[r::MOUNT_ROLL];
+            // The record carries its lean as the wire's angle codes (its mount record, when this
+            // client has one, gives them in radians): a hull with no mount sample yet, such as one
+            // parked since before the player joined, is drawn at its decoded lean, never at the codes.
+            x[e::TILT] = lean_angle(row[r::TILT]);
+            x[e::ROLL] = lean_angle(row[r::MOUNT_ROLL]);
             if mount[mo::VALID] != 0. {
                 x[e::TILT] = mount[mo::TILT];
                 x[e::ROLL] = mount[mo::ROLL];

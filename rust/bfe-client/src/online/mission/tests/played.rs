@@ -692,6 +692,69 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// How long a joined player waits for a body on a real 2005 battle (BFE_PLAYED_WAIT, default Mos Eisley Conquest),
+// measured in server ticks on the stepped server: a battle's opening spawn, then BFE_PLAYED_WAIT_LIVES (30)
+// deaths, each followed at once by the same choice as soon as his screen may take one. Per life: the ticks from the
+// death to his screen opening, from his choice to his body, and the due tick his view showed when he chose.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_joined_players_spawn_waits_are_measured() {
+    let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let entry = std::env::var("BFE_PLAYED_WAIT").unwrap_or("swbf2/tat2:gcw:con".into());
+    let lives: usize = std::env::var("BFE_PLAYED_WAIT_LIVES").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
+    let mut battle = SteppedBattle::start(&root, &entry, "classic");
+    battle.join(&root, &entry, "classic", "one", false, true, 40., false);
+    let mut panel = Plain::default();
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Stage { Arriving, Chosen { opened: u32, chose: u32, due: Option<u32> }, Living(u32), Falling, Down { fell: u32 } }
+    let mut stage = Stage::Arriving;
+    let (mut rows, mut opened_at) = (Vec::new(), None);
+    for _ in 0..(lives as u32 + 2) * 60 * 120 {
+        if rows.len() > lives { break; }
+        battle.step(|_, _| (ClientCommand::default(), ClientLook::default()));
+        let player = &mut battle.clients[0];
+        panel.read(&player.receiver);
+        player.receiver.observe_mission(&panel, &player.replay);
+        player.receiver.publications.clear();
+        let SteppedClient { receiver, sender, .. } = player;
+        let Some(view) = receiver.mission_view.as_deref() else { continue };
+        let (tick, alive) = (view.tick, receiver.own.alive);
+        let ready = view.deploy_ready && !alive && receiver.complete && receiver.corrections > 0;
+        stage = match stage {
+            Stage::Arriving | Stage::Down { .. } if ready => {
+                let opened = match stage { Stage::Down { fell } => { opened_at = Some(tick - fell); tick } _ => tick };
+                sender.request_spawn(receiver, receiver.own.team, receiver.own.class, 0);
+                Stage::Chosen { opened, chose: tick, due: None }
+            }
+            Stage::Chosen { opened, chose, due } if alive => {
+                let first = rows.is_empty();
+                eprintln!("SPAWN WAIT | {} | {} | open after death {} | chose->alive {} ticks | due {:?}",
+                    rows.len(), if first { "first" } else { "respawn" }, opened_at.map_or(-1, |t| t as i32), tick - chose,
+                    due.map(|d| d as i32 - chose as i32));
+                rows.push((first, opened_at.take(), tick - chose, tick - opened));
+                Stage::Living(0)
+            }
+            Stage::Chosen { opened, chose, due: None } => Stage::Chosen { opened, chose, due: view.wave.filter(|_| view.deploying) },
+            // Lives of different lengths, so the deaths fall at every point of the battle's wave.
+            Stage::Living(ticks) if ticks >= 40 + (rows.len() as u32 * 337) % 900 => { sender.request_suicide(receiver); Stage::Falling }
+            Stage::Living(ticks) => Stage::Living(ticks + 1),
+            Stage::Falling if !alive => Stage::Down { fell: tick },
+            other => other,
+        };
+    }
+    let waits: Vec<f64> = rows.iter().skip(1).map(|r| f64::from(r.2) / 60.).collect();
+    let mut sorted = waits.clone();
+    sorted.sort_by(f64::total_cmp);
+    let mean = sorted.iter().sum::<f64>() / sorted.len().max(1) as f64;
+    eprintln!("SPAWN WAIT SUMMARY | {entry} | first chose->alive {:.2} s | respawns {} | open after death {:?} s | chose->alive min {:.2} median {:.2} mean {:.2} max {:.2} s",
+        rows.first().map_or(-1., |r| f64::from(r.2) / 60.), waits.len(),
+        rows.iter().skip(1).filter_map(|r| r.1).map(|t| f64::from(t) / 60.).fold((f64::MAX, 0f64), |(a, b), t| (a.min(t), b.max(t))),
+        sorted.first().copied().unwrap_or(-1.), sorted.get(sorted.len() / 2).copied().unwrap_or(-1.), mean, sorted.last().copied().unwrap_or(-1.));
+    assert!(rows.len() > lives, "{} spawns measured of {}", rows.len(), lives + 1);
+    drop(battle);
+}
+
 // The class room a client sees is the battle's: a human may take any class
 // his team lists, whatever its bots hold (the 2005 game limits him only in a
 // class with points to unlock, and no prepared class has any), so with bots

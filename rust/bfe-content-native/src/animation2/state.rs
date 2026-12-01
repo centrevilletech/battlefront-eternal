@@ -1,7 +1,7 @@
 //! Numeric movement, weapon and combo choices, resolved at character admission.
 use super::{array, field, Character};
 use bfe_content::{zero_hash, Value};
-use bfe_pose::character::stance::{layers, stance_chain, RollSlot};
+use bfe_pose::character::stance::{layers, legs_inherited, stance_chain, RollSlot};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -343,6 +343,8 @@ pub struct Row {
     pub attack: bool,
     pub full_body: bool,
     pub aims: bool,
+    /// The lower clip is a parent stance's legs under this stance's upper body (a gait without its own stride, or
+    /// an idle, alert or action clip without leg channels): the upper clip owns the upper body only.
     pub inherited_gait: bool,
     /// An action of the standing stance resolved for a crouched soldier:
     /// it is played over the upper body only.
@@ -660,11 +662,14 @@ impl Tables {
                             if gait && !row.exists_stride() {
                                 continue;
                             }
-                            row.inherited_gait = gait
-                                && row.lower.is_some()
-                                && row.upper.is_some_and(|i| {
-                                    c.clips[i].speed <= 1e-4 || !c.clips[i].moves_legs(&c.rig)
-                                });
+                            row.inherited_gait = if gait {
+                                row.lower.is_some()
+                                    && row.upper.is_some_and(|i| {
+                                        c.clips[i].speed <= 1e-4 || !c.clips[i].moves_legs(&c.rig)
+                                    })
+                            } else {
+                                legs_inherited(c, layers)
+                            };
                             if row.exists() {
                                 for id in [row.base, row.lower, row.upper] {
                                     record_name(id, form);

@@ -519,6 +519,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     word_left: pos.word[0],
                     word_bottom: pos.word[1],
                     word_opacity: pos.word_opacity,
+                    vector: pos.vector,
                 });
                 println!("{world} {look:?} seed {seed}: {:?}", sample.frame);
                 if let Some(path) = output.take() {

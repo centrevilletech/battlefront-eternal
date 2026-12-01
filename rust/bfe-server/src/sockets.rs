@@ -102,7 +102,23 @@ mod tests {
         drop(listener);
         // A round transition can reuse TIME_WAIT, but cannot steal a live
         // listener's port. Both sides of that distinction matter here.
-        let reopened = tcp(address).expect("reopen the next round's /info listener");
+        // The system lets go of a closed socket's port when it gets to it, which macOS with other
+        // connections in progress does some milliseconds after the close has returned. That is
+        // waited out here, for far less than the half minute and more a connection stays in
+        // TIME_WAIT: a listener that could not reuse TIME_WAIT still fails.
+        let closed = std::time::Instant::now();
+        let reopened = loop {
+            match tcp(address) {
+                Ok(listener) => break listener,
+                Err(error)
+                    if error.kind() == io::ErrorKind::AddrInUse
+                        && closed.elapsed() < Duration::from_secs(3) =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("reopen the next round's /info listener: {error}"),
+            }
+        };
         assert!(tcp(address).is_err());
         drop(reopened);
     }

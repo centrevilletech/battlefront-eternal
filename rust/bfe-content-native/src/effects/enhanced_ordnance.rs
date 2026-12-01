@@ -48,6 +48,19 @@ fn rides(e: &Value) -> bool {
     e["registerStep"] == false
 }
 
+/// A trail's smoke: drawn over the scene, or drawn additive but dark grey, left
+/// behind and lingering (the wrist rockets' `BlackSmoke`: 64, 64, 64 for a second).
+/// A trail with smoke is a rocket's, whatever blend its smoke uses.
+fn is_smoke(e: &Value) -> bool {
+    if is_particle(e, "normal") {
+        return true;
+    }
+    let lingers = e["transformer"]["lifetime"].as_f64().is_some_and(|t| t >= 0.5);
+    // Dark grey: no channel above 128 and no two channels more than 16 apart.
+    let grey = colour(e).is_some_and(|c| c.iter().all(|a| *a <= 128.0 && c.iter().all(|b| a - b <= 16.0)));
+    is_particle(e, "additive") && !rides(e) && lingers && grey
+}
+
 fn texture(e: &Value) -> &str {
     e["geometry"]["texture"].as_str().unwrap_or("")
 }
@@ -200,7 +213,7 @@ fn trail(group: &Value) -> Option<(Value, Textures<'_>)> {
     let head = glows.iter().copied().find(|e| rides(e)).or_else(|| glows.first().copied())?;
     let c = colour(head).filter(|c| c.iter().any(|v| *v >= 1.0))?;
     let left = glows.iter().copied().find(|e| !rides(e));
-    let smoke = all.iter().copied().find(|e| is_particle(e, "normal"));
+    let smoke = all.iter().copied().find(|e| is_smoke(e));
     let textures = Textures { glow: texture(head), spark: texture(left.unwrap_or(head)), smoke: smoke.map(texture) };
     let made = match (textures.smoke, left) {
         (Some(smoke), _) => rocket(c, textures.glow, textures.spark, smoke),
@@ -366,6 +379,33 @@ mod tests {
         assert!(group(&made, "enhanced_trail:white_glow").is_none());
         assert!(group(&made, "enhanced_trail:dark_trail").is_none());
         assert_eq!(made.iter().filter(|(n, _)| n.starts_with(BLAST)).count(), 1);
+    }
+
+    #[test]
+    fn a_trail_whose_smoke_is_drawn_additive_and_dark_is_still_a_rocket() {
+        // A wrist rocket: sparks left behind, two flares riding it, and its smoke dark grey,
+        // drawn additive, left behind for a second. It is a rocket, not a light-only orb.
+        let mut smoke = em("BlackSmoke", "additive", true, "smoke_tex", [64., 64., 64.]);
+        smoke["transformer"] = json!({"lifetime": 1.0});
+        let mut glow = em("Halo", "additive", true, "ring_tex", [255., 89., 89.]);
+        glow["transformer"] = json!({"lifetime": 1.0});
+        let pack = json!({
+            "effects": {
+                "wrist_trail": [em("Spark", "additive", true, "spark_tex", [255., 89., 89.]),
+                                em("Flare", "additive", false, "flare_tex", [255., 127., 128.]), smoke],
+                "bright_trail": [em("Spark", "additive", true, "spark_tex", [255., 89., 89.]), glow]
+            },
+            "bindings": {"ordc/wrist": {"TrailEffect": ["wrist_trail"]}, "ordc/bright": {"TrailEffect": ["bright_trail"]}}
+        });
+        let made = additions(&pack);
+        let wrist = group(&made, "enhanced_trail:wrist_trail").expect("the wrist rocket's trail");
+        let names: Vec<_> = wrist.iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"Smoke") && !names.contains(&"Orb") && !names.contains(&"Halo"), "{names:?}");
+        let smoke = wrist.iter().find(|e| e["name"] == "Smoke").unwrap();
+        assert_eq!(smoke["geometry"]["texture"], "smoke_tex");
+        // A lingering coloured glow is light, not smoke: that trail stays an orb.
+        let bright = group(&made, "enhanced_trail:bright_trail").expect("the bright trail");
+        assert!(bright.iter().any(|e| e["name"] == "Orb"));
     }
 
     #[test]

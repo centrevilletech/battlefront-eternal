@@ -44,6 +44,8 @@ pub(super) struct OptionsModels {
     option_rows: Rc<slint::VecModel<OptionsRowItem>>,
     tabs: Rc<slint::VecModel<OptionsTabItem>>,
     binding_entries: Rc<slint::VecModel<ListEntry>>,
+    notes_new: Rc<slint::VecModel<slint::SharedString>>,
+    notes_fixes: Rc<slint::VecModel<slint::SharedString>>,
 }
 
 impl OptionsModels {
@@ -54,11 +56,15 @@ impl OptionsModels {
             option_rows: Rc::default(),
             tabs: Rc::default(),
             binding_entries: Rc::default(),
+            notes_new: Rc::default(),
+            notes_fixes: Rc::default(),
         };
         model.set_hub_rows(slint::ModelRc::from(models.hub_rows.clone()));
         model.set_option_rows(slint::ModelRc::from(models.option_rows.clone()));
         model.set_tabs(slint::ModelRc::from(models.tabs.clone()));
         model.set_binding_entries(slint::ModelRc::from(models.binding_entries.clone()));
+        model.set_notes_new(slint::ModelRc::from(models.notes_new.clone()));
+        model.set_notes_fixes(slint::ModelRc::from(models.notes_fixes.clone()));
         models
     }
 }
@@ -335,7 +341,9 @@ pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
     let opt_h = (h * 0.048).clamp(36., 50.);
 
     let has_list = base.widgets.iter().any(|w| matches!(w, Widget::List(_)));
-    let (panel_y, panel_h) = if has_list {
+    let has_notes = base.id == super::page_updates::PAGE
+        && shell.updates_notes.as_ref().is_some_and(|(_, notes)| !notes.is_empty());
+    let (panel_y, panel_h) = if has_list || has_notes {
         (body_y, available_h.max(180.))
     } else {
         let rows: usize = base
@@ -530,6 +538,29 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
         model.set_controls_heading(controls_heading.into());
         sync_binding_entries(&models.binding_entries, &binding_entries);
         model.set_selected_binding(selected_binding);
+        if base.id == super::page_updates::PAGE {
+            if let Some((ref notes_title, ref notes)) = shell.updates_notes {
+                let new_rows: Vec<slint::SharedString> = notes.new.iter().map(|s| s.as_str().into()).collect();
+                let fix_rows: Vec<slint::SharedString> = notes.fixes.iter().map(|s| s.as_str().into()).collect();
+                model.set_notes_title(notes_title.as_str().into());
+                sync_rows(&models.notes_new, &new_rows);
+                sync_rows(&models.notes_fixes, &fix_rows);
+            } else {
+                model.set_notes_title("".into());
+                sync_rows(&models.notes_new, &[]);
+                sync_rows(&models.notes_fixes, &[]);
+            }
+        } else {
+            model.set_notes_title("".into());
+            sync_rows(&models.notes_new, &[]);
+            sync_rows(&models.notes_fixes, &[]);
+        }
+    }
+    shell.options_can_scroll_down = model.get_can_scroll_down();
+    shell.options_scrolled_into_notes = model.get_scrolled_into_notes();
+    if let Some(delta) = shell.options_scroll_delta.take() {
+        model.set_scroll_delta(delta);
+        model.set_scroll_tick(model.get_scroll_tick().wrapping_add(1));
     }
     model.set_options_focused(options_focused);
     model.set_tabs_focused(tabs_focused);

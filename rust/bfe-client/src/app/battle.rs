@@ -363,6 +363,16 @@ pub struct MissionLauncher {
     /// Seconds the mission's personal clock still holds a deployment (the
     /// 2005 game shows no number for it).
     pub deploy_wait: Option<f64>,
+    /// Seconds until the spawn wave gives the player's chosen deployment a
+    /// body (a server's battle: his team spawns every 15 seconds). The 2005
+    /// game shows them once he has chosen, centred on the screen.
+    pub deploy_due: Option<f64>,
+    /// The game's line under that count ("Change Unit or Spawn Point").
+    pub ready_note: String,
+    /// How the count moves: none for the game's still number (Classic).
+    pub count_style: Option<super::spawn_count::Style>,
+    /// The count's motion between frames.
+    pub count: super::spawn_count::CountMotion,
     /// The mission places a player who names no post.
     pub places: bool,
     /// A post without a display name shows none (the 2005 game names none of
@@ -2404,6 +2414,7 @@ impl BattleController {
         let water = crate::water_host::Settings {
             quality: settings.interface.get_string("waterQuality"),
             ocean: settings.interface.get_string("oceanEffects"),
+            environment: settings.interface.get_string("environmentEffects"),
         };
         if let Err(err) = self.scene.set_water_settings(&water) { eprintln!("battle settings: water not applied: {err}"); }
         let saber_enhanced = settings.interface.get_string("saberEffects") == "enhanced";
@@ -2411,6 +2422,10 @@ impl BattleController {
             eprintln!("battle sabers: {}", if saber_enhanced { "enhanced" } else { "classic" });
         }
         self.scene.saber_enhanced = saber_enhanced;
+        // The spawn wave count: still (Classic, as the game shows it) or moving (Enhanced, in the switch's style).
+        self.spawn_port.mission.count_style = (settings.interface.get_string("spawnCountEffects") != "classic")
+            .then(super::spawn_count::Style::from_env)
+            .flatten();
         // The effect looks the client reads the same two settings for.
         if let Some(online) = &mut self.scene.online {
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
@@ -2716,6 +2731,10 @@ impl BattleController {
                     bfe_battle_ui::spawn::SpawnSound::SpawnPointAccept => "SpawnDisplaySpawnPointAccept",
                 };
                 replicas.sound.interface(name);
+            }
+            // The Enhanced spawn wave count's last three seconds: the spawn display's own tick.
+            if self.spawn_port.mission.count.take_tick() {
+                replicas.sound.interface("SpawnDisplaySpawnPointChange");
             }
             replicas.sound.set_paused(self.pause_menu.is_open);
             replicas.sound.set_board_open(self.scoreboard_ctrl.model.is_open());
@@ -3508,7 +3527,7 @@ impl BattleController {
             if self.page_battle.spawn {
                 let status = super::slint_battle::spawn_battle_status(self);
                 self.page_battle.scale=self.size[0] as f64/self.page_size[0].max(1) as f64;
-                self.page_battle.update(dt,&self.spawn_ctrl.model,&self.spawn_port,self.page_size,&self.pause_page.theme,status.countdown.is_some(),self.player_spawns == 0);
+                self.page_battle.update(dt,&self.spawn_ctrl.model,&self.spawn_port,self.page_size,&self.pause_page.theme,status.countdown.is_some(),self.player_spawns == 0,self.spawn_ctrl.view.map_proj);
                 self.page_battle.map_texture(&mut self.scene,&self.spawn_ctrl.view,self.height);
                 self.scene.bridge.hud_model.batch.begin();
                 super::slint_battle::sync_spawn_hotspots(self);

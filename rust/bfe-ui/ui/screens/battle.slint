@@ -13,6 +13,7 @@ import { PagePattern, PageScrim, PageDim } from "../components/scrim.slint";
 import { PageBrand, PageTitle, PageText, TextRole } from "../components/typography.slint";
 import { PopupBox } from "../components/dialog.slint";
 import { Surface } from "../components/surface.slint";
+import { CountMotionModel, SpawnWaveCount } from "../components/spawn-count.slint";
 import { ThemePicker } from "main.slint";
 import { OptionsModel, OptionsScreenHost, OptionsModalOverlay } from "options.slint";
 import {
@@ -43,6 +44,7 @@ export {
     BattleScorePlayerModel,
     BattleStatLineModel,
     BattlePauseActionModel,
+    CountMotionModel,
 }
 
 export struct BattleChatLine { text: string, color: color }
@@ -98,6 +100,13 @@ export global BattleModel {
     // left to take it, while its row is on the list.
     in-out property <string> hero-offer-text: "";
     in-out property <string> hero-offer-seconds: "";
+    // A server's battle, once the player has chosen: the whole seconds to his team's spawn wave and the game's
+    // line under them ("" while nothing waits).
+    in-out property <string> deploy-due-text: "";
+    in-out property <string> deploy-due-note: "";
+    // The share of the wave left (0 to 1) and the Enhanced motion (none in Classic).
+    in-out property <float> deploy-due-ring: 0;
+    in-out property <CountMotionModel> deploy-due-motion;
     in-out property <string> countdown-text: "";
     in-out property <bool> countdown-winning: false;
     in-out property <float> countdown-y: 0.0;
@@ -421,25 +430,19 @@ export component BattleSpawnScreen inherits Rectangle {
         }
     }
 
-    // Subtle tether lines drawn underneath all labels when decluttering nudged a label away from its post.
+    // The line from a post's ring to a label that stands away from it, under every label. The path
+    // spans the screen so that only its points move.
     for pin in BattleModel.pins : Path {
-        visible: pin.leader && pin.label-visible && pin.label != "";
-        property <float> bx: min(pin.x, pin.leader-x);
-        property <float> by: min(pin.y, pin.leader-y);
-        property <float> bw: max(2.0, abs(pin.leader-x - pin.x));
-        property <float> bh: max(2.0, abs(pin.leader-y - pin.y));
-        x: self.bx * 1px;
-        y: self.by * 1px;
-        width: self.bw * 1px;
-        height: self.bh * 1px;
-        viewbox-x: self.bx;
-        viewbox-y: self.by;
-        viewbox-width: self.bw;
-        viewbox-height: self.bh;
-        stroke: pin.selected ? Theme.bfe-accent : pin.relation == 1 ? #6bff96.with-alpha(0.65) : pin.relation == 2 ? #ff7c7c.with-alpha(0.65) : #d8e2ee.with-alpha(0.55);
+        visible: pin.leader && pin.label-visible;
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        property <color> tone: pin.relation == 1 ? #6bff96 : pin.relation == 2 ? #ff7c7c : #d8e2ee;
+        stroke: self.tone.mix(#e4fff0, 1 - pin.emphasis).with-alpha((0.62 + 0.38 * pin.emphasis) * pin.label-up);
         stroke-width: 1.25px;
-        MoveTo { x: pin.x; y: pin.y; }
-        LineTo { x: pin.leader-x; y: pin.leader-y; }
+        MoveTo { x: pin.leader-x0; y: pin.leader-y0; }
+        LineTo { x: pin.leader-x1; y: pin.leader-y1; }
     }
 
     // Scaled clickable and controller-pointer hit targets centered on each eligible post.
@@ -454,43 +457,90 @@ export component BattleSpawnScreen inherits Rectangle {
         clicked => { BattleModel.select-pin(pin.id); }
     }
 
-    // Crisp, decluttered screen-space post labels with dark backing for contrast.
+    // A label's box and text are drawn at their size at rest and scaled with the disc about the box's
+    // middle. The renderer sets text on whole pixels unless it is drawn as shapes, which it does when
+    // the two scales differ: so the height is scaled a little more, and the text moves with its box
+    // by parts of a pixel.  Shapes draw fatter than set text, so the face is a lighter one.
     for pin in BattleModel.pins : Rectangle {
-        visible: pin.label-visible && pin.label != "";
+        visible: pin.label-visible;
         x: pin.label-x * 1px;
         y: pin.label-y * 1px;
         width: pin.label-w * 1px;
         height: pin.label-h * 1px;
-        border-radius: 3px;
-        background: pin.selected ? rgba(6, 20, 14, 0.9) : rgba(6, 10, 18, 0.8);
-        border-width: pin.selected ? 1.5px : 1px;
-        border-color: pin.selected
-            ? #7affb0
-            : pin.relation == 1 ? rgba(107, 255, 150, 0.45) : pin.relation == 2 ? rgba(255, 118, 118, 0.45) : rgba(216, 226, 238, 0.35);
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-scale-x: pin.label-scale;
+        transform-scale-y: pin.label-scale * 1.003;
+        property <length> font: pin.label-font * 1px;
+        property <length> pitch: 1.2 * self.font;
+        property <length> first: (self.height - (pin.label2 == "" ? 1 : 2) * self.pitch) / 2;
+        property <color> tone: pin.relation == 1 ? #80ffa8 : pin.relation == 2 ? #ff9494 : #e6eef8;
+        property <color> edge: pin.relation == 1 ? rgba(107, 255, 150, 0.45) : pin.relation == 2 ? rgba(255, 118, 118, 0.45) : rgba(216, 226, 238, 0.35);
 
-        Text {
-            x: 0px;
-            y: 0px;
-            width: 100%;
-            height: 100%;
-            text: pin.label;
+        Rectangle {
+            opacity: pin.label-up;
+            border-radius: 3px;
+            background: rgba(6, 20, 14, 0.9).mix(rgba(6, 10, 18, 0.8), pin.emphasis);
+            border-width: 1px + 0.5px * pin.emphasis;
+            border-color: #7affb0.mix(parent.edge, pin.emphasis);
+        }
+
+        // The picked post's text grows heavier by a second copy easing out beside it: a
+        // heavier face has other widths and would show both while it came in.
+        for line[row] in [pin.label, pin.label2] : Text {
+            y: parent.first + (row + 0.5) * parent.pitch - self.height / 2;
+            x: -parent.width / 4;
+            width: parent.width * 1.5;
+            height: 2 * parent.font;
+            visible: line != "";
+            opacity: pin.label-up;
+            text: line;
             font-family: Theme.font-family;
-            font-size: pin.label-font * 1px;
-            font-weight: pin.selected ? 900 : 700;
-            letter-spacing: 0.06 * pin.label-font * 1px;
-            color: pin.selected
-                ? #e4fff0
-                : pin.relation == 1 ? #80ffa8 : pin.relation == 2 ? #ff9494 : #e6eef8;
+            font-size: parent.font;
+            font-weight: 500;
+            letter-spacing: 0.06 * parent.font;
+            color: #e4fff0.mix(parent.tone, pin.emphasis);
             horizontal-alignment: center;
             vertical-alignment: center;
         }
 
-        if pin.eligible : TouchArea {
-            width: 100%;
-            height: 100%;
-            mouse-cursor: pointer;
-            clicked => { BattleModel.select-pin(pin.id); }
+        for line[row] in [pin.label, pin.label2] : Text {
+            y: parent.first + (row + 0.5) * parent.pitch - self.height / 2;
+            x: -parent.width / 4 + 0.045 * parent.font * pin.emphasis;
+            width: parent.width * 1.5;
+            height: 2 * parent.font;
+            visible: line != "" && pin.emphasis > 0;
+            opacity: pin.label-up * pin.emphasis;
+            text: line;
+            font-family: Theme.font-family;
+            font-size: parent.font;
+            font-weight: 500;
+            letter-spacing: 0.06 * parent.font;
+            color: #e4fff0;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
+    }
+
+    // A label picks its post as its icon does, where it stands now.
+    for pin in BattleModel.pins : TouchArea {
+        visible: pin.eligible && pin.label-visible;
+        enabled: pin.eligible && pin.label-visible;
+        x: (pin.label-x + pin.label-w * 0.5 * (1 - pin.label-scale)) * 1px;
+        y: (pin.label-y + pin.label-h * 0.5 * (1 - pin.label-scale)) * 1px;
+        width: pin.label-w * pin.label-scale * 1px;
+        height: pin.label-h * pin.label-scale * 1px;
+        mouse-cursor: pointer;
+        clicked => { BattleModel.select-pin(pin.id); }
+    }
+
+    // Chosen in a server's battle: the seconds to his team's spawn wave, centred as the 2005 game's ready screen
+    // counts them, skinned by the THEME, moving in Enhanced. Last, above the stage, outside the cached chrome.
+    SpawnWaveCount {
+        count: BattleModel.deploy-due-text;
+        caption: "Spawning in";
+        note: BattleModel.deploy-due-note;
+        ring: BattleModel.deploy-due-ring;
+        motion: BattleModel.deploy-due-motion;
     }
 }
 

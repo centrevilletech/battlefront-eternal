@@ -9,24 +9,31 @@
 //! `DISK.ring = 52`, and `-14 deg` tilted `LOADING` text).
 
 use super::{
-    draw_str, tint_color, ShellFonts, ShellTextures, BLACK, TRACK_LINE_COLOR, WHITE,
+    draw_str, tint_color, LoadingSkin, ShellFonts, ShellTextures, BLACK, TRACK_LINE_COLOR, WHITE,
 };
 use crate::loading::{
     self, disk, disk_place, light_level, mix_color_rgb, name_pos, on_screen, zoom_view, LookId,
     TimelineAt,
 };
+use crate::loading2::blink;
 use bfe_render::interface::{
-    anchor, mul, rotate_z, translate, Batch, Matrix, IDENTITY, UV,
+    anchor, mul, rotate_z, scale, translate, Batch, Matrix, IDENTITY, UV,
 };
+
+/// The widest the loading word runs on the disk, in disk units.
+const DISK_WORD_WIDTH: f64 = 190.;
+/// Behind the 2005 look's lettering where it lies over the 2004 screen's picture.
+const SHADOW: [f64; 4] = [0., 0., 0., 0.85];
 
 /// The `ShellTextures::by_name` key of load.lvl's simple backdrop.
 pub const LOADING_BACKDROP: &str = "load_simple_backdrop";
 
 /// Populates `batch` with the loading screen's stage picture, zoom crop,
-/// tracking crosshairs, top-left planet name (in BF1 retail look; Eternal and
-/// BF2 looks render Saira typography through Slint `LoadingPageOverlay`),
-/// rotating `LOADING` disk, and 28-LED ring (`src/shell/loading.js`
-/// `LoadingView.prototype.draw`):
+/// tracking crosshairs, top-left planet name, rotating `LOADING` disk, and
+/// 28-LED ring (`src/shell/loading.js` `LoadingView.prototype.draw`). The name,
+/// the word and the ring's lights follow the selected look ([`LoadingSkin`]):
+/// the 2004 look draws the retail screen below; a look without bitmap lettering
+/// leaves the name and word to the interface overlay.
 /// 1. Full-screen black clear quad (`BLACK`) and active stage picture (`0..4`),
 ///    cropped by [`zoom_view`] during `Zoom`, with the next stage picture fading
 ///    in inside [`on_screen`] and cyan tracking lines riding the rectangle edges.
@@ -38,7 +45,7 @@ pub const LOADING_BACKDROP: &str = "load_simple_backdrop";
 ///    layers, 28 chasing LEDs at `DISK.ring = 52`, and `-14 deg` tilted
 ///    `LOADING` text (`gamefont_medium` in BF1 retail look).
 #[allow(clippy::too_many_arguments)]
-pub fn draw_loading(
+pub fn draw_loading<'a>(
     batch: &mut Batch,
     fonts: &ShellFonts,
     textures: &ShellTextures,
@@ -46,10 +53,15 @@ pub fn draw_loading(
     spin: f64,
     planet: &str,
     loading_text: &str,
-    look: LookId,
+    skin: impl Into<LoadingSkin<'a>>,
     viewport_w: f64,
     viewport_h: f64,
 ) {
+    let skin: LoadingSkin<'a> = skin.into();
+    let look = skin.look;
+    // The 2005 look's own lettering, in the 2005 screen's pixels per font unit.
+    let lettering = skin.lettering(fonts).filter(|_| look == LookId::Bf2);
+    let font_pixels = (viewport_w / 800.).min(viewport_h / 600.);
     // Convert viewport pixel dimensions into the `1024 x height` interface space.
     batch.begin();
     let w = viewport_w.max(1.0);
@@ -169,8 +181,23 @@ pub fn draw_loading(
 
     // 2. Top-left planet name (`NAME.x = 51.2`, `top = NAME.top * H + NAME.y`),
     //    shown on every stage except over the final level (`Hold`) when stage
-    //    pictures are present. Eternal and BF2 looks
-    //    render their Saira planet name in Slint (`LoadingPageOverlay`).
+    //    pictures are present. The other looks keep theirs up throughout.
+    if let Some(text) = &lettering {
+        let mut name = [0; 160];
+        let name = skin.units(planet, &mut name);
+        let top = name_pos::TOP * height + name_pos::Y;
+        // A long or localized name shrinks to stay inside both margins.
+        let room = (w - 2. * name_pos::X / sx) / font_pixels;
+        let fit = (room / text.title.width(name, 1., 0.).max(1.)).min(1.);
+        let mut units = IDENTITY;
+        units[0] = font_pixels * fit * sx;
+        units[5] = font_pixels * fit * sy;
+        let at = mul(translate(full_m, name_pos::X, top, 0.), units);
+        // Over the picture, not the 2005 screen's black band: a shadow keeps it readable.
+        for (offset, colour) in [(1., SHADOW), (0., text.title_colour)] {
+            text.title.draw(batch, at, offset, offset, name, colour, 0, 1., 0., 0.);
+        }
+    }
     if look == LookId::Bf1 && (state.phase != loading::LoadingPhase::Hold || shown.is_none()) {
         let top = name_pos::TOP * height + name_pos::Y;
         draw_str(
@@ -255,9 +282,22 @@ pub fn draw_loading(
     // `head` advances around the ring at `LIGHTS.speed = 0.6` turns per second.
     // Each of the 28 LEDs sits at `angle = (i / 28) * TAU` and radius `52`.
     let head = spin * loading::lights::SPEED;
+    // The Eternal and 2005 looks draw their own lights round the ring.
+    let own_lights = look != LookId::Bf1 && skin.has_lights();
     for i in 0..disk::LEDS {
         let angle = (i as f64 / disk::LEDS as f64) * std::f64::consts::TAU;
         let led_m = translate(rotate_z(disk_m, angle), disk::RING, 0.0, 0.0);
+        let level = light_level(head - (i as f64 / disk::LEDS as f64));
+        if own_lights {
+            if look == LookId::Bf2 {
+                // A lamp stays upright: its picture has a light and a shine.
+                let upright = translate(disk_m, disk::RING * angle.cos(), disk::RING * angle.sin(), 0.);
+                skin.draw_light(batch, upright, [-5.5, -5.5, 5.5, 5.5], level);
+            } else {
+                skin.draw_light(batch, led_m, [-5.5, -3.6, 5.5, 3.6], level);
+            }
+            continue;
+        }
         // Battlefront II look adds a dark `#06080c` outer rim around each LED.
         if look == LookId::Bf2 {
             batch.quad(
@@ -270,9 +310,8 @@ pub fn draw_loading(
                 0,
             );
         }
-        // Compute continuous brightness `[0.0, 1.0]` behind the chasing arc head
-        // and interpolate RGB across `stops` (`lightLevel` + `mixColor`).
-        let level = light_level(head - (i as f64 / disk::LEDS as f64));
+        // Continuous brightness `[0.0, 1.0]` behind the chasing arc head,
+        // interpolated across `stops` (`lightLevel` + `mixColor`).
         let [r, g, b] = mix_color_rgb(stops, level);
         batch.quad(
             led_m,
@@ -287,7 +326,21 @@ pub fn draw_loading(
 
     // Tilted `LOADING` text across the center (`DISK.text_deg = -14.0`),
     // drawn in `#dcdcff` (`[220/255, 220/255, 1.0, 1.0]`) with centered alignment
-    // in BF1 retail look (Eternal and BF2 looks render Saira in `LoadingPageOverlay`).
+    // in BF1 retail look; the 2005 look writes it in its own font and blink.
+    if let Some(text) = &lettering {
+        let mut word = [0; 160];
+        let word = skin.units(loading_text, &mut word);
+        // The same size on the disk as on the 2005 screen at this resolution.
+        let size = font_pixels / dp.unit.max(1e-6);
+        let size = size.min(DISK_WORD_WIDTH / text.word.width(word, 1., 0.).max(1.));
+        let text_m = scale(rotate_z(disk_m, disk::TEXT_DEG.to_radians()), size);
+        // The blink's dim end is meant for black: over the picture it keeps half its cover.
+        let [r, g, b, a] = text.word_colour(blink(spin, 1.));
+        for (offset, colour) in [(1., SHADOW), (0., [r, g, b, 0.5 + 0.5 * a])] {
+            let y = offset - text.word.height * 0.5;
+            text.word.draw(batch, text_m, offset, y, word, colour, 2, 1., 0., 0.);
+        }
+    }
     if look == LookId::Bf1 {
         let text_m = rotate_z(disk_m, disk::TEXT_DEG.to_radians());
         draw_str(

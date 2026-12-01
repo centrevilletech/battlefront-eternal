@@ -35,11 +35,14 @@ use three::{Matrix4, Quaternion};
 pub struct Settings {
     pub quality: String,
     pub ocean: String,
+    /// The client's WATER SPLASHES AND STEAM choice (`environmentEffects`): a 2005 battle draws the
+    /// foam along the waterline only with "enhanced"; the 2005 game draws none.
+    pub environment: String,
 }
 impl Default for Settings {
     // The client's defaults (DEFAULTS).
     fn default() -> Self {
-        Self { quality: "high".into(), ocean: "enhanced".into() }
+        Self { quality: "high".into(), ocean: "enhanced".into(), environment: "enhanced".into() }
     }
 }
 
@@ -286,6 +289,9 @@ pub struct WaterHost {
     rings_at: usize,
     shore_at: usize,
     shore_quality: f64,
+    // A 2005 battle's water (set by the scene), and whether the waterline foam is drawn.
+    pub(crate) swbf2: bool,
+    shore_foam: bool,
     shore_held: [usize; 2],
     gathered: bfe_sim::collision::spheres::Gathered,
     terrain: Vec<u32>,
@@ -385,6 +391,8 @@ impl WaterHost {
             rings: None,
             rings_at: 0,
             shore_quality: 0.,
+            swbf2: false,
+            shore_foam: true,
             shore_held: [0; 2],
             gathered: Default::default(),
             terrain: Vec::new(),
@@ -492,6 +500,7 @@ impl WaterHost {
             "high" => 1.,
             _ => 0.,
         };
+        self.shore_foam = !self.swbf2 || settings.environment == "enhanced";
         let sea = settings.ocean == "enhanced";
         if let Some(ocean) = &mut self.ocean {
             ocean.set_enhanced(bridge, resources, sea)?;
@@ -619,7 +628,7 @@ impl WaterHost {
         f[frame::LEVEL] = self.state.level();
         // OceanSurface.update's clock runs while its material is drawn.
         f[frame::OCEAN] = f64::from(sea);
-        f[frame::SHORE_QUALITY] = self.shore_quality;
+        f[frame::SHORE_QUALITY] = if self.shore_foam { self.shore_quality } else { 0. };
         let Self { phase, state, gathered, terrain, .. } = self;
         match collision {
             Some((collision, world)) => phase.update::<V8, _>(&mut Shore { collision, world: world as usize, state, gathered, terrain }),
@@ -949,7 +958,7 @@ impl WaterHost {
                 effects.input[fx::IN_DRAWS] = (draws + 1) as f64;
             }
         }
-        if let Some(batches) = self.shore.filter(|_| self.shore_quality > 0. && seen[0]) {
+        if let Some(batches) = self.shore.filter(|_| self.shore_quality > 0. && self.shore_foam && seen[0]) {
             let result = &self.phase.result;
             let count = (result[out::SHORE_COUNT] as usize).min(SHORE_PATCHES);
             let dirty = result[out::SHORE_DIRTY] != 0.;
