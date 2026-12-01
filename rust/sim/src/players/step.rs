@@ -225,6 +225,8 @@ pub fn run(w: &mut World, input: &WorldTickInput) {
     super::rows::flights(w, &mut players);
     views_block(w, &mut players, tick);
     w.input.players = players;
+    // A soldier changed at a post who spawned this tick takes the old one's place before he is published.
+    crate::battle::rules::post_change::advance(w);
 }
 
 /// What the host mirrors after the tick: the players whose connection

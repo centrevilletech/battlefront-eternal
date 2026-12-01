@@ -780,6 +780,8 @@ pub fn f4_tail_in(w: &mut Root) {
     {
         w.battle.tail = Some(state);
     }
+    // A soldier changed at a post who spawned this tick takes the old one's place before he is drawn.
+    super::rules::post_change::advance(w);
     // Let damage handlers see a depleted shield before its next recharge step.
     if w.space.is_some() || w.battle.rule_events.as_ref().is_some_and(|q| q.mission_events()) {
         crate::units::f3_props::advance_mission_shields(&mut w.units, input.dt);
