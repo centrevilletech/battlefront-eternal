@@ -2018,10 +2018,13 @@ impl SpaceFighter {
         ]
     }
 
+    /// Where a person getting out stands: beside the hull, on the deck the craft rests on. A landed craft's
+    /// origin stands its LandedHeight over that deck; its collision box can reach lower (the troop
+    /// transport's by 0.9 m), and a soldier put out at the box's bottom stood half in the deck.
     pub fn dismount_position(&self, profile: &SpaceFlightProfile) -> [f64; 3] {
         let right = self.right();
         let offset = v8math::max(PROVISIONAL_DISMOUNT_MIN_OFFSET, profile.contact_bounds_max[0] + PROVISIONAL_DISMOUNT_WING_PAD);
-        [self.position[0] + right[0]*offset, self.position[1] + profile.contact_bounds_min[1], self.position[2] + right[2]*offset]
+        [self.position[0] + right[0]*offset, self.position[1] - profile.rest_height(), self.position[2] + right[2]*offset]
     }
     pub fn occupant(&self, seat: u8) -> Option<SpacePilotId> {
         if seat == 0 { self.pilot } else { self.gunners.get(seat as usize - 1).copied().flatten() }
@@ -4658,6 +4661,10 @@ mod tests {
         assert_eq!(fighter.state, SpaceFlightState::Landed);
         // Down on the region's floor (0 here: the synthetic hangar has no deck mesh).
         assert!((fighter.position[1] - 0.7).abs() < 1e-6, "rests at {}", fighter.position[1]);
+        // The box reaches below the deck (its bottom under the origin by more than 0.7 m);
+        // a person getting out stands on the deck, not at the box's bottom.
+        assert!(profile.contact_bounds_min[1] < -0.7);
+        assert!(fighter.dismount_position(&profile)[1].abs() < 1e-6);
     }
 
     #[test]
