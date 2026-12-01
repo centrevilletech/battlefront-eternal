@@ -198,6 +198,10 @@ export component BrowserServerRow inherits Interaction {
     in property <int> row-index: 0;
     in property <bool> selected-row: false;
     in property <bool> browser-focused: true;
+    // The full-name tip opens above the row (a row in the lower half of the list) rather than below.
+    in property <bool> tip-above: false;
+    // The name does not fit its column: the row ends it with an ellipsis, and hovering shows it whole.
+    out property <bool> name-cut: name-txt.preferred-width > name-txt.width + 0.5px;
     // Every click on the row (a use site that sets `activated` would replace the double-click logic below).
     callback picked();
     callback double-clicked();
@@ -220,14 +224,15 @@ export component BrowserServerRow inherits Interaction {
     property <length> pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.width - 2 * root.pad-x - 6 * root.col-gap);
-    // Column weights: 3.1fr 0.95fr 1.9fr 1fr 1.55fr 0.85fr 1.35fr (sum = 10.7)
-    property <length> w-name: root.avail-w * (3.1 / 10.7);
+    // Column weights: 3.6fr 0.95fr 1.65fr 1fr 1.55fr 0.85fr 1.1fr (sum = 10.7). The name takes
+    // what map and location names never need; the screen's header uses the same weights.
+    property <length> w-name: root.avail-w * (3.6 / 10.7);
     property <length> w-players: root.avail-w * (0.95 / 10.7);
-    property <length> w-map: root.avail-w * (1.9 / 10.7);
+    property <length> w-map: root.avail-w * (1.65 / 10.7);
     property <length> w-mode: root.avail-w * (1.0 / 10.7);
     property <length> w-era: root.avail-w * (1.55 / 10.7);
     property <length> w-ping: root.avail-w * (0.85 / 10.7);
-    property <length> w-loc: root.avail-w * (1.35 / 10.7);
+    property <length> w-loc: root.avail-w * (1.1 / 10.7);
 
     property <color> text-ink: root.item.compatible ? Theme.bfe-text : Theme.bfe-text-faint;
     property <length> cell-font: min(16px, max(12px, 1.6 * Theme.vh));
@@ -301,7 +306,7 @@ export component BrowserServerRow inherits Interaction {
                 }
             }
 
-            Text {
+            name-txt := Text {
                 text: root.item.name;
                 font-family: Theme.font-family;
                 font-size: root.cell-font;
@@ -472,6 +477,39 @@ export component BrowserServerRow inherits Interaction {
                 overflow: elide;
                 horizontal-stretch: 1;
             }
+        }
+    }
+
+    // The full name of a name cut short, after a short hover: a tip below the row (above it for a
+    // row in the lower half of the list), so it never covers the row itself or leaves the list.
+    property <bool> tip-ready: false;
+    Timer {
+        interval: 350ms;
+        running: root.hovered && root.name-cut && !root.tip-ready;
+        triggered => { root.tip-ready = true; }
+    }
+    changed hovered => { if !root.hovered { root.tip-ready = false; } }
+    if root.tip-ready && root.hovered && root.name-cut: Rectangle {
+        property <length> pad: 8px;
+        property <length> max-w: max(120px, root.width - 2 * root.pad-x);
+        x: root.pad-x;
+        width: min(self.max-w, tip-txt.preferred-width + 2 * self.pad + 2px);
+        height: tip-txt.preferred-height + 2 * self.pad;
+        y: root.tip-above ? -self.height - 2px : root.height + 2px;
+        background: Theme.bfe-dialog-bg;
+        border-width: 1px;
+        border-color: Theme.bfe-accent;
+        tip-txt := Text {
+            x: parent.pad;
+            y: parent.pad;
+            width: parent.width - 2 * parent.pad;
+            text: root.item.name;
+            font-family: Theme.font-family;
+            font-size: root.cell-font;
+            font-weight: 700;
+            letter-spacing: 0.02 * self.font-size;
+            color: Theme.bfe-text;
+            wrap: word-wrap;
         }
     }
 }
