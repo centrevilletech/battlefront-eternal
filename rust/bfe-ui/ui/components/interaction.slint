@@ -15,6 +15,19 @@ export component Interaction inherits FocusScope {
         : root.pressed ? ControlState.pressed : root.has-focus ? (root.keyboard-focus ? ControlState.focused : ControlState.hover)
         : hit-area.has-hover && !Theme.keyboard-nav ? ControlState.hover : ControlState.idle;
     out property <bool> hovered: hit-area.has-hover && !root.disabled;
+    // Hover as a highlight: only while the pointer was the last input moved (a key or a pad
+    // button hands the highlight back to the screen's own selection).
+    out property <bool> pointer-lit: root.hovered && root.interactive && !Theme.keyboard-nav;
+    // The pointer moved again over a control it never left while keys moved the selection
+    // elsewhere: the control is the pointer's again, as if it had just been entered.
+    property <bool> pointer-back: hit-area.has-hover && !Theme.keyboard-nav;
+    changed pointer-back => {
+        if (self.pointer-back && !root.disabled && root.interactive && !root.inert) {
+            root.keyboard-focus = false;
+            root.pointer-entered();
+            root.selected();
+        }
+    }
     out property <bool> pressed: (hit-area.pressed || root.key-held) && !root.disabled;
     out property <bool> focus-visible: root.has-focus && root.keyboard-focus;
     out property <bool> active: root.visual-state == ControlState.hover

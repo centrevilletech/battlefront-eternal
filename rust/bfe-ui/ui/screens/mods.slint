@@ -160,6 +160,10 @@ export global ModsModel {
     callback empty-acted();
     callback footer-activated(int);
     callback sheet-chosen(int);
+    // The pointer is on a control: its zone (as `focus-zone`, 6 the sheet's buttons) and its
+    // item there (-1: the zone only). The keys' highlight moves to it, so mouse, keys and pad
+    // share one highlight that follows whichever moved last.
+    callback pointed(int, int);
 }
 
 // A picture, or with none (not fetched yet, offline, none published) a quiet placeholder:
@@ -264,7 +268,7 @@ component ModSwitch inherits Interaction {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         border-radius: self.height / 2;
         background: root.on ? Theme.bfe-accent : rgba(255, 255, 255, 0.14);
-        border-width: root.lit ? 2px : 0px;
+        border-width: root.lit || root.pointer-lit ? 2px : 0px;
         border-color: Theme.bfe-value-focus;
         animate background { duration: Theme.tab-duration; }
         Rectangle {
@@ -294,7 +298,7 @@ component ModRowButton inherits Interaction {
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         border-radius: Theme.bf2 ? 6px : Theme.bf1 ? 2px : 0px;
-        background: root.lit ? Theme.bfe-list-selected : root.hovered ? Theme.bfe-list-hover : root.backed ? Theme.bfe-pill-bg : transparent;
+        background: root.lit ? Theme.bfe-list-selected : root.pointer-lit ? Theme.bfe-list-hover : root.backed ? Theme.bfe-pill-bg : transparent;
         border-width: root.lit ? 2px : 1px;
         border-color: root.lit ? Theme.bfe-value-focus : root.backed ? Theme.bfe-pill-border : Theme.bfe-row-line;
         Text {
@@ -302,7 +306,7 @@ component ModRowButton inherits Interaction {
             font-family: Theme.font-family;
             font-size: 0.5 * root.size;
             font-weight: 800;
-            color: root.danger && (root.lit || root.hovered) ? Theme.tag-warn-ink : Theme.bfe-text;
+            color: root.danger && (root.lit || root.pointer-lit) ? Theme.tag-warn-ink : Theme.bfe-text;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -319,12 +323,15 @@ component ModRow inherits Interaction {
     callback moved(int);
     callback removed();
     focus-on-hover: false;
+    // The keys' control of the selected row is lit only while the keys (or a pad) moved last;
+    // under the pointer the control it is on lights instead.
+    property <bool> keys-lit: root.current && root.keys-here && Theme.keyboard-nav;
+    selected => { ModsModel.pointed(2, -1); }
     property <length> pad: max(8px, 0.8 * Theme.vw);
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: root.current ? Theme.bfe-list-selected : root.hovered ? Theme.bfe-list-hover : transparent;
+        background: root.current ? Theme.bfe-list-selected : root.pointer-lit ? Theme.bfe-list-hover : transparent;
         border-radius: Theme.bf2 ? 8px : 0px;
-        border-width: root.current && root.keys-here && root.action == 0 ? 0px : 0px;
     }
     Rectangle {
         x: 0px; y: parent.height - 1px; width: parent.width; height: 1px;
@@ -391,9 +398,10 @@ component ModRow inherits Interaction {
         x: root.width - root.controls-w - root.pad + 4px;
         y: (root.height - self.height) / 2;
         on: root.item.enabled;
-        lit: root.current && root.keys-here && root.action == 0;
+        lit: root.keys-lit && root.action == 0;
         focus-on-hover: false;
         disabled: root.classic;
+        selected => { ModsModel.pointed(2, -1); }
         activated => { root.toggled(); }
     }
     up := ModRowButton {
@@ -401,8 +409,9 @@ component ModRow inherits Interaction {
         y: (root.height - self.height) / 2;
         glyph: "\u{25b2}";
         disabled: !root.item.can-move-up || root.classic;
-        lit: root.current && root.keys-here && root.action == 1;
+        lit: root.keys-lit && root.action == 1;
         focus-on-hover: false;
+        selected => { ModsModel.pointed(2, -1); }
         activated => { root.moved(-1); }
     }
     down := ModRowButton {
@@ -410,8 +419,9 @@ component ModRow inherits Interaction {
         y: (root.height - self.height) / 2;
         glyph: "\u{25bc}";
         disabled: !root.item.can-move-down || root.classic;
-        lit: root.current && root.keys-here && root.action == 2;
+        lit: root.keys-lit && root.action == 2;
         focus-on-hover: false;
+        selected => { ModsModel.pointed(2, -1); }
         activated => { root.moved(1); }
     }
     ModRowButton {
@@ -419,8 +429,9 @@ component ModRow inherits Interaction {
         y: (root.height - self.height) / 2;
         glyph: "\u{2715}";
         danger: true;
-        lit: root.current && root.keys-here && root.action == 3;
+        lit: root.keys-lit && root.action == 3;
         focus-on-hover: false;
+        selected => { ModsModel.pointed(2, -1); }
         activated => { root.removed(); }
     }
 }
@@ -438,6 +449,11 @@ component ModDetail inherits Surface {
     property <bool> wide: root.width > 860px;
     chamfer: 0px;
     fill: root.opaque ? Theme.bfe-dialog-bg : Theme.bfe-panel-bg;
+    // Over the dim that closes it, the panel itself keeps a click. Under its own controls,
+    // never over them: a catch-all above them took every click and left only the keys.
+    if root.opaque: TouchArea {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+    }
     big := ModPicture {
         x: root.pad; y: root.pad;
         width: root.wide ? (root.width - 3 * root.pad) * 0.44 : root.width - 2 * root.pad;
@@ -454,6 +470,7 @@ component ModDetail inherits Surface {
         lit: root.close-lit;
         backed: !root.wide;
         focus-on-hover: false;
+        selected => { ModsModel.pointed(5, 2); }
         activated => { ModsModel.detail-closed(); }
     }
     scroll := Flickable {
@@ -517,6 +534,7 @@ component ModDetail inherits Surface {
             if ModsModel.detail-page != "": Interaction {
                 height: page-text.preferred-height + 8px;
                 focus-on-hover: false;
+                selected => { if (root.closable) { ModsModel.pointed(5, 1); } }
                 activated => { ModsModel.detail-page-opened(); }
                 page-text := Text {
                     x: 0px; y: 4px; width: parent.width;
@@ -524,7 +542,7 @@ component ModDetail inherits Surface {
                     font-family: Theme.font-family;
                     font-size: Theme.note-font-size;
                     font-weight: 600;
-                    color: root.page-lit || parent.hovered ? Theme.bfe-value-focus : Theme.bfe-accent;
+                    color: root.page-lit || parent.pointer-lit ? Theme.bfe-value-focus : Theme.bfe-accent;
                     overflow: elide;
                 }
                 Rectangle {
@@ -551,6 +569,7 @@ component ModDetail inherits Surface {
         disabled: ModsModel.detail-primary-disabled;
         highlighted: root.primary-lit;
         focus-on-hover: false;
+        selected => { ModsModel.pointed(5, 0); }
         activated => { ModsModel.detail-primary-activated(); }
     }
 }
@@ -565,7 +584,7 @@ component ModCard inherits Interaction {
         chamfer: Theme.eternal ? 14px : 0px;
         fill: root.current ? Theme.bfe-dialog-bg : Theme.bfe-panel-bg;
         edge: { width: root.current ? 2px : Theme.bfe-panel-border.width,
-            color: root.current ? Theme.bfe-value-focus : root.hovered ? Theme.bfe-class-hover-border : Theme.bfe-panel-border.color };
+            color: root.current ? Theme.bfe-value-focus : root.pointer-lit ? Theme.bfe-class-hover-border : Theme.bfe-panel-border.color };
     }
     pic := ModPicture {
         x: root.pad; y: root.pad;
@@ -656,6 +675,7 @@ component ModCard inherits Interaction {
 component ClassicBar inherits Interaction {
     in property <bool> lit: false;
     focus-on-hover: false;
+    selected => { ModsModel.pointed(1, 0); }
     activated => { ModsModel.classic-toggled(); }
     Surface {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -670,6 +690,7 @@ component ClassicBar inherits Interaction {
         lit: false;
         disabled: !ModsModel.classic-available;
         focus-on-hover: false;
+        selected => { ModsModel.pointed(1, 0); }
         activated => { ModsModel.classic-toggled(); }
     }
     VerticalLayout {
@@ -704,6 +725,25 @@ component InstalledBody inherits Rectangle {
     property <length> classic-h: max(52px, min(72px, 7.2 * Theme.vh));
     property <length> list-w: root.narrow ? root.width : (root.width - root.gap) * 0.6;
     property <length> row-h: max(58px, min(92px, 9.2 * Theme.vh));
+    // The selected row stays in view: the least scroll that shows it whole (its head when one
+    // row is taller than the list).
+    property <int> sel: ModsModel.selected-row;
+    property <length> view-h: rows-view.height;
+    property <int> row-count: ModsModel.rows.length;
+    changed sel => { root.keep-in-view(); }
+    changed view-h => { root.keep-in-view(); }
+    changed row-count => { root.keep-in-view(); }
+    function keep-in-view() {
+        if (rows-view.height <= 0px) { return; }
+        let top = root.sel * root.row-h;
+        let foot = top + root.row-h;
+        if (top < -rows-view.content-y || root.row-h > rows-view.height) {
+            rows-view.content-y = -top;
+        } else if (foot > -rows-view.content-y + rows-view.height) {
+            rows-view.content-y = rows-view.height - foot;
+        }
+        rows-view.content-y = min(0px, max(rows-view.height - rows-view.content-height, rows-view.content-y));
+    }
     ClassicBar {
         x: 0px; y: 0px;
         width: root.width;
@@ -747,6 +787,7 @@ component InstalledBody inherits Rectangle {
                     variant: ButtonVariant.small;
                     highlighted: ModsModel.focus-zone == 2;
                     focus-on-hover: false;
+                    selected => { ModsModel.pointed(2, -1); }
                     activated => { ModsModel.empty-acted(); }
                 }
             }
@@ -756,10 +797,10 @@ component InstalledBody inherits Rectangle {
             width: parent.width;
             height: parent.height;
             content-height: ModsModel.rows.length * root.row-h;
-            // The selected row stays in view: its foot when rows fit, its head when one does not.
-            content-y: min(0px, max(-(self.content-height - self.height),
-                root.row-h > self.height ? -ModsModel.selected-row * root.row-h : -(ModsModel.selected-row + 1) * root.row-h + self.height));
+            // Set by `keep-in-view` when the selection moves, by the wheel otherwise (a
+            // binding here would be broken by the first wheel turn and never follow the keys again).
             interactive: false;
+            init => { root.keep-in-view(); }
             for item[index] in ModsModel.rows: ModRow {
                 x: 0px;
                 y: index * root.row-h;
@@ -799,7 +840,24 @@ component FeaturedBody inherits Rectangle {
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / max(1, root.cols);
     property <length> card-h: min(root.card-w * 9 / 16 + max(118px, 15 * Theme.vh), max(210px, root.height - root.note-h - 4px));
     property <int> rows-count: (ModsModel.cards.length + root.cols - 1) / max(1, root.cols);
-    property <int> current-row: ModsModel.selected-card / max(1, root.cols);
+    property <int> current-row: floor(ModsModel.selected-card / max(1, root.cols));
+    // The selected card's row stays in view when the keys or a pad move it (the least scroll
+    // that shows it whole). A card the pointer selects is already in view: the wheel's place stays.
+    property <length> grid-h: grid.height;
+    changed current-row => { if (Theme.keyboard-nav) { root.keep-in-view(); } }
+    changed grid-h => { root.keep-in-view(); }
+    function keep-in-view() {
+        if (grid.height <= 0px) { return; }
+        let pitch = root.card-h + root.gap;
+        let top = root.current-row * pitch;
+        let foot = top + root.card-h;
+        if (top < -grid.content-y || pitch > grid.height) {
+            grid.content-y = -top;
+        } else if (foot > -grid.content-y + grid.height) {
+            grid.content-y = grid.height - foot;
+        }
+        grid.content-y = min(0px, max(grid.height - grid.content-height, grid.content-y));
+    }
     note := Text {
         x: 0px; y: 0px; width: root.width;
         visible: ModsModel.featured-note != "";
@@ -839,8 +897,8 @@ component FeaturedBody inherits Rectangle {
         height: root.height - root.note-h;
         interactive: false;
         content-height: root.rows-count * (root.card-h + root.gap);
-        content-y: min(0px, max(-(self.content-height - self.height),
-            root.card-h + root.gap > self.height ? -root.current-row * (root.card-h + root.gap) : -(root.current-row + 1) * (root.card-h + root.gap) + self.height));
+        // Set by `keep-in-view` when the keys move the selection, by the wheel otherwise.
+        init => { root.keep-in-view(); }
         for card[index] in ModsModel.cards: ModCard {
             x: mod(index, root.cols) * (root.card-w + root.gap);
             y: floor(index / root.cols) * (root.card-h + root.gap);
@@ -874,7 +932,6 @@ component FeaturedBody inherits Rectangle {
             primary-lit: ModsModel.focus-zone == 5 && ModsModel.focus-index == 0;
             page-lit: ModsModel.focus-zone == 5 && ModsModel.focus-index == 1;
             close-lit: ModsModel.focus-zone == 5 && ModsModel.focus-index == 2;
-            TouchArea {}
         }
     }
 }
@@ -937,6 +994,7 @@ component AddBody inherits Rectangle {
                         variant: ButtonVariant.small;
                         highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 0;
                         focus-on-hover: false;
+                        selected => { ModsModel.pointed(3, 0); }
                         activated => { ModsModel.pick-archive(); }
                     }
                     PageButton {
@@ -944,6 +1002,7 @@ component AddBody inherits Rectangle {
                         variant: ButtonVariant.small;
                         highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 1;
                         focus-on-hover: false;
+                        selected => { ModsModel.pointed(3, 1); }
                         activated => { ModsModel.pick-folder(); }
                     }
                 }
@@ -975,6 +1034,7 @@ component AddBody inherits Rectangle {
                         variant: ButtonVariant.small;
                         highlighted: ModsModel.focus-zone == 3 && ModsModel.focus-index == 3;
                         focus-on-hover: false;
+                        selected => { ModsModel.pointed(3, 3); }
                         activated => { ModsModel.link-submitted(ModsModel.link-draft); }
                     }
                     field := InputField {
@@ -988,7 +1048,10 @@ component AddBody inherits Rectangle {
                         visual-state: self.focused ? ControlState.focused : ModsModel.focus-zone == 3 && ModsModel.focus-index == 2 ? ControlState.focused : ControlState.idle;
                         edited(text) => { ModsModel.link-edited(text); }
                         accepted(text) => { ModsModel.link-submitted(text); }
-                        changed focused => { ModsModel.link-focused = self.focused; }
+                        changed focused => {
+                            ModsModel.link-focused = self.focused;
+                            if (self.focused) { ModsModel.pointed(3, 2); }
+                        }
                     }
                 }
             }
@@ -1040,6 +1103,9 @@ export component ModsScreen inherits Rectangle {
         left-activated => { ModsModel.footer-activated(0); }
         middle-activated => { ModsModel.footer-activated(1); }
         right-activated => { ModsModel.footer-activated(2); }
+        left-selected => { ModsModel.pointed(4, 0); }
+        middle-selected => { ModsModel.pointed(4, 1); }
+        right-selected => { ModsModel.pointed(4, 2); }
 
         property <length> status-h: (ModsModel.status != "" ? 1.8 * Theme.note-font-size : 0px)
             + (ModsModel.waiting-title != "" ? banner.height + 0.8 * Theme.vh : 0px);
@@ -1049,7 +1115,8 @@ export component ModsScreen inherits Rectangle {
                 label: "FEATURED";
                 selected-tab: ModsModel.tab == 0;
                 focus-on-hover: false;
-                visual-state: root.tabs-lit && ModsModel.focus-index == 0 ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
+                visual-state: root.tabs-lit && ModsModel.focus-index == 0 ? ControlState.focused : self.pointer-lit ? ControlState.hover : ControlState.idle;
+                selected => { ModsModel.pointed(0, 0); }
                 activated => { ModsModel.tab-chosen(0); }
             }
             PageTab {
@@ -1057,14 +1124,16 @@ export component ModsScreen inherits Rectangle {
                 badge: ModsModel.installed-badge;
                 selected-tab: ModsModel.tab == 1;
                 focus-on-hover: false;
-                visual-state: root.tabs-lit && ModsModel.focus-index == 1 ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
+                visual-state: root.tabs-lit && ModsModel.focus-index == 1 ? ControlState.focused : self.pointer-lit ? ControlState.hover : ControlState.idle;
+                selected => { ModsModel.pointed(0, 1); }
                 activated => { ModsModel.tab-chosen(1); }
             }
             PageTab {
                 label: "ADD A MOD";
                 selected-tab: ModsModel.tab == 2;
                 focus-on-hover: false;
-                visual-state: root.tabs-lit && ModsModel.focus-index == 2 ? ControlState.focused : self.hovered ? ControlState.hover : ControlState.idle;
+                visual-state: root.tabs-lit && ModsModel.focus-index == 2 ? ControlState.focused : self.pointer-lit ? ControlState.hover : ControlState.idle;
+                selected => { ModsModel.pointed(0, 2); }
                 activated => { ModsModel.tab-chosen(2); }
             }
         }
@@ -1082,10 +1151,11 @@ export component ModsScreen inherits Rectangle {
                 height: game-label.preferred-height + 10px;
                 property <bool> chosen: gi == ModsModel.game-index;
                 property <bool> lit: root.tabs-lit && ModsModel.focus-index == 3 + gi;
+                selected => { ModsModel.pointed(0, 3 + gi); }
                 activated => { ModsModel.game-chosen(gi); }
                 Rectangle {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    background: parent.chosen ? Theme.bfe-dialog-bg : parent.hovered ? Theme.bfe-list-hover : Theme.bfe-pill-bg;
+                    background: parent.chosen ? Theme.bfe-dialog-bg : parent.pointer-lit ? Theme.bfe-list-hover : Theme.bfe-pill-bg;
                     border-radius: Theme.bf2 ? 999px : Theme.bf1 ? 3px : 0px;
                     border-width: parent.lit ? 2px : 1px;
                     border-color: parent.lit ? Theme.bfe-value-focus : parent.chosen ? Theme.bfe-accent : Theme.bfe-row-line;
@@ -1348,6 +1418,7 @@ export component ModsSheetOverlay inherits Rectangle {
                     highlighted: ModsModel.sheet-button == 1;
                     focus-on-hover: false;
                     accept-sound: MenuSound.back;
+                    selected => { ModsModel.pointed(6, 1); }
                     activated => { ModsModel.sheet-chosen(1); }
                 }
                 if ModsModel.sheet-accept != "": PageButton {
@@ -1355,6 +1426,7 @@ export component ModsSheetOverlay inherits Rectangle {
                     variant: ButtonVariant.small;
                     highlighted: ModsModel.sheet-button == 0;
                     focus-on-hover: false;
+                    selected => { ModsModel.pointed(6, 0); }
                     activated => { ModsModel.sheet-chosen(0); }
                 }
             }

@@ -37,6 +37,7 @@ pub(super) enum ModsAction {
     EmptyActed,
     Footer(usize),
     Sheet(usize),
+    Pointed(i32, i32),
 }
 
 pub(super) struct ModsUi {
@@ -95,6 +96,10 @@ pub(super) fn register(root: &GameUi) -> ModsUi {
         model.on_row_moved(move |i, d| q.borrow_mut().push(ModsAction::RowMoved(index(i), d)));
     }
     on!(on_row_removed, |i| ModsAction::RowRemoved(index(i)));
+    {
+        let q = ui.actions.clone();
+        model.on_pointed(move |zone, item| q.borrow_mut().push(ModsAction::Pointed(zone, item)));
+    }
     on!(on_card_selected, |i| ModsAction::CardSelected(index(i)));
     on!(on_card_activated, |i| ModsAction::CardActivated(index(i)));
     on!(on_card_primary, |i| ModsAction::CardActivated(index(i)));
@@ -117,7 +122,7 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager) -> Outcome {
     let mut outcome = Outcome::Stay;
     for action in pending {
         // A sheet takes every click until it is answered.
-        if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_)) {
+        if mgr.sheet.is_some() && !matches!(action, ModsAction::Sheet(_) | ModsAction::Pointed(6, _)) {
             continue;
         }
         match action {
@@ -143,6 +148,7 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager) -> Outcome {
             ModsAction::CardSelected(i) => {
                 if !mgr.card_detail {
                     mgr.card = i;
+                    mgr.zone = super::mods_manager::Zone::List;
                 }
             }
             ModsAction::CardActivated(i) => {
@@ -174,6 +180,7 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager) -> Outcome {
                 }
             }
             ModsAction::Sheet(i) => mgr.sheet_choose(i),
+            ModsAction::Pointed(zone, item) => mgr.point(zone, item),
         }
     }
     outcome
