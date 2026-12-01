@@ -374,14 +374,39 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
     }
     state.holder = Some(chosen);
     state.fielded = false;
-    // A bot chosen leaves its body at once and comes back as the hero.
-    let body = w.sim.store.character.get(chosen).and_then(|c| c.unit).filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.alive && !u.combat.dead));
-    if let Some(r) = body {
-        f3::with_services_in(w, |w, services| {
-            crate::combat::live::damage_in(w, r, f64::INFINITY, Attacker::Null, services.expect("admitted character services"))
-        });
+    // A bot chosen leaves its body at once, the quiet way the game takes a soldier off for the hero, and
+    // comes back as the hero.
+    if let Some(r) = live_body(w, chosen) {
+        leave_quietly(w, r);
     }
     set_class(w, chosen, hero as f64);
+}
+
+fn live_body(w: &World, character: Ref<Character>) -> Option<Ref<Unit>> {
+    w.sim.store.character.get(character).and_then(|c| c.unit).filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.alive && !u.combat.dead))
+}
+
+/// The game's quiet way off the field for a soldier taken off for the hero: out of any seat, then gone at
+/// once with no death, no credit, no kill line, no reinforcement and no points, and the character's
+/// respawn wait is over (the game sets it to a ten-thousandth of a second), so their next life can start
+/// on the next tick.
+pub(crate) fn leave_quietly(w: &mut World, unit: Ref<Unit>) {
+    let Some(character) = w.sim.store.unit.get(unit).filter(|u| u.alive && !u.combat.dead).map(|u| u.character) else { return };
+    f3::with_services_in(w, |w, services| {
+        let mut services = services.expect("admitted character services");
+        crate::vehicles::module::f2::live_seats::leave_voluntary_in(w, unit, services.reborrow());
+        w.battle.quiet_exit = Some(unit);
+        crate::combat::live::damage_in(w, unit, f64::INFINITY, Attacker::Null, services);
+        w.battle.quiet_exit = None;
+    });
+    if let Some(u) = w.sim.store.unit.get_mut(unit) {
+        u.dead_time = u.dead_time.max(crate::units::unit::DEATH_LINGER);
+        u.combat.death_time = u.combat.death_time.max(spawning::RESPAWN_DELAY);
+    }
+    f3::changed_in(w, unit);
+    if let Some(spawn) = character.and_then(|r| w.sim.store.character.get_mut(r)).and_then(|c| c.spawn.as_mut()) {
+        spawn.timer = 0.0;
+    }
 }
 
 /// An open offer of the hero to a human, as the HUD shows it (the game's "Play as %s?" and its countdown).
@@ -434,13 +459,35 @@ impl World {
         team.fresh = true;
         true
     }
+
+    /// The player at `place` takes the hero offered to them (the Accept key). As the game takes it, the hero
+    /// is theirs at once and a soldier they have leaves the field the quiet way (no death, no kill line, no
+    /// reinforcement, no points), so their deployment screen opens at once with the hero to choose; coming
+    /// back as another class gives the hero up. False when no offer is open to that player.
+    pub fn accept_hero_offer(&mut self, place: usize) -> bool {
+        let Some(&character) = self.sim.store.spawning.characters.get(place) else { return false };
+        let Some(award) = self.battle.hero_award.as_mut() else { return false };
+        let Some(team) = award.teams.iter_mut().find(|t| t.offer.is_some_and(|(c, _, _)| c == character)) else {
+            return false;
+        };
+        team.offer = None;
+        team.holder = Some(character);
+        team.fielded = false;
+        if let Some(body) = live_body(self, character) {
+            leave_quietly(self, body);
+        }
+        true
+    }
 }
 
 /// The class a character may take besides their team's roster: the team's hero while the award offers it to
-/// them (the game lists it last on their deployment screen, and spawning as it takes the offer).
+/// them (the game lists it last on their deployment screen, and spawning as it takes the offer), and once
+/// they have taken it until they come back.
 pub(crate) fn offered_class(w: &World, character: Ref<Character>) -> Option<(usize, StrId)> {
     let award = w.battle.hero_award.as_ref()?;
-    let t = award.teams.iter().position(|team| team.offer.is_some_and(|(c, _, _)| c == character))?;
+    let t = award.teams.iter().position(|team| {
+        team.offer.is_some_and(|(c, _, _)| c == character) || (team.holder == Some(character) && !team.fielded)
+    })?;
     let class = w.sim.store.spawning.teams.get(t)?.classes.iter().find(|c| c.hero)?.name;
     Some((t, class))
 }

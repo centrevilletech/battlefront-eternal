@@ -257,6 +257,16 @@ impl Context {
     /// Declines any hero offer currently open to `player` on the authoritative world so the
     /// award passes the hero on to the next eligible teammate on the next tick.
     pub fn world_network_decline_hero_offer(&self, player: u32) -> Result<bool, Error> {
+        self.world_network_hero_answer(player, false)
+    }
+
+    /// Takes the hero offer open to `player` on the authoritative world: their soldier leaves the
+    /// field without a death and their next life may be the hero.
+    pub fn world_network_accept_hero_offer(&self, player: u32) -> Result<bool, Error> {
+        self.world_network_hero_answer(player, true)
+    }
+
+    fn world_network_hero_answer(&self, player: u32, accept: bool) -> Result<bool, Error> {
         self.owned(|w| {
             let Some(handle) = w
                 .input
@@ -282,7 +292,7 @@ impl Context {
             else {
                 return false;
             };
-            w.decline_hero_offer(place)
+            if accept { w.accept_hero_offer(place) } else { w.decline_hero_offer(place) }
         })
     }
 
