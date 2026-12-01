@@ -239,6 +239,9 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     let mut lives: std::collections::HashMap<(u32, u32, u32), Life> = std::collections::HashMap::new();
     let mut soldiers = Vec::new();
     let trace_vehicles = std::env::var_os("BFE_MISSION_VEHICLES").is_some();
+    // BFE_MISSION_TRACK=x,z,radius,ticks: every soldier within the radius of the spot, each tick, up to that tick.
+    let track: Option<Vec<f64>> = std::env::var("BFE_MISSION_TRACK").ok()
+        .map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 4);
     let mut origins: std::collections::HashMap<u32, [f64; 3]> = std::collections::HashMap::new();
     let mut hull_alive: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
     let mut seated: std::collections::HashMap<u32, (u32, f64)> = std::collections::HashMap::new();
@@ -267,6 +270,13 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             }
         }
         let observed = context.owned(|world| {
+            if let Some(near) = &track {
+                for (slot, life, team, at) in world.soldier_spots() {
+                    if (at[0] - near[0]).hypot(at[2] - near[1]) < near[2] && tick as f64 <= near[3] {
+                        println!("TRACK tick {tick} unit {slot}/{life} team {team} at [{:.2},{:.2},{:.2}]", at[0], at[1], at[2]);
+                    }
+                }
+            }
             for (slot, life, _, at) in world.soldier_spots() {
                 began.entry((slot, life.max(0.) as u32)).or_insert((tick, at[0], at[2]));
                 if tick == 3_600 {
