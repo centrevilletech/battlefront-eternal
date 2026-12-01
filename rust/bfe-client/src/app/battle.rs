@@ -2315,8 +2315,12 @@ impl BattleController {
                     world.send(WorldMessage::ChangeUnit { team: choice.team, class_name: choice.class_name });
                 }
                 BattleAuthority::Online { client, .. } if changing => {
-                    if client.change_unit_at_post(&choice.class_name).unwrap_or(false) {
-                        self.post_change_spawn = Some(choice);
+                    if client.changes_unit_at_posts() {
+                        if client.change_unit_at_post(&choice.class_name).unwrap_or(false) {
+                            self.post_change_spawn = Some(choice);
+                        }
+                    } else {
+                        client.sender.request_change(&client.receiver, choice.class_reg_id as usize, choice.post_reg_id as usize);
                     }
                 }
                 BattleAuthority::InstantAction { world, .. } => {
@@ -2630,10 +2634,10 @@ impl BattleController {
     /// The post the player may change unit at now, as his HUD reads the posts: none in a seat, by something
     /// to board (the key boards it first) or as a hero (whose class is on no roster).
     pub(crate) fn change_unit_post(&self) -> Option<String> {
-        // Online, only a server that takes the change (a 2005 match naming POST_CHANGE; a 2004 match has no record
-        // for it).
+        // Online 2005: only a server that takes the change (its match names POST_CHANGE). Online 2004: the change
+        // is a spawn asked alive; a server without the rule ignores it.
         if let BattleAuthority::Online { client, .. } = &self.authority {
-            if !client.changes_unit_at_posts() {
+            if self.authority.family() == GameFamily::Swbf2 && !client.changes_unit_at_posts() {
                 return None;
             }
         }
