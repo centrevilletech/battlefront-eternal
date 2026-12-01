@@ -63,7 +63,7 @@ impl Swbf2Cursor {
     /// [`Swbf2Graph::best_hub_route_2d_unwalled`]); a test that sees no wall gives the plain route.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn init_graph(
-        graph: &Swbf2Graph,
+        graph: &mut Swbf2Graph,
         start: Vec3,
         destination: Vec3,
         mask: u32,

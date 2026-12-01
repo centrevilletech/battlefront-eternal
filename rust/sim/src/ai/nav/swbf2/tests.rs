@@ -916,8 +916,8 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
         MapNavigation::new_swbf2(&json::parse_bytes(text.as_bytes()).unwrap(), None, None, Default::default()).unwrap()
     };
     let passage = r#"{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}"#;
-    let nav = plan(&format!(r#"{passage},{{"start":3,"end":0,"filterFlags":1}}"#));
-    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    let mut nav = plan(&format!(r#"{passage},{{"start":3,"end":0,"filterFlags":1}}"#));
+    let graph = nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap();
     let (bot, goal) = (Vec3::new(1., 0., 5.), Vec3::new(-1., 0., 40.));
     let wall = |p: Vec3| segments_intersect_2d(bot.x, bot.z, p.x, p.z, 0., -5., 0., 15.);
     let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
@@ -931,8 +931,8 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
     assert_eq!(shut.0, plain.0, "every start walled: the plain choice stands");
     // When the open hub's arc runs straight back to the walled hub (through the wall, as on Kamino's lower deck,
     // whose graph is drawn for the deck above), it would only lead the soldier back: the next hub is taken.
-    let nav = plan(&format!(r#"{passage},{{"start":3,"end":1,"filterFlags":1}}"#));
-    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    let mut nav = plan(&format!(r#"{passage},{{"start":3,"end":1,"filterFlags":1}}"#));
+    let graph = nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap();
     let back = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| wall(p)).unwrap();
     assert_eq!(back.0, 2, "the open hub leading back is passed over for the far hub north");
     // The plain start hub is refused only for a wall the soldier is pressed on (within NEAR_WALL in front of him).

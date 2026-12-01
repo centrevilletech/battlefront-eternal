@@ -1353,8 +1353,8 @@ impl super::super::route::MapNavigation {
             };
             let cursor = self
                 .swbf2
-                .as_ref()
-                .and_then(|s| s.graph.as_ref())
+                .as_mut()
+                .and_then(|s| s.graph.as_mut())
                 .and_then(|g| Swbf2Cursor::init_graph(g, start, dest, mask, can_jet, clearance, rev, &mut walled));
             let Some(cursor) = cursor else {
                 self.swbf2
@@ -1896,8 +1896,8 @@ impl super::super::route::MapNavigation {
             let clearance = if unit.kind == kind::DROIDEKA { 4.0 } else { 0.0 };
             let next_cursor = self
                 .swbf2
-                .as_ref()
-                .and_then(|s| s.graph.as_ref())
+                .as_mut()
+                .and_then(|s| s.graph.as_mut())
                 .filter(|g| !g.hubs.is_empty() && g.has_mask(mask))
                 .and_then(|g| {
                     Swbf2Cursor::init_graph(

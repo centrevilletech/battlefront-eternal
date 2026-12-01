@@ -331,6 +331,13 @@ impl Swbf2Graph {
         self.deltas.len()
     }
 
+    /// Room for every hub in the candidate list (a cloned graph's list starts empty), so ranking hubs never
+    /// allocates during a battle.
+    pub(crate) fn prepare_scratch(&mut self) {
+        let wanted = self.hubs.len().saturating_sub(self.scratch.candidates.len());
+        self.scratch.candidates.reserve(wanted);
+    }
+
     /// Build and validate a 2005 planning graph without panicking on dangling
     /// arcs, non-finite numbers, weight mismatches, or disconnected islands.
     pub(crate) fn new(
@@ -885,7 +892,7 @@ impl Swbf2Graph {
     /// the walled hub (an arc joins them and the walled hub lies on its best route) is passed over: the soldier
     /// would only be led back to the same wall. If none passes, the plain choice stands.
     pub fn best_hub_route_2d_unwalled(
-        &self,
+        &mut self,
         from: Vec3,
         to: Vec3,
         mask: u32,
@@ -899,18 +906,22 @@ impl Swbf2Graph {
             return Some(plain);
         }
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
-        let mut order: Vec<(f64, usize)> = self
-            .hubs
-            .iter()
-            .filter(|h| h.valid && (h.mask & mask) != 0 && h.index != s_hub)
-            .map(|h| (v8math::max(0.0, v8math::sqrt(h2(from.x, from.z, h.x, h.z)) - h.radius), h.index))
-            .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // The other hubs nearest first (by distance from their disc's edge, then index), in the candidate list the
+        // graph sized at load: a walled start allocates nothing.
+        self.scratch.candidates.clear();
+        for h in &self.hubs {
+            if h.valid && (h.mask & mask) != 0 && h.index != s_hub {
+                let gap = v8math::max(0.0, v8math::sqrt(h2(from.x, from.z, h.x, h.z)) - h.radius);
+                self.scratch.candidates.push((gap, 0.0, h.index));
+            }
+        }
+        sort_candidates(&mut self.scratch.candidates);
         let mut tests = 0;
-        for (_, hub) in order {
+        for at in 0..self.scratch.candidates.len() {
             if tests >= START_TRIES {
                 break;
             }
+            let hub = self.scratch.candidates[at].2;
             let mut best: Option<(f64, usize, RouteQuery)> = None;
             for eh in e_cands.into_iter().flatten() {
                 let q = self.hub_route_distance(hub, eh, mask, can_jet);

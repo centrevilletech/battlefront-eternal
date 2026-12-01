@@ -23,6 +23,8 @@ struct GridWorld {
     rb: ClassicRandom,
     /// The tick has no work left for what can wait.
     busy: bool,
+    /// Wall tests that found a wall (route starts refused behind one).
+    walled: usize,
 }
 
 impl GridWorld {
@@ -32,6 +34,7 @@ impl GridWorld {
             ra: ClassicRandom::new(f64::from(seed)),
             rb: ClassicRandom::new(f64::from(seed ^ 0x9e37_79b9)),
             busy: false,
+            walled: 0,
         }
     }
 
@@ -84,6 +87,15 @@ impl Swbf2GotoWorld for GridWorld {
     }
     fn line_of_walk(&mut self, from: Vec3, to: Vec3, _unit: &NavUnit) -> bool {
         self.segment_clear(from, to)
+    }
+    /// The invented walls as the soldier's route-start rule sees them: a wall within `within` metres on the way.
+    fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        let d = v8math::hypot(to.x - from.x, to.z - from.z);
+        let s = if d > within { within / d } else { 1.0 };
+        let reach = Vec3::new(from.x + (to.x - from.x) * s, to.y, from.z + (to.z - from.z) * s);
+        let wall = !self.segment_clear(from, reach);
+        self.walled += usize::from(wall);
+        wall
     }
     fn try_crosses(
         &mut self,
@@ -308,6 +320,7 @@ fn run<const BOTS: usize>() {
     let dt = 1.0 / 60.0;
     let mut total_routes_completed = 0usize;
     let mut total_distance_queries = 0usize;
+    let mut waits = 0usize;
 
     for tick in 0..120usize {
         nav.swbf2.as_mut().unwrap().begin_tick(tick as u32);
@@ -364,6 +377,13 @@ fn run<const BOTS: usize>() {
                 units[i].position.x += dx / len * step;
                 units[i].position.z += dz / len * step;
             }
+            // Some soldiers are moved against the west face of the first wall, outside every hub disc, with
+            // their nearest hubs behind it: their routes start by the route-start rule's wall tests.
+            if (tick == 50 || tick == 90) && i % 8 == 3 {
+                units[i].position = Vec3::new(14.5, 0.0, 6.0 + (i / 8) as f64);
+                goals[i] = Vec3::new(60.0, 0.0, 60.0);
+                nav.swbf2_ground_goto(&mut helpers[i], &mut units[i], &mut world, goals[i], GotoMode::Route);
+            }
             // Every soldier gets a new order once in a tick without work.
             if tick == 30 || nav.swbf2_ground_arrived(&helpers[i]) || helpers[i].failed {
                 total_routes_completed += usize::from(nav.swbf2_ground_arrived(&helpers[i]));
@@ -381,16 +401,14 @@ fn run<const BOTS: usize>() {
                     next_goal,
                     GotoMode::Route,
                 );
+                waits += usize::from(!helpers[i].failed && helpers[i].cursor.is_none());
             }
-            // Exercise cross-family route_distance query per bot per tick.
+            // Exercise cross-family route_distance query per bot per tick: the planner answers every one from its
+            // route table (no per-tick query allowance).
             let q = nav.route_distance(units[i].position, goals[i], 0.5, 1, i % 4 == 0, |a, b| {
                 world.segment_clear(a, b)
             });
-            // The route planner answers every bot's query in its tick (the floor-survey router it
-            // replaced answered a few a tick and left the rest unknown).
-            if q.reachable {
-                total_distance_queries += 1;
-            }
+            total_distance_queries += usize::from(q.reachable);
         }
         nav.service(1.0);
         nav.query_hints_into(
@@ -405,10 +423,13 @@ fn run<const BOTS: usize>() {
     }
 
     let allocs = bfe_test_alloc::thread_allocations().wrapping_sub(before);
+    // The removed allowance answered four queries a tick (480 over these ticks); now every one is answered.
     assert!(
-        total_distance_queries > 0,
-        "expected reachable route_distance queries"
+        total_distance_queries > 4 * 120,
+        "expected route_distance queries answered beyond the old allowance, got {total_distance_queries}"
     );
+    assert_eq!(waits, 0, "every order is answered when it is given (no waiting for a later tick's work)");
+    assert!(world.walled > 0, "walled route starts were exercised");
     assert_eq!(
         allocs, 0,
         "2005 navigation allocated {allocs} times during 120 ticks with {BOTS} routing bots (routes completed: {total_routes_completed})"

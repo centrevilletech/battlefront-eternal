@@ -113,6 +113,9 @@ impl MapNavigation {
         let barriers_len = self.common.barriers.list.len();
         if let Some(state) = self.swbf2.as_mut() {
             state.barrier_search.reserve_local(barriers_len);
+            if let Some(graph) = state.graph.as_mut() {
+                graph.prepare_scratch();
+            }
         }
     }
 
