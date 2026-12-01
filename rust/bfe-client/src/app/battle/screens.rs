@@ -303,6 +303,13 @@ impl Live {
             .is_some_and(|s| view::phase(s, receiver, hud, self.stats_due()) != Phase::Playing)
     }
 
+    /// Notes each roster place's own name before a hero's can take its place.
+    fn remember_names(&mut self, receiver: &crate::online::receiver::Receiver) {
+        for (slot, row) in receiver.roster.rows() {
+            self.names.remember(slot, row.human, &row.name());
+        }
+    }
+
     /// Give the boards what the mission says of its battle: each player's name as the game
     /// shows it and his points, each team's name and headline figure, and the end.
     pub(super) fn fill_board(
@@ -317,6 +324,7 @@ impl Live {
             return;
         };
         self.prepare_team_labels(state);
+        self.remember_names(receiver);
         let decided = self.decided.is_some();
         let due = decided && self.stats_due();
         port.state = MatchStateFlags {
@@ -388,6 +396,7 @@ impl Live {
             return false;
         };
         self.prepare_team_labels(state);
+        self.remember_names(receiver);
         let cockpit = receiver.space.as_ref().and_then(|history|
             self.flight.sample(history, receiver.clock.shown, Some(camera), &self.screens.catalog));
         let stats_due = self.stats_due();
