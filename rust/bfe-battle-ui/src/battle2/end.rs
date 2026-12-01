@@ -51,6 +51,8 @@ fn window(p: &Painter<'_>) -> [f64; 4] {
 /// Black over the whole window at `alpha`.
 pub(super) fn black(p: &mut Painter<'_>, alpha: f32) {
     if alpha > 0. {
+        // The plane centred again: what was drawn before may have pinned it to an edge.
+        p.place([0.5, 0.5]);
         let r = window(p);
         p.solid(r, [0., 0., 0., f64::from(alpha.min(1.))]);
     }
@@ -59,6 +61,7 @@ pub(super) fn black(p: &mut Painter<'_>, alpha: f32) {
 /// The result picture and the fade over everything drawn before.
 pub(super) fn draw(p: &mut Painter<'_>, end: EndShow) {
     let Some(won) = end.won else { return };
+    p.place([0.5, 0.5]);
     let language = &p.catalog.language;
     let mut texture = p.art(&format!("_localize_{language}_ig_victory_defeat"));
     if texture == 0 {

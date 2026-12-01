@@ -464,6 +464,8 @@ impl Bench {
     pub fn step_battle(&mut self, battle: &mut BattleController, captured: bool) {
         if battle.elapsed_s < self.seen_elapsed {
             self.seen += 1;
+            // A battle left while the screen fades keeps running a moment: its timer does not carry over.
+            self.alive_since = None;
             eprintln!("bench: battle {} started map={}", self.seen, battle.map_id());
         }
         self.seen_elapsed = battle.elapsed_s;
