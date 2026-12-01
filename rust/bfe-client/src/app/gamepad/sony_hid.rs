@@ -30,14 +30,10 @@ pub(super) enum Event {
 
 impl Hid {
     pub fn open() -> Option<Self> {
-        let api = hidapi::HidApi::new_without_enumerate()
+        let api = hidapi::HidApi::new()
             .map_err(|e| eprintln!("PlayStation controller reports unavailable: {e}"))
             .ok()?;
         Some(Self { api, pad: None, next_scan: Instant::now(), changes: Default::default(), detached: false })
-    }
-
-    pub fn attached(&self) -> bool {
-        self.pad.is_some()
     }
 
     /// Opens the first PlayStation pad found: its name for the Options pages.
