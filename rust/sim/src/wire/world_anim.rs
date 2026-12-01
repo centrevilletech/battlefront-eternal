@@ -46,12 +46,13 @@ fn parse(id: u32, body: &[u8], mut emit: impl FnMut((u16, u8, u32))) -> Result<(
     if id != 0 || count > MAX_GROUPS || entries.len() != count * ENTRY_BYTES {
         return Err(INVALID);
     }
-    for (at, entry) in entries.chunks_exact(ENTRY_BYTES).enumerate() {
+    let (rows, _) = entries.as_chunks::<ENTRY_BYTES>();
+    for (at, entry) in rows.iter().enumerate() {
         let group = u16::from_le_bytes([entry[0], entry[1]]);
         let state = entry[2];
         let origin = u32::from_le_bytes([entry[3], entry[4], entry[5], entry[6]]);
         // A group is applied once: a repeat is a malformed field.
-        let repeated = entries[..at * ENTRY_BYTES].chunks_exact(ENTRY_BYTES).any(|e| e[..2] == entry[..2]);
+        let repeated = rows[..at].iter().any(|e| e[..2] == entry[..2]);
         if !(1..=2).contains(&state) || repeated {
             return Err(INVALID);
         }

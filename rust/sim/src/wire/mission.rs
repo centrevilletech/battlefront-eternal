@@ -1076,7 +1076,7 @@ impl Bank {
             // Past the field's room, the playing ones are kept (they apply last).
             let skip = clocks.len().saturating_sub(super::world_anim::MAX_GROUPS);
             let offer = self.add(super::world_anim::SCHEMA, 0, 60., |out| {
-                out.truncate(0);
+                out.clear();
                 out.extend(super::world_anim::REVISION.to_le_bytes());
                 let _ = super::world_anim::write(&clocks[skip..], out);
             });
