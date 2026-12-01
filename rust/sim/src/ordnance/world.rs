@@ -189,6 +189,8 @@ pub trait World {
     fn guard_active(&self) -> bool { false }
     fn redirect_projectile(&mut self, _shot: GuardProjectile, _hit: UnitHit) -> bool { false }
     fn observe_projectile(&mut self, _shot: Option<GuardProjectile>) {}
+    /// The round whose hit on a body follows (a 2005 hull hit credits its launching weapon).
+    fn observe_round(&mut self, _round: Option<Ref<Round>>) {}
     fn swbf2_round_age(&self, _r: Ref<Round>) -> f64 { 0.0 }
     fn set_swbf2_round_age(&mut self, _r: Ref<Round>, _age: f64) {}
 

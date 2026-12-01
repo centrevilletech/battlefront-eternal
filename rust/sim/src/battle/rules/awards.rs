@@ -244,6 +244,21 @@ pub(crate) fn credit_soldier_medal(
     hit: Option<(Option<crate::units::infantry::contact::Weapon>, bool)>,
 ) {
     use crate::units::infantry::contact::Weapon;
+    let Some((Some(Weapon::RangedClass(def)), critical)) = hit else { return };
+    credit_kill(w, credit, victim_team, def, true, critical);
+}
+
+/// A person destroyed an enemy vehicle with a round of `weapon`: its medal counts the kill, a
+/// round on one of the hull's weak spots as a critical hit (Demolition takes 4 such kills with a
+/// rocket launcher). The game credits this kill from its damage function, with the vehicle's kind.
+pub(crate) fn credit_vehicle_medal(w: &mut World, credit: Credit, victim_team: i32, weapon: crate::store::DefId, critical: bool) {
+    credit_kill(w, credit, victim_team, weapon, false, critical);
+}
+
+/// The vehicles' kind in the medal rules (the soldiers' are 0 to 2).
+const VEHICLE_KIND: u8 = 3;
+
+fn credit_kill(w: &mut World, credit: Credit, victim_team: i32, def: crate::store::DefId, soldier: bool, critical: bool) {
     let Some(killer) = credit.character else { return };
     let store = &w.sim.store;
     if !medals_count(store) || !store.character.get(killer).is_some_and(|c| c.human) {
@@ -254,17 +269,17 @@ pub(crate) fn credit_soldier_medal(
     if relation.is_none_or(|r| r >= 0) {
         return;
     }
-    let Some((Some(Weapon::RangedClass(def)), critical)) = hit else { return };
     let defs = crate::combat::module::defs_ref(&w.combat);
     if !defs.weapons.has(def) {
         return;
     }
     let medal = defs.weapons.class(def).base().field("ScoreForMedalsType").num();
-    if !(medal >= 0. && medal < MEDALS as f64 && medal.fract() == 0.) {
+    if !((0.0..MEDALS as f64).contains(&medal) && medal.fract() == 0.) {
         return;
     }
+    let kind = if soldier { 0 } else { VEHICLE_KIND };
     if let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) {
-        rules.credit_medal(killer, medal as usize, true, critical, 0, false);
+        rules.credit_medal(killer, medal as usize, soldier, critical, kind, false);
     }
 }
 

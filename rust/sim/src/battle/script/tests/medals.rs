@@ -170,3 +170,23 @@ fn endurance_steps_a_persons_soldier_and_never_a_bots() {
     assert_eq!(tally(&w, pc).unwrap().bonus, 1 << 6);
     assert_eq!((endurance(&w, player), endurance(&w, bot)), (Some(true), Some(false)));
 }
+
+// Demolition: four enemy vehicles destroyed by rounds of a rocket launcher (medal type 2) landing
+// on a weak spot; a round off the weak spots, a friendly vehicle or a soldier killed with the same
+// launcher counts nothing toward it.
+#[test]
+fn demolition_counts_critical_rocket_kills_of_enemy_vehicles_only() {
+    let mut w = combat_arena();
+    let (_, pc) = member(&mut w, 1., true);
+    let launcher = crate::combat::module::test_weapon(&mut w.combat, &[("ScoreForMedalsType", 2.)]);
+    let credit = Credit { character: Some(pc), team: 1, human: true };
+    let demolition = |w: &Root| tally(w, pc).map_or((0, 0), |t| (t.progress[2], t.medals[2]));
+    crate::battle::rules::awards::credit_vehicle_medal(&mut w, credit, 2, launcher, false);
+    crate::battle::rules::awards::credit_vehicle_medal(&mut w, credit, 1, launcher, true);
+    credit_soldier_medal(&mut w, credit, 2, Some((Some(Weapon::RangedClass(launcher)), true)));
+    assert_eq!(demolition(&w), (0, 0));
+    for _ in 0..4 {
+        crate::battle::rules::awards::credit_vehicle_medal(&mut w, credit, 2, launcher, true);
+    }
+    assert_eq!(demolition(&w), (4, 1));
+}

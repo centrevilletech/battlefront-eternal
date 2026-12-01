@@ -888,7 +888,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let axis = normalize(velocity);
         let def_arg = self.scaled_def(def, self.w.swbf2_round_age(r));
         if let Some(b) = body {
+            self.w.observe_round(Some(r));
             self.w.hit(b, def_arg, owner, axis, point);
+            self.w.observe_round(None);
         }
         if let Some(u) = unit {
             self.w.hit_unit(u, def_arg, Point::UnitHit(point), owner, part, axis);

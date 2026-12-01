@@ -667,6 +667,15 @@ impl GuardProjectile {
     }
 }
 
+/// The weapon that fired `shot` and whom its hits credit, as kept at launch (a soldier's own gun).
+pub(crate) fn firing(w: &World, shot: GuardProjectile) -> Option<(crate::store::DefId, crate::battle::rules::awards::Credit)> {
+    let row = shot.credit(w.units.infantry.as_ref()?)?;
+    match (row.weapon?, row.credit?) {
+        (Weapon::RangedClass(def), credit) => Some((def, credit)),
+        _ => None,
+    }
+}
+
 /// Keep the shooter at launch. A pooled unit may change class or team before impact.
 pub(crate) fn launch(w: &mut World, shot: GuardProjectile) {
     let Some((owner, channel, definition, _)) = shot.flight(w) else { return };

@@ -342,6 +342,8 @@ fn put_row(store: &Store, shot: Shot, row: &mut [f64], heap: &mut Vec<f64>) {
 pub struct JsWorld<'w, 'a> {
         pub(crate) w: &'w mut crate::world::owner::World,
         observed_projectile: Option<GuardProjectile>,
+        /// The round whose body hit is being applied.
+        observed_round: Option<Ref<Round>>,
         /// The items' targets as last read (None: read them again before the
         /// next use), and their sides toward each team asked about.
         targets: Option<Vec<TargetState>>,
@@ -363,6 +365,7 @@ impl<'w, 'a> JsWorld<'w, 'a> {
         Self {
             w,
             observed_projectile: None,
+            observed_round: None,
             targets: None,
             relations: Vec::new(),
             near: Vec::new(),
@@ -550,6 +553,7 @@ impl World for JsWorld<'_, '_> {
         crate::units::infantry::contact::redirect(self, shot, hit)
     }
     fn observe_projectile(&mut self, shot: Option<GuardProjectile>) { self.observed_projectile = shot; }
+    fn observe_round(&mut self, round: Option<Ref<Round>>) { self.observed_round = round; }
     fn swbf2_round_age(&self, r: Ref<Round>) -> f64 {
         self.w.ordnance.round_ages.get(r.slot as usize).copied().unwrap_or(0.0)
     }
@@ -815,9 +819,14 @@ impl World for JsWorld<'_, '_> {
     fn hit(&mut self, body: Ref<Body>, def: DefArg, owner: OrdnanceOwner, direction: Vec3, point: Vec3) {
         if crate::units::f3::active_in(&self.w.units) {
             let packet = crate::units::f3_props::hit_policy_in(self.w, def);
+            // A 2005 hull this round destroys credits the weapon that launched it.
+            let shot = self.observed_round.map(GuardProjectile::Bullet).or(self.observed_projectile);
+            let firing = shot.and_then(|shot| crate::units::infantry::contact::firing(self.w, shot));
+            crate::units::f3_hulls::set_firing(self.w, firing);
             crate::combat::live::hit_body_packet_in(self.w, body, packet, owner,
                 Some(three::Vector3::new(direction[0], direction[1], direction[2])), Some(three::Vector3::new(point[0], point[1], point[2])),
                 self.recon.as_mut().expect("native world services").reborrow());
+            crate::units::f3_hulls::set_firing(self.w, None);
             return;
         }
         let (def, beam, damage) = self.def_arg(def);
@@ -844,8 +853,10 @@ impl World for JsWorld<'_, '_> {
 
     fn projectile(&mut self, shot: Shot, kind: ShotKind) {
         if self.w.units.infantry.is_some() {
+            // Every round keeps its launching weapon: a bullet's for the soldier it hits, a
+            // rocket's for the hull it destroys.
             if let Shot::Round(r) = shot {
-                if self.w.sim.store.round.get(r).is_some_and(|b| b.kind == crate::gen::RoundKind::Bullet) {
+                if self.w.sim.store.round.get(r).is_some() {
                     crate::units::infantry::contact::launch(self.w, GuardProjectile::Bullet(r));
                 }
             }
