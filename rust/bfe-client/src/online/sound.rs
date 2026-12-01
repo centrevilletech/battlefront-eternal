@@ -555,9 +555,19 @@ impl Sound {
         }
         let occlusion = [n as f64, if n > 0 { occluded / n as f64 } else { 0. }, over as f64, if n > 0 { far / n as f64 } else { 0. }];
         let worst = self.mail.worst.swap(0, Ordering::Relaxed) as f64 / 1000.;
+        // Weapon and effect voices as the mix sends them: sound name, emitter (OWN and OWN + 1 are
+        // the player's own weapons), category, 3D, distance from the ear, level before the category
+        // slider and the level sent, low-pass cutoff, occlusion, heard.
+        let weapons: Vec<_> = e.voices.iter()
+            .filter(|v| !v.done && v.category <= audio_control::engine::EXPLOSIONS)
+            .map(|v| serde_json::json!([name(v.sound), if v.emitter == usize::MAX { -1. } else { v.emitter as f64 },
+                v.category, v.mode3d as u8, (v.distance * 10.).round() / 10., v.audible, v.level_target.value(),
+                v.cutoff.round(), (v.occluded.unwrap_or(0.) * 100.).round() / 100., v.real as u8]))
+            .collect();
         serde_json::json!({ "live": live, "heard": heard, "stats": e.stats, "streams": streams,
             "stage": p.director.stage, "track": track, "worstUs": worst, "voAsked": self.vo_asked,
-            "occlusion": occlusion, "doppler": [fastest, moving as f64, fastest_kind] })
+            "occlusion": occlusion, "doppler": [fastest, moving as f64, fastest_kind], "wv": weapons,
+            "fires": self.event_counts[audio_control::layout::event_kind::FIRE] })
     }
     pub fn rendering(&self) -> super::sound_output::Rendering {
         self.rendering
