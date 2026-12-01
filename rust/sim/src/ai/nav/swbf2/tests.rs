@@ -3105,10 +3105,10 @@ fn a_hull_goes_round_the_corner_of_a_barrier_across_its_way() {
 }
 
 #[test]
-fn a_soldier_touching_a_wall_steps_along_it_on_one_side_until_a_tick_without_touch() {
-    // The game's follower reads the soldier's touch (the summed normals of the walls its mover pushed it out of) once
-    // a tick and clears it. While the touch lasts it steers 5 m along the wall, on the side picked when the touch
-    // began, even when the wall's normal tilts the other way; the first tick without touch it steers at its node.
+fn a_soldier_touching_a_wall_ahead_keeps_steering_at_his_node_and_does_not_swing() {
+    // The game's path follower steers straight at the node it heads for. A soldier walking to (10, 0, 0) touches a
+    // wall almost straight ahead on every other tick, its contact tilting a hair to one side or the other: the 2004
+    // follower stepped 5 m aside along the wall, picking the side anew each time, and swung him to and fro.
     let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
     let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
     let mut world = TestWorld::new(41);
@@ -3116,20 +3116,15 @@ fn a_soldier_touching_a_wall_steps_along_it_on_one_side_until_a_tick_without_tou
     let mut h = Swbf2GroundGoto::new(nav.new_control());
     nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Straight);
     assert!(!h.failed && nav.control_following(h.control));
-    for (tick, touch) in [Some(0.02), Some(-0.02), None, Some(-0.02)].into_iter().enumerate() {
-        if let Some(tilt) = touch {
-            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, tilt));
+    for tick in 0..12 {
+        let side = if tick % 4 < 2 { 0.02 } else { -0.02 };
+        if tick % 2 == 0 {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, side));
         }
         world.time += 1. / 60.;
         let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
         let target = nav.controls[h.control].request.steering_target;
-        let read = unit.soldier.as_ref().unwrap().avoidance.unwrap();
-        assert_eq!((read.x, read.z), (0.0, 0.0), "tick {tick}: the follower clears the touch it read");
-        match tick {
-            0 | 1 => assert!((target.z - 5.0).abs() < 0.2, "tick {tick}: 5 m along the wall, the side picked first: {target:?}"),
-            2 => assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "no touch: back at the node: {target:?}"),
-            _ => assert!((target.z + 5.0).abs() < 0.2, "a new touch picks its side anew: {target:?}"),
-        }
+        assert!(target.z.abs() < 0.5 && target.x > unit.position.x, "tick {tick}: steering at the node, not aside: {target:?}");
     }
 }
 

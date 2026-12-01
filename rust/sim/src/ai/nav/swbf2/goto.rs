@@ -754,8 +754,10 @@ impl super::super::route::MapNavigation {
         world: &mut dyn Swbf2GotoWorld,
     ) -> Intent {
         self.control_attach(control, Some(unit));
-        // The follower reads the mover's touch (the summed normals of the walls it pushed the soldier out of since
-        // the last read), steps along the wall while it lasts and clears it, as the game's follower does.
+        // The path follower steers straight at its active node without wall-contact swings.
+        if let Some(s) = unit.soldier.as_mut().filter(|s| s.avoidance.is_some()) {
+            s.avoidance = Some(Vec3::default());
+        }
         self.swbf2_control_update(control, dt, unit, world);
         let (request, hold) = {
             let c = &self.controls[control];
