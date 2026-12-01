@@ -64,6 +64,7 @@ wave_crates=(
   bfe-storage
   xtask
   bfe-parity
+  bfe-vectorize
   bfe-test-gate
 )
 

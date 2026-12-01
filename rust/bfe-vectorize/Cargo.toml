@@ -1,0 +1,17 @@
+[package]
+name = "bfe-vectorize"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Turns a small HUD picture into resolution-independent shapes and draws them crisp at any size, with the same bytes out on every platform."
+
+# A plain library with no engine dependencies: the client vectorizes the player's own
+# prepared HUD pictures with it, so nothing derived from game art is ever shipped.
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[dev-dependencies]
+png = "0.18"

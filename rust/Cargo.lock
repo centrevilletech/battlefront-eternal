@@ -732,6 +732,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bfe-vectorize"
+version = "0.1.0"
+dependencies = [
+ "png",
+]
+
+[[package]]
 name = "bfe-video"
 version = "0.1.0"
 dependencies = [

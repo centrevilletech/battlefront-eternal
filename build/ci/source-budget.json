@@ -95,6 +95,10 @@
     "unsafe": 0,
     "wide": 0
   },
+  "bfe-vectorize": {
+    "unsafe": 0,
+    "wide": 0
+  },
   "bfe-video": {
     "unsafe": 0,
     "wide": 31
