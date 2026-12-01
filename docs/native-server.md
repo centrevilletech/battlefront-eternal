@@ -44,7 +44,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
 | `rotationDelayMs` | `8000` | Delay before advancing to the next rotation entry after victory |
-| `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list |
+| `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
 
 ## Identity and global bans
 
