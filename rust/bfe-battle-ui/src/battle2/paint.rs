@@ -859,11 +859,12 @@ mod line_tests {
             font.glyphs.insert(u16::try_from(u32::from(ch)).unwrap(), glyph);
         }
         let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0, gap: false };
-        let _ = write!(line, "{}", "Torpedo\r\n");
+        let _ = line.write_str("Torpedo\r\n");
         let drawn = |line: &Line<'_>| -> String { line.chars[..line.len].iter().map(|&c| char::from_u32(u32::from(c)).unwrap()).collect() };
         assert_eq!(drawn(&line), "Torpedo");
         let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0, gap: false };
-        let _ = write!(line, "{}", "Torpedo\r\nTorpedo\r\n");
+        let _ = line.write_str("Torpedo\r\n");
+        let _ = line.write_str("Torpedo\r\n");
         assert_eq!(drawn(&line), "Torpedo Torpedo");
     }
 }
