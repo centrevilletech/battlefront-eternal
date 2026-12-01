@@ -112,6 +112,9 @@ class AudioCacheTest(unittest.TestCase):
                                     ends.append((event['battle'], event['ok']))
                                     break
                         service.stdin.close()
+                        # A worker may answer only after the last battle is made: keep what the
+                        # service says until it ends.
+                        said.extend(line.strip() for line in service.stdout)
                         self.assertEqual(service.wait(60), 0)
                     finally:
                         watchdog.cancel()
