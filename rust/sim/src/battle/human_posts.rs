@@ -146,8 +146,9 @@ impl Choices {
         self.rows.iter().position(|p|p.facts.owner==team && raw(p)).or_else(||self.rows.iter().position(raw))
     }
     /// Pre-start admission fallback for a 2005 battle before ScriptPostLoad hands out opening
-    /// posts. Never picks an enemy post or a post with an empty raw point list.
-    pub fn pre_start_fallback(&self, team: f64, mut relation: impl FnMut(f64, f64) -> f64) -> Option<usize> {
+    /// posts. Every tier accepts only a post owned by `team` (never neutral, allied, or enemy)
+    /// and never picks a post with an empty raw point list.
+    pub fn pre_start_fallback(&self, team: f64) -> Option<usize> {
         let non_empty_raw = |p: &Candidate| match p.key {
             Key::Post(SpawnPost::Post(r)) => self.raw.iter().any(|raw| {
                 raw.post == r && raw.points.as_ref().is_some_and(|pts| !pts.is_empty())
@@ -161,10 +162,6 @@ impl Choices {
             _ => false,
         };
         self.rows.iter().position(|p| p.facts.owner == team && non_empty_raw(p))
-            .or_else(|| self.rows.iter().position(|p| {
-                (p.facts.owner == team || p.facts.owner == 0.0 || relation(p.facts.owner, team) >= 0.0)
-                    && non_empty_raw(p)
-            }))
             .or_else(|| self.rows.iter().position(|p| {
                 matches!(p.key, Key::Post(SpawnPost::Post(_))) && p.facts.owner == team && !has_empty_raw(p)
             }))
