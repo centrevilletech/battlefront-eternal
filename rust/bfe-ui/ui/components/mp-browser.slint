@@ -23,6 +23,9 @@ export struct BrowserRowItem {
     games: string,
     // The server asks for a password: a padlock before its name.
     locked: bool,
+    // A sponsored server's logo (the directory's, checked and decoded): drawn before its name.
+    has-logo: bool,
+    logo: image,
 }
 
 // Key/value fact pair in the `GAME INFO` inspector grid (`PLAYERS`, `PING`, `LOCATION`,
@@ -304,6 +307,17 @@ export component BrowserServerRow inherits Interaction {
                     background: root.text-ink;
                     border-radius: 1px;
                 }
+            }
+
+            // A sponsored server's logo, as tall as a line of the row and at most three times as
+            // wide, whole (a wide banner is drawn smaller rather than cut).
+            if root.item.has-logo: Image {
+                property <length> h: min(20px, parent.height - 8px);
+                height: self.h;
+                width: min(3 * self.h, self.h * root.item.logo.width / max(1, root.item.logo.height));
+                y: (parent.height - self.height) / 2;
+                source: root.item.logo;
+                image-fit: contain;
             }
 
             name-txt := Text {
@@ -673,6 +687,9 @@ export component BrowserSponsorBox inherits Rectangle {
     in property <string> sponsor-title: "";
     in property <string> sponsor-display-link: "";
     in property <string> sponsor-url: "";
+    // The sponsor's logo, shown in place of its name.
+    in property <bool> has-logo: false;
+    in property <image> logo;
     in property <bool> disabled: false;
     callback open-url(string);
 
@@ -704,7 +721,13 @@ export component BrowserSponsorBox inherits Rectangle {
             wrap: word-wrap;
         }
 
-        if root.sponsor-title != "": Text {
+        if root.has-logo: Image {
+            height: min(72px, max(24px, 0.4 * root.height));
+            source: root.logo;
+            image-fit: contain;
+        }
+
+        if !root.has-logo && root.sponsor-title != "": Text {
             text: root.sponsor-title;
             font-family: Theme.font-family;
             font-size: min(17px, max(13px, 1.8 * Theme.vh));

@@ -90,6 +90,9 @@ export global MpModel {
     in property <string> info-sponsor-title: "";
     in property <string> info-sponsor-display-link: "";
     in property <string> info-sponsor-url: "";
+    // The selected server's sponsor logo (only a server the directory sponsors).
+    in property <bool> info-has-logo: false;
+    in property <image> info-logo;
     in property <bool> spectate-enabled;
     in property <bool> join-enabled: false;
     // JOIN, or ADD BATTLEFRONT II for a server every battle of which needs a game not prepared.
@@ -879,6 +882,8 @@ export component MultiplayerScreen inherits Rectangle {
                     sponsor-title: MpModel.info-sponsor-title;
                     sponsor-display-link: MpModel.info-sponsor-display-link;
                     sponsor-url: MpModel.info-sponsor-url;
+                    has-logo: MpModel.info-has-logo;
+                    logo: MpModel.info-logo;
                     disabled: MpModel.modal-open;
                     open-url(url) => { MpModel.open-sponsor-url(url); }
                 }
