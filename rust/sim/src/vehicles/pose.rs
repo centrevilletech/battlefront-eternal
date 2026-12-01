@@ -6,7 +6,7 @@
 //! their rates, its barrels' kick, and one pass over the rig for the
 //! muzzles, eyes and riders the rest of the tick reads.
 
-use super::hull::{angle, approach, Hull, DOWN, UP};
+use super::hull::{angle, approach, Hull, UP};
 use super::VehicleWorld;
 use crate::pose::{Clip, Pose};
 use crate::rig::hull::HullRig;
