@@ -669,14 +669,26 @@ impl MapRules {
 /// sphere's centre nearer the region's shape than its radius (strictly). For a box this is the game's own
 /// test; for a cylinder and a sphere the same rule on their shapes.
 pub fn sphere_in_region(built: &BuiltRegion, c: &Vector3, r: f64) -> bool {
+    if !(r > 0.0 && r.is_finite()) {
+        return false;
+    }
     let kind = built.kind.as_ref().and_then(Value::as_str);
+    let positive = |v: f64| v > 0.0 && v.is_finite();
     if kind == Some("sphere") {
+        if !positive(built.radius) {
+            return false;
+        }
         let mut d = *c;
         d.sub(&Vector3::new(built.center.x, built.center.y, built.center.z));
         return d.length() < built.radius + r;
     }
-    let local = collision::apply_matrix4(&built.inverse.elements, [c.x, c.y, c.z]);
     let half = |i: usize| built.half.get(i).copied().unwrap_or(f64::NAN);
+    match kind {
+        Some("cylinder") => if !(positive(built.radius) && positive(half(1))) { return false; }
+        Some("box") => if !(positive(half(0)) && positive(half(1)) && positive(half(2))) { return false; }
+        _ => return false,
+    }
+    let local = collision::apply_matrix4(&built.inverse.elements, [c.x, c.y, c.z]);
     let out = |v: f64, h: f64| max(abs(v) - h, 0.0);
     let d2 = match kind {
         Some("cylinder") => { let a = out(hypot(local[0], local[2]), built.radius); let b = out(local[1], half(1)); a * a + b * b }
@@ -893,6 +905,29 @@ mod swbf2_region_tests {
         assert_eq!(r.scripted.len(), SCRIPTED_DEATH);
         assert!(!r.in_death_region(&Vector3::new(1.0, -6.0, 1.0)), "under the box and above the kill height");
         assert!(r.in_death_region(&Vector3::new(1.0, -111.0, 1.0)));
+    }
+
+    #[test]
+    fn zero_volume_regions_and_non_positive_radii_do_nothing() {
+        let r = rules(r#"{"damageRegions":[
+            {"name":"damageregion damagerate=100 personscale=1","type":"box","size":[0,0,0],"center":[0,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"box","size":[10,0,10],"center":[50,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"sphere","size":[0,0,0],"center":[100,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"cylinder","size":[5,0,5],"center":[150,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"cylinder","size":[0,10,0],"center":[200,0,0]},
+            {"name":"damageregion damagerate=30 personscale=1","type":"cylinder","size":[0,10,0.1],"center":[250,0,0]},
+            {"name":"damageregion damagerate=50 personscale=1","type":"box","size":[5,5,5],"center":[300,0,0]},
+            {"name":"damageregion damagerate=50 personscale=1","type":"cylinder","size":[5,5,0],"center":[350,0,0]},
+            {"name":"damageregion damagerate=50 personscale=1","type":"sphere","size":[0,0,5],"center":[400,0,0]}]}"#);
+        for x in [0.0, 50.0, 100.0, 150.0, 200.0] {
+            assert_eq!(r.region_damage(&Vector3::new(x, 0.0, 0.0), 0.95, 0), 0.0, "zero-volume at x={x}");
+        }
+        assert_eq!(r.region_damage(&Vector3::new(250.0, 0.0, 0.0), 0.95, 0), 30.0);
+        for x in [300.0, 350.0, 400.0] {
+            for bad_r in [-1.0, 0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(r.region_damage(&Vector3::new(x, 0.0, 0.0), bad_r, 0), 0.0, "bad radius {bad_r} at x={x}");
+            }
+        }
     }
 }
 
