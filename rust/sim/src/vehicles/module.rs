@@ -822,6 +822,7 @@ impl VehicleWorld for JsWorld<'_, '_> {
     }
 
     fn region_damage(&mut self, hull: usize, center: &Vector3, radius: f64) -> f64 { let world_ctx = &mut *self.world_ctx;
+            if world_ctx.space.is_some() { return 0.0; }
             let Some(map) = world_ctx.fleet.map.as_ref() else { return 0.0 };
             if map.damage.is_empty() { return 0.0; }
             let reference = f2::hull_reference_in(world_ctx, hull);

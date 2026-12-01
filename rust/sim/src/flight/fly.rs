@@ -32,11 +32,31 @@ impl Hull {
         for wheel in &mut self.wheels {
             wheel.previous = wheel.phase;
         }
-        if !self.alive || self.sleeping == Some(true) && !self.occupied() {
+        if !self.alive {
+            return;
+        }
+        if self.sleeping == Some(true) && !self.occupied() {
+            self.step_flyer_regions(w, dt);
             return;
         }
         self.aim_crew(dt);
         self.fly(w, dt, input, network);
+    }
+
+    fn step_flyer_regions<W: FlightWorld>(&mut self, w: &mut W, dt: f64) {
+        // A 2005 ground battle's deadly and damage regions take a craft as they take everything else.
+        if !self.alive {
+            return;
+        }
+        if w.in_script_death_region(&self.position) {
+            self.damage(w, f64::INFINITY, crate::gen::OrdnanceOwner::Null);
+        } else {
+            let center = Vector3::new(self.position.x, self.position.y + self.center.y, self.position.z);
+            let rate = w.region_damage(self.index, &center, self.bound_radius);
+            if rate > 0.0 && dt > 0.0 {
+                self.damage(w, rate * dt, crate::gen::OrdnanceOwner::Null);
+            }
+        }
     }
 
     /// Vehicle.fly.
@@ -47,6 +67,7 @@ impl Hull {
         // Nobody aboard a craft in flight: it comes down.
         if self.flight.state == Some(FlightState::Flying) && !self.occupied() {
             self.step_pilotless(w, dt);
+            self.step_flyer_regions(w, dt);
             return;
         }
         if !self.occupied() {
@@ -67,18 +88,7 @@ impl Hull {
             None => *input,
         };
         self.step_flight(w, dt, &step);
-        // A 2005 ground battle's deadly and damage regions take a craft in flight as they take everything else.
-        if self.alive {
-            if w.in_script_death_region(&self.position) {
-                self.damage(w, f64::INFINITY, crate::gen::OrdnanceOwner::Null);
-            } else {
-                let center = Vector3::new(self.position.x, self.position.y + self.center.y, self.position.z);
-                let rate = w.region_damage(self.index, &center, self.bound_radius);
-                if rate > 0.0 && dt > 0.0 {
-                    self.damage(w, rate * dt, crate::gen::OrdnanceOwner::Null);
-                }
-            }
-        }
+        self.step_flyer_regions(w, dt);
         // A bot presses the lock whenever he holds none; a person by his key.
         // (Read after the step: a crash lets the crew go.)
         let request = if self.crewed(0) && network.is_none() { self.flight.lock_id < 0.0 } else { truthy(step.target_lock) };
