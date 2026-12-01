@@ -2,30 +2,11 @@
 //! radar, messages, vehicle weapons and layer maps, must remain allocation-free.
 use bfe_render::{hud_model::*, interface::*};
 use layout::{HudCommand as C, HudState as S, HudTeam as T, HudFrame as H, HudMapDraw as M, HudPost as P, HudUnit as U, HudWeapon as W};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-struct Counter;
-static TRACK: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if TRACK.load(Ordering::Relaxed) {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        System.alloc(layout)
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        if TRACK.load(Ordering::Relaxed) {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        System.realloc(p, l, n)
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l)
-    }
-}
+// Counted on this thread only: the HUD updates and builds on the calling thread, and a count
+// over the whole process also took the test runner's own allocations, which come when its
+// thread first waits for the test, early or late with the machine's load.
 #[global_allocator]
-static ALLOCATOR: Counter = Counter;
+static ALLOCATOR: bfe_test_alloc::Counting = bfe_test_alloc::Counting::new();
 
 fn event(h: &mut HudModel, index: usize, kind: f64, a: f64, b: f64, c: f64, d: f64) {
     let _ = index;
@@ -146,8 +127,12 @@ fn complete_frames_retain_storage_and_emit_golden_geometry() {
     assert_eq!(&h.batch.mask_uv[..2], &[0., 0.]);
     h.build(0);
     assert!(h.batch.count >= initial);
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    TRACK.store(true, Ordering::Relaxed);
+    let ((), allocations) = bfe_test_alloc::measure_thread(|| frames(&mut h));
+    assert_eq!(allocations, 0, "native HUD allocated during frames");
+}
+
+/// The frames that must not allocate.
+fn frames(h: &mut HudModel) {
     for frame in 0usize..240 {
         // A slow renderer can receive many game updates and loading previews
         // before it draws. Latest-value rows stay fixed; real events are applied
@@ -165,10 +150,10 @@ fn complete_frames_retain_storage_and_emit_golden_geometry() {
             h.event(C::SHOT, 2., 1., 0.2, 0.);
         }
         for _ in 0..8 { h.update(); }
-        event(&mut h, 0, 2., 0.25 + (frame % 10) as f64 * 0.01, 0., 0., 0.);
-        event(&mut h, 1, 12., 2., 1., 0.2, 0.);
+        event(h, 0, 2., 0.25 + (frame % 10) as f64 * 0.01, 0., 0., 0.);
+        event(h, 1, 12., 2., 1., 0.2, 0.);
         if frame.is_multiple_of(20) {
-            event(&mut h, 2, 8., 1., 2., 0., 0.);
+            event(h, 2, 8., 1., 2., 0., 0.);
         }
         h.update();
         h.build(0);
@@ -187,6 +172,4 @@ fn complete_frames_retain_storage_and_emit_golden_geometry() {
         h.build(0);
         h.input[H::COVERED] = 0.;
     }
-    TRACK.store(false, Ordering::Relaxed);
-    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0, "native HUD allocated during frames");
 }

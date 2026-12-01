@@ -337,9 +337,13 @@ fn cancel_and_damage_leave_nothing_behind() {
 
 #[test]
 fn an_interrupted_import_is_cleaned_up_by_the_next_one_but_a_running_one_is_not() {
-    // Only Unix tests start programs that could hold this test's lock files open.
-    #[cfg(unix)]
-    let _quiet = crate::test_programs::STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    // The last step needs the running import's lock free the moment it is dropped, and a program
+    // that another test starts meanwhile holds that lock until it runs: this test runs alone.
+    if !crate::test_programs::alone(
+        "pack::tests::an_interrupted_import_is_cleaned_up_by_the_next_one_but_a_running_one_is_not",
+    ) {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let tools = tools_dir(&tmp.path().join("tools"), 8);
     let content = tmp.path().join("content");

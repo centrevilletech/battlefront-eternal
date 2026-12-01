@@ -21,5 +21,5 @@ pub mod settings;
 pub mod steam;
 pub mod swbf2_tree;
 pub mod update;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod test_programs;

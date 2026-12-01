@@ -9,12 +9,11 @@ cd "${repo_root}"
 
 manifest="rust/Cargo.toml"
 
-# Line tables keep file and line in a panic's backtrace at a fraction of the size of full
-# debug information. With full debug information this job's build folder, which the checks
-# cache, packed to 10.9 GB: more than GitHub keeps for all of the repository's caches (10 GB),
-# so each save evicted every other job's cache.
-export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
-export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-line-tables-only}"
+# No debug information, and on a hosted runner the large compiles one at a time (the client's
+# library and its tests side by side ended the runner): build/ci/memory.sh.
+. build/ci/memory.sh
+fit_the_build_in_memory
+trap stop_watching_memory EXIT
 
 # Flip this to 1 after the one formatting commit (build/ci/format.sh).
 BFE_CI_STRICT_FMT="${BFE_CI_STRICT_FMT:-0}"
@@ -137,10 +136,7 @@ for crate in "${base_test_crates[@]}" "${present_wave_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
 
-# One build job and no debug information: the client's library and its unit test are compiled as
-# two crates, each needing about half a hosted runner's memory, and side by side they end the runner.
-CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
-  cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
+cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
 
 # The script runtime must give the same bits with the optimizer on: its tests run in
 # release as well (exceptional arithmetic, the differential corpus, hostile bounds).
@@ -152,7 +148,7 @@ fi
 echo "==> Step 4: Native audio null-device test (ALSA null plugin)"
 alsa_conf="$(mktemp "${TMPDIR:-/tmp}/bfe-alsa-null.XXXXXX")"
 smoke_tmp="$(mktemp -d "${TMPDIR:-/tmp}/bfe-ci-smoke.XXXXXX")"
-trap 'rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
+trap 'stop_watching_memory; rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
 cat > "${alsa_conf}" <<'EOF'
 </usr/share/alsa/alsa.conf>
 pcm.!default {
@@ -168,9 +164,11 @@ pcm.!default {
 }
 EOF
 
+# The same packages as step 3, so that cargo runs what that step built: for bfe-client alone it
+# picks other features and builds the client again. Only bfe-client has a test named audio.
 ALSA_CONFIG_PATH="${alsa_conf}" \
 BFE_AUDIO_NULL=1 \
-  cargo test --manifest-path "${manifest}" --locked -p bfe-client \
+  cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" \
     --test audio -- --ignored --nocapture
 
 echo "==> Step 5: Dedicated server startup smoke"
