@@ -7,11 +7,10 @@ each battle's original mix exactly or as a spatial sound stage up to 7.1.4
 and on headphones. Instant Action against bots and online battles on
 dedicated servers, on Windows, Linux (x64 and ARM64) and macOS.
 
-> **Battlefront II is playable.** 87 of the 2005 game's 89 Instant Action
+> **Battlefront II is playable.** All 89 of the 2005 game's Instant Action
 > missions on all 24 maps, with heroes, vehicles, Space battles and online
-> play. The two held back are Polis Massa's Conquest in both eras; the
-> [known gaps](#known-gaps-in-battlefront-ii) are listed below. Reports of
-> anything that does not match the 2005 game are very welcome
+> play. The [known gaps](#known-gaps-in-battlefront-ii) are listed below.
+> Reports of anything that does not match the 2005 game are very welcome
 > ([how to report](CONTRIBUTING.md)).
 
 You bring the games: no original game files are included in this repository
@@ -161,7 +160,7 @@ or on a server, can mix battles from both.
 
 ### Star Wars: Battlefront II (2005)
 
-- **87 of 89 missions on 24 maps.** Every map of the 2005 game, ground and Space,
+- **All 89 missions on 24 maps.** Every map of the 2005 game, ground and Space,
   in Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space
   Assault, by the 2005 game's own mission scripts.
 - **Heroes and villains.** Play as a hero in Hero Assault, or earn one in the
@@ -201,7 +200,7 @@ or on a server, can mix battles from both.
 | Mustafar | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Mygeeto | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Naboo | Conquest, 2-flag CTF, Hunt | Conquest, 2-flag CTF |
-| Polis Massa | 2-flag CTF | 2-flag CTF |
+| Polis Massa | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Tantive IV | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
 | Utapau | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
 | Yavin 4 | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
@@ -214,17 +213,15 @@ or on a server, can mix battles from both.
 
 ### Known gaps in Battlefront II
 
-- **Two missions are held back.** Polis Massa Conquest, in both eras: its
-  bots take command posts and the battle ends by its own rules, but in bot
-  battles the attacking army won 47 of 48 and the defenders took a post in
-  only about half of them. Polis Massa's two-flag CTF plays in both eras.
 - **Bots.** Bots still stand around more on some maps: in 15-minute bot
   battles about half the time on Naboo's Conquest, about 40% on Jabba's
   Palace and about a third on Mustafar and Tantive IV. No hour-long bot
   battle of two-flag CTF on Mygeeto reached the five captures that end it
   (four at most), and in 15-minute bot battles of Space one-flag CTF the bots
   never captured the flag; players can capture flags on every map offering
-  the mode.
+  the mode. On Polis Massa's Conquest the attacking army won 47 of 48 bot
+  battles; a bot battle of the 2005 game itself went the same way (the CIS
+  won in about nine minutes).
 - **Sound and look.** Some mission sounds are still missing. The shield
   generator's glass tank in the capital ship rooms is brighter than in the
   2005 game.
