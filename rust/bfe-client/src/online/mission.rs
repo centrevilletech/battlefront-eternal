@@ -215,6 +215,11 @@ impl Mission {
     /// battlefield: the seconds left on his countdown while it runs, None while
     /// he is inside. `observe` sets it from the leaving state of his roster
     /// slot (`own_soldier_leaving`).
+    /// The medal bonuses the player in roster place `slot` holds, as last published (a bit each).
+    pub fn bonus_of(&self, slot: usize) -> u16 {
+        self.tallies.get(slot).copied().flatten().map_or(0, |tally| tally.bonus)
+    }
+
     pub fn set_own_leaving(&mut self, seconds_left: Option<f32>) {
         self.own_leaving = seconds_left.filter(|s| s.is_finite() && *s >= 0.);
     }

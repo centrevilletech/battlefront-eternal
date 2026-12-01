@@ -1170,6 +1170,10 @@ impl Replay {
             }
             self.class = r.own.class;
         }
+        // Endurance's bonus, as the server last published his row: his energy comes back as fast
+        // as the authority's.
+        let bonus = r.mission.as_ref().zip(r.roster.local).map_or(0, |(mission, slot)| mission.bonus_of(slot));
+        self.owner.set_swbf2_endurance(bonus & 1 << 6 != 0);
         Ok(true)
     }
 }
