@@ -315,7 +315,10 @@ pub fn draw_loading2<'a>(
     let pulse = blink(time, show.blink_rate);
     let panel = TipPanel::new([w, h], show.border, bar.height, show.wide_tip);
     let tip_font = lettering.as_ref().map_or(&fonts.small, |text| text.tip);
-    let scale = panel.bitmap_scale(tip_font);
+    // The prepared line ends are measured in the 2005 game's small font: a wider
+    // font shrinks the tip until its longest line stays inside the panel.
+    let widest = show.tip.iter().map(|line| tip_font.width(line, 1., 0.)).fold(1_f64, f64::max);
+    let scale = panel.bitmap_scale(tip_font).min(panel.text_width() / widest);
     let line_height = tip_font.height + lettering.as_ref().map_or(2., |text| text.tip_leading);
     let needed = if lettering.is_some() {
         line_height * scale * show.tip.len() as f64

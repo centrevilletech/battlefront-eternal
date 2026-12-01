@@ -22,6 +22,8 @@ use bfe_render::interface::{
 
 /// The widest the loading word runs on the disk, in disk units.
 const DISK_WORD_WIDTH: f64 = 190.;
+/// Behind the 2005 look's lettering where it lies over the 2004 screen's picture.
+const SHADOW: [f64; 4] = [0., 0., 0., 0.85];
 
 /// The `ShellTextures::by_name` key of load.lvl's simple backdrop.
 pub const LOADING_BACKDROP: &str = "load_simple_backdrop";
@@ -191,7 +193,10 @@ pub fn draw_loading<'a>(
         units[0] = font_pixels * fit * sx;
         units[5] = font_pixels * fit * sy;
         let at = mul(translate(full_m, name_pos::X, top, 0.), units);
-        text.title.draw(batch, at, 0., 0., name, text.title_colour, 0, 1., 0., 0.);
+        // Over the picture, not the 2005 screen's black band: a shadow keeps it readable.
+        for (offset, colour) in [(1., SHADOW), (0., text.title_colour)] {
+            text.title.draw(batch, at, offset, offset, name, colour, 0, 1., 0., 0.);
+        }
     }
     if look == LookId::Bf1 && (state.phase != loading::LoadingPhase::Hold || shown.is_none()) {
         let top = name_pos::TOP * height + name_pos::Y;
@@ -329,18 +334,11 @@ pub fn draw_loading<'a>(
         let size = font_pixels / dp.unit.max(1e-6);
         let size = size.min(DISK_WORD_WIDTH / text.word.width(word, 1., 0.).max(1.));
         let text_m = scale(rotate_z(disk_m, disk::TEXT_DEG.to_radians()), size);
-        text.word.draw(
-            batch,
-            text_m,
-            0.,
-            -text.word.height * 0.5,
-            word,
-            text.word_colour(blink(spin, 1.)),
-            2,
-            1.,
-            0.,
-            0.,
-        );
+        let lit = text.word_colour(blink(spin, 1.));
+        for (offset, colour) in [(1., SHADOW), (0., lit)] {
+            let y = offset - text.word.height * 0.5;
+            text.word.draw(batch, text_m, offset, y, word, colour, 2, 1., 0., 0.);
+        }
     }
     if look == LookId::Bf1 {
         let text_m = rotate_z(disk_m, disk::TEXT_DEG.to_radians());

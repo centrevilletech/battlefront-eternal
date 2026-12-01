@@ -428,6 +428,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tip_wrapped_for_a_narrower_font_stays_inside_its_panel() {
+        // 60 characters of the test font are 600 units, the panel's text 364.
+        let lines = vec![vec![u16::from(b'x'); 60]; 3];
+        let show = BackdropDraw { tip: &lines, border: [12., 12.], ..backdrop() };
+        let (shell, later) = (fonts(OLD), fonts(LATER));
+        for (look, page) in [(LookId::Bf1, OLD + 1), (LookId::Bf2, LATER + 1)] {
+            let mut batch = Batch::new();
+            let placed = draw_loading2(&mut batch, &shell, &show, "", "", skin(look, &later), 800., 600.);
+            let tip = batch.draws.iter().find(|d| d.texture == page).unwrap();
+            assert_eq!(tip.count, 180 * 6, "{look:?}");
+            let [x, _, width, _] = placed.tip.map(f64::from);
+            let first = tip.first / 6 * 12;
+            for &at in batch.position[first..first + 180 * 12].iter().step_by(3) {
+                let at = (f64::from(at) + 512.) / 1024.;
+                assert!(at >= x - 1e-5 && at <= x + width + 1e-5, "{look:?} {at}");
+            }
+        }
+    }
+
+    #[test]
     fn a_long_name_stays_inside_the_margins() {
         let (shell, later) = (fonts(OLD), fonts(LATER));
         let name = "Ein sehr langer Kartenname ".repeat(8);
