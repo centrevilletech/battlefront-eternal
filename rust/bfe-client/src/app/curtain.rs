@@ -8,6 +8,9 @@
 pub(super) const CLOSE: f64 = 0.5;
 /// Seconds the next screen takes to come up out of black.
 pub(super) const OPEN: f64 = 0.5;
+/// Seconds a join's loading screen stays black at most while its server has not named the
+/// battle; after that the neutral backdrop shows.
+pub(super) const UNNAMED: f64 = 4.;
 
 /// How black the window is: 0 clear, 1 black.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

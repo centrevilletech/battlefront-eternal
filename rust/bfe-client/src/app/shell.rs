@@ -1665,6 +1665,18 @@ impl ShellHost {
     /// Shows `map_id`'s planet on a loading screen already under way, once an online server has
     /// said which battle it runs. The loading clock and its sounds carry on, so the screen keeps
     /// its fixed length.
+    /// An online join whose server has not yet said which battle it runs: the window stays black
+    /// (the battle may be the other game's, with a loading screen of its own).
+    pub(crate) fn loading_map_unknown(&self) -> bool {
+        self.loading_map.as_deref() == Some("")
+    }
+
+    /// The server's battle is known, though its own loading screen could not be shown: the one
+    /// up stays, in sight.
+    pub(crate) fn name_loading_map(&mut self, map_id: &str) {
+        self.loading_map = Some(map_id.to_string());
+    }
+
     pub fn retarget_map_loading(&mut self, map_id: &str) {
         if self.stage_map.as_ref().is_some_and(|(id, _)| id == map_id) {
             return;
@@ -1709,8 +1721,12 @@ impl ShellHost {
                 self.app.settings.interface_volume,
             );
             mixer.fade_bus("shellmusic", 0., 0.1);
-            let start = mixer.current_time() + bfe_shell::loading::LEAD;
-            mixer.schedule_loading_plan(&sounds, start);
+            // An online join before the server has named its battle: no planet sounds yet (the
+            // battle may be the other game's); they start with the named map's screen.
+            if !map_id.is_empty() {
+                let start = mixer.current_time() + bfe_shell::loading::LEAD;
+                mixer.schedule_loading_plan(&sounds, start);
+            }
         }
         self.battle_loading_started = Instant::now();
         eprintln!(

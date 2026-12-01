@@ -3480,6 +3480,11 @@ impl StandaloneWindowApp {
                     let frame = if let Some(shell) = &mut self.shell {
                         if let Some((family, map)) = work.map.take() {
                             match family {
+                                // First named now (a join): the planet screen from its start, with
+                                // its sounds, out of black.
+                                bfe_family::GameFamily::Swbf1 if shell.loading_map_unknown() => {
+                                    shell.prepare_map_loading(&map, &self.audio_router)
+                                }
                                 bfe_family::GameFamily::Swbf1 => shell.retarget_map_loading(&map),
                                 // A client without the 2005 game's data (one that sits the battle
                                 // out) keeps the loading screen it shows: the sit-out needs none.
@@ -3492,6 +3497,7 @@ impl StandaloneWindowApp {
                                     };
                                     if let Some(error) = failed {
                                         eprintln!("battle loading: no Battlefront II loading screen here ({error}); the current one stays");
+                                        shell.name_loading_map(&map);
                                     }
                                 }
                             }
@@ -3501,8 +3507,11 @@ impl StandaloneWindowApp {
                         let fades = self.gate.is_none() && self.platform_smoke.is_none();
                         let ready = work.ready();
                         let left = shell.battle_loading_left();
+                        // A join stays black until the server names its battle (a 2005 battle showed the
+                        // 2004 backdrop for a moment), for a few seconds at most.
+                        let unknown = shell.loading_map_unknown() && shell.loading_time < curtain::UNNAMED;
                         if fades {
-                            self.curtain.step(ready && left < curtain::CLOSE, elapsed_dt);
+                            self.curtain.step(unknown || (ready && left < curtain::CLOSE), elapsed_dt);
                             if left >= 0. {
                                 self.curtain.at_least(curtain::Curtain::loading_end(left, ready));
                             }
