@@ -1250,6 +1250,8 @@ pub struct BattleController {
     pub was_alive: bool,
     /// The player died and the spawn screen has not reopened for it yet.
     pub death_screen_pending: bool,
+    /// This window shows the battle as over (the bench's `end=`).
+    forced_end: bool,
     /// The deathCamera setting as last read (`"classic"` or `"enhanced"`).
     death_classic: bool,
     /// The field of view settings as last read: the player's lens and whether
@@ -2056,6 +2058,7 @@ impl BattleController {
             seek_receiver: None,
             was_alive: false,
             death_screen_pending: false,
+            forced_end: false,
             death_classic: false,
             lens: bfe_presentation::cameras::lens::Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
@@ -2288,11 +2291,7 @@ impl BattleController {
     /// Marks a 2004 battle as over for this window only, so its end screens can be captured
     /// without playing a whole battle (`BFE_BENCH` `end=SECONDS`).
     pub(super) fn force_victory(&mut self) {
-        if let Some(replicas) = &mut self.scene.online {
-            replicas.hud.over = true;
-            replicas.hud.game_over = true;
-            replicas.hud.finished = true;
-        }
+        self.forced_end = true;
     }
 
     /// Dispatches any queued [`PendingSpawnChoice`] or suicide request from [`LiveSpawnPort`]
@@ -3248,6 +3247,11 @@ impl BattleController {
                 receiver.own.id,
                 receiver.own.generation,
             );
+        }
+        if let Some(replicas) = self.scene.online.as_mut().filter(|_| self.forced_end) {
+            replicas.hud.over = true;
+            replicas.hud.game_over = true;
+            replicas.hud.finished = true;
         }
         let (own_alive, own_dead, own_removed, game_over) = match &self.authority {
             BattleAuthority::InstantAction { receiver, .. } => {
