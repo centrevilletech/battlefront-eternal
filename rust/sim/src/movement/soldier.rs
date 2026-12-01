@@ -295,8 +295,8 @@ const PRONE_STEP: f64 = 0.1375;
 const SLACK: f64 = 0.02;
 const STAND_CLEAR: [f64; 2] = [0.55, 1.35];
 const STEP_HEIGHT: f64 = 0.45;
-/// The least normal height of a face a 2005 soldier steps up onto (about 18 degrees).
-const SWBF2_STEP_TREAD: f64 = 0.95;
+/// Headroom above STEP_HEIGHT for the 2005 tread probe to hit an upward-sloped tread.
+const SWBF2_STEP_PROBE_MARGIN: f64 = 0.25;
 const GROUND_SNAP: f64 = 0.25;
 
 fn parts_of(posture: Posture) -> &'static [Part] {
@@ -385,6 +385,9 @@ pub enum Rest {
 pub struct Mover {
     pub world: usize,
     family: GameFamily,
+    /// The game whose step-up rule `step_up` follows: the mover's own, unless a
+    /// probe that drives like one game stands for a body of the other.
+    pub step_family: GameFamily,
     // The class (Soldier's constructor).
     pub max_speed: f64,
     pub max_strafe: f64,
@@ -429,6 +432,9 @@ pub struct Mover {
     step_velocity: V3,
     step_resolved: V3,
     step_blocked: bool,
+    step_block_point: V3,
+    step_block_normal: V3,
+    step_block_dot: f64,
     pub rest: Option<Rest>,
 }
 
@@ -441,6 +447,7 @@ impl Mover {
         Mover {
             world,
             family,
+            step_family: family,
             max_speed: 9.0,
             max_strafe: 7.0,
             max_jump: 8.0,
@@ -480,6 +487,9 @@ impl Mover {
             step_velocity: V3::ZERO,
             step_resolved: V3::ZERO,
             step_blocked: false,
+            step_block_point: V3::ZERO,
+            step_block_normal: V3::ZERO,
+            step_block_dot: 0.0,
             rest: None,
         }
     }
@@ -870,6 +880,7 @@ impl Mover {
             while i < count {
                 self.step_start = self.position;
                 self.step_blocked = false;
+                self.step_block_dot = 0.0;
                 self.step_velocity = self.velocity;
                 let motion = self.motion;
                 self.position.add(motion);
@@ -926,33 +937,71 @@ impl Mover {
         }
         // parts.find(part => part.role === "lower"): stand and crouch alone step.
         let Some(lower) = parts.iter().find(|part| part.role == Role::Lower) else { return };
-        let origin = V3::new(
-            self.step_target.x + trig.sin1 * lower.z + dx / distance * lower.r,
-            self.step_start.y + STEP_HEIGHT + SLACK,
-            self.step_target.z + trig.cos1 * lower.z + dz / distance * lower.r,
-        );
-        let Some(hit) = scene.cast(origin, V3::new(0.0, -1.0, 0.0), STEP_HEIGHT + SLACK) else { return };
-        // 2005: a step is taken onto a tread, a face within about 18 degrees
-        // of level, at its height under the feet (its face carried back from
-        // the point found ahead). A ramp's faces are left to the body sphere,
-        // which slides up them by itself, so where two faces of a turning ramp
-        // meet (Jabba's Palace's staircases) the body is not lifted to the
-        // slope ahead of it for a tick and dropped back the next. The 2004
-        // maps' staircases show no such lift; they keep the walkable test and
-        // the point's own height.
-        let swbf2 = self.family == GameFamily::Swbf2;
-        if hit.normal.y <= if swbf2 { SWBF2_STEP_TREAD } else { GROUND_NORMAL } {
-            return;
-        }
-        let height = if swbf2 {
-            hit.point.y
-                + (hit.normal.x * (hit.point.x - self.step_target.x) + hit.normal.z * (hit.point.z - self.step_target.z))
-                    / hit.normal.y
+        let swbf2 = self.step_family == GameFamily::Swbf2;
+        let (height, max_rise) = if swbf2 {
+            // 2005: only a blocking contact (normal.y <= GROUND_NORMAL or
+            // surface.y <= GROUND_NORMAL) enters here, so walkable ramp faces
+            // and creases are left to the body sphere. Probe straight down just
+            // past that blocking edge along its inward horizontal normal, check
+            // open air between the body and the probe so a tall thin wall
+            // cannot borrow a floor beyond it, and evaluate the tread plane at
+            // the blocking edge so sloped treads (up to walkable angle) climb
+            // without uphill bobbing.
+            let mut ix = -self.step_block_normal.x;
+            let mut iz = -self.step_block_normal.z;
+            let ilen = js_hypot2(ix, iz);
+            if ilen > 1e-5 {
+                ix /= ilen;
+                iz /= ilen;
+            } else {
+                ix = dx / distance;
+                iz = dz / distance;
+            }
+            let cast_y = self.step_start.y + STEP_HEIGHT + SWBF2_STEP_PROBE_MARGIN;
+            let cast_len = STEP_HEIGHT + SWBF2_STEP_PROBE_MARGIN;
+            let down = V3::new(0.0, -1.0, 0.0);
+            let mut found = None;
+            for ahead in [0.05, 0.20] {
+                let px = self.step_block_point.x + ix * ahead;
+                let pz = self.step_block_point.z + iz * ahead;
+                if let Some(h) = scene.cast(V3::new(px, cast_y, pz), down, cast_len) {
+                    if h.normal.y > GROUND_NORMAL {
+                        found = Some((px, pz, h));
+                        break;
+                    }
+                }
+            }
+            let Some((px, pz, hit)) = found else { return };
+            let edge_y = hit.point.y
+                + (hit.normal.x * (hit.point.x - self.step_block_point.x)
+                    + hit.normal.z * (hit.point.z - self.step_block_point.z))
+                    / hit.normal.y;
+            let cx = self.step_target.x + trig.sin1 * lower.z;
+            let cz = self.step_target.z + trig.cos1 * lower.z;
+            let rx = px - cx;
+            let rz = pz - cz;
+            let rlen = js_hypot2(rx, rz);
+            if rlen > 1e-5 {
+                let clear_y = js_max(hit.point.y, edge_y) + 0.05;
+                if scene.cast(V3::new(cx, clear_y, cz), V3::new(rx / rlen, 0.0, rz / rlen), rlen).is_some() {
+                    return;
+                }
+            }
+            (edge_y, STEP_HEIGHT + SLACK * 0.25)
         } else {
-            hit.point.y
+            let origin = V3::new(
+                self.step_target.x + trig.sin1 * lower.z + dx / distance * lower.r,
+                self.step_start.y + STEP_HEIGHT + SLACK,
+                self.step_target.z + trig.cos1 * lower.z + dz / distance * lower.r,
+            );
+            let Some(hit) = scene.cast(origin, V3::new(0.0, -1.0, 0.0), STEP_HEIGHT + SLACK) else { return };
+            if hit.normal.y <= GROUND_NORMAL {
+                return;
+            }
+            (hit.point.y, STEP_HEIGHT)
         };
         let rise = height - self.step_start.y;
-        if rise <= SLACK || rise > STEP_HEIGHT {
+        if rise <= SLACK || rise > max_rise {
             return;
         }
         self.step_resolved = self.position;
@@ -1023,7 +1072,8 @@ impl Mover {
             if sink < 0.0 || sink > 2.0 * part.r {
                 continue;
             }
-            self.contact(part, normal, sink * normal.y, normal, true, Some(Kind::Terrain), trig);
+            let point = V3::new(c.x - normal.x * part.r, height, c.z - normal.z * part.r);
+            self.contact(part, normal, sink * normal.y, normal, true, Some(Kind::Terrain), trig, point);
         }
     }
 
@@ -1074,7 +1124,7 @@ impl Mover {
                 if contact_normal.y.abs() < 0.3 {
                     self.avoidance.add(contact_normal);
                 }
-                self.contact(part, contact_normal, part.r - distance, surface, false, if moving { None } else { Some(Kind::Building) }, trig);
+                self.contact(part, contact_normal, part.r - distance, surface, false, if moving { None } else { Some(Kind::Building) }, trig, point);
                 c.add(V3::sub(self.position, before));
             }
         }
@@ -1084,7 +1134,7 @@ impl Mover {
     /// caller passed the same vector as n and surface (the terrain's), which
     /// the JavaScript's `support !== n` tells apart from an equal one.
     #[allow(clippy::too_many_arguments)]
-    fn contact(&mut self, part: &Part, n: V3, depth: f64, surface: V3, surface_is_n: bool, kind: Option<Kind>, trig: &Trig) {
+    fn contact(&mut self, part: &Part, n: V3, depth: f64, surface: V3, surface_is_n: bool, kind: Option<Kind>, trig: &Trig, point: V3) {
         let vn = self.velocity.dot(n);
         let mut push = n;
         let mut clip = n;
@@ -1093,12 +1143,22 @@ impl Mover {
         if part.role == Role::Lower && surface_supports && !surface_is_n {
             clip = support;
         }
-        if part.role == Role::Lower
-            && n.y >= 0.0
-            && (surface.y <= GROUND_NORMAL || n.dot(surface) < 0.98)
-            && n.x * self.motion.x + n.z * self.motion.z < -1e-5
-        {
-            self.step_blocked = true;
+        if part.role == Role::Lower && n.y >= 0.0 {
+            let oppose = n.x * self.motion.x + n.z * self.motion.z;
+            if oppose < -1e-5 {
+                if self.step_family == GameFamily::Swbf2 {
+                    if n.y <= GROUND_NORMAL || surface.y <= GROUND_NORMAL {
+                        self.step_blocked = true;
+                        if oppose < self.step_block_dot {
+                            self.step_block_dot = oppose;
+                            self.step_block_point = point;
+                            self.step_block_normal = n;
+                        }
+                    }
+                } else if surface.y <= GROUND_NORMAL || n.dot(surface) < 0.98 {
+                    self.step_blocked = true;
+                }
+            }
         }
         let mut d = depth;
         if self.posture == Posture::Prone && self.air == Air::None {
