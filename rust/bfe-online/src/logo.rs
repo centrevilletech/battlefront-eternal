@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 use ureq::config::Config;
 
@@ -27,6 +27,13 @@ const READ_LIMIT: u32 = LOGO_MAX_BYTES as u32 + 1;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 // A logo that failed is asked for again only after this long.
 const RETRY_AFTER: Duration = Duration::from_secs(300);
+// Bounds on what logos may take: files and bytes kept on disk, logos waiting to load, failures
+// remembered, and decoded logos held for drawing.
+const CACHE_MAX_FILES: usize = 64;
+const CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PENDING: usize = 64;
+const MAX_FAILED: usize = 256;
+pub const SHELF_MAX: usize = 64;
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
 // A decoded logo: 8-bit RGBA rows, top first.
@@ -138,7 +145,37 @@ impl LogoCache {
         std::fs::create_dir_all(&self.dir)?;
         let part = self.dir.join(format!("{hash}.part"));
         std::fs::write(&part, bytes)?;
-        std::fs::rename(&part, self.path(hash))
+        std::fs::rename(&part, self.path(hash))?;
+        self.prune(hash);
+        Ok(())
+    }
+
+    // Keeps at most `CACHE_MAX_FILES` logos and `CACHE_MAX_BYTES` on disk, the newest first (the
+    // one just stored always stays); anything else in the folder is removed.
+    fn prune(&self, keep: &str) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
+        let mut logos = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            let Some(hash) = name.strip_suffix(".png").filter(|h| is_logo_hash(h)) else {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else { continue };
+            let when = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            logos.push((hash == keep, when, meta.len(), path));
+        }
+        // The kept one first, then the newest.
+        logos.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        let (mut files, mut bytes) = (0usize, 0usize);
+        for (_, _, len, path) in logos {
+            files += 1;
+            bytes = bytes.saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
+            if files > CACHE_MAX_FILES || (files > 1 && bytes > CACHE_MAX_BYTES) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -188,7 +225,7 @@ pub fn fetch_logo(directory: &str, hash: &str) -> Result<Vec<u8>, String> {
 // Loads logos on a thread of its own: the disk copy first, else the directory, then decodes.
 // The interface asks with `want` and takes finished ones with `poll`; it never waits.
 pub struct LogoLoader {
-    requests: Sender<(String, String)>,
+    requests: SyncSender<(String, String)>,
     results: Receiver<(String, Result<Logo, String>)>,
     asked: HashSet<String>,
     failed: HashMap<String, Instant>,
@@ -205,7 +242,8 @@ impl LogoLoader {
         cache_dir: PathBuf,
         fetch: fn(&str, &str) -> Result<Vec<u8>, String>,
     ) -> std::io::Result<Self> {
-        let (requests, inbox) = mpsc::channel::<(String, String)>();
+        // At most `MAX_PENDING` waiting: the interface never asks for more than that at once.
+        let (requests, inbox) = mpsc::sync_channel::<(String, String)>(MAX_PENDING);
         let (outbox, results) = mpsc::channel();
         std::thread::Builder::new().name("bfe-logos".into()).spawn(move || {
             let cache = LogoCache::new(cache_dir);
@@ -235,8 +273,29 @@ impl LogoLoader {
         if self.failed.get(hash).is_some_and(|at| at.elapsed() < RETRY_AFTER) {
             return;
         }
+        // A full queue takes nothing more; the logo is asked for again once there is room.
+        if self.asked.len() >= MAX_PENDING || self.requests.try_send((directory.to_string(), hash.to_string())).is_err() {
+            return;
+        }
         self.asked.insert(hash.to_string());
-        let _ = self.requests.send((directory.to_string(), hash.to_string()));
+    }
+
+    // How many logos are asked for and not back yet.
+    pub fn pending(&self) -> usize {
+        self.asked.len()
+    }
+
+    // Remembers a failure, keeping at most `MAX_FAILED`: those past their wait go first, then the
+    // oldest.
+    fn remember_failure(&mut self, hash: &str) {
+        if self.failed.len() >= MAX_FAILED {
+            self.failed.retain(|_, at| at.elapsed() < RETRY_AFTER);
+        }
+        while self.failed.len() >= MAX_FAILED {
+            let Some(oldest) = self.failed.iter().min_by_key(|(_, at)| **at).map(|(h, _)| h.clone()) else { break };
+            self.failed.remove(&oldest);
+        }
+        self.failed.insert(hash.to_string(), Instant::now());
     }
 
     // Logos finished since the last call (a failed one comes back as `Err`, and is asked for
@@ -246,12 +305,56 @@ impl LogoLoader {
         for (hash, result) in &done {
             self.asked.remove(hash);
             if result.is_err() {
-                self.failed.insert(hash.clone(), Instant::now());
+                self.remember_failure(hash);
             } else {
                 self.failed.remove(hash);
             }
         }
         done
+    }
+}
+
+// Decoded logos held for drawing: at most `SHELF_MAX`, only those of servers still listed. When
+// more sponsored servers are listed than it holds, the extra ones are simply not drawn (and not
+// asked for), so the shelf never empties and refills in a loop.
+pub struct LogoShelf<T> {
+    held: HashMap<String, T>,
+}
+
+impl<T: Clone> Default for LogoShelf<T> {
+    fn default() -> Self {
+        Self { held: HashMap::new() }
+    }
+}
+
+impl<T: Clone> LogoShelf<T> {
+    // Lets go of the logos no listed server names any more.
+    pub fn keep_listed(&mut self, listed: &HashSet<&str>) {
+        self.held.retain(|hash, _| listed.contains(hash.as_str()));
+    }
+
+    pub fn get(&self, hash: &str) -> Option<T> {
+        self.held.get(hash).cloned()
+    }
+
+    // Whether one more logo may be asked for, with `pending` already on their way.
+    pub fn has_room(&self, pending: usize) -> bool {
+        self.held.len() + pending < SHELF_MAX
+    }
+
+    // Holds a loaded logo if there is room.
+    pub fn insert(&mut self, hash: String, logo: T) {
+        if self.held.len() < SHELF_MAX || self.held.contains_key(&hash) {
+            self.held.insert(hash, logo);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 }
 
@@ -459,6 +562,42 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(loader.failed.len() <= 256, "{} failures kept", loader.failed.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    static FETCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static PICTURES: std::sync::OnceLock<HashMap<String, Vec<u8>>> = std::sync::OnceLock::new();
+
+    #[test]
+    fn more_listed_logos_than_the_shelf_holds_are_each_asked_for_once() {
+        fn counted(_: &str, hash: &str) -> Result<Vec<u8>, String> {
+            FETCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            PICTURES.get().and_then(|p| p.get(hash).cloned()).ok_or_else(|| "unknown".to_string())
+        }
+        let pictures: HashMap<String, Vec<u8>> = (0..100u32).map(|i| png(1 + i, 2, png::ColorType::Rgb)).map(|b| (sha256_hex(&b), b)).collect();
+        let listed: Vec<String> = pictures.keys().cloned().collect();
+        PICTURES.set(pictures).unwrap();
+        let dir = temp("shelf");
+        let mut loader = LogoLoader::start_with(dir.clone(), counted).unwrap();
+        let mut shelf: LogoShelf<u32> = LogoShelf::default();
+        let names: HashSet<&str> = listed.iter().map(String::as_str).collect();
+        // Frames of the browser: keep the listed, ask for what is missing while there is room, take results.
+        for _ in 0..400 {
+            shelf.keep_listed(&names);
+            for hash in &listed {
+                if shelf.get(hash).is_none() && shelf.has_room(loader.pending()) {
+                    loader.want("https://directory.example", hash);
+                }
+            }
+            for (hash, result) in loader.poll() {
+                if let Ok(logo) = result {
+                    shelf.insert(hash, logo.width);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(shelf.len(), SHELF_MAX);
+        assert_eq!(FETCHES.load(std::sync::atomic::Ordering::SeqCst) as usize, SHELF_MAX, "each fetched once, no refill loop");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
