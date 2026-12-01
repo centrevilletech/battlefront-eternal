@@ -8,6 +8,7 @@ New: Water in Jabba's Palace and on Kamino's sea with wading sounds and splashes
 New: Enhanced Battlefront II blasts throw pieces and leave smouldering wrecks
 New: Real place names and capture notices for Battlefront II command posts
 New: A countdown to your next spawn wave in online Battlefront II battles
+Fixed: Battlefront II copies in French and other languages now import; menu movies are optional
 Fixed: The clone commander's chain gun can now be heard spinning up and firing
 Fixed: Soldiers' feet stay on the ground while standing still
 Fixed: Manned Battlefront II turrets show their weapon, reticle, health and minimap
