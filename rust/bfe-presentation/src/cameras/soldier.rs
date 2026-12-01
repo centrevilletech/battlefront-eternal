@@ -290,7 +290,9 @@ impl Soldier {
                 if left.length_sq() > 100.0 {
                     V::new(0.0, 0.0, 0.0)
                 } else {
-                    V::new(left.x * k, left.y.min(0.0) * k, left.z * k)
+                    // Never above him: only a lag below his feet is kept.
+                    let below = if left.y < 0.0 { left.y } else { 0.0 };
+                    V::new(left.x * k, below * k, left.z * k)
                 }
             } else {
                 let (sin, cos) = (M::sin(input.yaw), M::cos(input.yaw));
