@@ -976,7 +976,7 @@ impl SpaceClientData {
             return None;
         }
         let swbf2 = battle.swbf2.as_ref()?;
-        if swbf2.map_admission.has_terrain || swbf2.map_admission.vehicle_pack.is_none() {
+        if swbf2.map_admission.has_terrain {
             return None;
         }
         let bounds = build_space_bounds(battle);
@@ -6303,5 +6303,88 @@ pub(crate) mod tests {
             w.space().unwrap().state_digest(Some(&w))
         };
         assert_eq!(run(true), run(false));
+    }
+
+    // Non-blocker 10: a non-terrain 2005 map without a vehicle pack still
+    // produces SpaceClientData (matching SpaceBattlefield::should_attach),
+    // with empty profiles/pads and live world animations.
+    #[test]
+    fn space_client_data_attaches_on_non_terrain_map_without_vehicle_pack() {
+        use bfe_content::{
+            battle::{Battle, FetchLog, RosterReport, Swbf2Battle},
+            files::MemFiles,
+            map::MapAdmission,
+            mission::{Policy, Query},
+            Value,
+        };
+        use std::rc::Rc;
+
+        let mut files = MemFiles::default();
+        files.insert(
+            "maps/void1/map.json",
+            br#"{"family":"swbf2","bounds":{"min":[-50,-50,-50],"max":[50,50,50]},"meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{},"commandPosts":[],"placedObjects":[{"name":"p","class":"prop","position":[0,0,0]}],"worldAnimations":{"clips":{"slide":{"duration":1.0,"positions":[{"time":0,"value":[0,0,0],"type":1},{"time":1,"value":[5,0,0],"type":1}]}},"groups":{"g":{"defaultOn":true,"bindings":[{"clip":"slide","object":"p"}]}}},"missions":{"void1_con":{"layers":[],"sides":{}}},"layers":{}}"#.to_vec(),
+        );
+        let admission = MapAdmission::load(&files, bfe_family::GameFamily::Swbf2, "void1", Some("void1_con"), &[]).unwrap();
+        assert!(!admission.has_terrain && admission.vehicle_pack.is_none());
+        let empty = || bfe_content::json::parse("{}").unwrap();
+        let props: Value = bfe_content::json::parse(
+            r#"{"instances":[{"name":"p","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}"#,
+        )
+        .unwrap();
+        let battle = Battle {
+            family: bfe_family::GameFamily::Swbf2,
+            map: "void1".into(),
+            query_text: String::new(),
+            query: Query::parse(""),
+            map_data: empty(),
+            anim_meta: empty(),
+            common: empty(),
+            effects: empty(),
+            world: empty(),
+            policy: Policy { screen: false, side: "imp".into(), class_name: "imp_inf".into(), team: 1.0, post: None },
+            side: "imp".into(),
+            unit: "imp_inf".into(),
+            soldier_def: empty(),
+            anim_buf: Rc::from([]),
+            coll_buf: Rc::from([]),
+            coll_index_buf: Rc::from([]),
+            coll_poly_buf: Rc::from([]),
+            ground_buf: Rc::from([]),
+            ground_index_buf: Rc::from([]),
+            side_fx: None,
+            props: Some(props),
+            props_buf: None,
+            props_index_buf: None,
+            props_coll_buf: None,
+            props_coll_index_buf: None,
+            props_coll_poly_buf: None,
+            props_anim_buf: None,
+            vehicle_dir: String::new(),
+            vehicle_def: None,
+            vehicle_bufs: None,
+            sides: Vec::new(),
+            bodies: Vec::new(),
+            walkers: Vec::new(),
+            nav: None,
+            ai_mission: None,
+            class_data: Vec::new(),
+            nav_bin: None,
+            fetched: FetchLog::default(),
+            swbf2: Some(Rc::new(Swbf2Battle {
+                map_admission: Rc::new(admission),
+                common_anim_banks: empty(),
+                common_anim_bin: Rc::from([]),
+                side_anim_banks: Vec::new(),
+                craft_model_floors: Vec::new(),
+                unit_anim_banks: Vec::new(),
+                unit_clip_names: Vec::new(),
+                roster: RosterReport::default(),
+            })),
+        };
+        let mut coll = CollisionOwner::new();
+        let data = SpaceClientData::from_battle(&battle, &mut coll, 0)
+            .expect("non-terrain 2005 map without vehicle_pack must build SpaceClientData");
+        assert!(data.profiles.is_empty() && data.pads.is_empty());
+        assert_eq!(data.world_anims.objects.len(), 1);
     }
 }

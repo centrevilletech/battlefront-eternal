@@ -98,6 +98,25 @@ pub struct SpaceWorldAnims {
     followable: Vec<bool>,
 }
 
+/// Non-negative elapsed ticks since `origin` at fractional `tick`, using
+/// signed 32-bit modular arithmetic on the integer tick part so wrapping
+/// `u32::MAX -> 0` and `tick < origin` behave identically in `pose_from_clocks`
+/// and `sync_from_applied`.
+fn since(tick: f64, origin: u32) -> f64 {
+    if !tick.is_finite() {
+        return 0.0;
+    }
+    let whole = v8math::floor(tick);
+    let frac = tick - whole;
+    let at = if whole < 0.0 {
+        0u32.wrapping_sub((-whole) as u32)
+    } else {
+        whole as u32
+    };
+    let delta = at.wrapping_sub(origin) as i32;
+    v8math::max(0.0, f64::from(delta) + frac)
+}
+
 /// Interpolates a published pair without borrowing the simulation during drawing.
 pub fn interpolate_transform(prev: [f64;16], live: [f64;16], alpha: f64) -> [f64;16] {
     let a = v8math::min(1.0, v8math::max(0.0, alpha));
@@ -293,12 +312,20 @@ impl SpaceWorldAnims {
     /// Marks the groups whose clocks the Space record may send
     /// ([`Self::record_clock`]): applied in the groups' order, each object a
     /// group binds must end placed by the group that placed it last this
-    /// tick, so that group is the group itself, or a later one sent too.
+    /// tick, so that group is the group itself, or a later one sent too; an
+    /// earlier group with `disable_hierarchies` also cannot precede a later
+    /// group with `disable_hierarchies = false` on the same object, because
+    /// old clients never clear that flag.
     fn mark_followable(&mut self) {
         for index in (0..self.groups.len()).rev() {
+            let disables = self.groups[index].disable_hierarchies;
             let followable = self.groups[index].bindings.iter().all(|b| {
                 let by = self.placed_by[b.object_index];
-                by == index || (by != usize::MAX && by > index && self.followable[by])
+                by == index
+                    || (by != usize::MAX
+                        && by > index
+                        && self.followable[by]
+                        && (!disables || self.groups[by].disable_hierarchies))
             });
             self.followable[index] = followable;
         }
@@ -335,7 +362,7 @@ impl SpaceWorldAnims {
         if self.objects.is_empty() || self.groups.is_empty() {
             return;
         }
-        self.pose_from_clocks(clocks, f64::from(authority_tick.saturating_sub(1)));
+        self.pose_from_clocks(clocks, f64::from(authority_tick.wrapping_sub(1)));
         for obj in &mut self.objects {
             obj.prev_matrix = obj.live_matrix;
         }
@@ -519,9 +546,7 @@ impl SpaceWorldAnims {
             obj.live_inverse = inv.elements;
             self.touched[binding.object_index] = true;
             self.placed_by[binding.object_index] = index;
-            if group.disable_hierarchies {
-                self.hierarchy_disabled[binding.object_index] = true;
-            }
+            self.hierarchy_disabled[binding.object_index] = group.disable_hierarchies;
         }
     }
 
@@ -624,7 +649,7 @@ impl SpaceWorldAnims {
             if index >= self.groups.len() {
                 continue;
             }
-            let ticks = if state == 1 { v8math::max(0.0, tick - f64::from(origin)) } else { f64::from(origin) };
+            let ticks = if state == 1 { since(tick, origin) } else { f64::from(origin) };
             self.apply_group(index, ticks * SPACE_FIXED_DT);
         }
         self.propagate_hierarchies();
@@ -974,5 +999,117 @@ mod tests {
         assert_eq!(runtime.sim_tick, u32::MAX);
         assert_eq!(runtime.groups[0].elapsed_ticks, u32::MAX);
         assert!(runtime.groups[0].time_s.is_finite());
+    }
+
+    // Non-blocker 5: a later playing group with `disable_hierarchies = false`
+    // clears the flag left by a paused `disable_hierarchies = true` group, and
+    // `mark_followable` omits the earlier disabling group from old Space records.
+    #[test]
+    fn a_later_group_clears_disable_hierarchies_and_old_clients_skip_the_earlier_group() {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimGroup, WorldAnimHierarchy};
+        let clip = |name: &str, to: [f64; 3]| WorldAnimClip {
+            name: name.into(),
+            duration: 1.0,
+            looping: false,
+            local_translation: false,
+            positions: vec![key3(0.0, [0.0; 3]), key3(1.0, to)],
+            rotations: vec![key3(0.0, [0.0; 3])],
+        };
+        let group = |name: &str, clip: &str, disable_hierarchies: bool| WorldAnimGroup {
+            name: name.into(),
+            default_on: false,
+            stop_when_controlled: false,
+            disable_hierarchies,
+            bindings: vec![WorldAnimBinding { clip: clip.into(), object: "arm".into() }],
+        };
+        // Group 0 disables hierarchies; group 1 keeps hierarchies on.
+        let anims = WorldAnimations {
+            clips: vec![clip("lift", [0.0, 5.0, 0.0]), clip("slide", [10.0, 0.0, 0.0])],
+            groups: vec![group("swing", "lift", true), group("carry", "slide", false)],
+            hierarchies: vec![WorldAnimHierarchy { parent: "arm".into(), children: vec!["hook".into()] }],
+        };
+        let mut coll = CollisionOwner::new();
+        let mut server = SpaceWorldAnims::build(&anims, vec![placed("arm", 0, [None; 3]), placed("hook", 1, [None; 3])]);
+        server.script_play("swing");
+        for _ in 0..60 {
+            server.step(1.0 / 60.0, &mut coll.state);
+        }
+        assert_eq!(server.live_matrix_of("hook").unwrap()[12], 0.0, "hierarchy disabled while swing plays");
+        server.script_pause("swing");
+        server.script_play("carry");
+        for _ in 0..60 {
+            server.step(1.0 / 60.0, &mut coll.state);
+        }
+        assert_eq!(server.live_matrix_of("arm").unwrap()[12], 10.0);
+        assert_eq!(server.live_matrix_of("hook").unwrap()[12], 10.0, "carry clears disable_hierarchies so hook follows arm");
+        let mut clocks = Vec::new();
+        server.applied_clocks(120, &mut clocks);
+        let mut client = SpaceWorldAnims::build(&anims, vec![placed("arm", 0, [None; 3]), placed("hook", 1, [None; 3])]);
+        client.pose_from_clocks(&clocks, 120.0);
+        assert_eq!(client.live_matrix_of("hook").unwrap()[12], 10.0, "new client clears disable_hierarchies too");
+        // Old Space record omits group 0 (`swing`, disable_hierarchies = true) because
+        // group 1 (`carry`, disable_hierarchies = false) owns `arm`.
+        assert_eq!(server.record_clock(0, 120), Some((0, 0)));
+        assert_eq!(server.record_clock(1, 120), Some((1, 60)));
+    }
+
+    // Non-blocker 6: wrapped u32 origins and tick-0 previous poses use one
+    // consistent signed modular arithmetic rule in pose_from_clocks and sync_from_applied.
+    #[test]
+    fn clock_elapsed_time_stays_consistent_across_tick_wrap_and_before_origin() {
+        let mut client = crane(None, None);
+        // Group 0 (`carry`, +10 m over 60 ticks) started at origin = u32::MAX - 5.
+        let origin = u32::MAX - 5;
+        client.sync_from_applied(&[(0, 1, origin)], 0, None);
+        let (prev, now) = client.transform_pair_for_instance(0).unwrap();
+        assert!((prev[12] - 10.0 * (5.0 / 60.0)).abs() < 1e-9, "prev at u32::MAX is 5 ticks: {}", prev[12]);
+        assert!((now[12] - 10.0 * (6.0 / 60.0)).abs() < 1e-9, "now at 0 is 6 ticks: {}", now[12]);
+        client.pose_from_clocks(&[(0, 1, origin)], 0.5);
+        assert!((client.live_matrix_of("arm").unwrap()[12] - 10.0 * (6.5 / 60.0)).abs() < 1e-9);
+        // Origin at tick 0 evaluated at tick 0: tick before (u32::MAX) clamps to 0, not 4 billion.
+        client.sync_from_applied(&[(0, 1, 0)], 0, None);
+        let (prev0, now0) = client.transform_pair_for_instance(0).unwrap();
+        assert_eq!(prev0[12], 0.0);
+        assert_eq!(now0[12], 0.0);
+    }
+
+    // Finding 12: zero-length clips and singular (zero-determinant) base
+    // matrices stay finite and NaN-free across stepping and hierarchy propagation.
+    #[test]
+    fn zero_length_clips_and_singular_base_matrices_stay_finite_and_nan_free() {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimGroup, WorldAnimHierarchy};
+        let anims = WorldAnimations {
+            clips: vec![WorldAnimClip {
+                name: "instant".into(),
+                duration: 0.0,
+                looping: true,
+                local_translation: true,
+                positions: vec![key3(0.0, [3.0, 0.0, 0.0])],
+                rotations: vec![key3(0.0, [0.0; 3])],
+            }],
+            groups: vec![WorldAnimGroup {
+                name: "g".into(),
+                default_on: true,
+                stop_when_controlled: false,
+                disable_hierarchies: false,
+                bindings: vec![WorldAnimBinding { clip: "instant".into(), object: "parent".into() }],
+            }],
+            hierarchies: vec![WorldAnimHierarchy { parent: "parent".into(), children: vec!["child".into()] }],
+        };
+        let zero = [0.0; 16];
+        let id = Matrix4::default().elements;
+        let parent = AnimatedObject { name: "parent".into(), prop_instance: 0, base_matrix: zero, base_inverse: zero,
+            prev_matrix: zero, live_matrix: zero, live_inverse: zero, bodies: [None; 3] };
+        let child = AnimatedObject { name: "child".into(), prop_instance: 1, base_matrix: id, base_inverse: id,
+            prev_matrix: id, live_matrix: id, live_inverse: id, bodies: [None; 3] };
+        let mut runtime = SpaceWorldAnims::build(&anims, vec![parent, child]);
+        let mut coll = CollisionOwner::new();
+        for _ in 0..5 {
+            runtime.step(1.0 / 60.0, &mut coll.state);
+        }
+        for name in ["parent", "child"] {
+            let m = runtime.live_matrix_of(name).unwrap();
+            assert!(m.iter().all(|v| v.is_finite()), "{name} matrix non-finite: {m:?}");
+        }
     }
 }
