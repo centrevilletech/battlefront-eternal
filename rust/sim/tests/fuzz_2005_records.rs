@@ -503,9 +503,11 @@ fn skipping_plan() -> Plan {
 }
 // Whether a well-formed record is skipped: kind 91 at its advertised revision,
 // or any kind the match does not name, at any revision.
-fn skippable(plan: &Plan, kind: u64, revision: u64) -> bool {
+fn skippable(plan: &Plan, kind: u32, revision: u32) -> bool {
     (kind, revision) == (91, 2) || u8::try_from(kind).is_ok_and(|kind| plan.of(kind) == revisions::Use::Unnamed)
 }
+// A reliable record's number field, which the reader has already checked.
+fn field(value: &Value) -> u32 { value.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap() }
 // A record's kind: mostly the skipped one, sometimes a read one or any.
 fn some_kind(r: &mut Rng) -> u8 { match r.below(4) { 0 => r.byte(), 1 => revisions::INPUT, _ => 91 } }
 // A record's revision: mostly zero to four, sometimes any.
@@ -557,7 +559,7 @@ fn skipped_reliable_records() {
             let object = message.as_object().unwrap();
             assert!(object.len() == 4 && object.contains_key("body"));
             assert_eq!(object["type"].as_str(), Some("record"));
-            assert!(skippable(&plan, object["kind"].as_u64().unwrap(), object["revision"].as_u64().unwrap()), "{message}");
+            assert!(skippable(&plan, field(&object["kind"]), field(&object["revision"])), "{message}");
             skipped += 1;
         }
     }

@@ -2005,6 +2005,9 @@ fn edge_result_resends_per_client_by_acknowledgement_lane() {
     }
 }
 
+/// A count the client keeps, as the matrix reports it (at most `u32::MAX`).
+fn count(n: impl TryInto<u32>) -> u32 { n.try_into().unwrap_or(u32::MAX) }
+
 /// What one player of the join matrix did in its battle.
 #[derive(Debug, Default)]
 struct Joined {
@@ -2014,15 +2017,15 @@ struct Joined {
     alive: u32,
     team: u8,
     moved: f64,
-    fired: u64,
+    fired: u32,
     /// Snaps of the prediction (a correction too large to smooth) once settled:
     /// three seconds after the player's turns began and half a second into a life.
-    snaps: u64,
+    snaps: u32,
     /// Metres corrected once settled.
     corrected: f64,
-    late: u64,
+    late: u32,
     /// The replay's counts last seen, the life they were seen in and its turns.
-    seen_snaps: u64,
+    seen_snaps: u32,
     seen_metres: f64,
     life: f64,
     life_turns: u32,
@@ -2126,7 +2129,7 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
     let press = |action: ClientAction| 1u32 << action as u8;
     let hold = |held: ClientHeld| 1u32 << held as u8;
     let mut last: Vec<Option<[f64; 3]>> = vec![None; 2];
-    let bound = Duration::from_secs(u64::from(ticks / 60) * 3 + 120);
+    let bound = Duration::from_secs_f32((ticks / 60 * 3 + 120) as f32);
     let begun = Instant::now();
     while begun.elapsed() < bound && players.iter().zip(&out).any(|(p, o)| p.is_some() && o.fault.is_none() && o.turns < ticks) {
         for (i, slot) in players.iter_mut().enumerate() {
@@ -2162,10 +2165,10 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
             seen.life_turns += 1;
             let settled = seen.turns > 180 && seen.life_turns > 30;
             if settled {
-                seen.snaps += player.replay.snaps - seen.seen_snaps;
+                seen.snaps += count(player.replay.snaps) - seen.seen_snaps;
                 seen.corrected += player.replay.correction_metres - seen.seen_metres;
             }
-            (seen.seen_snaps, seen.seen_metres) = (player.replay.snaps, player.replay.correction_metres);
+            (seen.seen_snaps, seen.seen_metres) = (count(player.replay.snaps), player.replay.correction_metres);
             if own.alive {
                 seen.alive += 1;
                 seen.team = own.team;
@@ -2178,7 +2181,7 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
     }
     for (player, seen) in players.iter().zip(out.iter_mut()) {
         let Some(player) = player else { continue };
-        (seen.fired, seen.late) = (player.sender.fire_edges, player.sender.late);
+        (seen.fired, seen.late) = (count(player.sender.fire_edges), count(player.sender.late));
     }
     let wall = begun.elapsed().as_secs_f64();
     let line: Vec<String> = out.iter().enumerate().map(|(i, o)| match &o.refusal {
