@@ -661,7 +661,13 @@ impl MapRules {
     /// does to its kind of health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 outside them.
     /// The game hurts a body once a frame however many of them overlap, by the earliest in the world's order.
     pub fn region_damage(&self, c: &Vector3, r: f64, kind: usize) -> f64 {
-        self.damage.iter().find(|d| sphere_in_region(&d.built, c, r)).map_or(0.0, |d| d.rate_for(kind))
+        for d in &self.damage {
+            let rate = d.rate_for(kind);
+            if rate > 0.0 && sphere_in_region(&d.built, c, r) {
+                return rate;
+            }
+        }
+        0.0
     }
 }
 
@@ -944,6 +950,19 @@ mod swbf2_region_tests {
         overflow.rate = 1e200;
         overflow.scales[0] = 1e200;
         assert_eq!(overflow.rate_for(0), 0.0, "finite * finite overflowing to infinity must return 0");
+    }
+
+    #[test]
+    fn zero_scale_region_does_not_mask_later_damaging_region() {
+        let r = rules(r#"{"damageRegions":[
+            {"name":"damageregion damagerate=60 personscale=1","type":"box","size":[10,10,10],"center":[0,0,0]},
+            {"name":"damageregion damagerate=1000 vehiclescale=200","type":"box","size":[10,10,10],"center":[0,0,0]},
+            {"name":"damageregion damagerate=0 personscale=1","type":"box","size":[10,10,10],"center":[50,0,0]},
+            {"name":"damageregion damagerate=40 personscale=1","type":"box","size":[10,10,10],"center":[50,0,0]}]}"#);
+        let at = Vector3::new(0.0, 0.0, 0.0);
+        assert_eq!(r.region_damage(&at, 0.5, 3), 200_000.0, "vehicle must not be masked by person-only region");
+        assert_eq!(r.region_damage(&at, 0.5, 0), 60.0, "earliest damaging region still wins for persons");
+        assert_eq!(r.region_damage(&Vector3::new(50.0, 0.0, 0.0), 0.5, 0), 40.0, "zero-rate region must not mask later region");
     }
 }
 
