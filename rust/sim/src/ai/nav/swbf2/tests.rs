@@ -1554,23 +1554,18 @@ fn point_attachments_skip_isolated_nodes_join_ramp_bends_and_clear_wide_obstacle
     // overhang node (4, 0.5, 0), and within CORRIDOR_REACH of the ramp bend (14, 1.5, 5).
     let from = Vec3::new(-18., 4., 0.);
     let to = Vec3::new(22., 0., 12.);
-    let mut probed_isolated = false;
+    // The 2005 query answers from the planning graph's route table: no physical check of any floor, so the
+    // isolated overhang node (or any other) is never probed. Count every probe rather than only the isolated
+    // node's, so the assertion holds the planner to that.
+    let mut probes = 0;
     nav.swbf2.as_mut().unwrap().begin_tick(1);
     let q = nav.try_distance_with_clearance(from, to, 0.45, 1, false, true, |a, b, _| {
-        let isolated = |p: Vec3| {
-            (p.x - 4.).abs() < 0.2 && (p.y - 0.5).abs() < 0.2 && (p.z - 0.).abs() < 0.2
-        };
-        if isolated(a) || isolated(b) {
-            probed_isolated = true;
-        }
+        probes += 1;
         let direct_drop = ((a.y - 4.).abs() < 0.2 && (b.y - 0.).abs() < 0.2)
             || ((a.y - 0.).abs() < 0.2 && (b.y - 4.).abs() < 0.2);
         Some(!direct_drop)
     });
-    assert!(
-        !probed_isolated,
-        "isolated floor node outside the start component must be skipped with zero physical checks"
-    );
+    assert_eq!(probes, 0, "the route table answers with zero physical checks");
     assert!(
         q.reachable,
         "route must detour around the wide room barrier, skip the isolated overhang floor, and join the ramp bend: {q:?}"
