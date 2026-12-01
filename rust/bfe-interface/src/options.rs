@@ -1740,7 +1740,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 69);
+        assert_eq!(DEFAULTS.len(), 70);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

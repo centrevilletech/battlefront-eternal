@@ -727,7 +727,7 @@ impl Replicas {
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         let mut hud = Box::new(hud.admit(bridge, textures, solid, size)?);
-        hud.draw_reticles(bridge, renderer)?;
+        hud.draw_reticles(bridge, renderer);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         // The jetpacks' floats sit after the particles', before the arcs'.

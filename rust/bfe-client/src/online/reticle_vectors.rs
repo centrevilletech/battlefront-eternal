@@ -111,7 +111,7 @@ impl Reticles {
             let pixels = [(shape.units[0] * sx).round().max(1.), (shape.units[1] * sy).round().max(1.)];
             let rgba = bfe_vectorize::render(&shape.vectors, pixels[0] as u32, pixels[1] as u32);
             let source = renderer.source(
-                &serde_json::json!({"width":pixels[0],"height":pixels[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"greyAlpha":false}).to_string(),
+                &serde_json::json!({"width":pixels[0] as i32,"height":pixels[1] as i32,"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"greyAlpha":false}).to_string(),
             )?;
             renderer.source_pixels(source, &rgba)?;
             // Clamped, linear: drawn texel for pixel at rest, smooth while the motion scales it.
@@ -143,6 +143,12 @@ impl Reticles {
             began.elapsed().as_secs_f64() * 1000.
         );
         Ok(())
+    }
+
+    /// After a failure: no pictures, so the HUD draws the authored textures.
+    pub fn forget(&mut self) {
+        self.swaps.clear();
+        self.size = [0; 2];
     }
 
     /// Hands the HUD this frame's look; Classic (or a screen the pictures were not made

@@ -1261,10 +1261,15 @@ impl Hud {
         }
     }
     /// Draws the Enhanced reticle pictures for the current screen size (at load and after
-    /// a resize).
-    pub fn draw_reticles(&mut self, bridge: &mut Bridge, renderer: &mut crate::resources::Resources) -> Result<(), String> {
+    /// a resize). A failure keeps the authored textures; it never stops the battle.
+    pub fn draw_reticles(&mut self, bridge: &mut Bridge, renderer: &mut crate::resources::Resources) {
         let size = self.size;
-        self.sharp.as_mut().map_or(Ok(()), |r| r.draw(bridge, renderer, size))
+        if let Some(sharp) = self.sharp.as_mut() {
+            if let Err(e) = sharp.draw(bridge, renderer, size) {
+                eprintln!("reticle vectors: kept the authored textures ({e})");
+                sharp.forget();
+            }
+        }
     }
     /// The reticleEffects setting: Enhanced unless it says "classic".
     pub fn set_reticle_enhanced(&mut self, enhanced: bool) {

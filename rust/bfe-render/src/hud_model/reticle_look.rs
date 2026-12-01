@@ -176,7 +176,7 @@ impl ReticleLook {
         }
         let t = if m.fade > 0. { (c.colour_age / m.fade).min(1.) } else { 1. };
         let e = 1. - (1. - t) * (1. - t) * (1. - t);
-        c.shown = std::array::from_fn(|i| c.from[i] + (colour[i] - c.from[i]) * e);
+        c.shown = if t >= 1. { colour } else { std::array::from_fn(|i| c.from[i] + (colour[i] - c.from[i]) * e) };
         c.shown
     }
 
