@@ -1059,11 +1059,9 @@ fn roster_ground_contacts_follow_real_inputs() {
     }
 }
 
-/// A weapon stance's idle without leg channels (the 2005 weapon banks' idle, alert and crouched idle carry only the
-/// upper body and the root) stands on the parent stance's legs: the shoe stays on the ground, and the spine follows
-/// the weapon's own clip.
-#[test]
-fn a_legless_stance_idle_stands_on_the_parent_stances_legs() {
+/// One idle stance case: `legless` (root and spine, no leg channel) and `legged` (root, thighs and shoe) idle clips
+/// in `banks`, the class carrying a `weapon` stance: checks the row the idle resolves to and where the pose stands.
+fn idle_on_legs(banks: &[&str], legless: &str, legged: &str, weapon: &str) {
     let identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1].map(f64::from);
     let at = |y: f64| {
         let mut m = identity;
@@ -1082,12 +1080,17 @@ fn a_legless_stance_idle_stands_on_the_parent_stances_legs() {
     let clip = |name: &str, tracks: &[&str], offset: usize| {
         json!({"crc":zero_hash::crc_hex(name),"tracks":tracks.iter().map(|t| zero_hash::crc_hex(t)).collect::<Vec<_>>(),"flags":0,"offset":offset,"frames":2})
     };
-    // The tool idle: root lowered to 0.9 m, the thighs and the shoe drawn up to meet the ground.
-    // The pistol idle: the same root, the spine turned, no leg channel.
-    let data = json!({"fps":2,"banks":{"umber":{"clips":[
-        clip("umber_tool_stand_idle_emote", &["bone_root", "bone_l_thigh", "bone_r_thigh", "shoe"], 0),
-        clip("umber_pistol_stand_idle_emote", &["bone_root", "bone_a_spine"], 56)
-    ]}}});
+    // The legged idle: root lowered to 0.9 m, the thighs and the shoe drawn up to meet the ground.
+    // The legless idle: the same root, the spine turned, no leg channel.
+    let legged_clip = clip(legged, &["bone_root", "bone_l_thigh", "bone_r_thigh", "shoe"], 0);
+    let legless_clip = clip(legless, &["bone_root", "bone_a_spine"], 56);
+    let bank_of = |name: &str| banks.iter().find(|b| name.starts_with(&format!("{b}_"))).copied().unwrap();
+    let mut records = serde_json::Map::new();
+    for (name, record) in [(legged, legged_clip), (legless, legless_clip)] {
+        let bank = records.entry(bank_of(name)).or_insert_with(|| json!({"clips": []}));
+        bank["clips"].as_array_mut().unwrap().push(record);
+    }
+    let data = json!({"fps": 2, "banks": records});
     let q = std::f32::consts::FRAC_1_SQRT_2;
     let key = |(qy, qw): (f32, f32), y: f32| [0., qy, 0., qw, 0., y, 0.];
     let flat = (0., 1.);
@@ -1102,10 +1105,13 @@ fn a_legless_stance_idle_stands_on_the_parent_stances_legs() {
     let bytes: Vec<_> = keys.into_iter().flatten().flatten().flat_map(f32::to_le_bytes).collect();
     let meta = json::parse(&data.to_string()).unwrap();
     let archive = Archive::new(&meta, &bytes).unwrap();
-    let def = json::parse(&json!({"weapons":[{"AnimationBank":"pistol"}]}).to_string()).unwrap();
-    let character = Character::bind("idler", &def, &["umber".into()], &actor, &archive, &archive).unwrap();
+    let def = json::parse(&json!({"weapons":[{"AnimationBank":weapon}]}).to_string()).unwrap();
+    let names: Vec<String> = banks.iter().map(|b| b.to_string()).collect();
+    let character = Character::bind("idler", &def, &names, &actor, &archive, &archive).unwrap();
     let tables = Tables::new(&character, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
     let c = Class { side: String::new(), name: "idler".into(), model: String::new(), animation: character, tables };
+    // The lookup meets the legless clip first.
+    assert!(legless.starts_with(&format!("{}_", c.animation.banks[0])), "{:?}", c.animation.banks);
     let joints = c.animation.rig.joints.len();
     let mut arena = Arena::new(1, joints).unwrap();
     let mut pose = arena.slot(0, joints);
@@ -1113,15 +1119,25 @@ fn a_legless_stance_idle_stands_on_the_parent_stances_legs() {
     for tick in 0..=30 {
         let s = State { tick, ..Default::default() };
         let row = c.tables.sample(&c.animation, &s, 0.).motion;
-        assert_eq!(row.lower, c.animation.named_clip("umber_tool_stand_idle_emote"));
-        assert_eq!(row.upper, c.animation.named_clip("umber_pistol_stand_idle_emote"));
-        assert!(row.base.is_none() && row.inherited_gait);
+        assert_eq!(row.lower, c.animation.named_clip(legged), "{legless}");
+        assert_eq!(row.upper, c.animation.named_clip(legless), "{legless}");
+        assert!(row.base.is_none() && row.inherited_gait, "{legless}");
         player.publish(&c, s, &mut pose);
     }
     player.place_at(&c, 30., false, &mut pose);
     let shoe = c.animation.rig.joint("shoe").unwrap();
     let spine = c.animation.rig.joint("bone_a_spine").unwrap();
-    assert!(pose.world[shoe].elements[13].abs() < 1e-9, "shoe {:?}", pose.world[shoe].elements);
-    // The pistol's quarter turn about the vertical: the spine's x axis points along -z.
-    assert!((pose.world[spine].elements[2] + 1.).abs() < 1e-6, "spine {:?}", pose.world[spine].elements);
+    assert!(pose.world[shoe].elements[13].abs() < 1e-9, "{legless} shoe {:?}", pose.world[shoe].elements);
+    // The legless clip's quarter turn about the vertical: the spine's x axis points along -z.
+    assert!((pose.world[spine].elements[2] + 1.).abs() < 1e-6, "{legless} spine {:?}", pose.world[spine].elements);
+}
+
+/// An idle without leg channels (the 2005 weapon banks' and droid banks' idle, alert and crouched idle carry only
+/// the upper body and the root) stands on the legs of the next idle of the lookup: the parent stance's (a weapon
+/// stance over the tool and rifle stances), or another bank's of the same stance (a droid bank over the human
+/// one). The shoe stays on the ground and the spine follows the legless clip.
+#[test]
+fn a_legless_idle_stands_on_the_next_idles_legs() {
+    idle_on_legs(&["umber"], "umber_pistol_stand_idle_emote", "umber_tool_stand_idle_emote", "pistol");
+    idle_on_legs(&["umber", "ochre"], "ochre_rifle_stand_idle_emote", "umber_rifle_stand_idle_emote", "rifle");
 }
