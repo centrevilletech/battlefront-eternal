@@ -48,6 +48,7 @@ mod slint_pictures;
 mod slint_setup;
 mod slint_ui;
 mod sound_repair;
+mod content_additions;
 mod optional_later;
 mod sound_stage;
 mod slint_options;
@@ -436,6 +437,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         host_controller,
         host_watch: host_watch::HostWatch::default(),
         sound_session: None,
+        additions: Default::default(),
         later: None,
         later_resting: false,
         later_reload: None,
@@ -610,6 +612,8 @@ struct StandaloneWindowApp {
     /// The hosted server's status as the Host Server screen last read it.
     host_watch: host_watch::HostWatch,
     sound_session: Option<bfe_desktop::prepare::PrepareSession>,
+    /// Files added to prepared content since it was prepared, added in the menus.
+    additions: content_additions::Additions,
     /// The optional work PLAY NOW left for later, running while the player is in the menus.
     later: Option<optional_later::Later>,
     /// The optional work ended without finishing this session (or was far too slow before): the
@@ -1111,11 +1115,19 @@ impl StandaloneWindowApp {
             && self.sound_content.is_none()
             && !self.in_battle;
         if !in_menus {
+            self.additions.stop();
             if let Some(later) = self.later.take() {
                 later.session.note("paused: the menus were left; the next visit to the menus continues it");
                 eprintln!("optional work: paused ({} left the menus)", later.family.as_str());
             }
             return;
+        }
+        // Files added since the content was prepared come first: seconds of work, under the
+        // preparation's lock like the optional work.
+        if let Some(folder) = content.as_ref().filter(|_| self.later.is_none() && self.later_reload.is_none()) {
+            if self.additions.step(folder, &self.settings) {
+                return;
+            }
         }
         if let Some(later) = &mut self.later {
             let Some(finished) = later.poll() else {

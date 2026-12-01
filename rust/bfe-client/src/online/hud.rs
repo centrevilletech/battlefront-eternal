@@ -163,6 +163,9 @@ impl Default for HudOwnSummary {
     }
 }
 
+/// The picture the 2004 game ends a battle with, inside a prepared content folder.
+pub const END_PICTURE: &str = "common/end/ig_victory_defeat.png";
+
 struct Asset {
     image: Option<usize>,
     width: f64,
@@ -348,6 +351,8 @@ pub struct Prepared {
     buildings: Vec<(f64, u32)>,
     pub(crate) building_classes: Vec<(String, u8)>,
     repair_icon: u32,
+    // The end of battle's picture's asset, 0 where the content has none.
+    end_picture: u32,
     loadouts: Vec<super::mission::Loadout>,
     infantry_weapons: usize,
     no_enter: Vec<bool>,
@@ -379,6 +384,8 @@ pub struct Hud {
     pub finished: bool,
     pub loser: u8,
     end_labels: [u32; 2],
+    // The end of battle's picture where the content has it, else 0 and the words show.
+    end_picture: u32,
     pub names: HashMap<String, u32>,
     pub strings: HashMap<String, String>,
     pub class_meta: Vec<HudClassMeta>,
@@ -467,6 +474,7 @@ impl Prepared {
             buildings: vec![],
             building_classes: Vec::new(),
             repair_icon: 0,
+            end_picture: 0,
             loadouts: vec![],
             infantry_weapons: defs.weapons.len(),
             no_enter: vec![false; defs.registry.classes.len() + 1],
@@ -891,6 +899,12 @@ impl Prepared {
                 weapons: rem_weapons,
             });
         }
+        // The end of battle's picture, where the content has it (it is added to content prepared
+        // before it was made: app/content_additions.rs); the words show without it.
+        if let Ok(picture) = Asset::load(&mut content.textures, END_PICTURE, &raster) {
+            result.end_picture = result.assets.len() as u32;
+            result.assets.push(picture);
+        }
         if let Some(map_def)=world.get("minimap").filter(|m|!m.is_null()){let image=if let Some(texture)=map_def["texture"].as_str(){let image=content.textures.load(&format!("maps/{map}/{texture}"))?;let source=&content.textures.images[image];let id=result.assets.len();result.assets.push(Asset{image:Some(image),width:source.width as f64,height:source.height as f64});id as f64}else{0.};result.map=Some([map_def["center"][0].as_f64().unwrap_or(0.),map_def["center"][1].as_f64().unwrap_or(0.),map_def["half"].as_f64().unwrap_or(1.),world["commandPost"]["mapScale"].as_f64().unwrap_or(bfe_battle_ui::spawn::DEFAULT_POST_MAP_SCALE),image]);}
         Ok(result)
     }
@@ -1048,6 +1062,7 @@ impl Prepared {
             buildings: self.buildings,
             building_classes: self.building_classes,
             repair_icon: self.repair_icon,
+            end_picture: self.end_picture,
         };
         let bindings = bfe_interface::default_flight_bindings();
         let code = bindings
@@ -1543,17 +1558,15 @@ impl Hud {
         // decided): the banner showed from the decision, two seconds ahead of its music. It stays
         // until the board takes over (finished).
         let defeat = self.loser == receiver.own.team;
+        let shown = self.game_over && !self.finished;
         bridge.hud_model_observe(
             C::BANNER,
-            if self.game_over && !self.finished {
-                self.end_labels[defeat as usize] as f64
-            } else {
-                0.
-            },
+            if shown { self.end_labels[defeat as usize] as f64 } else { 0. },
             // HudModel color IDs differ from the signed team relation:
             // enemy is 2 (red), friendly is 1 (green).
             if defeat { 2. } else { 1. },
-            0.,
+            // The picture, drawn instead of the words where there is one.
+            if shown { f64::from(self.end_picture) } else { 0. },
             0.,
         );
         let x = &mut bridge.hud_model.input;
@@ -2649,6 +2662,7 @@ mod heading_tests {
             buildings: Vec::new(),
             building_classes: Vec::new(),
             repair_icon: 0,
+            end_picture: 0,
         }
     }
 
