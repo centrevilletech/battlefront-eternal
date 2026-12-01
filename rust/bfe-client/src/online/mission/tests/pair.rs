@@ -678,6 +678,41 @@ fn an_online_hero_observes_what_the_local_world_shows_in_mos_eisley() {
     eprintln!("FOUGHT {marked} ticks with a hit marker, {locked} with a power lock");
 }
 
+// Mustafar as a server hosts it, one client: he spawns and walks straight on until the world kills him (off his
+// platform into the lava's damage region, or wherever the walk leads), or 15 s pass. Both views of the server
+// world agree on every tick, his death and the launcher after it among them. `BFE_LAVA_QUERY` may name another
+// battle and side (default the Empire on Mustafar's Galactic Civil War Conquest).
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn an_online_soldier_dies_in_a_region_in_both_views() {
+    let query = std::env::var("BFE_LAVA_QUERY").unwrap_or_else(|_| "?map=swbf2/mus1&side=imp&mode=con&era=gcw&seed=1".into());
+    let mut pair = Pair::start(&prepared_root(), &query, "mus1");
+    let classes = pair.host.registry_descriptor["classes"].as_array().unwrap().clone();
+    let class = classes.iter().find(|entry| entry[1].as_str() == Some(pair.class.as_str())).unwrap()[0].as_u64().unwrap() as u16;
+    let forward = bfe_transport::layout::SWBF2_INPUT_CODES.iter().position(|c| *c == "KeyW").unwrap();
+    let mut judge = Judge::default();
+    for _ in 0..120 {
+        pair.turn(&[], vec![]);
+        judge.see(&pair);
+    }
+    pair.turn(&[], vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+    let (mut alive_at, mut died) = (None, None);
+    for tick in 0..900u32 {
+        pair.turn(&[forward], vec![]);
+        judge.see(&pair);
+        let own = &pair.receiver.own;
+        if own.alive && alive_at.is_none() { alive_at = Some((tick, own.position)); }
+        if alive_at.is_some() && !own.alive { died = Some((tick, own.position)); break; }
+    }
+    for _ in 0..240 {
+        pair.turn(&[], vec![]);
+        judge.see(&pair);
+    }
+    eprintln!("LAVA {query}: alive from {alive_at:?}, died {died:?}");
+    judge.verdict(600);
+    assert!(died.is_some(), "the walk ended in a death");
+}
+
 // A hosted ground battle with hulls and its bots, one client in the launcher: what reaches the client of each hull
 // the server's world has (its row and its place), of the seats its bots hold (the soldiers' seat fields) and of a
 // hull's life. One `ONLINE` line says how many of each the server had and the client saw, tick by tick at the end.
