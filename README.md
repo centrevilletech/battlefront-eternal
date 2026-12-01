@@ -213,12 +213,14 @@ or on a server, can mix battles from both.
 
 ### Known gaps in Battlefront II
 
-- **Bots.** Bots still stand around on some Conquest maps: in a short bot
-  battle on Mustafar they spent about 57% of their time standing still, and
-  about 50% on Jabba's Palace. In hour-long bot battles of two-flag CTF,
-  neither team captured a flag on Geonosis (Clone Wars), Mustafar (Galactic
-  Civil War), Mygeeto (both eras) or Polis Massa (Clone Wars); players can
-  capture flags on every map offering the mode.
+- **Bots.** Bots still stand around more on some maps: in 15-minute bot
+  battles about half the time on Naboo's Conquest, about 45% on Jabba's
+  Palace and about a third on Mustafar and Tantive IV. No hour-long bot
+  battle of two-flag CTF on Mygeeto reached the five captures that end it
+  (four at most), and in 15-minute bot battles of Space one-flag CTF the bots
+  never captured the flag; players can capture flags on every map offering
+  the mode. On Polis Massa's Conquest the attacking army won 23 of 24 bot
+  battles.
 - **Sound and look.** Some mission sounds are still missing. The shield
   generator's glass tank in the capital ship rooms is brighter than in the
   2005 game.
