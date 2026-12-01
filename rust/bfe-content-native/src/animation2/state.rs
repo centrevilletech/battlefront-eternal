@@ -188,6 +188,16 @@ const MOTIONS: [Motion; 19] = [
 ];
 const PROVISIONAL_BLEND: f64 = 0.1;
 const PROVISIONAL_RUN_FRACTION: f64 = 0.6;
+/// The game's soldier animator: a standing soldier takes up a stride once his
+/// ground speed reaches 0.3 m/s, and a striding one stands again only once it
+/// falls under 0.2 m/s (squared speeds).
+pub const STRIDE_FROM_STAND_SQ: f64 = 0.09;
+pub const STRIDE_HELD_SQ: f64 = 0.04;
+/// Whether a soldier who was (or was not) striding strides at this ground velocity.
+pub fn strides(velocity: [f64; 3], was_striding: bool) -> bool {
+    let speed_sq = velocity[0] * velocity[0] + velocity[2] * velocity[2];
+    speed_sq >= if was_striding { STRIDE_HELD_SQ } else { STRIDE_FROM_STAND_SQ }
+}
 fn number(v: &Value, k: &str) -> Option<f64> {
     v.get(k)
         .and_then(|n| n.as_f64().or_else(|| n.as_str()?.parse().ok()))
@@ -1010,7 +1020,7 @@ impl Tables {
             .is_some_and(|(row, _)| row.exists())
     }
     pub fn sample(&self, c: &Character, s: &State, gait_phase: f64) -> Sample {
-        self.sample_after(c, s, gait_phase, false, None, None)
+        self.sample_after(c, s, gait_phase, false, strides(s.velocity, false), None, None)
     }
     pub(super) fn sample_after(
         &self,
@@ -1018,6 +1028,7 @@ impl Tables {
         s: &State,
         gait_phase: f64,
         was_backward: bool,
+        striding: bool,
         latched_jump: Option<Option<Direction>>,
         jump_elapsed: Option<f64>,
     ) -> Sample {
@@ -1219,7 +1230,7 @@ impl Tables {
             Motion::Sprint
         } else if speed >= self.run_speed * PROVISIONAL_RUN_FRACTION {
             Motion::Run
-        } else if speed > 1e-4 {
+        } else if striding {
             Motion::Walk
         } else {
             Motion::Idle
@@ -1416,6 +1427,14 @@ impl Tables {
 #[cfg(test)]
 pub(super) mod blend_tests {
     use super::*;
+    #[test]
+    fn a_soldier_strides_from_three_tenths_of_a_metre_a_second_and_stands_again_under_two_tenths() {
+        assert!(!strides([0.29, 3.0, 0.0], false), "too slow to take up a stride from a stand");
+        assert!(strides([0.0, 0.0, 0.31], false), "strides from a stand");
+        assert!(strides([0.15, 0.0, 0.15], true), "keeps striding at 0.21 m/s");
+        assert!(!strides([0.19, 0.0, 0.0], true), "stands again under 0.2 m/s");
+    }
+
     #[test]
     fn deployment_lights_the_held_emitters_and_leaves_named_stowed_ones_dark() {
         let rules = bfe_content::json::parse(r#"{"children":[
