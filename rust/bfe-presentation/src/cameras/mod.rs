@@ -20,7 +20,7 @@ use three::{Matrix4, Quaternion, Vector3};
 
 /// 1/s: how fast the 2004 own soldier's chase camera climbs after him when he
 /// rises (`soldier::Input::rise`). Measured on the original game's standing
-/// jump: he climbs about half a metre up the screen in the first 0.15 s and
+/// jump: he climbs about half a metre up the screen within 0.15 s of take-off and
 /// is back on his place as he lands.
 const SOLDIER_RISE: f64 = 8.0;
 
