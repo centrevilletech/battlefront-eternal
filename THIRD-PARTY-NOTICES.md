@@ -5,8 +5,9 @@ version 3 only ([LICENSE](LICENSE)). It includes, derives from or bundles the
 third-party work below, each under its own license.
 
 No original game files are included in this repository or in the desktop
-packages. Battlefront Eternal prepares its data from the player's own copy of
-the game, on the player's machine.
+packages. Battlefront Eternal prepares its data from the player's own copies of
+*Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005), on the
+player's machine.
 
 ## In this repository
 
