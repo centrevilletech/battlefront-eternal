@@ -343,6 +343,7 @@ pub struct Sound {
     pilots: super::index::Index,
     own_weapons: [u32; 2],
     spins: Vec<Spin>,
+    reloads: Vec<(u32, u32)>,
     pub batches: u64,
     pub events: u64,
     // With the bench's fx key, a line for each explosion heard.
@@ -454,6 +455,7 @@ impl Sound {
             pilots: super::index::Index::new(512),
             own_weapons: [0; 2],
             spins: Vec::with_capacity(audio_control::swbf2::vehicles::MAX_CHAINGUNS),
+            reloads: Vec::with_capacity(32),
             batches: 0,
             events: 0,
             trace_explosions: crate::app::bench::fx().is_some(),
@@ -590,7 +592,8 @@ impl Sound {
         serde_json::json!({ "live": live, "heard": heard, "stats": e.stats, "streams": streams,
             "stage": p.director.stage, "track": track, "worstUs": worst, "voAsked": self.vo_asked,
             "occlusion": occlusion, "doppler": [fastest, moving as f64, fastest_kind], "wv": weapons,
-            "fires": self.event_counts[audio_control::layout::event_kind::FIRE] })
+            "fires": self.event_counts[audio_control::layout::event_kind::FIRE],
+            "space": p.swbf2().and_then(|s| s.ambience.current_space) })
     }
     pub fn rendering(&self) -> super::sound_output::Rendering {
         self.rendering
@@ -1061,6 +1064,17 @@ impl Sound {
                 self.swbf2_contact_event(receiver, source);
                 return;
             }
+            // Another soldier starts a reload: the 2005 game plays his weapon's ReloadSound at him (its
+            // reload routine has no own-player test). His gun is the one his snapshot row names.
+            "weaponAction" => {
+                let own = source.owner_id as f64 == receiver.own.id && source.owner_generation as f64 == receiver.own.generation;
+                if source.action == "reload" && !own && self.reloads.len() < self.reloads.capacity()
+                    && self.runtime.phase.family() == bfe_family::GameFamily::Swbf2
+                {
+                    self.reloads.push((source.owner_id, source.owner_generation));
+                }
+                return;
+            }
             _ => None,
         };
         if let Some(event) = event {
@@ -1287,16 +1301,29 @@ impl Sound {
         }
         // The player's own rounds fired in this frame's replay are heard now.
         self.replaying = prediction.is_some_and(|p| p.ahead());
+        let swbf2 = self.runtime.phase.family() == bfe_family::GameFamily::Swbf2;
         if let Some(prediction) = prediction {
             for shot in &prediction.shots {
                 let weapon = self.ahead.1.get(shot.weapon).copied().unwrap_or(0);
                 if self.ahead.0.get(weapon) == Some(&true) && self.pending.len() < self.pending.capacity() {
+                    // A 2005 fire sound plays where the round leaves the gun, as the world fires it
+                    // (the gun origin beside his head, the bolt's own origin), not at his feet.
+                    let position = (swbf2 && !shot.walker).then(|| {
+                        let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
+                            three::Vector3::new(shot.position[0], shot.position[1], shot.position[2]),
+                            shot.aim[0],
+                            shot.aim[1],
+                            shot.posture,
+                            shot.air,
+                        );
+                        [basis.origin.x, basis.origin.y, basis.origin.z]
+                    });
                     self.pending.push(Shot {
                         owner_id: receiver.own.id as u32,
                         owner_generation: receiver.own.generation as u32,
                         weapon_id: weapon,
                         channel: shot.button as usize,
-                        position: None,
+                        position,
                         repair: false,
                     });
                     self.events += 1;
@@ -1974,6 +2001,11 @@ impl Sound {
             event[event::OWNER] = owner as f64;
             event[event::WEAPON] = weapon_id as f64;
             event[event::CLASS] = class;
+            // A 2005 round's fire sound plays at the point it left the gun.
+            if let (Some(position), bfe_family::GameFamily::Swbf2) = (source.position, runtime.phase.family()) {
+                event[event::PLACED] = 1.;
+                event[event::X..event::X + 3].copy_from_slice(&position);
+            }
             event[event::VALUE] = source.repair as u8 as f64;
             if runtime.events.len() + 1 < runtime.events.capacity() {
                 runtime.events.push(event);
@@ -1983,6 +2015,27 @@ impl Sound {
                 if let Some(spin) = spin_entry(&mut self.spins, weapon_id, owner, class_hash) {
                     spin.shot = now;
                 }
+            }
+        }
+        // Other soldiers' reloads, at them, with the gun their row names this frame.
+        for (id, generation) in self.reloads.drain(..) {
+            let Some(owner) = receiver
+                .active_slots()
+                .find(|(_, row)| row[r::ID] == f64::from(id) && row[r::GENERATION] == f64::from(generation))
+                .map(|(slot, _)| slot + 1)
+            else {
+                continue;
+            };
+            let class = runtime.phase.weapons[owner][weapon::CLASS];
+            if class >= 0. && runtime.phase.weapons[owner][weapon::OWNER] == owner as f64 {
+                runtime.phase.play_class(
+                    class as usize,
+                    audio_control::layout::class::RELOAD,
+                    audio_control::engine::EFFECTS,
+                    owner,
+                    None,
+                    None,
+                );
             }
         }
         // Spinning weapons: barrels turn while the trigger winds them up or rounds keep
