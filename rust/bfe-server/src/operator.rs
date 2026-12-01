@@ -3,7 +3,7 @@
 
 use crate::identity::{is_hex_64, write_mode_600};
 use bfe_transport::crypto::random;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -11,7 +11,7 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -69,39 +69,75 @@ pub struct ScoreInput {
 pub struct OperatorStore {
     /// Mutex-guarded `rusqlite::Connection`; `None` after `OperatorStore::close` is called.
     db: Mutex<Option<Connection>>,
+    /// The bans as the table holds them, kept in memory: [`OperatorStore::banned`] runs on the
+    /// world thread at every join and must never wait on the database.
+    active: RwLock<Vec<LocalBan>>,
 }
 
 impl OperatorStore {
-    /// Opens or initializes `<dir>/operator.sqlite` with mode `0600`, enables `WAL`
-    /// journal mode, and creates the `bans`, `scores`, and `audit` tables if absent
-    /// (`new OperatorStore(directory)`).
+    /// Opens or initializes `<dir>/operator.sqlite`: created owner-only (`0600`) before SQLite
+    /// touches it, `WAL` journal mode, a busy timeout, the `bans`, `scores` and `audit` tables,
+    /// and the player-record columns of `scores` (`players::migrate`). It owns the file: every
+    /// other connection (the player recorder) opens it only after this and never creates it.
+    /// A state folder or file it cannot create or open is an error (the server cannot keep its
+    /// state); a file it opens but cannot read or set up (corrupt, locked) leaves the store
+    /// closed, said on stderr: the server runs on without local bans, scores or player records.
     pub fn open(dir: &Path) -> Result<Self, String> {
         fs::create_dir_all(dir).map_err(|e| format!("failed to create state dir: {e}"))?;
         let file = dir.join("operator.sqlite");
-        let conn = Connection::open(&file)
-            .map_err(|e| format!("failed to open {}: {e}", file.display()))?;
-
-        // Restrict operator.sqlite to owner read/write (0o600), matching chmodSync(..., 0o600)
-        // in OperatorStore.constructor.
+        // Created owner-only before SQLite opens it, so it is never readable by others, even for
+        // a moment; SQLite copies this mode when creating `-wal` and `-shm`, and any pre-existing
+        // main or side files are narrowed to owner-only as well.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(&file)
+                .map_err(|e| format!("failed to open {}: {e}", file.display()))?;
             let _ = fs::set_permissions(&file, fs::Permissions::from_mode(0o600));
+            restrict_side_files(dir);
         }
+        let conn = Connection::open(&file)
+            .map_err(|e| format!("failed to open {}: {e}", file.display()))?;
+        match Self::prepare(&conn).and_then(|()| Self::load_bans(&conn)) {
+            Ok(active) => {
+                #[cfg(unix)]
+                restrict_side_files(dir);
+                Ok(Self { db: Mutex::new(Some(conn)), active: RwLock::new(active) })
+            }
+            Err(e) => {
+                eprintln!(
+                    "bfeserver: {} is not usable ({e}); local bans, scores and player records are off until it is fixed or moved",
+                    file.display()
+                );
+                Ok(Self { db: Mutex::new(None), active: RwLock::new(Vec::new()) })
+            }
+        }
+    }
 
-        // Initialize the exact table definitions and primary keys used by src/operator.js so an
-        // existing operator.sqlite file can be opened by either binary without migration.
+    fn load_bans(conn: &Connection) -> rusqlite::Result<Vec<LocalBan>> {
+        let mut stmt = conn.prepare("SELECT id,expires,reason FROM bans WHERE expires=0 OR expires>?1")?;
+        let rows = stmt.query_map(params![Self::now_ms()], |row| {
+            Ok(LocalBan { id: row.get(0)?, expires: row.get(1)?, reason: row.get(2)? })
+        })?;
+        rows.collect()
+    }
+
+    /// The tables as src/operator.js made them (either binary opens the same file), with the
+    /// player-record columns added only where missing.
+    fn prepare(conn: &Connection) -> rusqlite::Result<()> {
+        conn.busy_timeout(Duration::from_millis(crate::players::BUSY_MS.into()))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS bans(id TEXT PRIMARY KEY, expires INTEGER NOT NULL, reason TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS scores(match TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,kills INTEGER NOT NULL,deaths INTEGER NOT NULL,points INTEGER NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(match,id));
              CREATE TABLE IF NOT EXISTS audit(time INTEGER NOT NULL,action TEXT NOT NULL,id TEXT,reason TEXT);",
-        )
-        .map_err(|e| format!("failed to initialize operator.sqlite schema: {e}"))?;
+        )?;
+        crate::players::migrate(conn)
+    }
 
-        Ok(Self {
-            db: Mutex::new(Some(conn)),
-        })
+    /// Whether the store has its database (see [`OperatorStore::open`]).
+    pub fn is_open(&self) -> bool {
+        self.db.lock().map(|guard| guard.is_some()).unwrap_or(false)
     }
 
     /// Current Unix epoch time in milliseconds (`Date.now()`).
@@ -121,7 +157,7 @@ impl OperatorStore {
         };
         let clipped: String = reason.chars().take(240).collect();
         let _ = conn.execute(
-            "INSERT INTO audit VALUES(?1, ?2, ?3, ?4)",
+            "INSERT INTO audit(time,action,id,reason) VALUES(?1, ?2, ?3, ?4)",
             params![Self::now_ms(), action, id, clipped],
         );
     }
@@ -147,10 +183,14 @@ impl OperatorStore {
                 .as_ref()
                 .ok_or_else(|| "operator database closed".to_string())?;
             conn.execute(
-                "INSERT OR REPLACE INTO bans VALUES(?1, ?2, ?3)",
+                "INSERT OR REPLACE INTO bans(id,expires,reason) VALUES(?1, ?2, ?3)",
                 params![id, expires, clipped],
             )
             .map_err(|e| format!("failed to insert ban: {e}"))?;
+        }
+        if let Ok(mut active) = self.active.write() {
+            active.retain(|ban| ban.id != id);
+            active.push(LocalBan { id: id.to_string(), expires, reason: clipped.clone() });
         }
         self.audit("ban", Some(id), &clipped);
         Ok(())
@@ -170,30 +210,20 @@ impl OperatorStore {
             conn.execute("DELETE FROM bans WHERE id=?1", params![id])
                 .map_err(|e| format!("failed to delete ban: {e}"))?;
         }
+        if let Ok(mut active) = self.active.write() {
+            active.retain(|ban| ban.id != id);
+        }
         self.audit("unban", Some(id), "");
         Ok(())
     }
 
     /// Returns `true` if `id` is currently banned (`expires == 0 || expires > Date.now()`)
-    /// (`OperatorStore.banned(id)`).
+    /// (`OperatorStore.banned(id)`). It reads the bans kept in memory, never the database, so a
+    /// join on the world thread never waits on a busy or locked file.
     pub fn banned(&self, id: &str) -> bool {
-        let Ok(guard) = self.db.lock() else { return true };
-        let Some(conn) = guard.as_ref() else {
-            return false;
-        };
-        let expires: Option<i64> = conn
-            .query_row(
-                "SELECT expires FROM bans WHERE id=?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        match expires {
-            Some(exp) => exp == 0 || exp > Self::now_ms(),
-            None => false,
-        }
+        let Ok(active) = self.active.read() else { return true };
+        let now = Self::now_ms();
+        active.iter().any(|ban| ban.id == id && (ban.expires == 0 || ban.expires > now))
     }
 
     /// Lists up to 1000 active bans ordered by `id`
@@ -226,6 +256,8 @@ impl OperatorStore {
     ///
     /// Skips rows whose `id` is not a 64-character hex identity or whose `kills`,
     /// `deaths`, or `points` have magnitude `>= 1_000_000`.
+    /// It names the columns it writes and updates a row the player recorder made in place, so
+    /// the recorder's columns (`battle`, `joined`, `kind`, ...) stay.
     pub fn scores(&self, match_id: &str, players: &[ScoreInput]) -> Result<(), String> {
         if match_id.len() > 64 || players.len() > 128 {
             return Err("Invalid scores".to_string());
@@ -239,7 +271,11 @@ impl OperatorStore {
             .map_err(|e| format!("failed to begin scores transaction: {e}"))?;
         {
             let mut insert = tx
-                .prepare("INSERT OR REPLACE INTO scores VALUES(?1,?2,?3,?4,?5,?6,?7)")
+                .prepare(
+                    "INSERT INTO scores(match,id,name,kills,deaths,points,updated) VALUES(?1,?2,?3,?4,?5,?6,?7) \
+                     ON CONFLICT(match,id) DO UPDATE SET name=excluded.name,kills=excluded.kills,\
+                     deaths=excluded.deaths,points=excluded.points,updated=excluded.updated",
+                )
                 .map_err(|e| format!("failed to prepare scores insert: {e}"))?;
             let now = Self::now_ms();
             for p in players {
@@ -273,6 +309,7 @@ impl OperatorStore {
 
     /// Queries aggregated player score statistics across matches, optionally filtered
     /// to a single 64-character hex player identity (`OperatorStore.stats(id)`).
+    /// Only players count: a spectator's or a sit-out's row (`kind`) never makes a match.
     pub fn stats(&self, id: Option<&str>) -> Result<Vec<PlayerStatRow>, String> {
         if let Some(target_id) = id {
             if !is_hex_64(target_id) {
@@ -298,7 +335,7 @@ impl OperatorStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT id,MAX(name) name,COUNT(*) matches,SUM(kills) kills,SUM(deaths) deaths,SUM(points) points,MAX(updated) lastSeen \
-                     FROM scores WHERE id=?1 GROUP BY id ORDER BY lastSeen DESC LIMIT 100",
+                     FROM scores WHERE id=?1 AND (kind IS NULL OR kind='player') GROUP BY id ORDER BY lastSeen DESC LIMIT 100",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -309,7 +346,7 @@ impl OperatorStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT id,MAX(name) name,COUNT(*) matches,SUM(kills) kills,SUM(deaths) deaths,SUM(points) points,MAX(updated) lastSeen \
-                     FROM scores GROUP BY id ORDER BY lastSeen DESC LIMIT 100",
+                     FROM scores WHERE kind IS NULL OR kind='player' GROUP BY id ORDER BY lastSeen DESC LIMIT 100",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
@@ -763,4 +800,61 @@ pub fn operator_request(dir: &Path, value: &Value, port: u16) -> Result<Value, S
         return Err(err.to_string());
     }
     Ok(parsed)
+}
+
+#[cfg(unix)]
+fn restrict_side_files(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::Permissions::from_mode(0o600);
+    for name in ["operator.sqlite-wal", "operator.sqlite-shm"] {
+        let _ = fs::set_permissions(dir.join(name), mode.clone());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn operator_sqlite_and_wal_side_files_are_owner_only() {
+        let dir = std::env::temp_dir().join(format!("bfe-op-mode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let id = "a".repeat(64);
+        let mode_of = |name: &str| {
+            fs::metadata(dir.join(name))
+                .unwrap_or_else(|e| panic!("missing {name}: {e}"))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+
+        // Fresh state directory: SQLite opens in WAL mode and creates `-wal` and `-shm` owner-only.
+        let store = OperatorStore::open(&dir).expect("open fresh store");
+        assert!(store.is_open());
+        assert!(store.ban(&id, 1.0, "test").is_ok());
+        assert_eq!(mode_of("operator.sqlite"), 0o600);
+        assert_eq!(mode_of("operator.sqlite-wal"), 0o600);
+        assert_eq!(mode_of("operator.sqlite-shm"), 0o600);
+        store.close();
+
+        // Pre-existing permissive files (from an older install) are narrowed to owner-only on open.
+        let wide = fs::Permissions::from_mode(0o644);
+        for name in ["operator.sqlite", "operator.sqlite-wal", "operator.sqlite-shm"] {
+            let path = dir.join(name);
+            if !path.exists() {
+                fs::OpenOptions::new().write(true).create(true).truncate(false).open(&path).unwrap();
+            }
+            fs::set_permissions(&path, wide.clone()).unwrap();
+            assert_eq!(mode_of(name), 0o644);
+        }
+        let reopened = OperatorStore::open(&dir).expect("reopen store");
+        assert!(reopened.is_open());
+        assert!(reopened.ban(&"b".repeat(64), 1.0, "test").is_ok());
+        assert_eq!(mode_of("operator.sqlite"), 0o600);
+        assert_eq!(mode_of("operator.sqlite-wal"), 0o600);
+        assert_eq!(mode_of("operator.sqlite-shm"), 0o600);
+        reopened.close();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
