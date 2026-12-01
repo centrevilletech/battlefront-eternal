@@ -641,7 +641,7 @@ mod tests {
         assert!(err.contains("cycle"), "expected cycle error: {err}");
     }
 
-    // Each limit refuses the first past it and admits the last within it
+    // Each limit refuses one past it and admits the most within it
     // (review findings 6 and 12): keys in a channel, bindings and children.
     #[test]
     fn world_animations_past_a_limit_are_refused() {
