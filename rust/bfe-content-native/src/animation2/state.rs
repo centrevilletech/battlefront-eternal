@@ -397,6 +397,8 @@ struct Weapon {
     throw_anim: Row,
     transitions: HashMap<(usize, usize), f64>,
     saber: bool,
+    /// A lightsaber or another melee weapon.
+    melee: bool,
     has_alert: bool,
     shot_delay: f64,
     offhand_weapon: bool,
@@ -565,6 +567,7 @@ impl Tables {
             let chain = stance_chain(stance, parent);
             let saber =
                 !array(w, "saberHilts").is_empty() || stance.to_ascii_lowercase().contains("sabr");
+            let melee = saber || chain.iter().any(|s| s == "melee");
             // Combo, saber, tool and melee stances have no alert rows of their own and must
             // stay on their plain rows instead of inheriting a parent stance's alert pose.
             let has_alert = !saber
@@ -853,6 +856,7 @@ impl Tables {
                 throw_anim,
                 transitions,
                 saber,
+                melee,
                 has_alert,
                 shot_delay,
                 offhand_weapon,
@@ -921,6 +925,12 @@ impl Tables {
             directional_jumps,
             clip_names,
         })
+    }
+    /// The seconds of the reload a selection screen plays on a unit shown with
+    /// `weapon`. A lightsaber or another melee weapon plays none.
+    pub fn selection_reload(&self, c: &Character, weapon: usize) -> Option<f64> {
+        self.weapons.get(weapon).filter(|w| !w.melee)?;
+        Some(self.action_duration(c, weapon, false, Action::Reload)).filter(|&seconds| seconds > 0.)
     }
     pub fn clip_name(&self, id: usize) -> &str {
         self.clip_names.get(id).map_or("", String::as_str)
@@ -1469,6 +1479,7 @@ pub(super) mod blend_tests {
                 throw_anim: Row::default(),
                 transitions,
                 saber: false,
+                melee: false,
                 has_alert: true,
                 shot_delay: 0.,
                 offhand_weapon: false,
@@ -1728,6 +1739,7 @@ pub(super) mod blend_tests {
                 throw_anim: Row::default(),
                 transitions: HashMap::new(),
                 saber: false,
+                melee: false,
                 has_alert: true,
                 shot_delay: 0.,
                 offhand_weapon: false,
@@ -1915,6 +1927,7 @@ pub(super) mod blend_tests {
             ("alder_rifle_stand_idle", 0.0f32),
             ("alder_rifle_standalert_idle", 0.0),
             ("alder_rifle_stand_runforward", 0.4),
+            ("alder_rifle_stand_reload", 0.0),
             ("alder_pistol_stand_idle", 0.0),
             ("alder_pistol_standalert_idle", 0.0),
             ("alder_tool_stand_idle", 0.0),
@@ -1979,6 +1992,14 @@ pub(super) mod blend_tests {
         assert_eq!(tables.shot_delay(1), 0.5);
         assert_eq!(tables.shot_delay(2), 0.5);
         assert_eq!(tables.shot_delay(3), 0.2);
+
+        // A gun is shown reloading on the selection screen, its own stance falling
+        // back to the rifle clip; a saber, held or inherited, never is.
+        let reload = character.named_clip("alder_rifle_stand_reload").map(|i| character.clips[i].duration());
+        assert!(reload.is_some());
+        for (weapon, expected) in [(0, None), (1, reload), (2, reload), (3, reload), (4, None)] {
+            assert_eq!(tables.selection_reload(&character, weapon), expected, "weapon {weapon}");
+        }
 
         // Saber, tool and inherited offhand power never fall through to rifle standalert.
         for (weapon, expected) in [
