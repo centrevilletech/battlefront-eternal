@@ -81,6 +81,10 @@ struct Report {
     falls: Vec<(u32, [f64; 3], [f64; 3], u32, u32)>,
     /// The lowest height any living soldier reached.
     lowest: Option<f64>,
+    /// Half-second samples of soldiers on foot standing in a damage region that hurts them, and the first few
+    /// such places with the damage a second there.
+    hurt: u32,
+    hurt_at: Vec<([f64; 3], f64)>,
     /// Per vehicle class: most alive at once, samples with a seat held, most seats held at once, boardings
     /// (a character taking a seat of a vehicle it did not sit in the tick before), kills by seated characters,
     /// the farthest a vehicle of the class went from where it was first seen (metres), vehicles lost and vehicles
@@ -166,6 +170,8 @@ impl Report {
             format!("{{\"team\":{team},\"from\":{},\"lowest\":{},\"tick\":{tick},\"lastAlive\":{last}}}", spot(*origin), spot(*low))).collect();
         let _ = write!(out, ",\"lowest\":{},\"fallCount\":{},\"falls\":[{}]", self.lowest.map_or("null".into(), |l| format!("{l:.1}")),
             self.falls.len(), falls.join(","));
+        let hurt: Vec<String> = self.hurt_at.iter().map(|(p, rate)| format!("{{\"at\":{},\"rate\":{rate}}}", spot(*p))).collect();
+        let _ = write!(out, ",\"hurt\":{},\"hurtAt\":[{}]", self.hurt, hurt.join(","));
         let vehicles: Vec<String> = self.vehicles.iter().map(|(class, v)| format!("{}:{v:?}", quoted(class))).collect();
         let _ = write!(out, ",\"vehicles\":{{{}}}", vehicles.join(","));
         if !self.flags.is_empty() {
@@ -263,6 +269,13 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         if let [x, z, r] = v[..] { states.spot = Some([x, z, r]); }
     }
     if let Some(states) = states.as_mut() { states.post_log = std::env::var_os("BFE_BOT_POSTS").is_some(); }
+    // BFE_MISSION_GROUND=x,z: the terrain height under the spot in each collision world, searched down from 500 m.
+    if let Some(spot) = std::env::var("BFE_MISSION_GROUND").ok()
+        .map(|v| v.split(',').filter_map(|n| n.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 2) {
+        for world in 0..4 {
+            println!("GROUND world {world} at [{},{}]: {:?}", spot[0], spot[1], context.collision_ground(world, spot[0], spot[1], 500.0));
+        }
+    }
     for tick in 1..=ticks {
         if let Err(error) = runtime.step_into_slot(&mut slot) {
             report.error = Some(format!("tick {tick}: {error}"));
@@ -405,6 +418,11 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
                     // A soldier on foot only: a craft's crew may fly lower than where they began.
                     if s.seated { continue; }
                     if s.position[1] < life.lowest[1] { life.lowest = s.position; life.low_tick = tick; }
+                    let rate = world.region_damage_at(s.position, 0);
+                    if rate > 0.0 {
+                        report.hurt += 1;
+                        if report.hurt_at.len() < 6 { report.hurt_at.push((s.position, rate)); }
+                    }
                     report.lowest = Some(report.lowest.map_or(s.position[1], |low| low.min(s.position[1])));
                 }
             }
