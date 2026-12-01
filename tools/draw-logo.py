@@ -22,6 +22,8 @@ from fontTools.pens.basePen import BasePen
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
+from portable_math import cos, sin
+
 ROOT = Path(__file__).resolve().parents[1]
 FONT = ROOT / "rust/bfe-client/assets/fonts/saira-latin.woff2"
 ART = ROOT / "rust/bfe-ui/art"
@@ -215,8 +217,8 @@ def main():
 
         def tilted(x, y, cx=cx, cy=cy, distance=distance):
             dy = y - cy
-            scale = distance / (distance - dy * math.sin(TILT))
-            return (cx + (x - cx) * scale) * EM, (cy + dy * math.cos(TILT) * scale) * EM
+            scale = distance / (distance - dy * sin(TILT))
+            return (cx + (x - cx) * scale) * EM, (cy + dy * cos(TILT) * scale) * EM
 
         letters = word.path(word_run, 0, word.baseline(LINE), 1, tilted, 4)
         # The face's gradient runs down the word box; the stops follow the tilt.
@@ -233,11 +235,11 @@ def main():
                 for at, colour in look["word"])
             tag_stops = "".join(
                 f'<stop offset="{at}" stop-color="{look["tag"][i]}"/>' for at, i in TAG_STOPS)
-            soft = (f'<g filter="url(#soft)"><use href="#w" transform="translate(0 {px(soft_y) * math.cos(TILT):.1f})" '
+            soft = (f'<g filter="url(#soft)"><use href="#w" transform="translate(0 {px(soft_y) * cos(TILT):.1f})" '
                     f'fill="{look["soft"][0]}" fill-opacity="{look["soft"][1]}"/></g>')
             layers = []
             for offset, colour in reversed(size["depth"]):
-                layers.append(f'<use href="#w" transform="translate(0 {px(offset) * math.cos(TILT):.1f})" '
+                layers.append(f'<use href="#w" transform="translate(0 {px(offset) * cos(TILT):.1f})" '
                               f'fill="{look["depth"][colour]}"/>')
             layers.append(f'<use href="#w" fill="{look["face"]}"/>')
             layers.append('<use href="#w" fill="url(#g)"/>')
