@@ -274,15 +274,18 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
 
     /// hurt: damage to one item (a mine at 0 health pops).
     pub fn hurt(&mut self, r: Ref<Item>, amount: f64) {
+        if !(amount > 0.0) {
+            return;
+        }
         {
             let i = self.item(r);
             if i.gone == Some(true) || !i.mine || !i.health.is_finite() {
                 return;
             }
-            i.health -= amount;
+            i.health = if amount.is_finite() { i.health - amount } else { 0.0 };
         }
         self.w.item_changed(r,false);
-        if self.item(r).health <= 0.0 {
+        if !(self.item(r).health > 0.0) {
             self.destroy(r);
         }
     }

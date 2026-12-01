@@ -443,11 +443,11 @@ pub(crate) fn give_in(world_ctx: &mut crate::world::owner::World, index: usize, 
         let unit = world_ctx.sim.store.unit.get_mut(r).unwrap();
         let profile = super::f3::items_in(&mut world_ctx.units).supplies[unit.class_def.0 as usize];
         let amount = amounts.health[scale];
-        let health = amount != 0.0 && !amount.is_nan() && unit.combat.health < unit.combat.max_health && !(profile.add_health < 0.0);
-        if health { unit.combat.health = v8math::min(unit.combat.health + amount,unit.combat.max_health); }
+        let health = amount != 0.0 && amount.is_finite() && unit.combat.health < unit.combat.max_health && !(profile.add_health < 0.0);
+        if health { unit.combat.health = v8math::max(0.0, v8math::min(unit.combat.health + amount, unit.combat.max_health)); }
         let mut ammo = false;
         let amount = amounts.ammo[scale];
-        if amount != 0.0 && !amount.is_nan() {
+        if amount != 0.0 && amount.is_finite() {
             let defs = crate::combat::module::defs_in(&mut world_ctx.combat);
             for weapon in &mut unit.combat.weapons {
                 let level = weapon.level(defs.weapons.class(weapon.def));
@@ -464,11 +464,11 @@ pub(crate) fn give_in(world_ctx: &mut crate::world::owner::World, index: usize, 
         let scale = super::f3_hulls::health_scale_in(&world_ctx.units, r) as usize;
         let v = world_ctx.sim.store.vehicle.get(r).unwrap();
         let amount = amounts.health[scale];
-        let health = amount != 0.0 && !amount.is_nan() && v.health < v.max_health;
+        let health = amount != 0.0 && amount.is_finite() && v.health < v.max_health;
         let next = v8math::min(v.health + amount,v.max_health);
         if health { super::f3_hulls::mutate_in(world_ctx, r,next,None,services.expect("pickup hull world services")); }
         let amount = amounts.ammo[scale];
-        let ammo = amount != 0.0 && !amount.is_nan() && crate::vehicles::module::f2::firing::supply_in(world_ctx, r,amount,true);
+        let ammo = amount != 0.0 && amount.is_finite() && crate::vehicles::module::f2::firing::supply_in(world_ctx, r,amount,true);
         // givePowerup can change only ammunition on an undamaged hull.
         // Its dirty mounted rows still need the shared outer publication.
         if ammo { crate::vehicles::module::f2::pending_in(&mut world_ctx.fleet); }

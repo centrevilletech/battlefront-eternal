@@ -1222,9 +1222,14 @@ impl Powers {
             } else {
                 Attacker::Null
             };
-            crate::units::f3::with_services_in(w, |w, services| {
-                crate::combat::live::burn_damage_in(w, life.reference(), burn.dps * dt, attacker, services);
-            });
+            let amount = burn.dps * dt;
+            if !amount.is_finite() {
+                w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite burn damage");
+            } else if amount > 0.0 {
+                crate::units::f3::with_services_in(w, |w, services| {
+                    crate::combat::live::burn_damage_in(w, life.reference(), amount, attacker, services);
+                });
+            }
             // The burn's effect travels with the burning life (the viewer puts
             // it on the bones the weapon names) for the seconds it has left.
             if emit_fx && burn.seconds > 0.0 && self.published.len() < self.published.capacity() {
@@ -1248,9 +1253,14 @@ impl Powers {
             } else {
                 Attacker::Null
             };
-            crate::units::f3::with_services_in(w, |w, services| {
-                crate::combat::live::burn_damage_in(w, life.reference(), poison.dps * dt, attacker, services);
-            });
+            let amount = poison.dps * dt;
+            if !amount.is_finite() {
+                w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite poison damage");
+            } else if amount > 0.0 {
+                crate::units::f3::with_services_in(w, |w, services| {
+                    crate::combat::live::burn_damage_in(w, life.reference(), amount, attacker, services);
+                });
+            }
         }
         for slot in 0..self.lives.len() {
             let Some(row) = self.lives[slot] else { continue };

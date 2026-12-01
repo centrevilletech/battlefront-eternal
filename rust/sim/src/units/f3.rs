@@ -1275,7 +1275,11 @@ fn command_in(world_ctx: &mut crate::world::owner::World, mut recon: Option<crat
             if world_ctx.units.state.as_mut().expect("prepared unit service").owner.removed(&world_ctx.sim.store,&command.key).is_err() {return 0;}
         }
         F3Action::Health => {
-            world_ctx.sim.store.unit.get_mut(reference).unwrap().combat.health = command.value;
+            if command.value.is_finite() && command.value >= 0.0 {
+                world_ctx.sim.store.unit.get_mut(reference).unwrap().combat.health = command.value;
+            } else {
+                world_ctx.record_fault(crate::world::owner::FaultKind::Health, "invalid soldier health write");
+            }
         }
         // ClassicCombatBinding.attachController replaces a seat's default
         // stream after boarding returns. Apply that foreign scalar immediately;
@@ -1580,6 +1584,9 @@ fn mutate_combat_in(world_ctx: &mut crate::world::owner::World, reference: Ref<U
         arsenal_reset_in(&mut world_ctx.units, reference.slot);
         cm::put_in(world_ctx, reference, unit, combat);
         return;
+    }
+    if command.action == F3Action::Damage && (command.value.is_nan() || command.value == f64::NEG_INFINITY) {
+        world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite soldier damage command");
     }
     let explosion = (command.action == F3Action::Explode).then(|| cm::blast_packet_in(&mut world_ctx.combat, command.index));
     let health_scale = world_ctx.units.state.as_ref().expect("prepared unit service").health[reference.slot as usize];

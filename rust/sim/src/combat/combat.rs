@@ -1460,9 +1460,13 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let span = away.length();
     let distance = center.distance_to(position) - 0.5 * radius;
     let mut push = explosion.push * falloff(distance, explosion.push_inner, explosion.push_outer);
+    if !push.is_finite() {
+        push = 0.0;
+    }
     let damage = scale * explosion.hit.damage * falloff(distance, explosion.inner, explosion.outer);
     let typed = explosion.hit.scales[health as usize];
-    let hurts = !was_dead && (damage > 0.0 || !(damage * typed <= 0.0));
+    let body_damage = damage * typed;
+    let hurts = !was_dead && ((damage.is_finite() && damage > 0.0) || (body_damage.is_finite() && body_damage > 0.0));
     if !(push > 0.0) && !hurts {
         return false;
     }
@@ -1489,8 +1493,11 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let rider = c.mounted == Some(true) || u.seat.is_some();
     if !was_dead {
         let generic = explosion.hit.shield;
+        let body_hit = if body_damage.is_finite() && body_damage > 0.0 { body_damage } else { 0.0 };
+        let shield_raw = damage * generic;
+        let shield_hit = if shield_raw.is_finite() && shield_raw > 0.0 { shield_raw } else { 0.0 };
         let info = DamageInfo { explosion: true, amount: Some(damage), typed: Some(typed), generic: Some(generic), known: Some(false), point: Some(None) };
-        damage_with(c, u, defs, damage * typed, damage * generic, Some(*position), owner, &info, world);
+        damage_with(c, u, defs, body_hit, shield_hit, Some(*position), owner, &info, world);
         // A soldier on foot this blast killed is sent off from it along the
         // line from the blast to his feet, whether or not the explosion pushes.
         if c.dead && !rider && !c.blow_apart {
@@ -1572,7 +1579,11 @@ pub fn damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: 
 #[allow(clippy::too_many_arguments)]
 fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let (amount, on_shield) = match world.impact_scale(attacker) {
-        Some(scale) => (amount * scale, on_shield * scale),
+        Some(scale) if scale.is_finite() && scale >= 0.0 => (
+            if amount.is_finite() { amount * scale } else { amount },
+            if on_shield.is_finite() { on_shield * scale } else { on_shield },
+        ),
+        Some(_) => return,
         None => (amount, on_shield),
     };
     released_damage_with(c, u, defs, amount, on_shield, source, attacker, info, world);
@@ -1589,7 +1600,7 @@ fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs
 fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let _ = defs;
     let mut amount = amount;
-    if c.dead || amount <= 0.0 {
+    if c.dead || !(amount > 0.0) {
         return;
     }
     if let UnitBody::Droideka(d) = &mut u.soldier {
@@ -1600,13 +1611,13 @@ fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
             world.impact_shield(taken, left, source, info.explosion);
         }
     }
-    if amount <= 0.0 {
+    if !(amount > 0.0) {
         return;
     }
     c.health -= amount;
     c.last_attacker = attacker;
     world.impact_damaged(amount, attacker, info, source, u, c);
-    if c.health <= 0.0 {
+    if !(c.health > 0.0) {
         let left = c.health;
         c.health = 0.0;
         c.dead = true;
@@ -2016,5 +2027,115 @@ mod tests {
         assert_eq!(world.fired, 1);
         assert!(combat.kick.hold.is_finite(), "kick.hold must stay finite without ShotDelay: {}", combat.kick.hold);
         assert!(combat.kick.rate.is_finite());
+    }
+
+    #[test]
+    fn soldier_damage_and_blast_entries_never_leave_nan_health() {
+        use super::super::impacts::{bubble_hit, hit, BlastPacket, HealthScale, HitPacket, ImpactWorld};
+        use super::super::world::CastHit;
+        use crate::gen::{Droideka, Shield};
+
+        struct StubImpact {
+            family: bfe_family::GameFamily,
+            scale: Option<f64>,
+            damaged_calls: u32,
+        }
+        impl ImpactWorld for StubImpact {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {
+                self.damaged_calls += 1;
+            }
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn impact_scale(&mut self, _: Attacker) -> Option<f64> { self.scale }
+            fn impact_family(&self) -> bfe_family::GameFamily { self.family }
+        }
+
+        let mut defs = CombatDefs::default();
+        defs.facts.push(Default::default());
+        let info = DamageInfo::default();
+        let mut u = Unit::default();
+
+        // Direct soldier damage: NaN, 0, negative, -Inf all rejected; health untouched.
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut c = Combat { health: 300.0, max_health: 300.0, ..Default::default() };
+            let mut w = StubImpact { family, scale: Some(1.0), damaged_calls: 0 };
+            for bad in [f64::NAN, 0.0, -25.0, f64::NEG_INFINITY] {
+                damage_with(&mut c, &mut u, &defs, bad, bad, None, Attacker::Null, &info, &mut w);
+            }
+            assert!(!c.dead && c.health == 300.0 && w.damaged_calls == 0, "family={family:?}");
+
+            // SWBF2 bad scale (NaN, -1.0, +Inf) rejected without poisoning health.
+            for bad_scale in [f64::NAN, -1.0, f64::INFINITY] {
+                let mut sw = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(bad_scale), damaged_calls: 0 };
+                damage_with(&mut c, &mut u, &defs, 50.0, 50.0, None, Attacker::Null, &info, &mut sw);
+                assert!(!c.dead && c.health == 300.0 && sw.damaged_calls == 0);
+            }
+        }
+
+        // Instant kill (+Inf) with SWBF2 zero defense buff still kills cleanly to 0.0 (never NaN).
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut w = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(0.0), damaged_calls: 0 };
+        damage_with(&mut c, &mut u, &defs, f64::INFINITY, 0.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && c.health.is_finite());
+
+        // Shielded droideka hit by NaN, negative, or +Inf with finite shield damage never gets NaN health/shield.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut d = Unit {
+            soldier: UnitBody::Droideka(Droideka {
+                shield: Some(Shield { on: true, value: 300.0, max: 300.0, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut w = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(1.0), damaged_calls: 0 };
+        damage_with(&mut c, &mut d, &defs, f64::NAN, f64::NAN, None, Attacker::Null, &info, &mut w);
+        assert!(!c.dead && c.health == 400.0);
+        damage_with(&mut c, &mut d, &defs, f64::INFINITY, 100.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && c.health.is_finite());
+
+        // Hit packet & bubble hit with NaN/Inf/negative damage or scale leave health and shield finite and untouched.
+        let mut c = Combat { health: 250.0, max_health: 250.0, ..Default::default() };
+        let mut d = Unit {
+            soldier: UnitBody::Droideka(Droideka {
+                shield: Some(Shield { on: true, value: 200.0, max: 200.0, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut w = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(1.0), damaged_calls: 0 };
+        for bad in [f64::NAN, -10.0, f64::INFINITY, f64::NEG_INFINITY] {
+            let packet = HitPacket { damage: bad, shield: 1.0, scales: [1.0; 5] };
+            hit(&mut c, &mut d, &defs, &packet, HealthScale::Person, 1.0, false, Vector3::default(), None, Attacker::Null, &mut w);
+            bubble_hit(&c, &mut d, &packet, 1.0, Vector3::default(), &mut w);
+            let good_packet = HitPacket { damage: 50.0, shield: 1.0, scales: [1.0; 5] };
+            hit(&mut c, &mut d, &defs, &good_packet, HealthScale::Person, bad, false, Vector3::default(), None, Attacker::Null, &mut w);
+            bubble_hit(&c, &mut d, &good_packet, bad, Vector3::default(), &mut w);
+        }
+        assert!(!c.dead && c.health == 250.0 && w.damaged_calls == 0);
+        if let UnitBody::Droideka(dd) = &d.soldier {
+            assert_eq!(dd.shield.as_ref().unwrap().value, 200.0);
+        }
+
+        // Blast with NaN or Inf damage/push leaves soldier health finite and untouched.
+        let mut c = Combat { health: 250.0, max_health: 250.0, ..Default::default() };
+        let mut s = Unit::default();
+        for bad in [f64::NAN, -20.0, f64::INFINITY] {
+            let blast = BlastPacket {
+                hit: HitPacket { damage: bad, shield: bad, scales: [1.0; 5] },
+                inner: 5.0,
+                outer: 10.0,
+                push: bad,
+                push_inner: 5.0,
+                push_outer: 10.0,
+            };
+            explode_prepared(&mut c, &mut s, &defs, &blast, HealthScale::Person, &Vector3::default(), Attacker::Null, 1.0, &mut w);
+        }
+        assert!(!c.dead && c.health == 250.0 && c.health.is_finite());
+        assert!(crate::battle::props::supply_health(100.0, 200.0, f64::NAN).is_none());
+        assert!(crate::battle::props::supply_health(100.0, 200.0, f64::INFINITY).is_none());
+        assert!(crate::battle::props::supply_health(100.0, 200.0, -10.0).is_none());
     }
 }

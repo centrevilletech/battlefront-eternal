@@ -867,8 +867,8 @@ impl Authority {
         if d.dead || !(amount > 0.0) {
             return;
         }
-        d.health -= amount;
-        let dead = d.health <= 0.0;
+        d.health = if amount.is_finite() { d.health - amount } else { 0.0 };
+        let dead = !(d.health > 0.0);
         self.mark_droid(r);
         if dead {
             self.kill(store, world, r);

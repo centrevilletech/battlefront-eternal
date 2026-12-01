@@ -22,6 +22,13 @@ pub(crate) enum ArcVictim {
 /// where that link began, while info.point reads the owner's current feet.
 /// Those two points may differ after a preceding link caused a nested blast.
 pub(crate) fn arc_hit_in(w: &mut crate::world::owner::World, victim: ArcVictim, amount: f64, from: Vector3, owner: Ref<Unit>, recon: Option<crate::units::f3::WorldServices<'_>>) {
+    if !amount.is_finite() {
+        w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite arc damage");
+        return;
+    }
+    if !(amount > 0.0) {
+        return;
+    }
     match victim {
         ArcVictim::Recon(reference) => {
             let mut services = crate::units::f3::required_services!(&mut w.units; recon,());
@@ -34,7 +41,11 @@ pub(crate) fn arc_hit_in(w: &mut crate::world::owner::World, victim: ArcVictim, 
             let (team,human,point) = (source.team,source.human,source.position());
             let target = w.sim.store.unit.get(reference).expect("acquired arc Unit");
             let scaled = amount * super::impacts::team_damage(team,human,target.team,target.human,f3::friendly_fire_in(&w.units));
-            if scaled <= 0.0 { return; }
+            if !scaled.is_finite() {
+                w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite scaled arc damage");
+                return;
+            }
+            if !(scaled > 0.0) { return; }
             let defs = super::module::defs_in(&mut w.combat);
             let (mut unit,mut combat) = super::module::take_in(w, reference);
             let mut world = super::module::JsWorld::with_services_in(w, reference,&unit,&combat,recon);
@@ -65,6 +76,13 @@ pub(crate) fn damage_in(w: &mut crate::world::owner::World, reference: Ref<Unit>
 }
 
 pub(crate) fn burn_damage_in(w: &mut crate::world::owner::World, reference: Ref<Unit>, amount: f64, attacker: Attacker, services: Option<f3::WorldServices<'_>>) {
+    if amount.is_nan() || amount == f64::NEG_INFINITY {
+        w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite soldier damage");
+        return;
+    }
+    if !(amount > 0.0) {
+        return;
+    }
     let defs = super::module::defs_in(&mut w.combat);
     let (mut unit, mut combat) = super::module::take_in(w, reference);
     let mut world = super::module::JsWorld::with_services_in(w, reference, &unit, &combat, services);
@@ -344,6 +362,10 @@ pub(crate) fn hit_packet_in(w: &mut crate::world::owner::World,
     direction: [f64; 3],
     recon: Option<crate::units::f3::WorldServices<'_>>,
 ) {
+    if !packet.damage.is_finite() {
+        w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite hit packet damage");
+        return;
+    }
     // Friendly Fire scales the health and shield paths independently of the
     // authored health category. A head effect still occurs before rejection.
     let (team, human, attacker) = owner_facts_in(&w.sim, &mut w.units, owner);

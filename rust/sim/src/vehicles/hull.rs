@@ -580,7 +580,8 @@ impl Hull {
         w.commit_hull(self);
         w.damaged_hull(self.index, amount, &attacker);
         w.resume_hull(self);
-        self.set_health(w, self.health - amount);
+        let next = if amount.is_finite() { self.health - amount } else { 0.0 };
+        self.set_health(w, next);
     }
 
     /// captureTick: the pose at the start of a world tick, for
@@ -620,7 +621,7 @@ impl Hull {
 
     /// setHealth: down to 0, the hull is destroyed.
     pub fn set_health<W: HullDamageWorld>(&mut self, w: &mut W, value: f64) {
-        if !self.alive {
+        if !self.alive || !value.is_finite() || !self.max_health.is_finite() {
             return;
         }
         self.health = clamp(value, 0.0, self.max_health);
@@ -735,5 +736,40 @@ mod boost_tests {
             hull.boost_step(&b, true, 0.5);
         }
         assert!(hull.boosting && hull.energy == 1.0);
+    }
+
+    #[test]
+    fn vehicle_damage_and_set_health_never_leave_non_finite_health() {
+        use super::super::damage::HullDamageWorld;
+        use crate::gen::OrdnanceOwner;
+
+        struct StubDamage { damaged: u32, destroyed: u32 }
+        impl HullDamageWorld for StubDamage {
+            fn commit_hull(&mut self, _: &Hull) {}
+            fn resume_hull(&mut self, _: &mut Hull) {}
+            fn damaged_hull(&mut self, _: usize, _: f64, _: &OrdnanceOwner) { self.damaged += 1; }
+            fn set_damage_body(&mut self, _: u32, _: bool) {}
+            fn start_respawn(&mut self, _: usize) {}
+            fn destroy_hull_crew(&mut self, _: usize) {}
+            fn destroyed_hull(&mut self, _: usize) { self.destroyed += 1; }
+            fn release_hull_crew(&mut self, _: usize) {}
+            fn explode_hull(&mut self, _: usize, _: bool, _: &three::Vector3) {}
+        }
+
+        let mut hull = Hull { alive: true, health: 500.0, max_health: 500.0, ..Hull::default() };
+        let mut w = StubDamage { damaged: 0, destroyed: 0 };
+        for bad in [f64::NAN, 0.0, -50.0, f64::NEG_INFINITY] {
+            hull.damage(&mut w, bad, OrdnanceOwner::Null);
+        }
+        assert!(hull.alive && hull.health == 500.0 && w.damaged == 0 && w.destroyed == 0);
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            hull.set_health(&mut w, bad);
+        }
+        assert!(hull.alive && hull.health == 500.0 && hull.health.is_finite() && w.destroyed == 0);
+
+        // Instant kill (+Inf) still destroys the hull cleanly with finite 0.0 health.
+        hull.damage(&mut w, f64::INFINITY, OrdnanceOwner::Null);
+        assert!(!hull.alive && hull.health == 0.0 && hull.health.is_finite() && w.destroyed == 1);
     }
 }
