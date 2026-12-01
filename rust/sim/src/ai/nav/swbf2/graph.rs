@@ -355,19 +355,13 @@ impl Swbf2Graph {
         // 1. Validate hubs.
         let mut hubs = Vec::with_capacity(n);
         for (index, h) in hub_inputs.iter().enumerate() {
-            let finite = h.position[0].is_finite()
-                && h.position[1].is_finite()
-                && h.position[2].is_finite()
-                && h.radius.is_finite()
-                && h.radius >= 0.0;
+            // Checked as the graph keeps them: a value past the 32-bit float range turns infinite once narrowed.
+            let (x, y, z, radius) = (f32(h.position[0]), f32(h.position[1]), f32(h.position[2]), f32(h.radius));
+            let finite = x.is_finite() && y.is_finite() && z.is_finite() && radius.is_finite() && radius >= 0.0;
             if !finite {
                 validation.non_finite_hubs.push(index);
             }
-            let (x, y, z, radius) = if finite {
-                (f32(h.position[0]), f32(h.position[1]), f32(h.position[2]), f32(h.radius))
-            } else {
-                (0.0, 0.0, 0.0, 0.0)
-            };
+            let (x, y, z, radius) = if finite { (x, y, z, radius) } else { (0.0, 0.0, 0.0, 0.0) };
             let mut slots = [UNUSED_SLOT; 8];
             for (slot_idx, slot) in slots.iter_mut().enumerate() {
                 let raw = h.slots.get(slot_idx).copied().unwrap_or(f64::from(UNUSED_SLOT));
@@ -680,10 +674,14 @@ impl Swbf2Graph {
     }
 
     /// 2D XZ distance from `p` outside `arc_idx`'s tapered corridor.
+    /// An index the graph never had, or a dangling arc, has no corridor (infinitely far).
     pub fn corridor_gap_2d(&self, arc_idx: usize, p: Vec3) -> f64 {
-        let arc = &self.arcs[arc_idx];
-        let a = &self.hubs[arc.start];
-        let b = &self.hubs[arc.end];
+        let Some(arc) = self.arcs.get(arc_idx).filter(|arc| !arc.degenerate) else {
+            return f64::INFINITY;
+        };
+        let (Some(a), Some(b)) = (self.hubs.get(arc.start), self.hubs.get(arc.end)) else {
+            return f64::INFINITY;
+        };
         let (abx, abz) = (b.x - a.x, b.z - a.z);
         let len2 = abx * abx + abz * abz;
         if !(len2 > 1e-8) {
@@ -956,7 +954,9 @@ impl Swbf2Graph {
         }
         let to_back = self.hub_route_distance(hub, back, mask, can_jet);
         let on = self.hub_route_distance(back, e_hub, mask, can_jet);
-        to_back.reachable && on.reachable && to_back.distance + on.distance <= best + 1e-6
+        // The table keeps 32-bit lengths: two of them summed can miss the stored best by a few units in the last
+        // place on a long route, so the tie is judged within a millionth of the length.
+        to_back.reachable && on.reachable && to_back.distance + on.distance <= best + best * 1e-6 + 1e-6
     }
 
     /// Shortest horizontal distance from `from` (already inside `s_hub`) to

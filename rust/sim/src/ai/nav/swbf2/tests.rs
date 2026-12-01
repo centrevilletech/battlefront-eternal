@@ -1056,6 +1056,26 @@ fn a_blocked_lookahead_final_leg_is_forgotten_and_never_reads_as_arrival() {
 }
 
 #[test]
+fn hostile_plan_numbers_and_indices_neither_panic_nor_poison_the_graph() {
+    // A mod map is untrusted input: a hub past the float range the graph keeps is refused like a non-finite one,
+    // and a corridor lookup with an index the map never had, or of a dangling arc, answers "no corridor".
+    let text = r#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":1},{"position":[1e39,0,0],"radius":1},{"position":[10,0,0],"radius":1e39},
+                {"position":[20,0,0],"radius":1}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":0,"end":2,"filterFlags":1},{"start":0,"end":9,"filterFlags":1},
+                {"start":0,"end":3,"filterFlags":1}]}}"#;
+    let nav = MapNavigation::new_swbf2(&json::parse_bytes(text.as_bytes()).unwrap(), None, None, Default::default()).unwrap();
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    assert!(!graph.hubs[1].valid, "a coordinate past the float range is no hub");
+    assert!(!graph.hubs[2].valid, "nor is a radius past it");
+    let p = Vec3::new(1., 0., 1.);
+    assert_eq!(graph.corridor_gap_2d(graph.arcs.len() + 3, p), f64::INFINITY);
+    assert_eq!(graph.corridor_gap_2d(2, p), f64::INFINITY, "a dangling arc has no corridor");
+    let route = graph.best_hub_route_2d(p, Vec3::new(20., 0., 0.), 1, false).expect("the sound hubs still route");
+    assert!(route.2.distance.is_finite(), "a sound route has a finite length");
+}
+
+#[test]
 fn a_point_outside_its_disc_can_enter_a_nearer_directed_route() {
     let data = json::parse_bytes(br#"{"schema":2,"plan":{
         "hubs":[{"position":[0,0,0],"radius":1},{"position":[9,0,0],"radius":1},
