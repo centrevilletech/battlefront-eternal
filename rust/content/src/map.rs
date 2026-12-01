@@ -231,6 +231,7 @@ fn post_times(post: &mut Object, tables: [Option<&Object>; 2]) {
         let field = match key.as_str() {
             "CaptureTime" => "captureTime",
             "NeutralizeTime" => "neutralizeTime",
+            "SwitchClassRadius" => "switchClassRadius",
             _ => continue,
         };
         if let Ok(time) = raw.trim().parse::<f64>() {

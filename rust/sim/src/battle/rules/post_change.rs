@@ -46,6 +46,15 @@ pub fn may_change_at(post: &crate::gen::Post, team: f64, at: &Vector3, look: &Ve
     facing(at, look, &Vector3::new(x, y, z))
 }
 
+/// The game's second pass: his team's post object within its class's SwitchClassRadius of him, which he faces.
+pub fn near_enough(post: &crate::gen::Post, team: f64, at: &Vector3, look: &Vector3) -> bool {
+    let [x, y, z] = post.position;
+    let centre = Vector3::new(x, y, z);
+    post.active && post.team == team && post.switch_class_radius > 0.0
+        && v8math::hypot3(centre.x - at.x, centre.y - at.y, centre.z - at.z) < post.switch_class_radius
+        && facing(at, look, &centre)
+}
+
 /// The game's facing test: the way from `at` to `centre`, made unit length, against the unit-length `look`.
 pub fn facing(at: &Vector3, look: &Vector3, centre: &Vector3) -> bool {
     let (dx, dy, dz) = (centre.x - at.x, centre.y - at.y, centre.z - at.z);
@@ -74,6 +83,11 @@ pub(crate) fn post_of(w: &World, character: Ref<Character>, unit: Ref<Unit>) -> 
     let (at, look) = (u.position(), u.forward_on_foot());
     let posts = || s.command_posts.posts.iter().filter_map(|&r| s.post.get(r));
     if let Some(post) = posts().find(|post| may_change_at(post, u.team, &at, &look)) {
+        return Ok(post.name);
+    }
+    // The game's second pass: a post object of his team within its own SwitchClassRadius (5 m for the
+    // control zones, so a base with no capture region too), facing it.
+    if let Some(post) = posts().find(|post| near_enough(post, u.team, &at, &look)) {
         return Ok(post.name);
     }
     Err(if !posts().any(|post| post.active && post.team == u.team && super::super::posts::contains(post, &at)) {

@@ -744,6 +744,10 @@
           "js": "rules.captureTime",
           "mirror": false
         },
+        "switchClassRadius": {
+          "type": "f64",
+          "mirror": false
+        },
         "position": "vec3",
         "capture": {
           "type": "rec:Built|null",
