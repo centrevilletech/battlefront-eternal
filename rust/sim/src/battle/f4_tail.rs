@@ -881,9 +881,14 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     state.shell=Some(shell);
     let (point,name)=choice?;
     let w=&mut *world.services.w;
+    let position=if w.battle.has_rule_events() {
+        super::native_actions::settle_spawn_in(w,[point[0],point[1],point[2]])
+    } else {
+        [point[0],point[1],point[2]]
+    };
     let was_alive=previous.and_then(|r|w.sim.store.unit.get(r)).is_some_and(|u|u.alive);
     let unit=super::f4_factory::player(w,&F4PlayerRequest{character:Some(character),body:previous,class_name:class,
-        post:Some(name),position:[point[0],point[1],point[2]],yaw:point[3],local:false},world.services.services.reborrow())?;
+        post:Some(name),position,yaw:point[3],local:false},world.services.services.reborrow())?;
     let c=w.sim.store.character.get_mut(character).unwrap();c.unit=Some(unit);c.class_name=Some(class);
     if let Some(spawn)=&mut c.spawn {spawn.ready=false;spawn.timer=f64::INFINITY;}
     if !was_alive {if let Some(team)=w.sim.store.spawning.teams.iter_mut().find(|row|row.index==team) {team.living+=1.0;}}

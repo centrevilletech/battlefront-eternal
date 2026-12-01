@@ -166,6 +166,9 @@ impl<S: Services> RulesWorld for World<'_, S> {
 impl<S: Services> SpawningWorld for World<'_, S> {
     fn unlimited_reinforcements(&mut self) -> bool { self.services.rule_events().is_some() }
     fn avoids_hulls(&mut self) -> bool { self.services.rule_events().is_some() }
+    fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] {
+        if self.services.rule_events().is_some() { self.services.settle_spawn(at) } else { at }
+    }
     fn spawn_goal(&mut self, s: &Store, r: Ref<Character>) -> Option<[f64;3]> {
         if self.prepared.enhanced {spawning::objective_position(s,r,self)}else{None}
     }
@@ -176,7 +179,6 @@ impl<S: Services> SpawningWorld for World<'_, S> {
     fn hero_name(&mut self, class: StrId) -> Option<StrId> { self.prepared.hero_names.get(class.0 as usize).copied().flatten() }
     fn spawn_unit(&mut self, s: &mut Store, r: Ref<Character>, class: Option<StrId>, post: SpawnPost, at: [f64;3], yaw: Option<f64>) -> Option<Ref<Unit>> {
         super::fleet_posts::refresh_posts(s,&mut self.prepared.pads);
-        let at = if self.services.rule_events().is_some() { self.services.settle_spawn(at) } else { at };
         self.services.spawn(s,r,class,post,at,yaw)
     }
 }
@@ -300,5 +302,85 @@ mod record_tests {
         let record = stats::record_of(&mut player);
         assert_eq!((record.slots[0].life_best, record.slots[1].life_best), (0., 1.));
         assert_eq!(record.slots[1].classes[0].time, 1.);
+    }
+
+    #[test]
+    fn settle_runs_before_hull_clearance() {
+        use crate::battle::{battlefield::Battlefield, observation::Mounts, registry::Targets, rules::events::EventQueue, spawning::{self, ContextDraws, Scratch}, stats::ContextText, world::SpawningWorld};
+        use crate::gen::*;
+        use three::Vector3;
+
+        struct StubServices { events: EventQueue, spawned_at: Option<[f64; 3]> }
+        impl Mounts for StubServices {
+            fn mount(&mut self, _: &Store, _: Ref<SeatLease>) -> Option<crate::battle::observation::Mount> { None }
+        }
+        impl Targets for StubServices {
+            fn member(&mut self, _: &Store, _: crate::gen::Member) -> crate::battle::world::Member { unreachable!() }
+        }
+        impl Services for StubServices {
+            fn changed_battle(&mut self, _: &Store) {}
+            fn building_alive(&mut self, _: Ref<Building>) -> bool { true }
+            fn building_attacker(&mut self, _: &Store, _: Ref<Building>) -> Option<Ref<Character>> { None }
+            fn vehicle_attacker(&mut self, _: &Store, _: Ref<Vehicle>) -> Option<Ref<Character>> { None }
+            fn piloted(&mut self, _: &Store, _: Ref<Unit>) -> Option<[f64; 3]> { None }
+            fn relation(&mut self, a: f64, b: f64) -> f64 { if a == b { 1.0 } else { -1.0 } }
+            fn prepare_record(&mut self, _: &mut Store, _: Ref<Character>) {}
+            fn point(&mut self, _: &mut Store, _: Option<Ref<Character>>) {}
+            fn kill(&mut self, _: &mut Store, _: Ref<Unit>) {}
+            fn kill_droid(&mut self, _: &mut Store, _: Ref<Unit>) {}
+            fn wreck(&mut self, _: &mut Store, _: Ref<Vehicle>) {}
+            fn set_hull_health(&mut self, _: &mut Store, _: Ref<Vehicle>, _: f64) {}
+            fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] {
+                if at[1] < 0.0 { [at[0], 1.89, at[2]] } else { at }
+            }
+            fn spawn(&mut self, s: &mut Store, _: Ref<Character>, _: Option<StrId>, _: SpawnPost, at: [f64; 3], _: Option<f64>) -> Option<Ref<Unit>> {
+                self.spawned_at = Some(at);
+                Some(s.unit.insert(Unit { alive: true, ..Default::default() }))
+            }
+            fn request_objective(&mut self, _: &mut Store, _: Ref<Character>) {}
+            fn republish(&mut self, _: &mut Store, _: Ref<Character>) {}
+            fn cast_spawn(&mut self, _: Vector3, _: Vector3, _: f64, _: Ref<Body>) -> Option<Vector3> { None }
+            fn effect(&mut self, _: &mut Store, _: &str, _: [f64; 3]) {}
+            fn post_event(&mut self, _: &mut Store, _: &PostEvent) {}
+            fn mobile_event(&mut self, _: &mut Store, _: &MobileEvent) {}
+            fn battle_over(&mut self, _: &mut Store, _: f64) {}
+            fn rule_events(&mut self) -> Option<&mut EventQueue> { Some(&mut self.events) }
+            fn human_tail(&mut self, _: &mut Store, _: f64, _: &[Command], _: &mut Prepared) {}
+            fn corpse_tail(&mut self, _: &mut Store) {}
+        }
+        struct ZeroDraws;
+        impl<W: ?Sized> ContextDraws<W> for ZeroDraws { fn next_in(&mut self, _: &mut W) -> f64 { 0.0 } }
+        struct EmptyText;
+        impl<W: ?Sized> ContextText<W> for EmptyText { fn nonempty_in(&self, _: &W, _: StrId) -> bool { true } }
+
+        let mut store = Store::default();
+        store.spawning.teams.resize_with(3, Default::default);
+        let post = store.post.insert(Post {
+            active: true, team: 1.0, position: [0.0, 1.89, 0.0],
+            ai: Some(PostAi {
+                spawn_path: Some(SpawnPath {
+                    present: true,
+                    points: vec![[0.0, -4.35, 0.0, 0.0], [20.0, 1.89, 0.0, 0.0]],
+                }),
+                ..PostAi::default()
+            }),
+            ..Post::default()
+        });
+        store.command_posts.posts.push(post);
+        let mut matrix = [0.0; 16];
+        for i in [0, 5, 10, 15] { matrix[i] = 1.0; }
+        matrix[12] = 0.0; matrix[13] = 1.89; matrix[14] = 0.0;
+        store.vehicle.insert(Vehicle { alive: true, matrix, center: [0.0, 1.0, 0.0], size: [8.0, 3.0, 9.0], ..Default::default() });
+        let ch = store.character.insert(Character {
+            team: 1.0,
+            spawn: Some(Spawn { post: PostRef::Post(post), ..Default::default() }),
+            ..Default::default()
+        });
+        let mut owner = Owner::new(&mut store, Battlefield::default(), None, true, 1, 1);
+        let mut services = StubServices { events: EventQueue::new(8), spawned_at: None };
+        let mut world = World { prepared: &mut owner.prepared, services: &mut services, local: None, classic: true };
+        assert!(world.avoids_hulls());
+        spawning::spawn_with_scratch(&mut store, ch, &EmptyText, &mut world, &mut ZeroDraws, &mut Scratch::default());
+        assert_eq!(services.spawned_at, Some([20.0, 1.89, 0.0]), "settled point inside hull must be skipped for clear point");
     }
 }
