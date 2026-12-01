@@ -66,8 +66,13 @@ impl Names {
         } else {
             let wire = wire.trim();
             let class = actor.class.and_then(|id| self.class(id));
-            // A hero's name belongs to whoever plays him now: a character of another class shows
-            // its own name again, or, for a bot never seen under it, its class as an unnamed bot does.
+            // A hero's name belongs to whoever plays him now. The battle keeps each character's own
+            // name and the class says who is the hero; a server that still renames its heroes gets
+            // the same: a character of another class shows its own name again, or, for a bot never
+            // seen under it, its class as an unnamed bot does.
+            if let Some(hero) = class.filter(|class| self.heroes.iter().any(|hero| hero == class)) {
+                return hero;
+            }
             let stale = class.is_some_and(|class| class != wire) && self.heroes.iter().any(|hero| hero == wire);
             if stale {
                 match self.own.get(&actor.slot) {
@@ -858,8 +863,12 @@ mod tests {
         assert_eq!(names.name(7, guest, "Warden"), "Warden");
         names.remember(4, true, "Guest");
         assert_eq!(names.name(7, guest, "Warden"), "Guest");
-        // A class that is no hero's is a name like any other.
-        assert_eq!(names.name(7, bot(5, 9), "Birch"), "Birch");
+        // A battle that keeps the bot's own name: the hero's shows while its class is the hero's,
+        // its own before and after.
+        assert_eq!(names.name(7, bot(6, 9), "DX 211"), "Warden");
+        assert_eq!(names.name(7, bot(6, 3), "DX 211"), "DX 211");
+        // The local player is himself whatever he plays.
+        assert_eq!(names.name(6, bot(6, 9), "DX 211"), "Juniper");
     }
 
     #[test]
