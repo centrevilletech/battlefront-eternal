@@ -339,7 +339,7 @@ pub(crate) fn emitter_damage(damage: f64, max_damage: f64, charge: f64, shared_t
 }
 
 impl ArcDef {
-    fn read(def: &Js) -> Self {
+    fn read(def: &Js, faults: &mut u32) -> Self {
         let flag = |key: &str, default: bool| {
             let v = def.get(key);
             if v.is_nullish() {
@@ -353,25 +353,53 @@ impl ArcDef {
             Js::Str(s) if !s.is_empty() => Some(s.clone()),
             _ => None,
         };
+        let mut finite_nn = |key: &str, default: f64| -> f64 {
+            let v = def.get(key);
+            if v.is_nullish() {
+                return default;
+            }
+            let n = v.num();
+            if n.is_finite() {
+                n
+            } else {
+                *faults = faults.saturating_add(1);
+                default
+            }
+        };
+        let angle = finite_nn("ConeAngle", 60.0);
+        let first_radius = {
+            let v = def.get("FirstRadius");
+            if v.is_nullish() {
+                f64::NAN
+            } else {
+                let n = v.num();
+                if n.is_finite() {
+                    n
+                } else {
+                    *faults = faults.saturating_add(1);
+                    f64::NAN
+                }
+            }
+        };
         Self {
-            length: def.get("ConeLength").nn(10.0),
-            sine: v8math::sin(((def.get("ConeAngle").nn(60.0) / 2.0) * std::f64::consts::PI) / 180.0),
+            length: finite_nn("ConeLength", 10.0),
+            sine: v8math::sin(((angle / 2.0) * std::f64::consts::PI) / 180.0),
             name: match def.get("LightningEffect") {
                 Js::Str(s) => Some(s.clone()),
                 _ => None,
             },
-            damage: def.get("Damage").nn(0.0),
-            max_damage: def.get("MaxDamage").nn(0.0),
-            first_radius: def.get("FirstRadius").num(),
-            max_targets: def.get("MaxTargets").nn(5.0),
-            threshold: def.get("DamageThreshold").nn(0.0),
-            jump: def.get("MaxJumpDistance").nn(10.0),
-            drop: def.get("DamageDropPerTarget").nn(0.0),
+            damage: finite_nn("Damage", 0.0),
+            max_damage: finite_nn("MaxDamage", 0.0),
+            first_radius,
+            max_targets: finite_nn("MaxTargets", 5.0),
+            threshold: finite_nn("DamageThreshold", 0.0),
+            jump: finite_nn("MaxJumpDistance", 10.0),
+            drop: finite_nn("DamageDropPerTarget", 0.0),
             no_chaining: flag("NoChaining", false),
             affect_friends: flag("AffectFriends", true),
             affect_enemies: flag("AffectEnemies", true),
-            smolder_damage_rate: jsrt::js_max(def.get("SmolderDamageRate").nn(0.0), 0.0),
-            smolder_timer: jsrt::js_max(def.get("SmolderEffectTimer").nn(0.0), 0.0),
+            smolder_damage_rate: jsrt::js_max(finite_nn("SmolderDamageRate", 0.0), 0.0),
+            smolder_timer: jsrt::js_max(finite_nn("SmolderEffectTimer", 0.0), 0.0),
             smolder_effect: opt_str("SmolderEffect"),
             aimer_effect: opt_str("PlayEffectOnOwnerAimer"),
         }
@@ -393,16 +421,37 @@ pub struct MeleeSwings {
     count: usize,
 }
 impl MeleeSwings {
-    fn read(def: &Js) -> Self {
+    fn read(def: &Js, faults: &mut u32) -> Self {
         let mut result = Self {
             entries: [Swing { duration: 1.0, hit: 0.5 }; 3],
             count: def.len().min(3).max(1),
         };
         for i in 0..def.len().min(3) {
-            result.entries[i] = Swing {
-                duration: def.at(i).get("duration").num(),
-                hit: def.at(i).get("hit").num(),
+            let raw_dur = def.at(i).get("duration");
+            let dur = if raw_dur.is_nullish() {
+                1.0
+            } else {
+                let n = raw_dur.num();
+                if n.is_finite() && n > 0.0 && n <= 60.0 {
+                    n
+                } else {
+                    *faults = faults.saturating_add(1);
+                    1.0
+                }
             };
+            let raw_hit = def.at(i).get("hit");
+            let hit = if raw_hit.is_nullish() {
+                0.5
+            } else {
+                let n = raw_hit.num();
+                if n.is_finite() && n >= 0.0 && n <= 60.0 {
+                    n
+                } else {
+                    *faults = faults.saturating_add(1);
+                    0.5
+                }
+            };
+            result.entries[i] = Swing { duration: dur, hit };
         }
         result
     }
@@ -456,6 +505,8 @@ pub struct Level {
     pub turret_dispenser: bool,
     /// A shield weapon's bubble, which rounds meet while the shield is up.
     pub bubble: Option<Bubble>,
+    /// Count of explicitly invalid numeric fields sanitized at load (0 for sound data).
+    pub data_faults: u32,
 }
 
 /// A droideka's shield as a body rounds can meet: an ellipsoid whose three
@@ -493,6 +544,148 @@ fn numbers(value: &Js) -> Vec<f64> {
     }
 }
 
+const MAX_WEAPON_DELAY: f64 = 3600.0;
+const MAX_WEAPON_COUNT: f64 = 256.0;
+
+/// Validate and normalize one weapon level's numeric fields at load.
+/// Missing optional fields take the game's default silently (0 faults);
+/// explicitly non-finite, negative (where disallowed), or out-of-range
+/// values are replaced with the default and counted as data faults.
+fn validate_level_vals(kind: &WeaponBase, vals: &mut [Js], faults: &mut u32) {
+    let check_nonneg = |vals: &mut [Js], k: K, missing: Option<f64>, bad: f64, max: f64, positive: bool, faults: &mut u32| {
+        let slot = &mut vals[k as usize];
+        if slot.is_nullish() {
+            if let Some(d) = missing {
+                *slot = Js::Num(d);
+            }
+            return;
+        }
+        let n = slot.num();
+        let ok = n.is_finite() && (if positive { n > 0.0 } else { n >= 0.0 }) && n <= max;
+        if !ok {
+            *slot = Js::Num(bad);
+            *faults = faults.saturating_add(1);
+        }
+    };
+    let check_finite = |vals: &mut [Js], k: K, fallback: Js, faults: &mut u32| {
+        let slot = &mut vals[k as usize];
+        if slot.is_nullish() {
+            return;
+        }
+        if !slot.num().is_finite() {
+            *slot = fallback;
+            *faults = faults.saturating_add(1);
+        }
+    };
+
+    // Delays: repair tools must have a strictly positive delay or their tick loop never ends.
+    let (delay_default, delay_positive) = match kind {
+        WeaponBase::Repair => (0.125, true),
+        WeaponBase::Grenade | WeaponBase::Dispenser | WeaponBase::Detonator | WeaponBase::Remote => (0.125, false),
+        _ => (0.0, false),
+    };
+    check_nonneg(vals, K::ShotDelay, Some(delay_default), delay_default, MAX_WEAPON_DELAY, delay_positive, faults);
+    let initial_default = if kind.thrown() { 0.3 } else { 0.0 };
+    check_nonneg(vals, K::InitialSalvoDelay, Some(initial_default), initial_default, MAX_WEAPON_DELAY, false, faults);
+    check_nonneg(vals, K::ReloadTime, Some(0.6), 0.6, MAX_WEAPON_DELAY, false, faults);
+
+    // Salvo and shot counts.
+    check_nonneg(vals, K::SalvoCount, None, 1.0, MAX_WEAPON_COUNT, false, faults);
+    check_nonneg(vals, K::ShotsPerSalvo, None, 1.0, MAX_WEAPON_COUNT, false, faults);
+    check_nonneg(vals, K::SalvoDelay, None, 0.0, MAX_WEAPON_DELAY, false, faults);
+    check_nonneg(vals, K::MaxPressedTime, None, 0.0, MAX_WEAPON_DELAY, false, faults);
+    check_nonneg(vals, K::LockTime, None, 0.0, MAX_WEAPON_DELAY, false, faults);
+    check_nonneg(vals, K::WarmUpTime, None, 0.0, MAX_WEAPON_DELAY, false, faults);
+    check_nonneg(vals, K::CoolDownTime, None, 0.0, MAX_WEAPON_DELAY, false, faults);
+
+    // Non-negative rates, limits, and counts.
+    for (k, bad) in [
+        (K::HeatPerShot, 0.0),
+        (K::HeatRecoverRate, 0.0),
+        (K::HeatThreshold, 1.0),
+        (K::SpreadPerShot, 0.0),
+        (K::SpreadRecoverRate, 0.0),
+        (K::SpreadThreshold, 0.0),
+        (K::MaxItems, 0.0),
+        (K::Velocity, 10.0),
+        (K::ZoomMin, 1.0),
+        (K::ZoomMax, 1.0),
+        (K::ZoomRate, 0.0),
+        (K::KickBuildup, 2.0),
+        (K::ShotPatternCount, 0.0),
+        (K::Ammo, 0.0),
+    ] {
+        check_nonneg(vals, k, None, bad, f64::MAX, false, faults);
+    }
+
+    // SpreadLimit leaves nullish as unbounded (f64::INFINITY via .nn), but rejects explicit bad values.
+    {
+        let slot = &mut vals[K::SpreadLimit as usize];
+        if !slot.is_nullish() {
+            let n = slot.num();
+            if !n.is_finite() || n < 0.0 {
+                *slot = Js::Undefined;
+                *faults = faults.saturating_add(1);
+            }
+        }
+    }
+
+    // RoundsPerClip allows -1 (bottomless in 2004 data), but rejects non-finite values.
+    check_finite(vals, K::RoundsPerClip, Js::Num(0.0), faults);
+
+    // Other signed or optional numeric fields: preserve nullish, reject explicit non-finite values.
+    for k in [
+        K::StandStillSpread,
+        K::CrouchStillSpread,
+        K::ProneStillSpread,
+        K::StandAimSpread,
+        K::CrouchAimSpread,
+        K::ProneAimSpread,
+        K::StandMoveSpread,
+        K::CrouchMoveSpread,
+        K::ProneMoveSpread,
+        K::YawSpread,
+        K::PitchSpread,
+        K::KickStrength,
+        K::ShotElevate,
+        K::MinStrength,
+        K::MaxStrength,
+        K::At,
+        K::Channel,
+        K::TriggerSingle,
+        K::LockOnRange,
+    ] {
+        check_finite(vals, k, Js::Undefined, faults);
+    }
+
+    // ShotPatternPitchYaw: every entry must hold two finite angles.
+    if let Js::Arr(entries) = &vals[K::ShotPatternPitchYaw as usize] {
+        let all_finite = entries
+            .iter()
+            .all(|entry| entry.at(0).num().is_finite() && entry.at(1).num().is_finite());
+        if !all_finite {
+            let clean: Vec<Js> = entries
+                .iter()
+                .map(|entry| {
+                    let a = entry.at(0).num();
+                    let b = entry.at(1).num();
+                    if !a.is_finite() {
+                        *faults = faults.saturating_add(1);
+                    }
+                    if !b.is_finite() {
+                        *faults = faults.saturating_add(1);
+                    }
+                    Js::Arr(Rc::new(vec![
+                        Js::Num(if a.is_finite() { a } else { 0.0 }),
+                        Js::Num(if b.is_finite() { b } else { 0.0 }),
+                    ]))
+                })
+                .collect();
+            vals[K::ShotPatternPitchYaw as usize] = Js::Arr(Rc::new(clean));
+        }
+    }
+}
+
 impl Level {
     pub fn new(obj: Rc<JsObj>) -> Level {
         Self::new_for_family(bfe_family::GameFamily::Swbf1, obj)
@@ -501,7 +694,9 @@ impl Level {
     pub fn new_for_family(family: bfe_family::GameFamily, obj: Rc<JsObj>) -> Level {
         let kind = WeaponBase::read_for_family(family, obj.get("base"));
         let bubble = if matches!(kind, WeaponBase::Shield) { Bubble::read(&obj) } else { None };
-        let vals = KEYS.iter().map(|k| obj.get(k).clone()).collect();
+        let mut vals: Vec<Js> = KEYS.iter().map(|k| obj.get(k).clone()).collect();
+        let mut data_faults = 0u32;
+        validate_level_vals(&kind, &mut vals, &mut data_faults);
         let ordnance = obj.get("ordnance");
         // PredictedShots.fire admits these classes before choosing a barrel.
         let cosmetic_round = ordnance.truthy() && !matches!(ordnance.get("base").str(), Some("sticky" | "grenade" | "emitterordnance"));
@@ -510,8 +705,8 @@ impl Level {
             && (obj.get("item").get("base").is_str("portableturret") || ordnance.get("base").is_str("portableturret"));
         let missile = ordnance.get("base").is_str("missile");
         let emitter = ordnance.get("base").is_str("emitterordnance");
-        let arc = ArcDef::read(ordnance);
-        let swings = MeleeSwings::read(obj.get("swings"));
+        let arc = ArcDef::read(ordnance, &mut data_faults);
+        let swings = MeleeSwings::read(obj.get("swings"), &mut data_faults);
         let deflect = obj.get("CanDeflect").num();
         let repair = repair_definition(&obj);
         let value = obj.get("AnimationBank");
@@ -538,6 +733,7 @@ impl Level {
             powerup_dispenser,
             turret_dispenser,
             bubble,
+            data_faults,
         }
     }
 
@@ -610,6 +806,10 @@ impl WeaponClass {
     pub fn base(&self) -> &Level {
         &self.levels[0]
     }
+
+    pub fn data_faults(&self) -> u32 {
+        self.levels.iter().fold(0u32, |acc, level| acc.saturating_add(level.data_faults))
+    }
 }
 
 /// The battle's weapon classes, by their DefId in the `weapon` table.
@@ -654,5 +854,65 @@ mod turret_dispenser_tests {
         assert!(level("dispenser", "portableturret").turret_dispenser);
         assert!(!level("dispenser", "mine").turret_dispenser);
         assert!(!level("grenade", "portableturret").turret_dispenser);
+    }
+
+    #[test]
+    fn weapon_data_load_validation_defaults_missing_and_sanitizes_bad_numbers() {
+        // Missing delays take game defaults cleanly with zero data faults.
+        let make = |fields: Vec<(&str, Js)>| -> WeaponClass {
+            let fields = fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+            WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None }))
+        };
+
+        let stealth = make(vec![("base", Js::Str("invisibility".into())), ("TriggerSingle", Js::Num(1.0))]);
+        assert_eq!(stealth.data_faults(), 0);
+        assert_eq!(stealth.base().get(K::ShotDelay).num(), 0.0);
+        assert_eq!(stealth.base().get(K::InitialSalvoDelay).num(), 0.0);
+        assert_eq!(stealth.base().get(K::ReloadTime).num(), 0.6);
+
+        let grenade = make(vec![("base", Js::Str("grenade".into()))]);
+        assert_eq!(grenade.data_faults(), 0);
+        assert_eq!(grenade.base().get(K::ShotDelay).num(), 0.125);
+        assert_eq!(grenade.base().get(K::InitialSalvoDelay).num(), 0.3);
+
+        let repair_missing = make(vec![("base", Js::Str("repair".into()))]);
+        assert_eq!(repair_missing.data_faults(), 0);
+        assert_eq!(repair_missing.base().get(K::ShotDelay).num(), 0.125);
+
+        // Explicit 0.0 ShotDelay on repair would infinite-loop: sanitized and counted.
+        let repair_zero = make(vec![("base", Js::Str("repair".into())), ("ShotDelay", Js::Num(0.0))]);
+        assert_eq!(repair_zero.data_faults(), 1);
+        assert_eq!(repair_zero.base().get(K::ShotDelay).num(), 0.125);
+
+        // Explicit -1 RoundsPerClip is valid bottomless in 2004 (0 faults).
+        let bottomless_2004 = make(vec![("base", Js::Str("cannon".into())), ("RoundsPerClip", Js::Num(-1.0))]);
+        assert_eq!(bottomless_2004.data_faults(), 0);
+
+        // Explicit NaN, Infinity, negative delays, huge counts, and NaN pattern coordinates are sanitized and counted.
+        let bad_pattern = Js::Arr(Rc::new(vec![Js::Arr(Rc::new(vec![Js::Num(f64::NAN), Js::Num(1.5)]))]));
+        let bad_swings = Js::Arr(Rc::new(vec![Js::Obj(Rc::new(JsObj {
+            fields: vec![(Rc::from("duration"), Js::Num(0.0)), (Rc::from("hit"), Js::Num(f64::NAN))],
+            def: None,
+        }))]));
+        let bad = make(vec![
+            ("base", Js::Str("cannon".into())),
+            ("ShotDelay", Js::Num(f64::NAN)),
+            ("InitialSalvoDelay", Js::Num(-1.0)),
+            ("ReloadTime", Js::Num(f64::INFINITY)),
+            ("SalvoCount", Js::Num(f64::INFINITY)),
+            ("ShotsPerSalvo", Js::Num(9999.0)),
+            ("ShotPatternPitchYaw", bad_pattern),
+            ("swings", bad_swings),
+        ]);
+        assert!(bad.data_faults() >= 8, "expected >= 8 faults, got {}", bad.data_faults());
+        assert_eq!(bad.base().get(K::ShotDelay).num(), 0.0);
+        assert_eq!(bad.base().get(K::InitialSalvoDelay).num(), 0.0);
+        assert_eq!(bad.base().get(K::ReloadTime).num(), 0.6);
+        assert_eq!(bad.base().get(K::SalvoCount).num(), 1.0);
+        assert_eq!(bad.base().get(K::ShotsPerSalvo).num(), 1.0);
+        assert_eq!(bad.base().get(K::ShotPatternPitchYaw).at(0).at(0).num(), 0.0);
+        assert_eq!(bad.base().get(K::ShotPatternPitchYaw).at(0).at(1).num(), 1.5);
+        assert_eq!(bad.base().swings.entries()[0].duration, 1.0);
+        assert_eq!(bad.base().swings.entries()[0].hit, 0.5);
     }
 }

@@ -132,7 +132,14 @@ fn obj_of(v: Js) -> Rc<JsObj> {
 
 /// Weapon class `id` (the battle's weapon table), its definition in the
 /// call block.
-pub(crate) fn cmb_weapon_in(w: &mut crate::world::owner::World, id: u32) { let family = w.movement.family(); let value = call_value(&w.sim); content(&mut w.combat).weapon_for_family(family, id, value); }
+pub(crate) fn cmb_weapon_in(w: &mut crate::world::owner::World, id: u32) {
+    let family = w.movement.family();
+    let value = call_value(&w.sim);
+    let faults = content(&mut w.combat).weapon_for_family(family, id, value);
+    if faults > 0 {
+        w.record_fault(crate::world::owner::FaultKind::WeaponData, "invalid numeric field in weapon definition");
+    }
+}
 
 /// Unit class `id` (the battle's unitClass table): what combat reads of it
 /// (AddHealth, base, its loadout, its cameras, its model's box), in the
@@ -434,6 +441,18 @@ impl WeaponDraws for JsWorld<'_, '_> {
             .recon
             .reserve(&self.w.sim.store)
             .map_or(Admission::No, |r| Admission::Token(crate::recon::Authority::token(r)));
+    }
+
+    fn release_admission(&mut self, token: f64) {
+        if let Some(services) = self.recon.as_mut() {
+            if let Some(reservation) = services.recon.reservation(token) {
+                services.recon.cancel(reservation);
+            }
+        }
+    }
+
+    fn record_weapon_fault(&mut self, detail: &'static str) {
+        self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
     }
 }
 
@@ -1100,9 +1119,11 @@ impl Content {
             .copied()
             .unwrap_or_else(|| super::impacts::BlastPacket::read(&Js::Undefined))
     }
-    fn weapon_for_family(&mut self, family: bfe_family::GameFamily, id: u32, value: Js) {
+    fn weapon_for_family(&mut self, family: bfe_family::GameFamily, id: u32, value: Js) -> u32 {
         let class = WeaponClass::new_for_family(family, obj_of(value));
+        let faults = class.data_faults();
         Rc::make_mut(&mut self.defs).weapons.set(DefId(id), class);
+        faults
     }
     fn class(&mut self, id: u32, value: Js) {
         let class = obj_of(value);

@@ -113,6 +113,10 @@ pub trait WeaponDraws {
     fn seeded_visible(&mut self, _weapon: u32, _state: &mut Weapon, _first: bool, seed: f64, value: f64) -> f64 {
         self.seeded(seed, value); value
     }
+    /// Release a previously reserved shot admission token if the tick is cancelled.
+    fn release_admission(&mut self, _token: f64) {}
+    /// Record a weapon tick fault on the owning world (zero allocation).
+    fn record_weapon_fault(&mut self, _detail: &'static str) {}
 }
 
 /// `a < b` where `a` is a class's field (ToNumber; undefined is NaN).
@@ -230,6 +234,39 @@ impl Weapon {
 
     pub fn base_level(&mut self) {
         self.level = 0.0;
+    }
+
+    /// Whether every number of the weapon's state is finite: a reserve may be
+    /// endless (+Infinity), and an absent spread override holds no number.
+    pub fn numbers_finite(&self) -> bool {
+        let finite = [
+            self.level, self.timer, self.per_shot, self.clip, self.heat, self.kick,
+            self.spread_scale, self.sniper_scale, self.wait, self.reload_left,
+            self.throw_time, self.held, self.charge, self.pattern, self.salvos_left,
+            self.salvo_wait, self.salvo_count, self.lock_target_id, self.lock_generation,
+            self.lock_elapsed, self.limit, self.floor,
+        ]
+        .iter()
+        .all(|n| n.is_finite());
+        finite
+            && (self.reserve.is_finite() || self.reserve == f64::INFINITY)
+            && self.yaw_spread_override.is_none_or(f64::is_finite)
+            && self.salvo_seed.is_none_or(f64::is_finite)
+            && self.melee.as_ref().is_none_or(|m| m.time.is_finite() && m.index.is_finite())
+    }
+
+    /// Clear any in-progress charge, throw, salvo, or firing state so a cancelled
+    /// tick never leaves the weapon stuck busy or looping forever.
+    fn clear_in_progress(&mut self) {
+        self.charging = false;
+        self.held = 0.0;
+        self.throw_time = -1.0;
+        self.released = false;
+        self.hidden = false;
+        self.salvos_left = 0.0;
+        self.salvo_wait = 0.0;
+        self.firing = false;
+        self.base_level();
     }
 
     /// deselect().
@@ -535,6 +572,42 @@ impl Weapon {
     /// `SalvoDelay`.
     #[allow(clippy::too_many_arguments)]
     pub fn update_for_family(&mut self, index: u32, class: &WeaponClass, family: bfe_family::GameFamily, dt: f64, selected: bool, trigger: &Trigger, reload: bool, aim: &Aim, draws: &mut dyn WeaponDraws, out: &mut Vec<Shot>) {
+        if !dt.is_finite() || dt < 0.0 {
+            draws.record_weapon_fault("non-finite or negative weapon tick dt");
+            return;
+        }
+        let clean_aim = if aim.stick.is_finite() { *aim } else { Aim { stick: 0.0, ..*aim } };
+        let before = self.clone();
+        let rounds = out.len();
+        self.update_for_family_inner(index, class, family, dt, selected, trigger, reload, &clean_aim, draws, out);
+        let shots_finite = out[rounds..].iter().all(|shot| match shot.kind {
+            ShotKind::Round { yaw, pitch, charge, target_id, target_generation, .. } => {
+                yaw.is_finite() && pitch.is_finite() && charge.is_finite()
+                    && target_id.is_finite() && target_generation.is_finite()
+            }
+            ShotKind::MeleeStart { swing } => swing.is_finite(),
+            ShotKind::Repair | ShotKind::MeleeHit | ShotKind::MeleeEnd => true,
+        });
+        if !self.numbers_finite() || !shots_finite {
+            for shot in &out[rounds..] {
+                if let ShotKind::Round { admission: Some(token), .. } = shot.kind {
+                    draws.release_admission(token);
+                }
+            }
+            out.truncate(rounds);
+            if before.numbers_finite() {
+                *self = before;
+            }
+            if self.charging || self.busy() {
+                self.clear_in_progress();
+                draws.level_written(index, self.level);
+            }
+            draws.record_weapon_fault("weapon tick produced non-finite state or shot");
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_for_family_inner(&mut self, index: u32, class: &WeaponClass, family: bfe_family::GameFamily, dt: f64, selected: bool, trigger: &Trigger, reload: bool, aim: &Aim, draws: &mut dyn WeaponDraws, out: &mut Vec<Shot>) {
         let swbf2 = family == bfe_family::GameFamily::Swbf2;
         if self.melee.is_some() {
             self.melee_update(index, class, dt, selected, trigger, draws, out);
@@ -710,7 +783,7 @@ impl Weapon {
         if single {
             if trigger.pressed && self.wait <= EPSILON {
                 self.start_burst(index, class, aim, trigger.seed, swbf2, draws, out);
-                let late = if trigger.late != 0.0 && !trigger.late.is_nan() { trigger.late } else { 0.0 };
+                let late = if trigger.late.is_finite() && trigger.late != 0.0 { trigger.late } else { 0.0 };
                 // A class with no ShotDelay (the 2005 stealth field, whose class has no such
                 // setting: its press toggles) waits for none. Undefined made the wait not a
                 // number: the weapon never fired again and no update could carry it.
@@ -1229,5 +1302,99 @@ mod tests {
             }
         }
         assert_eq!(resumed, Some(14), "half-warm barrel resumes after 15 ticks");
+    }
+
+    #[test]
+    fn charged_thrown_and_repair_weapons_without_delays_never_nan_or_wedge() {
+        // Charged grenade missing ShotDelay and InitialSalvoDelay takes defaults and finishes cleanly.
+        let fields = [
+            ("base", Js::Str("grenade".into())),
+            ("MaxPressedTime", Js::Num(0.5)),
+            ("RoundsPerClip", Js::Num(1.0)),
+            ("ammo", Js::Num(4.0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (Rc::from(k), v))
+        .collect();
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None })));
+        let class = defs.class(DefId(0));
+        let mut w = Weapon::create(DefId(0), &defs, true);
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let mut out = Vec::new();
+        for tick in 0..90 {
+            let held = tick < 10;
+            let trigger = Trigger { held, pressed: tick == 0, seed: None, late: 0.0 };
+            w.update_for_family(0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true, &trigger, false, &aim, &mut Draws, &mut out);
+            assert!(w.numbers_finite(), "tick {tick}: non-finite weapon state");
+        }
+        assert_eq!(out.len(), 1, "charged throw releases once");
+        assert!(!w.charging && !w.busy(), "throw must complete and leave weapon un-wedged");
+
+        // Repair tool with explicit ShotDelay=0.0 is sanitized to 0.125 and never loops or wedges.
+        let r_fields = [("base", Js::Str("repair".into())), ("ShotDelay", Js::Num(0.0))]
+            .into_iter()
+            .map(|(k, v)| (Rc::from(k), v))
+            .collect();
+        defs.set(DefId(1), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields: r_fields, def: None })));
+        let r_class = defs.class(DefId(1));
+        assert_eq!(r_class.data_faults(), 1);
+        let mut rw = Weapon::create(DefId(1), &defs, true);
+        let r_aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: true };
+        let mut r_out = Vec::new();
+        for tick in 0..30 {
+            let held = tick < 15;
+            let trigger = Trigger { held, pressed: tick == 0, seed: None, late: 0.0 };
+            rw.update_for_family(1, r_class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true, &trigger, false, &r_aim, &mut Draws, &mut r_out);
+            assert!(rw.numbers_finite());
+        }
+        assert!(!r_out.is_empty());
+        assert!(!rw.firing, "repair tool must stop firing when trigger is released");
+    }
+
+    #[test]
+    fn cancelled_weapon_tick_releases_admission_token_and_clears_busy_state() {
+        struct FaultyRemoteDraws {
+            token: f64,
+            released: Vec<f64>,
+            faults: u32,
+        }
+        impl WeaponDraws for FaultyRemoteDraws {
+            // Return NaN spread draw so the emitted round is non-finite and triggers cancellation.
+            fn draw(&mut self, _: u32) -> f64 { f64::NAN }
+            fn legacy(&mut self, _: u32) -> f64 { f64::NAN }
+            fn seeded(&mut self, _: f64, _: f64) {}
+            fn admit(&mut self, _: u32) -> Admission { Admission::Token(self.token) }
+            fn release_admission(&mut self, token: f64) { self.released.push(token); }
+            fn record_weapon_fault(&mut self, _: &'static str) { self.faults += 1; }
+        }
+
+        let fields = [
+            ("base", Js::Str("remote".into())),
+            ("InitialSalvoDelay", Js::Num(0.0)),
+            ("ShotDelay", Js::Num(0.5)),
+            ("YawSpread", Js::Num(1.0)),
+            ("RoundsPerClip", Js::Num(1.0)),
+            ("ammo", Js::Num(4.0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (Rc::from(k), v))
+        .collect();
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None })));
+        let class = defs.class(DefId(0));
+        let mut w = Weapon::create(DefId(0), &defs, true);
+        w.admit_shot = true;
+        w.random = true;
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let mut draws = FaultyRemoteDraws { token: 4097.0, released: Vec::new(), faults: 0 };
+        let mut out = Vec::new();
+        let trigger = Trigger { held: true, pressed: true, seed: None, late: 0.0 };
+        w.update_for_family(0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true, &trigger, false, &aim, &mut draws, &mut out);
+        assert!(out.is_empty(), "non-finite shot must be dropped");
+        assert_eq!(draws.released, vec![4097.0], "reserved recon slot token must be released");
+        assert_eq!(draws.faults, 1, "fault must be recorded");
+        assert!(w.numbers_finite());
+        assert!(!w.busy() && !w.charging, "weapon must not stay stuck mid-throw or mid-charge");
     }
 }
