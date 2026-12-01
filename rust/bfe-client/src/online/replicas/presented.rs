@@ -104,6 +104,16 @@ struct Input<'a> {
 }
 // The animation banks a charge doesn't put on alert.
 const UNALERTED_BANKS: [&str; 4] = ["tool", "lightsabre", "sabre", "gam"];
+/// A 2005 droid the Enhanced destruction tracks while it shorts out: its bones as posed this
+/// frame (the characters presenter draws it, not the replica bodies).
+pub(crate) struct Swbf2Bones {
+    pub unit: (u32, u32),
+    pub class: usize,
+    pub position: [f64; 3],
+    pub names: Vec<String>,
+    pub parents: Vec<i32>,
+    pub world: Vec<f64>,
+}
 pub struct Presented {
     // Every bank name a record can carry, with the animator's bank for it
     // (SoldierAnimator.setBank: an unknown bank is the rifle's, 0).
@@ -123,6 +133,8 @@ pub struct Presented {
     states: Vec<State>,
     // 2005 lives seen dead: how long ago, and whether their coming apart was decided.
     swbf2_deaths: Vec<((u32, u32), f64, bool)>,
+    // 2005 droids shorting out (Enhanced): their bones as posed this frame, for the destruction.
+    pub(super) swbf2_bones: Vec<Swbf2Bones>,
     // The server epoch the kept records belong to.
     epoch: f64,
     // `Math.random()` for the blast and its bone; it decides nothing shared.
@@ -167,6 +179,7 @@ impl Presented {
             pending: Vec::with_capacity(PENDING),
             states: Vec::with_capacity(PENDING),
             swbf2_deaths: Vec::with_capacity(PENDING),
+            swbf2_bones: Vec::new(),
             epoch: f64::NAN,
             rng: jsrt::rng::ClassicRandom::new(
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| t.as_nanos() as u32 as f64),
@@ -292,13 +305,20 @@ impl Replicas {
     /// class's pieces from where its bones are now and is drawn no more
     /// (Debris.blowApart, Unit.goUp); one that only died plays its death clip.
     /// With Enhanced destruction a droid that comes apart goes up the Enhanced
-    /// way, killed on its feet or blown apart. The world's unit state says
-    /// whether it was blown apart; a death waits for it a fifth of a second.
+    /// way: one blown apart at once, one killed on its feet shorts out first
+    /// (arcs crawl over its joints) and then bursts, as a 2004 droid does. The
+    /// world's unit state says whether it was blown apart; a death waits for it
+    /// a fifth of a second. A class whose pieces are not prepared keeps its
+    /// body and plays its death clip.
     pub(crate) fn present_swbf2_deaths(&mut self, characters: &mut crate::characters::Characters, dt: f64) {
         const WAIT: f64 = 0.2;
+        // The droids the destruction burst last frame are drawn no more.
+        for unit in &self.combat.destruction.hidden {
+            characters.blow_away(*unit);
+        }
         let dead = characters.dead();
         self.presented.swbf2_deaths.retain(|(id, _, _)| dead.iter().any(|(d, _, _)| d == id));
-        for (id, class, at) in dead {
+        for &(id, class, at) in &dead {
             let entry = match self.presented.swbf2_deaths.iter().position(|(d, _, _)| *d == id) {
                 Some(entry) => entry,
                 None => {
@@ -326,12 +346,8 @@ impl Replicas {
             let Some((crcs, parents, world)) = characters.skeleton(id) else {
                 continue;
             };
-            // The bones the pieces start at, by the names the class gives them.
             let nodes: Vec<String> = self.combat.debris.parts(class).iter().map(|p| p.node.clone()).collect();
-            let names: Vec<String> = crcs
-                .iter()
-                .map(|crc| nodes.iter().find(|n| bfe_content::zero_hash::crc(n) == *crc).cloned().unwrap_or_default())
-                .collect();
+            let names = bone_names(&nodes, &crcs, &parents);
             if enhanced {
                 let body = crate::online::destruction::Body {
                     unit: id,
@@ -348,8 +364,19 @@ impl Replicas {
                     at: 0,
                     weapon: None,
                 };
-                if self.combat.destruction.blow_apart(&body) {
-                    characters.blow_away(id);
+                if blown {
+                    if self.combat.destruction.blow_apart(&body) {
+                        characters.blow_away(id);
+                        self.presented.shown[3] += 1;
+                        continue;
+                    }
+                } else {
+                    // Shorting out: drawn until the destruction bursts it (or at once
+                    // when it has no slot left, hidden then).
+                    self.combat.destruction.died(&body);
+                    if self.combat.destruction.hidden.contains(&id) {
+                        characters.blow_away(id);
+                    }
                     self.presented.shown[3] += 1;
                     continue;
                 }
@@ -369,6 +396,18 @@ impl Replicas {
             }
             characters.blow_away(id);
             self.presented.shown[3] += 1;
+        }
+        // The droids shorting out, posed now, for this frame's destruction.
+        self.presented.swbf2_bones.clear();
+        let tracked: Vec<(u32, u32)> = self.combat.destruction.tracked_bodies().collect();
+        for (id, class, position) in dead {
+            if !tracked.contains(&id) {
+                continue;
+            }
+            let Some((crcs, parents, world)) = characters.skeleton(id) else { continue };
+            let nodes: Vec<String> = self.combat.debris.parts(class).iter().map(|p| p.node.clone()).collect();
+            let names = bone_names(&nodes, &crcs, &parents);
+            self.presented.swbf2_bones.push(Swbf2Bones { unit: id, class, position, names, parents, world });
         }
     }
     pub(super) fn present_states(&mut self, receiver: &Receiver, prediction: &crate::online::replay::Replay, tick: f64) {
@@ -716,6 +755,19 @@ impl Replicas {
         Some(row)
     }
 }
+/// A 2005 skeleton's bone names as the destruction reads them: the class's chunk bones by their
+/// names, the root as `dummyroot` (no arcs end there), every other bone a plain joint.
+fn bone_names(nodes: &[String], crcs: &[u32], parents: &[i32]) -> Vec<String> {
+    crcs.iter()
+        .zip(parents)
+        .map(|(crc, parent)| match nodes.iter().find(|n| bfe_content::zero_hash::crc(n) == *crc) {
+            Some(name) => name.clone(),
+            None if *parent < 0 => "dummyroot".into(),
+            None => "joint".into(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,3 +860,4 @@ mod tests {
         assert!(read(r#"{"kind":"shot","ownerId":9,"weaponId":7}"#).is_none());
     }
 }
+
