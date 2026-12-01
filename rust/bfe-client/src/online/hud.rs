@@ -1083,6 +1083,9 @@ impl Prepared {
             .and_then(|codes| codes.first())
             .map_or("", String::as_str);
         hud.set_flight_key(bridge, &bfe_interface::key_name(code));
+        // The change of unit at a post (an addition to 2004 battles): its prompt in the tool-tip line.
+        bridge.hud_model.input[H::POST_CHANGE_TEXT] =
+            bridge.hud_model_text(&format!("{} TO CHANGE UNIT", bfe_interface::key_name("KeyE")), false) as f64;
         Ok(hud)
     }
 }
@@ -1221,6 +1224,31 @@ impl Hud {
             .flatten()
             .map(|c| c[PC::TEAM] as u8);
         Some(((1. - post.row[P::PROGRESS]).clamp(0., 1.), toward as u8, contested))
+    }
+    /// The post a soldier of `team` at `at`, looking along yaw and pitch, may change unit at (the 2005
+    /// game's rule, `bfe_sim::battle::rules::post_change`): its capture region holds him, his team holds
+    /// it, and he faces its centre. Its name.
+    pub fn change_unit_post(&self, team: u8, at: [f64; 3], yaw: f64, pitch: f64) -> Option<&str> {
+        let look = three::Vector3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+        let here = three::Vector3::new(at[0], at[1], at[2]);
+        self.posts.iter().filter(|post| post.mobile.is_none() && post.row[P::TEAM] == f64::from(team) && post.holds(at)).find_map(|post| {
+            let meta = self.post_meta.iter().find(|meta| meta.id == post.id)?;
+            let [x, y, z] = meta.position;
+            bfe_sim::battle::rules::post_change::facing(&here, &look, &three::Vector3::new(x, y, z)).then_some(meta.name.as_str())
+        })
+    }
+    /// For the bench: the nearest post `team` holds (not a mobile one), its centre and whether its
+    /// capture region holds `at`.
+    pub(crate) fn nearest_own_post(&self, team: u8, at: [f64; 3]) -> Option<(&str, [f64; 3], bool)> {
+        self.posts
+            .iter()
+            .filter(|post| post.mobile.is_none() && post.row[P::TEAM] == f64::from(team) && post.row[P::ACTIVE] != 0.)
+            .filter_map(|post| self.post_meta.iter().find(|meta| meta.id == post.id).map(|meta| (post, meta)))
+            .min_by(|a, b| {
+                let d = |p: [f64; 3]| (p[0] - at[0]).powi(2) + (p[2] - at[2]).powi(2);
+                d(a.1.position).total_cmp(&d(b.1.position))
+            })
+            .map(|(post, meta)| (meta.name.as_str(), meta.position, post.holds(at)))
     }
     /// Every post as its last summary gave it, for the bench's telemetry:
     /// name, owner, active, the team it turns toward, capture and neutralize

@@ -10,7 +10,7 @@ mod paint;
 pub use menu::{Action, Hit, Menu, Response};
 pub use paint::Style;
 pub use playing::POST_CONTACT;
-pub use space::{ENTER_TURRET, ENTER_VEHICLE, SWITCH_SEATS};
+pub use space::{CHANGE_UNIT, ENTER_TURRET, ENTER_VEHICLE, SWITCH_SEATS};
 pub mod tips;
 pub use tips::{Hints, Tips};
 mod state;

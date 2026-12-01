@@ -309,10 +309,10 @@ fn a_hero_offer_goes_to_the_offered_humans_roster_slot_until_its_seconds_run_out
     let spawning = [a, b, c];
     let roster = [c, b, a];
     let offers = [
-        HeroOfferSight { place: 0, hero: "Hill Keeper".into(), class: "hill_keeper".into(), seconds: 26.5 },
-        HeroOfferSight { place: 1, hero: String::new(), class: "reed_warden".into(), seconds: 10.0 },
-        HeroOfferSight { place: 7, hero: "Nobody".into(), class: "empty_place".into(), seconds: 10.0 },
-        HeroOfferSight { place: 2, hero: "Quarry Pilot".into(), class: "quarry_pilot".into(), seconds: 0.0 },
+        HeroOfferSight { place: 0, hero: "Hill Keeper".into(), class: "hill_keeper".into(), seconds: 26.5, taken: false },
+        HeroOfferSight { place: 1, hero: String::new(), class: "reed_warden".into(), seconds: 10.0, taken: false },
+        HeroOfferSight { place: 7, hero: "Nobody".into(), class: "empty_place".into(), seconds: 10.0, taken: false },
+        HeroOfferSight { place: 2, hero: "Quarry Pilot".into(), class: "quarry_pilot".into(), seconds: 0.0, taken: false },
     ];
     let fields: Vec<_> = hero_offer_fields(&offers, &spawning, &roster, 1_000).collect();
     assert_eq!(fields, [HeroOffer { slot: 2, due: 1_000 + 1_590, hero: "Hill Keeper", class: "hill_keeper" },

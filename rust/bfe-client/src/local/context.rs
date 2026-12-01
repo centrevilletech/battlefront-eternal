@@ -307,6 +307,15 @@ impl Engine for Native {
     fn decline_hero_offer(&mut self, place: usize) -> Result<bool, String> {
         self.context.value.owned(|w| w.decline_hero_offer(place)).map_err(|e| e.to_string())
     }
+    fn accept_hero_offer(&mut self, place: usize) -> Result<bool, String> {
+        self.context.value.owned(|w| w.accept_hero_offer(place)).map_err(|e| e.to_string())
+    }
+    fn change_unit_at_post(&mut self, class: &str) -> Result<Option<String>, String> {
+        self.context
+            .value
+            .owned(|w| w.change_local_unit_at_post(class).map_err(|why| eprintln!("post change refused: {why}")).ok())
+            .map_err(|e| e.to_string())
+    }
     // The admission's own impact rule export, run again on the live world.
     fn friendly_fire(&mut self, on: bool) -> Result<(), String> {
         let rules = bfe_sim::gen::F3ImpactRules { friendly_fire: on };

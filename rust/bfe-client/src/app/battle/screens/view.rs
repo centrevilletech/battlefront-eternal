@@ -364,7 +364,7 @@ pub(super) fn observed<R>(
     // The hero offered to the player, while it is open.
     // Not one he declined (his Decline key).
     let hero_offer = local
-        .and_then(|(place, _)| observed.hero_offers.iter().find(|o| o.place == place))
+        .and_then(|(place, _)| observed.hero_offers.iter().find(|o| o.place == place && !o.taken))
         .filter(|o| receiver.declined_offer.as_ref().is_none_or(|(place, class)| *place != o.place || *class != o.class))
         .map(|o| HeroOffer { hero: o.hero.as_str(), seconds: o.seconds as f32 });
     let objectives: SmallVec<[_; 16]> = observed
@@ -650,6 +650,15 @@ pub(super) fn observed<R>(
         .map(|mount| match mount {
             bfe_sim::units::infantry::screen::EnterableMount::Vehicle => Caption::Key(ENTER_VEHICLE),
             bfe_sim::units::infantry::screen::EnterableMount::Turret => Caption::Key(ENTER_TURRET),
+        })
+        // Else, a trooper in a post his team holds and facing it: the game's change of unit by the Enter/Use key.
+        .or_else(|| {
+            let trooper = body.as_ref().is_some_and(|b| b.role == Role::Trooper);
+            let own = &receiver.own;
+            (phase == Phase::Playing && trooper && vehicle.is_none() && own.mount.is_none())
+                .then(|| hud.change_unit_post(own.team, own.position, own.yaw, own.pitch))
+                .flatten()
+                .map(|_| Caption::Key(CHANGE_UNIT))
         });
     // The capture icon: on foot and in play, the post whose region holds him while his team does not hold it.
     let capture = (phase == Phase::Playing && body.is_some() && vehicle.is_none() && receiver.own.mount.is_none())
