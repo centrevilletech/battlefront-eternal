@@ -83,7 +83,7 @@ pub const MASKED: usize = 4;
 }
 pub struct HudFrame;
 impl HudFrame {
-pub const WORDS: usize = 95;
+pub const WORDS: usize = 97;
 pub const DT: usize = 0;
 pub const HEIGHT: usize = 1;
 pub const COVERED: usize = 2;
@@ -166,6 +166,8 @@ pub const VICTORY: usize = 88;
 pub const DEFEAT: usize = 89;
 pub const LEAVING_TEXT: usize = 90;
 pub const KILL_TEMPLATES: usize = 91;
+pub const POST_CHANGE: usize = 95;
+pub const POST_CHANGE_TEXT: usize = 96;
 }
 pub struct HudWeapon;
 impl HudWeapon {

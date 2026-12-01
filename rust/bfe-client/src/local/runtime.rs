@@ -96,6 +96,11 @@ pub trait Engine {
     fn accept_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
         Ok(false)
     }
+    /// The player changes unit to `class` at the command post they stand in: the post their new soldier is to
+    /// spawn at, none when the rule does not allow it now.
+    fn change_unit_at_post(&mut self, _class: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn door_frame(&self, _out: &mut Vec<bfe_sim::space::SpaceDoorSnapshot>) -> Result<(), String> { Ok(()) }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
     fn acknowledge(
@@ -382,6 +387,15 @@ impl<E: Engine> Runtime<E> {
     /// The Decline key: the hero offered to the player passes on at once (an offer already ended is no fault).
     pub fn decline_hero_offer(&mut self, place: usize) -> Result<(), String> {
         self.engine.decline_hero_offer(place).map(|_| ())
+    }
+
+    /// The deployment screen's choice after the Enter/Use key at a command post: the player's soldier leaves
+    /// without a death and `class` spawns at that post in its place (nothing when the rule does not allow it).
+    pub fn change_unit(&mut self, team: u8, class_name: &str) -> Result<(), String> {
+        match self.engine.change_unit_at_post(class_name)? {
+            Some(post) => self.spawn_human(team, class_name, &post),
+            None => Ok(()),
+        }
     }
 
     /// The Accept key: the hero offered to the player is theirs and their soldier leaves without a death.

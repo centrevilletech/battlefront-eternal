@@ -387,6 +387,23 @@ impl Client {
         use bfe_sim::wire::revisions::{Use, HERO_ACCEPT};
         self.receiver.swbf2_plan.as_ref().is_some_and(|plan| plan.of(HERO_ACCEPT) == Use::Revision(1))
     }
+    /// Whether the server changes this player's unit at a command post (`POST_CHANGE`).
+    pub fn changes_unit_at_posts(&self) -> bool {
+        use bfe_sim::wire::revisions::{Use, POST_CHANGE};
+        self.receiver.swbf2_plan.as_ref().is_some_and(|plan| plan.of(POST_CHANGE) == Use::Revision(1))
+    }
+    /// Asks to change unit to `class` at the command post the player stands in; their soldier
+    /// leaves when the server allows it, and their spawn request then takes its place.
+    pub fn change_unit_at_post(&mut self, class: &str) -> Result<bool, String> {
+        use bfe_sim::wire::revisions::{record_message, POST_CHANGE};
+        if !self.changes_unit_at_posts() {
+            return Ok(false);
+        }
+        let message = record_message(POST_CHANGE, 1, serde_json::json!({ "class": class })).to_string();
+        self.endpoint
+            .send(Lane::Events, true, message.as_bytes())
+            .map_err(|e| e.to_string())
+    }
     /// Takes the hero offer currently open to this player on a 2005 server
     /// that negotiated `HERO_ACCEPT`. False when it did not.
     pub fn accept_hero_offer(&mut self) -> Result<bool, String> {

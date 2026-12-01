@@ -160,7 +160,9 @@
       "victory": "u32",
       "defeat": "u32",
       "leavingText": "u32",
-      "killTemplates": "f64x4"
+      "killTemplates": "f64x4",
+      "postChange": "bool",
+      "postChangeText": "f64"
     },
     "HudWeapon": {
       "$layout": true,

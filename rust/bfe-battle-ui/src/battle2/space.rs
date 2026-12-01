@@ -9,6 +9,8 @@ pub const SWITCH_SEATS: &str = "47ea53d7";
 pub const ENTER_VEHICLE: &str = "7f5dc765";
 /// Localization key for operating a turret on foot.
 pub const ENTER_TURRET: &str = "053d95e9";
+/// Localization key for changing unit at a command post his team holds (the Enter/Use key).
+pub const CHANGE_UNIT: &str = "b946b816";
 
 pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32) {
     gauge(p, "player1.vehicle.healthFraction", seat.hull, f, None);

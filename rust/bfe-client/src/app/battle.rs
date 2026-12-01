@@ -1176,6 +1176,10 @@ pub struct BattleController {
     pub input_tick: u32,
     /// The hero offer was accepted while playing: the deployment screen picks the hero's row when it opens.
     hero_pick_pending: Option<String>,
+    /// The deployment screen is open for a change of unit at this command post (the Enter/Use key while alive).
+    post_change: Option<String>,
+    /// Online: the change's spawn, sent once the server has taken the old soldier off.
+    post_change_spawn: Option<PendingSpawnChoice>,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -1323,7 +1327,11 @@ impl BattleController {
             let selection = MissionSelection { family, map: map_id.clone(), era: era.clone(), mode: mode.clone(), seed };
             // The Hero page: heroes on or off, and the award's unlock, choice and return.
             let no_values = bfe_shell::screens::match_pages::Values::new();
-            let hero = bfe_shell::screens::match_pages::hero_rule(request.ai.as_ref().map_or(&no_values, |ai| &ai.rules));
+            let mut hero = bfe_shell::screens::match_pages::hero_rule(request.ai.as_ref().map_or(&no_values, |ai| &ai.rules));
+            // A bench battle may unlock the hero by time (`heroAtTime=S` in BFE_BENCH).
+            if let Some(seconds) = super::bench::hero_seconds() {
+                (hero.on, hero.by_points, hero.seconds) = (true, false, seconds);
+            }
             let launch = BattleOptions { family, map: map_id.clone(), mode: mode.clone(), seed,
                 side: side.into(), unit: std::env::var("BFE_DEV_SWBF2_UNIT").ok(), heroes: hero.on,
                 ai: if bots.mode == "enhanced" { Ai::Enhanced } else { Ai::Classic } };
@@ -1998,6 +2006,8 @@ impl BattleController {
             input: BattleInput::default(),
             input_tick: 0,
             hero_pick_pending: None,
+            post_change: None,
+            post_change_spawn: None,
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2291,7 +2301,18 @@ impl BattleController {
         if let Some(choice) = self.spawn_port.pending_spawn.take() {
             eprintln!("spawn requested: team={} class={} post={}", choice.team, choice.class_name, choice.post_name);
             self.first_life_spawned = true;
+            // The screen of a change at a post: the soldier leaves without a death and the class picked spawns
+            // where he stood (online, once the server has taken him off).
+            let changing = self.post_change.is_some() && self.authority.receiver().own.alive;
             match &mut self.authority {
+                BattleAuthority::InstantAction { world, .. } if changing => {
+                    world.send(WorldMessage::ChangeUnit { team: choice.team, class_name: choice.class_name });
+                }
+                BattleAuthority::Online { client, .. } if changing => {
+                    if client.change_unit_at_post(&choice.class_name).unwrap_or(false) {
+                        self.post_change_spawn = Some(choice);
+                    }
+                }
                 BattleAuthority::InstantAction { world, .. } => {
                     world.send(WorldMessage::Spawn {
                         team: choice.team,
@@ -2579,6 +2600,39 @@ impl BattleController {
                 }
             }
         }
+    }
+
+    /// The Enter/Use key at a command post (the 2005 game's rule, brought to 2004 battles as an addition):
+    /// alive on foot with nothing to board, inside the capture region of a post his team holds and facing
+    /// it, the deployment screen opens while he lives; the class picked there changes his unit where he
+    /// stands, and closing the screen keeps his soldier.
+    fn post_change_key(&mut self, pressed: bool, settings: &AppSettingsStore) {
+        if !pressed || self.spawn_ctrl.is_open() || self.pause_menu.is_open || self.scene.spectator.is_some() {
+            return;
+        }
+        let Some(post) = self.change_unit_post() else { return };
+        eprintln!("post change: the deployment screen at {post}");
+        self.sync_ports_cold(&settings.player.profile_name);
+        self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Death, self.height);
+        let _ = self.spawn_ctrl.model.select_post(&self.spawn_port, &post);
+        self.post_change = Some(post);
+    }
+
+    /// The post the player may change unit at now, as his HUD reads the posts: none in a seat, by something
+    /// to board (the key boards it first) or as a hero (whose class is on no roster).
+    pub(crate) fn change_unit_post(&self) -> Option<String> {
+        let receiver = self.authority.receiver();
+        let own = &receiver.own;
+        if !own.alive || own.mount.is_some() {
+            return None;
+        }
+        let replicas = self.scene.online.as_ref()?;
+        let boarding = receiver.mission_view.as_deref().and_then(|o| o.enterable_mount).or_else(|| replicas.hud.enterable_mount());
+        let side = usize::from(own.team == 2);
+        if boarding.is_some() || !self.spawn_port.class_registry_ids[side].contains(&own.class) {
+            return None;
+        }
+        replicas.hud.change_unit_post(own.team, own.position, own.yaw, own.pitch).map(str::to_string)
     }
 
     fn sync_swbf2_sprint(&mut self) {
@@ -2905,6 +2959,8 @@ impl BattleController {
         }
         let (accept, decline) = step_cmds.iter().flatten().fold((false, false), |(a, d), (.., keys)| (a || keys.accept, d || keys.decline));
         self.hero_offer_keys(accept, decline);
+        let used = step_cmds.iter().flatten().any(|(cmd, ..)| cmd.actions & (1 << crate::generated_input::ClientAction::Use as u8) != 0);
+        self.post_change_key(used, settings);
 
         let receive_timer=self.scene.bridge.r.core.profile.clock();
         let hitch_receive=bfe_render::hitch::span("battle receive and present");
@@ -3200,11 +3256,22 @@ impl BattleController {
         // Admission may already publish a living first body before the user
         // commits the screen. A real click must close it even without a new
         // false-to-true alive edge (the scripted driver used to close it itself).
-        if own_alive && self.first_life_spawned && self.spawn_ctrl.is_open() {
+        // A change of unit at a post keeps the screen open over the living soldier until his new one stands.
+        if own_alive && self.first_life_spawned && self.spawn_ctrl.is_open() && self.post_change.is_none() {
             eprintln!("spawn answer: authoritative player alive; closing spawn screen");
             self.spawn_ctrl.close(&mut self.spawn_port);
         }
+        if self.post_change.is_some() && !self.spawn_ctrl.is_open() {
+            self.post_change = None;
+        }
+        if let Some(choice) = self.post_change_spawn.take_if(|_| !own_alive) {
+            if let BattleAuthority::Online { client, .. } = &mut self.authority {
+                dispatch_online_spawn(&mut client.sender, &client.receiver, self.mission_screen.is_some(), choice.team,
+                    choice.class_reg_id as usize, choice.post_reg_id as usize);
+            }
+        }
         if own_alive && !self.was_alive {
+            self.post_change = None;
             self.was_alive = true;
             self.death_screen_pending = false;
             self.player_spawns += 1;
@@ -3270,6 +3337,9 @@ impl BattleController {
         // Fades and message lifetimes keep elapsed time when a slow frame
         // exceeds the movement step limit.
         self.scene.bridge.hud_model.input[H::DT] = elapsed_dt;
+        // A 2004 soldier who may change unit at the post he faces: the prompt in the tool-tip line.
+        let post_change = self.authority.family() == GameFamily::Swbf1 && !self.is_overlay_open() && self.change_unit_post().is_some();
+        self.scene.bridge.hud_model.input[H::POST_CHANGE] = f64::from(u8::from(post_change));
         self.scene.bridge.hud_model.stats_line.len = 0;
         if settings.interface.get_bool("showStats") {
             self.update_stats_line();
@@ -3980,6 +4050,13 @@ impl BattleController {
             return;
         }
 
+        // The screen of a change at a post closes on Escape and the soldier plays on unchanged.
+        if code == "Escape" && down && !repeat && !self.pause_menu.is_open && self.post_change.is_some() && self.spawn_ctrl.is_open() {
+            self.spawn_ctrl.close(&mut self.spawn_port);
+            self.post_change = None;
+            self.input.clear();
+            return;
+        }
         // 3. Escape or open PauseMenu gets priority over gameplay and `Table`/spawn overlays.
         if code == "Escape" && down && !repeat && !self.pause_menu.is_open {
             self.log_control_snapshot();
