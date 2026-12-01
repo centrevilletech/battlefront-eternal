@@ -2407,12 +2407,12 @@ mod tests {
         let field = WireField { id: 0., schema: f64::from(world_anim::SCHEMA), generation: 1., payload };
         let first = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![field] };
         let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
-        for part in encoder.encode(&first, None, 3., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, &part, 150.); }
+        for part in encoder.encode(&first, None, 3., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 150.); }
         assert_eq!(receiver.fault, None);
         assert_eq!(receiver.world_anim_clocks.as_deref(), Some(&[(0, 1, 40)][..]));
         let next = WireSnapshot { tick: 2., epoch: 2., slots: vec![], world: vec![] };
         let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
-        for part in encoder.encode(&next, None, 2., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, &part, 300.); }
+        for part in encoder.encode(&next, None, 2., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 300.); }
         assert_eq!(receiver.fault, None);
         assert_eq!(receiver.epoch, 2.);
         assert_eq!(receiver.world_anim_clocks, None, "the last battle's clocks are kept");

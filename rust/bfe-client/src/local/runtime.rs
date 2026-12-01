@@ -92,7 +92,8 @@ fn bench_animation_calls() -> &'static [(f64, String, Option<bfe_sim::battle::gr
                 Some("rewind") => Some(AnimationCall::Rewind),
                 Some(_) => return None,
             };
-            Some(((seconds * 60.).round(), name, call))
+            // The nearest tick (a bench switch: a time below zero is tick 0).
+            Some((f64::from((seconds * 60. + 0.5) as u32), name, call))
         }).collect()
     })
 }
