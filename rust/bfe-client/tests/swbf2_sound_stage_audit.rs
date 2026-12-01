@@ -1513,6 +1513,12 @@ fn swbf2_missing_sounds_census() {
     let mut total_tracks_missing = 0usize;
     let mut total_odf_missing = 0usize;
     let mut missing_by_prop: BTreeMap<String, usize> = BTreeMap::new();
+    // One row per unresolved stream sound, so each reference can be classified
+    // by cause against the prepared sound index and the game's own archives:
+    // mission, bank, sound name hash, resolved stream id (or -1), entry count.
+    let mut dump: Option<std::fs::File> = std::env::var("BFE_CENSUS_DUMP")
+        .ok()
+        .map(|path| std::fs::File::create(path).expect("create BFE_CENSUS_DUMP"));
 
     println!("\n=== 2005 MISSING SOUNDS CENSUS ===");
     for raw_spec in specs_env.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -1564,6 +1570,22 @@ fn swbf2_missing_sounds_census() {
             .filter(|s| s.kind == 4 && s.stream != NONE && !s.entries.is_empty())
             .count();
         let stream_miss = stream_total - stream_ok;
+        if let Some(file) = dump.as_mut() {
+            use std::io::Write as _;
+            let hash_of: std::collections::HashMap<usize, u32> =
+                p.sound_names.iter().map(|(hash, id)| (*id, *hash)).collect();
+            for (sid, s) in p.engine.sounds.iter().enumerate() {
+                if s.kind == 4 && (s.stream == NONE || s.entries.is_empty()) {
+                    let hash = hash_of.get(&sid).copied().unwrap_or(0);
+                    let _ = writeln!(
+                        file,
+                        "{raw_spec}\t{level}\t{hash:#010x}\t{}\t{}",
+                        s.stream,
+                        s.entries.len()
+                    );
+                }
+            }
+        }
 
         let bank_total = p.engine.sounds.iter().filter(|s| s.kind == 1).count();
         let bank_empty = p
