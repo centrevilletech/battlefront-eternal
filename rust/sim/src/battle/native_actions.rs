@@ -359,7 +359,7 @@ pub(super) fn object_state(w:&Root, s: &Store, object: &ObjectHandle) -> RuleRes
     }
 
 /// The 2005 game's spawn placement: from the spawn point a cast 10 m up (to just under a roof, else 9.9 m), then a
-/// cast 20 m down onto the first floor. Where a roof of any kind is within the 10 m (`roof`), this keeps the point
+/// cast 20 m down onto the nearest floor. Where a roof of any kind is within the 10 m (`roof`), this keeps the point
 /// as authored (our collision's faces do not tell a roof from a floor as the game's do); in the open, the point is
 /// set on the floor found 9.9 m above it and down (`floor`, its distance from there). A point under the terrain in
 /// the open (Dagobah's capture the flag post) so comes up onto the ground, as the game's spawns there do.

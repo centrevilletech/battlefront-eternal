@@ -32,8 +32,8 @@ pub trait Services: Mounts + Targets {
     fn request_objective(&mut self, s: &mut Store, character: Ref<Character>);
     fn republish(&mut self, s: &mut Store, character: Ref<Character>);
     fn cast_spawn(&mut self, from: three::Vector3, direction: three::Vector3, span: f64, body: Ref<crate::gen::Body>) -> Option<three::Vector3>;
-    /// The 2005 game's spawn placement: a spawn point is raised up to 10 m (to just under what is above it), then
-    /// set on the first surface within 20 m below; left as it is when there is none.
+    /// The 2005 game's spawn placement: a spawn point in the open (nothing overhead within 10 m) is set on the
+    /// nearest floor under the place 9.9 m above it; any other point stays as authored.
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
     fn effect(&mut self, s: &mut Store, name: &str, at: [f64;3]);
     fn post_event(&mut self, s: &mut Store, event: &PostEvent);
