@@ -1145,6 +1145,7 @@ fn sprint_ignores_crouch_and_accepts_jump() {
 
 mod combat;
 mod replay;
+mod stairs;
 mod trials;
 
 #[test]
