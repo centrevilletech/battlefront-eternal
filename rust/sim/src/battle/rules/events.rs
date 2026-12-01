@@ -269,6 +269,15 @@ impl BattleCapacity {
     }
 }
 
+/// Last-applied medal arsenal state for one tally slot so `medal_arsenals` recomputes only on change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MedalApplied {
+    pub body: Ref<crate::gen::Unit>,
+    pub generation: f64,
+    pub class: crate::store::DefId,
+    pub bonus: u16,
+}
+
 /// Retained, simulation-only mode state.
 pub struct EventDriven {
     handler: Box<dyn EventRules>,
@@ -286,7 +295,7 @@ pub struct EventDriven {
     pub(crate) medal_want: Vec<crate::store::DefId>,
     pub(crate) medal_rearmed: Vec<Ref<crate::gen::Unit>>,
     pub(crate) medal_kept: Vec<Option<crate::gen::Weapon>>,
-    pub(crate) medal_applied: Vec<Option<(Ref<crate::gen::Unit>, f64, crate::store::DefId, u16)>>,
+    pub(crate) medal_applied: Vec<Option<MedalApplied>>,
     /// How medals give their bonus in this battle, and the rules ticks run (medal times).
     career: MedalCareer,
     ticks: u32,

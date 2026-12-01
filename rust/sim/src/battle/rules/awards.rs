@@ -348,7 +348,7 @@ pub fn medal_arsenals(w: &mut World) {
             let Some(body) = store.character.get(tally.character).filter(|c| c.human).and_then(|c| c.unit) else { continue };
             let Some(unit) = store.unit.get_mut(body).filter(|u| u.alive && !u.combat.dead) else { continue };
             let class = unit.class_def;
-            let state = (body, unit.generation, class, tally.bonus);
+            let state = super::events::MedalApplied { body, generation: unit.generation, class, bonus: tally.bonus };
             if rules.medal_applied[i] == Some(state) {
                 continue;
             }

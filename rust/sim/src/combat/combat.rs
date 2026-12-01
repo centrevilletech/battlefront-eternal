@@ -2696,8 +2696,8 @@ mod rearm_tests {
                 for &b in &AWARD_MEDALS {
                     let bonus = (1u16 << a) | (1u16 << b);
                     defs.arsenal(class_id, bonus, &mut out);
-                    for ch in 0..2 {
-                        if base_has[ch] {
+                    for (ch, &has) in base_has.iter().enumerate() {
+                        if has {
                             assert!(
                                 out.iter().any(|&d| in_ch(d, ch as f64)),
                                 "class {:?} bonus {bonus:#x} left channel {ch} empty: {out:?}",
@@ -2716,8 +2716,8 @@ mod rearm_tests {
                     }
                 }
                 defs.arsenal(class_id, bonus, &mut out);
-                for ch in 0..2 {
-                    if base_has[ch] {
+                for (ch, &has) in base_has.iter().enumerate() {
+                    if has {
                         assert!(
                             out.iter().any(|&d| in_ch(d, ch as f64)),
                             "class {:?} subset {bonus:#x} left channel {ch} empty: {out:?}",
