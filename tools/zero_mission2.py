@@ -323,8 +323,8 @@ def read_record(path):
 
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
-    from prepare import (Ran, SoundStage, clear_stream_sessions, emit, ffmpeg_ok, has_modules, run_steps,
-                         run_tool, sound_step_cores, step, stream_session, why)
+    from prepare import (Ran, SoundStage, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok, has_modules,
+                         run_steps, run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
     from zero_scripts2 import script_chain, script_index
@@ -445,6 +445,46 @@ def prepare_opening(args, *, initializing=False):
             args_for_side = [v for name in dict.fromkeys(names) for v in ("--unit", name)]
             steps.append(step(side_key, "core", side, 3, True,
                               lambda s=side, flags=args_for_side: run_core("extract.py", "--only", "side", "--side", s, *flags)))
+        # The water of a world whose water layer has no terrain grid beside it (presentation only):
+        # an optional step after the map, in water/<map>/, listed with the shared files and never in
+        # the receipt's plan, so a copy prepared before it existed writes just this in the menu's
+        # background run, and a build that does not know it plays the tree as it is.
+        water_lock = threading.Lock()
+        for map_key in chains:
+            def build_water(key=map_key, m=map_key[4:]):
+                if not state.done(key):
+                    return Ran(False, [f"The {m} map is not prepared."])
+                work = products.new_workspace(PUBLIC)
+                try:
+                    result = run_tool("extract.py", m, "--only", "water", env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
+                    if not result:
+                        return result
+                    prefix = f"water/{m}/"
+                    rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                            if row[0].startswith(prefix)]
+                    marker = prefix + "water.json"
+                    if not any(row[0] == marker for row in rows):
+                        return Ran(False, [f"No {marker} was written."])
+                    with water_lock:
+                        # The record last, then the receipt: a stopped run leaves at worst unlisted files.
+                        wanted = {row[0] for row in rows}
+                        installed = products.publish_shared(PUBLIC, work, sorted(rows, key=lambda r: r[0] == marker))
+                        for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                            shared_out.pop(rel)
+                        for old in sorted((PUBLIC / "water" / m).rglob("*"), reverse=True):
+                            if old.is_dir():
+                                if not any(old.iterdir()):
+                                    old.rmdir()
+                            elif old.relative_to(PUBLIC).as_posix() not in wanted:
+                                old.unlink()
+                        shared_out.update((row[0], row) for row in installed)
+                        record_shared()
+                    return result
+                except (OSError, ValueError) as error:
+                    return Ran(False, [str(error)])
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
+            steps.append(step(f"water:{map_key[4:]}", "extra", f"{map_key[4:]} water", 1, True, build_water))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -521,7 +561,9 @@ def prepare_opening(args, *, initializing=False):
                 return False
             return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
 
-        plan = [s[0] for s in steps if s[1] != "extra" or not (args.core_only or args.no_enhanced_sound)]
+        water_off = args.core_only or deferring_extras()
+        plan = [s[0] for s in steps if (not water_off if s[0].startswith("water:")
+                                        else s[1] != "extra" or not (args.core_only or args.no_enhanced_sound))]
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
         shared_out, kept_files = {}, {}
@@ -534,6 +576,8 @@ def prepare_opening(args, *, initializing=False):
                           and (key != "common" or (products.first_person_complete(PUBLIC, rows)
                                                    and interface_current(PUBLIC)))
                           and shared_kept(key))
+            elif key.startswith("water:"):
+                cached = (PUBLIC / "water" / key[6:] / "water.json").is_file()
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
@@ -568,7 +612,9 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
-        state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, plan=plan, outputs=outputs)
+        # The water stays out of the recorded plan: a build that does not know it plays the tree.
+        state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
+                          plan=[key for key in plan if not key.startswith("water:")])
         if pending:
             state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
                                              "*": sorted(known_shared.values())}
@@ -579,9 +625,9 @@ def prepare_opening(args, *, initializing=False):
                 if phase == "extra":
                     outputs[key] = []
                 state.mark(key)
-            elif keep and phase == "extra":
-                # Optional: the game keeps playing the Classic sound for it; the receipt says it is
-                # missing (extras), and a later run tries it again.
+            elif (keep or key.startswith("water:")) and phase == "extra":
+                # Optional: the game keeps playing the Classic sound for it (or its world without
+                # the water); the receipt says it is missing (extras), and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
                 errors.append({"id": key, "label": label, "error": why(result)})

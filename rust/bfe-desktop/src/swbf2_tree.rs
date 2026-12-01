@@ -1287,7 +1287,10 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         } else {
             format!("{relative}/{name}")
         };
-        if path == "audio/enhanced" {
+        // The Enhanced sound keeps its own records; the water of a world without a terrain grid is
+        // listed with the shared files once its optional step ends, and one stopped before that is
+        // written again.
+        if path == "audio/enhanced" || path == "water" {
             continue;
         }
         let listed = match kind {

@@ -1835,6 +1835,10 @@ def run_extraction(args):
         return 0
 
     shared = shared_archives()
+    if only == "water":
+        extract_water_swbf2(args.map, shared)
+        encode_optional([PUBLIC / "water" / args.map])
+        return 0
     # A mod's armies take their parent classes from the game's armies its missions read, as the
     # game's one table of loaded classes gives them (tools/zero_mod2.py).
     shared += [read_archive(Path(p)) for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if p.strip()]
@@ -1861,6 +1865,41 @@ def run_extraction(args):
             extract_common_swbf2(shared)
             encode_optional([PUBLIC / "common"])
     return 0
+
+
+def standalone_water(data):
+    """The water of a world whose terrain chunk holds a water layer but no terrain grid (Jabba's
+    Palace's cistern, Kamino's sea, the Death Star's pool), or None. The map step reads a world's
+    water only beside its terrain, so these come from here, into their own folder."""
+    base = zero_swbf2.world_sections(data, "", keep_unnamed=True)["base"]
+    if base is None:
+        return None
+    for t, b, e in chunks(data, *base["range"]):
+        if t == b"tern":
+            if parse_terrain(data, b, e) is not None:
+                return None
+            return parse_water(data, b, e, configs(data, b"fx__"))
+    return None
+
+
+def extract_water_swbf2(name, shared):
+    """water/<name>/water.json: the water a map's own record lacks (standalone_water) with the
+    textures it names, written last so it marks the step done; `{"water": null}` when there is none."""
+    from extract import map_archive, write_textures
+
+    out = PUBLIC / "water" / name
+    out.mkdir(parents=True, exist_ok=True)
+    data = read_archive(map_archive(name))
+    water = standalone_water(data)
+    record = {"water": water}
+    if water:
+        textures = {}
+        for source in [data, *shared]:
+            collect_textures(source, textures, decodable=SWBF2_DECODABLE)
+        record["textures"] = _write_textures_once(write_textures, textures, water_textures(water), out / "textures")
+        print(f"water {name}: {len(water['cells'])} cells at {water['height']:g}, "
+              f"{len(record['textures'])} textures", flush=True)
+    write_text_lf(out / "water.json", json.dumps(record, sort_keys=True, separators=(",", ":")))
 
 
 def write_mission_audio(map_id, manifest, sides):

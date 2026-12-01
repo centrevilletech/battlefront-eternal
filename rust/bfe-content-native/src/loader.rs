@@ -733,6 +733,14 @@ impl Loader {
         if let Some(water) = metadata.get_mut("water") {
             crate::water::whole_numbers(water);
         }
+        // A world whose water has no terrain grid beside it (Jabba's Palace's cistern, Kamino's
+        // sea) has it in its own record, from an optional preparation step. It is drawn and heard
+        // from here; the battle's world, which the simulation reads, stays as prepared.
+        if metadata.get("water").is_none_or(Value::is_null) {
+            if let Some(water) = crate::water::standalone(|path| textures.read(path), map) {
+                metadata["water"] = water;
+            }
+        }
         if let Some(path) = pack.get("spaceDust").and_then(|d| d.get("Texture")).and_then(Authored::as_str).and_then(|name| effect_textures.get(name)) {
             match textures.load(path) {
                 Ok(image) => metadata["spaceDustImage"] = image.into(),

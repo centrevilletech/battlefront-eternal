@@ -1163,9 +1163,17 @@ impl Scene {
                     .is_some_and(|d| d.has_bank(map.map_anim_banks.as_ref())));
             }
         }
+        // A 2005 world's water kept in its own record names its textures there (loader).
+        let own: std::collections::BTreeMap<String, String> = content.map["water"]["textures"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, path)| Some((name.to_lowercase(), path.as_str()?.to_owned())))
+            .collect();
         let water = crate::water_host::images(&content.map["water"], |name| {
             layers
                 .get(&name.to_lowercase())
+                .or_else(|| own.get(&name.to_lowercase()))
                 .map(|path| content.textures.load(path))
                 .transpose()
         })?;

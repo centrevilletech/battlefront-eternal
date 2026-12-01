@@ -137,6 +137,34 @@ pub fn optional_share(snapshot: &PrepareSnapshot) -> f64 {
     done as f64 / counted.len() as f64
 }
 
+/// Whether a prepared 2005 tree in `content` has a map without the water record of its optional
+/// step (prepared before the step existed, or the step stopped): the menu's background run writes
+/// just those, and meanwhile the map shows what it showed before (Jabba's Palace's cistern dry).
+pub fn swbf2_water_missing(content: &Path) -> bool {
+    let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(tree.dir.join(".prepare-swbf2.json")) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let done = record.get("done").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    done.iter().filter_map(serde_json::Value::as_str).filter_map(|step| step.strip_prefix("map:")).any(|map| {
+        !tree.dir.join("water").join(map).join("water.json").is_file()
+    })
+}
+
+/// Leaves the water records a prepared 2005 tree in `content` lacks to the menu's background run
+/// ([`swbf2_water_missing`]).
+pub fn note_swbf2_water(user_data: &Path, content: &Path) {
+    if swbf2_water_missing(content) && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the water of the 2005 maps without terrain is written in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
 /// A background run owned by the menu: the optional work of a game, or a queued game's whole
 /// preparation (`whole`). Dropping it stops the tools.
 pub struct Later {
@@ -230,6 +258,27 @@ mod tests {
         std::fs::write(dir.join(FILE), format!("{{\"content\":{:?},\"families\":[\"swbf1\"]}}", content.to_string_lossy())).unwrap();
         assert_eq!(pending(&dir, &content), vec![GameFamily::Swbf1]);
         assert!(queued(&dir, &content).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prepared_2005_map_without_its_water_record_is_left_to_the_background() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-water-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(tree.join("maps/tat3")).unwrap();
+        // No receipt: nothing prepared, nothing to write.
+        assert!(!swbf2_water_missing(&content));
+        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"done":["map:tat3","map:geo1","side:imp"]}"#).unwrap();
+        assert!(swbf2_water_missing(&content));
+        note_swbf2_water(&dir, &content);
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        for map in ["tat3", "geo1"] {
+            std::fs::create_dir_all(tree.join("water").join(map)).unwrap();
+            std::fs::write(tree.join("water").join(map).join("water.json"), r#"{"water":null}"#).unwrap();
+        }
+        assert!(!swbf2_water_missing(&content));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
