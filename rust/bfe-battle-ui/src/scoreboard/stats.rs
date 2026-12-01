@@ -192,6 +192,22 @@ pub struct CharacterStatsEntry {
     pub link_kind: String,
     /// Two-slot detailed battle record powering `DETAILS` and `AWARDS`.
     pub record: CharacterRecord,
+    /// What a 2005 battle counts beside the points (zero in a 2004 battle).
+    pub tally: BoardTally,
+}
+
+/// The 2005 game's medals by its own names, in its order (`game.awards.medal.<name>`).
+pub const MEDALS: [&str; 9] = [
+    "gunslinger", "frenzy", "demolition", "technician", "marksman", "regulator", "endurance", "guardian", "warhero",
+];
+
+/// A player's 2005 tallies beside his points: flags captured, the points he scored as a hero,
+/// and how many of each medal (in [`MEDALS`] order) he earned this battle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoardTally {
+    pub flags: i32,
+    pub hero_points: i32,
+    pub medals: [u8; 9],
 }
 
 impl CharacterStatsEntry {
@@ -217,6 +233,7 @@ impl CharacterStatsEntry {
             } else {
                 None
             },
+            flags: self.tally.flags,
         }
     }
 }
@@ -390,6 +407,57 @@ pub fn personal_stats(
         .collect()
 }
 
+/// The 2005 game's Personal Stats rows, in its order (its `ifs_personalstats` list, the
+/// blank row after Deaths left out).
+pub const PERSONAL_2005: [(&str, &str); 9] = [
+    ("ifs.stats.points", "PLAYER POINTS"),
+    ("ifs.stats.hero_points", "HERO POINTS"),
+    ("ifs.stats.kills", "KILLS"),
+    ("ifs.stats.deaths", "DEATHS"),
+    ("ifs.stats.favclass", "FAVORITE CLASS"),
+    ("ifs.stats.favweapon", "FAVORITE WEAPON"),
+    ("ifs.stats.headshots", "HEAD SHOTS"),
+    ("ifs.stats.nemesis", "NEMESIS"),
+    ("ifs.stats.bait", "BAIT"),
+];
+
+/// The 2005 Personal Stats rows for `character`: his points apart from those he scored as a
+/// hero, his hero points, kills (team kills taken off twice, as the team list counts them),
+/// deaths, favourite class and weapon by time, head shots, and his nemesis and bait with
+/// their counts. The 2004 rows of [`personal_stats`] the 2005 game has none of (favourite
+/// vehicle, longest living streak, narrow escapes, vehicles destroyed) are not shown.
+pub fn personal_stats_2005(
+    character: &CharacterStatsEntry,
+    characters: &[CharacterStatsEntry],
+    label_fn: impl FnMut(&str, &str) -> Option<String>,
+) -> Vec<PersonalStatRow> {
+    let shared = personal_stats(character, characters, label_fn);
+    let value = |key: &str| shared.iter().find(|row| row.key == key).map(|row| row.value.clone()).unwrap_or_default();
+    let hero = character.tally.hero_points;
+    let values = [
+        character.points.saturating_sub(hero).to_string(),
+        hero.to_string(),
+        character.shown_kills().to_string(),
+        character.deaths.to_string(),
+        value("ifs.stats.favclass"),
+        value("ifs.stats.favweapon"),
+        value("ifs.stats.headshots"),
+        value("ifs.stats.nemesis"),
+        value("ifs.stats.bait"),
+    ];
+    PERSONAL_2005
+        .iter()
+        .zip(values)
+        .map(|(&(key, label), value)| PersonalStatRow { key, label, value })
+        .collect()
+}
+
+/// The medals `character` earned this battle as the 2005 Personal Stats medal box lists them:
+/// each medal's name key and count, in the game's order, those he has none of left out.
+pub fn medal_rows(character: &CharacterStatsEntry) -> Vec<(&'static str, u8)> {
+    MEDALS.iter().zip(character.tally.medals).filter(|(_, n)| *n > 0).map(|(name, n)| (*name, n)).collect()
+}
+
 /// One post-battle award row for the `AWARDS` page (`awards`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AwardRow {
@@ -488,6 +556,8 @@ pub struct ScoreRow {
     pub human: bool,
     pub local: bool,
     pub ping: Option<i32>,
+    /// Flags captured (the 2005 board's flags column; the 2004 board has none).
+    pub flags: i32,
 }
 
 impl ScoreRow {
@@ -514,6 +584,7 @@ impl ScoreRow {
             human,
             local,
             ping,
+            flags: 0,
         }
     }
 }
@@ -583,6 +654,11 @@ pub trait ScoreboardPort {
 
     /// `AWARDS` rows for the end-of-match screen.
     fn awards(&self) -> Vec<AwardRow>;
+
+    /// The 2005 medals the character at `slot` earned (name key and count, the game's order).
+    fn medals(&self, _slot: usize) -> Vec<(&'static str, u8)> {
+        Vec::new()
+    }
 
     /// The local human player's team (`1` or `2`).
     fn human_team(&self) -> i32 {
@@ -722,12 +798,17 @@ impl ScoreboardPort for WorldScoreboardPort {
         let Some(ch) = self.characters.iter().find(|c| c.slot == slot) else {
             return Vec::new();
         };
-        let mut rows = personal_stats(ch, &self.characters, |kind, key| match kind {
+        let labels = |kind: &str, key: &str| match kind {
             "class" => self.class_labels.get(key).cloned(),
             "weapon" => self.weapon_labels.get(key).cloned(),
             "vehicle" => self.vehicle_labels.get(key).cloned(),
             _ => None,
-        });
+        };
+        let mut rows = if self.family == GameFamily::Swbf2 {
+            personal_stats_2005(ch, &self.characters, labels)
+        } else {
+            personal_stats(ch, &self.characters, labels)
+        };
         if self.network && ch.human {
             rows.push(PersonalStatRow {
                 key: "ifs.MPLobby.qos_header",
@@ -740,6 +821,10 @@ impl ScoreboardPort for WorldScoreboardPort {
 
     fn awards(&self) -> Vec<AwardRow> {
         awards(&self.characters)
+    }
+
+    fn medals(&self, slot: usize) -> Vec<(&'static str, u8)> {
+        self.characters.iter().find(|c| c.slot == slot).map(medal_rows).unwrap_or_default()
     }
 
     fn human_team(&self) -> i32 {

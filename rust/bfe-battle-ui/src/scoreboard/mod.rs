@@ -32,9 +32,9 @@ pub use model::{
 };
 pub use pages::{Flight, FlightPoint, StatsPage, StatsPageRow};
 pub use stats::{
-    awards, clock, link_label, personal_stats, slot_of, AwardRow, CharacterRecord,
-    CharacterStatsEntry, MatchStateFlags, NetworkEntitySummary, NetworkPlayerRow, PersonalStatRow,
-    PlayerListRow, ScoreRow, ScoreboardPort, SlotRecord, TeamHeader, TimedEntry,
-    WorldScoreboardPort, AWARDS, PERSONAL, RING_SIZE,
+    awards, clock, link_label, medal_rows, personal_stats, personal_stats_2005, slot_of, AwardRow,
+    BoardTally, CharacterRecord, CharacterStatsEntry, MatchStateFlags, NetworkEntitySummary,
+    NetworkPlayerRow, PersonalStatRow, PlayerListRow, ScoreRow, ScoreboardPort, SlotRecord,
+    TeamHeader, TimedEntry, WorldScoreboardPort, AWARDS, MEDALS, PERSONAL, PERSONAL_2005, RING_SIZE,
 };
 pub use view::{ClassicScoreboardView, LogoPlacement, ScoreButtonBox};

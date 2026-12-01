@@ -951,6 +951,7 @@ impl LiveScoreboardPort {
                     crate::online::roster::LINKS[c.link].into()
                 },
                 record,
+                tally: Default::default(),
             });
         }
     }
@@ -1010,6 +1011,10 @@ impl ScoreboardPort for LiveScoreboardPort {
     /// Returns post-match medal/award rows.
     fn awards(&self) -> Vec<AwardRow> {
         self.inner.awards()
+    }
+    /// Returns the 2005 medals the character at `slot` earned.
+    fn medals(&self, slot: usize) -> Vec<(&'static str, u8)> {
+        self.inner.medals(slot)
     }
     /// Returns the local player's team number (`1` or `2`).
     fn human_team(&self) -> i32 {

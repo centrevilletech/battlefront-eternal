@@ -40,6 +40,27 @@ const WORDS: [(&str, &str); 12] = [
     ("ifs.stats.points", "Points"),
 ];
 
+/// The 2005 medals' names: the game's text key and its English.
+const MEDAL_WORDS: [(&str, &str); 9] = [
+    ("game.awards.medal.gunslinger", "Gunslinger"),
+    ("game.awards.medal.frenzy", "Frenzy"),
+    ("game.awards.medal.demolition", "Demolition"),
+    ("game.awards.medal.technician", "Technician"),
+    ("game.awards.medal.marksman", "Marksman"),
+    ("game.awards.medal.regulator", "Regulator"),
+    ("game.awards.medal.endurance", "Endurance"),
+    ("game.awards.medal.guardian", "Guardian"),
+    ("game.awards.medal.warhero", "War Hero"),
+];
+
+/// A medal's English name by its name in the game's medal list.
+fn medal_word(name: &str) -> &'static str {
+    MEDAL_WORDS
+        .iter()
+        .find(|(key, _)| key.strip_prefix("game.awards.medal.") == Some(name))
+        .map_or("", |(_, english)| english)
+}
+
 impl BoardArt {
     pub(in crate::app) fn load(catalog: &bfe_render::hud_model2::catalog::Catalog) -> Self {
         let image = |name: &str| {
@@ -56,6 +77,8 @@ impl BoardArt {
             .chain(
                 bfe_battle_ui::scoreboard::PERSONAL
                     .iter()
+                    .chain(bfe_battle_ui::scoreboard::PERSONAL_2005.iter())
+                    .chain(MEDAL_WORDS.iter())
                     .chain(bfe_battle_ui::scoreboard::AWARDS.iter())
                     .map(|&(key, english)| {
                         (key, catalog.localized(key).unwrap_or(english).to_owned())
@@ -513,9 +536,9 @@ pub(super) fn sync(
                     points: row.points.to_string().into(),
                     kills: row.kills.to_string().into(),
                     deaths: row.deaths.to_string().into(),
-                    // Flag captures are not counted per player yet; every other mode's column
-                    // reads nought in the game too.
-                    flags: "0".into(),
+                    // The flags each captured; every other mode's column reads nought, as in
+                    // the game.
+                    flags: row.flags.to_string().into(),
                     ping_text: ping_text.into(),
                     ping_bars,
                     ping_tone,
@@ -629,17 +652,31 @@ pub(super) fn sync(
             })
             .collect();
         sync_rows(detail, &lines);
-        // The game's medals are not counted yet: its list stands empty.
-        sync_rows(
-            &lists.medals,
-            &[BattleStatLineModel {
+        // The medals earned this battle, "Name (count)" as the game lists them; none, a dash.
+        let mut medals: Vec<BattleStatLineModel> = port
+            .medals(subject.slot)
+            .into_iter()
+            .map(|(name, count)| {
+                let key = format!("game.awards.medal.{name}");
+                BattleStatLineModel {
+                    label: art.word(&key, medal_word(name)),
+                    value: format!("({count})").into(),
+                    empty: false,
+                    tag: SharedString::default(),
+                    tag_tone: 0,
+                }
+            })
+            .collect();
+        if medals.is_empty() {
+            medals.push(BattleStatLineModel {
                 label: SharedString::default(),
                 value: "-".into(),
                 empty: true,
                 tag: SharedString::default(),
                 tag_tone: 0,
-            }],
-        );
+            });
+        }
+        sync_rows(&lists.medals, &medals);
     }
 
     let table = model.page == BoardPage::Table;
