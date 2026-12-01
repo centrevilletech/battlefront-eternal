@@ -79,7 +79,7 @@ pub fn post_names(family: GameFamily, posts: &[PostFacts], word: &str) -> Vec<Po
             .iter()
             .enumerate()
             .map(|(at, post)| {
-                let title = if has_words(&post.display) && !same_key(&post.display, &post.name) && !same_key(&post.display, &post.label) {
+                let title = if has_words(&post.display) {
                     post.display.trim().to_string()
                 } else {
                     let words = key_words(&post.name);
@@ -134,16 +134,19 @@ pub fn key_words(key: &str) -> String {
         .join(" ")
 }
 
-/// Whether a name holds at least one real word (not only a system key such
-/// as `TS1` or `NPCCP1`).
-fn has_words(text: &str) -> bool {
-    !text.trim().is_empty() && (!key_words(text).is_empty() || text.split_whitespace().count() > 1)
-}
+/// Key parts that never make a name on their own: object kinds and mode tags.
+const KIND_WORDS: &[&str] = &["cp", "cps", "con", "ctf", "tdm", "cam", "xl", "obj", "eli", "ass", "inviso", "flg", "com", "bldg", "npc", "npccp", "team"];
 
-/// Two spellings of one key: `CP1CON` and `cp1con`, `Team1_CP` and `team1cp`.
-fn same_key(a: &str, b: &str) -> bool {
-    let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    !b.is_empty() && squash(a) == squash(b)
+/// Whether a data name holds at least one real word, in any language (not
+/// only a system key such as `TS1`, `NPCCP1` or `CP1CON`). Ordinary words
+/// count here ("CAMP", "TEMPLE"), even when they are the key's own.
+fn has_words(text: &str) -> bool {
+    tokens(text).iter().any(|t| {
+        t.chars().all(char::is_alphabetic)
+            && t.chars().count() >= 3
+            && t.chars().any(|c| !c.is_ascii() || "aeiouy".contains(c))
+            && !KIND_WORDS.contains(&t.as_str())
+    })
 }
 
 /// A key cut where letters meet digits, at separators and at a lower-case
@@ -219,6 +222,19 @@ mod tests {
         );
         let titles: Vec<_> = names.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles, ["COMMAND POST 1", "COMMAND POST 2", "COMMAND POST 3", "CANTINA", "WARROOM"]);
+    }
+
+    #[test]
+    fn a_real_name_stays_even_when_it_is_an_ordinary_word_or_another_language() {
+        // Endor's CAMP, Yavin's TEMPLE (also its key), a French copy's name, a
+        // mod's label that is only its key.
+        let names = post_names(
+            GameFamily::Swbf1,
+            &[post("cp6", "CAMP", None, false), post("temple", "TEMPLE", None, false), post("cp3", "ENTRÉE", None, false), post("cp1con", "CP1CON", None, false)],
+            "POSTE DE COMMANDEMENT",
+        );
+        let titles: Vec<_> = names.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["CAMP", "TEMPLE", "ENTRÉE", "POSTE DE COMMANDEMENT 4"]);
     }
 
     #[test]
