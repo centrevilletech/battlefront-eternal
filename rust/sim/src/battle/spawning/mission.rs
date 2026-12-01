@@ -22,12 +22,26 @@ pub(crate) struct Waves {
 }
 
 impl Waves {
+    /// The game's own rule with nothing set by a host (tests build waves this way).
+    #[cfg(test)]
     pub(crate) fn new(
         period: f64,
         stagger: f64,
         network: bool,
         teams: &std::collections::BTreeMap<i32, crate::battle::script::TeamSetup>,
     ) -> Self {
+        Self::hosted(period, stagger, network, None, teams)
+    }
+
+    /// Waves with the host's spawn wave seconds (`None`: the game's own rule), see [`wave_rule`].
+    pub(crate) fn hosted(
+        period: f64,
+        stagger: f64,
+        network: bool,
+        host: Option<u32>,
+        teams: &std::collections::BTreeMap<i32, crate::battle::script::TeamSetup>,
+    ) -> Self {
+        let (period, network) = wave_rule(period, network, host);
         let class_limits: [Vec<ClassLimit>; TEAM_COUNT] = std::array::from_fn(|i| {
             teams
                 .get(&(i as i32))
@@ -45,7 +59,7 @@ impl Waves {
         Self {
             tick: 0,
             next_wave: 6,
-            period: ticks(if network { 15.0 } else { period }),
+            period: ticks(period),
             stagger: ticks(stagger),
             next_slot: [0; TEAM_COUNT],
             network,
@@ -302,6 +316,18 @@ fn bot_may_take(hero: bool, holds: bool, alive: usize, max: usize) -> bool {
     !hero && (!holds || alive < max.saturating_sub(1))
 }
 
+/// The 2005 game's network spawn wave: in a network battle every team spawns in waves 15 s apart
+/// whatever the mission sets, players too. A host may set its own seconds (1 to 30). The host's 0
+/// means no wave for players: they spawn once ready, as offline, while bots keep the mission's own
+/// wave. Returns the period and whether players wait for it.
+pub(crate) fn wave_rule(mission: f64, network: bool, host: Option<u32>) -> (f64, bool) {
+    match (network, host) {
+        (false, _) | (true, Some(0)) => (mission, false),
+        (true, Some(seconds)) => (f64::from(seconds.min(30)), true),
+        (true, None) => (15.0, true),
+    }
+}
+
 fn ticks(seconds: f64) -> u32 {
     (jsrt::js_round(seconds * 60.0) as u32).max(1)
 }
@@ -410,6 +436,39 @@ mod tests {
             let (fallen, local) = (waiting(&mut s, 4.0, 9.0), Waves::new(10.0, 0.5, false, &Default::default()));
             assert_eq!(local.opens_in(&s, ch(&s, fallen)), Some(240));
         }
+    }
+
+    // The host's spawn wave: a player who chooses at any moment of the waves waits for the next
+    // one and his team's slot. The game's 15 s (also with nothing set) spreads that wait over 0.25
+    // to 15.25 s, median about 7.6; 5 s over 0.25 to 5.25; 0 lets him in at once while bots keep
+    // the mission's own wave.
+    #[test]
+    fn the_wait_after_choosing_follows_the_hosts_spawn_wave() {
+        let wait = |host: Option<u32>| -> Vec<f64> {
+            let (mut s, mut waves) = (Store::default(), Waves::hosted(10.0, 0.25, true, host, &Default::default()));
+            let mut out = Vec::new();
+            for chosen in (600..600 + 2 * 900).step_by(7) {
+                while waves.tick < chosen { waves.advance(&mut s); }
+                let next = s.spawning.wave + 1.0;
+                let player = waiting(&mut s, 0.0, next);
+                out.push(f64::from(waves.opens_in(&s, ch(&s, player)).unwrap()) / 60.0);
+            }
+            out.sort_by(f64::total_cmp);
+            out
+        };
+        let stats = |w: &[f64]| (w[0], w[w.len() / 2], w[w.len() - 1]);
+        let game = wait(None);
+        assert_eq!(game, wait(Some(15)), "nothing set is the game's 15 s");
+        let (low, median, high) = stats(&game);
+        assert!(low >= 0.25 && high <= 15.25 && (7.0..8.2).contains(&median), "15 s: {low} {median} {high}");
+        let (low, median, high) = stats(&wait(Some(5)));
+        assert!(low >= 0.25 && high <= 5.25 && (2.2..3.0).contains(&median), "5 s: {low} {median} {high}");
+        assert!(wait(Some(0)).iter().all(|w| *w == 0.0), "0: at once");
+        // Bots keep the mission's own wave at 0; at 5 they share the host's.
+        assert_eq!(wave_rule(10.0, true, Some(0)), (10.0, false));
+        assert_eq!(wave_rule(10.0, true, Some(5)), (5.0, true));
+        assert_eq!(wave_rule(10.0, true, None), (15.0, true));
+        assert_eq!(wave_rule(10.0, false, Some(5)), (10.0, false), "offline is never the host's");
     }
 
     // A human may take every class his team lists, whatever the others hold;

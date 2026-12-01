@@ -96,6 +96,9 @@ pub struct MissionPreferences {
     pub score_limit: Option<u32>,
     /// A Conquest battle's reinforcements as a percentage of the count its script sets.
     pub reinforcement_percent: Option<u32>,
+    /// A network battle's spawn wave in seconds (the host's, 0 to 30; `None`: the game's 15 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_wave_seconds: Option<u32>,
 }
 
 /// The journal retains the resolved request and its native construction rows.
@@ -605,6 +608,7 @@ pub(super) fn prepare<T>(
         chain,
         ScriptRulesConfig {
             network,
+            network_wave_seconds: preferences.spawn_wave_seconds,
             seed: selection.seed,
             assault_num_bots: preferences.bots_per_team,
             assault_score_limit: preferences.assault_target.or(preferences.score_limit.filter(|_| mode == "ass")),
@@ -639,11 +643,7 @@ pub(super) fn prepare<T>(
         .find(|(_, team)| team.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&options.side)))
         .map(|(number, _)| *number);
     let own = named.unwrap_or(if matches!(options.side.as_str(), "cis" | "imp") { 2 } else { 1 });
-    let wave = if network {
-        15.0
-    } else {
-        setup.spawn_wave_delay.unwrap_or(10.0)
-    };
+    let wave = crate::battle::spawning::mission::wave_rule(setup.spawn_wave_delay.unwrap_or(10.0), network, preferences.spawn_wave_seconds).0;
     let stagger = setup.spawn_slot_delay.unwrap_or(0.25);
     if wave <= 0.0 || stagger <= 0.0 {
         return Err(error("invalid spawn period"));
