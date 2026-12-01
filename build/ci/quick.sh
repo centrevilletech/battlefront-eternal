@@ -108,19 +108,39 @@ if printf '%s\n' ${crates[@]+"${crates[@]}"} | grep -qx sim; then
 fi
 
 if [[ "${#crates[@]}" -gt 0 ]]; then
-  echo "==> Clippy budget (build/ci/clippy-budget.json)"
-  # shellcheck disable=SC2086
-  python3 build/ci/clippy_budget.py --base "${base}" --strict "${present_strict[*]}" ${pre_hygiene}
-  echo "==> Determinism budget (build/ci/determinism-budget.json)"
-  python3 build/ci/determinism.py --base "${base}"
+  # The two budgets build in a folder of their own, beside the tests: on a machine with many cores
+  # the two builds then take the time of the longer one, not of both.
+  target="${CARGO_TARGET_DIR:-${repo_root}/rust/target}"
+  budget_log="$(mktemp "${TMPDIR:-/tmp}/bfe-quick-budgets.XXXXXX")"
+  trap 'rm -f "${budget_log}"' EXIT
+  echo "==> Clippy budget and determinism budget, beside the tests ($(date -u +%T))"
+  (
+    export CARGO_TARGET_DIR="${target}/quick-budgets"
+    echo "==> Clippy budget (build/ci/clippy-budget.json)"
+    # shellcheck disable=SC2086
+    python3 build/ci/clippy_budget.py --base "${base}" --strict "${present_strict[*]}" ${pre_hygiene}
+    echo "==> Determinism budget (build/ci/determinism-budget.json) ($(date -u +%T))"
+    python3 build/ci/determinism.py --base "${base}"
+    echo "==> Budgets done ($(date -u +%T))"
+  ) >"${budget_log}" 2>&1 &
+  budgets_pid=$!
 
-  echo "==> Tests of the changed crates"
+  echo "==> Tests of the changed crates ($(date -u +%T))"
   test_args=()
   for crate in "${crates[@]}"; do test_args+=(-p "${crate}"); done
-  cargo test --manifest-path "${manifest}" --locked "${test_args[@]}"
-  if printf '%s\n' "${crates[@]}" | grep -qx bfe-script; then
+  tests_status=0
+  cargo test --manifest-path "${manifest}" --locked "${test_args[@]}" || tests_status=$?
+  if [[ "${tests_status}" == 0 ]] && printf '%s\n' "${crates[@]}" | grep -qx bfe-script; then
     echo "==> bfe-script tests in release"
-    cargo test --manifest-path "${manifest}" --locked --release -p bfe-script
+    cargo test --manifest-path "${manifest}" --locked --release -p bfe-script || tests_status=$?
+  fi
+  echo "==> Tests done ($(date -u +%T)), waiting for the budgets"
+  budgets_status=0
+  wait "${budgets_pid}" || budgets_status=$?
+  cat "${budget_log}"
+  if [[ "${tests_status}" != 0 || "${budgets_status}" != 0 ]]; then
+    echo "error: tests exit ${tests_status}, budgets exit ${budgets_status}" >&2
+    exit 1
   fi
 fi
 
