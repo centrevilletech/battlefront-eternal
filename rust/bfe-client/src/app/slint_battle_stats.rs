@@ -237,6 +237,7 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// The plan in a window `w` by `h`.
     pub(super) fn new(w: f64, h: f64, ping: bool) -> Self {
         let (vw, vh) = (w / 100., h / 100.);
         let edge = 3. * vw;
