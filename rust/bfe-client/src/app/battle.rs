@@ -336,6 +336,8 @@ pub struct PendingSpawnChoice {
 pub struct LiveSpawnPort {
     /// Current human player life phase, selected team, class, and command post.
     pub human: HumanSpawnFacts,
+    /// The screen is open for a change of unit at a post: no team switch.
+    pub changing_unit: bool,
     /// Team headers, faction icons, objectives, and reinforcement ticket counts for teams 1 and 2.
     pub teams: [SpawnTeamFacts; 2],
     /// Selectable unit class rosters for teams 1 and 2.
@@ -562,6 +564,7 @@ impl LiveSpawnPort {
         }
 
         Self {
+            changing_unit: false,
             human: HumanSpawnFacts {
                 phase: "unspawned".to_string(),
                 team: 1,
@@ -663,7 +666,10 @@ impl LiveSpawnPort {
 impl SpawnPort for LiveSpawnPort {
     /// Returns the human player's current spawn state.
     fn human_state(&self) -> HumanSpawnFacts {
-        self.human.clone()
+        // The screen of a change at a post switches no teams (the game hides its team buttons there).
+        let mut human = self.human.clone();
+        human.can_switch_teams &= !self.changing_unit;
+        human
     }
 
     /// Returns faction metadata and reinforcement ticket count for `team` (`1` or `2`).
@@ -2614,6 +2620,7 @@ impl BattleController {
         }
         let Some(post) = self.change_unit_post() else { return };
         eprintln!("post change: the deployment screen at {post}");
+        self.spawn_port.changing_unit = true;
         self.sync_ports_cold(&settings.player.profile_name);
         self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Death, self.height);
         let _ = self.spawn_ctrl.model.select_post(&self.spawn_port, &post);
@@ -3273,6 +3280,7 @@ impl BattleController {
         if self.post_change.is_some() && !self.spawn_ctrl.is_open() {
             self.post_change = None;
         }
+        self.spawn_port.changing_unit = self.post_change.is_some();
         if let Some(choice) = self.post_change_spawn.take_if(|_| !own_alive) {
             if let BattleAuthority::Online { client, .. } = &mut self.authority {
                 dispatch_online_spawn(&mut client.sender, &client.receiver, self.mission_screen.is_some(), choice.team,
