@@ -775,6 +775,22 @@ fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
     let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
     let mut driver = Player::join(&server, &root, &dir.join("driver.key"), Duration::from_millis(50));
     let mut watcher = Player::join(&server, &root, &dir.join("watcher.key"), Duration::from_millis(50));
+    // The teams are the server's to give: whoever deploys nearer a hull drives, the other watches.
+    let nearest_hull = |rx: &Receiver| {
+        let me = rx.own.position;
+        rx.active().filter(|row| row[r::KIND] == f64::from(k::VEHICLE)).map(|row| (row[r::POSITION] - me[0]).hypot(row[r::POSITION + 2] - me[2])).fold(f64::INFINITY, f64::min)
+    };
+    let deployed = Instant::now();
+    while !(driver.receiver.own.alive && watcher.receiver.own.alive) {
+        assert!(deployed.elapsed() < Duration::from_secs(30), "both players deploy");
+        driver.turn(|_| (ClientCommand::default(), ClientLook::default()));
+        watcher.turn(|_| (ClientCommand::default(), ClientLook::default()));
+    }
+    for _ in 0..30 {
+        driver.turn(|_| (ClientCommand::default(), ClientLook::default()));
+        watcher.turn(|_| (ClientCommand::default(), ClientLook::default()));
+    }
+    if nearest_hull(&watcher.receiver) < nearest_hull(&driver.receiver) { std::mem::swap(&mut driver, &mut watcher); }
     let press = |a: ClientAction| 1u32 << a as u8;
     let hold = |h: ClientHeld| 1u32 << h as u8;
     let turn = |mut a: f64| {
