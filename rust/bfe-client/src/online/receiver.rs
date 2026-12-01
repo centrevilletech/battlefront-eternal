@@ -1041,6 +1041,13 @@ impl Receiver {
                                 return;
                             }
                         }
+                        // A map without terrain sends its world animation clocks here.
+                        if row[r::SCHEMA] == f64::from(bfe_sim::wire::space::FRIGATES_SCHEMA) {
+                            if let Some(space) = &self.space_online {
+                                let held = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::space::MAX_ANIM_GROUPS));
+                                bfe_sim::space::world_anim::SpaceWorldAnims::clocks_from_space_record(space.frigate_clocks(), held);
+                            }
+                        }
                     }
                     self.publications.push(row, bytes);
                 }

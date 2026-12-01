@@ -689,6 +689,11 @@ impl OnlineSpace {
         }
     }
 
+    /// The world animation clocks the Space record last brought: `(state, origin)` per group.
+    pub fn frigate_clocks(&self) -> &[(u8, u32)] {
+        &self.frigate_clocks
+    }
+
     pub fn world_anim_matrix(&self, instance: usize) -> Option<([f64; 16], [f64; 16])> {
         self.world_anims
             .objects

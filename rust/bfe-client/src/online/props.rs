@@ -152,7 +152,7 @@ impl Props {
             });
         }
         let ground_doors = content.battle.family == bfe_content::GameFamily::Swbf2 && content.collision.has_terrain;
-        let ground_anims = (ground_doors && rows.iter().any(|b| b.world_animated))
+        let ground_anims = (content.battle.family == bfe_content::GameFamily::Swbf2 && rows.iter().any(|b| b.world_animated))
             .then(|| Box::new(bfe_sim::space::build_space_world_anims(&content.battle, &[], &[]).0));
         Ok(Self { rows, space_rows: Vec::new(), ground_doors, ground_anims })
     }
@@ -225,6 +225,8 @@ impl Props {
             if let Some(states) = receiver.doors.latest() {
                 self.follow_doors(states, collision);
             }
+        }
+        if receiver.space_online.is_none() {
             // The animated props stand where the newest clocks heard put them;
             // a server that sends none keeps them where they were placed, as
             // its own simulation does.

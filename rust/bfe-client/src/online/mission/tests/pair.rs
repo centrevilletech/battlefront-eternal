@@ -1486,3 +1486,98 @@ fn bot_gunners_at_2005_turrets_census() {
             if minutes > 0. { f64::from(hits + hull_hits) / minutes } else { 0. });
     }
 }
+
+/// A server world's animated props now: per prop instance, its place.
+fn server_props(host: &NativeWorldHost) -> BTreeMap<usize, [f64; 16]> {
+    host.context.owned(|w| {
+        let mut out = BTreeMap::new();
+        w.world_animation_props(|_, instance, live, _| { out.insert(instance, *live); });
+        out
+    }).unwrap()
+}
+
+/// One battle of `query` run twice for 900 ticks, the mission's `first`
+/// calls made at tick 300 and its `second` at 560: alone, and with a client
+/// joining at tick 420. The client is sent the group clocks and places every
+/// animated prop exactly where the server's world has it, tick by tick (a
+/// change reaches him with the next publication); the joined battle's props
+/// are the lone battle's. Returns the ticks he placed every prop exactly.
+fn join_mid_battle(query: &str, bare: &str, first: &[(&str, bfe_sim::battle::ground_anims::AnimationCall)],
+    second: &[(&str, bfe_sim::battle::ground_anims::AnimationCall)]) -> u32 {
+    let root = prepared_root();
+    let calls = |host: &NativeWorldHost, steps: &[(&str, bfe_sim::battle::ground_anims::AnimationCall)]| {
+        host.context.owned(|w| for (group, call) in steps { assert!(w.world_animation_call(group, *call), "{group}"); }).unwrap();
+    };
+    let mut alone = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    let groups = alone.context.owned(|w| w.world_animation_groups()).unwrap();
+    let mut now = 1000.;
+    let mut track_alone = Vec::new();
+    for tick in 1..=900u32 {
+        idle(&mut alone, &mut now, 1);
+        track_alone.push(server_props(&alone));
+        if tick == 300 { calls(&alone, first); }
+        if tick == 560 { calls(&alone, second); }
+    }
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    let mut now = 1000.;
+    let mut track = Vec::new();
+    for tick in 1..=420u32 {
+        idle(&mut host, &mut now, 1);
+        track.push(server_props(&host));
+        if tick == 300 { calls(&host, first); }
+    }
+    let mut pair = Pair::join(host, &root, query, bare, now);
+    let content_query = bfe_family::swbf2::content_query(query, bare).unwrap();
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+    let content = crate::scene::Scene::online_content_swbf2(&GameFamily::Swbf2.content_dir(&root), bare, &content_query, textures, None).unwrap();
+    let (mut client, _) = bfe_sim::space::build_space_world_anims(&content.content.battle, &[], &[]);
+    assert!(!client.objects.is_empty(), "{bare} animates placed props");
+    let (mut joined, mut exact, mut late) = (None, 0u32, 0u32);
+    let mut server_clocks = Vec::new();
+    while pair.host.tick < 900 {
+        pair.turn(&[], vec![]);
+        let tick = pair.host.tick;
+        track.push(server_props(&pair.host));
+        if tick == 560 { calls(&pair.host, second); }
+        pair.host.context.owned(|w| w.world_animation_clocks(&mut server_clocks)).unwrap();
+        let Some(clocks) = pair.receiver.world_anim_clocks.clone() else { continue };
+        joined.get_or_insert(tick);
+        if clocks != server_clocks { late += 1; continue; }
+        client.pose_from_clocks(&clocks, f64::from(tick));
+        let server = server_props(&pair.host);
+        for object in &client.objects {
+            assert_eq!(server.get(&object.prop_instance), Some(&object.live_matrix), "tick {tick}: {} placed as the server has it", object.name);
+        }
+        exact += 1;
+    }
+    let named: Vec<String> = server_clocks.iter().map(|&(g, state, origin)| format!("{}:{state}@{origin}", groups[usize::from(g)])).collect();
+    eprintln!("JOIN {bare}: {} props, clocks first held at tick {joined:?}; {exact} ticks every prop exact, {late} ticks waiting for a change; clocks at the end {named:?}",
+        client.objects.len());
+    assert!(joined.is_some_and(|at| at <= 430), "the clocks arrive with the join: {joined:?}");
+    assert!(late <= 8, "a change arrives within a publication or two: {late}");
+    assert_eq!(track.len(), track_alone.len());
+    for (tick, (with_client, alone)) in track.iter().zip(&track_alone).enumerate() {
+        assert_eq!(with_client, alone, "tick {}: the joined battle's props are the lone battle's", tick + 1);
+    }
+    assert_eq!(pair.receiver.error(), None);
+    exact
+}
+
+// Mustafar (a map without terrain: its clocks travel in the Space record):
+// the mission raises the lava platform as the battle begins; at tick 300 it
+// drops (as when the mission's control post dies), at 560 it rises again.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_client_joining_mid_battle_places_the_animated_props_where_the_server_has_them() {
+    use bfe_sim::battle::ground_anims::AnimationCall::{Pause, Play, Rewind};
+    let exact = join_mid_battle("?map=swbf2/mus1&side=imp&mode=con&seed=1", "mus1",
+        &[("lava_bridge_raise", Pause), ("lava_bridge_drop", Rewind), ("lava_bridge_drop", Play)],
+        &[("lava_bridge_drop", Pause), ("lava_bridge_raise", Rewind), ("lava_bridge_raise", Play)]);
+    assert!(exact >= 460, "{exact}");
+    // Kashyyyk (a map with terrain: its own record): the sea gate goes down
+    // at tick 300 (as when its panel dies) and up again at 560.
+    let exact = join_mid_battle("?map=swbf2/kas2&side=imp&mode=con&seed=1", "kas2",
+        &[("thegateup", Pause), ("thegatedown", Rewind), ("thegatedown", Play)],
+        &[("thegatedown", Pause), ("thegateup", Rewind), ("thegateup", Play)]);
+    assert!(exact >= 460, "{exact}");
+}

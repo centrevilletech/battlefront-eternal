@@ -11,7 +11,9 @@
 //! `BFE_MISSION_TICKS` (default 3,600, one minute) and `BFE_MISSION_BOTS` (bots per
 //! team, default the mission's own), `BFE_MISSION_HEROES=1` (the battle's heroes on, the hero page as it opens)
 //! and `BFE_MISSION_HERO_SECONDS` (the hero unlocking by time instead) are optional;
-//! `BFE_AI_TRACE` prints the bot census and `BFE_BOT_STATES` what every bot did each second.
+//! `BFE_AI_TRACE` prints the bot census and `BFE_BOT_STATES` what every bot did each second;
+//! `BFE_MISSION_ANIMS` the world animations: each change of the group clocks and, per animated prop,
+//! how far it moved and how often soldiers stood on it.
 
 use bfe_client::local::{launch::Prepared, runtime::Runtime, thread::PublicationSlot};
 use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
@@ -153,6 +155,57 @@ struct Fall { team: u32, from: [f64; 3], lowest: [f64; 3], tick: u32, last: u32 
 /// A life whose soldier went more than this many metres below where it began: a fall out of the world.
 const FALL: f64 = 40.0;
 
+/// With `BFE_MISSION_ANIMS` set: the battle's world animations. An `ANIM` line
+/// each time the group clocks change (which groups place props, in order, and
+/// how), and at the end an `ANIMPROP` line per animated prop: how far it moved
+/// and how often soldiers stood on or in its collision body (sampled every 10
+/// ticks: each soldier's place against the body's box, 0.5 m around it and up
+/// to 2.5 m above).
+#[derive(Default)]
+struct AnimTrace {
+    groups: Vec<String>,
+    last: Vec<(u16, u8, u32)>,
+    now: Vec<(u16, u8, u32)>,
+    /// Per prop: lowest and highest place [x, y, z], soldier samples on it, the soldiers (unit slot, life).
+    props: std::collections::BTreeMap<String, ([f64; 3], [f64; 3], u32, std::collections::BTreeSet<(u32, u32)>)>,
+}
+
+impl AnimTrace {
+    fn sample(&mut self, world: &bfe_sim::world::owner::World, tick: u32) {
+        if self.groups.is_empty() { self.groups = world.world_animation_groups(); }
+        world.world_animation_clocks(&mut self.now);
+        if tick == 1 || self.now != self.last {
+            let text: Vec<String> = self.now.iter().map(|&(g, state, origin)| format!("{}:{}@{origin}",
+                self.groups.get(usize::from(g)).map_or("?", String::as_str), if state == 1 { "play" } else { "pause" })).collect();
+            println!("ANIM tick {tick} {}", text.join(" "));
+            std::mem::swap(&mut self.last, &mut self.now);
+        }
+        if tick % 10 != 0 { return; }
+        let soldiers = world.soldier_spots();
+        let props = &mut self.props;
+        world.world_animation_props(|name, instance, live, body| {
+            let row = props.entry(format!("{name}#{instance}")).or_insert(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0, Default::default()));
+            for (axis, at) in [12, 13, 14].into_iter().enumerate() {
+                row.0[axis] = row.0[axis].min(live[at]);
+                row.1[axis] = row.1[axis].max(live[at]);
+            }
+            let Some(b) = body else { return };
+            for &(slot, life, _, at) in &soldiers {
+                if at[0] > b[0] - 0.5 && at[0] < b[3] + 0.5 && at[2] > b[2] - 0.5 && at[2] < b[5] + 0.5 && at[1] > b[1] - 0.5 && at[1] < b[4] + 2.5 {
+                    row.2 += 1;
+                    row.3.insert((slot, life.max(0.) as u32));
+                }
+            }
+        });
+    }
+    fn finish(&self) {
+        for (name, (low, high, samples, soldiers)) in &self.props {
+            println!("ANIMPROP {name} moved [{:.2}, {:.2}, {:.2}] m, soldier samples {samples}, soldiers {}",
+                high[0] - low[0], high[1] - low[1], high[2] - low[2], soldiers.len());
+        }
+    }
+}
+
 impl Report {
     fn line(&self, mission: &str, seed: u32) -> String {
         let mut out = format!("MISSION {{\"mission\":{},\"seed\":{seed},\"stage\":\"{}\",\"ticks\":{}", quoted(mission), self.stage, self.ticks);
@@ -257,6 +310,7 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     // BFE_MISSION_TRACK=x,z,radius,ticks: every soldier within the radius of the spot, each tick, up to that tick.
     let track: Option<Vec<f64>> = std::env::var("BFE_MISSION_TRACK").ok()
         .map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 4);
+    let mut anim_trace = std::env::var_os("BFE_MISSION_ANIMS").map(|_| AnimTrace::default());
     let mut origins: std::collections::HashMap<u32, [f64; 3]> = std::collections::HashMap::new();
     let mut hull_alive: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
     let mut seated: std::collections::HashMap<u32, (u32, f64)> = std::collections::HashMap::new();
@@ -470,6 +524,7 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
                     }
                 });
             }
+            if let Some(trace) = anim_trace.as_mut() { trace.sample(world, tick); }
             let Some(view) = world.mission_view() else { return None };
             let score = view.score();
             report.points_first.get_or_insert(score.teams);
@@ -518,6 +573,7 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         }
     }
     report.stage = if report.error.is_some() { "tick" } else { "done" };
+    if let Some(trace) = &anim_trace { trace.finish(); }
     if let Some(states) = &states {
         println!("BOTSTATES {{\"mission\":{},\"seed\":{},\"ticks\":{},\"account\":{}}}", quoted(mission), seed, report.ticks, states.json());
     }
