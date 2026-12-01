@@ -363,6 +363,12 @@ pub struct MissionLauncher {
     /// Seconds the mission's personal clock still holds a deployment (the
     /// 2005 game shows no number for it).
     pub deploy_wait: Option<f64>,
+    /// Seconds until the spawn wave gives the player's chosen deployment a
+    /// body (a server's battle: his team spawns every 15 seconds). The 2005
+    /// game shows them once he has chosen, centred on the screen.
+    pub deploy_due: Option<f64>,
+    /// The game's line under that count ("Change Unit or Spawn Point").
+    pub ready_note: String,
     /// The mission places a player who names no post.
     pub places: bool,
     /// A post without a display name shows none (the 2005 game names none of

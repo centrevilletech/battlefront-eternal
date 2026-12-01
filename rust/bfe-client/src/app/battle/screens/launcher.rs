@@ -15,6 +15,8 @@ use bfe_shell::page::MAX_CLASSES;
 
 /// The 2005 game's own line for a class that has reached its limit.
 const FULL_LINE: &str = "d3cd201e";
+/// The game's line on its ready screen, under the seconds to the player's spawn wave: "Change Unit or Spawn Point".
+const READY_LINE: &str = "25be963a";
 /// The game's hero offer question, "Play as %s?" (its text table's id; the HUD's too).
 
 /// What the launcher keeps of a 2005 mission between frames.
@@ -200,6 +202,11 @@ impl Live {
             .wave
             .filter(|_| !observed.deploy_ready)
             .map(|due| due.saturating_sub(observed.tick) as f64 / 60.);
+        // Chosen and waiting for his team's spawn wave: the seconds the game counts down on its ready screen.
+        port.mission.deploy_due = observed
+            .wave
+            .filter(|_| observed.deploying)
+            .map(|due| due.saturating_sub(observed.tick) as f64 / 60.);
         port.mission.places = true;
         port.mission.unnamed_posts = true;
         let signature = (
@@ -225,6 +232,7 @@ impl Live {
         self.prepare_team_labels(observed);
         let text = |key, fallback| self.screens.catalog.localized(key).unwrap_or(fallback).trim().to_owned();
         port.mission.closed_note = text(FULL_LINE, "Too many units already!");
+        port.mission.ready_note = text(READY_LINE, "Change Unit or Spawn Point");
         port.mission.point_note = text("155ab074", "Get %d more points to unlock!");
         port.mission.unit_note = text("ecf8496f", "Unit Count: %d");
         port.mission.maximum_note = text("cb22a09f", "Unit Count: %d  Max: %d");
