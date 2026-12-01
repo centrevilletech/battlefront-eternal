@@ -4173,15 +4173,23 @@ impl BattleController {
         // Scoreboard bindDom owns Escape while its table or a detail page is
         // visible. Back closes a peek table or returns from details; the same
         // press must not open the pause menu behind it.
-        // An online battle's end table always has a way out, whatever the network does: Escape
-        // leaves for the Multiplayer screen (BACK still turns its pages).
+        // An online 2004 battle's end table always has a way out, whatever the network does:
+        // Escape leaves for the Multiplayer screen (BACK still turns its pages). The 2005 game's
+        // back on its end screens returns from Personal Stats to Team Stats, and on Team Stats
+        // leaves the statistics as DONE does: the player stays for the server's next battle.
         if code == "Escape"
             && down
             && !repeat
             && self.scoreboard_ctrl.model.state == BoardState::End
             && matches!(self.authority, BattleAuthority::Online { .. })
         {
-            self.leave_requested = true;
+            if self.scoreboard_ctrl.model.family != GameFamily::Swbf2 {
+                self.leave_requested = true;
+            } else if self.scoreboard_ctrl.model.page == BoardPage::Table {
+                self.scoreboard_ctrl.act(ScoreboardAction::Done, &mut self.scoreboard_port, self.height);
+            } else {
+                self.scoreboard_ctrl.back(&self.scoreboard_port, self.height);
+            }
             return;
         }
         if !self.pause_menu.is_open && self.scoreboard_ctrl.model.is_open() && code == "Escape" {
