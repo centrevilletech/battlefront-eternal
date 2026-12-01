@@ -6,8 +6,8 @@ use super::{
     settings::AppSettingsStore,
     slint_ui::{
         BattleChatLine, BattleClassModel, BattleModel, BattlePauseActionModel, BattlePinModel,
-        BattleScorePlayerModel, BattleStatLineModel, BattleTeamModel, GameUi, ListEntry,
-        Theme,
+        BattleScorePlayerModel, BattleStatLineModel, BattleTeamModel, CountMotionModel, GameUi,
+        ListEntry, Theme,
     },
 };
 use bfe_battle_ui::{
@@ -335,10 +335,30 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         }).collect::<Vec<_>>());
 }
 
-/// The number the 2005 game's ready screen shows for the seconds left to the player's spawn wave: the whole
-/// seconds plus one, so it reads 1 through the last second. None while nothing is left to wait.
-fn deploy_due_count(seconds: Option<f64>) -> Option<u32> {
-    seconds.filter(|s| s.is_finite() && *s > 0.).map(|s| s.floor() as u32 + 1)
+/// The spawn wave count's properties (`SpawnWaveCount` in the spawn page): the number, the share of the wave
+/// left, the lines above and under it, and the Enhanced style's times (no motion in Classic).
+fn sync_spawn_count(bm: &BattleModel<'_>, frame: &super::spawn_count::Frame, style: Option<super::spawn_count::Style>, note: &str) {
+    let text = frame.count.map(|n| n.to_string()).unwrap_or_default();
+    if bm.get_deploy_due_text().as_str() != text {
+        bm.set_deploy_due_text(text.into());
+    }
+    let note = if frame.count.is_some() { note } else { "" };
+    if bm.get_deploy_due_note().as_str() != note {
+        bm.set_deploy_due_note(note.into());
+    }
+    if bm.get_deploy_due_ring() != frame.ring {
+        bm.set_deploy_due_ring(frame.ring);
+    }
+    let motion = style.map_or(CountMotionModel::default(), |s| CountMotionModel {
+        on: true,
+        pulse_ms: s.pulse_ms,
+        pop: s.pop,
+        overshoot: s.overshoot,
+        burst_ms: s.burst_ms,
+    });
+    if bm.get_deploy_due_motion() != motion {
+        bm.set_deploy_due_motion(motion);
+    }
 }
 
 fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleController) {
@@ -450,17 +470,11 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     if bm.get_hero_offer_seconds().as_str() != seconds {
         bm.set_hero_offer_seconds(seconds.into());
     }
-    // Chosen and waiting for his team's spawn wave: the game's count and its line under it.
-    let (due, note) = match deploy_due_count(port.mission.deploy_due) {
-        Some(count) => (count.to_string(), port.mission.ready_note.as_str()),
-        None => (String::new(), ""),
-    };
-    if bm.get_deploy_due_text().as_str() != due {
-        bm.set_deploy_due_text(due.into());
-    }
-    if bm.get_deploy_due_note().as_str() != note {
-        bm.set_deploy_due_note(note.into());
-    }
+    // Chosen and waiting for his team's spawn wave: the count (still in Classic, moving in Enhanced; the THEME
+    // skins it), a plain line above it and the game's own line under it.
+    let style = port.mission.count_style;
+    let frame = port.mission.count.frame(port.mission.deploy_due, style);
+    sync_spawn_count(bm, &frame, style, &port.mission.ready_note);
 
     bm.set_roster_x(layout.roster[0] as f32);
     bm.set_roster_y(layout.label[1] as f32);
@@ -1479,17 +1493,5 @@ mod tests {
         assert_eq!(post_caption(&post("hill_cp4", " ")), "");
         assert_eq!(post_caption(&post("hill_cp4", "Orchard")), "ORCHARD");
         assert_eq!(post_caption(&post("cp3", "Command Post 3")), "COMMAND POST 3");
-    }
-
-    // The ready screen's count: whole seconds plus one, 1 in the last second, nothing once the wave is due.
-    #[test]
-    fn the_spawn_wave_count_reads_as_the_games_ready_screen() {
-        assert_eq!(deploy_due_count(Some(14.99)), Some(15));
-        assert_eq!(deploy_due_count(Some(7.0)), Some(8));
-        assert_eq!(deploy_due_count(Some(0.4)), Some(1));
-        assert_eq!(deploy_due_count(Some(1. / 60.)), Some(1));
-        assert_eq!(deploy_due_count(Some(0.)), None);
-        assert_eq!(deploy_due_count(None), None);
-        assert_eq!(deploy_due_count(Some(f64::NAN)), None);
     }
 }
