@@ -2108,7 +2108,7 @@ impl ApplicationHandler for StandaloneWindowApp {
         // hid the cursor keeps it from a mouse motion (the motion only shows the cursor again), and
         // a key press takes it before the screen applies anything the pointer queued.
         if let Some(ui) = &mut self.slint_ui {
-            ui.set_pad_hides_cursor(self.pad.active && !self.pad.pointer && !self.pad.synthetic);
+            ui.set_pad_hides_cursor(self.pad.hides_cursor());
             if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = &event {
                 if key.state == ElementState::Pressed && self.score_replay.is_none() {
                     ui.set_keyboard_nav(true);
