@@ -155,6 +155,9 @@ struct Fall { team: u32, from: [f64; 3], lowest: [f64; 3], tick: u32, last: u32 
 /// A life whose soldier went more than this many metres below where it began: a fall out of the world.
 const FALL: f64 = 40.0;
 
+/// One animated prop's lowest and highest place, soldier samples on it and the soldiers (unit slot, life).
+type PropTrack = ([f64; 3], [f64; 3], u32, std::collections::BTreeSet<(u32, u32)>);
+
 /// With `BFE_MISSION_ANIMS` set: the battle's world animations. An `ANIM` line
 /// each time the group clocks change (which groups place props, in order, and
 /// how), and at the end an `ANIMPROP` line per animated prop: how far it moved
@@ -167,7 +170,7 @@ struct AnimTrace {
     last: Vec<(u16, u8, u32)>,
     now: Vec<(u16, u8, u32)>,
     /// Per prop: lowest and highest place [x, y, z], soldier samples on it, the soldiers (unit slot, life).
-    props: std::collections::BTreeMap<String, ([f64; 3], [f64; 3], u32, std::collections::BTreeSet<(u32, u32)>)>,
+    props: std::collections::BTreeMap<String, PropTrack>,
     /// Per prop: its collision body's box when last sampled.
     boxes: std::collections::BTreeMap<String, [f64; 6]>,
     /// Per prop: its height when last sampled (a change is a move: the soldiers on it then get a `RIDE` line).
@@ -184,7 +187,7 @@ impl AnimTrace {
             println!("ANIM tick {tick} {}", text.join(" "));
             std::mem::swap(&mut self.last, &mut self.now);
         }
-        if tick % 10 != 0 { return; }
+        if !tick.is_multiple_of(10) { return; }
         let soldiers = world.soldier_spots();
         let (props, boxes, heights) = (&mut self.props, &mut self.boxes, &mut self.heights);
         world.world_animation_props(|name, instance, live, body| {
