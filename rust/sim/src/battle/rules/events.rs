@@ -382,6 +382,11 @@ impl EventDriven {
             }
         }
     }
+
+    /// Points a person scored outside the rules' own awards count toward his medals for points.
+    pub(crate) fn credit_life_points(&mut self, who: Ref<Character>, delta: i32) {
+        tally_of(&mut self.tallies, who).score_in_life(delta);
+    }
     /// Armed native deadlines in insertion order, with remaining time in 60 Hz ticks.
     pub fn running_timers(&self) -> impl Iterator<Item=(StrId,f64)> + '_ {
         self.timers.iter().map(|timer| (timer.name,timer.remaining_ticks))
@@ -540,8 +545,17 @@ impl EventDriven {
                 ctf: self.ctf.as_deref_mut(),
             };
             for event in self.batch.events() {
-                if let Event::FlagChanged { change: FlagChange::PickedUp(character), .. } = event {
-                    let _ = actions.award_personal(*character, FLAG_PICKUP_POINTS);
+                match event {
+                    Event::FlagChanged { change: FlagChange::PickedUp(character), .. } => {
+                        let _ = actions.award_personal(*character, FLAG_PICKUP_POINTS);
+                    }
+                    // A life's points toward the medals for points end with it.
+                    Event::MissionSoldierKilled { victim, human: true, .. } => {
+                        if let Some(tally) = actions.tallies.iter_mut().find(|t| t.character == *victim) {
+                            tally.life_points = 0;
+                        }
+                    }
+                    _ => {}
                 }
             }
             #[cfg(test)]
@@ -619,10 +633,17 @@ impl<W: RulesWorld + ?Sized> Actions<'_, W> {
         let total = if team_delta == 0 { current } else { self.add_team_points(team, team_delta)? };
         if let Some(r) = live {
             record_personal(self.personal, index, r, delta);
-            // The 2005 game keeps what a player scores as a hero apart (Personal Stats' Hero Points).
-            if self.s.character.get(r).is_some_and(|c| c.hero == Some(true)) {
+            // The 2005 game keeps what a player scores as a hero apart (Personal Stats' Hero Points),
+            // and counts a person's points in one life toward his medals for points.
+            let (hero, human) = self.s.character.get(r).map_or((false, false), |c| (c.hero == Some(true), c.human));
+            if hero || human {
                 let tally = tally_of(self.tallies, r);
-                tally.hero_points = tally.hero_points.saturating_add(delta);
+                if hero {
+                    tally.hero_points = tally.hero_points.saturating_add(delta);
+                }
+                if human && !self.s.battle.game_over {
+                    tally.score_in_life(delta);
+                }
             }
         }
         Ok(total)

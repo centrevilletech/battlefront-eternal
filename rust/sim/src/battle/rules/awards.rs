@@ -96,11 +96,32 @@ pub struct PlayerTally {
     pub flags: u16,
     pub hero_points: i32,
     pub medals: [u8; MEDALS],
+    /// A person's points scored in his present life, toward the medals for points.
+    pub life_points: i32,
 }
+
+/// The 2005 game's medals for points scored in one life (Endurance, Guardian, War Hero):
+/// each one's place in the medal list and the points it takes.
+pub const POINT_MEDALS: [(usize, i32); 3] = [(6, 12), (7, 24), (8, 36)];
 
 impl PlayerTally {
     pub fn new(character: Ref<Character>) -> Self {
-        Self { character, flags: 0, hero_points: 0, medals: [0; MEDALS] }
+        Self { character, flags: 0, hero_points: 0, medals: [0; MEDALS], life_points: 0 }
+    }
+
+    /// A person scored `points` (above nought) in this life: each medal for points whose
+    /// threshold the points cross is earned once.
+    pub fn score_in_life(&mut self, points: i32) {
+        if points <= 0 {
+            return;
+        }
+        let before = self.life_points;
+        self.life_points = before.saturating_add(points);
+        for (medal, threshold) in POINT_MEDALS {
+            if before < threshold && threshold <= self.life_points {
+                self.medals[medal] = self.medals[medal].saturating_add(1);
+            }
+        }
     }
 }
 
@@ -218,5 +239,41 @@ impl World {
             })
             .then_some(())
             .ok_or(RuleError::LimitReached)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_medals_for_points_come_once_a_life_at_twelve_twenty_four_and_thirty_six() {
+        let mut tally = PlayerTally::new(Ref::new(4, 1));
+        for _ in 0..11 {
+            tally.score_in_life(1);
+        }
+        assert_eq!(tally.medals[6..], [0, 0, 0]);
+        tally.score_in_life(1);
+        assert_eq!(tally.medals[6..], [1, 0, 0]);
+        // A loss takes nothing back and counts for nothing; a big award crosses two at once.
+        tally.score_in_life(-5);
+        tally.score_in_life(24);
+        assert_eq!((tally.life_points, tally.medals[6..].to_vec()), (36, vec![1, 1, 1]));
+        tally.score_in_life(50);
+        assert_eq!(tally.medals[6..], [1, 1, 1]);
+        // The next life starts again.
+        tally.life_points = 0;
+        tally.score_in_life(12);
+        assert_eq!(tally.medals[6..], [2, 1, 1]);
+        assert_eq!(tally.medals[..6], [0; 6]);
+    }
+
+    #[test]
+    fn a_place_taken_by_another_character_starts_a_fresh_tally() {
+        let mut rows = Vec::new();
+        tally_of(&mut rows, Ref::new(2, 1)).flags = 3;
+        assert_eq!(tally_of(&mut rows, Ref::new(2, 1)).flags, 3);
+        assert_eq!(tally_of(&mut rows, Ref::new(2, 2)).flags, 0);
+        assert_eq!(rows.len(), 1);
     }
 }

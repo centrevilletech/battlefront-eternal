@@ -1136,7 +1136,7 @@ fn api_return_types_typed_targets_releases_boundaries_digest_and_replay_admissio
 /// system. Every field it prepares is one its reader takes.
 #[test]
 fn a_network_capture_says_each_system_as_its_object_lives() {
-    use crate::wire::mission::{read_state, read_system, Bank, Placed, State, System, STATE_SCHEMA, SYSTEM_SCHEMA};
+    use crate::wire::mission::{read_state, read_system, read_tallies, Bank, Placed, State, System, STATE_SCHEMA, SYSTEM_SCHEMA};
     let mut w = synthetic_world();
     let (human_u, human_c) = spawn_soldier(&mut w, 1.0, true);
     let (_, enemy) = add_test_building(&mut w, 0, "crit_enemy", 2.0, 500.0);
@@ -1169,6 +1169,10 @@ fn a_network_capture_says_each_system_as_its_object_lives() {
                             .filter_map(|(slot, points)| Some((usize::from(personal.field) * 32 + slot, (*points)?)))),
                         State::Timer(_) | State::Objectives(_) | State::Deployments(_) | State::Classes(_) | State::ClassRoom(_) | State::Leaving(_) => {}
                     }
+                }
+                // A person's points also start his tallies (his life's points toward medals).
+                crate::wire::mission::TALLY_SCHEMA => {
+                    assert!(read_tallies(body).is_ok_and(|t| u32::from(t.field) == offer.id));
                 }
                 schema => panic!("schema {schema:#x}"),
             }
