@@ -59,6 +59,8 @@ impl Swbf2Cursor {
 
     /// Initialize a 2005 planning-graph route from `start` to `destination`.
     /// Returns `None` if no connected hub/arc route exists for `(mask, can_jet)`.
+    /// `walled` is the soldier's wall test of a rule of ours (see
+    /// [`Swbf2Graph::best_hub_route_2d_unwalled`]); a test that sees no wall gives the plain route.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn init_graph(
         graph: &Swbf2Graph,
@@ -68,40 +70,10 @@ impl Swbf2Cursor {
         can_jet: bool,
         clearance: f64,
         revision: u64,
-    ) -> Option<Self> {
-        let route = graph.best_hub_route_2d(start, destination, mask, can_jet)?;
-        Self::from_route(graph, start, destination, mask, can_jet, clearance, revision, route)
-    }
-
-    /// [`Self::init_graph`] for a soldier: a start hub with a wall between it and the soldier is not taken (see
-    /// [`Swbf2Graph::best_hub_route_2d_unwalled`]). A rule of ours, not the 2005 game's.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn init_graph_unwalled(
-        graph: &Swbf2Graph,
-        start: Vec3,
-        destination: Vec3,
-        mask: u32,
-        can_jet: bool,
-        clearance: f64,
-        revision: u64,
         walled: &mut dyn FnMut(Vec3, bool) -> bool,
     ) -> Option<Self> {
-        let route = graph.best_hub_route_2d_unwalled(start, destination, mask, can_jet, walled)?;
-        Self::from_route(graph, start, destination, mask, can_jet, clearance, revision, route)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn from_route(
-        graph: &Swbf2Graph,
-        start: Vec3,
-        destination: Vec3,
-        mask: u32,
-        can_jet: bool,
-        clearance: f64,
-        revision: u64,
-        route: (usize, usize, super::graph::RouteQuery, super::graph::Swbf2Attach, super::graph::Swbf2Attach),
-    ) -> Option<Self> {
-        let (s_hub, e_hub, q, s_att, e_att) = route;
+        let (s_hub, e_hub, q, s_att, e_att) =
+            graph.best_hub_route_2d_unwalled(start, destination, mask, can_jet, walled)?;
         // Same hub or same corridor: walk directly to the exact destination.
         if q.hops == 0 {
             return Some(Self::direct(destination, revision));

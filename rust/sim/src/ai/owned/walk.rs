@@ -86,8 +86,8 @@ pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3, within: f64) -> 
     let start = Vec3::new(a.x, a.y + KNEE, a.z);
     let delta = [b.x - start.x, floor + KNEE - start.y, b.z - start.z];
     let length = v8math::hypot(v8math::hypot(delta[0], delta[2]), delta[1]);
-    length > 0.05
-        && cast(world, start, delta.map(|x| x / length), v8math::min(length, within)).is_some_and(|hit| hit.normal.y.abs() < 0.3)
+    let reach = v8math::min(length, within);
+    length > 0.05 && cast(world, start, delta.map(|x| x / length), reach).is_some_and(|hit| hit.normal.y.abs() < 0.3)
 }
 
 fn headroom(world: &mut World, p: Vec3) -> bool {

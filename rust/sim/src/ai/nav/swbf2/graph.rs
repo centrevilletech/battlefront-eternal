@@ -894,7 +894,8 @@ impl Swbf2Graph {
     ) -> Option<(usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach)> {
         let plain = self.best_hub_route_2d(from, to, mask, can_jet)?;
         let (s_hub, _, q, s_att, e_att) = plain;
-        if s_att.kind == 1 || q.hops == 0 || self.contains_hub_2d(s_hub, from) || !walled(self.hubs[s_hub].pos(), true) {
+        let inside = s_att.kind == 1 || self.contains_hub_2d(s_hub, from);
+        if inside || q.hops == 0 || !walled(self.hubs[s_hub].pos(), true) {
             return Some(plain);
         }
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
@@ -932,11 +933,13 @@ impl Swbf2Graph {
     /// Whether `hub`'s best route to `e_hub` (of length `best`) goes straight on to `back`: an arc joins the two and
     /// going through `back` is as short as the best route.
     fn leads_back(&self, hub: usize, back: usize, e_hub: usize, best: f64, mask: u32, can_jet: bool) -> bool {
-        let joined = (self.adj_offsets[hub]..self.adj_offsets[hub + 1]).any(|e| self.arcs[self.adj_arcs[e]].other_end(hub) == back);
+        let joined = (self.adj_offsets[hub]..self.adj_offsets[hub + 1])
+            .any(|e| self.arcs[self.adj_arcs[e]].other_end(hub) == back);
         if !joined {
             return false;
         }
-        let (to_back, on) = (self.hub_route_distance(hub, back, mask, can_jet), self.hub_route_distance(back, e_hub, mask, can_jet));
+        let to_back = self.hub_route_distance(hub, back, mask, can_jet);
+        let on = self.hub_route_distance(back, e_hub, mask, can_jet);
         to_back.reachable && on.reachable && to_back.distance + on.distance <= best + 1e-6
     }
 

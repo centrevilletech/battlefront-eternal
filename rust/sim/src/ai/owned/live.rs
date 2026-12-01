@@ -73,7 +73,12 @@ pub(crate) fn try_crosses(
     super::walk::try_crosses(w, a, b, movement, kind)
 }
 /// Whether a wall stands between a soldier at `a` and a route point at `b` (one ray; a rule of ours).
-pub fn wall_between(w: &mut crate::world::owner::World, a: crate::ai::nav::math::Vec3, b: crate::ai::nav::math::Vec3, within: f64) -> bool {
+pub fn wall_between(
+    w: &mut crate::world::owner::World,
+    a: crate::ai::nav::math::Vec3,
+    b: crate::ai::nav::math::Vec3,
+    within: f64,
+) -> bool {
     super::walk::wall_between(w, a, b, within)
 }
 /// Ground clearance for a caller that has already reserved the physical work.
