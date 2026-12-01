@@ -51,11 +51,14 @@ impl Animation {
         }
         Self::command(units, kind::BANK)[command::BANK] = bank as f64;
         if self.walker {
-            // The unfold plays once: past its end the pose holds the last frame.
+            // The unfold plays once, at the clip's own speed and not the
+            // class's AnimationSpeed as in battle: past its end the pose
+            // holds the last frame.
             self.time += dt;
             let row = &mut units.input[f::STRIDE..f::STRIDE + i::STRIDE];
             row[i::WALKER_MODE] = UNFOLD as f64;
             row[i::WALKER_TIME] = self.time;
+            row[i::WALKER_SPEED] = 1.;
             row[i::WALKER_ROLL] = 0.;
         } else if highlight.due(dt) && !acting {
             if let Some(clip) = reload {
