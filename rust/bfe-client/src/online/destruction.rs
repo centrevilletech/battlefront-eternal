@@ -243,9 +243,11 @@ impl Destructions {
             }
             if !chunks.is_empty() {
                 // prepare: its weapons' shapes too, to be thrown clear.
-                for w in class.record.get("weapons").and_then(Value::as_array).into_iter().flatten() {
-                    if let Some(name) = w.get("GeometryName").and_then(Value::as_str) {
-                        register(content, bridge, textures, cascades, &mut phase, &mut names, &mut models, name)?;
+                for key in ["weapons", "awardWeapons"] {
+                    for w in class.record.get(key).and_then(Value::as_array).into_iter().flatten() {
+                        if let Some(name) = w.get("GeometryName").and_then(Value::as_str) {
+                            register(content, bridge, textures, cascades, &mut phase, &mut names, &mut models, name)?;
+                        }
                     }
                 }
                 let sound = explosion_of(&class.record).and_then(|name| explosion_ids(&defs, name).next()).unwrap_or(0);

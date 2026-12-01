@@ -504,11 +504,13 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             .and_then(|n| class.animation.rig.joint(n))
             .or_else(|| class.animation.rig.joint("hp_weapons"));
         let mut gear = Vec::new();
-        for w in source
+        let class_weapons = source
             .get("weapons")
             .and_then(Source::as_array)
             .unwrap_or(&[])
-        {
+            .iter()
+            .chain(source.get("awardWeapons").and_then(Source::as_array).unwrap_or(&[]));
+        for w in class_weapons {
             let raw = authored_json(w);
             let mut blade_number = 0;
             let mut mounts = Vec::new();

@@ -1369,11 +1369,13 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         {
             for (name, val) in obj.entries() {
                 insert_odf_class(&mut base_odf_classes, name, val);
-                if let Some(weapons) = val.get("weapons").and_then(Value::as_array) {
-                    for w in weapons {
-                        let wname = text(w.get("class"));
-                        if !wname.is_empty() {
-                            insert_odf_class(&mut base_odf_classes, wname, w);
+                for key in ["weapons", "awardWeapons"] {
+                    if let Some(weapons) = val.get(key).and_then(Value::as_array) {
+                        for w in weapons {
+                            let wname = text(w.get("class"));
+                            if !wname.is_empty() {
+                                insert_odf_class(&mut base_odf_classes, wname, w);
+                            }
                         }
                     }
                 }

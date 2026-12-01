@@ -44,9 +44,32 @@ fn text(s: &str, out: &mut Vec<f64>) {
 // checkpoint against another class's defaults would silently change ammo,
 // heat and reload progress even when both classes name the same weapon.
 // These records are prerequisites, not an independently advanced arsenal.
+#[derive(Clone, Default)]
+struct ClassArsenal {
+    /// Starting weapons in authored slot order: (wire registry id, index in `Arsenal::initial`).
+    slots: Vec<(u16, usize)>,
+    /// All weapons of the class (starting and award), keyed by wire weapon registry id.
+    by_id: Vec<(u16, usize)>,
+}
+
+impl ClassArsenal {
+    fn resolve(&self, slot: usize, id: u16) -> Option<usize> {
+        if id != 0 {
+            self.slots
+                .get(slot)
+                .filter(|&&(reg, _)| reg == id)
+                .map(|&(_, at)| at)
+                .or_else(|| self.by_id.iter().find(|&&(reg, _)| reg == id).map(|&(_, at)| at))
+                .or_else(|| self.slots.get(slot).map(|&(_, at)| at))
+        } else {
+            self.slots.get(slot).map(|&(_, at)| at)
+        }
+    }
+}
+
 pub struct Arsenal {
     initial: Vec<Weapon>,
-    classes: Vec<Vec<usize>>,
+    classes: Vec<ClassArsenal>,
     pub rows: Vec<Weapon>,
     pub selected: [f64; 2],
     pub zoom: f64,
@@ -63,16 +86,23 @@ impl Arsenal {
             owner.configure_weapon(&words).map_err(str::to_string)?;
             initial.push(owner.initial_weapon(DefId((i + 1) as u32)).ok_or("weapon definition not installed")?);
         }
-        let mut classes = vec![vec![]; defs.registry.classes.len() + 1];
+        let mut classes = vec![ClassArsenal::default(); defs.registry.classes.len() + 1];
         for c in &defs.classes {
             if let Some(id) = c.registry_id {
-                classes[id as usize] = c.weapons.clone();
+                let slots = c.weapons.iter().map(|&at| (defs.weapons[at].registry_id.unwrap_or(0), at)).collect();
+                let by_id = c
+                    .weapons
+                    .iter()
+                    .chain(&c.award_weapons)
+                    .filter_map(|&at| defs.weapons[at].registry_id.map(|reg| (reg, at)))
+                    .collect();
+                classes[id as usize] = ClassArsenal { slots, by_id };
             }
         }
         Ok(Self { initial, classes, rows: Vec::with_capacity(32), selected: [0.; 2], zoom: 0., kick: [0.; 3] })
     }
-    // Wire ids identify weapon names, but class slots identify the actual
-    // authored definition, including class-specific ammunition and upgrades.
+    // Wire ids identify weapon names, and class definitions identify the actual
+    // authored weapon (including class-specific ammunition and 2005 award swaps).
     // restorePrediction validates the entire own-player envelope first. The
     // borrowed spans below then restore each weapon in authored slot order.
     // No JSON object, payload Vec or facade survives this observation.
@@ -86,7 +116,7 @@ impl Arsenal {
             if slot >= 32 {
                 return Err("own arsenal exceeds reservation");
             }
-            let at = *class.get(slot).ok_or("own arsenal slot mismatch")?;
+            let at = class.resolve(slot, entry.id).ok_or("own arsenal slot mismatch")?;
             let initial = self.initial.get(at).ok_or("missing own weapon definition")?;
             self.rows.push(restore_arsenal_weapon(entry.payload.get(bytes).ok_or("truncated own weapon")?, initial)?);
         }
@@ -270,5 +300,18 @@ mod mounted_display_tests {
         let (at, _, _, count) = mounted.write(&mut words, true);
         assert_eq!(count, 1);
         assert_eq!(Weapon::take(&words[at as usize + 1..], &[]), weapon);
+    }
+
+    #[test]
+    fn arsenal_resolves_swapped_award_weapon_by_wire_id_and_restores_ordinary_weapon_on_end() {
+        let class = ClassArsenal {
+            slots: vec![(10, 0), (11, 1)],
+            by_id: vec![(10, 0), (11, 1), (40, 2), (41, 3)],
+        };
+        assert_eq!(class.resolve(0, 10), Some(0));
+        assert_eq!(class.resolve(0, 40), Some(2));
+        assert_eq!(class.resolve(1, 41), Some(3));
+        assert_eq!(class.resolve(0, 10), Some(0));
+        assert_eq!(class.resolve(1, 0), Some(1));
     }
 }

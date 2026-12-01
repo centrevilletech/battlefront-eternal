@@ -47,6 +47,8 @@ pub struct ClassDef {
     pub walker_clips: Option<usize>,
     /// Indices into `Defs::weapons`, in the class's order.
     pub weapons: Vec<usize>,
+    /// Indices into `Defs::weapons` for 2005 award weapons (empty for 2004).
+    pub award_weapons: Vec<usize>,
     pub drops: Vec<Drop>,
     /// buildBody: getting up from prone, a dive (s).
     pub getup_time: f64,
@@ -222,8 +224,9 @@ impl Defs {
                     _ => Vec::new(),
                 };
                 let mut weapon_ids = Vec::new();
+                let mut award_weapon_ids = Vec::new();
                 let mut held: Vec<String> = Vec::new();
-                for (slot, w) in def.get("weapons").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
+                let mut push_weapon = |slot: usize, w: &Value| -> usize {
                     let geometry = match w.get("GeometryName") {
                         Some(Value::String(s)) if !s.is_empty() => Some(s.to_string()),
                         _ => None,
@@ -249,7 +252,14 @@ impl Defs {
                         item,
                         registry_id: table_id(&registry.weapons, text(w.get("class"))),
                     });
-                    weapon_ids.push(weapons.len() - 1);
+                    weapons.len() - 1
+                };
+                let base_list = def.get("weapons").and_then(Value::as_array).unwrap_or(&[]);
+                for (slot, w) in base_list.iter().enumerate() {
+                    weapon_ids.push(push_weapon(slot, w));
+                }
+                for (offset, w) in def.get("awardWeapons").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
+                    award_weapon_ids.push(push_weapon(base_list.len() + offset, w));
                 }
                 let drops = def
                     .get("drops")
@@ -271,6 +281,7 @@ impl Defs {
                     clips,
                     walker_clips,
                     weapons: weapon_ids,
+                    award_weapons: award_weapon_ids,
                     drops,
                     getup_time,
                     dive_time,

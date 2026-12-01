@@ -80,7 +80,13 @@ impl RecordNames {
                 if let Some(label) = text(def.get("displayName")) {
                     labels[0].insert(class.to_string(), label);
                 }
-                for w in def.get("weapons").and_then(V::as_array).unwrap_or(&[]) {
+                for w in def
+                    .get("weapons")
+                    .and_then(V::as_array)
+                    .unwrap_or(&[])
+                    .iter()
+                    .chain(def.get("awardWeapons").and_then(V::as_array).unwrap_or(&[]))
+                {
                     weapon(&mut labels, w);
                 }
             }
